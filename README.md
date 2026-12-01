@@ -176,7 +176,7 @@ Every process (browser, renderers, network service, media processes) records spa
 - `rustomium://tracing`: Start, then Stop and save (into the downloads folder); Ctrl+Shift+Alt+T starts and stops recording from any page.
 - Automation (`RUSTOMIUM_AUTOMATION=stdin`, used by `cargo xtask browse` and agents): `trace start`, then `trace stop <file>` around the actions to measure.
 
-The older stderr diagnostics still work: `RUSTOMIUM_TRACE_RENDERER`, `RUSTOMIUM_TRACE_STYLE`, `RUSTOMIUM_TRACE_TASKS=<ms>`, `RUSTOMIUM_PROFILE_JS=1|full`, `RUSTOMIUM_TRACE_FRAMES`, `RUSTOMIUM_TRACE_REDRAW`, `RUSTOMIUM_TRACE_STARTUP`, `RUSTOMIUM_TRACE_VIDEO`, `RUSTOMIUM_LOAD_STATS=1` (the page-load breakdown of `cargo xtask bench loadtime`), `RUSTOMIUM_MEM_STATS`, `OXJS_GC_STATS=1`, `OXJS_GC_TRACE=1`, `OXJS_INTERP_PROFILE=1` and `OXJS_JIT_DUMP=<function>`. `RUSTOMIUM_VERIFY_STYLE=1` and `RUSTOMIUM_VERIFY_LAYOUT=1` compare every incremental restyle and relayout with a full one.
+The older stderr diagnostics still work: `RUSTOMIUM_TRACE_RENDERER`, `RUSTOMIUM_TRACE_STYLE`, `RUSTOMIUM_TRACE_TASKS=<ms>`, `RUSTOMIUM_PROFILE_JS=1|full`, `RUSTOMIUM_TRACE_FRAMES`, `RUSTOMIUM_TRACE_REDRAW`, `RUSTOMIUM_TRACE_STARTUP`, `RUSTOMIUM_TRACE_VIDEO`, `RUSTOMIUM_LOAD_STATS=1` (the page-load breakdown of `cargo xtask bench loadtime`), `RUSTOMIUM_MEM_STATS`, `OXJS_GC_STATS=1` (`2`: also allocation counters by kind and site), `OXJS_GC_TRACE=1`, `OXJS_INTERP_PROFILE=1` and `OXJS_JIT_DUMP=<function>`. `RUSTOMIUM_VERIFY_STYLE=1` and `RUSTOMIUM_VERIFY_LAYOUT=1` compare every incremental restyle and relayout with a full one.
 
 ### Debugging pages with Chrome DevTools
 

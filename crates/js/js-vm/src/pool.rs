@@ -34,6 +34,22 @@ fn class_of(cap: usize) -> Option<usize> {
     CLASSES.binary_search(&cap).ok()
 }
 
+/// Traffic of a [`VecPool`] since the VM started (for `OXJS_GC_STATS=2`,
+/// see `crate::gcstats`). Only the paths that call the system allocator
+/// count here; the rest follows from `demand_bytes`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PoolStats {
+    /// Bytes handed out by `take` for capacities within the classes.
+    pub(crate) demand_bytes: u64,
+    /// Buffers (and their bytes) `take` had to allocate because the bin
+    /// was empty.
+    pub(crate) fresh: (u64, u64),
+    /// Buffers above every class: always allocated.
+    pub(crate) oversize: (u64, u64),
+    /// Buffers `give` freed instead of keeping (no class, or over budget).
+    pub(crate) dropped: (u64, u64),
+}
+
 /// Empty buffers of element type `E`, by capacity class.
 #[derive(Debug)]
 pub(crate) struct VecPool<E> {
@@ -45,6 +61,8 @@ pub(crate) struct VecPool<E> {
     /// Bytes handed out by [`VecPool::take`] since the last
     /// [`VecPool::start_cycle`].
     demand: usize,
+    /// See [`PoolStats`] (`demand_bytes`: of the cycles that ended).
+    stats: PoolStats,
 }
 
 impl<E> Default for VecPool<E> {
@@ -54,6 +72,7 @@ impl<E> Default for VecPool<E> {
             held: 0,
             budget: MIN_BUDGET,
             demand: 0,
+            stats: PoolStats::default(),
         }
     }
 }
@@ -69,6 +88,8 @@ impl<E> VecPool<E> {
             return Vec::new();
         }
         let Some(c) = class_for(n) else {
+            self.stats.oversize.0 += 1;
+            self.stats.oversize.1 += (n * Self::ELEM) as u64;
             return Vec::with_capacity(n);
         };
         let bytes = CLASSES[c] * Self::ELEM;
@@ -78,7 +99,11 @@ impl<E> VecPool<E> {
                 self.held -= bytes;
                 v
             }
-            None => Vec::with_capacity(CLASSES[c]),
+            None => {
+                self.stats.fresh.0 += 1;
+                self.stats.fresh.1 += bytes as u64;
+                Vec::with_capacity(CLASSES[c])
+            }
         }
     }
 
@@ -116,6 +141,9 @@ impl<E> VecPool<E> {
         {
             self.held += bytes;
             self.bins[c].push(v);
+        } else {
+            self.stats.dropped.0 += 1;
+            self.stats.dropped.1 += bytes as u64;
         }
     }
 
@@ -123,6 +151,7 @@ impl<E> VecPool<E> {
     /// cycle that ends (bounded), and buffers beyond it are freed.
     pub(crate) fn start_cycle(&mut self) {
         self.budget = self.demand.clamp(MIN_BUDGET, MAX_BUDGET);
+        self.stats.demand_bytes += self.demand as u64;
         self.demand = 0;
         if self.held > self.budget {
             // Free the largest buffers first.
@@ -134,6 +163,14 @@ impl<E> VecPool<E> {
                     self.held -= v.capacity() * Self::ELEM;
                 }
             }
+        }
+    }
+
+    /// The traffic so far (the running cycle included).
+    pub(crate) fn stats(&self) -> PoolStats {
+        PoolStats {
+            demand_bytes: self.stats.demand_bytes + self.demand as u64,
+            ..self.stats
         }
     }
 

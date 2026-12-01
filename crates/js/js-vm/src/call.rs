@@ -285,6 +285,9 @@ impl Vm {
         default: fn(&Intrinsics) -> ObjRef,
     ) -> JsResult<ObjRef> {
         let proto = self.get_prototype_from_constructor(ctor, default)?;
+        if self.gc_counters.is_some() {
+            self.count_receiver_of(ctor);
+        }
         Ok(self.alloc(JsObject::new(Some(proto), ObjectKind::Ordinary)))
     }
 

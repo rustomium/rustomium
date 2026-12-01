@@ -451,6 +451,26 @@ pub enum Elements {
     Sparse(BTreeMap<u32, (u8, RawSlot)>) = 1,
 }
 
+/// A [`PropertyMap`] as the collector's statistics see it
+/// ([`PropertyMap::summary`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PropSummary {
+    /// Named properties (slots of a shaped map, entries of a dictionary).
+    pub(crate) named: u32,
+    /// The shape (`None`: dictionary mode).
+    pub(crate) shape: Option<ShapeId>,
+    /// Accessor properties (named and indexed).
+    pub(crate) accessors: u32,
+    /// Indexed properties (the length of dense elements, holes included).
+    pub(crate) elements: u32,
+    /// Whether the elements are sparse.
+    pub(crate) sparse: bool,
+    /// Bytes of the named storage out of line (the slot buffer's capacity).
+    pub(crate) named_bytes: usize,
+    /// Bytes of the element storage.
+    pub(crate) element_bytes: usize,
+}
+
 /// Property storage of an object.
 #[derive(Debug, Clone)]
 pub struct PropertyMap {
@@ -499,6 +519,49 @@ impl PropertyMap {
                     f(s);
                 }
             }
+        }
+    }
+
+    /// What the collector's statistics read of the map (see
+    /// `crate::gcstats`).
+    pub(crate) fn summary(&self) -> PropSummary {
+        use std::mem::size_of;
+        let accessor = |s: &RawSlot| u32::from(matches!(s, RawSlot::Accessor(_)));
+        let (named, shape, mut accessors, named_bytes) = match &self.named {
+            Named::Shaped { shape, slots } => (
+                slots.len(),
+                Some(*shape),
+                slots.iter().map(accessor).sum::<u32>(),
+                slots.capacity() * size_of::<RawSlot>(),
+            ),
+            Named::Dict(d) => (
+                d.index.len(),
+                None,
+                d.entries.iter().flatten().map(|e| accessor(&e.2)).sum(),
+                size_of::<Dict>()
+                    + d.entries.capacity() * size_of::<Option<(PropertyKey, u8, RawSlot)>>()
+                    + hash_bytes(d.index.capacity(), size_of::<(PropertyKey, usize)>()),
+            ),
+        };
+        let (elements, sparse, element_bytes) = match &self.elements {
+            Elements::Dense(v) => (v.len(), false, v.capacity() * size_of::<RawValue>()),
+            Elements::Sparse(m) => {
+                accessors += m.values().map(|e| accessor(&e.1)).sum::<u32>();
+                (
+                    m.len(),
+                    true,
+                    m.len() * (size_of::<(u32, (u8, RawSlot))>() + 16),
+                )
+            }
+        };
+        PropSummary {
+            named: named as u32,
+            shape,
+            accessors,
+            elements: elements as u32,
+            sparse,
+            named_bytes,
+            element_bytes,
         }
     }
 

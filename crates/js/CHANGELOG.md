@@ -24,6 +24,15 @@ First public pre-release.
   compilation, with its start and end time and what was compiled; while the hook reports itself
   disabled a report costs one load. `Vm::function_origin` names a function and its script for
   traces, `Vm::has_pending_jobs` tells whether microtasks are queued.
+- Allocation and collection counters (`OXJS_GC_STATS=2`, `Vm::set_gc_counters`,
+  `Vm::gc_counters_json`; stage 0 of the young-generation work): cells allocated by kind and by
+  site (an instruction, or the receivers of a constructor), how many die in or survive their first
+  collection, the final number of named properties of ordinary objects and how many of them could
+  live in a compact layout, array lengths, environment sizes, what triggered each collection with
+  its pause, and the traffic of the primitive table and of the buffer pools. Printed as one line
+  `oxjs-gc-counters {json}` when the VM is dropped (`OXJS_GC_STATS_FILE=<path>` appends the lines
+  to a file instead). Off, a VM pays one test per allocated cell; `OXJS_GC_STATS=1` prints the
+  pause times as before.
 
 ### Web compatibility
 

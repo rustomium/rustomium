@@ -683,6 +683,13 @@ impl<T: Trace> Heap<T> {
         )
     }
 
+    /// Whether the next collection [`Heap::collection_due`] asks for is
+    /// full because the last one promoted most young cells (rather than
+    /// because the old generation reached its limit); for statistics.
+    pub fn full_pacing(&self) -> bool {
+        self.full_pacing
+    }
+
     /// Allocates a cell. Never collects (collections only happen when the
     /// owner calls [`Heap::collect`] at a safepoint).
     pub fn alloc(&mut self, value: T) -> Handle {
@@ -1142,6 +1149,43 @@ impl<T: Trace> Collection<'_, T> {
     /// Read access to the heap during weak processing.
     pub fn heap(&self) -> &Heap<T> {
         self.heap
+    }
+
+    /// Calls `f` with every cell this collection decides about, for
+    /// statistics: its handle, its value, whether it is old (it survived an
+    /// earlier collection) and whether it is marked so far. A minor
+    /// collection visits the young cells only; a full one every cell.
+    /// Call it once marking is complete and before [`Collection::finish`]:
+    /// an unmarked cell is then about to be freed, and a marked young one
+    /// about to be promoted. Costs nothing unless called.
+    pub fn census(&self, mut f: impl FnMut(Handle, &T, bool, bool)) {
+        let flags = &self.tracer.flags;
+        let mut visit = |i: usize, slot: &Slot<T>| {
+            if let Slot::Occupied { generation, value } = slot {
+                let fl = flags.get(i).copied().unwrap_or(0);
+                f(
+                    Handle {
+                        index: i as u32,
+                        generation: *generation,
+                    },
+                    value,
+                    fl & OLD != 0,
+                    fl & MARK != 0,
+                );
+            }
+        };
+        match self.kind {
+            CollectionKind::Minor => {
+                for &i in &self.heap.young {
+                    visit(i as usize, &self.heap.slots[i as usize]);
+                }
+            }
+            CollectionKind::Full => {
+                for (i, slot) in self.heap.slots.iter().enumerate() {
+                    visit(i, slot);
+                }
+            }
+        }
     }
 
     /// Ends a verification pass ([`Heap::begin_verification`]) without
@@ -1720,6 +1764,32 @@ mod tests {
         assert_eq!(heap.collect(|t| t.mark(old)), 2);
         assert!(heap.contains(old) && !heap.contains(old_garbage));
         assert_eq!(heap.stats().live_after_full, 1);
+    }
+
+    #[test]
+    fn census_reports_the_fate_of_cells() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let keep = gen_node(&mut heap, vec![]);
+        let _dead = gen_node(&mut heap, vec![]);
+        let count = |c: &Collection<'_, Gen>| {
+            // (young dying, young surviving, old dying, old surviving)
+            let mut n = [0usize; 4];
+            c.census(|_, _, old, marked| n[usize::from(old) * 2 + usize::from(marked)] += 1);
+            n
+        };
+        let c = heap.begin_collection_of(CollectionKind::Minor, |t| t.mark(keep));
+        assert_eq!(count(&c), [1, 1, 0, 0]);
+        c.finish();
+        let _young = gen_node(&mut heap, vec![]);
+        // A minor collection does not visit old cells.
+        let c = heap.begin_collection_of(CollectionKind::Minor, |_| {});
+        assert_eq!(count(&c), [1, 0, 0, 0]);
+        c.finish();
+        let young = gen_node(&mut heap, vec![]);
+        let c = heap.begin_collection_of(CollectionKind::Full, |t| t.mark(young));
+        assert_eq!(count(&c), [0, 1, 1, 0]);
+        c.finish();
+        assert!(heap.contains(young) && !heap.contains(keep));
     }
 
     #[test]

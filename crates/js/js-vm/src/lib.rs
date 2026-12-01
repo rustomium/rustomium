@@ -27,6 +27,7 @@ mod codecache;
 pub mod conv;
 mod envops;
 pub mod eval;
+mod gcstats;
 pub mod generator;
 pub mod guard;
 pub mod heap;

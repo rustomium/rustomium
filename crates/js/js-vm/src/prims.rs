@@ -96,6 +96,23 @@ pub(crate) struct Prims {
     /// Stress mode: freed slots are never reused, so a stale reference
     /// always fails instead of reading another value.
     stress: bool,
+    /// Counters for `OXJS_GC_STATS=2` (`None`: off).
+    stats: Option<Box<PrimStats>>,
+}
+
+/// What entered and left the primitive table since its counters were
+/// switched on (see `crate::gcstats`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PrimStats {
+    /// Entries entered: strings, symbols, BigInts.
+    pub(crate) entered: [u64; 3],
+    /// Bytes of the strings entered.
+    pub(crate) entered_bytes: u64,
+    /// Entries and string bytes freed by sweeps of the table alone, by
+    /// minor collections and by full collections.
+    pub(crate) freed: [(u64, u64); 3],
+    /// Which of `freed` the running sweep counts in.
+    sweeping: u8,
 }
 
 impl std::fmt::Debug for Prims {
@@ -142,6 +159,15 @@ impl Prims {
             Entry::Str(s) => u32::try_from(s.heap_bytes()).unwrap_or(u32::MAX),
             _ => 0,
         };
+        if let Some(st) = &mut self.stats {
+            let kind = match &e {
+                Entry::Sym(_) => 1,
+                Entry::Big(_) => 2,
+                _ => 0,
+            };
+            st.entered[kind] += 1;
+            st.entered_bytes += u64::from(size);
+        }
         let i = if let Some(i) = self.free.pop() {
             self.entries[i as usize] = e;
             self.sizes[i as usize] = size;
@@ -399,6 +425,9 @@ impl Prims {
     /// Starts marking for a sweep of the table alone (no cells traced):
     /// pinned and escaped entries are kept.
     pub(crate) fn begin_mark(&mut self) {
+        if let Some(st) = &mut self.stats {
+            st.sweeping = 0;
+        }
         self.marks.clear();
         self.marks.extend_from_slice(&self.pins);
         let n = self.entries.len().div_ceil(64);
@@ -412,6 +441,9 @@ impl Prims {
     /// and in a minor collection the old ones. The cells' references come
     /// in [`Prims::finish_collection`].
     pub(crate) fn begin_collection(&mut self, minor: bool) {
+        if let Some(st) = &mut self.stats {
+            st.sweeping = if minor { 1 } else { 2 };
+        }
         self.marks.clear();
         self.marks.extend_from_slice(&self.pins);
         let n = self.entries.len().div_ceil(64);
@@ -546,6 +578,17 @@ impl Prims {
                 continue;
             }
             *occ &= !dead;
+            if let Some(st) = &mut self.stats {
+                let ctx = usize::from(st.sweeping);
+                let f = &mut st.freed[ctx];
+                f.0 += u64::from(dead.count_ones());
+                let mut bits = dead;
+                while bits != 0 {
+                    let i = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    f.1 += u64::from(self.sizes.get(i).copied().unwrap_or(0));
+                }
+            }
             while dead != 0 {
                 let i = w * 64 + dead.trailing_zeros() as usize;
                 dead &= dead - 1;
@@ -582,6 +625,16 @@ impl Prims {
     /// Enables stress mode (see the field).
     pub(crate) fn set_stress(&mut self, on: bool) {
         self.stress = on;
+    }
+
+    /// Switches the counters of `OXJS_GC_STATS=2` on or off.
+    pub(crate) fn set_stats(&mut self, on: bool) {
+        self.stats = on.then(Box::default);
+    }
+
+    /// The counters, if they are on.
+    pub(crate) fn stats(&self) -> Option<PrimStats> {
+        self.stats.as_deref().copied()
     }
 
     /// Calls `f` with every string in the table (memory reports).

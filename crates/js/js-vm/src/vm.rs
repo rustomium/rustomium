@@ -386,6 +386,9 @@ pub struct Vm {
     /// Compiled scripts, eval code and dynamic functions by source text
     /// (see [`crate::codecache`]).
     pub(crate) code_cache: crate::codecache::CodeCache,
+    /// Allocation and collection counters, while they are on (see
+    /// [`Vm::set_gc_counters`]).
+    pub(crate) gc_counters: Option<Box<crate::gcstats::GcCounters>>,
 }
 
 impl std::fmt::Debug for Vm {
@@ -428,6 +431,9 @@ impl Vm {
             .and_then(|v| v.trim().parse().ok())
         {
             vm.set_gc_nursery(Some(n));
+        }
+        if gc_stats_level() >= 2 {
+            vm.set_gc_counters(true);
         }
         vm
     }
@@ -486,6 +492,7 @@ impl Vm {
             jit_roots_mark: 0,
             html_dda_used: false,
             code_cache: crate::codecache::CodeCache::new(),
+            gc_counters: None,
             jit_budget: i64::from(crate::interp::QUANTUM),
             jit_quantum: i64::from(crate::interp::QUANTUM),
             jit_running: 0,
@@ -654,13 +661,20 @@ impl Vm {
     /// the native call returns.
     pub fn alloc(&mut self, obj: JsObject) -> ObjRef {
         let h = self.heap.alloc(Cell::Object(obj));
+        if self.gc_counters.is_some() {
+            self.count_alloc(h);
+        }
         let r = ObjRef(h);
         self.roots.push(Value::Object(r));
         r
     }
 
     pub(crate) fn alloc_env(&mut self, env: Env) -> EnvRef {
-        EnvRef(self.heap.alloc(Cell::Env(env)))
+        let h = self.heap.alloc(Cell::Env(env));
+        if self.gc_counters.is_some() {
+            self.count_alloc(h);
+        }
+        EnvRef(h)
     }
 
     /// Borrows an object.
@@ -876,6 +890,11 @@ impl Vm {
     /// Runs a garbage collection of the given kind now (a minor one is full
     /// when generational collection is off). Only call at a safepoint.
     pub fn collect_garbage_of(&mut self, kind: CollectionKind) {
+        // A collection the safepoint did not announce is explicit.
+        let trigger = match &mut self.gc_counters {
+            Some(c) => std::mem::replace(&mut c.next_trigger, crate::gcstats::Trigger::Explicit),
+            None => crate::gcstats::Trigger::Explicit,
+        };
         let mut hooks = self.gc_hooks.take();
         if hooks.as_ref().is_some_and(|h| !h.can_collect()) {
             self.gc_hooks = hooks;
@@ -887,7 +906,12 @@ impl Vm {
             let heap = &self.heap;
             h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
         }
-        let ns = start.elapsed().as_nanos() as u64;
+        let mut ns = start.elapsed().as_nanos() as u64;
+        if let Some(c) = &mut self.gc_counters {
+            // Reading the cells for the counters is not part of the pause.
+            ns = ns.saturating_sub(std::mem::take(&mut c.census_ns));
+            c.pause(trigger, kind, ns);
+        }
         match kind {
             CollectionKind::Minor => self.gc_pauses.minor.add(ns),
             CollectionKind::Full => self.gc_pauses.full.add(ns),
@@ -934,6 +958,7 @@ impl Vm {
             unhandled_rejections,
             realm: current_realm,
             shapes,
+            gc_counters,
             ..
         } = self;
         let current_realm = *current_realm;
@@ -1127,6 +1152,15 @@ impl Vm {
         }
         prims.finish_collection(minor, collection.aux_marks());
         let t1 = std::time::Instant::now();
+        // The counters read every cell this collection decides about
+        // (survival is only defined per cell on a generational heap).
+        let mut census = std::time::Duration::ZERO;
+        if let Some(c) = gc_counters.as_deref_mut()
+            && collection.heap().generational()
+        {
+            collection.census(|h, cell, old, marked| c.decide(h, cell, old, marked, minor));
+            census = t1.elapsed();
+        }
         let bufs = &mut shapes.bufs;
         bufs.start_cycle();
         if kind == CollectionKind::Full {
@@ -1137,6 +1171,11 @@ impl Vm {
             collection.finish_with(|cell| bufs.reclaim(cell));
         }
         let t2 = std::time::Instant::now();
+        let sweep = (t2 - t1).saturating_sub(census);
+        if let Some(c) = gc_counters.as_deref_mut() {
+            c.phases(kind, (t1 - t0).as_nanos() as u64, sweep.as_nanos() as u64);
+            c.census_ns += census.as_nanos() as u64;
+        }
         // Detached realms nothing reachable belongs to are gone.
         for id in detached {
             self.realms[id].release();
@@ -1151,7 +1190,7 @@ impl Vm {
                 "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}",
                 kind,
                 (t1 - t0).as_secs_f64() * 1e3,
-                (t2 - t1).as_secs_f64() * 1e3,
+                sweep.as_secs_f64() * 1e3,
                 t2.elapsed().as_secs_f64() * 1e3,
                 stats0.allocated_since_gc,
                 stats0.remembered,
@@ -1288,7 +1327,8 @@ impl Vm {
 
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
-        let due = match self.heap.collection_due() {
+        let heap_due = self.heap.collection_due();
+        let due = match heap_due {
             _ if self.shapes.prims.full_due() => Some(CollectionKind::Full),
             None if self.shapes.prims.minor_due() => Some(CollectionKind::Minor),
             d => d,
@@ -1299,10 +1339,26 @@ impl Vm {
                 .prims
                 .due(self.stack.len() + 2 * self.frames.len())
         {
-            self.sweep_prims();
+            if self.gc_counters.is_some() {
+                let by_bytes = self.shapes.prims.sweep_wanted();
+                let t = std::time::Instant::now();
+                self.sweep_prims();
+                let ns = t.elapsed().as_nanos() as u64;
+                if let Some(c) = &mut self.gc_counters {
+                    c.table_sweep(ns, by_bytes);
+                }
+            } else {
+                self.sweep_prims();
+            }
             return;
         }
         if let Some(kind) = due {
+            if self.gc_counters.is_some() {
+                let trigger = self.gc_trigger(heap_due);
+                if let Some(c) = &mut self.gc_counters {
+                    c.next_trigger = trigger;
+                }
+            }
             if self.profiler.is_some() {
                 let t = std::time::Instant::now();
                 self.collect_garbage_of(kind);
@@ -1902,7 +1958,12 @@ impl PauseStats {
 
 /// Garbage collection pause times (see [`Vm::gc_pause_stats`]). With the
 /// environment variable `OXJS_GC_STATS=1`, a VM prints them to stderr when
-/// dropped, as one line `oxjs-gc-stats {json}`.
+/// dropped, as one line `oxjs-gc-stats {json}`. `OXJS_GC_STATS=2` also
+/// switches the allocation and collection counters on
+/// ([`Vm::set_gc_counters`]) and prints them as a second line,
+/// `oxjs-gc-counters {json}`. With `OXJS_GC_STATS_FILE=<path>` both lines
+/// are appended to that file instead (for processes whose stderr is not
+/// at hand).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GcPauseStats {
     /// Minor (young-generation) collections.
@@ -1929,8 +1990,14 @@ impl GcPauseStats {
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        if self.gc_count > 0 && env_flag("OXJS_GC_STATS") == Some(true) {
-            eprintln!("oxjs-gc-stats {}", self.gc_pauses.to_json());
+        let level = gc_stats_level();
+        if self.gc_count > 0 && level >= 1 {
+            gc_stats_emit(&format!("oxjs-gc-stats {}", self.gc_pauses.to_json()));
+        }
+        if level >= 2
+            && let Some(json) = self.gc_counters_json()
+        {
+            gc_stats_emit(&format!("oxjs-gc-counters {json}"));
         }
         interp_profile::dump();
     }
@@ -2001,6 +2068,36 @@ pub(crate) mod interp_profile {
 fn gc_trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("OXJS_GC_TRACE") == Some(true))
+}
+
+/// The value of `OXJS_GC_STATS`: 1 (pause times), 2 (also the counters of
+/// [`Vm::set_gc_counters`]), else 0.
+fn gc_stats_level() -> u8 {
+    match std::env::var("OXJS_GC_STATS")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    }
+}
+
+/// Writes a line of GC statistics: to stderr, or appended to the file
+/// `OXJS_GC_STATS_FILE` names.
+fn gc_stats_emit(line: &str) {
+    use std::io::Write as _;
+    if let Some(path) = std::env::var_os("OXJS_GC_STATS_FILE")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(f, "{line}");
+        return;
+    }
+    eprintln!("{line}");
 }
 
 /// An environment variable read as a switch: `Some(true)` for `1`,
