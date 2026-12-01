@@ -306,6 +306,41 @@ impl RawValue {
         }
     }
 
+    /// An int32 word holding `i` (see [`raw_layout`]: the Number `i`; 0 is
+    /// +0, an int32 word never holds -0). Always the int32 form; producers
+    /// use [`RawValue::int`], which honors [`int32_words`].
+    #[inline]
+    pub const fn Int32(i: i32) -> RawValue {
+        RawValue((raw_layout::TAG_INT32 << raw_layout::TAG_SHIFT) | i as u32 as u64)
+    }
+
+    /// The Number `i` as an int32 word, or as a double while int32 words
+    /// are disabled ([`int32_words`]).
+    #[inline]
+    pub fn int(i: i32) -> RawValue {
+        if int32_words() {
+            RawValue::Int32(i)
+        } else {
+            RawValue(f64::from(i).to_bits())
+        }
+    }
+
+    /// The Number `u` (a length or index): an int32 word if it fits.
+    #[inline]
+    pub fn uint(u: u32) -> RawValue {
+        match i32::try_from(u) {
+            Ok(i) => RawValue::int(i),
+            Err(_) => RawValue(f64::from(u).to_bits()),
+        }
+    }
+
+    /// The int32, if this is an int32 word (doubles holding integers are
+    /// `None`: the form, not the value; see [`RawValue::as_number`]).
+    #[inline]
+    pub fn as_int32(&self) -> Option<i32> {
+        (self.tag() == raw_layout::TAG_INT32).then_some(self.0 as u32 as i32)
+    }
+
     /// A String.
     #[inline]
     pub const fn String(p: PrimRef) -> RawValue {
@@ -461,6 +496,33 @@ impl RawValue {
         (self.0 >= raw_layout::FIRST_PRIM).then_some(PrimRef(self.0 as u32))
     }
 }
+
+/// Whether the VM produces int32 words (see [`raw_layout`]): on unless the
+/// environment variable `OXJS_INT32` is `0` (a bisection knob; both settings
+/// compute the same results). Consumers accept both forms either way.
+#[inline]
+pub fn int32_words() -> bool {
+    use std::sync::atomic::Ordering;
+    match INT32_WORDS.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let on = std::env::var("OXJS_INT32").map_or(true, |v| v != "0");
+            INT32_WORDS.store(if on { 1 } else { 2 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Overrides [`int32_words`] (tests, embedders). Code compiled before the
+/// call keeps the setting it was compiled with, which is harmless: the
+/// setting changes the form of results, never their value.
+pub fn set_int32_words(on: bool) {
+    INT32_WORDS.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 0: not read yet, 1: on, 2: off.
+static INT32_WORDS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 impl fmt::Debug for RawValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

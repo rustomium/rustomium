@@ -200,12 +200,10 @@ impl Tx<'_, '_> {
                     self.b
                         .ins()
                         .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
+                self.guard(ta, miss);
                 let acc = self.acc_addr();
-                let num = self.is_number(acc);
-                let ok = self.b.ins().band(ta, num);
-                self.guard(ok, miss);
+                let f = self.checked_number(acc, miss);
                 let (tk, addr) = self.typed_element(&o, &icl, ob, i, miss);
-                let f = self.number(acc);
                 let blocks: Vec<Block> = KINDS.iter().map(|_| self.b.create_block()).collect();
                 self.kind_switch(tk, &blocks, miss);
                 let next = self.blocks[pc + 1];

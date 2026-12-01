@@ -1033,6 +1033,10 @@ pub(crate) fn layout_ok() -> bool {
         && RawValue::Undefined.bits() == raw_layout::UNDEFINED
         && RawValue::Null.bits() == raw_layout::NULL
         && RawValue::Empty.bits() == raw_layout::EMPTY
+        // An int32 word: the tag, the int32 in the low 32 bits.
+        && RawValue::Int32(-2).bits()
+            == (raw_layout::TAG_INT32 << raw_layout::TAG_SHIFT) | 0xFFFF_FFFE
+        && RawValue::Int32(-2).as_number() == Some(-2.0)
         // Machine NaNs (x86's default NaN, Rust's) stay doubles.
         && 0xFFF8_0000_0000_0000 < raw_layout::FIRST_TAGGED
         && f64::NAN.to_bits() < raw_layout::FIRST_TAGGED

@@ -288,7 +288,17 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(not_obj);
         let is_str = self.w_has_tag(w, L::TAG_STRING);
         let str_blk = self.b.create_block();
-        self.b.ins().brif(is_str, str_blk, &[], bail, &[]);
+        let not_str = self.b.create_block();
+        self.b.ins().brif(is_str, str_blk, &[], not_str, &[]);
+        // An int32 word: truthy unless 0.
+        self.b.switch_to_block(not_str);
+        let is_int = self.w_is_int32(w);
+        let int_blk = self.b.create_block();
+        self.b.ins().brif(is_int, int_blk, &[], bail, &[]);
+        self.b.switch_to_block(int_blk);
+        let low = self.b.ins().ireduce(types::I32, w);
+        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
         self.b.switch_to_block(str_blk);
         let c = self
             .b

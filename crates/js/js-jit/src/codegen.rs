@@ -797,17 +797,30 @@ impl Tx<'_, '_> {
         self.w_is(w, bits)
     }
 
-    /// Whether word `w` is a double (the VM produces no int32 words yet).
+    /// Whether word `w` is a double (a Number may also be an int32 word:
+    /// see [`Tx::w_is_num`]).
     fn w_is_double(&mut self, w: V) -> V {
         self.b
             .ins()
             .icmp_imm_s(IntCC::UnsignedLessThan, w, L::FIRST_TAGGED as i64)
     }
 
-    /// Whether the value at `a` is a Number (a double).
-    fn is_number(&mut self, a: V) -> V {
-        let w = self.word(a);
-        self.w_is_double(w)
+    /// Whether word `w` is a Number (a double or an int32 word).
+    pub(crate) fn w_is_num(&mut self, w: V) -> V {
+        self.b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, w, L::END_NUMBER as i64)
+    }
+
+    /// Whether word `w` is an int32 word.
+    pub(crate) fn w_is_int32(&mut self, w: V) -> V {
+        self.w_has_tag(w, L::TAG_INT32)
+    }
+
+    /// The `f64` of int32 word `w`.
+    pub(crate) fn w_int32_f64(&mut self, w: V) -> V {
+        let i = self.b.ins().ireduce(types::I32, w);
+        self.b.ins().fcvt_from_sint(types::F64, i)
     }
 
     /// Whether word `w` is `undefined` or `null`.
@@ -818,26 +831,69 @@ impl Tx<'_, '_> {
             .icmp_imm_s(IntCC::Equal, x, L::UNDEFINED as i64)
     }
 
-    fn number(&mut self, a: V) -> V {
+    /// The bits at `a` as an `f64` (the Number only if `a` holds a double).
+    fn load_f64(&mut self, a: V) -> V {
         self.b.ins().load(types::F64, mem(), a, 0)
+    }
+
+    /// The Number at `a` (known to be one: a double or an int32 word) as
+    /// an `f64`.
+    fn number(&mut self, a: V) -> V {
+        self.number_or(a, None)
     }
 
     /// The Number at `a` as an `f64`, or a jump to `fail`. A double that is
     /// not a NaN is recognized with a float compare of the loaded value with
     /// itself (no integer load of a word just stored from a float register:
     /// store forwarding across register files is slower); NaN-boxed words
-    /// and NaNs take an integer test in a cold block.
+    /// (int32 words included, converted there) and NaNs take an integer
+    /// test in a cold block.
     pub(crate) fn checked_number(&mut self, a: V, fail: Block) -> V {
-        let x = self.number(a);
+        self.number_or(a, Some(fail))
+    }
+
+    /// [`Tx::checked_number`]; without `fail`, the value is known to be a
+    /// Number.
+    fn number_or(&mut self, a: V, fail: Option<Block>) -> V {
+        let x = self.load_f64(a);
         let ord = self.b.ins().fcmp(FloatCC::Ordered, x, x);
         let cont = self.b.create_block();
+        let r = self.b.append_block_param(cont, types::F64);
         let nan = self.cold_block();
-        self.b.ins().brif(ord, cont, &[], nan, &[]);
+        self.b
+            .ins()
+            .brif(ord, cont, &[BlockArg::Value(x)], nan, &[]);
         self.b.switch_to_block(nan);
-        let isd = self.is_number(a);
-        self.b.ins().brif(isd, cont, &[], fail, &[]);
+        let w = self.word(a);
+        self.word_number(w, x, fail, cont);
         self.b.switch_to_block(cont);
-        x
+        r
+    }
+
+    /// In a block reached for a word `w` whose `f64` view `x` is a NaN:
+    /// jumps to `cont` with the Number as an `f64` (an int32 word
+    /// converted, a NaN double as it is), or to `fail` for other words
+    /// (`None`: `w` is known to be a Number).
+    fn word_number(&mut self, w: V, x: V, fail: Option<Block>, cont: Block) {
+        let int = self.w_is_int32(w);
+        let int_b = self.cold_block();
+        let other = self.cold_block();
+        self.b.ins().brif(int, int_b, &[], other, &[]);
+        self.b.switch_to_block(int_b);
+        let f = self.w_int32_f64(w);
+        self.b.ins().jump(cont, &[BlockArg::Value(f)]);
+        self.b.switch_to_block(other);
+        match fail {
+            Some(fail) => {
+                let isd = self.w_is_double(w);
+                self.b
+                    .ins()
+                    .brif(isd, cont, &[BlockArg::Value(x)], fail, &[]);
+            }
+            None => {
+                self.b.ins().jump(cont, &[BlockArg::Value(x)]);
+            }
+        }
     }
 
     /// Whether word `w` refers to a primitive table entry (a string,
@@ -1174,14 +1230,28 @@ impl Tx<'_, '_> {
             .icmp_imm_s(IntCC::Equal, t, L::TAG_OBJECT as i64);
         let not_obj = self.b.create_block();
         self.b.ins().brif(c, is_obj, &[], not_obj, &[]);
-        // A string: truthy unless it is the empty string's entry.
+        // A string: truthy unless it is the empty string's entry; an int32
+        // word: unless it is 0.
         self.b.switch_to_block(not_obj);
         let s = self
             .b
             .ins()
             .icmp_imm_s(IntCC::Equal, t, L::TAG_STRING as i64);
         let is_str = self.b.create_block();
-        self.b.ins().brif(s, is_str, &[], slow, &[]);
+        let not_str = self.b.create_block();
+        self.b.ins().brif(s, is_str, &[], not_str, &[]);
+        self.b.switch_to_block(not_str);
+        let int = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, t, L::TAG_INT32 as i64);
+        let is_int = self.b.create_block();
+        self.b.ins().brif(int, is_int, &[], slow, &[]);
+        self.b.switch_to_block(is_int);
+        let low = self.b.ins().ireduce(types::I32, w);
+        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+        let v = self.b.ins().uextend(types::I32, c);
+        self.b.ins().jump(done, &[BlockArg::Value(v)]);
         self.b.switch_to_block(is_str);
         let c = self
             .b
@@ -1219,11 +1289,12 @@ impl Tx<'_, '_> {
         let wr = self.word(ra);
         let nl = self.w_is_nullish(wl);
         let nr = self.w_is_nullish(wr);
-        // A double against anything else (not both are doubles here):
-        // unequal to `undefined` / `null` and for `===`, else converted by
-        // the VM.
-        let dl = self.w_is_double(wl);
-        let dr = self.w_is_double(wr);
+        // A Number against anything else (not both are Numbers here: an
+        // int32 word and a double never get here, so differing words of
+        // Numbers are never taken as unequal): unequal to `undefined` /
+        // `null` and for `===`, else converted by the VM.
+        let dl = self.w_is_num(wl);
+        let dr = self.w_is_num(wr);
         let any_d = self.b.ins().bor(dl, dr);
         let one_double = self.b.create_block();
         let no_double = self.b.create_block();
@@ -1552,10 +1623,10 @@ impl Tx<'_, '_> {
     /// The index into [`TYPEOF_NAMES`] (an `i64`) of the `typeof` of word
     /// `w`, or a larger number for objects and the empty marker.
     fn typeof_index(&mut self, w: V) -> V {
-        // Doubles: "number" (3). Specials: undefined 0, null 1, Booleans 2,
+        // Numbers: "number" (3). Specials: undefined 0, null 1, Booleans 2,
         // the empty marker 4 -> out of range. Strings, symbols, BigInts:
         // 4, 5, 6; objects: out of range.
-        let d = self.w_is_double(w);
+        let d = self.w_is_num(w);
         let t = self.tag_of(w);
         let special = self
             .b
@@ -1612,29 +1683,40 @@ impl Tx<'_, '_> {
             Rhs::Imm(_) => None,
         };
         let fast = self.b.create_block();
+        let x = self.b.append_block_param(fast, types::F64);
+        let y = self.b.append_block_param(fast, types::F64);
         let is_eq = matches!(
             op,
             BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq
         ) && ra.is_some();
         let generic = if is_eq { self.b.create_block() } else { slow };
         // Both non-NaN doubles: one float compare (see
-        // `Tx::checked_number`); otherwise the integer tests.
-        let x = self.number(la);
-        let y = match (rhs, ra) {
+        // `Tx::checked_number`); otherwise the integer tests (int32 words
+        // are converted there).
+        let x0 = self.load_f64(la);
+        let y0 = match (rhs, ra) {
             (Rhs::Imm(i), _) => self.b.ins().f64const(f64::from(i)),
-            (_, Some(ra)) => self.number(ra),
+            (_, Some(ra)) => self.load_f64(ra),
             (_, None) => unreachable!("register operand without an address"),
         };
-        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, y);
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x0, y0);
         let nan = self.cold_block();
-        self.b.ins().brif(ord, fast, &[], nan, &[]);
+        self.b.ins().brif(
+            ord,
+            fast,
+            &[BlockArg::Value(x0), BlockArg::Value(y0)],
+            nan,
+            &[],
+        );
         self.b.switch_to_block(nan);
-        let mut ok = self.is_number(la);
-        if let Some(ra) = ra {
-            let c = self.is_number(ra);
-            ok = self.b.ins().band(ok, c);
-        }
-        self.b.ins().brif(ok, fast, &[], generic, &[]);
+        let x1 = self.checked_number(la, generic);
+        let y1 = match ra {
+            Some(ra) => self.checked_number(ra, generic),
+            None => y0,
+        };
+        self.b
+            .ins()
+            .jump(fast, &[BlockArg::Value(x1), BlockArg::Value(y1)]);
         self.b.switch_to_block(fast);
         // The accumulator's old value is a Number when it is the right
         // operand, so it can be overwritten without a release.
@@ -1686,7 +1768,7 @@ impl Tx<'_, '_> {
             let r = match r {
                 Some(r) => r,
                 None => match op {
-                    BinOp::Rem => self.int_rem(x, la, y, slow),
+                    BinOp::Rem => self.int_rem(x, y, slow),
                     _ => self.int_op(op, x, y, rhs, slow),
                 },
             };
@@ -1713,11 +1795,13 @@ impl Tx<'_, '_> {
 
     /// `x % y` for a non-negative int32 `x` (not -0) and a positive int32
     /// `y`; other operands go to `slow`.
-    fn int_rem(&mut self, x: V, la: V, y: V, slow: Block) -> V {
+    fn int_rem(&mut self, x: V, y: V, slow: Block) -> V {
         let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
         let xb = self.b.ins().fcvt_from_sint(types::F64, xi);
         let x_int = self.b.ins().fcmp(FloatCC::Equal, xb, x);
-        let x_bits = self.word(la);
+        // The sign bit of the double (not of the operand's word, which may
+        // be an int32 word).
+        let x_bits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
         let x_pos = self
             .b
             .ins()
@@ -1835,7 +1919,7 @@ impl Tx<'_, '_> {
                 // VM's `unary_op`).
                 let a = self.acc_addr();
                 let w = self.word(a);
-                let n = self.w_is_double(w);
+                let n = self.w_is_num(w);
                 let t = self.tag_of(w);
                 let s = self
                     .b

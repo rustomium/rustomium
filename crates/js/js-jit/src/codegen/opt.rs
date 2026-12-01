@@ -259,9 +259,7 @@ impl<'a> Tx<'a, '_> {
             for r in loads {
                 let a = self.reg_addr(r);
                 let fail = self.cold_block();
-                let is_num = self.is_number(a);
-                self.guard(is_num, fail);
-                let f = self.number(a);
+                let f = self.checked_number(a, fail);
                 let rep = self.plan().rep[r as usize];
                 let v = if rep == Rep::I32 {
                     let (ok, i) = self.f64_to_i32_exact(f);
