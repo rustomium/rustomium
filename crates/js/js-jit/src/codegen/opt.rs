@@ -469,11 +469,12 @@ impl<'a> Tx<'a, '_> {
     /// The Number at address `a` of type `ty` (guarded unless `ty` is a
     /// number type; deopt at `pc`).
     fn mem_num(&mut self, a: V, ty: Ty, pc: usize) -> Num {
-        if !ty.is_num() {
-            let is_num = self.is_number(a);
-            self.guard_deopt(is_num, pc);
-        }
-        let f = self.number(a);
+        let f = if ty.is_num() {
+            self.number(a)
+        } else {
+            let d = self.deopt_block(pc);
+            self.checked_number(a, d)
+        };
         if ty == Ty::I32 {
             let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
             Num { v: i, int: true }
@@ -998,9 +999,7 @@ impl<'a> Tx<'a, '_> {
         let Some(va) = self.named_slot(&o, pc, obj, ic, site_addr, d) else {
             return false;
         };
-        let is_num = self.is_number(va);
-        self.guard(is_num, d);
-        let f = self.number(va);
+        let f = self.checked_number(va, d);
         self.set_acc_num(Num { v: f, int: false });
         self.opt_goto(pc, pc + 1);
         true

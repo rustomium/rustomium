@@ -822,6 +822,24 @@ impl Tx<'_, '_> {
         self.b.ins().load(types::F64, mem(), a, 0)
     }
 
+    /// The Number at `a` as an `f64`, or a jump to `fail`. A double that is
+    /// not a NaN is recognized with a float compare of the loaded value with
+    /// itself (no integer load of a word just stored from a float register:
+    /// store forwarding across register files is slower); NaN-boxed words
+    /// and NaNs take an integer test in a cold block.
+    pub(crate) fn checked_number(&mut self, a: V, fail: Block) -> V {
+        let x = self.number(a);
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, x);
+        let cont = self.b.create_block();
+        let nan = self.cold_block();
+        self.b.ins().brif(ord, cont, &[], nan, &[]);
+        self.b.switch_to_block(nan);
+        let isd = self.is_number(a);
+        self.b.ins().brif(isd, cont, &[], fail, &[]);
+        self.b.switch_to_block(cont);
+        x
+    }
+
     /// Whether word `w` refers to a primitive table entry (a string,
     /// symbol or BigInt).
     fn w_is_prim(&mut self, w: V) -> V {
@@ -1463,12 +1481,8 @@ impl Tx<'_, '_> {
             }
             Insn::JumpIfIntEq { reg, value, target } => {
                 let a = self.reg_addr(reg);
-                let is_num = self.is_number(a);
-                let check = self.b.create_block();
                 let next = self.blocks[pc + 1];
-                self.b.ins().brif(is_num, check, &[], next, &[]);
-                self.b.switch_to_block(check);
-                let f = self.number(a);
+                let f = self.checked_number(a, next);
                 let k = self.b.ins().f64const(f64::from(value));
                 let c = self.b.ins().fcmp(FloatCC::Equal, f, k);
                 self.branch(pc, c, target as usize);
@@ -1592,30 +1606,36 @@ impl Tx<'_, '_> {
         let slow = self.cold_block();
         // Operands: both must be Numbers.
         let la = self.reg_addr(lhs);
-        let mut ok = self.is_number(la);
         let ra = match rhs {
             Rhs::Acc => Some(self.acc_addr()),
             Rhs::Reg(r) => Some(self.reg_addr(r)),
             Rhs::Imm(_) => None,
         };
-        if let Some(ra) = ra {
-            let c = self.is_number(ra);
-            ok = self.b.ins().band(ok, c);
-        }
         let fast = self.b.create_block();
         let is_eq = matches!(
             op,
             BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq
         ) && ra.is_some();
         let generic = if is_eq { self.b.create_block() } else { slow };
-        self.b.ins().brif(ok, fast, &[], generic, &[]);
-        self.b.switch_to_block(fast);
+        // Both non-NaN doubles: one float compare (see
+        // `Tx::checked_number`); otherwise the integer tests.
         let x = self.number(la);
         let y = match (rhs, ra) {
             (Rhs::Imm(i), _) => self.b.ins().f64const(f64::from(i)),
             (_, Some(ra)) => self.number(ra),
             (_, None) => unreachable!("register operand without an address"),
         };
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, y);
+        let nan = self.cold_block();
+        self.b.ins().brif(ord, fast, &[], nan, &[]);
+        self.b.switch_to_block(nan);
+        let mut ok = self.is_number(la);
+        if let Some(ra) = ra {
+            let c = self.is_number(ra);
+            ok = self.b.ins().band(ok, c);
+        }
+        self.b.ins().brif(ok, fast, &[], generic, &[]);
+        self.b.switch_to_block(fast);
         // The accumulator's old value is a Number when it is the right
         // operand, so it can be overwritten without a release.
         let acc_plain = matches!(rhs, Rhs::Acc);
@@ -1753,12 +1773,8 @@ impl Tx<'_, '_> {
         match op {
             UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Plus | UnOp::ToNumeric | UnOp::BitNot => {
                 let a = self.acc_addr();
-                let is_num = self.is_number(a);
-                let fast = self.b.create_block();
                 let slow = self.cold_block();
-                self.b.ins().brif(is_num, fast, &[], slow, &[]);
-                self.b.switch_to_block(fast);
-                let f = self.number(a);
+                let f = self.checked_number(a, slow);
                 let r = match op {
                     UnOp::Inc | UnOp::Dec => {
                         let one = self

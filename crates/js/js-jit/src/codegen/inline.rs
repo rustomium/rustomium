@@ -231,9 +231,7 @@ impl Tx<'_, '_> {
     /// The Number at `a` as an `f64`, or a bail-out at `p`.
     fn inl_num(&mut self, st: &mut Inl, a: V, p: usize) -> V {
         let bail = self.inl_bail(st, p);
-        let is_num = self.is_number(a);
-        self.guard(is_num, bail);
-        self.number(a)
+        self.checked_number(a, bail)
     }
 
     /// The Int32 of `f`, or a bail-out at `p` (values ToInt32 would need
