@@ -329,10 +329,11 @@ impl Vm {
         let with_proto = gen_proto.is_some() || is_ctor;
         let sloppy = is_sloppy_function(&code);
         let name = self.shapes.prims.raw_heap(&Value::String(name));
-        let slots = vec![
-            RawSlot::Data(RawValue::Number(f64::from(length))),
-            RawSlot::Data(name),
-        ];
+        // From the recycled buffers (a dead closure's buffer goes back
+        // there): no allocation for the slots of most closures.
+        let mut slots = self.shapes.bufs.slots.take(2);
+        slots.push(RawSlot::Data(RawValue::Number(f64::from(length))));
+        slots.push(RawSlot::Data(name));
         let mut obj = JsObject::new(
             Some(proto),
             ObjectKind::Function(Box::new(FunctionData {

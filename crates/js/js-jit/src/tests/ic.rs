@@ -589,3 +589,49 @@ for (var i = 0; i < 40; i++) { eq("string index", zero("ab"), "a"); eq("number i
 Number.prototype[0] = "zero"; eq("element on Number.prototype", zero(5), "zero"); delete Number.prototype[0];
 "#);
 }
+
+#[test]
+fn keyed_access_with_string_keys() {
+    ok(r#"
+function get(o, k) { return o[k]; }
+function set(o, k, v) { o[k] = v; }
+var base = { inherited: "base", get acc() { return "getter:" + this.own; } };
+var o = Object.create(base); o.own = 1; o["with space"] = 2;
+var keys = ["own", "inherited", "acc", "with space", "nope", "toString", "length", "0", "1.5", "NaN", "__proto__"];
+var want = [1, "base", "getter:1", 2, undefined, Object.prototype.toString, undefined, undefined, undefined, undefined, base];
+for (var n = 0; n < 30; n++) for (var i = 0; i < keys.length; i++) eq("key " + keys[i], get(o, keys[i]), want[i]);
+// Built at run time (other string objects with the same text).
+for (var i = 0; i < 30; i++) { eq("concatenated", get(o, "inher" + "ited".slice(0)), "base"); eq("from a number", get(o, String(i)), undefined); }
+o[5] = "five"; eq("index-like string reaches the element", get(o, "5"), "five"); eq("and the number", get(o, 5), "five");
+// Receivers and chains the fast path must leave alone.
+function F() {} F.own = 1;
+var arr = [1, 2, 3], ta = new Uint8Array(2), str = new String("ab"), args = (function () { return arguments; })(7, 8);
+var px = new Proxy({ own: "p" }, { get(t, k) { return k === "own" ? "trapped" : undefined; } });
+for (var i = 0; i < 30; i++) {
+  eq("function own", get(F, "own"), 1); eq("function prototype", typeof get(F, "prototype"), "object");
+  eq("function name", get(F, "name"), "F"); eq("function caller", get(F, "caller"), null);
+  eq("array length", get(arr, "length"), 3); eq("array method", get(arr, "push"), Array.prototype.push);
+  eq("typed array length", get(ta, "length"), 2); eq("typed array NaN", get(ta, "NaN"), undefined);
+  eq("string object length", get(str, "length"), 2); eq("string object index", get(str, "1"), "b");
+  eq("arguments length", get(args, "length"), 2); eq("arguments index", get(args, "1"), 8);
+  eq("proxy", get(px, "own"), "trapped"); eq("through a proxy", get(Object.create(px), "own"), "trapped");
+  eq("through a function", get(Object.create(F), "own"), 1); eq("primitive", get("abc", "length"), 3);
+}
+// The world changes between accesses: there is nothing to invalidate.
+base.inherited = "changed"; eq("value changed", get(o, "inherited"), "changed");
+o.inherited = "shadow"; eq("shadowed", get(o, "inherited"), "shadow");
+delete o.inherited; eq("unshadowed", get(o, "inherited"), "changed");
+Object.defineProperty(base, "acc", { value: "data", configurable: true }); eq("accessor to data", get(o, "acc"), "data");
+Object.setPrototypeOf(o, { inherited: "other" }); eq("prototype replaced", get(o, "inherited"), "other");
+Object.setPrototypeOf(o, null); eq("no prototype", get(o, "inherited"), undefined); eq("own stays", get(o, "own"), 1);
+var thrower = { get boom() { throw new TypeError("boom"); } };
+eq("getter throws", thrown(function () { get(Object.create(thrower), "boom"); }), "TypeError");
+eq("nullish receiver", thrown(function () { get(null, "x"); }), "TypeError");
+// Stores with string keys keep their semantics.
+var m = {};
+for (var i = 0; i < 80; i++) { set(m, "k" + i, i); eq("map store", get(m, "k" + i), i); }
+eq("map size", Object.keys(m).length, 80);
+var ro = Object.freeze({ a: 1 }); set(ro, "a", 2); eq("frozen", get(ro, "a"), 1);
+var seen; var st = Object.create({ set s(v) { seen = v; } }); set(st, "s", 9); eq("setter", seen, 9); eq("no own", Object.keys(st).length, 0);
+"#);
+}

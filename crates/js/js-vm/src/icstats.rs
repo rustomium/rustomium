@@ -141,6 +141,10 @@ counters! {
     CallOther => "call_other",
     // Keyed access out of the element fast paths.
     KeyedGetIndex => "keyed_get_index_slow",
+    KeyedGetIndexArguments => "keyed_get_index_arguments",
+    KeyedGetIndexHost => "keyed_get_index_host",
+    KeyedGetIndexString => "keyed_get_index_string",
+    KeyedGetStringFast => "keyed_get_string_fast",
     KeyedGetString => "keyed_get_string",
     KeyedGetOther => "keyed_get_other",
     KeyedSetIndex => "keyed_set_index_slow",
@@ -321,6 +325,9 @@ pub struct IcKnobs {
     /// `OXJS_NATIVE_CALL_FAST=0`: `Call` of a native function takes the
     /// generic path.
     pub native_call: bool,
+    /// `OXJS_IC_KEYED=0`: keyed access with a string key takes the generic
+    /// path.
+    pub keyed: bool,
 }
 
 /// The switches (see [`IcKnobs`]).
@@ -336,6 +343,7 @@ pub fn knobs() -> &'static IcKnobs {
             host: on("OXJS_IC_HOST"),
             native_accessor: on("OXJS_IC_NATIVE_ACCESSOR"),
             native_call: on("OXJS_NATIVE_CALL_FAST"),
+            keyed: on("OXJS_IC_KEYED"),
         }
     })
 }

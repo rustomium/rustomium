@@ -2580,15 +2580,77 @@ impl Vm {
                 ks
             )));
         }
+        if let (Value::Object(obj), Value::String(s)) = (o, k)
+            && let Some(r) = self.get_keyed_string(*obj, s)
+        {
+            return r;
+        }
         let key = self.to_property_key(k)?;
         if icstats::on() {
-            icstats::count(match &key {
-                PropertyKey::Index(_) => C::KeyedGetIndex,
-                PropertyKey::String(_) => C::KeyedGetString,
-                PropertyKey::Symbol(_) => C::KeyedGetOther,
+            icstats::count(match (&key, o) {
+                (PropertyKey::Index(_), Value::Object(r)) => match self.obj(*r).kind {
+                    ObjectKind::Arguments(_) => C::KeyedGetIndexArguments,
+                    ObjectKind::Host(_) => C::KeyedGetIndexHost,
+                    _ => C::KeyedGetIndex,
+                },
+                (PropertyKey::Index(_), Value::String(_)) => C::KeyedGetIndexString,
+                (PropertyKey::Index(_), _) => C::KeyedGetIndex,
+                (PropertyKey::String(_), _) => C::KeyedGetString,
+                (PropertyKey::Symbol(_), _) => C::KeyedGetOther,
             });
         }
         self.get_v(o, &key)
+    }
+
+    /// `o[s]` for a string key that names a property of an ordinary
+    /// object or of its prototype chain of ordinary objects, by plain
+    /// lookups: no key conversion, no descriptor, no dispatch on exotic
+    /// kinds. `None` (nothing done) when the generic `[[Get]]` is needed:
+    /// an array index or other canonical numeric string, or an object on
+    /// the way whose named properties are not ordinary (functions, whose
+    /// `prototype`, `caller` and `arguments` are made on demand, proxies,
+    /// exotic host objects, ...).
+    fn get_keyed_string(&mut self, obj: ObjRef, s: &JsStr) -> Option<JsResult<Value>> {
+        if !icstats::knobs().keyed {
+            return None;
+        }
+        let key = PropertyKey::String(s.clone());
+        if key.canonical_numeric_index().is_some() || s.as_array_index().is_some() {
+            return None;
+        }
+        let mut cur = obj;
+        // (A longer chain is the generic path's to report.)
+        for _ in 0..64 {
+            let ob = self.obj(cur);
+            match &ob.kind {
+                ObjectKind::Ordinary | ObjectKind::Error(_) | ObjectKind::Arguments(_) => {}
+                ObjectKind::Array { .. } if !s.eq_str("length") => {}
+                ObjectKind::Host(h) if h.class.exotic.is_none() => {}
+                _ => return None,
+            }
+            if let Some((_, slot)) = ob.props.get_named_raw(&self.shapes, &key) {
+                if icstats::on() {
+                    icstats::count(C::KeyedGetStringFast);
+                }
+                return Some(match slot {
+                    crate::shape::RawSlot::Data(v) => Ok(self.shapes.prims.val(&v)),
+                    crate::shape::RawSlot::Accessor(p) => match p.getter() {
+                        Some(g) => self.call(&Value::Object(g), Value::Object(obj), &[]),
+                        None => Ok(Value::Undefined),
+                    },
+                });
+            }
+            match ob.proto {
+                Some(p) => cur = p,
+                None => {
+                    if icstats::on() {
+                        icstats::count(C::KeyedGetStringFast);
+                    }
+                    return Some(Ok(Value::Undefined));
+                }
+            }
+        }
+        None
     }
 
     /// `[[Set]]` of index `i` on Array `o` where it creates an element in
