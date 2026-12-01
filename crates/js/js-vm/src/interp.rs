@@ -588,7 +588,7 @@ impl Vm {
                     Insn::LdaTrue => self.acc = RawValue::Bool(true),
                     Insn::LdaFalse => self.acc = RawValue::Bool(false),
                     Insn::LdaHole => self.acc = RawValue::Empty,
-                    Insn::LdaInt(i) => self.acc = RawValue::Number(f64::from(i)),
+                    Insn::LdaInt(i) => self.acc = RawValue::int(i),
                     Insn::LdaConst(i) => match &code.consts[i as usize] {
                         Constant::Number(n) => self.acc = RawValue::Number(*n),
                         Constant::String(s) => {
@@ -680,11 +680,7 @@ impl Vm {
                         }
                     }
                     Insn::Binary { op, lhs } => {
-                        if let (Some(x), Some(y)) = (
-                            self.stack[rb + lhs as usize].as_number(),
-                            self.acc.as_number(),
-                        ) && let Some(v) = number_binary(op, x, y)
-                        {
+                        if let Some(v) = raw_binary(op, self.stack[rb + lhs as usize], self.acc) {
                             // Fuse a comparison with the conditional jump
                             // that usually follows it.
                             if let Some(b) = v.as_bool() {
@@ -722,11 +718,11 @@ impl Vm {
                         }
                     }
                     Insn::BinaryReg { op, lhs, rhs } => {
-                        if let (Some(x), Some(y)) = (
-                            self.stack[rb + lhs as usize].as_number(),
-                            self.stack[rb + rhs as usize].as_number(),
-                        ) && let Some(v) = number_binary(op, x, y)
-                        {
+                        if let Some(v) = raw_binary(
+                            op,
+                            self.stack[rb + lhs as usize],
+                            self.stack[rb + rhs as usize],
+                        ) {
                             if let Some(b) = v.as_bool() {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
@@ -762,8 +758,8 @@ impl Vm {
                     }
                     Insn::BinaryInt { op, lhs, imm } => {
                         let y = f64::from(imm);
-                        if let Some(x) = self.stack[rb + lhs as usize].as_number()
-                            && let Some(v) = number_binary(op, x, y)
+                        if let Some(v) =
+                            raw_binary(op, self.stack[rb + lhs as usize], RawValue::Int32(imm))
                         {
                             if let Some(b) = v.as_bool() {
                                 match insns.get(pc) {
@@ -788,13 +784,22 @@ impl Vm {
                         }
                     }
                     Insn::Unary(op) => {
+                        if let Some(a) = self.acc.as_int32()
+                            && let Some(r) = int_unary(op, a)
+                        {
+                            self.acc = r;
+                            continue;
+                        }
                         if let Some(n) = self.acc.as_number() {
                             let r = match op {
                                 UnOp::Inc => Some(n + 1.0),
                                 UnOp::Dec => Some(n - 1.0),
                                 UnOp::Neg => Some(-n),
                                 UnOp::Plus | UnOp::ToNumeric => Some(n),
-                                UnOp::BitNot => Some(f64::from(!crate::conv::f64_to_int32(n))),
+                                UnOp::BitNot => {
+                                    self.acc = RawValue::int(!crate::conv::f64_to_int32(n));
+                                    continue;
+                                }
                                 // See `unary_op`.
                                 UnOp::ToPropertyKey => Some(n),
                                 _ => None,
@@ -2184,6 +2189,13 @@ impl Vm {
         let hit = if let Some(o) = recv.as_object() {
             let h = site.0[0].get();
             let ob = self.obj(o);
+            // An Array's `length` (always an own data property).
+            if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
+                && let ObjectKind::Array { length, .. } = ob.kind
+            {
+                self.acc = RawValue::uint(length);
+                return Ok(false);
+            }
             let mut hit = None;
             if ob.props.shape() == Some(ic::head_shape(h)) && ic::receiver_ok(h, ob) {
                 hit = self.ic_load_hit(site, ob, h);
@@ -2195,10 +2207,6 @@ impl Vm {
                     .props
                     .slot_raw(ic::head_slot(e))
                     .map(|r| LoadHit::Value(self.shapes.prims.val(&r)));
-            } else if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
-                && let ObjectKind::Array { length, .. } = ob.kind
-            {
-                hit = Some(LoadHit::Value(Value::Number(f64::from(length))));
             }
             if hit.is_none()
                 && let Some(shape) = ob.props.shape()
@@ -2207,6 +2215,9 @@ impl Vm {
                 hit = self.mega_load(site, ob, shape, nm);
             }
             hit
+        } else if let Some(n) = self.ic_prim_length_raw(site, *recv) {
+            self.acc = n;
+            return Ok(false);
         } else {
             let recv = self.shapes.prims.val(recv);
             self.ic_prim_load(site, &recv).map(LoadHit::Value)
@@ -2534,8 +2545,71 @@ impl Vm {
     }
 }
 
+/// A unary operator on an int32 where the result needs no double (`None`
+/// on overflow, for -0 and for the operators left to the double path).
+#[inline(always)]
+fn int_unary(op: UnOp, a: i32) -> Option<RawValue> {
+    Some(match op {
+        UnOp::Inc => RawValue::Int32(a.checked_add(1)?),
+        UnOp::Dec => RawValue::Int32(a.checked_sub(1)?),
+        // -0 and -i32::MIN are not int32s.
+        UnOp::Neg if a != 0 => RawValue::Int32(a.checked_neg()?),
+        UnOp::BitNot => RawValue::Int32(!a),
+        UnOp::Plus | UnOp::ToNumeric | UnOp::ToPropertyKey => RawValue::Int32(a),
+        _ => return None,
+    })
+}
+
+/// Number ⊕ Number on raw operands (int32 words or doubles): two int32
+/// words take integer arithmetic where the result is an int32 (not -0),
+/// anything else [`number_binary`]. `None` if an operand is not a Number
+/// or for the operators that need more than the numeric values.
+#[inline(always)]
+fn raw_binary(op: BinOp, l: RawValue, r: RawValue) -> Option<RawValue> {
+    if let (Some(a), Some(b)) = (l.as_int32(), r.as_int32())
+        && let Some(v) = int_binary(op, a, b)
+    {
+        return Some(v);
+    }
+    number_binary(op, l.as_number()?, r.as_number()?)
+}
+
+/// int32 ⊕ int32 where the result needs no double: `None` on overflow, for
+/// a -0 result and for the operators left to [`number_binary`].
+#[inline(always)]
+fn int_binary(op: BinOp, a: i32, b: i32) -> Option<RawValue> {
+    Some(match op {
+        BinOp::Add => RawValue::Int32(a.checked_add(b)?),
+        BinOp::Sub => RawValue::Int32(a.checked_sub(b)?),
+        BinOp::Mul => {
+            let p = a.checked_mul(b)?;
+            // 0 with a negative operand is -0.
+            if p == 0 && (a | b) < 0 {
+                return None;
+            }
+            RawValue::Int32(p)
+        }
+        // A non-negative dividend: no -0, no overflow.
+        BinOp::Rem if a >= 0 && b > 0 => RawValue::Int32(a % b),
+        BinOp::Lt => RawValue::Bool(a < b),
+        BinOp::Gt => RawValue::Bool(a > b),
+        BinOp::LtEq => RawValue::Bool(a <= b),
+        BinOp::GtEq => RawValue::Bool(a >= b),
+        BinOp::StrictEq | BinOp::Eq => RawValue::Bool(a == b),
+        BinOp::StrictNotEq | BinOp::NotEq => RawValue::Bool(a != b),
+        BinOp::BitAnd => RawValue::Int32(a & b),
+        BinOp::BitOr => RawValue::Int32(a | b),
+        BinOp::BitXor => RawValue::Int32(a ^ b),
+        BinOp::Shl => RawValue::Int32(a.wrapping_shl(b as u32 & 31)),
+        BinOp::Shr => RawValue::Int32(a >> (b as u32 & 31)),
+        BinOp::UShr => RawValue::uint((a as u32) >> (b as u32 & 31)),
+        _ => return None,
+    })
+}
+
 /// Number ⊕ Number for the operators that need no conversion beyond the
-/// numeric values (`None` for the others).
+/// numeric values (`None` for the others). Arithmetic gives doubles, the
+/// bitwise operators int32 words ([`RawValue::int`]).
 #[inline(always)]
 fn number_binary(op: BinOp, x: f64, y: f64) -> Option<RawValue> {
     use crate::conv::{f64_to_int32, f64_to_uint32};
@@ -2551,14 +2625,12 @@ fn number_binary(op: BinOp, x: f64, y: f64) -> Option<RawValue> {
         BinOp::GtEq => RawValue::Bool(x >= y),
         BinOp::StrictEq | BinOp::Eq => RawValue::Bool(x == y),
         BinOp::StrictNotEq | BinOp::NotEq => RawValue::Bool(x != y),
-        BinOp::BitAnd => RawValue::Number(f64::from(f64_to_int32(x) & f64_to_int32(y))),
-        BinOp::BitOr => RawValue::Number(f64::from(f64_to_int32(x) | f64_to_int32(y))),
-        BinOp::BitXor => RawValue::Number(f64::from(f64_to_int32(x) ^ f64_to_int32(y))),
-        BinOp::Shl => RawValue::Number(f64::from(
-            f64_to_int32(x).wrapping_shl(f64_to_uint32(y) & 31),
-        )),
-        BinOp::Shr => RawValue::Number(f64::from(f64_to_int32(x) >> (f64_to_uint32(y) & 31))),
-        BinOp::UShr => RawValue::Number(f64::from(f64_to_uint32(x) >> (f64_to_uint32(y) & 31))),
+        BinOp::BitAnd => RawValue::int(f64_to_int32(x) & f64_to_int32(y)),
+        BinOp::BitOr => RawValue::int(f64_to_int32(x) | f64_to_int32(y)),
+        BinOp::BitXor => RawValue::int(f64_to_int32(x) ^ f64_to_int32(y)),
+        BinOp::Shl => RawValue::int(f64_to_int32(x).wrapping_shl(f64_to_uint32(y) & 31)),
+        BinOp::Shr => RawValue::int(f64_to_int32(x) >> (f64_to_uint32(y) & 31)),
+        BinOp::UShr => RawValue::uint(f64_to_uint32(x) >> (f64_to_uint32(y) & 31)),
         BinOp::Exp | BinOp::InstanceOf | BinOp::In => return None,
     })
 }

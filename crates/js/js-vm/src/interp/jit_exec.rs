@@ -71,7 +71,7 @@ impl Vm {
             Insn::LdaTrue => self.acc = RawValue::Bool(true),
             Insn::LdaFalse => self.acc = RawValue::Bool(false),
             Insn::LdaHole => self.acc = RawValue::Empty,
-            Insn::LdaInt(i) => self.acc = RawValue::Number(f64::from(i)),
+            Insn::LdaInt(i) => self.acc = RawValue::int(i),
             Insn::LdaConst(i) => {
                 let v = self.load_const(fi, i);
                 self.set_acc(&v);
@@ -721,6 +721,10 @@ impl Vm {
     /// (a string's `length`, a method of a primitive's prototype): returns
     /// whether the value is now in the accumulator.
     pub fn jit_prim_hit(&mut self, site: &InlineCache, recv: RawValue) -> bool {
+        if let Some(n) = self.ic_prim_length_raw(site, recv) {
+            self.acc = n;
+            return true;
+        }
         match self.ic_prim_load_raw(site, recv) {
             Some(v) => {
                 self.set_acc(&v);

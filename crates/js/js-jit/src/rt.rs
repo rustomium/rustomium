@@ -1645,7 +1645,7 @@ extern "C" fn h_get_named_fast(
         let h = w[0].get();
         let k = raw.kind(ob);
         let v = if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && k == kind_tags::ARRAY {
-            RawValue::Number(f64::from(raw.array_length(ob)))
+            RawValue::uint(raw.array_length(ob))
         } else {
             // The head, or a polymorphic own-data entry for the shape.
             let h = match raw.shape(ob) {

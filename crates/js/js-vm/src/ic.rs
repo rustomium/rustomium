@@ -344,6 +344,22 @@ impl Vm {
         }
     }
 
+    /// A string's `length` through a `PRIM_LENGTH` site (an int32 word),
+    /// `None` for other sites and receivers.
+    #[inline]
+    pub(crate) fn ic_prim_length_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<RawValue> {
+        if head_kind(ic.0[0].get()) != kind::PRIM_LENGTH {
+            return None;
+        }
+        match recv.unpack() {
+            Raw::String(p) => {
+                let n = self.shapes.prims.str(p).len();
+                Some(u32::try_from(n).map_or(RawValue::Number(n as f64), RawValue::uint))
+            }
+            _ => None,
+        }
+    }
+
     /// [`Vm::ic_prim_load`] for a raw receiver (no decoding).
     #[inline]
     pub(crate) fn ic_prim_load_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<Value> {
