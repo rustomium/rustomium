@@ -265,7 +265,10 @@ pub(crate) struct Engine {
 /// the layout inputs in `key`.
 #[derive(Default)]
 struct ComputedCache {
-    key: Option<LayoutKey>,
+    /// The engine's key and the arena's version: the page's engine keeps
+    /// the values of its frames' elements too, which its own key (its
+    /// document's version) says nothing about.
+    key: Option<(LayoutKey, u64)>,
     /// Serialized values by (node, pseudo, laid out), and whether they
     /// include the custom properties (serialized only once a `--*` name is
     /// asked for: design systems define hundreds).
@@ -2019,7 +2022,8 @@ impl Engine {
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
         let slot = (node, pseudo_slot, laid_out);
         let custom = name.starts_with("--");
-        if self.computed_cache.key == Some(key)
+        let cache_key = (key, dom.version());
+        if self.computed_cache.key == Some(cache_key)
             && let Some((map, with_custom)) = self.computed_cache.entries.get(&slot)
             && (*with_custom || !custom)
         {
@@ -2030,8 +2034,8 @@ impl Engine {
             .into_iter()
             .collect();
         let value = map.get(name).cloned();
-        if self.computed_cache.key != Some(key) {
-            self.computed_cache.key = Some(key);
+        if self.computed_cache.key != Some(cache_key) {
+            self.computed_cache.key = Some(cache_key);
             self.computed_cache.entries.clear();
         }
         self.computed_cache.entries.insert(slot, (map, custom));

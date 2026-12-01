@@ -466,3 +466,40 @@ fn one_arena_many_changes_elsewhere_keep_the_page_incremental() {
     // A reuse check ran and kept the layout: the change log reached back.
     assert_eq!(p.work(), (outer.0 + 1, outer.1, outer.2 + 1));
 }
+
+#[test]
+fn computed_values_of_frame_elements_follow_the_frame() {
+    // The page's engine keeps serialized computed values of its frames'
+    // elements too: they change with the frame's document, not with the
+    // page's.
+    let (mut p, doc) = outer_and_inner();
+    let (a, b) = (p.id_in(doc, "a"), p.id_in(doc, "b"));
+    let value = |p: &mut Page, n: NodeId, name: &str, layout: bool| {
+        p.engine
+            .computed_style_property(&p.dom, p.document, n, None, name, layout)
+    };
+    assert_eq!(value(&mut p, a, "height", true).as_deref(), Some("20px"));
+    assert_eq!(value(&mut p, b, "width", true).as_deref(), Some("200px"));
+    assert_eq!(value(&mut p, a, "display", false).as_deref(), Some("block"));
+    let outer = p.work();
+    p.dom
+        .set_attribute(a, "style", "height: 31px; display: flex");
+    assert_eq!(value(&mut p, a, "height", true).as_deref(), Some("31px"));
+    assert_eq!(value(&mut p, a, "display", false).as_deref(), Some("flex"));
+    // A rule of the frame's own sheet starts to match.
+    let style = p.dom.create_html_element(doc, "style");
+    let text = p.dom.create_text(doc, ".w { width: 77px !important }");
+    p.dom.append_child(style, text).expect("append");
+    let body = p.dom.parent(a).expect("body");
+    p.dom.append_child(body, style).expect("append");
+    assert_eq!(value(&mut p, b, "width", true).as_deref(), Some("200px"));
+    p.dom.set_attribute(b, "class", "w");
+    assert_eq!(value(&mut p, b, "width", true).as_deref(), Some("77px"));
+    assert_eq!(value(&mut p, b, "width", false).as_deref(), Some("77px"));
+    assert_eq!(p.work(), outer, "the page did nothing");
+    // The page resizes the frame: percentages in the frame follow.
+    p.dom.remove_attribute(b, "class");
+    let f = p.id("f");
+    p.dom.set_attribute(f, "style", "width: 100px");
+    assert_eq!(value(&mut p, b, "width", true).as_deref(), Some("50px"));
+}
