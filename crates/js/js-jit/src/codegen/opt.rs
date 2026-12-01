@@ -19,7 +19,9 @@
 //! a loop header).
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, JumpTableData, Value as V, types};
+use cranelift_codegen::ir::{
+    Block, BlockArg, InstBuilder, JumpTableData, MemFlagsData, Value as V, types,
+};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::value::raw_layout as L;
@@ -297,7 +299,7 @@ impl<'a> Tx<'a, '_> {
         let bits = self
             .b
             .ins()
-            .bitcast(types::I64, cranelift_codegen::ir::MemFlagsData::new(), f);
+            .bitcast(types::I64, MemFlagsData::new(), f);
         let neg_zero = self.b.ins().icmp_imm_s(IntCC::Equal, bits, i64::MIN);
         let not_nz = self.b.ins().bxor_imm_s(neg_zero, 1);
         let ok = self.b.ins().band(same, not_nz);
@@ -334,16 +336,15 @@ impl<'a> Tx<'a, '_> {
             return;
         };
         let v = self.b.use_var(var);
-        let f = if self.plan().rep[r as usize] == Rep::I32 {
-            self.b.ins().fcvt_from_sint(types::F64, v)
-        } else {
-            v
-        };
         let a = match base {
             Some(b) => self.b.ins().iadd_imm_s(b, i64::from(r) * L::SIZE as i64),
             None => self.reg_addr(r),
         };
-        self.store_number(a, f);
+        if self.plan().rep[r as usize] == Rep::I32 {
+            self.store_int(a, v);
+        } else {
+            self.store_number(a, v);
+        }
     }
 
     /// Writes unboxed register `r` back to the frame.
@@ -379,8 +380,7 @@ impl<'a> Tx<'a, '_> {
             Acc::Mem => {}
             Acc::I32 => {
                 let v = self.b.use_var(self.o().acc_i32);
-                let f = self.b.ins().fcvt_from_sint(types::F64, v);
-                self.store_number(a, f);
+                self.store_int(a, v);
             }
             Acc::F64 => {
                 let v = self.b.use_var(self.o().acc_f64);
@@ -442,6 +442,16 @@ impl<'a> Tx<'a, '_> {
 
     // ---------------------------------------------------------- numbers
 
+    /// Stores number `n` into raw storage at `a` (an int32 word if it is
+    /// an int32).
+    fn store_num(&mut self, a: V, n: Num) {
+        if n.int {
+            self.store_int(a, n.v);
+        } else {
+            self.store_number(a, n.v);
+        }
+    }
+
     fn num_f64(&mut self, n: Num) -> V {
         if n.int {
             self.b.ins().fcvt_from_sint(types::F64, n.v)
@@ -477,18 +487,33 @@ impl<'a> Tx<'a, '_> {
     /// The Number at address `a` of type `ty` (guarded unless `ty` is a
     /// number type; deopt at `pc`).
     fn mem_num(&mut self, a: V, ty: Ty, pc: usize) -> Num {
+        if ty == Ty::I32 {
+            // An int32 (a double or an int32 word): the low word of an int32
+            // word, else the double converted.
+            let w = self.word(a);
+            let int = self.w_is_int32(w);
+            let done = self.b.create_block();
+            let r = self.b.append_block_param(done, types::I32);
+            let ib = self.b.create_block();
+            let db = self.b.create_block();
+            self.b.ins().brif(int, ib, &[], db, &[]);
+            self.b.switch_to_block(ib);
+            let i = self.b.ins().ireduce(types::I32, w);
+            self.b.ins().jump(done, &[BlockArg::Value(i)]);
+            self.b.switch_to_block(db);
+            let f = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
+            let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
+            self.b.ins().jump(done, &[BlockArg::Value(i)]);
+            self.b.switch_to_block(done);
+            return Num { v: r, int: true };
+        }
         let f = if ty.is_num() {
             self.number(a)
         } else {
             let d = self.deopt_block(pc);
             self.checked_number(a, d)
         };
-        if ty == Ty::I32 {
-            let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
-            Num { v: i, int: true }
-        } else {
-            Num { v: f, int: false }
-        }
+        Num { v: f, int: false }
     }
 
     /// The accumulator as a number (before instruction `pc`).
@@ -832,8 +857,7 @@ impl<'a> Tx<'a, '_> {
                     match self.o().acc {
                         Acc::I32 | Acc::F64 => {
                             let n = self.acc_num(pc);
-                            let f = self.num_f64(n);
-                            self.store_number(a, f);
+                            self.store_num(a, n);
                         }
                         Acc::Bool => {
                             let v = self.b.use_var(self.o().acc_b);
@@ -856,9 +880,8 @@ impl<'a> Tx<'a, '_> {
                     if self.plan().unboxed(src) {
                         // Box into the destination's slot.
                         let n = self.reg_num(src, pc);
-                        let f = self.num_f64(n);
                         let a = self.reg_addr(dst);
-                        self.store_number(a, f);
+                        self.store_num(a, n);
                         self.opt_goto(pc, pc + 1);
                         return true;
                     }
@@ -1233,8 +1256,7 @@ impl<'a> Tx<'a, '_> {
         let ra = self.reg_addr(obj);
         let va = self.own_data_slot(&o, ra, site, miss, None);
         let x = self.acc_num(pc);
-        let f = self.num_f64(x);
-        self.store_number_raw(va, f);
+        self.store_num(va, x);
         self.opt_goto(pc, pc + 1);
         self.b.switch_to_block(miss);
         self.slow_generic_keeping(&o, pc, true);
@@ -1547,8 +1569,7 @@ impl<'a> Tx<'a, '_> {
             let e = self.dense_element(&o, ob, i, miss);
             if unboxed_acc {
                 let x = self.acc_num(pc);
-                let f = self.num_f64(x);
-                self.store_number_raw(e, f);
+                self.store_num(e, x);
             } else {
                 let acc = self.acc_addr();
                 self.copy_raw_out(e, acc);

@@ -823,6 +823,70 @@ impl Tx<'_, '_> {
         self.b.ins().fcvt_from_sint(types::F64, i)
     }
 
+    /// The int32 word of `i` (an `i32`).
+    pub(crate) fn int32_word(&mut self, i: V) -> V {
+        let w = self.b.ins().uextend(types::I64, i);
+        self.b
+            .ins()
+            .bor_imm_s(w, (L::TAG_INT32 << L::TAG_SHIFT) as i64)
+    }
+
+    /// Stores the Number `i` (an `i32`): an int32 word, or a double while
+    /// int32 words are disabled (`oxide_js_vm::value::int32_words`).
+    pub(crate) fn store_int(&mut self, a: V, i: V) {
+        if oxide_js_vm::value::int32_words() {
+            let w = self.int32_word(i);
+            self.store_word0(a, w);
+        } else {
+            let f = self.b.ins().fcvt_from_sint(types::F64, i);
+            self.store_number_raw(a, f);
+        }
+    }
+
+    /// Stores the Number `u` (an `i32` read as unsigned): an int32 word if
+    /// it fits, else a double.
+    pub(crate) fn store_uint(&mut self, a: V, u: V) {
+        if oxide_js_vm::value::int32_words() {
+            let fits = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, u, 0);
+            let w = self.int32_word(u);
+            let f = self.b.ins().fcvt_from_uint(types::F64, u);
+            let d = self.b.ins().bitcast(types::I64, MemFlagsData::new(), f);
+            let w = self.b.ins().select(fits, w, d);
+            self.store_word0(a, w);
+        } else {
+            let f = self.b.ins().fcvt_from_uint(types::F64, u);
+            self.store_number_raw(a, f);
+        }
+    }
+
+    /// `x op y` on int32s (`Add`, `Sub`, `Mul`) as an `i32` and whether it
+    /// is exact (no overflow, not -0).
+    pub(crate) fn int_arith(&mut self, op: BinOp, x: V, y: V) -> (V, V) {
+        let a = self.b.ins().sextend(types::I64, x);
+        let b = self.b.ins().sextend(types::I64, y);
+        let w = match op {
+            BinOp::Add => self.b.ins().iadd(a, b),
+            BinOp::Sub => self.b.ins().isub(a, b),
+            _ => self.b.ins().imul(a, b),
+        };
+        let n = self.b.ins().ireduce(types::I32, w);
+        let back = self.b.ins().sextend(types::I64, n);
+        let mut ok = self.b.ins().icmp(IntCC::Equal, back, w);
+        if op == BinOp::Mul {
+            // 0 with a negative operand is -0.
+            let zero = self.b.ins().icmp_imm_s(IntCC::Equal, n, 0);
+            let or = self.b.ins().bor(x, y);
+            let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, or, 0);
+            let bad = self.b.ins().band(zero, neg);
+            let good = self.b.ins().bxor_imm_s(bad, 1);
+            ok = self.b.ins().band(ok, good);
+        }
+        (n, ok)
+    }
+
     /// Whether word `w` is `undefined` or `null`.
     fn w_is_nullish(&mut self, w: V) -> V {
         let x = self.b.ins().band_imm_s(w, !1);
@@ -1440,6 +1504,9 @@ impl Tx<'_, '_> {
                 self.store_bool(a, v, false);
                 self.next(pc);
             }
+            Insn::LdaInt(i) if oxide_js_vm::value::int32_words() => {
+                self.load_tag(pc, RawValue::Int32(i).bits());
+            }
             Insn::LdaInt(i) => self.load_number(pc, f64::from(i)),
             Insn::LdaConst(c) => match self.code.consts.get(c as usize) {
                 Some(ConstKind::Number(n)) => self.load_number(pc, *n),
@@ -1709,6 +1776,59 @@ impl Tx<'_, '_> {
             &[],
         );
         self.b.switch_to_block(nan);
+        let int_op = matches!(
+            op,
+            BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr
+        );
+        if int_op && oxide_js_vm::value::int32_words() {
+            // Two int32 words: integer arithmetic, an int32 word result
+            // unless it overflows (or is -0).
+            let wl = self.word(la);
+            let mut both = self.w_is_int32(wl);
+            let wr = ra.map(|ra| self.word(ra));
+            if let Some(wr) = wr {
+                let c = self.w_is_int32(wr);
+                both = self.b.ins().band(both, c);
+            }
+            let ib = self.cold_block();
+            let conv = self.cold_block();
+            self.b.ins().brif(both, ib, &[], conv, &[]);
+            self.b.switch_to_block(ib);
+            let a = self.b.ins().ireduce(types::I32, wl);
+            let b = match (rhs, wr) {
+                (Rhs::Imm(i), _) => self.iconst32(i64::from(i)),
+                (_, Some(wr)) => self.b.ins().ireduce(types::I32, wr),
+                (_, None) => unreachable!("register operand without a word"),
+            };
+            let (n, ok) = match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => self.int_arith(op, a, b),
+                _ => {
+                    // Cranelift masks shift amounts by the type width.
+                    let n = match op {
+                        BinOp::BitAnd => self.b.ins().band(a, b),
+                        BinOp::BitOr => self.b.ins().bor(a, b),
+                        BinOp::BitXor => self.b.ins().bxor(a, b),
+                        BinOp::Shl => self.b.ins().ishl(a, b),
+                        _ => self.b.ins().sshr(a, b),
+                    };
+                    (n, self.b.ins().iconst(types::I8, 1))
+                }
+            };
+            let store = self.cold_block();
+            self.b.ins().brif(ok, store, &[], conv, &[]);
+            self.b.switch_to_block(store);
+            let acc = self.acc_addr();
+            self.store_int(acc, n);
+            self.next(pc);
+            self.b.switch_to_block(conv);
+        }
         let x1 = self.checked_number(la, generic);
         let y1 = match ra {
             Some(ra) => self.checked_number(ra, generic),
@@ -1765,18 +1885,23 @@ impl Tx<'_, '_> {
                 BinOp::Div => Some(self.b.ins().fdiv(x, y)),
                 _ => None,
             };
-            let r = match r {
-                Some(r) => r,
-                None => match op {
-                    BinOp::Rem => self.int_rem(x, y, slow),
-                    _ => self.int_op(op, x, y, rhs, slow),
-                },
-            };
             let acc = self.acc_addr();
-            if acc_plain {
-                self.store_number_raw(acc, r);
-            } else {
-                self.store_number(acc, r);
+            match r {
+                Some(r) if acc_plain => self.store_number_raw(acc, r),
+                Some(r) => self.store_number(acc, r),
+                None => {
+                    // Integer results: int32 words.
+                    let (i, unsigned) = match op {
+                        BinOp::Rem => (self.int_rem(x, y, slow), false),
+                        _ => self.int_op(op, x, y, rhs, slow),
+                    };
+                    let acc = self.acc_addr();
+                    if unsigned {
+                        self.store_uint(acc, i);
+                    } else {
+                        self.store_int(acc, i);
+                    }
+                }
             }
             self.next(pc);
         }
@@ -1793,8 +1918,8 @@ impl Tx<'_, '_> {
         self.exec(pc);
     }
 
-    /// `x % y` for a non-negative int32 `x` (not -0) and a positive int32
-    /// `y`; other operands go to `slow`.
+    /// `x % y` (an `i32`) for a non-negative int32 `x` (not -0) and a
+    /// positive int32 `y`; other operands go to `slow`.
     fn int_rem(&mut self, x: V, y: V, slow: Block) -> V {
         let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
         let xb = self.b.ins().fcvt_from_sint(types::F64, xi);
@@ -1816,13 +1941,14 @@ impl Tx<'_, '_> {
         let go = self.b.create_block();
         self.b.ins().brif(ok, go, &[], slow, &[]);
         self.b.switch_to_block(go);
-        let r = self.b.ins().urem(xi, yi);
-        self.b.ins().fcvt_from_uint(types::F64, r)
+        // Non-negative: an int32.
+        self.b.ins().urem(xi, yi)
     }
 
     /// Bitwise operators and shifts on operands of magnitude < 2^63 (whose
-    /// ToInt32 is a truncating conversion); others go to `slow`.
-    fn int_op(&mut self, op: BinOp, x: V, y: V, rhs: Rhs, slow: Block) -> V {
+    /// ToInt32 is a truncating conversion); others go to `slow`. The result
+    /// is an `i32` and whether to read it as unsigned (`>>>`).
+    fn int_op(&mut self, op: BinOp, x: V, y: V, rhs: Rhs, slow: Block) -> (V, bool) {
         let mut ok = self.int_convertible(x);
         if !matches!(rhs, Rhs::Imm(_)) {
             let c = self.int_convertible(y);
@@ -1846,11 +1972,33 @@ impl Tx<'_, '_> {
             BinOp::UShr => (self.b.ins().ushr(xi, yi), true),
             _ => unreachable!("not an integer operator: {op:?}"),
         };
-        if unsigned {
-            self.b.ins().fcvt_from_uint(types::F64, r)
-        } else {
-            self.b.ins().fcvt_from_sint(types::F64, r)
-        }
+        (r, unsigned)
+    }
+
+    /// `++` / `--` of an int32 word in the accumulator at `a`: the int32
+    /// word result (to the next instruction) unless it overflows; other
+    /// values continue in a new block.
+    fn int_inc_dec(&mut self, pc: usize, op: UnOp, a: V) {
+        let w = self.word(a);
+        let int = self.w_is_int32(w);
+        let ib = self.b.create_block();
+        let other = self.b.create_block();
+        self.b.ins().brif(int, ib, &[], other, &[]);
+        self.b.switch_to_block(ib);
+        let i = self.b.ins().ireduce(types::I32, w);
+        let lim = if op == UnOp::Inc { i32::MAX } else { i32::MIN };
+        let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, i, i64::from(lim));
+        let store = self.b.create_block();
+        self.b.ins().brif(ok, store, &[], other, &[]);
+        self.b.switch_to_block(store);
+        let n = self
+            .b
+            .ins()
+            .iadd_imm_s(i, if op == UnOp::Inc { 1 } else { -1 });
+        let w = self.int32_word(n);
+        self.store_word0(a, w);
+        self.next(pc);
+        self.b.switch_to_block(other);
     }
 
     fn unary(&mut self, pc: usize, op: UnOp) {
@@ -1858,6 +2006,9 @@ impl Tx<'_, '_> {
             UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Plus | UnOp::ToNumeric | UnOp::BitNot => {
                 let a = self.acc_addr();
                 let slow = self.cold_block();
+                if matches!(op, UnOp::Inc | UnOp::Dec) && oxide_js_vm::value::int32_words() {
+                    self.int_inc_dec(pc, op, a);
+                }
                 let f = self.checked_number(a, slow);
                 let r = match op {
                     UnOp::Inc | UnOp::Dec => {
@@ -1875,7 +2026,8 @@ impl Tx<'_, '_> {
                         self.b.switch_to_block(go);
                         let i = self.emit_to_int32(f);
                         let n = self.b.ins().bnot(i);
-                        Some(self.b.ins().fcvt_from_sint(types::F64, n))
+                        self.store_int(a, n);
+                        None
                     }
                     _ => None,
                 };

@@ -1724,3 +1724,102 @@ fn opt_known_shape_across_branches_and_slow_paths() {
     assert_eq!(got, r);
     assert!(st.1 > 0, "no deopt: {st:?}");
 }
+
+/// `check`, and the same result with int32 words disabled (every Number a
+/// double; see `oxide_js_vm::value::int32_words`).
+fn check_int32(src: &str) -> String {
+    oxide_js_vm::value::set_int32_words(false);
+    let off = eval(&mut new_vm(), src);
+    let (forced_off, _) = eval_opt(src, 0, 0);
+    oxide_js_vm::value::set_int32_words(true);
+    let (r, _) = check(src);
+    assert_eq!(r, off, "int32 words on / off, script:\n{src}");
+    assert_eq!(r, forced_off, "int32 words on / forced off, script:\n{src}");
+    r
+}
+
+/// Prelude of the int32 tests: `h` shows -0.
+const H: &str = "function h(v) { return typeof v === 'number' && v === 0 && 1 / v < 0 ? '-0' : String(v); } ";
+
+#[test]
+fn int32_negative_zero_and_equalities() {
+    let r = check_int32(&format!(
+        "{H} function f(i) {{ var z = i - i, one = (i | 1) & 1, onef = 0.25 * 4, nz = (i & 0) * -1; \
+           return [h(z), h(nz), h(-z), h(z * -1), h(-5 % 5), h(-2147483648 % -1), h(0 / -3), \
+             one === onef, one == onef, Object.is(one, onef), one !== onef, z === nz, Object.is(z, nz), \
+             Object.is(-z, -0), one == '1', z == false, z == null, typeof one, !z, !!one].join(); }} \
+         var out = []; for (var i = 0; i < 40; i++) out.push(f(i)); out[0] + '|' + (out.join() === Array(41).join(out[0] + ',').slice(0, -1))"
+    ));
+    assert_eq!(
+        r,
+        "string 0,-0,-0,-0,-0,-0,-0,true,true,true,false,true,false,true,true,true,false,number,true,true|true"
+    );
+}
+
+#[test]
+fn int32_overflow_boundaries() {
+    let r = check_int32(&format!(
+        "{H} function f(k) {{ var mx = 2147483647 + k, mn = -2147483648 + k, p = mx, q = mn; p++; q--; \
+           return [h(mx + 1), h(mn - 1), h(mn * -1), h(-mn), h(mn / -1), h(mx * 2), h(p), h(q), \
+             h(1 << 31), h((1 << 31) >>> 0), h(-1 >>> 0), h(~mx), h(~mn), h(mx + 1 | 0), h(mn % 2), h(-mx - 1)].join(); }} \
+         var out = []; for (var i = 0; i < 40; i++) out.push(f(i & 0)); out[39]"
+    ));
+    assert_eq!(
+        r,
+        "string 2147483648,-2147483649,2147483648,2147483648,2147483648,4294967294,2147483648,-2147483649,\
+         -2147483648,2147483648,4294967295,-2147483648,2147483647,-2147483648,-0,-2147483648"
+    );
+}
+
+#[test]
+fn int32_map_set_keys() {
+    let r = check_int32(&format!(
+        "{H} function f(i) {{ var one = (i | 1) & 1, onef = 0.25 * 4, z = i - i, nz = (i & 0) * -1; \
+           var m = new Map(); m.set(one, 'int'); m.set(onef, 'double'); m.set(z, 'zero'); m.set(nz, 'negzero'); \
+           var s = new Set([one, onef, z, nz, i | 0, i * 1.0, (i << 1) >> 1]); \
+           return [m.size, m.get(1), m.get(-0), [...m.keys()].map(h).join('/'), s.size, s.has(i + 0.5 - 0.5), \
+             h([...new Set([nz])][0]), [one].includes(onef), [nz].includes(z), [z].indexOf(nz), [onef].indexOf(one)].join(); }} \
+         var out = []; for (var i = 0; i < 40; i++) out.push(f(i)); out[0] + '|' + out[7]"
+    ));
+    assert_eq!(
+        r,
+        "string 2,double,negzero,1/0,2,true,0,true,true,0,0|2,double,negzero,1/0,3,true,0,true,true,0,0"
+    );
+}
+
+#[test]
+fn int32_array_and_typed_array_indices() {
+    let r = check_int32(
+        "function f(i) { var one = (i | 1) & 1, onef = 0.25 * 4, z = i - i, nz = (i & 0) * -1; \
+           var arr = [10, 20, 30, 40], o = {}; \
+           o[i & 3] = 'a'; o[(i & 3) * 1.0] = 'b'; o[nz] = 'c'; o[one] = 'd'; \
+           var r = [arr[one], arr[onef], arr[z], arr[nz], Object.keys(o).join('/'), (one in arr), (onef in arr)]; \
+           arr[one] = 'x'; arr[onef + 1] = 'y'; arr[arr.length] = 'z'; r.push(arr.join('/'), arr.length, arr.length - 5); \
+           var ta = new Int8Array(4), u8 = new Uint8ClampedArray(4), f64 = new Float64Array(2), u32 = new Uint32Array(2); \
+           ta[i & 3] = i * 50 | 0; ta[one] = 300; ta[z] = -129; u8[one] = 300; u8[z] = -5; u8[2] = 1.5; u8[3] = 2.5; \
+           f64[z] = nz; f64[one] = 2147483647 + z; u32[0] = -1; u32[1] = -2147483648; \
+           r.push(ta.join(), u8.join(), 1 / f64[0], f64[1], u32.join(), u32[0] | 0, 'abc'.length + one, [1, 2].length * -0); \
+           return r.join(); } \
+         var out = []; for (var i = 0; i < 40; i++) out.push(f(i)); out[0] + '|' + out[39]",
+    );
+    assert_eq!(
+        r,
+        "string 20,20,10,10,0/1,true,true,10/x/y/40/z,5,0,127,44,0,0,0,255,2,2,-Infinity,2147483647,4294967295,2147483648,-1,4,0\
+         |20,20,10,10,0/1/3,true,true,10/x/y/40/z,5,0,127,44,0,-98,0,255,2,2,-Infinity,2147483647,4294967295,2147483648,-1,4,0"
+    );
+}
+
+#[test]
+fn int32_json_and_to_string() {
+    let r = check_int32(&format!(
+        "{H} function f(i) {{ var one = (i | 1) & 1, nz = (i & 0) * -1, mn = -2147483648 + (i & 0); \
+           return [JSON.stringify({{ a: one, b: nz, c: [i - i, mn, i >> 1] }}), String(one), String(nz), nz + '', \
+             (i | 0).toString(2), mn.toString(16), one.toFixed(2), (i - i).toPrecision(3), (i >>> 0).toExponential(1), \
+             JSON.parse('[1,-0,1.0]').map(h).join('/'), `${{one}}`, one + 'x', [one, nz].join('/')].join(); }} \
+         var out = []; for (var i = 0; i < 40; i++) out.push(f(i)); out[5]"
+    ));
+    assert_eq!(
+        r,
+        "string {\"a\":1,\"b\":0,\"c\":[0,-2147483648,2]},1,0,0,101,-80000000,1.00,0.00,5.0e+0,1/-0/1,1,1x,1/0"
+    );
+}
