@@ -126,6 +126,37 @@ impl<E> VecPool<E> {
         self.give(std::mem::replace(v, new));
     }
 
+    /// [`VecPool::reserve`] for a buffer expected to reach `hint` elements
+    /// in the end (the named slots of an object growing along a shape
+    /// chain of that many properties): room for `hint` instead of the next
+    /// doubling when that is not much more than what is needed now, so an
+    /// object literal of six properties gets one buffer of six slots
+    /// instead of one of four and then one of eight. The hint is a guess
+    /// (other objects may have made the chain longer than this object will
+    /// get), so it never asks for more than twice the need or eight
+    /// elements, whichever is larger.
+    #[inline]
+    pub(crate) fn reserve_toward(&mut self, v: &mut Vec<E>, extra: usize, hint: usize) {
+        let need = v.len() + extra;
+        if need <= v.capacity() {
+            return;
+        }
+        self.grow_toward(v, need, hint);
+    }
+
+    #[cold]
+    fn grow_toward(&mut self, v: &mut Vec<E>, need: usize, hint: usize) {
+        let doubled = need.max(v.capacity() * 2).max(4);
+        let want = if hint > 4 && hint >= need {
+            hint.min((need * 2).max(8))
+        } else {
+            doubled
+        };
+        let mut new = self.take(want);
+        new.append(v);
+        self.give(std::mem::replace(v, new));
+    }
+
     /// Takes back a buffer: drops its elements and keeps it if its capacity
     /// is a class and the budget allows, else frees it.
     #[inline]

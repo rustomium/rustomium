@@ -272,6 +272,16 @@ impl Shapes {
         &self.chains[sh.chain as usize].props[..sh.len as usize]
     }
 
+    /// The number of properties of the longest shape on the transition
+    /// chain of `shape`: how many named slots objects that got this shape
+    /// have grown to so far (a hint for sizing slot buffers).
+    #[inline]
+    fn chain_len(&self, shape: ShapeId) -> usize {
+        self.chains[self.shapes[shape as usize].chain as usize]
+            .props
+            .len()
+    }
+
     /// Slot of `key` in shape `shape`.
     #[inline]
     fn find(&self, shape: ShapeId, key: &PropertyKey) -> Option<u32> {
@@ -823,7 +833,8 @@ impl PropertyMap {
                 {
                     let ns = shapes.transition(*shape, &key, a);
                     *shape = ns;
-                    shapes.bufs.slots.reserve(slots, 1);
+                    let hint = shapes.chain_len(ns);
+                    shapes.bufs.slots.reserve_toward(slots, 1, hint);
                     slots.push(slot);
                     return;
                 }
@@ -1160,7 +1171,8 @@ impl PropertyMap {
         match &mut self.named {
             Named::Shaped { shape, slots } if *shape == from => {
                 *shape = to;
-                shapes.bufs.slots.reserve(slots, 1);
+                let hint = shapes.chain_len(to);
+                shapes.bufs.slots.reserve_toward(slots, 1, hint);
                 let slot = match slot {
                     Slot::Data(v) => RawSlot::Data(shapes.prims.raw_heap(&v)),
                     Slot::Accessor(g, s) => RawSlot::Accessor(AccessorPair::new(g, s)),
@@ -1176,8 +1188,9 @@ impl PropertyMap {
     /// recycled buffers), for code that appends slots itself (the baseline
     /// JIT's property-add fast path).
     pub fn reserve_named_slot(&mut self, shapes: &mut Shapes) {
-        if let Named::Shaped { slots, .. } = &mut self.named {
-            shapes.bufs.slots.reserve(slots, 1);
+        if let Named::Shaped { shape, slots } = &mut self.named {
+            let hint = shapes.chain_len(*shape);
+            shapes.bufs.slots.reserve_toward(slots, 1, hint);
         }
     }
 
