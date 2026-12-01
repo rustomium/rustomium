@@ -16,7 +16,7 @@
 //!
 //! | Kind | [`Level`] | Windows | Linux | macOS |
 //! |---|---|---|---|---|
-//! | Renderer | Strict | restricted token (restricting SID `Users`, user and groups deny-only), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home reads |
+//! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home or font directory reads |
 //! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
 //! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
 //! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | as Medium |
