@@ -225,7 +225,17 @@ pub struct Shapes {
     /// The primitive table (kept here so that every property map access
     /// can decode and encode raw slots; `docs/design-optjit.md` §16).
     pub(crate) prims: crate::prims::Prims,
+    /// The last dictionary layout version handed out (see
+    /// [`PropertyMap::ic_guard_assign`]).
+    dict_versions: std::cell::Cell<u32>,
 }
+
+/// Bit 31 of an inline-cache guard word: the word is a dictionary layout
+/// version, not a shape id (see [`PropertyMap::ic_guard`]).
+pub const DICT_GUARD: u32 = 0x8000_0000;
+
+/// Dictionary positions an inline cache can hold (16 bits of a site head).
+const MAX_IC_DICT_SLOT: usize = 0xFFFF;
 
 impl std::fmt::Debug for Shapes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -249,6 +259,7 @@ impl Default for Shapes {
             named_store: std::cell::Cell::new(false),
             bufs: crate::pool::Bufs::default(),
             prims: Default::default(),
+            dict_versions: std::cell::Cell::new(0),
         }
     }
 }
@@ -319,6 +330,9 @@ impl Shapes {
             (self.chains.len() - 1) as u32
         };
         let id = self.shapes.len() as ShapeId;
+        // Shape ids stay below `DICT_GUARD` (a shape takes far more than
+        // two bytes, so the table cannot get there).
+        assert!(id < DICT_GUARD, "shape table overflow");
         self.shapes.push(Shape {
             chain,
             len: len + 1,
@@ -401,12 +415,20 @@ struct Dict {
     /// positions), and when an entry is removed or changes its attributes
     /// or kind (compiled code reads an entry guarded by the epoch alone).
     epoch: u32,
+    /// The layout version inline caches guard on (see
+    /// [`PropertyMap::ic_guard`]): a number no other dictionary layout of
+    /// the VM has, given out when a cache first needs one, or 0 (none).
+    /// Reset by every change of the layout: a key added or removed, an
+    /// entry's attributes or kind (data / accessor) changed, positions
+    /// moved. Writing the value of a data entry keeps it.
+    version: std::cell::Cell<u32>,
 }
 
 impl Dict {
     fn compact(&mut self) {
         if self.entries.len() > 16 && self.index.len() * 2 < self.entries.len() {
             self.entries.retain(Option::is_some);
+            self.version.set(0);
             self.epoch = self.epoch.wrapping_add(1);
             self.index.clear();
             for (i, e) in self.entries.iter().enumerate() {
@@ -817,10 +839,12 @@ impl PropertyMap {
                         if *old == a && matches!(slot, RawSlot::Data(_)));
                     if !same {
                         d.epoch = d.epoch.wrapping_add(1);
+                        d.version.set(0);
                     }
                     d.entries[i] = Some((key, a, slot));
                 }
                 None => {
+                    d.version.set(0);
                     d.index.insert(key.clone(), d.entries.len());
                     d.entries.push(Some((key, a, slot)));
                 }
@@ -862,6 +886,12 @@ impl PropertyMap {
             Named::Shaped { slots, .. } => slots[i] = r,
             Named::Dict(d) => {
                 if let Some((_, _, s)) = &mut d.entries[i] {
+                    if !matches!(s, RawSlot::Data(_)) {
+                        // Not a value write (callers pass data properties;
+                        // kept exact for the caches all the same).
+                        d.version.set(0);
+                        d.epoch = d.epoch.wrapping_add(1);
+                    }
                     *s = r;
                 }
             }
@@ -898,6 +928,7 @@ impl PropertyMap {
             && let Some(i) = d.index.remove(key)
         {
             d.entries[i] = None;
+            d.version.set(0);
             // Cached positions stay valid, but compiled code relies on the
             // epoch alone (see `set`).
             d.epoch = d.epoch.wrapping_add(1);
@@ -999,6 +1030,88 @@ impl PropertyMap {
         match &self.named {
             Named::Shaped { shape, .. } => Some(*shape),
             Named::Dict(_) => None,
+        }
+    }
+
+    /// The word inline caches compare to know that the named properties
+    /// have the layout they recorded (keys, their positions, attributes
+    /// and kinds): the shape id in shaped mode, [`DICT_GUARD`] plus the
+    /// dictionary's layout version in dictionary mode. A dictionary without
+    /// a version gives `DICT_GUARD` alone, which no cache holds.
+    #[inline]
+    pub fn ic_guard(&self) -> u32 {
+        match &self.named {
+            Named::Shaped { shape, .. } => *shape,
+            Named::Dict(d) => DICT_GUARD | d.version.get(),
+        }
+    }
+
+    /// [`PropertyMap::ic_guard`] for a cache being filled: a dictionary
+    /// without a layout version gets one. `None` when the versions ran out
+    /// (2^31 of them; such layouts are then not cached).
+    pub fn ic_guard_assign(&self, shapes: &Shapes) -> Option<u32> {
+        match &self.named {
+            Named::Shaped { shape, .. } => Some(*shape),
+            Named::Dict(d) => {
+                let mut v = d.version.get();
+                if v == 0 {
+                    v = shapes.dict_versions.get();
+                    if v >= DICT_GUARD - 2 {
+                        return None;
+                    }
+                    v += 1;
+                    shapes.dict_versions.set(v);
+                    d.version.set(v);
+                }
+                Some(DICT_GUARD | v)
+            }
+        }
+    }
+
+    /// Position of own named property `key` for an inline cache, with its
+    /// attributes: the slot in shaped mode, the entry in dictionary mode
+    /// (`None` also for entries beyond what a cache can hold).
+    pub fn ic_find(&self, shapes: &Shapes, key: &PropertyKey) -> Option<(u32, u8)> {
+        match &self.named {
+            Named::Shaped { .. } => self.shaped_slot(shapes, key),
+            Named::Dict(d) => {
+                let i = *d.index.get(key)?;
+                if i > MAX_IC_DICT_SLOT {
+                    return None;
+                }
+                d.entries[i].as_ref().map(|(_, a, _)| (i as u32, *a))
+            }
+        }
+    }
+
+    /// The slot at position `i` (see [`PropertyMap::ic_find`]) in either
+    /// mode.
+    #[inline]
+    pub fn ic_slot(&self, i: u32) -> Option<&RawSlot> {
+        match &self.named {
+            Named::Shaped { slots, .. } => slots.get(i as usize),
+            Named::Dict(d) => d.entries.get(i as usize)?.as_ref().map(|(_, _, s)| s),
+        }
+    }
+
+    /// The value of the data property at position `i` in either mode.
+    #[inline]
+    pub fn ic_slot_data(&self, i: u32) -> Option<RawValue> {
+        match self.ic_slot(i)? {
+            RawSlot::Data(v) => Some(*v),
+            RawSlot::Accessor(_) => None,
+        }
+    }
+
+    /// Writes the data property at position `i` in either mode (`v`: valid
+    /// storage, escaped if it is a primitive table entry). The caller's
+    /// guard established that it is a writable data property; false if
+    /// there is no data property there.
+    #[inline]
+    pub fn ic_set_data(&mut self, i: u32, v: RawValue) -> bool {
+        match &mut self.named {
+            Named::Shaped { .. } => self.set_slot_raw(i, v),
+            Named::Dict(_) => self.dict_set_writable(i as usize, v),
         }
     }
 

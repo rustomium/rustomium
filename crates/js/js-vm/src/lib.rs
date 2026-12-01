@@ -32,6 +32,7 @@ pub mod generator;
 pub mod guard;
 pub mod heap;
 pub mod ic;
+pub mod icstats;
 pub mod interp;
 pub mod iter;
 pub mod jit;

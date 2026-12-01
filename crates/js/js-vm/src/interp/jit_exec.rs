@@ -875,6 +875,9 @@ impl Vm {
                 && ic::receiver_ok(h, ob)
                 && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
             {
+                if crate::icstats::on() {
+                    crate::icstats::count(crate::icstats::C::LoadOwn);
+                }
                 self.acc = v;
                 return Ok(Flow::Next);
             }
@@ -903,6 +906,9 @@ impl Vm {
             {
                 let r = self.acc;
                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
+                    if crate::icstats::on() {
+                        crate::icstats::count(crate::icstats::C::StoreOwn);
+                    }
                     return Ok(Flow::Next);
                 }
             }

@@ -1,0 +1,510 @@
+//! Inline caches for prototype-chain, dictionary-mode and accessor
+//! properties: every script warms its access sites and then changes the
+//! world (shadowing properties, redefinitions, prototype changes,
+//! dictionary mode, proxies, freezing, accessors with side effects) and
+//! compares each access with the value JavaScript semantics give. A script
+//! evaluates to `ok` or to the list of differences. Each runs in the
+//! interpreter, the baseline JIT and the optimizing tier (`check`), with
+//! the VM's own cross-check of every cache answer switched on
+//! (`OXJS_IC_VERIFY`).
+
+use super::check;
+
+const PRELUDE: &str = r#"
+var log = [];
+function eq(label, got, want) {
+  if (!Object.is(got, want)) log.push(label + ": got " + String(got) + ", want " + String(want));
+}
+function thrown(f) {
+  try { f(); return "no"; } catch (e) { return e instanceof TypeError ? "TypeError" : "other " + e; }
+}
+function getx(o) { return o.x; }
+function gety(o) { return o.y; }
+function setx(o, v) { o.x = v; }
+function setxs(o, v) { "use strict"; o.x = v; }
+function callm(o) { return o.m(); }
+function miss(o) { return o.nope; }
+function len(o) { return o.length; }
+// An object in dictionary mode with `n` properties besides those added later.
+function dict(n) {
+  var p = { gone: 0 };
+  for (var i = 0; i < n; i++) p["k" + i] = i;
+  delete p.gone;
+  return p;
+}
+"#;
+
+fn ok(src: &str) {
+    oxide_js_vm::icstats::set_verify(true);
+    let (r, _) = check(&format!("{PRELUDE}{src}\nlog.length ? log.join('\\n') : 'ok'"));
+    assert_eq!(r, "string ok", "script:\n{src}");
+}
+
+#[test]
+fn receiver_shadows_and_unshadows_a_prototype_property() {
+    ok(r#"
+function P() {} P.prototype.x = 1; P.prototype.m = function () { return 7; };
+var a = new P(), b = new P();
+for (var i = 0; i < 40; i++) { eq("warm x", getx(a), 1); eq("warm m", callm(b), 7); }
+b.x = 2;
+eq("own shadows", getx(b), 2); eq("other receiver", getx(a), 1);
+delete b.x;
+for (var i = 0; i < 3; i++) eq("after delete", getx(b), 1);
+Object.defineProperty(a, "x", { get() { return 9; }, configurable: true });
+for (var i = 0; i < 3; i++) eq("own accessor shadows", getx(a), 9);
+P.prototype.x = 5; eq("prototype value written", getx(b), 5);
+P.prototype.m = function () { return 8; }; eq("method replaced", callm(b), 8);
+b.m = function () { return 9; }; eq("method shadowed", callm(b), 9);
+delete P.prototype.x;
+for (var i = 0; i < 3; i++) { eq("deleted from prototype", getx(b), undefined); eq("own accessor stays", getx(a), 9); }
+Object.prototype.x = "op"; eq("found further up", getx(b), "op"); delete Object.prototype.x;
+eq("gone again", getx(b), undefined);
+"#);
+}
+
+#[test]
+fn holder_property_is_redefined() {
+    ok(r#"
+function P() {} P.prototype.x = 1;
+var a = new P();
+for (var i = 0; i < 40; i++) eq("warm", getx(a), 1);
+Object.defineProperty(P.prototype, "x", { get() { return 2; }, configurable: true });
+for (var i = 0; i < 40; i++) eq("data to accessor", getx(a), 2);
+Object.defineProperty(P.prototype, "x", { get() { return 3; }, configurable: true });
+for (var i = 0; i < 40; i++) eq("getter replaced", getx(a), 3);
+Object.defineProperty(P.prototype, "x", { get: undefined, set(v) {}, configurable: true });
+for (var i = 0; i < 3; i++) eq("no getter", getx(a), undefined);
+Object.defineProperty(P.prototype, "x", { value: 4, writable: false, configurable: false });
+for (var i = 0; i < 40; i++) eq("accessor to read-only data", getx(a), 4);
+setx(a, 5); eq("read-only inherited: sloppy store ignored", getx(a), 4);
+eq("read-only inherited: strict store throws", thrown(function () { setxs(a, 5); }), "TypeError");
+eq("no own property", Object.prototype.hasOwnProperty.call(a, "x"), false);
+// The same on a dictionary-mode prototype.
+var D = dict(70); D.x = 1; var d = Object.create(D);
+for (var i = 0; i < 40; i++) eq("dict warm", getx(d), 1);
+Object.defineProperty(D, "x", { get() { return this.k1 + 1; }, configurable: true });
+for (var i = 0; i < 40; i++) eq("dict data to accessor", getx(d), 2);
+Object.defineProperty(D, "x", { get() { return 3; }, configurable: true });
+for (var i = 0; i < 40; i++) eq("dict getter replaced", getx(d), 3);
+Object.defineProperty(D, "x", { value: 4, writable: true, configurable: true, enumerable: false });
+for (var i = 0; i < 40; i++) eq("dict accessor to data", getx(d), 4);
+D.x = 6; eq("dict value written", getx(d), 6);
+Object.defineProperty(D, "x", { writable: false });
+setx(d, 7); eq("dict read-only inherited", getx(d), 6);
+eq("dict strict", thrown(function () { setxs(d, 7); }), "TypeError");
+"#);
+}
+
+#[test]
+fn prototypes_are_replaced_at_every_level() {
+    ok(r#"
+var A = { x: "A" }, B = Object.create(A), C = Object.create(B), o = Object.create(C);
+for (var i = 0; i < 40; i++) { eq("warm x", getx(o), "A"); eq("warm y", gety(o), undefined); }
+var A2 = { x: "A2", y: "y2" };
+Object.setPrototypeOf(B, A2);
+for (var i = 0; i < 3; i++) { eq("level 3 replaced", getx(o), "A2"); eq("level 3 y", gety(o), "y2"); }
+Object.setPrototypeOf(C, { x: "C2" });
+for (var i = 0; i < 3; i++) { eq("level 2 replaced", getx(o), "C2"); eq("level 2 y", gety(o), undefined); }
+Object.setPrototypeOf(o, null);
+for (var i = 0; i < 3; i++) { eq("null prototype", getx(o), undefined); eq("null y", gety(o), undefined); }
+Object.setPrototypeOf(o, B);
+for (var i = 0; i < 3; i++) { eq("back", getx(o), "A2"); eq("back y", gety(o), "y2"); }
+o.__proto__ = A;
+for (var i = 0; i < 3; i++) eq("__proto__ assignment", getx(o), "A");
+B.x = "B"; Object.setPrototypeOf(o, B);
+for (var i = 0; i < 3; i++) eq("intermediate has it now", getx(o), "B");
+// A chain that ended at null gets a continuation.
+var N = Object.create(null), n = Object.create(N);
+for (var i = 0; i < 40; i++) eq("warm missing", gety(n), undefined);
+Object.setPrototypeOf(N, { y: 1 });
+for (var i = 0; i < 3; i++) eq("chain extended", gety(n), 1);
+// A store that added a property now meets a setter further up.
+function K() {} var seen = 0;
+function init(o, v) { o.y = v; }
+for (var i = 0; i < 40; i++) { var k = new K(); init(k, i); eq("warm add", k.y, i); }
+Object.setPrototypeOf(K.prototype, { set y(v) { seen = v; } });
+var k = new K(); init(k, 77);
+eq("setter on new prototype", seen, 77); eq("nothing added", Object.keys(k).length, 0);
+"#);
+}
+
+#[test]
+fn dictionary_mode_prototypes_and_receivers() {
+    ok(r#"
+var D = dict(100); D.x = "D"; D.m = function () { return this.t; };
+var M = Object.create(D), o = Object.create(M); o.t = "t";
+function getk(o) { return o.k5; }
+for (var i = 0; i < 40; i++) {
+  eq("warm x", getx(o), "D"); eq("warm m", callm(o), "t"); eq("warm k", getk(o), 5);
+  eq("warm missing", miss(o), undefined);
+}
+M.x = "M"; for (var i = 0; i < 3; i++) eq("shaped intermediate shadows", getx(o), "M");
+delete M.x; for (var i = 0; i < 3; i++) eq("intermediate now a dictionary", getx(o), "D");
+M.x = "M2"; for (var i = 0; i < 3; i++) eq("dictionary intermediate shadows", getx(o), "M2");
+delete M.x; for (var i = 0; i < 3; i++) eq("unshadowed", getx(o), "D");
+D.x = "D2"; eq("value written", getx(o), "D2");
+delete D.k5; for (var i = 0; i < 3; i++) eq("key deleted from holder", getk(o), undefined);
+D.k5 = 55; for (var i = 0; i < 3; i++) eq("key added again", getk(o), 55);
+D.nope = 1; for (var i = 0; i < 3; i++) eq("missing key appears", miss(o), 1);
+delete D.nope; for (var i = 0; i < 3; i++) eq("and disappears", miss(o), undefined);
+M.nope = 2; for (var i = 0; i < 3; i++) eq("appears on the intermediate", miss(o), 2);
+delete M.nope;
+// Compaction moves the entries.
+for (var i = 0; i < 90; i++) delete D["k" + i];
+for (var i = 0; i < 3; i++) {
+  eq("after compaction x", getx(o), "D2"); eq("after compaction m", callm(o), "t");
+  eq("after compaction k", getk(o), undefined);
+}
+for (var i = 0; i < 40; i++) D["n" + i] = i;
+eq("after growth", getx(o), "D2");
+// A dictionary-mode receiver.
+var r = dict(70); r.x = 1;
+for (var i = 0; i < 40; i++) { eq("receiver warm", getx(r), 1); eq("receiver missing", miss(r), undefined); }
+for (var i = 0; i < 40; i++) { setx(r, i); eq("receiver store", getx(r), i); }
+delete r.k1; eq("other key deleted", getx(r), 39);
+r.nope = 3; eq("key added", miss(r), 3); delete r.nope; eq("key removed", miss(r), undefined);
+Object.defineProperty(r, "x", { value: 3, writable: false, configurable: true, enumerable: true });
+setx(r, 4); eq("read-only now", getx(r), 3);
+eq("strict", thrown(function () { setxs(r, 4); }), "TypeError");
+Object.defineProperty(r, "x", { get() { return "acc"; }, set(v) { this.s = v; }, configurable: true });
+for (var i = 0; i < 40; i++) { eq("own accessor", getx(r), "acc"); setx(r, i); eq("own setter", r.s, i); }
+delete r.x; eq("deleted", getx(r), undefined);
+setx(r, 8); eq("created again", getx(r), 8);
+// Many objects with distinct dictionaries at one site.
+var rs = []; for (var i = 0; i < 8; i++) { var q = dict(3 + i); q.x = i; rs.push(q); }
+for (var n = 0; n < 20; n++) for (var i = 0; i < 8; i++) { eq("many", getx(rs[i]), i + n); setx(rs[i], i + n + 1); }
+// A receiver that becomes a dictionary between hits.
+var s = { a: 1, x: 2 };
+for (var i = 0; i < 40; i++) eq("shaped", getx(s), 2);
+delete s.a; for (var i = 0; i < 40; i++) eq("dictionary", getx(s), 2);
+s.x = 3; eq("store", getx(s), 3);
+"#);
+}
+
+#[test]
+fn deep_prototype_chains() {
+    ok(r#"
+function chain(n, top) { var o = top; for (var i = 0; i < n; i++) o = Object.create(o); return o; }
+var depths = [1, 3, 4, 5, 6, 8, 14, 15, 16, 17, 30];
+for (var di = 0; di < depths.length; di++) {
+  var d = depths[di];
+  // Sites of their own for this depth, and the shared ones of the prelude.
+  var gx = new Function("o", "return o.x"), gm = new Function("o", "return o.nope");
+  var ss = new Function("o", "v", "o.s = v"), gg = new Function("o", "return o.g");
+  var top = { x: d, set s(v) { this._s = v; }, get g() { return this._s; } };
+  var o = chain(d, top);
+  for (var i = 0; i < 40; i++) {
+    eq(d + " x", gx(o), d); eq(d + " shared x", getx(o), d); eq(d + " missing", gm(o), undefined);
+    ss(o, i); eq(d + " accessors", gg(o), i);
+  }
+  var mid = o; for (var i = 0; i < (d >> 1) + 1; i++) mid = Object.getPrototypeOf(mid);
+  if (mid !== top) {
+    mid.x = "mid"; eq(d + " middle shadows", gx(o), "mid"); eq(d + " shared", getx(o), "mid");
+    delete mid.x;
+  }
+  for (var i = 0; i < 3; i++) eq(d + " unshadowed", gx(o), d);
+  top.nope = 1; eq(d + " appears", gm(o), 1); delete top.nope;
+  for (var i = 0; i < 3; i++) eq(d + " disappears", gm(o), undefined);
+  Object.setPrototypeOf(top, { nope: "end", x: "end" });
+  for (var i = 0; i < 3; i++) { eq(d + " chain extended", gm(o), "end"); eq(d + " x unchanged", gx(o), d); }
+  Object.defineProperty(mid, "s", { set(v) { this._s = "mid" + v; }, configurable: true });
+  ss(o, 1); eq(d + " setter shadowed", gg(o), "mid1");
+  delete mid.s; if (mid !== top) { ss(o, 2); eq(d + " setter unshadowed", gg(o), 2); }
+  // A store that adds a property through the whole chain.
+  var add = new Function("o", "v", "o.fresh = v");
+  for (var i = 0; i < 40; i++) { var c = Object.create(o); add(c, i); eq(d + " add", c.fresh, i); }
+  Object.defineProperty(top, "fresh", { value: "ro", writable: false, configurable: true });
+  var c = Object.create(o); add(c, 1);
+  eq(d + " add blocked by a read-only property", c.fresh, "ro");
+  eq(d + " nothing added", Object.keys(c).length, 0);
+}
+"#);
+}
+
+#[test]
+fn proxies_and_exotic_objects_in_the_chain() {
+    ok(r#"
+var hits = 0, T = { x: 1 }, o = Object.create(T);
+for (var i = 0; i < 40; i++) eq("warm", getx(o), 1);
+var px = new Proxy(T, { get(t, k, r) { hits++; return k === "x" ? "proxied" : Reflect.get(t, k, r); },
+                        set(t, k, v, r) { hits += 100; return Reflect.set(t, k, v, r); } });
+Object.setPrototypeOf(o, px);
+for (var i = 0; i < 3; i++) eq("proxy in the chain", getx(o), "proxied");
+eq("trap ran", hits, 3);
+setx(o, 5); eq("set trap ran", hits, 103); eq("store through proxy", Object.getOwnPropertyDescriptor(o, "x").value, 5);
+for (var i = 0; i < 3; i++) eq("proxy receiver", getx(new Proxy({ x: 5 }, {})), 5);
+Object.setPrototypeOf(o, T); delete o.x; eq("back to plain", getx(o), 1);
+// An Array as a prototype: `length` is not an ordinary property.
+var ap = [1, 2, 3], oa = Object.create(ap);
+for (var i = 0; i < 40; i++) eq("array proto length", len(oa), 3);
+ap.push(4); eq("array grew", len(oa), 4);
+var arr = [1, 2]; for (var i = 0; i < 40; i++) eq("array", len(arr), 2);
+// A String object as a prototype and as a receiver.
+var so = Object.create(new String("abc"));
+for (var i = 0; i < 40; i++) { eq("string proto length", len(so), 3); eq("string length", len("abcd"), 4); }
+// A typed array in the chain.
+var ta = Object.create(new Uint8Array(4));
+for (var i = 0; i < 40; i++) eq("typed array missing", miss(ta), undefined);
+Uint8Array.prototype.nope = 1; eq("typed array proto gains it", miss(ta), 1); delete Uint8Array.prototype.nope;
+// An arguments object.
+function args() { return arguments; }
+var ar = args(1, 2);
+for (var i = 0; i < 40; i++) eq("arguments length", len(ar), 2);
+ar.length = 9; eq("arguments length written", len(ar), 9);
+// Functions: own, lazily created and inherited properties.
+function F() {} var fs = [F, function () {}, () => 1, class {}, Math.max, F.bind(null)];
+function proto(f) { return f.prototype; }
+function name(f) { return f.name; }
+function call(f) { return f.call; }
+for (var n = 0; n < 20; n++) for (var i = 0; i < fs.length; i++) {
+  eq("prototype " + i, typeof proto(fs[i]), i < 2 || i == 3 ? "object" : "undefined");
+  eq("call " + i, call(fs[i]), Function.prototype.call);
+  eq("name " + i, name(fs[i]), ["F", "", "", "", "max", "bound F"][i]);
+}
+"#);
+}
+
+#[test]
+fn frozen_sealed_and_non_extensible_objects() {
+    ok(r#"
+function P() {} var a = new P(); a.x = 1;
+for (var i = 0; i < 40; i++) { setxs(a, i); eq("warm store", a.x, i); }
+Object.freeze(a);
+eq("frozen receiver: strict", thrown(function () { setxs(a, 5); }), "TypeError");
+setx(a, 5); eq("frozen receiver: value", a.x, 39);
+function init(o, v) { "use strict"; o.y = v; }
+function C() {}
+for (var i = 0; i < 40; i++) { var c = new C(); init(c, i); eq("warm add", c.y, i); }
+var c = new C(); Object.preventExtensions(c);
+eq("non-extensible receiver", thrown(function () { init(c, 1); }), "TypeError");
+eq("nothing added", "y" in c, false);
+var e = Object.seal(new C());
+eq("sealed receiver", thrown(function () { init(e, 1); }), "TypeError");
+function Q() {}
+for (var i = 0; i < 40; i++) init(new Q(), i);
+Object.defineProperty(Q.prototype, "y", { value: 0, writable: false, configurable: true });
+eq("read-only on the prototype", thrown(function () { init(new Q(), 1); }), "TypeError");
+Object.defineProperty(Q.prototype, "y", { value: 0, writable: true });
+var q = new Q(); init(q, 3); eq("writable again", q.y, 3); eq("own", Object.keys(q).join(), "y");
+Object.freeze(Q.prototype);
+eq("frozen prototype", thrown(function () { init(new Q(), 1); }), "TypeError");
+var seen;
+function R() {}
+for (var i = 0; i < 40; i++) init(new R(), i);
+Object.defineProperty(R.prototype, "y", { set(v) { seen = v; }, configurable: true });
+var r = new R(); init(r, 42); eq("setter appeared", seen, 42); eq("no own property", Object.keys(r).length, 0);
+function S() {}
+for (var i = 0; i < 40; i++) init(new S(), i);
+Object.defineProperty(Object.prototype, "y", { set(v) { seen = "op" + v; }, configurable: true });
+init(new S(), 3); eq("setter at the end of the chain", seen, "op3");
+delete Object.prototype.y;
+var s = new S(); init(s, 4); eq("setter gone", s.y, 4);
+// A frozen dictionary-mode prototype keeps answering loads.
+var D = dict(70); D.x = 1; var d = Object.create(D);
+for (var i = 0; i < 40; i++) eq("warm", getx(d), 1);
+Object.freeze(D);
+for (var i = 0; i < 3; i++) eq("frozen prototype load", getx(d), 1);
+eq("frozen prototype store", thrown(function () { setxs(d, 2); }), "TypeError");
+"#);
+}
+
+#[test]
+fn accessors_with_side_effects() {
+    ok(r#"
+// A getter that replaces itself by a data property.
+var P = { get x() { delete P.x; P.x = "data"; return "first"; } };
+var o = Object.create(P);
+eq("first", getx(o), "first");
+for (var i = 0; i < 40; i++) eq("then data", getx(o), "data");
+// Getters that change the receiver's prototype.
+var A = { get v() { Object.setPrototypeOf(this, B); return "A"; } };
+var B = { get v() { Object.setPrototypeOf(this, A); return "B"; } };
+var t = Object.create(A), s = "";
+function getv(o) { return o.v; }
+for (var i = 0; i < 50; i++) s += getv(t);
+eq("alternating prototypes", s, "AB".repeat(25));
+// A getter that throws after the site is warm.
+var n = 0, Th = { get z() { if (++n > 45) throw new TypeError("boom"); return n; } };
+var u = Object.create(Th);
+function getz(o) { return o.z; }
+for (var i = 1; i <= 45; i++) eq("counting", getz(u), i);
+eq("throws", thrown(function () { getz(u); }), "TypeError");
+eq("and again", thrown(function () { getz(u); }), "TypeError");
+// A getter that defines the property on the receiver (lazy initialization).
+var L = { get lazy() {
+  Object.defineProperty(this, "lazy", { value: "own", writable: true, configurable: true, enumerable: true });
+  return "computed"; } };
+function getl(o) { return o.lazy; }
+for (var i = 0; i < 30; i++) { var q = Object.create(L); eq("computed", getl(q), "computed"); eq("own", getl(q), "own"); }
+// A setter that defines the property on the receiver.
+var St = { set w(v) {
+  Object.defineProperty(this, "w", { value: v, writable: true, configurable: true, enumerable: true }); } };
+function setw(o, v) { o.w = v; }
+for (var i = 0; i < 30; i++) {
+  var q = Object.create(St); setw(q, 1); eq("defined by setter", q.w, 1);
+  setw(q, 2); eq("plain store", q.w, 2); eq("one key", Object.keys(q).join(), "w");
+}
+// A setter that removes itself, one that throws, and the value of the assignment.
+var calls = 0, Rm = { set r(v) { calls++; delete Rm.r; } }, rm = Object.create(Rm);
+function setr(o, v) { return (o.r = v); }
+eq("assignment value", setr(rm, 5), 5); eq("setter ran", calls, 1);
+eq("assignment value 2", setr(rm, 6), 6); eq("created", rm.r, 6); eq("setter ran once", calls, 1);
+var Tw = { set e(v) { if (v > 40) throw new TypeError("no"); this._e = v; } }, tw = Object.create(Tw);
+function sete(o, v) { o.e = v; }
+for (var i = 0; i <= 40; i++) { sete(tw, i); eq("set", tw._e, i); }
+eq("setter throws", thrown(function () { sete(tw, 41); }), "TypeError"); eq("kept", tw._e, 40);
+// A getter that puts the holder into dictionary mode and back out of the chain.
+var H = { extra: 1, get h() { delete H.extra; H.extra = 1; return "h"; } }, ho = Object.create(H);
+function geth(o) { return o.h; }
+for (var i = 0; i < 40; i++) eq("self-modifying holder", geth(ho), "h");
+// A getter running a collection-heavy loop keeps its receiver and itself.
+var G = { get big() { var a = []; for (var i = 0; i < 2000; i++) a.push({ i: i }); delete G.big; return a.length + this.id; } };
+var go = Object.create(G); go.id = 5;
+function getbig(o) { return o.big; }
+eq("allocating getter", getbig(go), 2005); eq("removed itself", getbig(go), undefined);
+"#);
+}
+
+#[test]
+fn setters_from_the_cache() {
+    ok(r#"
+class A { set v(x) { this._v = x; } get v() { return this._v; } }
+class B extends A {}
+var b = new B();
+function setv(o, x) { o.v = x; }
+function setvs(o, x) { "use strict"; o.v = x; }
+function getv(o) { return o.v; }
+function asg(o, x) { return (o.v = x); }
+for (var i = 0; i < 40; i++) { setv(b, i); eq("warm", getv(b), i); eq("assignment value", asg(b, -i), -i); }
+Object.defineProperty(A.prototype, "v", { set(x) { this._v = -x; return "ignored"; }, get() { return this._v; }, configurable: true });
+for (var i = 0; i < 3; i++) { setv(b, 5); eq("setter replaced", getv(b), -5); eq("value of the assignment", asg(b, 7), 7); }
+Object.defineProperty(A.prototype, "v", { get() { return "ro"; }, set: undefined, configurable: true });
+setv(b, 6); eq("no setter: sloppy", getv(b), "ro");
+eq("no setter: strict", thrown(function () { setvs(b, 1); }), "TypeError");
+Object.defineProperty(A.prototype, "v", { value: "d", writable: true, configurable: true });
+setv(b, 7); eq("data now: own property created", Object.prototype.hasOwnProperty.call(b, "v"), true); eq("value", getv(b), 7);
+var b2 = new B();
+Object.defineProperty(B.prototype, "v", { set(x) { this._v = "B" + x; }, configurable: true });
+for (var i = 0; i < 3; i++) { setv(b2, i); eq("nearer setter", b2._v, "B" + i); }
+delete B.prototype.v; delete A.prototype.v; setv(b2, 9); eq("no accessor left", b2.v, 9);
+// Primitive receivers.
+Object.defineProperty(Number.prototype, "v", { set(x) { "use strict"; seenThis = typeof this; }, configurable: true });
+var seenThis; setv(5, 1); eq("primitive receiver", seenThis, "number"); delete Number.prototype.v;
+// `__proto__`: a native setter on Object.prototype.
+function setp(o, p) { o.__proto__ = p; }
+var p1 = { tag: 1 }, p2 = { tag: 2 }, c = {};
+for (var i = 0; i < 40; i++) { setp(c, i & 1 ? p1 : p2); eq("__proto__ setter", Object.getPrototypeOf(c), i & 1 ? p1 : p2); }
+setp(c, 5); eq("non-object ignored", Object.getPrototypeOf(c), p1);
+var bare = Object.create(null); setp(bare, p1);
+eq("own data property without the setter", Object.getPrototypeOf(bare), null); eq("stored", bare.__proto__, p1);
+var frozen = Object.preventExtensions({});
+eq("non-extensible", thrown(function () { setp(frozen, p1); }), "TypeError");
+// Own accessors, shaped and many shapes.
+var objs = [];
+for (var i = 0; i < 12; i++) {
+  var q = {}; for (var j = 0; j < i; j++) q["p" + j] = j;
+  Object.defineProperty(q, "v", { set(x) { this.w = x; }, get() { return this.w; }, configurable: true, enumerable: true });
+  q.w = 0; objs.push(q);
+}
+for (var n = 0; n < 20; n++) for (var i = 0; i < objs.length; i++) { setv(objs[i], n + i); eq("own setter " + i, getv(objs[i]), n + i); }
+"#);
+}
+
+#[test]
+fn native_accessors_and_brand_checks() {
+    ok(r#"
+function size(o) { return o.size; }
+var m = new Map([[1, 2]]);
+for (var i = 0; i < 40; i++) eq("map size", size(m), 1);
+m.set(3, 4); eq("map grew", size(m), 2);
+var fake = Object.create(Map.prototype);
+for (var i = 0; i < 3; i++) eq("wrong receiver", thrown(function () { size(fake); }), "TypeError");
+var same = {}; Object.setPrototypeOf(same, Map.prototype);
+eq("plain object with the prototype", thrown(function () { size(same); }), "TypeError");
+var st = new Set([1, 2, 3]);
+for (var i = 0; i < 40; i++) { eq("set size", size(st), 3); eq("map size", size(m), 2); }
+eq("set with the map getter", thrown(function () {
+  Object.getOwnPropertyDescriptor(Map.prototype, "size").get.call(st); }), "TypeError");
+function bl(o) { return o.byteLength; }
+var ab = new ArrayBuffer(8);
+for (var i = 0; i < 40; i++) eq("byteLength", bl(ab), 8);
+eq("wrong receiver", thrown(function () { bl(Object.create(ab)); }), "TypeError");
+function flags(o) { return o.global; }
+var re = /a/g;
+for (var i = 0; i < 40; i++) eq("regexp flag", flags(re), true);
+eq("another regexp", flags(/a/), false);
+Object.defineProperty(RegExp.prototype, "global", { get() { return "patched"; }, configurable: true });
+eq("getter replaced by script", flags(re), "patched");
+function desc(o) { return o.description; }
+var sy = Symbol("d");
+for (var i = 0; i < 40; i++) eq("symbol description", desc(sy), "d");
+// A native getter replaced while it is the cached one.
+var orig = Object.getOwnPropertyDescriptor(Map.prototype, "size");
+Object.defineProperty(Map.prototype, "size", { get() { return "mine"; }, configurable: true });
+eq("replaced", size(m), "mine");
+Object.defineProperty(Map.prototype, "size", orig);
+eq("restored", size(m), 2);
+Object.defineProperty(m, "size", { value: "own", configurable: true });
+eq("shadowed on the receiver", size(m), "own");
+delete m.size; eq("unshadowed", size(m), 2);
+"#);
+}
+
+#[test]
+fn megamorphic_sites_and_chain_table_turnover() {
+    ok(r#"
+var kinds = [];
+for (var i = 0; i < 24; i++) {
+  var proto = i % 3 == 0 ? dict(3) : {};
+  Object.defineProperty(proto, "x", i % 2 ? { get: new Function("return " + i), configurable: true }
+                                           : { value: i, writable: true, configurable: true });
+  proto.m = new Function("return this.x + 1");
+  var o = Object.create(i % 4 == 0 ? Object.create(proto) : proto);
+  for (var j = 0; j < i % 5; j++) o["own" + j] = j;
+  kinds.push(o);
+}
+for (var n = 0; n < 12; n++) for (var i = 0; i < kinds.length; i++) {
+  eq("x " + i, getx(kinds[i]), i); eq("m " + i, callm(kinds[i]), i + 1); eq("missing " + i, miss(kinds[i]), undefined);
+}
+Object.prototype.nope = "there";
+for (var i = 0; i < kinds.length; i++) eq("appears " + i, miss(kinds[i]), "there");
+delete Object.prototype.nope;
+for (var i = 0; i < kinds.length; i++) eq("gone " + i, miss(kinds[i]), undefined);
+// More distinct dictionary-mode chains than the chain table holds.
+function fresh(i) { var p = { z: 0, x: i }; delete p.z; return p; }
+var keep = Object.create(fresh(-1));
+for (var i = 0; i < 17000; i++) {
+  var o = Object.create(fresh(i));
+  if (getx(o) !== i) { eq("fresh chain " + i, getx(o), i); break; }
+  if ((i & 1023) == 0) eq("kept chain " + i, getx(keep), -1);
+}
+eq("kept chain", getx(keep), -1);
+"#);
+}
+
+#[test]
+fn hits_across_tier_changes() {
+    ok(r#"
+var P = { get v() { return this.k; } }, o = Object.create(P); o.k = 1;
+function loop(o) {
+  var s = 0;
+  for (var i = 0; i < 300; i++) {
+    if (i == 250) o.k = "s";
+    if (i == 270) Object.defineProperty(P, "v", { value: 7, configurable: true });
+    s = s + o.v;
+  }
+  return s;
+}
+eq("getter, type change and redefinition in a hot loop", loop(o), "250" + "s".repeat(20) + "7".repeat(30));
+var D = dict(70); D.inc = function (n) { return n + this.step; };
+var d = Object.create(D); d.step = 2;
+function sum(o) { var s = 0; for (var i = 0; i < 400; i++) { if (i == 300) D.inc = function (n) { return n - 1; }; s = o.inc(s); } return s; }
+eq("method of a dictionary prototype replaced in a hot loop", sum(d), 600 - 100);
+var Sx = { set t(v) { this.total = (this.total || 0) + v; } }, sx = Object.create(Sx);
+function fill(o) { for (var i = 0; i < 400; i++) { if (i == 200) Object.defineProperty(Sx, "t", { set(v) { this.total -= v; }, configurable: true }); o.t = 1; } return o.total; }
+eq("setter replaced in a hot loop", fill(sx), 0);
+function thrower(o) { var n = 0; try { for (var i = 0; i < 400; i++) { n = i; o.q; } } catch (e) { return "caught at " + n; } return "none"; }
+var c = 0, Tq = { get q() { if (++c == 350) throw new Error("x"); return 1; } };
+eq("getter throws in a hot loop", thrower(Object.create(Tq)), "caught at 349");
+"#);
+}

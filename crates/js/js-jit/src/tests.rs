@@ -12,6 +12,8 @@ use oxide_js_vm::{Halt, Throw, Value, Vm};
 
 use crate::{Jit, JitBackend, JitStats};
 
+mod ic;
+
 fn new_vm() -> Vm {
     let mut vm = Vm::new(HostHooks {
         init_realm: oxide_js_builtins::init_realm,

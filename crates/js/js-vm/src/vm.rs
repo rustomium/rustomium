@@ -365,6 +365,9 @@ pub struct Vm {
     pub(crate) iter_result_shape: Option<ShapeId>,
     /// The megamorphic property cache (see `ic`; allocated on first use).
     pub(crate) mega: Vec<crate::ic::MegaEntry>,
+    /// The prototype chains extended inline-cache sites guard on (see
+    /// `ic`).
+    pub(crate) ic_chains: crate::ic::IcChains,
     /// The `Symbol.for` registry.
     pub symbol_registry: HashMap<JsStr, Symbol>,
     /// Output of the host `print` function.
@@ -480,6 +483,7 @@ impl Default for Vm {
 impl Vm {
     /// Creates an agent with no realms.
     pub fn new(hooks: HostHooks) -> Vm {
+        crate::icstats::init();
         let mut vm = Vm::new_inner(hooks);
         if env_flag("OXJS_GC_GENERATIONAL") == Some(false) {
             vm.set_gc_generational(false);
@@ -523,6 +527,7 @@ impl Vm {
             has_instance_default: None,
             iter_result_shape: None,
             mega: Vec::new(),
+            ic_chains: crate::ic::IcChains::default(),
             symbol_registry: HashMap::new(),
             printed: Vec::new(),
             steps_left: u64::MAX,
@@ -996,6 +1001,12 @@ impl Vm {
         }
         self.gc_hooks = hooks;
         self.gc_count += 1;
+        if crate::icstats::on()
+            && crate::icstats::every() != 0
+            && self.gc_count.is_multiple_of(crate::icstats::every())
+        {
+            crate::icstats::emit();
+        }
         if let Some(c) = &self.gc_counters
             && c.every != 0
             && self.gc_count.is_multiple_of(c.every)
@@ -2089,6 +2100,7 @@ impl Drop for Vm {
         {
             gc_stats_emit(&format!("oxjs-gc-counters {json}"));
         }
+        crate::icstats::emit();
         interp_profile::dump();
     }
 }

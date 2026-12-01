@@ -39,7 +39,8 @@ use oxide_js_bytecode::code::{
 use crate::bigint::BigInt;
 use crate::conv::Numeric;
 use crate::heap::Cell;
-use crate::ic::{self, LoadHit};
+use crate::ic::{self, LoadHit, StoreHit};
+use crate::icstats::{self, C, load_counter, store_counter};
 use crate::object::{ObjectKind, RealmId};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{ErrorType, Halt, JsResult, Throw, Vm};
@@ -848,6 +849,9 @@ impl Vm {
                                 && ic::receiver_ok(h, ob)
                                 && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
                             {
+                                if icstats::on() {
+                                    icstats::count(C::LoadOwn);
+                                }
                                 // Fuse the `Star` that usually follows.
                                 if let Some(Insn::Star(r)) = insns.get(pc) {
                                     self.stack[rb + *r as usize] = v;
@@ -876,6 +880,9 @@ impl Vm {
                             {
                                 let r = self.acc;
                                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
+                                    if icstats::on() {
+                                        icstats::count(C::StoreOwn);
+                                    }
                                     continue;
                                 }
                             }
@@ -1914,6 +1921,9 @@ impl Vm {
             ) {
                 return Err(self.type_error("Class constructor cannot be invoked without 'new'"));
             }
+            if icstats::on() {
+                icstats::count(C::CallBytecode);
+            }
             let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
             self.push_function_frame(
                 o,
@@ -1931,7 +1941,13 @@ impl Vm {
             if special != crate::object::NativeSpecial::None
                 && self.call_special(rb, special, this, args, argc)?
             {
+                if icstats::on() {
+                    icstats::count(C::CallSpecial);
+                }
                 return Ok(true);
+            }
+            if icstats::on() {
+                icstats::count(C::CallNative);
             }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
@@ -1945,6 +1961,9 @@ impl Vm {
         let c = self.shapes.prims.val(&self.stack[rb + callee as usize]);
         if !self.is_callable(&c) {
             return Err(self.not_callable_error(false));
+        }
+        if icstats::on() {
+            icstats::count(C::CallOther);
         }
         let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
         let a = self.regs_to_vec(rb + args as usize, argc as usize);
@@ -2169,26 +2188,85 @@ impl Vm {
             self.acc = RawValue::Undefined;
             return Ok(false);
         };
-        if let ObjectKind::Function(fd) = &self.obj(g).kind
-            && runs_inline(&fd.code)
-            && !matches!(
-                fd.code.kind,
-                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
-            )
-        {
-            self.push_function_frame(g, recv, ArgSrc::Slice(&[]), Value::Undefined, false)?;
-            return Ok(true);
+        match &self.obj(g).kind {
+            ObjectKind::Function(fd)
+                if runs_inline(&fd.code)
+                    && !matches!(
+                        fd.code.kind,
+                        CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+                    ) =>
+            {
+                if icstats::on() {
+                    icstats::count(C::GetterBytecode);
+                }
+                self.push_function_frame(g, recv, ArgSrc::Slice(&[]), Value::Undefined, false)?;
+                return Ok(true);
+            }
+            ObjectKind::Native(n) if icstats::knobs().native_accessor => {
+                // A native getter (a WebIDL attribute, say), called
+                // straight from the entry: no dispatch on the callee's
+                // kind, no argument vector, no root-stack frame. The
+                // receiver stays in its register and the result goes to
+                // the accumulator; the getter is kept alive here in case
+                // it redefines its own property.
+                let (f, realm) = (n.f, n.realm);
+                if icstats::on() {
+                    icstats::count(C::GetterNativeFast);
+                }
+                self.roots.push(Value::Object(g));
+                let v = self.call_native_rooted(g, f, realm, recv, &[])?;
+                self.set_acc(&v);
+                return Ok(false);
+            }
+            k => {
+                if icstats::on() {
+                    icstats::count(if matches!(k, ObjectKind::Native(_)) {
+                        C::GetterNative
+                    } else {
+                        C::GetterOther
+                    });
+                }
+            }
         }
         let v = self.call(&Value::Object(g), recv, &[])?;
         self.set_acc(&v);
         Ok(false)
     }
 
+    /// Calls setter `s` (from an inline cache) on the receiver in stack
+    /// slot `at` with `v`. The accumulator (the value of the assignment)
+    /// is left as it is.
+    fn call_setter(&mut self, s: ObjRef, at: usize, v: Value) -> JsResult<()> {
+        let recv = self.shapes.prims.val(&self.stack[at]);
+        if let ObjectKind::Native(n) = &self.obj(s).kind
+            && icstats::knobs().native_accessor
+        {
+            // See `call_getter`. The value stays rooted in the
+            // accumulator.
+            let (f, realm) = (n.f, n.realm);
+            if icstats::on() {
+                icstats::count(C::SetterNativeFast);
+            }
+            self.roots.push(Value::Object(s));
+            self.call_native_rooted(s, f, realm, recv, std::slice::from_ref(&v))?;
+            return Ok(());
+        }
+        if icstats::on() {
+            icstats::count(match &self.obj(s).kind {
+                ObjectKind::Function(_) => C::SetterBytecode,
+                ObjectKind::Native(_) => C::SetterNative,
+                _ => C::SetterOther,
+            });
+        }
+        self.call(&Value::Object(s), recv, std::slice::from_ref(&v))?;
+        Ok(())
+    }
+
     /// `GetNamed` beyond the monomorphic own-data hit: the site's other
     /// kinds, primitives, the megamorphic cache, then the generic lookup.
     /// The result goes to acc; returns true if a getter frame was pushed.
     #[inline(never)]
-    fn get_named_miss(
+    pub(super) fn get_named_miss(
         &mut self,
         fi: usize,
         at: usize,
@@ -2203,38 +2281,60 @@ impl Vm {
             if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
                 && let ObjectKind::Array { length, .. } = ob.kind
             {
+                if icstats::on() {
+                    icstats::count(C::LoadArrayLength);
+                }
                 self.acc = RawValue::uint(length);
                 return Ok(false);
             }
+            let guard = ob.props.ic_guard();
             let mut hit = None;
-            if ob.props.shape() == Some(ic::head_shape(h)) && ic::receiver_ok(h, ob) {
+            if guard == ic::head_shape(h) && ic::receiver_ok(h, ob) {
                 hit = self.ic_load_hit(site, ob, h);
-            } else if let Some(shape) = ob.props.shape()
-                && let Some(e) = ic::pic_find(site, shape)
+                if hit.is_some() && icstats::on() {
+                    icstats::count(load_counter(ic::head_kind(h)));
+                }
+            } else if let Some(e) = ic::pic_find(site, guard)
                 && ic::receiver_ok(e, ob)
             {
-                hit = ob
-                    .props
-                    .slot_raw(ic::head_slot(e))
-                    .map(|r| LoadHit::Value(self.shapes.prims.val(&r)));
+                hit = ob.props.slot_raw(ic::head_slot(e)).map(LoadHit::Raw);
+                if hit.is_some() && icstats::on() {
+                    icstats::count(C::LoadPic);
+                }
             }
             if hit.is_none()
-                && let Some(shape) = ob.props.shape()
+                && guard != crate::shape::DICT_GUARD
                 && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
             {
-                hit = self.mega_load(site, ob, shape, nm);
+                hit = self.mega_load(site, ob, guard, nm);
+                if hit.is_some() && icstats::on() {
+                    icstats::count(C::LoadMega);
+                }
+            }
+            if let Some(hit) = &hit
+                && icstats::verify()
+            {
+                let key = self.key_const(fi, name);
+                self.ic_verify_load(o, &key, hit);
             }
             hit
         } else if let Some(n) = self.ic_prim_length_raw(site, *recv) {
+            if icstats::on() {
+                icstats::count(C::LoadPrim);
+            }
             self.acc = n;
             return Ok(false);
         } else {
             let recv = self.shapes.prims.val(recv);
-            self.ic_prim_load(site, &recv).map(LoadHit::Value)
+            let hit = self.ic_prim_load(site, &recv);
+            if hit.is_some() && icstats::on() {
+                icstats::count(C::LoadPrim);
+            }
+            hit.map(|v| LoadHit::Raw(self.shapes.prims.raw(&v)))
         };
         match hit {
-            Some(LoadHit::Value(v)) => {
-                self.set_acc(&v);
+            Some(LoadHit::Raw(v)) => {
+                self.acc = v;
                 Ok(false)
             }
             Some(LoadHit::Getter(g)) => {
@@ -2252,7 +2352,7 @@ impl Vm {
 
     /// `SetNamed` beyond the monomorphic own-data hit.
     #[inline(never)]
-    fn set_named_miss(
+    pub(super) fn set_named_miss(
         &mut self,
         fi: usize,
         at: usize,
@@ -2260,29 +2360,45 @@ impl Vm {
         site: &InlineCache,
     ) -> JsResult<()> {
         let v = self.acc_val();
-        if let Some(o) = &self.stack[at].as_object() {
-            let o = *o;
+        if let Some(o) = self.stack[at].as_object() {
             let h = site.0[0].get();
             let ob = self.obj(o);
-            if ob.props.shape() == Some(ic::head_shape(h)) && ic::receiver_ok(h, ob) {
-                if self.ic_store_add(site, o, h, &v) {
-                    return Ok(());
+            let guard = ob.props.ic_guard();
+            let mut hit = StoreHit::Miss;
+            if guard == ic::head_shape(h) && ic::receiver_ok(h, ob) {
+                if icstats::verify() && ic::head_kind(h) != ic::kind::EMPTY {
+                    let key = self.key_const(fi, name);
+                    self.ic_verify_store(site, o, &key, h);
                 }
-            } else if let Some(shape) = ob.props.shape()
-                && let Some(e) = ic::pic_find(site, shape)
+                hit = self.ic_store_hit(site, o, h, &v);
+                if !matches!(hit, StoreHit::Miss) && icstats::on() {
+                    icstats::count(store_counter(ic::head_kind(h)));
+                }
+            } else if let Some(e) = ic::pic_find(site, guard)
                 && ic::receiver_ok(e, ob)
             {
                 let r = self.shapes.prims.raw_heap(&v);
                 if self.obj_set_slot_raw(o, ic::head_slot(e), r) {
+                    if icstats::on() {
+                        icstats::count(C::StorePic);
+                    }
                     return Ok(());
                 }
-            } else if let Some(shape) = ob.props.shape()
+            }
+            if matches!(hit, StoreHit::Miss)
+                && guard != crate::shape::DICT_GUARD
                 && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
             {
                 let nm = nm.clone();
-                if self.mega_store(site, o, shape, &nm, &v) {
-                    return Ok(());
+                hit = self.mega_store(site, o, guard, &nm, &v);
+                if !matches!(hit, StoreHit::Miss) && icstats::on() {
+                    icstats::count(C::StoreMega);
                 }
+            }
+            match hit {
+                StoreHit::Done => return Ok(()),
+                StoreHit::Setter(s) => return self.call_setter(s, at, v),
+                StoreHit::Miss => {}
             }
         }
         let o = self.shapes.prims.val(&self.stack[at]);
@@ -2299,9 +2415,25 @@ impl Vm {
         let key = self.key_const(fi, name);
         let v = self.get_v(o, &key)?;
         let scratch = InlineCache::default();
-        match o {
+        let filled = match o {
             Value::Object(obj) => self.ic_fill_load(&scratch, *obj, &key),
-            _ => self.ic_fill_prim_load(&scratch, o, &key),
+            _ => {
+                self.ic_fill_prim_load(&scratch, o, &key);
+                if ic::head_kind(scratch.0[0].get()) == ic::kind::EMPTY {
+                    Err(C::LoadWhyPrim)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if icstats::on() {
+            match filled {
+                Ok(()) => icstats::count(C::LoadSlowFilled),
+                Err(why) => {
+                    icstats::count(C::LoadSlowUncacheable);
+                    icstats::slow(why, &key);
+                }
+            }
         }
         if ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
             ic::install(site, &scratch);
@@ -2331,15 +2463,31 @@ impl Vm {
         let r = self.set_v(o, key.clone(), v, strict);
         self.shapes.named_store.set(false);
         r?;
-        if let Value::Object(obj) = o {
-            let scratch = InlineCache::default();
-            self.ic_fill_store(&scratch, *obj, &key, before);
-            if ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
-                ic::install(site, &scratch);
-                if let PropertyKey::String(n) = &key {
-                    let proto = self.obj(*obj).proto;
-                    self.mega_put(proto, n, true, &scratch);
+        let scratch = InlineCache::default();
+        let filled = match o {
+            // The setter (or a proxy trap) may have run anything: the
+            // receiver is looked at as it is now.
+            Value::Object(obj) if self.is_live_object(*obj) => {
+                self.ic_fill_store(&scratch, *obj, &key, before)
+            }
+            _ => Err(C::StoreWhyPrim),
+        };
+        if icstats::on() {
+            match filled {
+                Ok(()) => icstats::count(C::StoreSlowFilled),
+                Err(why) => {
+                    icstats::count(C::StoreSlowUncacheable);
+                    icstats::slow(why, &key);
                 }
+            }
+        }
+        if let Value::Object(obj) = o
+            && ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY
+        {
+            ic::install(site, &scratch);
+            if let PropertyKey::String(n) = &key {
+                let proto = self.obj(*obj).proto;
+                self.mega_put(proto, n, true, &scratch);
             }
         }
         Ok(())
@@ -2376,6 +2524,13 @@ impl Vm {
             )));
         }
         let key = self.to_property_key(k)?;
+        if icstats::on() {
+            icstats::count(match &key {
+                PropertyKey::Index(_) => C::KeyedGetIndex,
+                PropertyKey::String(_) => C::KeyedGetString,
+                PropertyKey::Symbol(_) => C::KeyedGetOther,
+            });
+        }
         self.get_v(o, &key)
     }
 
@@ -2467,6 +2622,13 @@ impl Vm {
             )));
         }
         let key = self.to_property_key(k)?;
+        if icstats::on() {
+            icstats::count(match &key {
+                PropertyKey::Index(_) => C::KeyedSetIndex,
+                PropertyKey::String(_) => C::KeyedSetString,
+                PropertyKey::Symbol(_) => C::KeyedSetOther,
+            });
+        }
         self.set_v(o, key, v, strict)
     }
 }

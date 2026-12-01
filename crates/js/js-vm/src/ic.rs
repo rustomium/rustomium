@@ -43,6 +43,42 @@
 //! generic lookup, so sites that see several shapes stay off the slow
 //! path. Entries carry complete guards, so a stale entry can only miss.
 //!
+//! # Extended sites
+//!
+//! The form above (the *plain* form) needs every guarded object in shaped
+//! mode and at most four prototype levels, and compiled code reads it in
+//! place. Kinds with the [`kind::X`] bit use the *extended* form, which
+//! only the VM reads (compiled code reaches it through its VM helper):
+//!
+//! ```text
+//! w0  receiver guard (bits 0..32) | kind | depth (up to 15) | flags | slot
+//! w1  prototype chain: index in the VM's chain table (0..32) | the
+//!     table's epoch (32..64); unused at depth 0
+//! w7  kind-specific (X_ADD: the shape after the transition)
+//! ```
+//!
+//! A *guard* word is `PropertyMap::ic_guard`: the shape id of an object in
+//! shaped mode, or `DICT_GUARD` plus the layout version of a dictionary.
+//! A version is a number no other dictionary layout of the VM has (given
+//! out when a cache first asks, reset by every change of the dictionary's
+//! keys, positions, attributes or data / accessor kinds), so like a shape
+//! id it fixes where a key is and what it is; `slot` is then the entry's
+//! position. The chain table (`IcChains`) holds, per chain, the
+//! `(object, guard)` pair of each level; a hit walks the receiver's actual
+//! prototype chain and compares each level with its pair, exactly as the
+//! plain form does with `w1..=6`. Nothing is ever told that a cache
+//! exists: an entry is valid when its guards hold, so adding a property
+//! anywhere on the chain (a new shape or a reset version), redefining or
+//! deleting one, or replacing a prototype (the next level is then another
+//! object) makes it miss. Extended sites cover dictionary-mode receivers
+//! and prototypes (prototypes with more than 64 properties or with
+//! redefined or deleted ones: `jQuery.fn`, the DOM interface prototypes)
+//! and chains of five to fifteen levels (DOM wrappers).
+//!
+//! `SETTER` / `X_SETTER` are store kinds: the key is an accessor property
+//! of the receiver (depth 0) or of prototype `depth`, and the store calls
+//! its setter.
+//!
 //! # Notes for the baseline JIT (D-07)
 //!
 //! Compiled code can test a site exactly like the interpreter: load the
@@ -71,8 +107,9 @@
 use crate::value::Raw;
 use oxide_js_bytecode::code::InlineCache;
 
+use crate::icstats::C;
 use crate::object::{JsObject, ObjectKind};
-use crate::shape::{RawSlot, Slot, attrs};
+use crate::shape::{DICT_GUARD, RawSlot, Slot, attrs};
 use crate::value::{ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::Vm;
 
@@ -109,6 +146,27 @@ pub mod kind {
     /// of its chain, which starts at the realm's prototype for the
     /// primitive's type (`w1`).
     pub const PRIM_DATA: u8 = 9;
+    /// Store: the key is an accessor at `slot` of the receiver (`depth`
+    /// 0) or of prototype `depth`; calls its setter.
+    pub const SETTER: u8 = 11;
+    /// Bit of the kinds in the extended form (see the module docs); the
+    /// other bits say what the plain kind of that number says.
+    pub const X: u8 = 0x20;
+    /// Own data property at position `slot` of a dictionary-mode receiver
+    /// (loads, and stores to a writable one).
+    pub const X_OWN_DATA: u8 = X | OWN_DATA;
+    /// Own accessor of a dictionary-mode receiver.
+    pub const X_OWN_ACCESSOR: u8 = X | OWN_ACCESSOR;
+    /// [`PROTO_DATA`] in the extended form.
+    pub const X_PROTO_DATA: u8 = X | PROTO_DATA;
+    /// [`PROTO_ACCESSOR`] in the extended form.
+    pub const X_PROTO_ACCESSOR: u8 = X | PROTO_ACCESSOR;
+    /// [`MISSING`] in the extended form.
+    pub const X_MISSING: u8 = X | MISSING;
+    /// [`ADD`] in the extended form (the receiver is in shaped mode).
+    pub const X_ADD: u8 = X | ADD;
+    /// [`SETTER`] in the extended form.
+    pub const X_SETTER: u8 = X | SETTER;
     /// Global lexical binding `w2`.
     pub const GLOBAL_LEX: u8 = 16;
     /// Global object dictionary entry `w2`.
@@ -117,8 +175,72 @@ pub mod kind {
     pub const GLOBAL_SHAPED: u8 = 18;
 }
 
-/// Maximum prototype levels a site guards.
+/// Maximum prototype levels a plain site guards.
 const MAX_DEPTH: usize = 4;
+
+/// Maximum prototype levels an extended site guards (the head's depth
+/// field has four bits).
+const MAX_X_DEPTH: usize = 15;
+
+/// Chains the chain table holds before it starts over.
+const MAX_CHAINS: usize = 1 << 14;
+
+/// One level of a prototype chain guard: the object (`ObjRef::to_bits`)
+/// and its guard word.
+type Level = (u64, u32);
+
+/// The prototype chains extended sites guard on (see the module docs):
+/// each distinct chain once, referred to by index. Objects are named by
+/// their handle bits and not kept alive: an entry whose object died can
+/// only fail to match. When the table is full it is emptied and its epoch
+/// changes, which makes every site referring to the old contents miss.
+#[derive(Debug, Default)]
+pub(crate) struct IcChains {
+    entries: Vec<Box<[Level]>>,
+    index: oxide_js_bytecode::hash::FastHashMap<Box<[Level]>, u32>,
+    epoch: u32,
+}
+
+impl IcChains {
+    /// The site word (`w1`) for the chain `levels`.
+    fn intern(&mut self, levels: &[Level]) -> u64 {
+        let i = match self.index.get(levels) {
+            Some(&i) => i,
+            None => {
+                if self.entries.len() >= MAX_CHAINS {
+                    self.entries.clear();
+                    self.index.clear();
+                    self.epoch = self.epoch.wrapping_add(1);
+                }
+                let i = self.entries.len() as u32;
+                self.entries.push(levels.into());
+                self.index.insert(levels.into(), i);
+                i
+            }
+        };
+        u64::from(i) | (u64::from(self.epoch) << 32)
+    }
+
+    /// The chain site word `w` refers to, if the table still has it.
+    #[inline]
+    fn get(&self, w: u64) -> Option<&[Level]> {
+        if (w >> 32) as u32 != self.epoch {
+            return None;
+        }
+        self.entries.get(w as u32 as usize).map(|b| &**b)
+    }
+
+}
+
+/// What a store through a site resolved to.
+pub(crate) enum StoreHit {
+    /// The store was done.
+    Done,
+    /// Call this setter with the receiver and the value.
+    Setter(ObjRef),
+    /// The site does not apply.
+    Miss,
+}
 
 /// Entries of the megamorphic cache (a power of two).
 pub(crate) const MEGA_SIZE: usize = 4096;
@@ -270,14 +392,38 @@ pub fn plain_for_ic(kind: &ObjectKind) -> bool {
 
 /// What a property load hit produced.
 pub(crate) enum LoadHit {
-    /// The value.
-    Value(Value),
+    /// The value (raw: valid until the next safepoint unless copied into
+    /// raw storage).
+    Raw(RawValue),
     /// Call this getter with the receiver.
     Getter(Option<ObjRef>),
 }
 
 fn is_length(key: &PropertyKey) -> bool {
     matches!(key, PropertyKey::String(s) if s.eq_str("length"))
+}
+
+/// A prototype chain walked for a cache being filled (see `Vm::ic_walk`).
+struct IcWalk {
+    /// The levels walked.
+    levels: [Level; MAX_X_DEPTH],
+    /// How many.
+    depth: usize,
+    /// The first level with the key: its depth (from 1), the key's
+    /// position there and its attributes.
+    found: Option<(usize, u32, u8)>,
+    /// Whether a level is in dictionary mode.
+    dict: bool,
+}
+
+/// The store counter for a reason `Vm::ic_walk` gave.
+fn store_why(c: C) -> C {
+    match c {
+        C::LoadWhyDepth => C::StoreWhyDepth,
+        C::LoadWhyProtoKind => C::StoreWhyProtoKind,
+        C::LoadWhyProtoDict => C::StoreWhyProtoDict,
+        _ => C::StoreWhyOther,
+    }
 }
 
 impl Vm {
@@ -463,34 +609,65 @@ impl Vm {
         }
     }
 
-    /// The non-own-data load kinds of a site whose receiver shape guard
-    /// (`ob` has shape `head_shape(h)` and is plain) already passed.
+    /// The prototype chain guard of an extended site with `depth` levels
+    /// (see the module docs): the last prototype (the holder), or `None`
+    /// on a mismatch. With `to_null`, the last prototype must have a null
+    /// prototype.
+    #[inline]
+    fn ic_chain_x(
+        &self,
+        ic: &InlineCache,
+        ob: &JsObject,
+        depth: usize,
+        to_null: bool,
+    ) -> Option<&JsObject> {
+        let levels = self.ic_chains.get(ic.0[1].get())?;
+        if levels.len() != depth {
+            return None;
+        }
+        let mut p = ob.proto;
+        let mut holder = None;
+        for &(bits, guard) in levels {
+            let cur = p?;
+            if cur.to_bits() != bits {
+                return None;
+            }
+            let po = self.try_obj(cur)?;
+            if po.props.ic_guard() != guard {
+                return None;
+            }
+            holder = Some(po);
+            p = po.proto;
+        }
+        if to_null && p.is_some() {
+            return None;
+        }
+        holder
+    }
+
+    /// A load through a site whose receiver guard (`ob` has guard word
+    /// `head_shape(h)` and passes `receiver_ok`) already passed.
     pub(crate) fn ic_load_hit(&self, ic: &InlineCache, ob: &JsObject, h: u64) -> Option<LoadHit> {
-        match head_kind(h) {
-            kind::OWN_DATA => ob
-                .props
-                .slot_raw(head_slot(h))
-                .map(|r| LoadHit::Value(self.shapes.prims.val(&r))),
-            kind::OWN_ACCESSOR => match ob.props.slot(head_slot(h))? {
+        fn getter(s: &RawSlot) -> Option<LoadHit> {
+            match s {
                 RawSlot::Accessor(p) => Some(LoadHit::Getter(p.getter())),
                 RawSlot::Data(_) => None,
-            },
+            }
+        }
+        match head_kind(h) {
+            kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
+            kind::OWN_ACCESSOR => getter(ob.props.slot(head_slot(h))?),
             kind::PROTO_DATA => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
                 let v = self.try_obj(holder)?.props.slot_raw(head_slot(h))?;
-                Some(LoadHit::Value(self.shapes.prims.val(&v)))
+                Some(LoadHit::Raw(v))
             }
             kind::PROTO_ACCESSOR => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
-                match self.try_obj(holder)?.props.slot(head_slot(h))? {
-                    RawSlot::Accessor(p) => Some(LoadHit::Getter(p.getter())),
-                    RawSlot::Data(_) => None,
-                }
+                getter(self.try_obj(holder)?.props.slot(head_slot(h))?)
             }
             kind::ARRAY_LENGTH => match ob.kind {
-                ObjectKind::Array { length, .. } => {
-                    Some(LoadHit::Value(Value::Number(f64::from(length))))
-                }
+                ObjectKind::Array { length, .. } => Some(LoadHit::Raw(RawValue::uint(length))),
                 _ => None,
             },
             kind::MISSING => {
@@ -498,33 +675,166 @@ impl Vm {
                     return ob
                         .proto
                         .is_none()
-                        .then_some(LoadHit::Value(Value::Undefined));
+                        .then_some(LoadHit::Raw(RawValue::Undefined));
                 }
                 self.ic_chain(ic, ob, head_depth(h), true)?;
-                Some(LoadHit::Value(Value::Undefined))
+                Some(LoadHit::Raw(RawValue::Undefined))
+            }
+            kind::X_OWN_DATA => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
+            kind::X_OWN_ACCESSOR => getter(ob.props.ic_slot(head_slot(h))?),
+            kind::X_PROTO_DATA => {
+                let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
+                holder.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw)
+            }
+            kind::X_PROTO_ACCESSOR => {
+                let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
+                getter(holder.props.ic_slot(head_slot(h))?)
+            }
+            kind::X_MISSING => {
+                if head_depth(h) == 0 {
+                    return ob
+                        .proto
+                        .is_none()
+                        .then_some(LoadHit::Raw(RawValue::Undefined));
+                }
+                self.ic_chain_x(ic, ob, head_depth(h), true)?;
+                Some(LoadHit::Raw(RawValue::Undefined))
             }
             _ => None,
         }
     }
 
-    /// Megamorphic cache load for an object receiver with shape `shape`
-    /// that missed its site; on a hit the entry is also copied to `site`
-    /// (so a site that missed only because it was empty or saw another
-    /// shape last time hits directly next time).
+    /// The first object from `o` along its prototype chain that has own
+    /// named property `key`, by plain lookups: its depth (0: `o`), the
+    /// key's position there (see `PropertyMap::ic_find`), attributes and
+    /// slot. For `OXJS_IC_VERIFY`.
+    fn ic_pure_lookup(&self, o: ObjRef, key: &PropertyKey) -> Option<(usize, u32, u8, RawSlot)> {
+        let mut cur = Some(o);
+        let mut depth = 0;
+        while let Some(c) = cur {
+            let ob = self.obj(c);
+            if let Some((a, s)) = ob.props.get_named_raw(&self.shapes, key) {
+                let pos = ob.props.ic_find(&self.shapes, key).map_or(u32::MAX, |f| f.0);
+                return Some((depth, pos, a, s));
+            }
+            depth += 1;
+            cur = ob.proto;
+        }
+        None
+    }
+
+    /// `OXJS_IC_VERIFY`: panics unless the load of `key` on `o` that a
+    /// cache entry answered with `hit` is what a lookup finds.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ic_verify_load(&self, o: ObjRef, key: &PropertyKey, hit: &LoadHit) {
+        let found = self.ic_pure_lookup(o, key);
+        let ok = match (hit, &found) {
+            (LoadHit::Raw(r), Some((_, _, _, RawSlot::Data(d)))) => r == d,
+            (LoadHit::Raw(r), None) => r.is_undefined(),
+            (LoadHit::Getter(g), Some((_, _, _, RawSlot::Accessor(p)))) => p.getter() == *g,
+            _ => false,
+        };
+        assert!(
+            ok,
+            "oxide-js: inline cache load of {key:?} disagrees with the lookup: {:?} (kind {:?})",
+            found,
+            self.obj(o).kind
+        );
+    }
+
+    /// `OXJS_IC_VERIFY`: panics if the store of `key` on `o` that the site
+    /// with head `h` is about to answer is not what `[[Set]]` does.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ic_verify_store(&self, ic: &InlineCache, o: ObjRef, key: &PropertyKey, h: u64) {
+        let ob = self.obj(o);
+        let (k, depth, slot) = (head_kind(h), head_depth(h), head_slot(h));
+        let found = self.ic_pure_lookup(o, key);
+        let chain = |to_null: bool| -> bool {
+            if depth == 0 {
+                return !to_null || ob.proto.is_none();
+            }
+            if k & kind::X == 0 {
+                self.ic_chain(ic, ob, depth, to_null).is_some()
+            } else {
+                self.ic_chain_x(ic, ob, depth, to_null).is_some()
+            }
+        };
+        let ok = match k & !kind::X {
+            kind::OWN_DATA => match ob.props.ic_slot(slot) {
+                // The site applies only to a data slot.
+                Some(RawSlot::Data(_)) => matches!(
+                    found,
+                    Some((0, pos, a, RawSlot::Data(_))) if pos == slot && a & attrs::WRITABLE != 0
+                ),
+                _ => true,
+            },
+            kind::ADD => {
+                if !ob.extensible || !chain(true) {
+                    return;
+                }
+                let mut ok = ob.props.get_named_raw(&self.shapes, key).is_none();
+                let mut cur = ob.proto;
+                while let Some(c) = cur {
+                    let po = self.obj(c);
+                    if let Some((a, _)) = po.props.get_named_raw(&self.shapes, key) {
+                        ok &= a & (attrs::ACCESSOR | attrs::WRITABLE) == attrs::WRITABLE;
+                    }
+                    cur = po.proto;
+                }
+                ok
+            }
+            kind::SETTER => {
+                if !chain(false) {
+                    return;
+                }
+                let holder = if depth == 0 {
+                    Some(ob)
+                } else if k & kind::X == 0 {
+                    self.ic_chain(ic, ob, depth, false)
+                        .and_then(|p| self.try_obj(p))
+                } else {
+                    self.ic_chain_x(ic, ob, depth, false)
+                };
+                match holder.and_then(|p| p.props.ic_slot(slot)) {
+                    Some(RawSlot::Accessor(p)) if p.setter().is_some() => matches!(
+                        found,
+                        Some((d, pos, _, RawSlot::Accessor(q)))
+                            if d == depth && pos == slot && q.setter() == p.setter()
+                    ),
+                    _ => true,
+                }
+            }
+            _ => true,
+        };
+        assert!(
+            ok,
+            "oxide-js: inline cache store of {key:?} (site kind {k:#x}, depth {depth}, slot {slot}) \
+             disagrees with the lookup: {:?} (kind {:?})",
+            found,
+            ob.kind
+        );
+    }
+
+    /// Megamorphic cache load for an object receiver with guard word
+    /// `guard` that missed its site; on a hit the entry is also copied to
+    /// `site` (so a site that missed only because it was empty or saw
+    /// another shape last time hits directly next time).
     #[inline]
     pub(crate) fn mega_load(
         &self,
         site: &InlineCache,
         ob: &JsObject,
-        shape: u32,
+        guard: u32,
         name: &crate::value::JsStr,
     ) -> Option<LoadHit> {
-        let e = self.mega.get(mega_index(shape, ob.proto, name, false))?;
+        let e = self.mega.get(mega_index(guard, ob.proto, name, false))?;
         if e.store || !e.name.as_ref().is_some_and(|n| n.ptr_eq(name)) {
             return None;
         }
         let h = e.ic.0[0].get();
-        if head_shape(h) != shape || !receiver_ok(h, ob) {
+        if head_shape(h) != guard || !receiver_ok(h, ob) {
             return None;
         }
         let hit = self.ic_load_hit(&e.ic, ob, h)?;
@@ -532,42 +842,34 @@ impl Vm {
         Some(hit)
     }
 
-    /// Megamorphic cache store; returns whether it was done.
+    /// Megamorphic cache store for an object receiver with guard word
+    /// `guard` (see [`Vm::ic_store_hit`]).
     #[inline]
     pub(crate) fn mega_store(
         &mut self,
         site: &InlineCache,
         o: ObjRef,
-        shape: u32,
+        guard: u32,
         name: &crate::value::JsStr,
         v: &Value,
-    ) -> bool {
+    ) -> StoreHit {
         let Some(e) = self
             .mega
-            .get(mega_index(shape, self.obj(o).proto, name, true))
+            .get(mega_index(guard, self.obj(o).proto, name, true))
         else {
-            return false;
+            return StoreHit::Miss;
         };
         if !e.store || !e.name.as_ref().is_some_and(|n| n.ptr_eq(name)) {
-            return false;
+            return StoreHit::Miss;
         }
         let h = e.ic.0[0].get();
-        if head_shape(h) != shape || !receiver_ok(h, self.obj(o)) {
-            return false;
+        if head_shape(h) != guard || !receiver_ok(h, self.obj(o)) {
+            return StoreHit::Miss;
         }
         let local = InlineCache::default();
         copy_ic(&local, &e.ic);
-        let done = match head_kind(h) {
-            kind::OWN_DATA => {
-                let r = self.shapes.prims.raw_heap(v);
-                self.obj_mut_storing(o, v)
-                    .props
-                    .set_slot_raw(head_slot(h), r)
-            }
-            kind::ADD => self.ic_store_add(&local, o, h, v),
-            _ => false,
-        };
-        if done {
+        let done = self.ic_store_hit(&local, o, h, v);
+        if !matches!(done, StoreHit::Miss) {
             install(site, &local);
         }
         done
@@ -583,13 +885,14 @@ impl Vm {
     ) {
         let h = src.0[0].get();
         if !matches!(
-            head_kind(h),
+            head_kind(h) & !kind::X,
             kind::OWN_DATA
                 | kind::OWN_ACCESSOR
                 | kind::PROTO_DATA
                 | kind::PROTO_ACCESSOR
                 | kind::MISSING
                 | kind::ADD
+                | kind::SETTER
         ) {
             return;
         }
@@ -602,69 +905,154 @@ impl Vm {
         copy_ic(&e.ic, src);
     }
 
-    /// Records how a load of `key` on `recv` resolves, if it is cacheable.
-    pub(crate) fn ic_fill_load(&self, ic: &InlineCache, recv: ObjRef, key: &PropertyKey) {
+    /// Walks the prototype chain of `ob` for an inline cache: the levels
+    /// up to and including the first one that has own property `key`
+    /// (returned as its position and attributes), or the whole chain when
+    /// none has. `on_level` sees each level's attributes of `key` first and
+    /// returns false to give up. `Err` says why the chain cannot be
+    /// guarded.
+    fn ic_walk(
+        &self,
+        ob: &JsObject,
+        key: &PropertyKey,
+        stop_at_holder: bool,
+        mut on_level: impl FnMut(Option<u8>) -> bool,
+    ) -> Result<IcWalk, C> {
+        let knobs = crate::icstats::knobs();
+        let mut w = IcWalk {
+            levels: [(0, 0); MAX_X_DEPTH],
+            depth: 0,
+            found: None,
+            dict: false,
+        };
+        let mut p = ob.proto;
+        while let Some(cur) = p {
+            if w.depth == MAX_X_DEPTH || (w.depth == MAX_DEPTH && !knobs.deep) {
+                return Err(C::LoadWhyDepth);
+            }
+            let po = self.obj(cur);
+            if !plain_for_ic(&po.kind)
+                || (matches!(po.kind, ObjectKind::Array { .. }) && is_length(key))
+            {
+                return Err(C::LoadWhyProtoKind);
+            }
+            if po.props.is_dict() && !knobs.dict {
+                return Err(C::LoadWhyProtoDict);
+            }
+            let Some(guard) = po.props.ic_guard_assign(&self.shapes) else {
+                return Err(C::LoadWhyProtoDict);
+            };
+            w.dict |= guard & DICT_GUARD != 0;
+            w.levels[w.depth] = (cur.to_bits(), guard);
+            w.depth += 1;
+            let found = po.props.ic_find(&self.shapes, key);
+            if found.is_none() && po.props.is_dict() && po.props.contains(&self.shapes, key) {
+                // An entry beyond the positions a cache can hold.
+                return Err(C::LoadWhyOther);
+            }
+            if !on_level(found.map(|f| f.1)) {
+                return Err(C::LoadWhyOther);
+            }
+            if let Some(f) = found {
+                if self.dynamic_function_key(&po.kind, key) {
+                    return Err(C::LoadWhyDynamicKey);
+                }
+                if w.found.is_none() {
+                    w.found = Some((w.depth, f.0, f.1));
+                }
+                if stop_at_holder {
+                    break;
+                }
+            }
+            p = po.proto;
+        }
+        Ok(w)
+    }
+
+    /// Writes the chain guard of a resolution into `ic` and returns the
+    /// head for `k` (a plain kind): the plain form when it fits, else the
+    /// extended one (see the module docs). `guard` is the receiver's guard
+    /// word.
+    fn ic_write_guards(
+        &mut self,
+        ic: &InlineCache,
+        guard: u32,
+        w: &IcWalk,
+        k: u8,
+        depth: usize,
+        slot: u32,
+    ) -> u64 {
+        if guard & DICT_GUARD == 0 && !w.dict && depth <= MAX_DEPTH {
+            let mut chain = [0u64; MAX_DEPTH];
+            let mut shapes = [0u32; MAX_DEPTH];
+            for i in 0..depth {
+                (chain[i], shapes[i]) = w.levels[i];
+            }
+            self.ic_write_chain(ic, &chain, &shapes);
+            return head(guard, k, depth, slot);
+        }
+        if depth > 0 {
+            let id = self.ic_chains.intern(&w.levels[..depth]);
+            ic.0[1].set(id);
+        }
+        head(guard, k | kind::X, depth, slot)
+    }
+
+    /// Records how a load of `key` on `recv` resolves, if it is cacheable
+    /// (`Err`: why it is not, for the counters of `icstats`).
+    pub(crate) fn ic_fill_load(
+        &mut self,
+        ic: &InlineCache,
+        recv: ObjRef,
+        key: &PropertyKey,
+    ) -> Result<(), C> {
         let ob = self.obj(recv);
         if matches!(ob.kind, ObjectKind::Array { .. }) && is_length(key) {
             ic.0[0].set(head(0, kind::ARRAY_LENGTH, 0, 0));
-            return;
+            return Ok(());
         }
         if !plain_for_ic(&ob.kind) {
-            return;
+            return Err(match &ob.kind {
+                ObjectKind::Host(_) => C::LoadWhyHostExotic,
+                ObjectKind::Proxy(_) => C::LoadWhyProxy,
+                _ => C::LoadWhyRecvKind,
+            });
         }
-        let Some(shape) = ob.props.shape() else {
-            return;
+        if matches!(key, PropertyKey::Index(_)) {
+            return Err(C::LoadWhyOther);
+        }
+        if ob.props.is_dict() && !crate::icstats::knobs().dict {
+            return Err(C::LoadWhyRecvDict);
+        }
+        let Some(guard) = ob.props.ic_guard_assign(&self.shapes) else {
+            return Err(C::LoadWhyRecvDict);
         };
-        if let Some((slot, a)) = ob.props.shaped_slot(&self.shapes, key) {
+        let x = if guard & DICT_GUARD != 0 { kind::X } else { 0 };
+        if let Some((slot, a)) = ob.props.ic_find(&self.shapes, key) {
             if self.dynamic_function_key(&ob.kind, key) {
-                return;
+                return Err(C::LoadWhyDynamicKey);
             }
             let k = if a & attrs::ACCESSOR == 0 {
                 kind::OWN_DATA
             } else {
                 kind::OWN_ACCESSOR
             };
-            ic.0[0].set(head(shape, k, 0, slot) | length_flag(key));
-            return;
+            ic.0[0].set(head(guard, k | x, 0, slot) | length_flag(key));
+            return Ok(());
         }
-        let mut chain = [0u64; MAX_DEPTH];
-        let mut shapes = [0u32; MAX_DEPTH];
-        let mut p = ob.proto;
-        let mut depth = 0;
-        let (k, slot) = loop {
-            let Some(cur) = p else {
-                break (kind::MISSING, 0);
-            };
-            if depth == MAX_DEPTH {
-                return;
-            }
-            let po = self.obj(cur);
-            if !plain_for_ic(&po.kind)
-                || (matches!(po.kind, ObjectKind::Array { .. }) && is_length(key))
-            {
-                return;
-            }
-            let Some(ps) = po.props.shape() else {
-                return;
-            };
-            chain[depth] = cur.to_bits();
-            shapes[depth] = ps;
-            depth += 1;
-            if let Some((slot, a)) = po.props.shaped_slot(&self.shapes, key) {
-                if self.dynamic_function_key(&po.kind, key) {
-                    return;
-                }
-                let k = if a & attrs::ACCESSOR == 0 {
-                    kind::PROTO_DATA
-                } else {
-                    kind::PROTO_ACCESSOR
-                };
-                break (k, slot);
-            }
-            p = po.proto;
+        if x != 0 && ob.props.contains(&self.shapes, key) {
+            // An entry beyond the positions a cache can hold.
+            return Err(C::LoadWhyOther);
+        }
+        let w = self.ic_walk(ob, key, true, |_| true)?;
+        let (k, depth, slot) = match w.found {
+            Some((depth, slot, a)) if a & attrs::ACCESSOR == 0 => (kind::PROTO_DATA, depth, slot),
+            Some((depth, slot, _)) => (kind::PROTO_ACCESSOR, depth, slot),
+            None => (kind::MISSING, w.depth, 0),
         };
-        self.ic_write_chain(ic, &chain, &shapes);
-        ic.0[0].set(head(shape, k, depth, slot) | length_flag(key));
+        let h = self.ic_write_guards(ic, guard, &w, k, depth, slot);
+        ic.0[0].set(h | length_flag(key));
+        Ok(())
     }
 
     fn ic_write_chain(
@@ -680,10 +1068,54 @@ impl Vm {
         ic.0[6].set(u64::from(shapes[2]) | (u64::from(shapes[3]) << 32));
     }
 
-    /// Store hit for kinds other than `OWN_DATA` (receiver guard passed).
+    /// A store through a site whose receiver guard (`o` has guard word
+    /// `head_shape(h)` and passes `receiver_ok`) already passed.
+    pub(crate) fn ic_store_hit(
+        &mut self,
+        ic: &InlineCache,
+        o: ObjRef,
+        h: u64,
+        v: &Value,
+    ) -> StoreHit {
+        let done = |b: bool| if b { StoreHit::Done } else { StoreHit::Miss };
+        match head_kind(h) {
+            kind::OWN_DATA | kind::X_OWN_DATA => {
+                let r = self.shapes.prims.raw_heap(v);
+                done(
+                    self.obj_mut_storing(o, v)
+                        .props
+                        .ic_set_data(head_slot(h), r),
+                )
+            }
+            kind::ADD | kind::X_ADD => done(self.ic_store_add(ic, o, h, v)),
+            kind::SETTER | kind::X_SETTER => {
+                let ob = self.obj(o);
+                let depth = head_depth(h);
+                let holder = if depth == 0 {
+                    Some(ob)
+                } else if head_kind(h) == kind::SETTER {
+                    self.ic_chain(ic, ob, depth, false)
+                        .and_then(|p| self.try_obj(p))
+                } else {
+                    self.ic_chain_x(ic, ob, depth, false)
+                };
+                match holder.and_then(|p| p.props.ic_slot(head_slot(h))) {
+                    Some(RawSlot::Accessor(p)) => match p.setter() {
+                        Some(s) => StoreHit::Setter(s),
+                        None => StoreHit::Miss,
+                    },
+                    _ => StoreHit::Miss,
+                }
+            }
+            _ => StoreHit::Miss,
+        }
+    }
+
+    /// The `ADD` / `X_ADD` store of a site (receiver guard passed).
     /// Returns whether the store was done.
     pub(crate) fn ic_store_add(&mut self, ic: &InlineCache, o: ObjRef, h: u64, v: &Value) -> bool {
-        if head_kind(h) != kind::ADD {
+        let k = head_kind(h);
+        if k != kind::ADD && k != kind::X_ADD {
             return false;
         }
         let ob = self.obj(o);
@@ -695,7 +1127,11 @@ impl Vm {
             if ob.proto.is_some() {
                 return false;
             }
-        } else if self.ic_chain(ic, ob, depth, true).is_none() {
+        } else if k == kind::ADD {
+            if self.ic_chain(ic, ob, depth, true).is_none() {
+                return false;
+            }
+        } else if self.ic_chain_x(ic, ob, depth, true).is_none() {
             return false;
         }
         let new_shape = ic.0[7].get() as u32;
@@ -752,36 +1188,89 @@ impl Vm {
         ic.0[0].set(head(before, kind::DEFINE, 0, slot));
     }
 
-    /// Records how a store of `key` on `recv` resolved. `before` is the
-    /// receiver's shape before the store.
+    /// Records how a store of `key` on `recv` resolved, if it is cacheable
+    /// (`Err`: why it is not, for the counters of `icstats`). `before` is
+    /// the receiver's shape before the store.
     pub(crate) fn ic_fill_store(
-        &self,
+        &mut self,
         ic: &InlineCache,
         recv: ObjRef,
         key: &PropertyKey,
         before: Option<u32>,
-    ) {
+    ) -> Result<(), C> {
+        let knobs = crate::icstats::knobs();
         let ob = self.obj(recv);
-        if !plain_for_ic(&ob.kind)
-            || (matches!(ob.kind, ObjectKind::Array { .. }) && is_length(key))
+        if !plain_for_ic(&ob.kind) {
+            return Err(match &ob.kind {
+                ObjectKind::Host(_) => C::StoreWhyHostExotic,
+                _ => C::StoreWhyRecvKind,
+            });
+        }
+        if (matches!(ob.kind, ObjectKind::Array { .. }) && is_length(key))
+            || matches!(key, PropertyKey::Index(_))
         {
-            return;
+            return Err(C::StoreWhyOther);
         }
-        let Some(shape) = ob.props.shape() else {
-            return;
-        };
-        let Some((slot, a)) = ob.props.shaped_slot(&self.shapes, key) else {
-            return;
-        };
-        if a & (attrs::ACCESSOR | attrs::WRITABLE) != attrs::WRITABLE {
-            return;
+        if ob.props.is_dict() && !knobs.dict {
+            return Err(C::StoreWhyRecvDict);
         }
+        let Some(guard) = ob.props.ic_guard_assign(&self.shapes) else {
+            return Err(C::StoreWhyRecvDict);
+        };
+        let dict = guard & DICT_GUARD != 0;
+        let x = if dict { kind::X } else { 0 };
+        let Some((slot, a)) = ob.props.ic_find(&self.shapes, key) else {
+            if dict && ob.props.contains(&self.shapes, key) {
+                return Err(C::StoreWhyOther);
+            }
+            // Nothing was added to the receiver: the store reached a
+            // setter of the prototype chain (or failed silently).
+            if !knobs.setter {
+                return Err(C::StoreWhyAccessor);
+            }
+            let w = self.ic_walk(ob, key, true, |_| true).map_err(store_why)?;
+            let Some((depth, slot, a)) = w.found else {
+                return Err(C::StoreWhyOther);
+            };
+            if a & attrs::ACCESSOR == 0 {
+                return Err(C::StoreWhyReadOnly);
+            }
+            let holder = self.obj(ObjRef::from_bits(w.levels[depth - 1].0));
+            if !matches!(holder.props.ic_slot(slot), Some(RawSlot::Accessor(p)) if p.setter().is_some())
+            {
+                return Err(C::StoreWhyReadOnly);
+            }
+            let h = self.ic_write_guards(ic, guard, &w, kind::SETTER, depth, slot);
+            ic.0[0].set(h);
+            return Ok(());
+        };
+        if a & attrs::ACCESSOR != 0 {
+            if !knobs.setter {
+                return Err(C::StoreWhyAccessor);
+            }
+            if !matches!(ob.props.ic_slot(slot), Some(RawSlot::Accessor(p)) if p.setter().is_some())
+            {
+                return Err(C::StoreWhyReadOnly);
+            }
+            ic.0[0].set(head(guard, kind::SETTER | x, 0, slot));
+            return Ok(());
+        }
+        if a & attrs::WRITABLE == 0 {
+            return Err(C::StoreWhyReadOnly);
+        }
+        if dict {
+            // An own writable data property: whatever the store did, the
+            // next one with this layout writes the entry.
+            ic.0[0].set(head(guard, kind::X_OWN_DATA, 0, slot));
+            return Ok(());
+        }
+        let shape = guard;
         let Some(before) = before else {
-            return;
+            return Err(C::StoreWhyRecvDict);
         };
         if before == shape {
             ic.0[0].set(head(shape, kind::OWN_DATA, 0, slot) | length_flag(key));
-            return;
+            return Ok(());
         }
         // A property was added: cache the transition if it is the plain
         // `[[Set]]` creation path (the key is missing from the chain or a
@@ -790,44 +1279,23 @@ impl Vm {
             || !ob.extensible
             || self.shapes.lookup_transition(before, key, attrs::WEC) != Some(shape)
         {
-            return;
+            return Err(C::StoreWhyOther);
         }
-        let mut chain = [0u64; MAX_DEPTH];
-        let mut shapes = [0u32; MAX_DEPTH];
-        let mut p = ob.proto;
-        let mut depth = 0;
-        while let Some(cur) = p {
-            if depth == MAX_DEPTH {
-                return;
-            }
-            let po = self.obj(cur);
-            if !plain_for_ic(&po.kind)
-                || (matches!(po.kind, ObjectKind::Array { .. }) && is_length(key))
-            {
-                return;
-            }
-            let Some(ps) = po.props.shape() else {
-                return;
-            };
-            // A writable data property of the chain does not change what
-            // `[[Set]]` does (it still creates an own data property on the
-            // receiver), and the prototype's shape guard keeps it a
-            // writable data property: classes whose prototypes hold
-            // defaults (`x: 0` in the prototype, `this.x = x` in the
-            // constructor) cache the transition too.
-            if let Some((_, pa)) = po.props.shaped_slot(&self.shapes, key)
-                && pa & (attrs::ACCESSOR | attrs::WRITABLE) != attrs::WRITABLE
-            {
-                return;
-            }
-            chain[depth] = cur.to_bits();
-            shapes[depth] = ps;
-            depth += 1;
-            p = po.proto;
-        }
-        self.ic_write_chain(ic, &chain, &shapes);
+        // A writable data property of the chain does not change what
+        // `[[Set]]` does (it still creates an own data property on the
+        // receiver), and the prototype's guard keeps it a writable data
+        // property: classes whose prototypes hold defaults (`x: 0` in the
+        // prototype, `this.x = x` in the constructor) cache the transition
+        // too.
+        let w = self
+            .ic_walk(ob, key, false, |pa| {
+                pa.is_none_or(|pa| pa & (attrs::ACCESSOR | attrs::WRITABLE) == attrs::WRITABLE)
+            })
+            .map_err(store_why)?;
+        let h = self.ic_write_guards(ic, before, &w, kind::ADD, w.depth, slot);
         ic.0[7].set(u64::from(shape));
-        ic.0[0].set(head(before, kind::ADD, depth, slot) | length_flag(key));
+        ic.0[0].set(h | length_flag(key));
+        Ok(())
     }
 
     /// Global load through a site; `None` on a miss.
