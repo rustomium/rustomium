@@ -467,6 +467,148 @@ fn one_arena_many_changes_elsewhere_keep_the_page_incremental() {
     assert_eq!(p.work(), (outer.0 + 1, outer.1, outer.2 + 1));
 }
 
+/// Every geometry query about every node of `docs` answers what the whole
+/// metrics give ([`ElementMetrics::geometry`]).
+#[track_caller]
+fn assert_queries_agree(p: &mut Page, what: &str, docs: &[NodeId]) -> usize {
+    use rustomium_script::GeometryQuery;
+    let nodes: Vec<NodeId> = docs
+        .iter()
+        .flat_map(|&d| p.dom.shadow_including_descendants(d))
+        .collect();
+    let mut answers = 0;
+    for &n in &nodes {
+        for q in GeometryQuery::ALL {
+            let got = p.engine.geometry(&p.dom, p.document, n, q);
+            let expected = p.metrics(n).and_then(|m| m.geometry(q));
+            assert_eq!(got, expected, "{what}: {q:?} of {n:?}");
+            answers += usize::from(got.is_some());
+        }
+    }
+    answers
+}
+
+const RICH: &str = "<!doctype html><style>
+    body { margin: 3px } p { margin: 0 }
+    #rel { position: relative; border: 2px solid; padding: 5px 7px; margin-left: 11px; width: 300px }
+    #abs { position: absolute; left: 13px; top: 17px; width: 40px; height: 20px; border-left: 4px solid }
+    #spin { transform: rotate(30deg) scale(1.5); width: 80px; height: 40px }
+    #moved { transform: translate(15px, -5px); display: inline-block; width: 10px; height: 10px }
+    #sc { overflow: auto; width: 120px; height: 60px; border: 3px solid; padding: 4px }
+    #wide { width: 400px; height: 200px }
+    #clip { overflow: hidden; width: 50px; height: 20px } #big { width: 900px; height: 900px }
+    #fix { position: fixed; right: 10px; bottom: 10px; width: 30px; height: 30px }
+    #stick { position: sticky; top: 0; height: 12px }
+    td { border: 1px solid; padding: 2px } #none { display: none }
+    #tall { height: 1500px } iframe { border: 5px solid; width: 200px; height: 100px }
+  </style>
+  <div id=stick></div>
+  <div id=rel>text <span id=sp>a<br>b <b id=bold>bold<br>more</b></span><div id=abs><i id=in>x</i></div></div>
+  <div id=spin><div id=moved></div></div>
+  <div id=sc><div id=wide><div id=clip><div id=big></div></div></div></div>
+  <table id=t><tr><td id=c1>one</td><td id=c2><div id=incell>two</div></td></tr></table>
+  <div id=none><div id=hidden></div></div>
+  <div id=fix><span id=infix>f</span></div>
+  <iframe id=f></iframe><div id=tall></div>";
+
+#[test]
+fn single_queries_agree_with_the_whole_metrics() {
+    let mut p = Page::new(RICH);
+    let doc = p.frame(
+        p.document,
+        "f",
+        "<!doctype html><style>#sc2 { overflow: scroll; height: 30px } #l { height: 90px; margin: 4px; border: 1px solid }</style><div id=sc2><div id=l>frame</div></div><span id=fs>s</span>",
+    );
+    let docs = [p.document, doc];
+    // The first query of a layout answers from a walk for its node, the
+    // later ones from the index: both orders.
+    let n = assert_queries_agree(&mut p, "first layout", &docs);
+    assert!(n > 150, "the page has boxes: {n}");
+    let (sc, wide, big, rel) = (p.id("sc"), p.id("wide"), p.id("big"), p.id("rel"));
+    for (i, id) in ["bold", "abs", "moved", "sc", "c2", "fix", "hidden", "f"]
+        .into_iter()
+        .enumerate()
+    {
+        // A new layout for each query, asked about this node first.
+        let first = p.id(id);
+        for (j, q) in rustomium_script::GeometryQuery::ALL.into_iter().enumerate() {
+            p.dom
+                .set_attribute(rel, "style", &format!("padding-top: {}px", i * 8 + j));
+            let got = p.engine.geometry(&p.dom, p.document, first, q);
+            let expected = p.metrics(first).and_then(|m| m.geometry(q));
+            assert_eq!(got, expected, "{q:?} of #{id}");
+        }
+    }
+    // Scrolled: the page, a scroll container, and the frame's.
+    p.engine.scroll = (0.0, 40.0);
+    assert!(
+        p.engine
+            .scroll_element_to(&p.dom, p.document, sc, 25.0, 35.0)
+    );
+    let sc2 = p.id_in(doc, "sc2");
+    assert!(
+        p.engine
+            .scroll_element_to(&p.dom, p.document, sc2, 0.0, 15.0)
+    );
+    p.engine.engine_for(doc).expect("frame").0.scroll = (0.0, 6.0);
+    assert_queries_agree(&mut p, "scrolled", &docs);
+    // Layout changes: the scrolled contents, a transform, removals.
+    p.dom.set_attribute(wide, "style", "width: 700px");
+    p.dom.set_attribute(big, "style", "margin-top: 30px");
+    assert_queries_agree(&mut p, "resized contents", &docs);
+    let spin = p.id("spin");
+    p.dom.set_attribute(spin, "style", "transform: none");
+    assert_queries_agree(&mut p, "transform removed", &docs);
+    p.dom.remove(wide);
+    let l = p.id_in(doc, "l");
+    p.dom.set_attribute(l, "style", "height: 10px");
+    assert_queries_agree(&mut p, "contents removed", &docs);
+}
+
+#[test]
+fn scroll_sizes_follow_layout_changes() {
+    use rustomium_script::GeometryQuery::{ScrollOffset, ScrollSize};
+    let mut p = Page::new(RICH);
+    let (sc, wide, big, clip) = (p.id("sc"), p.id("wide"), p.id("big"), p.id("clip"));
+    let size = |p: &mut Page, n: NodeId| {
+        p.engine
+            .geometry(&p.dom, p.document, n, ScrollSize)
+            .map(|g| (g.values[0], g.values[1]))
+    };
+    // 4px of padding around 400x200 of contents (the clipped box inside
+    // does not count beyond its own size).
+    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
+    assert_eq!(size(&mut p, clip), Some((900.0, 900.0)));
+    // Scrolling moves the contents, not their size.
+    assert!(
+        p.engine
+            .scroll_element_to(&p.dom, p.document, sc, 30.0, 50.0)
+    );
+    assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
+    let offset = p.engine.geometry(&p.dom, p.document, sc, ScrollOffset);
+    assert_eq!(
+        offset.map(|g| (g.values[0], g.values[1])),
+        Some((30.0, 50.0))
+    );
+    // The contents change size.
+    p.dom.set_attribute(wide, "style", "height: 300px");
+    assert_eq!(size(&mut p, sc), Some((404.0, 304.0)));
+    p.dom
+        .set_attribute(big, "style", "height: 50px; width: 60px");
+    assert_eq!(size(&mut p, clip), Some((60.0, 50.0)));
+    assert_eq!(size(&mut p, sc), Some((404.0, 304.0)));
+    // The clip goes: its contents count for the scroll container.
+    p.dom.set_attribute(clip, "style", "overflow: visible");
+    p.dom
+        .set_attribute(big, "style", "height: 50px; width: 600px");
+    assert_eq!(size(&mut p, sc), Some((604.0, 304.0)));
+    // Inline boxes and unrendered elements have none.
+    let (sp, hidden) = (p.id("sp"), p.id("hidden"));
+    assert_eq!(size(&mut p, sp), None);
+    assert_eq!(size(&mut p, hidden), None);
+}
+
 #[test]
 fn computed_values_of_frame_elements_follow_the_frame() {
     // The page's engine keeps serialized computed values of its frames'

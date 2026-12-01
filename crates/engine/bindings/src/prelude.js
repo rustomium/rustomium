@@ -101,13 +101,18 @@
   // document scroll offset).
   const clientOffset = () => scroll();
 
+  // `N.geometry(el, query, name)` answers one of these from the layout
+  // (see `GeometryQuery` in view.rs): only what the attribute needs is
+  // computed and copied here.
+  const G_BOUNDS = 0, G_BORDER = 1, G_CLIENT = 2, G_SCROLL_SIZE = 3, G_SCROLL_POS = 4,
+    G_OFFSET = 5, G_ORIGIN = 6;
+
   const EP = Element.prototype;
   const HP = HTMLElement.prototype;
   method(EP, 'getBoundingClientRect', function getBoundingClientRect() {
-    const m = N.metrics(this, 'getBoundingClientRect');
-    if (!m || m.boxes.length === 0) return new DOMRect(0, 0, 0, 0);
+    const u = N.geometry(this, G_BOUNDS, 'getBoundingClientRect');
+    if (!u) return new DOMRect(0, 0, 0, 0);
     const [sx, sy] = clientOffset();
-    const u = union(m.clientBoxes);
     return new DOMRect(u[0] - sx, u[1] - sy, u[2], u[3]);
   });
   method(EP, 'getClientRects', function getClientRects() {
@@ -121,74 +126,75 @@
     method(Text.prototype, 'getBoundingClientRect', EP.getBoundingClientRect);
   }
 
-  function offsetParentOf(el, m) {
-    if (!m || m.fixed) return null;
+  // `g`: the G_OFFSET answer `[x, y, fixed, offsetParent]` (the origin of
+  // the first border box), or null for an element without boxes.
+  function offsetParentOf(el, g) {
+    if (!g || g[2]) return null;
     const body = el.ownerDocument.body;
     if (el === body || isRoot(el)) return null;
-    return m.offsetParent;
+    return g[3];
   }
-  function offsetOrigin(el, m) {
-    const p = offsetParentOf(el, m);
+  function offsetOrigin(el, g) {
+    const p = offsetParentOf(el, g);
     // Fixed boxes placed in the viewport: relative to it.
-    if (!p && m && m.fixed) return scroll();
+    if (!p && g && g[2]) return scroll();
     if (!p || p === el.ownerDocument.body) return [0, 0];
-    const pm = N.metrics(p, 'offsetTop/offsetLeft');
-    if (!pm || pm.boxes.length === 0) return [0, 0];
-    const b = pm.boxes[0];
-    return [b[0] + pm.border[3], b[1] + pm.border[0]];
+    return N.geometry(p, G_ORIGIN, 'offsetTop/offsetLeft') || [0, 0];
   }
-  getter(HP, 'offsetParent', function () { return offsetParentOf(this, N.metrics(this, 'offsetParent')); });
+  getter(HP, 'offsetParent', function () {
+    return offsetParentOf(this, N.geometry(this, G_OFFSET, 'offsetParent'));
+  });
   getter(HP, 'offsetTop', function () {
-    const m = N.metrics(this, 'offsetTop');
-    if (!m || m.boxes.length === 0) return 0;
-    return Math.round(m.boxes[0][1] - offsetOrigin(this, m)[1]);
+    const g = N.geometry(this, G_OFFSET, 'offsetTop');
+    if (!g) return 0;
+    return Math.round(g[1] - offsetOrigin(this, g)[1]);
   });
   getter(HP, 'offsetLeft', function () {
-    const m = N.metrics(this, 'offsetLeft');
-    if (!m || m.boxes.length === 0) return 0;
-    return Math.round(m.boxes[0][0] - offsetOrigin(this, m)[0]);
+    const g = N.geometry(this, G_OFFSET, 'offsetLeft');
+    if (!g) return 0;
+    return Math.round(g[0] - offsetOrigin(this, g)[0]);
   });
   getter(HP, 'offsetWidth', function () {
-    const m = N.metrics(this, 'offsetWidth');
-    return m && m.boxes.length ? Math.round(union(m.boxes)[2]) : 0;
+    const u = N.geometry(this, G_BORDER, 'offsetWidth');
+    return u ? Math.round(u[2]) : 0;
   });
   getter(HP, 'offsetHeight', function () {
-    const m = N.metrics(this, 'offsetHeight');
-    return m && m.boxes.length ? Math.round(union(m.boxes)[3]) : 0;
+    const u = N.geometry(this, G_BORDER, 'offsetHeight');
+    return u ? Math.round(u[3]) : 0;
   });
+  // Inline boxes have no client area (no answer).
   getter(EP, 'clientTop', function () {
-    const m = N.metrics(this, 'clientTop');
-    return m && !m.inline ? Math.round(m.border[0]) : 0;
+    const c = N.geometry(this, G_CLIENT, 'clientTop');
+    return c ? Math.round(c[0]) : 0;
   });
   getter(EP, 'clientLeft', function () {
-    const m = N.metrics(this, 'clientLeft');
-    return m && !m.inline ? Math.round(m.border[3]) : 0;
+    const c = N.geometry(this, G_CLIENT, 'clientLeft');
+    return c ? Math.round(c[1]) : 0;
   });
   getter(EP, 'clientWidth', function () {
     if (scrollingRoot(this)) return Math.floor(N.viewport()[0]);
-    const m = N.metrics(this, 'clientWidth');
-    return m && !m.inline && m.padding ? Math.floor(m.padding[2]) : 0;
+    const c = N.geometry(this, G_CLIENT, 'clientWidth');
+    return c ? Math.floor(c[2]) : 0;
   });
   getter(EP, 'clientHeight', function () {
     if (scrollingRoot(this)) return Math.floor(N.viewport()[1]);
-    const m = N.metrics(this, 'clientHeight');
-    return m && !m.inline && m.padding ? Math.floor(m.padding[3]) : 0;
+    const c = N.geometry(this, G_CLIENT, 'clientHeight');
+    return c ? Math.floor(c[3]) : 0;
   });
   getter(EP, 'scrollWidth', function () {
     if (scrollingRoot(this)) return Math.round(N.docSize('scrollWidth')[0]);
-    const m = N.metrics(this, 'scrollWidth');
-    return m && !m.inline ? Math.round(m.scroll[0]) : 0;
+    const s = N.geometry(this, G_SCROLL_SIZE, 'scrollWidth');
+    return s ? Math.round(s[0]) : 0;
   });
   getter(EP, 'scrollHeight', function () {
     if (scrollingRoot(this)) return Math.round(N.docSize('scrollHeight')[1]);
-    const m = N.metrics(this, 'scrollHeight');
-    return m && !m.inline ? Math.round(m.scroll[1]) : 0;
+    const s = N.geometry(this, G_SCROLL_SIZE, 'scrollHeight');
+    return s ? Math.round(s[1]) : 0;
   });
   // Scroll containers (overflow other than visible/clip) scroll their
   // contents; other elements stay at 0.
   function elementScroll(el) {
-    const m = N.metrics(el, 'scrollTop/scrollLeft');
-    return m && !m.inline && m.scrollPos ? m.scrollPos : [0, 0];
+    return N.geometry(el, G_SCROLL_POS, 'scrollTop/scrollLeft') || [0, 0];
   }
   getter(EP, 'scrollTop', function () {
     return scrollingRoot(this) ? scroll()[1] : elementScroll(this)[1];

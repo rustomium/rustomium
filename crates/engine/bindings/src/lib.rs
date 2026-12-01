@@ -58,9 +58,9 @@ use rustomium_dom::{Dom, NodeId};
 pub use host_bridge::HostCall;
 pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
-    BoxSizes, CookieInfo, ElementMetrics, IntersectionGeometry, IntersectionQuery,
-    IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse, RectF, ScreenInfo,
-    ViewHost, ViewportInfo,
+    BoxSizes, CookieInfo, ElementMetrics, Geometry, GeometryQuery, IntersectionGeometry,
+    IntersectionQuery, IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse,
+    RectF, ScreenInfo, ViewHost, ViewportInfo,
 };
 
 /// The generated glue.

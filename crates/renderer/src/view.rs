@@ -439,6 +439,18 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
 
+    fn element_geometry(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        query: rustomium_script::GeometryQuery,
+    ) -> Option<rustomium_script::Geometry> {
+        self.engine
+            .borrow_mut()
+            .geometry(dom, document, node, query)
+    }
+
     fn intersections(
         &self,
         dom: &Dom,

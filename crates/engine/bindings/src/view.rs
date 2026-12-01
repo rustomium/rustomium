@@ -89,6 +89,168 @@ pub struct ElementMetrics {
     pub inline: bool,
 }
 
+/// One piece of an element's geometry: what a CSSOM View attribute needs
+/// from the layout, so that reading `offsetWidth` does not compute (and
+/// hand to the script) everything [`ElementMetrics`] holds. See
+/// [`ViewHost::element_geometry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeometryQuery {
+    /// The bounding box of the client boxes (`getBoundingClientRect()`):
+    /// x, y, width, height in document coordinates.
+    ClientBounds,
+    /// The bounding box of the border boxes (`offsetWidth`,
+    /// `offsetHeight`): x, y, width, height.
+    BorderBounds,
+    /// The client area (`clientTop`, `clientLeft`, `clientWidth`,
+    /// `clientHeight`): top and left border widths, width and height of
+    /// the padding box. Nothing for inline boxes.
+    ClientBox,
+    /// The scrollable overflow (`scrollWidth`, `scrollHeight`): width and
+    /// height. Nothing for inline boxes.
+    ScrollSize,
+    /// The scroll offset (`scrollLeft`, `scrollTop`): x and y. Nothing
+    /// for inline boxes.
+    ScrollOffset,
+    /// The first border box's origin (x, y) with
+    /// [`Geometry::offset_parent`] and [`Geometry::fixed`] (`offsetTop`,
+    /// `offsetLeft`, `offsetParent`).
+    Offset,
+    /// The origin of the first box's padding box (x, y): where the
+    /// `offsetTop` / `offsetLeft` of the boxes it is the `offsetParent`
+    /// of are measured from.
+    PaddingOrigin,
+}
+
+impl GeometryQuery {
+    /// Every query, in the scripts' numbering.
+    pub const ALL: [GeometryQuery; 7] = [
+        GeometryQuery::ClientBounds,
+        GeometryQuery::BorderBounds,
+        GeometryQuery::ClientBox,
+        GeometryQuery::ScrollSize,
+        GeometryQuery::ScrollOffset,
+        GeometryQuery::Offset,
+        GeometryQuery::PaddingOrigin,
+    ];
+
+    /// The query numbered `code` (its index in [`GeometryQuery::ALL`]).
+    pub fn from_code(code: u32) -> Option<GeometryQuery> {
+        GeometryQuery::ALL.get(code as usize).copied()
+    }
+}
+
+/// The answer to a [`GeometryQuery`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Geometry {
+    /// The numbers the query asks for, in its order (the rest are zero).
+    pub values: [f64; 4],
+    /// [`ElementMetrics::offset_parent`] ([`GeometryQuery::Offset`] only).
+    pub offset_parent: Option<NodeId>,
+    /// [`ElementMetrics::fixed`] ([`GeometryQuery::Offset`] only).
+    pub fixed: bool,
+}
+
+/// `Math.min` of two numbers (NaN if either is; -0 is less than +0).
+fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.max` of two numbers (NaN if either is; +0 is more than -0).
+fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == b {
+        if a.is_sign_positive() { a } else { b }
+    } else if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The bounding box of `boxes` (x, y, width, height), computed as the
+/// scripts did (`Math.min` / `Math.max` over the edges, in doubles);
+/// `None` without boxes.
+pub fn bounding_box(boxes: impl IntoIterator<Item = RectF>) -> Option<[f64; 4]> {
+    let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+    let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut any = false;
+    for b in boxes {
+        any = true;
+        x0 = js_min(x0, b.x);
+        y0 = js_min(y0, b.y);
+        x1 = js_max(x1, b.x + b.width);
+        y1 = js_max(y1, b.y + b.height);
+    }
+    any.then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+impl ElementMetrics {
+    /// The answer to `query` from the whole metrics: what
+    /// [`ViewHost::element_geometry`] answers by default, and what a
+    /// host's own implementation must agree with.
+    pub fn geometry(&self, query: GeometryQuery) -> Option<Geometry> {
+        let values = match query {
+            GeometryQuery::ClientBounds => {
+                if self.border_boxes.is_empty() {
+                    return None;
+                }
+                let boxes = self.client_boxes.as_ref().unwrap_or(&self.border_boxes);
+                bounding_box(boxes.iter().copied())?
+            }
+            GeometryQuery::BorderBounds => bounding_box(self.border_boxes.iter().copied())?,
+            GeometryQuery::ClientBox => {
+                if self.inline {
+                    return None;
+                }
+                let (w, h) = self.padding_box.map_or((0.0, 0.0), |p| (p.width, p.height));
+                [self.border_widths[0], self.border_widths[3], w, h]
+            }
+            GeometryQuery::ScrollSize => {
+                if self.inline {
+                    return None;
+                }
+                [self.scroll_size.0, self.scroll_size.1, 0.0, 0.0]
+            }
+            GeometryQuery::ScrollOffset => {
+                if self.inline {
+                    return None;
+                }
+                [self.scroll_offset.0, self.scroll_offset.1, 0.0, 0.0]
+            }
+            GeometryQuery::Offset => {
+                let b = self.border_boxes.first()?;
+                return Some(Geometry {
+                    values: [b.x, b.y, 0.0, 0.0],
+                    offset_parent: self.offset_parent,
+                    fixed: self.fixed,
+                });
+            }
+            GeometryQuery::PaddingOrigin => {
+                let b = self.border_boxes.first()?;
+                [
+                    b.x + self.border_widths[3],
+                    b.y + self.border_widths[0],
+                    0.0,
+                    0.0,
+                ]
+            }
+        };
+        Some(Geometry {
+            values,
+            ..Geometry::default()
+        })
+    }
+}
+
 /// A `rootMargin` / `scrollMargin` side: CSS px, or a percentage of the
 /// root's (scroll container's) width for left and right and height for
 /// top and bottom.
@@ -281,6 +443,20 @@ pub trait ViewHost: std::fmt::Debug {
         _node: NodeId,
     ) -> Option<ElementMetrics> {
         None
+    }
+    /// One piece of the layout information about `node` (forces
+    /// layout): [`ElementMetrics::geometry`] of
+    /// [`ViewHost::element_metrics`], which a host can answer without
+    /// computing the rest. `None` if `node` is not rendered or the query
+    /// has no answer for its box.
+    fn element_geometry(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        query: GeometryQuery,
+    ) -> Option<Geometry> {
+        self.element_metrics(dom, document, node)?.geometry(query)
     }
     /// The node at a document position (forces layout).
     fn hit_test(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
@@ -905,6 +1081,60 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     set(vm, o, "fixed", Value::Bool(m.fixed));
     set(vm, o, "inline", Value::Bool(m.inline));
     Ok(Value::Object(o))
+}
+
+/// `N.geometry(node, query, name)`: the numbers of one
+/// [`GeometryQuery`] (by its code) as an array, or `null` when it has no
+/// answer; `name` is the web API asking (for traces). For
+/// [`GeometryQuery::Offset`]: `[x, y, fixed, offsetParent]`.
+fn n_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let query = match c.arg(1) {
+        Value::Number(n) if n >= 0.0 => GeometryQuery::from_code(n as u32),
+        _ => None,
+    };
+    let Some(query) = query else {
+        return Ok(Value::Null);
+    };
+    let _forced = forced(c, 2, "element geometry");
+    let g = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
+                h.element_geometry(&dom, doc, node, query)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let Some(g) = g else {
+        return Ok(Value::Null);
+    };
+    let v = g.values;
+    Ok(match query {
+        GeometryQuery::ClientBounds | GeometryQuery::BorderBounds | GeometryQuery::ClientBox => {
+            numbers(vm, &v)
+        }
+        GeometryQuery::ScrollSize | GeometryQuery::ScrollOffset | GeometryQuery::PaddingOrigin => {
+            numbers(vm, &v[..2])
+        }
+        GeometryQuery::Offset => {
+            let parent = match g.offset_parent {
+                Some(p) => crate::wrap(vm, p),
+                None => Value::Null,
+            };
+            Value::Object(vm.new_array(vec![
+                Value::Number(v[0]),
+                Value::Number(v[1]),
+                Value::Bool(g.fixed),
+                parent,
+            ]))
+        }
+    })
 }
 
 fn n_hit(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -1761,6 +1991,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("scrollElement", 3, n_scroll_element),
     ("docSize", 0, n_document_size),
     ("metrics", 1, n_metrics),
+    ("geometry", 2, n_geometry),
     ("hit", 2, n_hit),
     ("style", 2, n_style),
     ("styleProp", 4, n_style_prop),

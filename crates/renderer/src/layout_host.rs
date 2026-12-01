@@ -206,6 +206,18 @@ impl ViewHost for LayoutHost {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
 
+    fn element_geometry(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        query: rustomium_script::GeometryQuery,
+    ) -> Option<rustomium_script::Geometry> {
+        self.engine
+            .borrow_mut()
+            .geometry(dom, document, node, query)
+    }
+
     fn frames_changed(&self, frames: Vec<(NodeId, NodeId)>) {
         self.set_frames(frames);
     }

@@ -75,8 +75,8 @@ use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value};
 use rustomium_bindings::Env;
 pub use rustomium_bindings::fonts::FontDescriptors;
 pub use rustomium_bindings::{
-    CookieInfo, ElementMetrics, HostCall, NavigationRequest, NetRequest, NetResponse, RectF,
-    ViewHost, ViewportInfo,
+    CookieInfo, ElementMetrics, Geometry, GeometryQuery, HostCall, NavigationRequest, NetRequest,
+    NetResponse, RectF, ViewHost, ViewportInfo,
 };
 use rustomium_dom::{Dom, NodeId};
 

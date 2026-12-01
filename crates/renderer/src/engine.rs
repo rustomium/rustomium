@@ -21,7 +21,7 @@ use rustomium_layout::{
     NaturalDimensions, Point, Rect, Size,
 };
 use rustomium_paint::{ImageProvider, PaintOptions};
-use rustomium_script::{ElementMetrics, RectF};
+use rustomium_script::{ElementMetrics, Geometry, GeometryQuery, RectF};
 use rustomium_style::ComputedStyles;
 use rustomium_style::computed::{
     ComputedValues, Display, DisplayInside, DisplayOutside, FontFamily, FontStyle,
@@ -211,6 +211,9 @@ pub(crate) struct Engine {
     /// built on the second query of a layout: scripts often read one
     /// element's geometry between DOM changes).
     metrics_walked: bool,
+    /// The scrollable overflow of boxes in `layout`, by node, as queries
+    /// measured it (see [`Engine::scroll_size`]).
+    scroll_sizes: RefCell<HashMap<NodeId, (f32, f32)>>,
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
     pub(crate) layout_count: u64,
@@ -364,6 +367,7 @@ impl Engine {
             layout: None,
             metrics_index: None,
             metrics_walked: false,
+            scroll_sizes: RefCell::default(),
             key: None,
             layout_count: 0,
             restyle_count: 0,
@@ -734,8 +738,7 @@ impl Engine {
     pub(crate) fn styles_and_layout_mut(
         &mut self,
     ) -> Option<(&mut ComputedStyles, &mut FragmentTree)> {
-        self.metrics_index = None;
-        self.metrics_walked = false;
+        self.reset_metrics();
         match (self.styles.as_mut(), self.layout.as_mut()) {
             (Some(s), Some(l)) => Some((s, l)),
             _ => None,
@@ -781,8 +784,7 @@ impl Engine {
             let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
             rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
             self.element_scroll_applied = Some(current);
-            self.metrics_index = None;
-            self.metrics_walked = false;
+            self.reset_metrics();
         }
         // Fixed boxes stay in the viewport: they move to the document
         // scroll offset (no relayout; a no-op when it did not change).
@@ -792,6 +794,7 @@ impl Engine {
             if rustomium_layout::apply_fixed_offsets(tree, Point::new(x, y)) {
                 self.metrics_index = None;
                 self.metrics_walked = false;
+                self.scroll_sizes.get_mut().clear();
                 // Frames in fixed boxes moved with them (hit testing).
                 if !self.children.is_empty() {
                     let ids: Vec<NodeId> = self.children.keys().copied().collect();
@@ -815,8 +818,7 @@ impl Engine {
                     self.no_sticky_layout = Some(self.layout_count);
                 }
                 if pass.moved {
-                    self.metrics_index = None;
-                    self.metrics_walked = false;
+                    self.reset_metrics();
                 }
             }
         }
@@ -932,8 +934,7 @@ impl Engine {
             self.wanted_css_images
                 .extend(crate::svg::image_hrefs(dom, document));
             self.layout = Some(tree);
-            self.metrics_index = None;
-            self.metrics_walked = false;
+            self.reset_metrics();
         } else if let Some(k) = &mut self.key {
             // Nothing of this document changed, other documents of the
             // arena may have (a frame's): the next restyle and layout
@@ -991,8 +992,7 @@ impl Engine {
                 return false;
             }
         };
-        self.metrics_index = None;
-        self.metrics_walked = false;
+        self.reset_metrics();
         let tree = self.layout.as_mut().expect("checked");
         if !diff.paint_only.is_empty() {
             let changed = &diff.paint_only;
@@ -1913,20 +1913,199 @@ impl Engine {
                 return engine.metrics(dom, doc, node);
             }
         }
+        self.with_fragments(dom, document, node, |engine, entry| {
+            engine.metrics_of(dom, node, entry)
+        })
+        .flatten()
+    }
+
+    /// Runs `f` with the fragments of `node` in the current layout (forces
+    /// layout); `None` if it has none. The first query of a layout walks
+    /// the fragment tree for its node alone, the second builds the index
+    /// of all nodes (see [`MetricsIndex`]).
+    fn with_fragments<R>(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        f: impl FnOnce(&Engine, &NodeFragments) -> R,
+    ) -> Option<R> {
         self.ensure_layout(dom, document);
-        let walked;
-        let entry = match &self.metrics_index {
-            Some(index) => index.nodes.get(&node)?,
-            None if !self.metrics_walked => {
+        if self.metrics_index.is_none() {
+            if !self.metrics_walked {
                 self.metrics_walked = true;
-                walked = MetricsIndex::find(self.layout.as_ref()?, node)?;
-                &walked
+                let walked = MetricsIndex::find(self.layout.as_ref()?, node)?;
+                return Some(f(self, &walked));
             }
-            None => {
-                let index = MetricsIndex::build(self.layout.as_ref()?);
-                self.metrics_index.insert(index).nodes.get(&node)?
+            self.metrics_index = Some(MetricsIndex::build(self.layout.as_ref()?));
+        }
+        let entry = self.metrics_index.as_ref()?.nodes.get(&node)?;
+        Some(f(self, entry))
+    }
+
+    /// The answer to one geometry query about `node` (forces layout):
+    /// [`ElementMetrics::geometry`] of [`Engine::metrics`], computing
+    /// only what the query asks for (no copies of the box lists, no
+    /// `offsetParent` lookup and no walk of the descendants unless the
+    /// query is about them).
+    pub(crate) fn geometry(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        query: GeometryQuery,
+    ) -> Option<Geometry> {
+        // Nodes of frame documents are measured by the frame's engine.
+        if dom.contains(node) {
+            let doc = dom.node_document(node);
+            if doc != document
+                && let Some((engine, _)) = self.frame_engine(dom, document, doc)
+            {
+                return engine.geometry(dom, doc, node, query);
             }
+        }
+        self.with_fragments(dom, document, node, |engine, entry| {
+            engine.geometry_of(dom, node, entry, query)
+        })
+        .flatten()
+    }
+
+    fn geometry_of(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        entry: &NodeFragments,
+        query: GeometryQuery,
+    ) -> Option<Geometry> {
+        let rect = |r: Rect| RectF {
+            x: f64::from(r.x),
+            y: f64::from(r.y),
+            width: f64::from(r.width),
+            height: f64::from(r.height),
         };
+        let numbers = |values: [f64; 4]| {
+            Some(Geometry {
+                values,
+                ..Geometry::default()
+            })
+        };
+        // The first box in the order scripts see the boxes (top to
+        // bottom, then left to right).
+        let first_rect = || {
+            entry
+                .rects
+                .iter()
+                .copied()
+                .min_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)))
+        };
+        let first_box = || {
+            let tree = self.layout.as_ref()?;
+            let (path, abs) = entry.first.as_ref()?;
+            MetricsIndex::box_at(tree, path).map(|b| (b, *abs))
+        };
+        // Queries about the client area and the scrolled contents: block
+        // boxes only.
+        let block_box = || first_box().filter(|(b, _)| b.kind != BoxFragmentKind::Inline);
+        match query {
+            GeometryQuery::ClientBounds => {
+                let boxes = entry.transformed.as_ref().unwrap_or(&entry.rects);
+                numbers(rustomium_bindings::view::bounding_box(
+                    boxes.iter().map(|&r| rect(r)),
+                )?)
+            }
+            GeometryQuery::BorderBounds => numbers(rustomium_bindings::view::bounding_box(
+                entry.rects.iter().map(|&r| rect(r)),
+            )?),
+            GeometryQuery::ClientBox => {
+                let (b, abs) = block_box()?;
+                let padding = padding_box(b, abs);
+                numbers([
+                    f64::from(b.border.top),
+                    f64::from(b.border.left),
+                    f64::from(padding.width),
+                    f64::from(padding.height),
+                ])
+            }
+            GeometryQuery::ScrollSize => {
+                let (b, abs) = block_box()?;
+                let (w, h) = self.scroll_size(node, b, abs);
+                numbers([f64::from(w), f64::from(h), 0.0, 0.0])
+            }
+            GeometryQuery::ScrollOffset => {
+                let (b, _) = block_box()?;
+                numbers([
+                    f64::from(b.scroll_offset.x),
+                    f64::from(b.scroll_offset.y),
+                    0.0,
+                    0.0,
+                ])
+            }
+            GeometryQuery::Offset => {
+                let r = rect(first_rect()?);
+                let styles = self.styles.as_ref();
+                Some(Geometry {
+                    values: [r.x, r.y, 0.0, 0.0],
+                    offset_parent: styles.and_then(|s| offset_parent(dom, s, node)),
+                    fixed: self.is_viewport_fixed(node, entry),
+                })
+            }
+            GeometryQuery::PaddingOrigin => {
+                let r = rect(first_rect()?);
+                let (left, top) = first_box().map_or((0.0, 0.0), |(b, _)| {
+                    (f64::from(b.border.left), f64::from(b.border.top))
+                });
+                numbers([r.x + left, r.y + top, 0.0, 0.0])
+            }
+        }
+    }
+
+    /// Whether `node` is a `position: fixed` box placed in the viewport
+    /// (a child of the root fragment).
+    fn is_viewport_fixed(&self, node: NodeId, entry: &NodeFragments) -> bool {
+        let position = self
+            .styles
+            .as_ref()
+            .and_then(|s| s.element_styles(node))
+            .map(|s| s.primary.position);
+        position == Some(Position::Fixed)
+            && entry
+                .first
+                .as_ref()
+                .is_some_and(|(path, _)| path.len() == 1)
+    }
+
+    /// The scrollable overflow of `node`'s first box `b` at `abs`,
+    /// measured from its padding box origin: the union of the padding box
+    /// and the descendant fragments (not those an overflow box inside
+    /// clips). One walk of the descendants per layout and box (scripts
+    /// read `scrollHeight` and `scrollWidth` of the same boxes again and
+    /// again; for a box near the root the walk is most of the tree).
+    fn scroll_size(&self, node: NodeId, b: &BoxFragment, abs: Rect) -> (f32, f32) {
+        if let Some(&size) = self.scroll_sizes.borrow().get(&node) {
+            return size;
+        }
+        let padding = padding_box(b, abs);
+        let (mut w, mut h) = (padding.width, padding.height);
+        // Measured unscrolled.
+        let shifted = abs.translate(b.scroll_offset.x, b.scroll_offset.y);
+        walk_children(b, shifted, &mut |_, r| {
+            w = w.max(r.x + r.width - padding.x);
+            h = h.max(r.y + r.height - padding.y);
+        });
+        self.scroll_sizes.borrow_mut().insert(node, (w, h));
+        (w, h)
+    }
+
+    /// Forgets what was derived from the layout for geometry queries (the
+    /// layout, or the position of its boxes, changed).
+    fn reset_metrics(&mut self) {
+        self.metrics_index = None;
+        self.metrics_walked = false;
+        self.scroll_sizes.get_mut().clear();
+    }
+
+    /// [`Engine::metrics`] from the fragments of `node`.
+    fn metrics_of(&self, dom: &Dom, node: NodeId, entry: &NodeFragments) -> Option<ElementMetrics> {
         let tree = self.layout.as_ref()?;
         let mut boxes = entry.rects.clone();
         let mut client_boxes = entry.transformed.clone();
@@ -1945,42 +2124,20 @@ impl Engine {
             height: f64::from(r.height),
         };
         let styles = self.styles.as_ref();
-        let position = styles
-            .and_then(|s| s.element_styles(node))
-            .map(|s| s.primary.position);
         let mut m = ElementMetrics {
             border_boxes: boxes.iter().map(|&r| rect(r)).collect(),
             client_boxes: client_boxes.map(|c| c.iter().map(|&r| rect(r)).collect()),
             offset_parent: styles.and_then(|s| offset_parent(dom, s, node)),
-            // Placed in the viewport: a child of the root fragment.
-            fixed: position == Some(Position::Fixed)
-                && entry
-                    .first
-                    .as_ref()
-                    .is_some_and(|(path, _)| path.len() == 1),
+            fixed: self.is_viewport_fixed(node, entry),
             inline: true,
             ..ElementMetrics::default()
         };
         if let Some((b, abs)) = first {
             let e = b.border;
             m.border_widths = [e.top, e.right, e.bottom, e.left].map(f64::from);
-            let padding = Rect::new(
-                abs.x + e.left,
-                abs.y + e.top,
-                (abs.width - e.left - e.right).max(0.0),
-                (abs.height - e.top - e.bottom).max(0.0),
-            );
-            m.padding_box = Some(rect(padding));
+            m.padding_box = Some(rect(padding_box(b, abs)));
             m.inline = b.kind == BoxFragmentKind::Inline;
-            // Scrollable overflow: the union of descendant fragments,
-            // measured from the padding box origin.
-            let (mut w, mut h) = (padding.width, padding.height);
-            // Measured unscrolled.
-            let shifted = abs.translate(b.scroll_offset.x, b.scroll_offset.y);
-            walk_children(b, shifted, &mut |_, r| {
-                w = w.max(r.x + r.width - padding.x);
-                h = h.max(r.y + r.height - padding.y);
-            });
+            let (w, h) = self.scroll_size(node, b, abs);
             m.scroll_size = (f64::from(w), f64::from(h));
             m.scroll_offset = (f64::from(b.scroll_offset.x), f64::from(b.scroll_offset.y));
         }
@@ -2309,6 +2466,17 @@ fn walk<'a>(tree: &'a FragmentTree, mut f: impl FnMut(&'a Fragment, Rect) -> boo
             }
         }
     }
+}
+
+/// The padding box of `b`, whose border box is at `abs`.
+fn padding_box(b: &BoxFragment, abs: Rect) -> Rect {
+    let e = b.border;
+    Rect::new(
+        abs.x + e.left,
+        abs.y + e.top,
+        (abs.width - e.left - e.right).max(0.0),
+        (abs.height - e.top - e.bottom).max(0.0),
+    )
 }
 
 fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)) {
