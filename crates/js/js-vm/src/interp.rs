@@ -45,6 +45,10 @@ use crate::object::{ObjectKind, RealmId};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{ErrorType, Halt, JsResult, Throw, Vm};
 
+/// Arguments of a `Call` of a native function that are passed in a buffer
+/// on the native stack instead of an argument vector.
+const NATIVE_INLINE_ARGS: usize = 4;
+
 /// A detached activation record: a frame that is not on the frame stack
 /// (a suspended generator or async function, or a frame about to be run by
 /// `Vm::run`). It owns its registers and arguments.
@@ -1946,13 +1950,29 @@ impl Vm {
                 }
                 return Ok(true);
             }
-            if icstats::on() {
-                icstats::count(C::CallNative);
-            }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
             let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
-            let a = self.regs_to_vec(rb + args as usize, argc as usize);
+            let argc = argc as usize;
+            if argc <= NATIVE_INLINE_ARGS && icstats::knobs().native_call {
+                // Few arguments (nearly every call): decoded into a buffer
+                // of this native frame, no argument vector.
+                if icstats::on() {
+                    icstats::count(C::CallNativeFast);
+                }
+                let mut buf: [Value; NATIVE_INLINE_ARGS] = Default::default();
+                let start = rb + args as usize;
+                for (b, r) in buf.iter_mut().zip(&self.stack[start..start + argc]) {
+                    *b = self.shapes.prims.val(r);
+                }
+                let r = self.call_native_rooted(o, f, realm, t, &buf[..argc]);
+                self.set_acc(&(r?));
+                return Ok(false);
+            }
+            if icstats::on() {
+                icstats::count(C::CallNative);
+            }
+            let a = self.regs_to_vec(rb + args as usize, argc);
             let r = self.call_native_rooted(o, f, realm, t, &a);
             self.give_arg_vec(a);
             self.set_acc(&(r?));
