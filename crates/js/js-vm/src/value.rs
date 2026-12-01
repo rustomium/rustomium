@@ -547,8 +547,10 @@ impl fmt::Debug for RawValue {
 ///   stores is [`CANONICAL_NAN`] (or, from machine arithmetic on such NaNs,
 ///   a NaN with a zero payload, which is below `FIRST_TAGGED` too).
 /// * Every other value has a tag in its top 16 bits ([`TAG_SHIFT`]):
-///   [`TAG_INT32`] (an int32 Number in the low 32 bits; reserved: the VM
-///   does not produce them yet but decodes them), [`TAG_SPECIAL`]
+///   [`TAG_INT32`] (an int32 Number in the low 32 bits, never -0; integer
+///   results of int32 arithmetic, bitwise operators, lengths; a Number may
+///   be in either form, so Numbers are never compared by word except for
+///   "equal words, equal values", NaNs aside), [`TAG_SPECIAL`]
 ///   (`undefined`, `null`, `false`, `true` and the empty marker, told apart
 ///   by the low bits: see the constants), [`TAG_OBJECT`] (the handle's slot
 ///   index in the low 32 bits, its generation in bits 32..48),
