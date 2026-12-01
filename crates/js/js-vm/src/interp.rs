@@ -876,7 +876,7 @@ impl Vm {
                             let ob = self.obj(o);
                             if ob.props.shape() == Some(ic::head_shape(h))
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
-                                && ic::receiver_ok(h, ob)
+                                && ic::store_ok(h, ob)
                             {
                                 let r = self.acc;
                                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
@@ -2262,6 +2262,53 @@ impl Vm {
         Ok(())
     }
 
+    /// What the site of a `GetNamed`, its polymorphic entries or the
+    /// megamorphic cache answer for object receiver `o` (see
+    /// [`ic::load_ok`] for `declined`).
+    #[inline]
+    fn site_load(
+        &self,
+        fi: usize,
+        o: ObjRef,
+        name: u32,
+        site: &InlineCache,
+        declined: bool,
+    ) -> Option<LoadHit> {
+        let h = site.0[0].get();
+        let ob = self.obj(o);
+        let guard = ob.props.ic_guard();
+        let mut hit = None;
+        if guard == ic::head_shape(h) && ic::load_ok(h, ob, declined) {
+            hit = self.ic_load_hit(site, ob, h);
+            if hit.is_some() && icstats::on() {
+                icstats::count(load_counter(ic::head_kind(h)));
+            }
+        } else if let Some(e) = ic::pic_find(site, guard)
+            && ic::load_ok(e, ob, declined)
+        {
+            hit = ob.props.slot_raw(ic::head_slot(e)).map(LoadHit::Raw);
+            if hit.is_some() && icstats::on() {
+                icstats::count(C::LoadPic);
+            }
+        }
+        if hit.is_none()
+            && guard != crate::shape::DICT_GUARD
+            && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
+        {
+            hit = self.mega_load(site, ob, guard, nm, declined);
+            if hit.is_some() && icstats::on() {
+                icstats::count(C::LoadMega);
+            }
+        }
+        if let Some(hit) = &hit
+            && icstats::verify()
+        {
+            let key = self.key_const(fi, name);
+            self.ic_verify_load(o, &key, hit);
+        }
+        hit
+    }
+
     /// `GetNamed` beyond the monomorphic own-data hit: the site's other
     /// kinds, primitives, the megamorphic cache, then the generic lookup.
     /// The result goes to acc; returns true if a getter frame was pushed.
@@ -2287,35 +2334,25 @@ impl Vm {
                 self.acc = RawValue::uint(length);
                 return Ok(false);
             }
-            let guard = ob.props.ic_guard();
-            let mut hit = None;
-            if guard == ic::head_shape(h) && ic::receiver_ok(h, ob) {
-                hit = self.ic_load_hit(site, ob, h);
-                if hit.is_some() && icstats::on() {
-                    icstats::count(load_counter(ic::head_kind(h)));
-                }
-            } else if let Some(e) = ic::pic_find(site, guard)
-                && ic::receiver_ok(e, ob)
-            {
-                hit = ob.props.slot_raw(ic::head_slot(e)).map(LoadHit::Raw);
-                if hit.is_some() && icstats::on() {
-                    icstats::count(C::LoadPic);
-                }
-            }
+            let mut hit = self.site_load(fi, o, name, site, false);
             if hit.is_none()
-                && guard != crate::shape::DICT_GUARD
-                && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
+                && let ObjectKind::Host(hd) = &self.obj(o).kind
+                && let Some(e) = hd.class.exotic
+                && ic::recv_class(&self.obj(o).kind) == ic::Recv::Override
             {
-                hit = self.mega_load(site, ob, guard, nm);
-                if hit.is_some() && icstats::on() {
-                    icstats::count(C::LoadMega);
-                }
-            }
-            if let Some(hit) = &hit
-                && icstats::verify()
-            {
+                // A named getter that comes before the prototype chain:
+                // once it has declined the key, the lookup is an ordinary
+                // one and the caches apply.
                 let key = self.key_const(fi, name);
-                self.ic_verify_load(o, &key, hit);
+                if let Some(desc) = (e.get_own)(self, o, &key, false)? {
+                    if let Some(v) = desc.value {
+                        self.set_acc(&v);
+                        return Ok(false);
+                    }
+                    let recv = self.shapes.prims.val(&self.stack[at]);
+                    return self.call_getter(desc.get.as_ref().and_then(Value::as_object), recv);
+                }
+                hit = self.site_load(fi, o, name, site, true);
             }
             hit
         } else if let Some(n) = self.ic_prim_length_raw(site, *recv) {
@@ -2365,7 +2402,7 @@ impl Vm {
             let ob = self.obj(o);
             let guard = ob.props.ic_guard();
             let mut hit = StoreHit::Miss;
-            if guard == ic::head_shape(h) && ic::receiver_ok(h, ob) {
+            if guard == ic::head_shape(h) && ic::store_ok(h, ob) {
                 if icstats::verify() && ic::head_kind(h) != ic::kind::EMPTY {
                     let key = self.key_const(fi, name);
                     self.ic_verify_store(site, o, &key, h);
@@ -2375,7 +2412,7 @@ impl Vm {
                     icstats::count(store_counter(ic::head_kind(h)));
                 }
             } else if let Some(e) = ic::pic_find(site, guard)
-                && ic::receiver_ok(e, ob)
+                && ic::store_ok(e, ob)
             {
                 let r = self.shapes.prims.raw_heap(&v);
                 if self.obj_set_slot_raw(o, ic::head_slot(e), r) {

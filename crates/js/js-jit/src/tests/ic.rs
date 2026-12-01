@@ -508,3 +508,43 @@ var c = 0, Tq = { get q() { if (++c == 350) throw new Error("x"); return 1; } };
 eq("getter throws in a hot loop", thrower(Object.create(Tq)), "caught at 349");
 "#);
 }
+
+#[test]
+fn arguments_objects_and_typed_arrays_as_receivers() {
+    ok(r#"
+function count() { return arguments.length; }
+function sloppy(a, b) { arguments.length = 7; a = "changed"; return arguments.length + ":" + arguments[0] + ":" + len(arguments); }
+function strict(a, b) { "use strict"; a = "changed"; return len(arguments) + ":" + arguments[0]; }
+function tagged() { arguments.tag = "t"; arguments.x = 1; return getx(arguments) + arguments.tag; }
+for (var i = 0; i < 60; i++) {
+  eq("count", count(1, 2, 3), 3); eq("count 0", count(), 0);
+  eq("sloppy", sloppy(1, 2), "7:changed:7"); eq("strict", strict(1, 2), "2:1");
+  eq("expando", tagged(5), "1t");
+}
+function callee() { return arguments.callee === callee; }
+for (var i = 0; i < 40; i++) eq("callee", callee(), true);
+eq("strict callee", thrown(function () { "use strict"; return arguments.callee; }), "TypeError");
+var ta = new Uint8Array([1, 2, 3]), fa = new Float64Array(2);
+function nan(o) { return o.NaN; }
+function frac(o) { return o["1.5"]; }
+function inf(o) { return o.Infinity; }
+function setnan(o, v) { o.NaN = v; }
+for (var i = 0; i < 60; i++) {
+  eq("typed length", len(ta), 3); eq("other typed length", len(fa), 2);
+  eq("typed missing", miss(ta), undefined); eq("typed NaN", nan(ta), undefined);
+  eq("typed 1.5", frac(ta), undefined); eq("typed Infinity", inf(ta), undefined);
+  setx(ta, i); eq("typed expando", getx(ta), i);
+  setnan(ta, 1); eq("numeric string keys are never properties", Object.keys(ta).join(), "0,1,2,x");
+}
+Object.prototype.NaN = "inherited";
+eq("canonical numeric keys do not reach the prototype", nan(ta), undefined);
+eq("ordinary objects do", nan({}), "inherited");
+delete Object.prototype.NaN;
+eq("typed array in the chain: length needs a typed array", thrown(function () { len(Object.create(ta)); }), "TypeError");
+var sub = Object.create(ta); sub.own = 1;
+for (var i = 0; i < 40; i++) { eq("through a typed array: expando", getx(sub), 59); eq("through a typed array: NaN", nan(sub), undefined); }
+ta.x = "new"; eq("typed expando written", getx(sub), "new");
+var big = new Uint8Array(8);
+for (var i = 0; i < 40; i++) eq("byteLength", big.byteLength + big.byteOffset, 8);
+"#);
+}

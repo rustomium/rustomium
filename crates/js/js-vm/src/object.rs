@@ -679,6 +679,34 @@ pub struct HostExotic {
     pub own_keys: fn(&mut Vm, ObjRef) -> JsResult<Vec<PropertyKey>>,
     /// `[[PreventExtensions]]` fails (legacy platform objects).
     pub prevent_extensions_fails: bool,
+    /// What the hooks do with string keys that are not array indices
+    /// (what inline caches may assume about objects of the class).
+    pub named: HostNamed,
+}
+
+/// What the exotic hooks of a host class do with string keys that are not
+/// array indices. Inline caches of named property access rely on it (see
+/// `ic`): a class must say [`HostNamed::Opaque`] unless its hooks behave
+/// exactly as one of the other variants describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostNamed {
+    /// Anything: no inline caches for these objects.
+    Opaque,
+    /// Nothing: every hook declines such keys, which are ordinary
+    /// properties (WebIDL interfaces with an indexed getter only).
+    Ordinary,
+    /// A named getter and no named setter. `get_own` answers such a key
+    /// only if it is neither an own ordinary property of the object nor a
+    /// property of its prototype chain, and never when called from
+    /// `[[Set]]`; `set` declines it; `define_own` declines it when it is an
+    /// own ordinary property (WebIDL legacy platform objects without
+    /// `[LegacyOverrideBuiltIns]`).
+    Fallback,
+    /// A named getter and no named setter, as [`HostNamed::Fallback`]
+    /// except that `get_own` answers before the prototype chain is
+    /// consulted and `define_own` may refuse any key
+    /// (`[LegacyOverrideBuiltIns]`).
+    Override,
 }
 
 /// RegExp internal slots.

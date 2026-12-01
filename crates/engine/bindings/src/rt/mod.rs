@@ -14,7 +14,8 @@ pub mod wrap;
 pub use oxide_js::vm::object::ObjectKind;
 pub use oxide_js::vm::shape::attrs;
 pub use oxide_js::vm::{
-    CallCtx, ErrorType, HostClass, HostData, HostExotic, HostPayload, JsResult, JsStr, NativeFn,
+    CallCtx, ErrorType, HostClass, HostData, HostExotic, HostNamed, HostPayload, JsResult, JsStr,
+    NativeFn,
     ObjRef, PropertyDescriptor, PropertyKey, Throw, Value, Vm,
 };
 pub use rustomium_dom::NodeId;
@@ -336,7 +337,12 @@ pub fn this_node(vm: &mut Vm, this: &Value, class: &'static HostClass) -> JsResu
         && let Some(e) = h.external
     {
         let id = NodeId::from_bits(e);
-        if env(vm).dom.borrow().contains(id) {
+        // The binding state is borrowed, not cloned: this runs on every
+        // call of a DOM member.
+        if vm
+            .embedder_ref::<Env>()
+            .is_some_and(|env| env.dom.borrow().contains(id))
+        {
             return Ok(id);
         }
     }

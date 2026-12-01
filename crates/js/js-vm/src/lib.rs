@@ -53,7 +53,8 @@ pub mod value;
 pub mod vm;
 
 pub use object::{
-    CallCtx, HostClass, HostData, HostExotic, HostPayload, JsObject, NativeFn, ObjectKind, RealmId,
+    CallCtx, HostClass, HostData, HostExotic, HostNamed, HostPayload, JsObject, NativeFn,
+    ObjectKind, RealmId,
 };
 pub use props::PropertyDescriptor;
 pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};

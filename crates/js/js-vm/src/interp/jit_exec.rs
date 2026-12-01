@@ -902,7 +902,7 @@ impl Vm {
             let ob = self.obj(o);
             if ob.props.shape() == Some(ic::head_shape(h))
                 && ic::head_kind(h) == ic::kind::OWN_DATA
-                && ic::receiver_ok(h, ob)
+                && ic::store_ok(h, ob)
             {
                 let r = self.acc;
                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {

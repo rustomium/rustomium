@@ -1468,7 +1468,9 @@ fn {sn}__x_get_own(vm: &mut Vm, o: ObjRef, k: &PropertyKey, ignore_named: bool) 
 fn {sn}__x_define_own(vm: &mut Vm, o: ObjRef, k: &PropertyKey, d: &PropertyDescriptor) -> JsResult<Option<bool>> {{ {rt}::legacy::define_own(vm, o, k, d, &{up}_LEGACY) }}
 fn {sn}__x_set(vm: &mut Vm, o: ObjRef, k: &PropertyKey, v: &Value) -> JsResult<Option<bool>> {{ {rt}::legacy::set(vm, o, k, v, &{up}_LEGACY) }}
 fn {sn}__x_delete(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<Option<bool>> {{ {rt}::legacy::delete(vm, o, k, &{up}_LEGACY) }}
-fn {sn}__x_own_keys(vm: &mut Vm, o: ObjRef) -> JsResult<Vec<PropertyKey>> {{ {rt}::legacy::own_keys(vm, o, &{up}_LEGACY) }}",
+fn {sn}__x_own_keys(vm: &mut Vm, o: ObjRef) -> JsResult<Vec<PropertyKey>> {{ {rt}::legacy::own_keys(vm, o, &{up}_LEGACY) }}
+/// What the hooks of `{}` do with string keys (for the engine's inline caches).
+const {up}_NAMED: {rt}::HostNamed = {rt}::HostNamed::{};",
                 opt(indexed_getter, &format!("{sn}__l_ilen")),
                 opt(indexed_getter, &format!("{sn}__l_iget")),
                 opt(indexed_setter, &format!("{sn}__l_iset")),
@@ -1478,6 +1480,20 @@ fn {sn}__x_own_keys(vm: &mut Vm, o: ObjRef) -> JsResult<Vec<PropertyKey>> {{ {rt
                 opt(named_deleter, &format!("{sn}__l_ndel")),
                 unenumerable_names,
                 iface.ext_attrs.has("LegacyOverrideBuiltIns"),
+                iface.name,
+                // What `rt::legacy` does with these hooks: a named setter
+                // takes every string key; a named getter is asked after
+                // the prototype chain unless the interface overrides
+                // built-ins.
+                if named_setter {
+                    "Opaque"
+                } else if !named_getter {
+                    "Ordinary"
+                } else if iface.ext_attrs.has("LegacyOverrideBuiltIns") {
+                    "Override"
+                } else {
+                    "Fallback"
+                },
             );
         }
 
@@ -1553,7 +1569,7 @@ fn {sn}__for_each(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {{ let p = {s
         // (`HTMLOptionsCollection` → `HTMLCollection`, `RadioNodeList` →
         // `NodeList`).
         let exotic_of = if legacy {
-            Some(sn.clone())
+            Some((sn.clone(), up.clone()))
         } else {
             let mut parent = iface.inherits.clone();
             let mut found = None;
@@ -1565,7 +1581,7 @@ fn {sn}__for_each(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {{ let p = {s
                     matches!(m, Member::Operation(o) if o.specials.contains(&Special::Getter))
                 });
                 if getter && !pi.ext_attrs.has("Global") {
-                    found = Some(snake(&p));
+                    found = Some((snake(&p), upper(&p)));
                     break;
                 }
                 parent = pi.inherits.clone();
@@ -1573,8 +1589,8 @@ fn {sn}__for_each(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {{ let p = {s
             found
         };
         let exotic = match exotic_of {
-            Some(esn) => format!(
-                "Some({rt}::HostExotic {{ get_own: {esn}__x_get_own, define_own: {esn}__x_define_own, set: {esn}__x_set, delete: {esn}__x_delete, own_keys: {esn}__x_own_keys, prevent_extensions_fails: true }})"
+            Some((esn, eup)) => format!(
+                "Some({rt}::HostExotic {{ get_own: {esn}__x_get_own, define_own: {esn}__x_define_own, set: {esn}__x_set, delete: {esn}__x_delete, own_keys: {esn}__x_own_keys, prevent_extensions_fails: true, named: {eup}_NAMED }})"
             ),
             None => "None".into(),
         };

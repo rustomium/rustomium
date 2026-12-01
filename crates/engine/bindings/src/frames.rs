@@ -1142,6 +1142,7 @@ static WINDOW_PROPERTIES_CLASS: oxide_js::vm::HostClass = oxide_js::vm::HostClas
         delete: |_, _, _| Ok(None),
         own_keys: |_, _| Ok(Vec::new()),
         prevent_extensions_fails: true,
+        named: oxide_js::vm::HostNamed::Opaque,
     }),
 };
 

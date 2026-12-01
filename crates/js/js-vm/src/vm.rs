@@ -571,6 +571,12 @@ impl Vm {
         self.embedder.clone()?.downcast().ok()
     }
 
+    /// The embedder state, if it is a `T`, borrowed for as long as the VM
+    /// is (no reference count is touched; for hot paths).
+    pub fn embedder_ref<T: 'static>(&self) -> Option<&T> {
+        self.embedder.as_deref()?.downcast_ref()
+    }
+
     /// Whether `r` refers to a live object (not collected, not an
     /// environment).
     pub fn is_live_object(&self, r: ObjRef) -> bool {

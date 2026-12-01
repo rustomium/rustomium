@@ -108,7 +108,7 @@ use crate::value::Raw;
 use oxide_js_bytecode::code::InlineCache;
 
 use crate::icstats::C;
-use crate::object::{JsObject, ObjectKind};
+use crate::object::{HostNamed, JsObject, ObjectKind};
 use crate::shape::{DICT_GUARD, RawSlot, Slot, attrs};
 use crate::value::{ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::Vm;
@@ -339,10 +339,82 @@ pub fn head_depth(h: u64) -> usize {
 /// in their shape) must miss.
 pub const FLAG_LENGTH: u64 = 1 << 44;
 
-/// Whether an object passing the shape guard may use the site.
+/// How an object may be the receiver of a site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recv {
+    /// Not at all (a proxy, a typed array, an opaque host object, ...).
+    No,
+    /// Its named properties are ordinary.
+    Plain,
+    /// A host object with a named getter consulted after the prototype
+    /// chain ([`HostNamed::Fallback`]): what is found on the object or its
+    /// chain is cached; a missing property and the addition of one are
+    /// not.
+    Fallback,
+    /// A host object with a named getter consulted before the prototype
+    /// chain ([`HostNamed::Override`]): own properties are cached for
+    /// loads; anything else only after the getter declined the key; of the
+    /// stores, only those that reach a setter.
+    Override,
+}
+
+/// The receiver class of an object of kind `kind`.
+#[inline(always)]
+pub fn recv_class(kind: &ObjectKind) -> Recv {
+    match kind {
+        ObjectKind::Host(h) => match h.class.exotic {
+            None => Recv::Plain,
+            Some(e) => host_recv_class(e.named),
+        },
+        k if plain_for_ic(k) => Recv::Plain,
+        _ => Recv::No,
+    }
+}
+
+#[inline(never)]
+fn host_recv_class(named: HostNamed) -> Recv {
+    if !crate::icstats::knobs().host {
+        return Recv::No;
+    }
+    match named {
+        HostNamed::Opaque => Recv::No,
+        HostNamed::Ordinary => Recv::Plain,
+        HostNamed::Fallback => Recv::Fallback,
+        HostNamed::Override => Recv::Override,
+    }
+}
+
+/// Whether an object passing the guard of a load site with head `h` may
+/// use it. `declined`: the object's named getter was asked for the key
+/// and declined it (see [`Recv::Override`]).
+#[inline(always)]
+pub fn load_ok(h: u64, ob: &JsObject, declined: bool) -> bool {
+    match recv_class(&ob.kind) {
+        Recv::Plain => h & FLAG_LENGTH == 0 || !matches!(ob.kind, ObjectKind::Array { .. }),
+        Recv::No => false,
+        Recv::Fallback => head_kind(h) & !kind::X != kind::MISSING,
+        Recv::Override => {
+            declined || matches!(head_kind(h) & !kind::X, kind::OWN_DATA | kind::OWN_ACCESSOR)
+        }
+    }
+}
+
+/// [`load_ok`] before any named getter was asked.
 #[inline(always)]
 pub fn receiver_ok(h: u64, ob: &JsObject) -> bool {
-    plain_for_ic(&ob.kind) && (h & FLAG_LENGTH == 0 || !matches!(ob.kind, ObjectKind::Array { .. }))
+    load_ok(h, ob, false)
+}
+
+/// Whether an object passing the guard of a store site with head `h` may
+/// use it.
+#[inline(always)]
+pub fn store_ok(h: u64, ob: &JsObject) -> bool {
+    match recv_class(&ob.kind) {
+        Recv::Plain => h & FLAG_LENGTH == 0 || !matches!(ob.kind, ObjectKind::Array { .. }),
+        Recv::No => false,
+        Recv::Fallback => matches!(head_kind(h) & !kind::X, kind::OWN_DATA | kind::SETTER),
+        Recv::Override => head_kind(h) & !kind::X == kind::SETTER,
+    }
 }
 
 #[inline(always)]
@@ -384,8 +456,16 @@ pub fn plain_for_ic(kind: &ObjectKind) -> bool {
         | ObjectKind::ArrayBuffer(_)
         | ObjectKind::DataView(_)
         | ObjectKind::Coroutine(_)
-        | ObjectKind::Slots(..) => true,
-        ObjectKind::Host(h) => h.class.exotic.is_none(),
+        | ObjectKind::Slots(..)
+        // Exotic for integer indices (mapped arguments) and canonical
+        // numeric strings (typed arrays) only, which sites never cache
+        // (see `uncacheable_key`).
+        | ObjectKind::Arguments(_)
+        | ObjectKind::TypedArray(_) => true,
+        ObjectKind::Host(h) => match h.class.exotic {
+            None => true,
+            Some(e) => host_recv_class(e.named) == Recv::Plain,
+        },
         _ => false,
     }
 }
@@ -401,6 +481,13 @@ pub(crate) enum LoadHit {
 
 fn is_length(key: &PropertyKey) -> bool {
     matches!(key, PropertyKey::String(s) if s.eq_str("length"))
+}
+
+/// Keys no site caches: array indices and the other canonical numeric
+/// strings (`"-0"`, `"1.5"`, `"NaN"`, `"Infinity"`), which typed arrays
+/// answer themselves. Checked when a site is filled; a site's key is fixed.
+fn uncacheable_key(key: &PropertyKey) -> bool {
+    key.canonical_numeric_index().is_some()
 }
 
 /// A prototype chain walked for a cache being filled (see `Vm::ic_walk`).
@@ -828,13 +915,14 @@ impl Vm {
         ob: &JsObject,
         guard: u32,
         name: &crate::value::JsStr,
+        declined: bool,
     ) -> Option<LoadHit> {
         let e = self.mega.get(mega_index(guard, ob.proto, name, false))?;
         if e.store || !e.name.as_ref().is_some_and(|n| n.ptr_eq(name)) {
             return None;
         }
         let h = e.ic.0[0].get();
-        if head_shape(h) != guard || !receiver_ok(h, ob) {
+        if head_shape(h) != guard || !load_ok(h, ob, declined) {
             return None;
         }
         let hit = self.ic_load_hit(&e.ic, ob, h)?;
@@ -863,7 +951,7 @@ impl Vm {
             return StoreHit::Miss;
         }
         let h = e.ic.0[0].get();
-        if head_shape(h) != guard || !receiver_ok(h, self.obj(o)) {
+        if head_shape(h) != guard || !store_ok(h, self.obj(o)) {
             return StoreHit::Miss;
         }
         let local = InlineCache::default();
@@ -1011,14 +1099,15 @@ impl Vm {
             ic.0[0].set(head(0, kind::ARRAY_LENGTH, 0, 0));
             return Ok(());
         }
-        if !plain_for_ic(&ob.kind) {
+        let cls = recv_class(&ob.kind);
+        if cls == Recv::No {
             return Err(match &ob.kind {
                 ObjectKind::Host(_) => C::LoadWhyHostExotic,
                 ObjectKind::Proxy(_) => C::LoadWhyProxy,
                 _ => C::LoadWhyRecvKind,
             });
         }
-        if matches!(key, PropertyKey::Index(_)) {
+        if uncacheable_key(key) {
             return Err(C::LoadWhyOther);
         }
         if ob.props.is_dict() && !crate::icstats::knobs().dict {
@@ -1048,6 +1137,9 @@ impl Vm {
         let (k, depth, slot) = match w.found {
             Some((depth, slot, a)) if a & attrs::ACCESSOR == 0 => (kind::PROTO_DATA, depth, slot),
             Some((depth, slot, _)) => (kind::PROTO_ACCESSOR, depth, slot),
+            // A missing property of a host object with a named getter is
+            // the getter's to answer.
+            None if cls == Recv::Fallback => return Err(C::LoadWhyHostExotic),
             None => (kind::MISSING, w.depth, 0),
         };
         let h = self.ic_write_guards(ic, guard, &w, k, depth, slot);
@@ -1200,15 +1292,14 @@ impl Vm {
     ) -> Result<(), C> {
         let knobs = crate::icstats::knobs();
         let ob = self.obj(recv);
-        if !plain_for_ic(&ob.kind) {
+        let cls = recv_class(&ob.kind);
+        if cls == Recv::No {
             return Err(match &ob.kind {
                 ObjectKind::Host(_) => C::StoreWhyHostExotic,
                 _ => C::StoreWhyRecvKind,
             });
         }
-        if (matches!(ob.kind, ObjectKind::Array { .. }) && is_length(key))
-            || matches!(key, PropertyKey::Index(_))
-        {
+        if (matches!(ob.kind, ObjectKind::Array { .. }) && is_length(key)) || uncacheable_key(key) {
             return Err(C::StoreWhyOther);
         }
         if ob.props.is_dict() && !knobs.dict {
@@ -1258,6 +1349,10 @@ impl Vm {
         if a & attrs::WRITABLE == 0 {
             return Err(C::StoreWhyReadOnly);
         }
+        if cls == Recv::Override {
+            // The class may refuse the definition (see `store_ok`).
+            return Err(C::StoreWhyHostExotic);
+        }
         if dict {
             // An own writable data property: whatever the store did, the
             // next one with this layout writes the entry.
@@ -1275,6 +1370,10 @@ impl Vm {
         // A property was added: cache the transition if it is the plain
         // `[[Set]]` creation path (the key is missing from the chain or a
         // writable data property of it).
+        if cls != Recv::Plain {
+            // A named getter may answer for the key next time.
+            return Err(C::StoreWhyHostExotic);
+        }
         if a != attrs::WEC
             || !ob.extensible
             || self.shapes.lookup_transition(before, key, attrs::WEC) != Some(shape)
