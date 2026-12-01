@@ -698,9 +698,13 @@ impl Vm {
             if excluded.contains(&k) {
                 continue;
             }
-            if let Some(d) = self.get_own_property(from, &k)?
-                && d.enumerable == Some(true)
-            {
+            let enumerable = match self.ordinary_own_enumerable(from, &k) {
+                Some(e) => e,
+                None => self
+                    .get_own_property(from, &k)?
+                    .is_some_and(|d| d.enumerable == Some(true)),
+            };
+            if enumerable {
                 let v = self.get(from, &k, &Value::Object(from))?;
                 self.create_data_property_or_throw(target, k, v)?;
             }

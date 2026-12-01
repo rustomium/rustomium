@@ -71,7 +71,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.define_method(proto, "hasOwnProperty", 1, |vm, c| {
         let k = vm.to_property_key(&c.arg(0))?;
         let o = vm.to_object(&c.this)?;
-        Ok(Value::Bool(vm.get_own_property(o, &k)?.is_some()))
+        has_own_property(vm, o, &k)
     });
     vm.define_method(proto, "isPrototypeOf", 1, |vm, c| {
         let Value::Object(mut v) = c.arg(0) else {
@@ -89,10 +89,7 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.define_method(proto, "propertyIsEnumerable", 1, |vm, c| {
         let k = vm.to_property_key(&c.arg(0))?;
         let o = vm.to_object(&c.this)?;
-        Ok(Value::Bool(
-            vm.get_own_property(o, &k)?
-                .is_some_and(|d| d.enumerable == Some(true)),
-        ))
+        Ok(Value::Bool(own_enumerable(vm, o, &k)?))
     });
     vm.define_method(proto, "toLocaleString", 0, |vm, c| {
         crate::util::invoke(vm, &c.this, "toString", &[])
@@ -142,9 +139,7 @@ fn assign(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
         let from = vm.to_object(src)?;
         for k in vm.own_property_keys(from)? {
-            if let Some(d) = vm.get_own_property(from, &k)?
-                && d.enumerable == Some(true)
-            {
+            if own_enumerable(vm, from, &k)? {
                 let v = vm.get(from, &k, &Value::Object(from))?;
                 vm.set_prop(to, k, v, true)?;
             }
@@ -217,9 +212,7 @@ pub(crate) fn enumerable_own_properties(vm: &mut Vm, o: ObjRef, kind: u8) -> JsR
         if k.is_symbol() {
             continue;
         }
-        if let Some(d) = vm.get_own_property(o, &k)?
-            && d.enumerable == Some(true)
-        {
+        if own_enumerable(vm, o, &k)? {
             match kind {
                 0 => out.push(k.to_value()),
                 _ => {
@@ -378,7 +371,27 @@ fn set_prototype_of(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn has_own(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let o = vm.to_object(&c.arg(0))?;
     let k = vm.to_property_key(&c.arg(1))?;
-    Ok(Value::Bool(vm.get_own_property(o, &k)?.is_some()))
+    has_own_property(vm, o, &k)
+}
+
+/// HasOwnProperty, without building a descriptor (or reading the value)
+/// for ordinary objects and Arrays.
+fn has_own_property(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<Value> {
+    if let Some(b) = vm.ordinary_has_own(o, k) {
+        return Ok(Value::Bool(b));
+    }
+    Ok(Value::Bool(vm.get_own_property(o, k)?.is_some()))
+}
+
+/// Whether own property `k` exists and is enumerable, without building a
+/// descriptor (or reading the value) for ordinary objects and Arrays.
+fn own_enumerable(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<bool> {
+    if let Some(e) = vm.ordinary_own_enumerable(o, k) {
+        return Ok(e);
+    }
+    Ok(vm
+        .get_own_property(o, k)?
+        .is_some_and(|d| d.enumerable == Some(true)))
 }
 
 /// GroupBy helper: returns (key, values) groups in insertion order.

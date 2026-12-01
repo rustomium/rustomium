@@ -218,6 +218,21 @@ impl Vm {
         )
     }
 
+    /// Whether an ordinary object or Array has own property `key`, without
+    /// reading its value (`None` for other kinds of objects).
+    pub fn ordinary_has_own(&self, o: ObjRef, key: &PropertyKey) -> Option<bool> {
+        let ob = self.obj(o);
+        match (&ob.kind, key) {
+            (ObjectKind::Ordinary, _) => {}
+            (ObjectKind::Array { .. }, PropertyKey::String(s)) if s.eq_str("length") => {
+                return Some(true);
+            }
+            (ObjectKind::Array { .. }, _) => {}
+            _ => return None,
+        }
+        Some(ob.props.attrs(&self.shapes, key).is_some())
+    }
+
     pub fn get_own_property(
         &mut self,
         o: ObjRef,
