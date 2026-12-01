@@ -10,7 +10,7 @@
 //! 2. **Landlock** (best effort, kernel 5.13+): strict children may only
 //!    read system directories (libraries, `/etc`, `/usr/share`) and use
 //!    `/dev/null`; the user's home, the font directories (installed fonts
-//!    come from the browser's font service, D-30) and the font
+//!    come from the browser's font service, D-31) and the font
 //!    configuration are out of reach and nothing is writable.
 //!    TCP bind/connect are denied too where the kernel supports it (ABI 4).
 //!    Medium children may read everything but write nothing.

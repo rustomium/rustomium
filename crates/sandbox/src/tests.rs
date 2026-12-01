@@ -1,7 +1,7 @@
 //! Sandbox escape tests: this test binary re-executes itself as a
 //! sandboxed child (filtered to [`escape_child`]) that tries to read the
 //! user's profile and the system font directory (renderers get installed
-//! fonts from the browser's font service, D-30), write a file and open a
+//! fonts from the browser's font service, D-31), write a file and open a
 //! TCP connection, and reports what succeeded. The same child without the
 //! sandbox is the control.
 

@@ -50,7 +50,7 @@ const NO_JIT_SWITCH: &str = "--no-jit";
 
 /// The switch that tells renderer processes the local time zone
 /// (`--time-zone=<IANA name>`): on Windows the OS reports it through
-/// WinRT, which a renderer on its lockdown token cannot load (D-30).
+/// WinRT, which a renderer on its lockdown token cannot load (D-31).
 const TIME_ZONE_SWITCH: &str = "--time-zone=";
 
 /// The local time zone switch for renderer processes (`None`: unknown, or

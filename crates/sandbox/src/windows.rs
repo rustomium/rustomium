@@ -131,7 +131,7 @@ pub(crate) fn tokens(level: Level) -> io::Result<(OwnedHandle, Option<OwnedHandl
 /// access exactly like `System32`, so no AppContainer setting can tell them
 /// apart), not system DLLs (images it needs are loaded before), not the
 /// browser's directory. Its installed fonts come from the browser's font
-/// service (D-30). Registry keys that grant `RESTRICTED` read access (most
+/// service (D-31). Registry keys that grant `RESTRICTED` read access (most
 /// of `HKLM\Software`) stay readable.
 ///
 /// The main thread starts impersonating the initial token of

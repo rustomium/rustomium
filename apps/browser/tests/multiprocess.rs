@@ -147,7 +147,7 @@ fn sandboxed_renderer_process_renders_like_a_thread() {
 }
 
 /// Installed fonts, as a sandboxed renderer process gets them from the
-/// browser's font service (D-30): Latin, CJK, Arabic and emoji text.
+/// browser's font service (D-31): Latin, CJK, Arabic and emoji text.
 const FONTS_PAGE: &str = "data:text/html;charset=utf-8,<!doctype html><title>f</title><style>body{margin:8px;font:16px sans-serif}.s{font-family:serif}</style><p>Installed fonts: <b>bold</b> <i>italic</i> <span class=s>serif</span></p><p lang=zh-Hans>%E6%B5%8F%E8%A7%88%E5%99%A8%E6%B8%B2%E6%9F%93%E4%B8%AD%E6%96%87</p><p lang=ja>%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%E3%83%86%E3%82%AD%E3%82%B9%E3%83%88</p><p dir=rtl lang=ar>%D9%86%D8%B5 %D8%B9%D8%B1%D8%A8%D9%8A</p><p>%F0%9F%98%80 %E2%98%85</p>";
 
 fn render_page(renderer: &RendererHandle, page: &str) -> rustomium_gfx::RgbaImage {

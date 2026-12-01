@@ -6,7 +6,7 @@
 //! deny-default profile must enumerate; that tightening is follow-up work):
 //! strict children cannot open IP sockets, write files, execute or fork
 //! programs, or read the user's home directory or the font directories
-//! (installed fonts come from the browser's font service, D-30); medium
+//! (installed fonts come from the browser's font service, D-31); medium
 //! children cannot write files or execute programs.
 
 use std::ffi::{CStr, CString, c_char, c_int};

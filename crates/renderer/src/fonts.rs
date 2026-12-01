@@ -1,7 +1,7 @@
 //! Installed fonts for renderer processes: the browser's font service.
 //!
 //! A sandboxed renderer cannot read the system font directories or call
-//! the platform's font APIs (D-30). The browser runs the font service
+//! the platform's font APIs (D-31). The browser runs the font service
 //! ([`rustomium_text::LocalSystemFonts`]: enumeration, matching by
 //! family/weight/style/stretch, fallback by script and language) and gives
 //! each renderer process a link to it ([`RemoteResources::fonts`]). The
