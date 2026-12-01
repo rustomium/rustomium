@@ -1223,7 +1223,7 @@ impl Bench {
         let fetched = js::fetch_suites(&suites_dir);
         let timeout = Duration::from_secs(self.opts.js_timeout);
         let mut out = json!({
-            "method": "Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine (oxide-js) runs an interpreter plus a Cranelift baseline JIT for hot code (no optimizing tier), so large gaps are expected. `--js-query` (recorded per suite as `query`) appends the same URL query in both browsers, e.g. fewer Speedometer iterations. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.",
+            "method": format!("Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build, {alloc}) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine (oxide-js) runs an interpreter, a Cranelift baseline JIT and an optimizing tier for hot code; large gaps are still expected. `--js-query` (recorded per suite as `query`) appends the same URL query in both browsers, e.g. fewer Speedometer iterations. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.", alloc = if cfg!(feature = "custom-alloc") { "rustOmium's own allocator" } else { "system allocator" }),
             "timeout_s": self.opts.js_timeout,
         });
         // With --suite, keep the earlier results of the other suites (the
@@ -1533,7 +1533,10 @@ pub(crate) fn build_release(command: &str, args: &[String]) -> Option<ExitCode> 
     let mut cmd = Command::new(&cargo);
     cmd.args(["build", "--release", "-p", "rustomium", "-p", "oxjs"]);
     if debug {
-        cmd.args(["-p", "xtask"]);
+        // The release xtask hosts the bench web view: build it with the
+        // allocator the browser ships (rustomium and oxjs enable it by
+        // default), not the system heap.
+        cmd.args(["-p", "xtask", "--features", "xtask/custom-alloc"]);
     }
     eprintln!("xtask {command}: building release binaries");
     if !cmd.status().is_ok_and(|s| s.success()) {
