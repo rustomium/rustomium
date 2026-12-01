@@ -293,29 +293,17 @@ pub(crate) fn pool(vm: &mut oxide_js_vm::Vm, code: &CodeBlock) -> Box<[RawValue]
             _ => RawValue::Undefined,
         })
         .collect();
-    thread_local! {
-        // One string per name: every pool shares its (pinned) entry.
-        static NAMES: Vec<Value> = TYPEOF_NAMES.iter().map(|n| Value::str(n)).collect();
-    }
-    NAMES.with(|names| {
-        for n in names {
-            v.push(vm.jit_pin(n));
-        }
-    });
+    // The VM's pinned `typeof` strings (shared with the interpreter).
+    v.extend_from_slice(&vm.typeof_raws()[..TYPEOF_NAMES.len()]);
     v.into_boxed_slice()
 }
 
 /// `typeof` of a primitive value, by tag (objects and the empty marker are
 /// left to the VM).
-const TYPEOF_NAMES: [&str; 7] = [
-    "undefined",
-    "object",
-    "boolean",
-    "number",
-    "string",
-    "symbol",
-    "bigint",
-];
+const TYPEOF_NAMES: [&str; 7] = {
+    let n = oxide_js_vm::vm::TYPEOF_NAMES;
+    [n[0], n[1], n[2], n[3], n[4], n[5], n[6]]
+};
 
 /// The jump target of an instruction, if it has one.
 pub(crate) fn target(insn: &Insn) -> Option<u32> {

@@ -452,8 +452,10 @@ fn group_by(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// Object.prototype.toString ([§20.1.3.6](https://tc39.es/ecma262/#sec-object.prototype.tostring)).
 pub(crate) fn object_to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     match &c.this {
-        Value::Undefined => return Ok(Value::str("[object Undefined]")),
-        Value::Null => return Ok(Value::str("[object Null]")),
+        Value::Undefined | Value::Null => {
+            let tag = if c.this.is_undefined() { "Undefined" } else { "Null" };
+            return Ok(vm.object_tag_string(tag).unwrap_or(Value::Undefined));
+        }
         _ => {}
     }
     let o = vm.to_object(&c.this)?;
@@ -477,7 +479,10 @@ pub(crate) fn object_to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> 
     let tag = vm.get(o, &k, &Value::Object(o))?;
     let t = match tag {
         Value::String(s) => s.to_rust_string(),
-        _ => builtin.to_owned(),
+        _ => match vm.object_tag_string(builtin) {
+            Some(v) => return Ok(v),
+            None => builtin.to_owned(),
+        },
     };
     Ok(Value::str(&format!("[object {t}]")))
 }

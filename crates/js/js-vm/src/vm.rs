@@ -254,6 +254,65 @@ impl Default for CommonKeys {
     }
 }
 
+/// Strings the VM returns often, built once per VM: returning one costs a
+/// reference count instead of an allocation (`typeof`, ToString of
+/// `true` / `false` / `null` / `undefined`, `Object.prototype.toString`).
+#[derive(Debug)]
+pub(crate) struct CommonStrs {
+    /// The results of `typeof`, in the order of [`TYPEOF_NAMES`].
+    pub type_names: [JsStr; 8],
+    /// Their pinned entries of the primitive table (entered on first use).
+    pub type_raws: Option<[RawValue; 8]>,
+    pub true_: JsStr,
+    pub false_: JsStr,
+    pub null: JsStr,
+    /// `[object <tag>]` for the built-in tags of [`OBJECT_TAGS`].
+    pub object_tags: [JsStr; OBJECT_TAGS.len()],
+}
+
+/// The results of `typeof` (the baseline JIT's constant pools hold the first
+/// seven, which are those of primitives, in this order).
+pub const TYPEOF_NAMES: [&str; 8] = [
+    "undefined",
+    "object",
+    "boolean",
+    "number",
+    "string",
+    "symbol",
+    "bigint",
+    "function",
+];
+
+/// The built-in tags `Object.prototype.toString` answers without building a
+/// string (see [`Vm::object_tag_string`]).
+const OBJECT_TAGS: [&str; 12] = [
+    "Object",
+    "Array",
+    "Function",
+    "Undefined",
+    "Null",
+    "Arguments",
+    "Error",
+    "Boolean",
+    "Number",
+    "String",
+    "Date",
+    "RegExp",
+];
+
+impl Default for CommonStrs {
+    fn default() -> Self {
+        CommonStrs {
+            type_names: TYPEOF_NAMES.map(JsStr::from),
+            type_raws: None,
+            true_: JsStr::from("true"),
+            false_: JsStr::from("false"),
+            null: JsStr::from("null"),
+            object_tags: OBJECT_TAGS.map(|t| JsStr::from(format!("[object {t}]").as_str())),
+        }
+    }
+}
+
 /// One ECMAScript agent.
 pub struct Vm {
     pub(crate) heap: Heap<Cell>,
@@ -279,6 +338,8 @@ pub struct Vm {
     pub symbols: WellKnownSymbols,
     /// Property keys the VM uses often (built once).
     pub(crate) keys: CommonKeys,
+    /// Strings the VM returns often (built once).
+    pub(crate) strs: CommonStrs,
     /// Shapes of fresh closures: `(length, name)`, `(length, name,
     /// prototype)` and of their prototype objects `(constructor)`.
     pub(crate) closure_shapes: Option<(ShapeId, ShapeId, ShapeId)>,
@@ -453,6 +514,7 @@ impl Vm {
             jobs: VecDeque::new(),
             symbols: WellKnownSymbols::default(),
             keys: CommonKeys::default(),
+            strs: CommonStrs::default(),
             closure_shapes: None,
             lazy_proto_shape: ShapeId::MAX,
             lazy_sloppy_shape: ShapeId::MAX,
@@ -1265,6 +1327,26 @@ impl Vm {
     /// (compiled code copies the raw value without entering it).
     pub fn jit_pin(&mut self, v: &Value) -> RawValue {
         self.shapes.prims.pin(v)
+    }
+
+    /// The results of `typeof` as pinned raw values, in the order of
+    /// [`TYPEOF_NAMES`] (one entry of the primitive table per name for the
+    /// VM's lifetime: the interpreter and compiled code share them).
+    pub fn typeof_raws(&mut self) -> [RawValue; 8] {
+        if let Some(r) = self.strs.type_raws {
+            return r;
+        }
+        let names = self.strs.type_names.clone();
+        let r = names.map(|n| self.shapes.prims.pin(&Value::String(n)));
+        self.strs.type_raws = Some(r);
+        r
+    }
+
+    /// `[object <tag>]` for a built-in tag of `Object.prototype.toString`
+    /// (a shared string), or `None` for other tags.
+    pub fn object_tag_string(&self, tag: &str) -> Option<Value> {
+        let i = OBJECT_TAGS.iter().position(|t| *t == tag)?;
+        Some(Value::String(self.strs.object_tags[i].clone()))
     }
 
     /// The value raw value `r` stands for.

@@ -346,18 +346,59 @@ impl Vm {
 
     /// `typeof v`.
     pub fn type_of(&self, v: &Value) -> &'static str {
+        crate::vm::TYPEOF_NAMES[self.type_of_index(v)]
+    }
+
+    /// `typeof v` as an index into [`TYPEOF_NAMES`](crate::vm::TYPEOF_NAMES).
+    fn type_of_index(&self, v: &Value) -> usize {
         match v {
-            Value::Object(o) => {
-                let obj = self.obj(*o);
-                if obj.html_dda {
-                    "undefined"
-                } else if obj.is_callable() {
-                    "function"
-                } else {
-                    "object"
-                }
-            }
-            v => v.type_name(),
+            Value::Undefined | Value::Empty => 0,
+            Value::Null => 1,
+            Value::Bool(_) => 2,
+            Value::Number(_) => 3,
+            Value::String(_) => 4,
+            Value::Symbol(_) => 5,
+            Value::BigInt(_) => 6,
+            Value::Object(o) => self.type_of_object(*o),
+        }
+    }
+
+    #[inline]
+    fn type_of_object(&self, o: crate::value::ObjRef) -> usize {
+        let obj = self.obj(o);
+        if obj.html_dda {
+            0
+        } else if obj.is_callable() {
+            7
+        } else {
+            1
+        }
+    }
+
+    /// `typeof v` as a string value: one of eight strings the VM keeps, so
+    /// nothing is allocated.
+    pub fn type_of_value(&self, v: &Value) -> Value {
+        Value::String(self.strs.type_names[self.type_of_index(v)].clone())
+    }
+
+    /// `typeof r` for a raw value, as a raw value (a pinned entry of the
+    /// primitive table: no allocation, no table traffic).
+    #[inline]
+    pub(crate) fn type_of_raw(&mut self, r: crate::value::RawValue) -> crate::value::RawValue {
+        use crate::value::Raw;
+        let i = match r.unpack() {
+            Raw::Undefined | Raw::Empty => 0,
+            Raw::Null => 1,
+            Raw::Bool(_) => 2,
+            Raw::Number(_) => 3,
+            Raw::String(_) => 4,
+            Raw::Symbol(_) => 5,
+            Raw::BigInt(_) => 6,
+            Raw::Object(o) => self.type_of_object(o),
+        };
+        match &self.strs.type_raws {
+            Some(t) => t[i],
+            None => self.typeof_raws()[i],
         }
     }
 
@@ -442,9 +483,10 @@ impl Vm {
     /// ToString.
     pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
         Ok(match v {
-            Value::Undefined | Value::Empty => JsStr::from("undefined"),
-            Value::Null => JsStr::from("null"),
-            Value::Bool(b) => JsStr::from(if *b { "true" } else { "false" }),
+            Value::Undefined | Value::Empty => self.strs.type_names[0].clone(),
+            Value::Null => self.strs.null.clone(),
+            Value::Bool(true) => self.strs.true_.clone(),
+            Value::Bool(false) => self.strs.false_.clone(),
             Value::Number(n) => number_to_jsstr(*n),
             Value::String(s) => s.clone(),
             Value::Symbol(_) => {

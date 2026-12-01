@@ -6,7 +6,7 @@
 //! loop.
 
 use crate::value::Raw;
-use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo};
+use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo, UnOp};
 
 use super::{Flow, Outcome, number_binary};
 use crate::ic;
@@ -155,6 +155,16 @@ impl Vm {
                 self.note_operands(fi, &l, &Value::Number(0.0));
                 let v = self.jit_binary(op, &l, &Value::Number(f64::from(imm)))?;
                 self.set_acc(&v);
+            }
+            Insn::Unary(UnOp::TypeOf) => {
+                if !self.acc.is_number() {
+                    let f = &self.frames[fi];
+                    f.code.jit.note(
+                        f.pc.wrapping_sub(1),
+                        JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER,
+                    );
+                }
+                self.acc = self.type_of_raw(self.acc);
             }
             Insn::Unary(op) => {
                 let v = self.acc_val();

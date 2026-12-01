@@ -815,6 +815,16 @@ impl Vm {
                             self.acc = RawValue::Bool(!b);
                             continue;
                         }
+                        if op == UnOp::TypeOf {
+                            // One of eight pinned strings: nothing to
+                            // decode, allocate or enter.
+                            if !self.acc.is_number() {
+                                code.jit
+                                    .note(pc - 1, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
+                            }
+                            self.acc = self.type_of_raw(self.acc);
+                            continue;
+                        }
                         self.frames[fi].pc = pc;
                         let v = self.acc_val();
                         note_non_number(&code, pc - 1, &v, &Value::Number(0.0));
@@ -1850,7 +1860,7 @@ impl Vm {
     fn unary_op(&mut self, op: UnOp, v: &Value) -> JsResult<Value> {
         Ok(match op {
             UnOp::Not => Value::Bool(!self.truthy(v)),
-            UnOp::TypeOf => Value::str(self.type_of(v)),
+            UnOp::TypeOf => self.type_of_value(v),
             UnOp::ToString => Value::String(self.to_string(v)?),
             // Numbers, strings and symbols stay as they are: every consumer
             // of a computed key (keyed access, definitions, function names,
