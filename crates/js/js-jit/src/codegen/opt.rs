@@ -1020,6 +1020,10 @@ impl<'a> Tx<'a, '_> {
         d: Block,
     ) -> Option<V> {
         let _ = (pc, site_addr);
+        let cases = self.code.own_data_cases(ic);
+        if cases.len() > 1 {
+            return Some(self.named_slot_poly(o, obj, &cases, d));
+        }
         let head = self.code.ic_head(ic);
         let shape = head as u32;
         let slot = head >> 48;
@@ -1049,6 +1053,50 @@ impl<'a> Tx<'a, '_> {
         self.o_mut().known = Some((obj, ob, shape));
         let slot = self.b.ins().iconst(types::I64, slot as i64);
         Some(self.data_slot_addr(o, ob, slot, d))
+    }
+
+    /// [`Tx::named_slot`] for a site that saw 2-4 shapes when the code was
+    /// compiled: the receiver's shape is compared with each, and selects
+    /// the slot; any other shape jumps to `d`.
+    fn named_slot_poly(&mut self, o: &ObjLayout, obj: u32, cases: &[(u32, u64)], d: Block) -> V {
+        let l = &o.l;
+        let ra = self.reg_addr(obj);
+        let ob = self.value_object(o, ra, d, None);
+        let ntag = self.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
+        let shaped = self.b.ins().icmp_imm_s(
+            IntCC::Equal,
+            ntag,
+            i64::from(oxide_js_vm::jit::NAMED_SHAPED),
+        );
+        let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
+        let ord = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
+        let func = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
+        let plain = self.b.ins().bor(ord, func);
+        let ok = self.b.ins().band(shaped, plain);
+        self.guard(ok, d);
+        let shape = self
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, (l.named + l.named_shape) as i32);
+        // A select chain: the slot of the matching shape, `u64::MAX` (out
+        // of bounds: `data_slot_addr` jumps to `d`) for none.
+        let mut slot = self.b.ins().iconst(types::I64, -1);
+        for &(s, k) in cases.iter().rev() {
+            let hit = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, shape, i64::from(s as i32));
+            let kv = self.b.ins().iconst(types::I64, k as i64);
+            slot = self.b.ins().select(hit, kv, slot);
+        }
+        self.o_mut().known = None;
+        self.data_slot_addr(o, ob, slot, d)
     }
 
     /// `GetNamed` of an own data property into the accumulator (see

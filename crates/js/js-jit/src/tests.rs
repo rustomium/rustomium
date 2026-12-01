@@ -1664,3 +1664,24 @@ fn nan_boxed_values() {
     );
     assert!(r.starts_with("string "), "{r}");
 }
+
+#[test]
+fn opt_polymorphic_own_data_loads() {
+    // Loads that saw 2-3 shapes compile to a shape chain; a new shape, a
+    // dictionary-mode object, an accessor and a deleted property miss.
+    let (r, _) = check_opt(
+        "var objs = []; \
+         for (var i = 0; i < 30; i++) { \
+           if (i % 3 == 0) objs.push({ x: i, y: 1 }); \
+           else if (i % 3 == 1) objs.push({ a: 0, x: i, y: 2 }); \
+           else objs.push({ b: 0, c: 1, x: 'x' + i, y: 3 }); } \
+         function sum(objs) { var s = ''; for (var j = 0; j < objs.length; j++) { \
+           var o = objs[j]; s += o.x + ':' + o.y + ','; } return s; } \
+         var out = []; for (var k = 0; k < 30; k++) out.push(sum(objs).length); \
+         objs.push({ z: 1, x: 7, y: 8 }); out.push(sum(objs)); \
+         var d = { x: 1, y: 2 }; delete d.x; d.x = 5; objs.push(d); out.push(sum(objs)); \
+         objs.push({ get x() { return 'g'; }, y: 0 }); out.push(sum(objs)); \
+         delete objs[1].x; out.push(sum(objs)); out.join('|').length + out.slice(-1)[0]",
+    );
+    assert!(r.starts_with("string "), "{r}");
+}

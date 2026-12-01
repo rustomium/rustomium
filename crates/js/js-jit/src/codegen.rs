@@ -92,6 +92,9 @@ pub(crate) struct Source {
     /// Each inline-cache site's head word (see `oxide_js_vm::ic`) when the
     /// code was submitted for compilation.
     ic_heads: Vec<u64>,
+    /// Each site's polymorphic own-data entries (`oxide_js_vm::ic`, words
+    /// 1..=3) when the code was submitted.
+    ic_pics: Vec<[u64; oxide_js_vm::ic::PIC_ENTRIES]>,
     /// The interpreter's feedback per instruction (`JitInfo` bits) when
     /// the code was submitted, if it recorded any: paths an instruction
     /// never took are left out (they go through the VM).
@@ -132,6 +135,11 @@ impl Source {
                 .collect(),
             ics: code.ics.as_ptr() as usize,
             ic_heads: code.ics.iter().map(|s| s.0[0].get()).collect(),
+            ic_pics: code
+                .ics
+                .iter()
+                .map(|s| std::array::from_fn(|i| s.0[1 + i].get()))
+                .collect(),
             feedback: if std::env::var_os("OXJS_JIT_NO_FEEDBACK").is_some() {
                 None
             } else {
@@ -159,6 +167,26 @@ impl Source {
     /// Site `i`'s head word when the code was submitted.
     pub(crate) fn ic_head(&self, i: u32) -> u64 {
         self.ic_heads.get(i as usize).copied().unwrap_or(0)
+    }
+
+    /// The shapes and slots of site `i`'s own-data resolutions when the
+    /// code was submitted: its head (if an own data property) and its
+    /// polymorphic entries.
+    pub(crate) fn own_data_cases(&self, i: u32) -> Vec<(u32, u64)> {
+        use oxide_js_vm::ic::{head_kind, head_shape, kind};
+        let head = self.ic_head(i);
+        if head_kind(head) != kind::OWN_DATA {
+            return Vec::new();
+        }
+        let mut v = vec![(head_shape(head), head >> 48)];
+        if let Some(p) = self.ic_pics.get(i as usize) {
+            for &e in p {
+                if head_kind(e) == kind::OWN_DATA && !v.iter().any(|c| c.0 == head_shape(e)) {
+                    v.push((head_shape(e), e >> 48));
+                }
+            }
+        }
+        v
     }
 
     /// The address of inline-cache site `i`.
