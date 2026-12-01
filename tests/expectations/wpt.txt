@@ -113045,15 +113045,13 @@ html/dom/render-blocking/element-render-blocking-form-stack-removal.html#A form 
 html/dom/render-blocking/element-render-blocking-insert-named-anchor.html#Inserting a named anchor satisfies rel=expect with  getElementsByName results
 html/dom/render-blocking/expect-parser-associated-form.html#A parser-inserted flag must not skip internal resource link processing on insertion
 html/dom/render-blocking/non-render-blocking-scripts.optional.html
-html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted async module script should eventually be loaded and evaluated
+html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted async module script is not implicitly render-blocking
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted async script is not implicitly render-blocking
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted defer script is not implicitly render-blocking
-html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted module script should eventually be loaded and evaluated
-html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted module script should eventually be loaded and evaluated
+html/dom/render-blocking/non-render-blocking-scripts.optional.html#parser-inserted module script is not implicitly render-blocking
+html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted module script is not implicitly render-blocking
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted script is not implicitly render-blocking
-html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted script should eventually be loaded and evaluated
 html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted sync script is not implicitly render-blocking
-html/dom/render-blocking/non-render-blocking-scripts.optional.html#script-inserted sync script should eventually be loaded and evaluated
 html/dom/render-blocking/parser-blocking-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/parser-inserted-async-inline-module-with-import.html
 html/dom/render-blocking/parser-inserted-async-inline-module-with-import.html#Parser-inserted async inline module script elements with "blocking=render" are render-blocking
@@ -113062,7 +113060,6 @@ html/dom/render-blocking/parser-inserted-defer-script.html#Rendering is blocked 
 html/dom/render-blocking/parser-inserted-inline-module-with-import.html
 html/dom/render-blocking/parser-inserted-inline-module-with-import.html#Parser-inserted module script elements with "blocking=render" are render-blocking
 html/dom/render-blocking/parser-inserted-module-script.html
-html/dom/render-blocking/parser-inserted-module-script.html#Parser-inserted render-blocking module script is evaluated
 html/dom/render-blocking/parser-inserted-module-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/parser-inserted-style-element.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/parser-inserted-stylesheet-link.html#Rendering is blocked before render-blocking resources are loaded
@@ -113076,24 +113073,27 @@ html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html
 html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html#Render-blocking stylesheet is applied
 html/dom/render-blocking/remove-attr-stylesheet-link-keeps-blocking.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html
-html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of parser-inserted async module script should eventually succeed
-html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of parser-inserted module script should eventually succeed
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted inline style should eventually succeed
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted module script should eventually succeed
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted script should eventually succeed
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Loading of script-inserted stylesheet link should eventually succeed
+html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted async module script is cancellable
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted async script is cancellable
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted defer script is cancellable
+html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on parser-inserted module script is cancellable
+html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on script-inserted module script is cancellable
 html/dom/render-blocking/remove-attr-unblocks-rendering.optional.html#Render-blocking on script-inserted script is cancellable
+html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on parser-inserted async module script is cancellable
 html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on parser-inserted async script is cancellable
 html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on parser-inserted defer script is cancellable
+html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on parser-inserted module script is cancellable
+html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on script-inserted module script is cancellable
 html/dom/render-blocking/remove-element-unblocks-rendering.optional.html#Render-blocking on script-inserted script is cancellable
 html/dom/render-blocking/remove-pending-async-render-blocking-script.html#Removed render-blocking script should not indefinitely block rendering
 html/dom/render-blocking/script-inserted-inline-module-with-import.html
 html/dom/render-blocking/script-inserted-inline-module-with-import.html#Script-inserted module script elements with "blocking=render" are render-blocking
 html/dom/render-blocking/script-inserted-module-script.html
 html/dom/render-blocking/script-inserted-module-script.html#Rendering is blocked before render-blocking resources are loaded
-html/dom/render-blocking/script-inserted-module-script.html#Script-inserted render-blocking module script is evaluated
 html/dom/render-blocking/script-inserted-script.html#Rendering is blocked before render-blocking resources are loaded
 html/dom/render-blocking/script-inserted-style-element.html
 html/dom/render-blocking/script-inserted-style-element.html#Render-blocking stylesheet is applied
@@ -113807,69 +113807,6 @@ html/semantics/forms/the-form-element/form-action-submission.html#A missing acti
 html/semantics/forms/the-form-element/form-action-submission.html#An action URL should be resolved relative to the document's base URL (= document's URL in this case)
 html/semantics/forms/the-form-element/form-action-submission.html#An empty-string action should submit the form to the document's URL (= document's base URL in this case)
 html/semantics/forms/the-form-element/form-attribute-form-owner.html#The form attribute only matches null-namespace ID attributes
-html/semantics/forms/the-form-element/form-autocomplete.html#Serialize combinations of section, mode, contact, and field
-html/semantics/forms/the-form-element/form-autocomplete.html#Serialize combinations of section, mode, contact, field, and credential
-html/semantics/forms/the-form-element/form-autocomplete.html#additional-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-level1 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-level2 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-level3 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-level4 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-line1 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-line2 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#address-line3 is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#bday is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#bday-day is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#bday-month is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#bday-year is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-additional-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-csc is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-exp is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-exp-month is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-exp-year is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-family-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-given-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-number is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#cc-type is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#country is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#country-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#current-password is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#email is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#family-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#form autocomplete attribute invalid
-html/semantics/forms/the-form-element/form-autocomplete.html#form autocomplete attribute missing
-html/semantics/forms/the-form-element/form-autocomplete.html#form autocomplete attribute off
-html/semantics/forms/the-form-element/form-autocomplete.html#form autocomplete attribute on
-html/semantics/forms/the-form-element/form-autocomplete.html#given-name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#honorific-prefix is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#honorific-suffix is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#impp is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#language is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#name is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#new-password is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#nickname is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#off is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#on is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#one-time-code is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#organization is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#organization-title is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#photo is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#postal-code is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#sex is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#street-address is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-area-code is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-country-code is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-extension is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-local is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-local-prefix is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-local-suffix is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#tel-national is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#transaction-amount is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#transaction-currency is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#url is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#username is an allowed autocomplete field name
-html/semantics/forms/the-form-element/form-autocomplete.html#webauthn is an allowed autocomplete field name
 html/semantics/forms/the-form-element/form-elements-filter.html#form.elements must contain all listed elements with the form owner
 html/semantics/forms/the-form-element/form-elements-matches.html#form.elements should include elements whose name starts with a number
 html/semantics/forms/the-form-element/form-elements-nameditem-01.html#elements collection should return elements or RadioNodeLists
