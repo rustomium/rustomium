@@ -1112,6 +1112,7 @@ css/CSS2/css21-errata/s-11-1-1b-006.html
 css/CSS2/css21-errata/s-11-1-1b-007.html
 css/CSS2/css21-errata/s-11-1-1b-008.html
 css/CSS2/floats-clear/adjacent-floats-001.xht
+css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-002.html
 css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-004.html
 css/CSS2/floats-clear/clear-001.xht
 css/CSS2/floats-clear/clear-003.xht
@@ -1144,6 +1145,8 @@ css/CSS2/floats-clear/clear-float-009.xht
 css/CSS2/floats-clear/clear-initial-001.xht
 css/CSS2/floats-clear/clear-inline-001.xht
 css/CSS2/floats-clear/clear-on-child-with-margins-2.html
+css/CSS2/floats-clear/clear-on-child-with-margins.html
+css/CSS2/floats-clear/clear-on-parent.html
 css/CSS2/floats-clear/clear-with-top-margin-after-cleared-empty-block.html
 css/CSS2/floats-clear/clearance-006.xht
 css/CSS2/floats-clear/float-003.xht
@@ -1245,6 +1248,8 @@ css/CSS2/floats-clear/margin-collapse-023.xht
 css/CSS2/floats-clear/margin-collapse-024.xht
 css/CSS2/floats-clear/margin-collapse-027.xht
 css/CSS2/floats-clear/margin-collapse-031.xht
+css/CSS2/floats-clear/margin-collapse-121.xht
+css/CSS2/floats-clear/margin-collapse-122.xht
 css/CSS2/floats-clear/margin-collapse-123.xht
 css/CSS2/floats-clear/margin-collapse-134.xht
 css/CSS2/floats-clear/margin-collapse-135.xht
@@ -1257,6 +1262,8 @@ css/CSS2/floats-clear/margin-collapse-clear-009.xht
 css/CSS2/floats-clear/margin-collapse-clear-014.xht
 css/CSS2/floats-clear/margin-collapse-clear-016.xht
 css/CSS2/floats-clear/margin-collapse-clear-017.xht
+css/CSS2/floats-clear/negative-clearance-after-bottom-margin.html
+css/CSS2/floats-clear/nested-clearance-new-formatting-context.html
 css/CSS2/floats-clear/no-clearance-adjoining-opposite-float.html
 css/CSS2/floats-clear/no-clearance-due-to-large-margin.html
 css/CSS2/floats-clear/second-float-inside-empty-cleared-block-after-margin.html
@@ -6527,7 +6534,10 @@ css/css-flexbox/flexbox_generated-nested-flex.html
 css/css-flexbox/flexbox_generated.html
 css/css-flexbox/flexbox_inline-float.html
 css/css-flexbox/flexbox_inline.html
+css/css-flexbox/flexbox_item-bottom-float.html
 css/css-flexbox/flexbox_item-clear.html
+css/css-flexbox/flexbox_item-float.html
+css/css-flexbox/flexbox_item-top-float.html
 css/css-flexbox/flexbox_item-vertical-align.html
 css/css-flexbox/flexbox_justifycontent-center.html
 css/css-flexbox/flexbox_justifycontent-end-rtl.html
@@ -7163,6 +7173,8 @@ css/css-grid/grid-definition/grid-repeat-integer-002.html
 css/css-grid/grid-definition/grid-repeat-integer-003.html
 css/css-grid/grid-definition/grid-repeat-integer-004.html
 css/css-grid/grid-definition/grid-repeat-integer-005.html
+css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
+css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
 css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
@@ -7263,6 +7275,7 @@ css/css-grid/grid-items/grid-items-percentage-paddings-014.html
 css/css-grid/grid-items/grid-items-percentage-paddings-016.html
 css/css-grid/grid-items/grid-items-relative-positioned-containing-block-001.html
 css/css-grid/grid-items/grid-items-relative-positioned-containing-block-002.html
+css/css-grid/grid-items/grid-items-relative-positioned-containing-block-003.html
 css/css-grid/grid-items/grid-items-relative-positioned-containing-block-004.html
 css/css-grid/grid-items/grid-items-relative-positioned-containing-block-005.html
 css/css-grid/grid-items/grid-items-relative-positioned-containing-block-006.html
@@ -8062,7 +8075,6 @@ css/css-multicol/multicol-span-all-list-item-001.html
 css/css-multicol/multicol-span-all-list-item-002.html
 css/css-multicol/multicol-span-all-margin-003.html
 css/css-multicol/multicol-span-all-rule-001.html
-css/css-multicol/multicol-span-float-004.html
 css/css-multicol/multicol-under-vertical-rl-scroll.html
 css/css-multicol/multicol-width-003.xht
 css/css-multicol/multicol-width-invalid-001.xht
