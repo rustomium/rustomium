@@ -149,6 +149,10 @@ pub mod kind {
     /// Store: the key is an accessor at `slot` of the receiver (`depth`
     /// 0) or of prototype `depth`; calls its setter.
     pub const SETTER: u8 = 11;
+    /// Primitive receiver: the key is not found on the `depth` prototypes
+    /// of its chain (laid out as for [`PRIM_DATA`]), the last of which has
+    /// a null prototype: `undefined`.
+    pub const PRIM_MISSING: u8 = 12;
     /// Bit of the kinds in the extended form (see the module docs); the
     /// other bits say what the plain kind of that number says.
     pub const X: u8 = 0x20;
@@ -572,7 +576,9 @@ impl Vm {
                 Value::String(s) => Some(Value::Number(s.len() as f64)),
                 _ => None,
             },
-            kind::PRIM_DATA => self.ic_prim_walk(ic, h, self.prim_proto(recv)?),
+            kind::PRIM_DATA | kind::PRIM_MISSING => {
+                self.ic_prim_walk(ic, h, self.prim_proto(recv)?)
+            }
             _ => None,
         }
     }
@@ -602,7 +608,7 @@ impl Vm {
                 Raw::String(p) => Some(Value::Number(self.shapes.prims.str(p).len() as f64)),
                 _ => None,
             },
-            kind::PRIM_DATA => {
+            kind::PRIM_DATA | kind::PRIM_MISSING => {
                 let i = self.intrinsics();
                 let start = match recv.unpack() {
                     Raw::String(_) => i.string_prototype,
@@ -616,11 +622,13 @@ impl Vm {
         }
     }
 
-    /// The prototype-chain part of a `PRIM_DATA` hit from `start`.
+    /// The prototype-chain part of a `PRIM_DATA` or `PRIM_MISSING` hit from
+    /// `start`.
     fn ic_prim_walk(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<Value> {
         let w = &ic.0;
         let mut cur = start;
         let depth = head_depth(h);
+        let missing = head_kind(h) == kind::PRIM_MISSING;
         for i in 0..depth {
             if cur.to_bits() != w[1 + i].get() {
                 return None;
@@ -636,6 +644,9 @@ impl Vm {
                 return None;
             }
             if i + 1 == depth {
+                if missing {
+                    return po.proto.is_none().then_some(Value::Undefined);
+                }
                 return po
                     .props
                     .slot_raw(head_slot(h))
@@ -653,9 +664,9 @@ impl Vm {
                 ic.0[0].set(head(0, kind::PRIM_LENGTH, 0, 0));
                 return;
             }
-            if matches!(key, PropertyKey::Index(_)) {
-                return;
-            }
+        }
+        if uncacheable_key(key) {
+            return;
         }
         let Some(start) = self.prim_proto(recv) else {
             return;
@@ -693,6 +704,12 @@ impl Vm {
                 return;
             }
             p = po.proto;
+        }
+        // Not found anywhere (`"div".defaultProps`, a feature test on a
+        // string): every level is guarded, and the chain ends there.
+        if depth > 0 {
+            self.ic_write_chain(ic, &chain, &shapes);
+            ic.0[0].set(head(0, kind::PRIM_MISSING, depth, 0));
         }
     }
 

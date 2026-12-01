@@ -548,3 +548,44 @@ var big = new Uint8Array(8);
 for (var i = 0; i < 40; i++) eq("byteLength", big.byteLength + big.byteOffset, 8);
 "#);
 }
+
+#[test]
+fn primitive_receivers() {
+    ok(r#"
+function up(o) { return o.toUpperCase; }
+function nan(o) { return o.NaN; }
+var prims = ["str", 5, true, "other"];
+for (var n = 0; n < 40; n++) for (var i = 0; i < prims.length; i++) {
+  eq("missing on a primitive", miss(prims[i]), undefined); eq("x on a primitive", getx(prims[i]), undefined);
+  eq("method", typeof up(prims[i]), i == 0 || i == 3 ? "function" : "undefined");
+  eq("length", len(prims[i]), i == 0 ? 3 : i == 3 ? 5 : undefined);
+}
+String.prototype.nope = "s";
+eq("appears on String.prototype", miss("str"), "s"); eq("not for numbers", miss(5), undefined);
+delete String.prototype.nope;
+Object.prototype.nope = "o";
+for (var i = 0; i < prims.length; i++) eq("appears on Object.prototype", miss(prims[i]), "o");
+delete Object.prototype.nope;
+for (var i = 0; i < prims.length; i++) eq("gone", miss(prims[i]), undefined);
+Object.defineProperty(Number.prototype, "x", { get() { "use strict"; return typeof this; }, configurable: true });
+for (var i = 0; i < 3; i++) { eq("getter on Number.prototype", getx(5), "number"); eq("strings unaffected", getx("s"), undefined); }
+delete Number.prototype.x; eq("getter gone", getx(5), undefined);
+// The chain of a primitive's prototype is extended and cut.
+var extra = { x: "extra" }, saved = Object.getPrototypeOf(Boolean.prototype);
+Object.setPrototypeOf(Boolean.prototype, extra);
+for (var i = 0; i < 3; i++) { eq("longer chain", getx(true), "extra"); eq("still missing", miss(true), undefined); }
+Object.setPrototypeOf(Boolean.prototype, null);
+for (var i = 0; i < 3; i++) { eq("cut chain", getx(false), undefined); eq("cut chain method", typeof true.toString, "function"); }
+Object.setPrototypeOf(Boolean.prototype, saved);
+// A typed array in a primitive's chain answers canonical numeric keys itself.
+Object.prototype.NaN = "inherited";
+for (var i = 0; i < 40; i++) eq("numeric string key", nan(7), "inherited");
+Object.setPrototypeOf(Number.prototype, new Uint8Array(1));
+for (var i = 0; i < 3; i++) eq("typed array in the chain", nan(7), undefined);
+Object.setPrototypeOf(Number.prototype, Object.prototype); delete Object.prototype.NaN;
+// Index-like names never use the named caches.
+function zero(o) { return o["0"]; }
+for (var i = 0; i < 40; i++) { eq("string index", zero("ab"), "a"); eq("number index", zero(5), undefined); }
+Number.prototype[0] = "zero"; eq("element on Number.prototype", zero(5), "zero"); delete Number.prototype[0];
+"#);
+}
