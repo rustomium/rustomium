@@ -270,7 +270,7 @@ pub(crate) fn writes(insn: &Insn, out: &mut Vec<u32>) {
 }
 
 /// Whether control falls through to the next instruction.
-fn falls_through(insn: &Insn) -> bool {
+pub(crate) fn falls_through(insn: &Insn) -> bool {
     !matches!(
         insn,
         Insn::Jump(_) | Insn::Return | Insn::Throw | Insn::ThrowError { .. }
@@ -548,6 +548,11 @@ pub(crate) const REASON_ENTRY: u32 = 1 << 24;
 /// Deopt reason of a bail-out of the call at the pc (in the low bits)
 /// that optimized code ran inline (see `crate::inline`).
 pub(crate) const REASON_INLINE: u32 = 1 << 25;
+/// Deopt reason of the slow path of the instruction at the pc (in the low
+/// bits), after which the object whose shape was known before it no
+/// longer had that shape (see `codegen::opt`, `OptTx::known`): the
+/// recompiled code does not keep the knowledge across that instruction.
+pub(crate) const REASON_KEEP: u32 = 1 << 26;
 
 /// What the optimizing tier knows about a code block.
 #[derive(Debug)]
@@ -564,6 +569,12 @@ pub(crate) struct Plan {
     pub(crate) failed: Vec<bool>,
     /// Entry points (pc 0, loop headers, handler targets).
     pub(crate) entry: Vec<bool>,
+    /// The number of forward jumps to each pc (instructions before it whose
+    /// target it is).
+    pub(crate) fwd_preds: Vec<u32>,
+    /// Instructions whose slow path invalidated a known shape before (see
+    /// [`REASON_KEEP`]).
+    pub(crate) no_keep: Vec<bool>,
     /// Unboxed registers to load at each entry point.
     pub(crate) entry_loads: Vec<Vec<u32>>,
     /// Must-defined registers before each instruction.
@@ -834,7 +845,14 @@ pub(crate) fn analyze(
     let insns = &code.insns;
     let mut failed_pc = vec![false; n];
     let mut force_boxed = vec![false; nr];
+    let mut no_keep = vec![false; n];
     for &f in failed {
+        if f & REASON_KEEP != 0 {
+            if let Some(b) = no_keep.get_mut((f & 0xff_ffff) as usize) {
+                *b = true;
+            }
+            continue;
+        }
         if f & REASON_INLINE != 0 {
             continue;
         }
@@ -850,6 +868,7 @@ pub(crate) fn analyze(
     // ---------------------------------------------------- CFG, entries
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut entry = vec![false; n];
+    let mut fwd_preds = vec![0u32; n];
     entry[0] = true;
     let covering = |pc: usize| -> Vec<&Handler> {
         code.handlers
@@ -867,6 +886,8 @@ pub(crate) fn analyze(
                 succ[pc].push(t);
                 if t <= pc {
                     entry[t] = true;
+                } else {
+                    fwd_preds[t] += 1;
                 }
             }
         }
@@ -1348,6 +1369,8 @@ pub(crate) fn analyze(
         spec,
         failed: failed_pc,
         entry,
+        fwd_preds,
+        no_keep,
         entry_loads,
         mustdef,
         reads: reads_unboxed,

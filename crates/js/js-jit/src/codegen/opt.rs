@@ -27,7 +27,7 @@ use oxide_js_vm::value::raw_layout as L;
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
 use crate::opt::{
-    MathOp, OpKind, Plan, REASON_ENTRY, Rep, StrOp, Ty, binary_kind, number_ty, unary_kind,
+    MathOp, OpKind, Plan, REASON_ENTRY, REASON_KEEP, Rep, StrOp, Ty, binary_kind, number_ty, unary_kind,
 };
 use crate::rt;
 use crate::rt::ObjLayout;
@@ -56,14 +56,21 @@ pub(crate) struct OptTx<'a> {
     acc_b: Variable,
     /// The instruction being lowered.
     pc: usize,
-    /// An object register whose own data property was read in the current
-    /// run with its cell's payload address and shape: nothing since could
+    /// An object register whose own data property was read with its shape
+    /// (the cell's payload address is in `known_ob`): nothing since could
     /// move the cell or change the shape (no helper that allocates or runs
-    /// JavaScript, no write to the register), so later reads of the same
-    /// object skip the handle and shape checks. `known_in`: as it was
-    /// before the instruction being lowered.
-    known: Option<(u32, V, u32)>,
-    known_in: Option<(u32, V, u32)>,
+    /// JavaScript, no write to the register, or a slow path that checked
+    /// the shape again), so later reads of the same object skip the handle
+    /// and shape checks. `known_in`: as it was before the instruction being
+    /// lowered. Kept across forward edges into leaders that are not entry
+    /// points when every edge carries the same knowledge (`edge_known`).
+    known: Option<(u32, u32)>,
+    known_in: Option<(u32, u32)>,
+    known_ob: Variable,
+    /// For each pc: the knowledge the forward jumps lowered so far carry
+    /// there (`None`: no jump yet; all jumps must agree) and how many.
+    edge_known: Vec<Option<Option<(u32, u32)>>>,
+    edge_seen: Vec<u32>,
     /// Deopt blocks to fill once the instruction is complete:
     /// `(block, pc, accumulator)`; and those made so far by key.
     pending: Vec<(Block, usize, Acc)>,
@@ -94,6 +101,9 @@ impl<'a> OptTx<'a> {
             pc: 0,
             known: None,
             known_in: None,
+            known_ob: b.declare_var(PTR),
+            edge_known: vec![None; plan.entry.len() + 1],
+            edge_seen: vec![0; plan.entry.len() + 1],
             pending: Vec::new(),
             made: std::collections::HashMap::new(),
             depth: None,
@@ -620,7 +630,8 @@ impl<'a> Tx<'a, '_> {
         self.o_mut().pc = pc;
         if self.runs[pc] > 0 {
             self.o_mut().acc = Acc::Mem;
-            self.o_mut().known = None;
+            let k = self.known_at_leader(pc);
+            self.o_mut().known = k;
         }
         let k = self.o_mut().known.take();
         self.o_mut().known_in = k;
@@ -633,7 +644,8 @@ impl<'a> Tx<'a, '_> {
             false
         };
         // What keeps the object known: instructions that never run a
-        // helper that allocates or runs JavaScript.
+        // helper that allocates or runs JavaScript, and those whose slow
+        // path checks the shape again (`recheck_known`).
         let insn = self.code.insns[pc];
         let keeps = match insn {
             Insn::Star(r) | Insn::Mov { dst: r, .. } => k.is_some_and(|(o, ..)| o != r),
@@ -650,7 +662,12 @@ impl<'a> Tx<'a, '_> {
             | Insn::BinaryReg { .. }
             | Insn::BinaryInt { .. }
             | Insn::Unary(_)
-            | Insn::GetNamed { .. } => native,
+            | Insn::GetNamed { .. }
+            | Insn::Jump(_)
+            | Insn::JumpIfTrue(_)
+            | Insn::JumpIfFalse(_)
+            | Insn::JumpIfIntEq { .. } => native,
+            Insn::GetKeyed { .. } | Insn::SetNamed { .. } => native && !self.plan().no_keep[pc],
             _ => false,
         };
         if !keeps {
@@ -658,7 +675,102 @@ impl<'a> Tx<'a, '_> {
         } else if self.o().known.is_none() {
             self.o_mut().known = k;
         }
+        // Forward jumps lowered here carry the knowledge to their target.
+        if let Some(t) = crate::codegen::target(&insn).map(|t| t as usize)
+            && t > pc
+            && t < self.o().edge_seen.len()
+        {
+            let k = if native { self.o().known } else { None };
+            let o = self.o_mut();
+            o.edge_seen[t] += 1;
+            o.edge_known[t] = Some(match o.edge_known[t] {
+                None => k,
+                Some(e) if e == k => k,
+                Some(_) => None,
+            });
+        }
         self.fill_deopts();
+    }
+
+    /// The knowledge of `known` at the start of leader `pc`: none at entry
+    /// points; else what the fall-through edge (if any) and every forward
+    /// jump to `pc` agree on (a jump not lowered yet, or lowered without
+    /// recording, leaves nothing known).
+    fn known_at_leader(&self, pc: usize) -> Option<(u32, u32)> {
+        let plan = self.plan();
+        if pc >= plan.entry.len() || plan.entry[pc] {
+            return None;
+        }
+        let o = self.o();
+        if o.edge_seen[pc] != plan.fwd_preds[pc] {
+            return None;
+        }
+        let fall = pc > 0 && crate::opt::falls_through(&self.code.insns[pc - 1]);
+        match (fall, o.edge_known[pc]) {
+            (true, None) => o.known,
+            (true, Some(e)) => (e == o.known).then_some(e).flatten(),
+            (false, Some(e)) => e,
+            (false, None) => None,
+        }
+    }
+
+    /// On the slow path of instruction `pc` (after the generic code): checks
+    /// again that the object `known_in` describes still has its shape, so
+    /// the knowledge survives the instruction (see `known`), or leaves
+    /// optimized code after the instruction (the recompiled code does not
+    /// keep it across `pc`, see [`REASON_KEEP`]).
+    fn recheck_known(&mut self, o: &ObjLayout, pc: usize) {
+        let Some((r, shape)) = self.o().known_in else {
+            return;
+        };
+        if self.plan().no_keep[pc] || pc + 1 >= self.plan().entry.len() {
+            return;
+        }
+        let fail = self.cold_block();
+        let ob = self.checked_shape(o, r, shape, fail);
+        let var = self.o().known_ob;
+        self.b.def_var(var, ob);
+        let cont = self.b.create_block();
+        self.b.ins().jump(cont, &[]);
+        // Leave after the instruction, as a deopt at `pc + 1` would.
+        self.b.switch_to_block(fail);
+        let acc = self.o().acc;
+        self.box_acc(acc);
+        let regs = self.plan().exit_regs(pc + 1);
+        for r in regs {
+            self.flush_reg(r);
+        }
+        let s = self.b.ins().iconst(PTR, self.slot);
+        let reason = self.iconst32(i64::from(REASON_KEEP | pc as u32));
+        let ctx = self.ctx();
+        self.call(self.sig_deopt, self.helpers.deopt, &[ctx, s, reason]);
+        let p = self.b.ins().iconst(types::I64, pc as i64 + 1);
+        self.b.ins().return_(&[p]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// The payload address of the object in register `r` after checking
+    /// its handle, that it has `shape` and is an ordinary object or a
+    /// function, or a jump to `d`.
+    fn checked_shape(&mut self, o: &ObjLayout, r: u32, shape: u32, d: Block) -> V {
+        let l = &o.l;
+        let ra = self.reg_addr(r);
+        let ob = self.value_object(o, ra, d, None);
+        let want = self.iconst32(i64::from(shape as i32));
+        let same = self.has_shape(o, ob, want);
+        let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
+        let ord = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
+        let func = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
+        let plain = self.b.ins().bor(ord, func);
+        let ok = self.b.ins().band(same, plain);
+        self.guard(ok, d);
+        ob
     }
 
     /// Any instruction, through the baseline's emitter.
@@ -1026,30 +1138,16 @@ impl<'a> Tx<'a, '_> {
         let head = self.code.ic_head(ic);
         let shape = head as u32;
         let slot = head >> 48;
-        let l = &o.l;
+        let var = self.o().known_ob;
         let ob = match self.o().known_in {
-            Some((r, ob, s)) if r == obj && s == shape => ob,
+            Some((r, s)) if r == obj && s == shape => self.b.use_var(var),
             _ => {
-                let ra = self.reg_addr(obj);
-                let ob = self.value_object(o, ra, d, None);
-                let want = self.iconst32(i64::from(shape as i32));
-                let same = self.has_shape(o, ob, want);
-                let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-                let ord =
-                    self.b
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-                let func =
-                    self.b
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-                let plain = self.b.ins().bor(ord, func);
-                let ok = self.b.ins().band(same, plain);
-                self.guard(ok, d);
+                let ob = self.checked_shape(o, obj, shape, d);
+                self.b.def_var(var, ob);
                 ob
             }
         };
-        self.o_mut().known = Some((obj, ob, shape));
+        self.o_mut().known = Some((obj, shape));
         let slot = self.b.ins().iconst(types::I64, slot as i64);
         Some(self.data_slot_addr(o, ob, slot, d))
     }
@@ -1141,7 +1239,7 @@ impl<'a> Tx<'a, '_> {
         self.store_number_raw(va, f);
         self.opt_goto(pc, pc + 1);
         self.b.switch_to_block(miss);
-        self.slow_generic(pc, true);
+        self.slow_generic_keeping(&o, pc, true);
         true
     }
 
@@ -1209,6 +1307,25 @@ impl<'a> Tx<'a, '_> {
         if keep {
             self.o_mut().acc = acc;
         }
+    }
+
+    /// [`Tx::slow_generic`] that keeps `known` (see [`Tx::recheck_known`]):
+    /// the generic code continues in a block that checks the shape again
+    /// before the next instruction.
+    fn slow_generic_keeping(&mut self, o: &ObjLayout, pc: usize, keep: bool) {
+        let n = self.plan().entry.len();
+        if self.o().known_in.is_none() || self.plan().no_keep[pc] || pc + 1 >= n {
+            self.slow_generic(pc, keep);
+            return;
+        }
+        let next = self.blocks[pc + 1];
+        let after = self.b.create_block();
+        self.blocks[pc + 1] = after;
+        self.slow_generic(pc, keep);
+        self.blocks[pc + 1] = next;
+        self.b.switch_to_block(after);
+        self.recheck_known(o, pc);
+        self.b.ins().jump(next, &[]);
     }
 
     /// `GetKeyed` with a numeric key: a present dense element of an Array
@@ -1318,7 +1435,7 @@ impl<'a> Tx<'a, '_> {
             self.opt_goto(pc, pc + 1);
             self.b.switch_to_block(miss);
             self.o_mut().acc = rep;
-            self.slow_generic(pc, false);
+            self.slow_generic_keeping(&o, pc, false);
             return true;
         }
         self.opt_goto(pc, pc + 1);

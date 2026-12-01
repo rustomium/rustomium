@@ -1685,3 +1685,42 @@ fn opt_polymorphic_own_data_loads() {
     );
     assert!(r.starts_with("string "), "{r}");
 }
+
+#[test]
+fn opt_known_shape_across_branches_and_slow_paths() {
+    // The shape checked by `b.x` is reused across a branch, an element
+    // load and a Number store into an own slot. A getter run by the element
+    // load's slow path (a hole) moves `x` to another slot: the slow path's
+    // check of the shape fails and the code leaves after the load, and the
+    // recompiled code no longer keeps the shape across it. A store that
+    // adds a property on one side of a branch leaves nothing known after
+    // the join.
+    let src = "function Box(x, y) { this.x = x; this.y = y; } \
+         var box = new Box(1, 2), arr = [1, 2, 3, , 5], gets = 0; \
+         var p = Object.create(Array.prototype); Object.setPrototypeOf(arr, p); \
+         Object.defineProperty(p, 3, { configurable: true, \
+           get: function () { gets++; if (gets == 150) { delete box.x; box.x = 1000; } return 4; } }); \
+         function f(b, a, n, flag) { var s = 0; \
+           for (var i = 0; i < n; i++) { \
+             s += b.x; \
+             if (s > 1e9) s = 0; \
+             s += a[i % 5]; \
+             b.y = s; \
+             s += b.x * 2; \
+             if (flag && i == 3) b.w = i; \
+             s += b.x; } \
+           return s + b.y; } \
+         var out = []; \
+         for (var k = 0; k < 100; k++) out.push(f(box, arr, 10, false)); \
+         var c = new Box(3, 4); \
+         for (var k = 0; k < 20; k++) out.push(f(c, arr, 10, k == 5)); \
+         out.join()";
+    let (r, _) = check_opt(src);
+    assert!(r.starts_with("string "), "{r}");
+    // With warm inline caches (the optimizing tier's threshold above 0) the
+    // loads reuse the shape and the getter's change is caught by the slow
+    // path's check (a deopt with `REASON_KEEP`).
+    let (got, st) = eval_opt(src, 0, 20);
+    assert_eq!(got, r);
+    assert!(st.1 > 0, "no deopt: {st:?}");
+}
