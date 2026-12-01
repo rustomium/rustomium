@@ -90,9 +90,20 @@ fn trace_enabled() -> bool {
     *TRACE
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// The inputs of a document's styles and layout. Two keys are equal when
+/// nothing the document's styles or layout depend on changed in between.
+#[derive(Debug, Clone, Copy)]
 struct LayoutKey {
+    /// The arena's version when the key was taken: where the change log is
+    /// read from for the next incremental restyle or layout check. Not
+    /// compared: nodes of other documents of the arena (a frame's, its
+    /// embedder's) change it too.
     dom_version: u64,
+    /// The document styled and laid out.
+    document: NodeId,
+    /// Its own version ([`Dom::document_version`]): changes only when one
+    /// of its nodes does.
+    doc_version: u64,
     style_generation: u64,
     /// Bumped when author stylesheets changed (see
     /// [`Engine::invalidate_rules`]).
@@ -105,10 +116,21 @@ struct LayoutKey {
     viewport: Viewport,
 }
 
+impl PartialEq for LayoutKey {
+    fn eq(&self, other: &LayoutKey) -> bool {
+        self.same_styles(other) && self.layout_generation == other.layout_generation
+    }
+}
+
 impl LayoutKey {
+    /// Whether the document's DOM is the same for both keys.
+    fn same_dom(&self, other: &LayoutKey) -> bool {
+        self.document == other.document && self.doc_version == other.doc_version
+    }
+
     /// Whether styles resolved for `self` are valid for `other`.
     fn same_styles(&self, other: &LayoutKey) -> bool {
-        self.dom_version == other.dom_version
+        self.same_dom(other)
             && self.style_generation == other.style_generation
             && self.rules_generation == other.rules_generation
             && self.anim_generation == other.anim_generation
@@ -192,6 +214,10 @@ pub(crate) struct Engine {
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
     pub(crate) layout_count: u64,
+    /// Number of restyles run and of layouts checked for reuse (for
+    /// tests: a query does no more work than its changes ask for).
+    pub(crate) restyle_count: u64,
+    pub(crate) reuse_check_count: u64,
     /// All nested browsing contexts of the page: (frame element, its
     /// document), set by the document before rendering.
     pub(crate) frame_docs: Vec<(NodeId, NodeId)>,
@@ -337,6 +363,8 @@ impl Engine {
             metrics_walked: false,
             key: None,
             layout_count: 0,
+            restyle_count: 0,
+            reuse_check_count: 0,
             frame_docs: Vec::new(),
             observation: None,
             frame_visibility: None,
@@ -404,9 +432,18 @@ impl Engine {
         self.layout_generation += 1;
     }
 
-    fn key(&self, dom: &Dom) -> LayoutKey {
+    fn key(&self, dom: &Dom, document: NodeId) -> LayoutKey {
+        // Every node of a tree has the node document of its root (nodes
+        // are adopted when inserted; shadow trees belong to their host's).
+        let doc_version = if dom.contains(document) {
+            dom.document_version(dom.node_document(document))
+        } else {
+            dom.version()
+        };
         LayoutKey {
             dom_version: dom.version(),
+            document,
+            doc_version,
             style_generation: self.style_generation,
             rules_generation: self.rules_generation,
             layout_generation: self.layout_generation,
@@ -443,6 +480,7 @@ impl Engine {
     fn resolve_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
         let mut span = trace::span(Category::Style, "Restyle");
         let t = std::time::Instant::now();
+        self.restyle_count += 1;
         let (styles, incremental) = self.resolve_styles_inner(dom, document);
         span.arg("incremental", incremental)
             .arg("forced", !self.painting);
@@ -457,7 +495,7 @@ impl Engine {
     fn resolve_styles_inner(&mut self, dom: &Dom, document: NodeId) -> (ComputedStyles, bool) {
         self.check.restyled = true;
         self.check.begin_restyle(dom, document);
-        let key = self.key(dom);
+        let key = self.key(dom, document);
         let same_inputs = |k: &LayoutKey| {
             k.style_generation == key.style_generation && k.viewport == key.viewport
         };
@@ -583,7 +621,7 @@ impl Engine {
         {
             return None;
         }
-        let key = self.key(dom);
+        let key = self.key(dom, document);
         let fresh = self
             .hidden_cache
             .as_ref()
@@ -685,8 +723,8 @@ impl Engine {
     }
 
     /// Whether the last layout is up to date with the DOM and styles.
-    pub(crate) fn layout_is_current(&self, dom: &Dom) -> bool {
-        self.layout.is_some() && self.key == Some(self.key(dom))
+    pub(crate) fn layout_is_current(&self, dom: &Dom, document: NodeId) -> bool {
+        self.layout.is_some() && self.key == Some(self.key(dom, document))
     }
 
     /// The styles and fragments of the last layout, for in-place updates.
@@ -705,15 +743,17 @@ impl Engine {
     /// only need computed values (`getComputedStyle()` reads between DOM
     /// writes): the next layout reuses these styles.
     pub(crate) fn ensure_styles(&mut self, dom: &Dom, document: NodeId) -> Option<&ComputedStyles> {
-        let key = self.key(dom);
+        let key = self.key(dom, document);
         if self.layout.is_some() && self.key.is_some_and(|k| k.same_styles(&key)) {
             return self.styles.as_ref();
         }
-        if self
-            .style_only
-            .as_ref()
-            .is_none_or(|(k, _)| !k.same_styles(&key))
+        if let Some((k, _)) = &mut self.style_only
+            && k.same_styles(&key)
         {
+            // Nothing of this document changed since: the next restyle
+            // reads the change log from here (see `LayoutKey::dom_version`).
+            k.dom_version = key.dom_version;
+        } else {
             let traced = trace_enabled().then(std::time::Instant::now);
             let styles = self.resolve_styles(dom, document);
             if let Some(t) = traced {
@@ -783,7 +823,7 @@ impl Engine {
     /// [`Engine::ensure_layout`] before the element scroll offsets are
     /// applied (a new layout places scroll containers' contents unscrolled).
     fn ensure_layout_unscrolled(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
-        let key = self.key(dom);
+        let key = self.key(dom, document);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
             let mut styles = match (self.style_only.take(), self.key) {
@@ -891,6 +931,13 @@ impl Engine {
             self.layout = Some(tree);
             self.metrics_index = None;
             self.metrics_walked = false;
+        } else if let Some(k) = &mut self.key {
+            // Nothing of this document changed, other documents of the
+            // arena may have (a frame's): the next restyle and layout
+            // check read the change log from here, so a long run of
+            // changes elsewhere does not push this document's last
+            // restyle out of the log.
+            k.dom_version = key.dom_version;
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
@@ -916,11 +963,12 @@ impl Engine {
             || prev.rules_generation != key.rules_generation
             || prev.layout_generation != key.layout_generation
             || prev.viewport != key.viewport
-            || prev.dom_version == key.dom_version
+            || prev.same_dom(&key)
         {
             return false;
         }
         let mut span = trace::span(Category::Layout, "Check layout reuse");
+        self.reuse_check_count += 1;
         if let Some(change) =
             crate::layout_reuse::layout_change(dom, document, prev.dom_version, styles)
         {
@@ -1966,7 +2014,7 @@ impl Engine {
             Some("after") => 2,
             _ => 0,
         };
-        let key = self.key(dom);
+        let key = self.key(dom, document);
         // Without `layout`, a current layout still gives used sizes.
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
         let slot = (node, pseudo_slot, laid_out);
@@ -2013,7 +2061,8 @@ impl Engine {
                 return engine.computed_style_with(dom, doc, node, pseudo, layout, custom);
             }
         }
-        let mut laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
+        let mut laid_out =
+            layout || (self.layout.is_some() && self.key == Some(self.key(dom, document)));
         // Inside a size container, computed values depend on its size
         // (container query units, `@container` rules): measured by a
         // layout, or else resolved against the viewport.
@@ -2887,7 +2936,7 @@ mod tests {
         dom.append_child(body, script).expect("appended");
         assert_same_as_fresh(&mut engine, &dom, document);
         assert_eq!(engine.layout_count, 1, "kept");
-        assert!(engine.layout_is_current(&dom));
+        assert!(engine.layout_is_current(&dom, document));
     }
 
     #[test]
@@ -2966,7 +3015,7 @@ mod tests {
         engine.ensure_layout(&dom, document);
         let styles = engine.styles().expect("styles").clone();
         engine.invalidate_layout();
-        assert!(!engine.layout_is_current(&dom));
+        assert!(!engine.layout_is_current(&dom, document));
         engine.ensure_layout(&dom, document);
         assert_eq!(engine.layout_count, 2);
         let a = by_id(&dom, document, "a");

@@ -922,3 +922,101 @@ fn live_range_bookkeeping_does_not_walk_long_child_lists() {
     dom.remove(b);
     assert_eq!(r2.get().start, crate::BoundaryPoint::new(list, 1));
 }
+
+#[test]
+fn document_versions_count_the_changes_of_one_document() {
+    let mut dom = Dom::new();
+    let a = parse_document(&mut dom, "<p id=p>one</p>", ParseOptions::default());
+    let b = parse_document(
+        &mut dom,
+        "<div id=d><span>two</span></div>",
+        ParseOptions::default(),
+    );
+    let find = |dom: &Dom, doc: NodeId, name: &str| {
+        dom.descendants(doc)
+            .find(|&n| dom.element(n).is_some_and(|e| &*e.local_name == name))
+            .expect("element")
+    };
+    let (p, d, span) = (
+        find(&dom, a, "p"),
+        find(&dom, b, "div"),
+        find(&dom, b, "span"),
+    );
+    let versions = |dom: &Dom| (dom.document_version(a), dom.document_version(b));
+
+    // Attributes, text, insertions and removals count for their document.
+    let (va, vb) = versions(&dom);
+    let global = dom.version();
+    dom.set_attribute(d, "class", "x");
+    let text = dom.first_child(span).expect("text");
+    dom.replace_data(text, 0, 1, "T");
+    let extra = dom.create_html_element(b, "b");
+    dom.append_child(d, extra).expect("append");
+    dom.remove(extra);
+    assert_eq!(dom.document_version(a), va);
+    assert_ne!(dom.document_version(b), vb);
+    assert_ne!(dom.version(), global);
+    // Changes of disconnected nodes count for their node document too.
+    let (va, vb) = versions(&dom);
+    dom.set_attribute(extra, "class", "y");
+    assert_eq!(dom.document_version(a), va);
+    assert_ne!(dom.document_version(b), vb);
+    // And back to the first document.
+    let (va, vb) = versions(&dom);
+    dom.set_attribute(p, "class", "x");
+    assert_ne!(dom.document_version(a), va);
+    assert_eq!(dom.document_version(b), vb);
+
+    // Adoption counts for both documents, whether the node was in a tree
+    // or not.
+    let (va, vb) = versions(&dom);
+    dom.append_child(p, span).expect("append");
+    assert_eq!(dom.node_document(span), a);
+    assert_eq!(dom.node_document(text), a);
+    assert_ne!(dom.document_version(a), va);
+    assert_ne!(dom.document_version(b), vb);
+    let (va, vb) = versions(&dom);
+    dom.adopt(extra, a);
+    assert_ne!(dom.document_version(a), va);
+    assert_ne!(dom.document_version(b), vb);
+    // Afterwards its changes count for the new document only.
+    let (va, vb) = versions(&dom);
+    dom.set_attribute(extra, "class", "z");
+    dom.set_attribute(span, "class", "z");
+    assert_ne!(dom.document_version(a), va);
+    assert_eq!(dom.document_version(b), vb);
+
+    // Form state and shadow trees.
+    let (va, vb) = versions(&dom);
+    dom.control_state_mut(d);
+    assert_ne!(dom.document_version(b), vb);
+    let vb = dom.document_version(b);
+    let root = dom.attach_shadow_root(
+        d,
+        crate::ShadowRootData::new(d, crate::ShadowRootMode::Open),
+    );
+    assert_ne!(dom.document_version(b), vb);
+    let vb = dom.document_version(b);
+    let inside = dom.create_html_element(b, "i");
+    dom.append_child(root, inside).expect("append");
+    assert_eq!(dom.node_document(inside), b);
+    assert_ne!(dom.document_version(b), vb);
+    assert_eq!(dom.document_version(a), va);
+
+    // Changes the arena cannot attribute count for every document.
+    let (va, vb) = versions(&dom);
+    dom.bump_version();
+    assert_ne!(dom.document_version(a), va);
+    assert_ne!(dom.document_version(b), vb);
+
+    // Versions never repeat for a document.
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..50 {
+        let target = if i % 3 == 0 { p } else { d };
+        dom.set_attribute(target, "data-i", &i.to_string());
+        if i % 7 == 0 {
+            dom.bump_version();
+        }
+        assert!(seen.insert(versions(&dom)));
+    }
+}

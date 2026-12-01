@@ -111,7 +111,7 @@ impl Engine {
                 span.arg("first", describe(dom, *n));
             }
         }
-        if !self.layout_is_current(dom) {
+        if !self.layout_is_current(dom, document) {
             // A restyle and relayout is due anyway, but it may be an
             // incremental one that only visits what the DOM changes reach:
             // the elements whose effects started or ended (a finished

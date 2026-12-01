@@ -316,6 +316,8 @@ impl Dom {
                 continue;
             }
             let all: Vec<NodeId> = self.descendants(root).collect();
+            // (Each write below counts for the document the node leaves.)
+            self.note_adopted_into(doc);
             for d in all {
                 self.node_mut(d).node_document = doc;
                 if let Some(contents) = self.template_contents(d) {
@@ -332,6 +334,9 @@ impl Dom {
     /// Links a detached `node` into `parent` before `child`.
     pub(crate) fn link_before(&mut self, node: NodeId, parent: NodeId, child: Option<NodeId>) {
         debug_assert!(self.parent(node).is_none());
+        // Every node of a tree has the node document of its root: what
+        // `Dom::document_version` relies on.
+        debug_assert_eq!(self.node_document(node), self.node_document(parent));
         self.ranges_before_insert(parent, child);
         let prev = match child {
             Some(c) => self.previous_sibling(c),

@@ -71,6 +71,8 @@ mod engine;
 mod favicon;
 pub mod fonts;
 mod forms;
+#[cfg(test)]
+mod frame_geometry_tests;
 mod frames;
 mod headless;
 pub mod image_decode;

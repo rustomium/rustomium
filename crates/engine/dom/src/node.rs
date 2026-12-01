@@ -514,6 +514,8 @@ pub struct Dom {
     changes: Vec<(u64, DomChange)>,
     /// The log holds every change made after this version.
     changes_floor: u64,
+    /// Per-document change counters (see [`Dom::document_version`]).
+    doc_versions: DocVersions,
     /// Form control state (see [`crate::forms`]).
     pub(crate) forms: crate::forms::FormStates,
     /// Shadow roots, slots and custom element state (see [`crate::shadow`]).
@@ -527,6 +529,50 @@ pub struct Dom {
     index_stamp: AtomicU32,
     /// Children visited computing cached indices (see [`Dom::index_work`]).
     index_work: AtomicU64,
+}
+
+/// Change counters by node document (see [`Dom::document_version`]).
+/// Changes come in runs on one document, so the counter of the document
+/// changed last is kept out of the map.
+#[derive(Debug, Default)]
+struct DocVersions {
+    /// The document changed last, with its counter.
+    last: Option<(NodeId, u64)>,
+    /// The counters of the other documents that ever changed.
+    others: NodeMap<u64>,
+    /// Changes that are not attributed to a document: they count for
+    /// every document.
+    shared: u64,
+}
+
+impl DocVersions {
+    fn touch(&mut self, doc: NodeId) {
+        match &mut self.last {
+            Some((d, count)) if *d == doc => *count = count.wrapping_add(1),
+            last => {
+                if let Some((d, count)) = last.take() {
+                    self.others.insert(d, count);
+                }
+                let count = self.others.remove(&doc).unwrap_or(0);
+                *last = Some((doc, count.wrapping_add(1)));
+            }
+        }
+    }
+
+    fn get(&self, doc: NodeId) -> u64 {
+        let own = match self.last {
+            Some((d, count)) if d == doc => count,
+            _ => self.others.get(&doc).copied().unwrap_or(0),
+        };
+        own.wrapping_add(self.shared)
+    }
+
+    fn forget(&mut self, doc: NodeId) {
+        if self.last.is_some_and(|(d, _)| d == doc) {
+            self.last = None;
+        }
+        self.others.remove(&doc);
+    }
 }
 
 /// Whether `data` is an HTML `img` element (see [`Dom::html_image_count`]).
@@ -585,6 +631,32 @@ impl Dom {
         self.version
     }
 
+    /// A counter that changes whenever a node whose node document is
+    /// `document` is mutated (tree links, attributes, data, form and
+    /// shadow state), a node is adopted into it, or a change is made that
+    /// is not attributed to a document ([`Dom::bump_version`]). Unlike
+    /// [`Dom::version`] it stays the same while only nodes of other
+    /// documents of the arena change (a frame's document and its
+    /// embedder's): what style and layout of one document are keyed on.
+    /// Counters of different documents are unrelated.
+    pub fn document_version(&self, document: NodeId) -> u64 {
+        self.doc_versions.get(document)
+    }
+
+    /// Counts a change for the node document of `id` (for every document
+    /// when `id` is stale).
+    fn touch_document_of(&mut self, id: NodeId) {
+        match self.try_node(id).map(|n| n.node_document) {
+            Some(doc) => self.doc_versions.touch(doc),
+            None => self.doc_versions.shared = self.doc_versions.shared.wrapping_add(1),
+        }
+    }
+
+    /// Counts a change for `document`: nodes are adopted into it.
+    pub(crate) fn note_adopted_into(&mut self, document: NodeId) {
+        self.doc_versions.touch(document);
+    }
+
     /// Records a mutation made through means the arena cannot see (it is
     /// bumped automatically by every mutating accessor). Incremental
     /// consumers cannot tell what changed: [`Dom::changes_since`] answers
@@ -592,6 +664,7 @@ impl Dom {
     #[track_caller]
     pub fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.doc_versions.shared = self.doc_versions.shared.wrapping_add(1);
         if rustomium_base::trace::enabled() {
             let at = std::panic::Location::caller();
             rustomium_base::trace::instant(
@@ -625,6 +698,7 @@ impl Dom {
     /// it like an attribute change, instead of losing the change log.
     pub(crate) fn record_data_change(&mut self, id: NodeId) {
         self.version = self.version.wrapping_add(1);
+        self.touch_document_of(id);
         self.record_change(DomChange::Data(id));
     }
 
@@ -637,10 +711,12 @@ impl Dom {
     /// logged, the log stays valid).
     pub(crate) fn note_invisible_change(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.doc_versions.shared = self.doc_versions.shared.wrapping_add(1);
     }
 
     pub(crate) fn record_children_change(&mut self, id: NodeId) {
         self.version = self.version.wrapping_add(1);
+        self.touch_document_of(id);
         self.record_change(DomChange::Children(id));
     }
 
@@ -702,6 +778,7 @@ impl Dom {
     /// [`Dom::node_mut`] for tree links: the caller records the change.
     pub(crate) fn node_mut_unrecorded(&mut self, id: NodeId) -> &mut Node {
         self.version = self.version.wrapping_add(1);
+        self.touch_document_of(id);
         self.slots
             .get_mut(id.index as usize)
             .filter(|s| s.generation == id.generation)
@@ -758,6 +835,9 @@ impl Dom {
         {
             if is_html_image(&node.data) {
                 self.html_images -= 1;
+            }
+            if matches!(node.data, NodeData::Document(_)) {
+                self.doc_versions.forget(id);
             }
             if node.reflector.is_some() {
                 set_bit(&mut self.reflected, id.index, false);
