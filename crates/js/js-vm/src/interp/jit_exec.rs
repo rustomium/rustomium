@@ -231,9 +231,25 @@ impl Vm {
         };
         self.frames[fi].pc = pc as usize + 1;
         match self.op_call(rb, callee, this, args, argc) {
-            Ok(false) => i64::from(pc) + 1,
+            Ok(false) => {
+                self.jit_sweep_soon();
+                i64::from(pc) + 1
+            }
             Ok(true) => self.jit_callee(),
             Err(e) => self.jit_throw(e),
+        }
+    }
+
+    /// After a call of a built-in that entered large strings: compiled code
+    /// takes a safepoint (and sweeps the primitive table) at its next
+    /// back-edge or call instead of at the end of its quantum. The quantum
+    /// shrinks with the budget, so the safepoint charges only the
+    /// instructions run.
+    #[inline]
+    fn jit_sweep_soon(&mut self) {
+        if self.shapes.prims.sweep_wanted() && self.jit_budget > 0 {
+            self.jit_quantum -= self.jit_budget;
+            self.jit_budget = 0;
         }
     }
 
@@ -252,7 +268,10 @@ impl Vm {
             return r;
         }
         match self.op_call(rb, op.callee, op.this, op.args, op.argc) {
-            Ok(false) => i64::from(op.pc) + 1,
+            Ok(false) => {
+                self.jit_sweep_soon();
+                i64::from(op.pc) + 1
+            }
             Ok(true) => self.jit_callee(),
             Err(e) => self.jit_throw(e),
         }

@@ -1007,7 +1007,17 @@ impl Vm {
                                     .note(pc - 1, JitInfo::SEEN | JitInfo::SEEN_BYTECODE_CALL);
                                 continue 'frames;
                             }
-                            Ok(false) => code.jit.note(pc - 1, JitInfo::SEEN),
+                            Ok(false) => {
+                                code.jit.note(pc - 1, JitInfo::SEEN);
+                                // A built-in that entered large strings:
+                                // safepoint (and sweep the table) at the
+                                // next instruction, charging only the
+                                // instructions run.
+                                if self.shapes.prims.sweep_wanted() {
+                                    quantum -= tick - 1;
+                                    tick = 1;
+                                }
+                            }
                             Err(e) => break e,
                         }
                     }

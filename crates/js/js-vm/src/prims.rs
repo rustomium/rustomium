@@ -351,6 +351,15 @@ impl Prims {
             || self.added_bytes > DUE_BYTES
     }
 
+    /// Whether enough string bytes were entered since the last sweep that
+    /// the caller should reach a safepoint soon instead of at the end of
+    /// its quantum (a few instructions calling built-ins that return large
+    /// strings, `s = s.replace(...)`, would otherwise pile them up).
+    #[inline]
+    pub(crate) fn sweep_wanted(&self) -> bool {
+        self.added_bytes > DUE_BYTES
+    }
+
     /// Offset of the escaped bitset (for the JIT layout).
     pub(crate) fn escaped_offset() -> usize {
         std::mem::offset_of!(Prims, escaped)

@@ -165,6 +165,28 @@ fn gc_stress_primitives_in_frames() {
     assert_eq!(rt.take_printed(), ["4a39b q! q!q! true abc string"]);
 }
 
+/// Large strings returned by built-ins and overwritten within one quantum
+/// of instructions are freed at the next instruction (a safepoint sweeps
+/// the primitive table), not when the quantum ends
+/// (`docs/design-optjit.md` §16.17).
+#[test]
+fn large_builtin_strings_are_swept_soon() {
+    for jit in [false, true] {
+        let mut rt = Runtime::new();
+        rt.set_jit(jit, 0);
+        rt.eval_script(
+            "function f(s) { for (var i = 0; i < 12; i++) s = s.replace('a', 'b'); return s.length; }
+             var n = f('a'.repeat(400000) + 'x');",
+            "t.js",
+        )
+        .unwrap();
+        // Each intermediate string is 800 KB; without the early sweeps all
+        // twelve are still in the table here.
+        let bytes = rt.vm().memory_report().strings.bytes;
+        assert!(bytes < 4 << 20, "jit {jit}: {bytes} string bytes");
+    }
+}
+
 /// Strings, symbols and BigInts held only by heap storage (closure
 /// variables) across minor and full collections, in old and young
 /// environments: the primitive table keeps escaped entries until a
