@@ -882,6 +882,137 @@ mod tests {
         assert!(!c.end_layer());
     }
 
+    /// `beginPath(); rect(x, y, w, h); clip()`.
+    fn clip_rect(c: &mut Context2d, x: f64, y: f64, w: f64, h: f64) {
+        c.path.clear();
+        let m = c.state.transform;
+        c.path.rect(&m, x, y, w, h);
+        c.clip(None, FillRule::NonZero);
+    }
+
+    fn solid(c: &mut Context2d, r: f32, g: f32, b: f32) {
+        c.state.fill = CanvasPaint::Solid([r, g, b, 1.0]);
+    }
+
+    #[test]
+    fn many_draws_under_one_clip_stay_clipped() {
+        // A chart area off the pixel grid with a few thousand points, some
+        // of them across its edges (the surface skips or shrinks the clip
+        // layers of the points it can).
+        let mut c = Context2d::new(100, 60);
+        c.save();
+        clip_rect(&mut c, 10.5, 10.5, 60.0, 30.0);
+        solid(&mut c, 0.0, 1.0, 0.0);
+        for i in 0..6000 {
+            let (x, y) = (f64::from(i % 100), f64::from(i / 100 % 60));
+            c.fill_rect(x - 1.0, y - 1.0, 3.0, 3.0);
+        }
+        c.restore();
+        assert_eq!(c.get_image_data(40, 25, 1, 1), vec![0, 255, 0, 255]);
+        assert_eq!(c.get_image_data(11, 11, 1, 1), vec![0, 255, 0, 255]);
+        assert_eq!(c.get_image_data(69, 39, 1, 1), vec![0, 255, 0, 255]);
+        for (x, y) in [(9, 25), (71, 25), (40, 9), (40, 41), (0, 0), (99, 59)] {
+            assert_eq!(c.get_image_data(x, y, 1, 1), vec![0, 0, 0, 0], "{x},{y}");
+        }
+        // The clip applies to each point: nine of them overlap on every
+        // half covered edge pixel and each leaves half of what was there
+        // (clipping them as one group would leave half in total).
+        let edge = c.get_image_data(10, 25, 1, 1);
+        assert!(edge[3] >= 250, "{edge:?}");
+    }
+
+    #[test]
+    fn save_restore_and_nested_clips_between_draws() {
+        let mut c = Context2d::new(100, 60);
+        solid(&mut c, 1.0, 0.0, 0.0);
+        c.save();
+        clip_rect(&mut c, 10.0, 10.0, 60.0, 30.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        // A save / restore pair that does not touch the clip.
+        c.save();
+        solid(&mut c, 0.0, 1.0, 0.0);
+        c.restore();
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        // A nested clip, undone by restore.
+        c.save();
+        clip_rect(&mut c, 20.0, 0.0, 10.0, 60.0);
+        solid(&mut c, 0.0, 0.0, 1.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        c.restore();
+        solid(&mut c, 0.0, 1.0, 0.0);
+        c.fill_rect(50.0, 0.0, 100.0, 60.0);
+        c.restore();
+        // No clip any more.
+        solid(&mut c, 1.0, 1.0, 0.0);
+        c.fill_rect(90.0, 50.0, 10.0, 10.0);
+        assert_eq!(c.get_image_data(15, 20, 1, 1), vec![255, 0, 0, 255]);
+        assert_eq!(c.get_image_data(25, 20, 1, 1), vec![0, 0, 255, 255]);
+        assert_eq!(c.get_image_data(25, 5, 1, 1), vec![0, 0, 0, 0]);
+        assert_eq!(c.get_image_data(40, 20, 1, 1), vec![255, 0, 0, 255]);
+        assert_eq!(c.get_image_data(60, 20, 1, 1), vec![0, 255, 0, 255]);
+        assert_eq!(c.get_image_data(80, 20, 1, 1), vec![0, 0, 0, 0]);
+        assert_eq!(c.get_image_data(95, 55, 1, 1), vec![255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn resize_and_reset_forget_the_clip_of_pending_draws() {
+        for resize in [false, true] {
+            let mut c = Context2d::new(100, 60);
+            clip_rect(&mut c, 10.5, 10.5, 20.0, 20.0);
+            solid(&mut c, 1.0, 0.0, 0.0);
+            c.fill_rect(0.0, 0.0, 100.0, 60.0);
+            c.fill_rect(0.0, 0.0, 100.0, 60.0);
+            // Nothing was read back: the draws are still queued.
+            if resize {
+                c.set_size(100, 60);
+            } else {
+                c.reset();
+            }
+            solid(&mut c, 0.0, 1.0, 0.0);
+            c.fill_rect(50.0, 0.0, 50.0, 60.0);
+            assert_eq!(c.get_image_data(20, 20, 1, 1), vec![0, 0, 0, 0]);
+            assert_eq!(c.get_image_data(75, 5, 1, 1), vec![0, 255, 0, 255]);
+            // A new clip after the reset clips again.
+            clip_rect(&mut c, 0.0, 0.0, 10.0, 10.0);
+            solid(&mut c, 0.0, 0.0, 1.0);
+            c.fill_rect(0.0, 0.0, 100.0, 60.0);
+            c.fill_rect(0.0, 0.0, 100.0, 60.0);
+            assert_eq!(c.get_image_data(5, 5, 1, 1), vec![0, 0, 255, 255]);
+            assert_eq!(c.get_image_data(75, 5, 1, 1), vec![0, 255, 0, 255]);
+            assert_eq!(c.get_image_data(20, 20, 1, 1), vec![0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn canvas_copies_and_layers_see_clipped_pending_draws() {
+        // drawImage(canvas) / transferToImageBitmap() take the pixels
+        // while clipped draws are still queued.
+        let mut c = Context2d::new(100, 60);
+        clip_rect(&mut c, 10.5, 10.5, 20.0, 20.0);
+        solid(&mut c, 1.0, 0.0, 0.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        c.fill_rect(0.0, 0.0, 50.0, 60.0);
+        let copy = c.as_canvas_image().unwrap();
+        let px = copy.premultiplied_pixels().unwrap();
+        assert_eq!(px[(20 * 100 + 20) * 4..][..4], [255, 0, 0, 255]);
+        assert_eq!(px[(20 * 100 + 40) * 4..][..4], [0, 0, 0, 0]);
+        // More draws under the same clip, then the copy drawn back (still
+        // clipped), then a layer.
+        solid(&mut c, 0.0, 1.0, 0.0);
+        c.fill_rect(0.0, 0.0, 100.0, 15.0);
+        c.draw_image(&copy, [0.0, 0.0, 100.0, 60.0], [0.0, 5.0, 100.0, 60.0]);
+        c.begin_layer(Vec::new());
+        solid(&mut c, 0.0, 0.0, 1.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        c.fill_rect(0.0, 0.0, 100.0, 60.0);
+        assert_eq!(c.get_image_data(20, 12, 1, 1), vec![0, 255, 0, 255]);
+        assert!(c.end_layer());
+        assert_eq!(c.get_image_data(20, 20, 1, 1), vec![0, 0, 255, 255]);
+        assert_eq!(c.get_image_data(40, 20, 1, 1), vec![0, 0, 0, 0]);
+        assert_eq!(c.get_image_data(20, 40, 1, 1), vec![0, 0, 0, 0]);
+    }
+
     #[test]
     fn filter_blurs_and_recolors() {
         let mut c = Context2d::new(20, 20);

@@ -7,7 +7,10 @@
 //! - `source-over` drawing without a shadow (nearly all drawing) is queued
 //!   in a Vello CPU render context and rasterized onto the bitmap in one
 //!   pass when the pixels are next needed (read back, painted, drawn
-//!   elsewhere or composited in another mode). Clipping uses clip layers.
+//!   elsewhere or composited in another mode). Clipping uses clip layers,
+//!   one set per draw; under rectangular clips they are limited to the
+//!   pixels the draw can touch, and left out where the clip covers all of
+//!   them (see `Clipping`).
 //! - Every other composite operation and shadows rasterize the source
 //!   (the shape with its paint) into a transparent layer, which is then
 //!   composited onto the bitmap pixel by pixel with the Porter-Duff /
@@ -686,6 +689,206 @@ enum Cmd<'a> {
     Image(&'a CanvasImage, kurbo::Rect, kurbo::Rect),
 }
 
+/// A device-space box `[x0, y0, x1, y1]` on whole pixels (infinite when
+/// the extent is unknown).
+type PixelBox = [f64; 4];
+
+const UNBOUNDED: PixelBox = [
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+    f64::INFINITY,
+    f64::INFINITY,
+];
+
+/// How a queued (`source-over`) draw is clipped.
+///
+/// The clip is part of the drawing state and applies to each drawing
+/// operation: a draw with coverage `a` under clip coverage `c` leaves
+/// `1 - c·a` of the backdrop. One clip layer per clip path and draw does
+/// exactly that, but a layer costs in proportion to the clip's area, and a
+/// chart draws thousands of points inside one chart-area clip. Leaving the
+/// layers open across draws is not the same thing: two draws that overlap
+/// on an anti-aliased clip edge leave `(1 - c·a1)(1 - c·a2)` one by one
+/// but `1 - c·(a1 + a2 - a1·a2)` as a group.
+///
+/// What is the same thing, for a clip made of axis-aligned rectangles and
+/// a draw whose pixels are known:
+///
+/// - where the clip covers every pixel of the draw fully, `c` is 1 and no
+///   layer is needed;
+/// - elsewhere, each rectangle can be cut down to the pixels of the draw:
+///   the cut is on pixel boundaries, so `c` stays what it was on every
+///   pixel the draw has coverage on.
+#[derive(Debug, PartialEq)]
+enum Clipping {
+    /// Nothing of the draw is inside the clip.
+    Skip,
+    /// The clip covers every pixel of the draw fully.
+    Unclipped,
+    /// Rectangular clip paths, each limited to the pixels of the draw
+    /// (this box).
+    Local(PixelBox),
+    /// The clip paths as they are.
+    Full,
+}
+
+impl Clipping {
+    /// The way to clip a draw that touches at most the pixels of `draw`.
+    fn of(clip: &Clip, draw: impl FnOnce() -> PixelBox) -> Clipping {
+        if clip.paths.is_empty() {
+            return Clipping::Unclipped;
+        }
+        if !clip.paths.iter().all(|c| is_axis_aligned_rect(&c.path)) {
+            return Clipping::Full;
+        }
+        let draw = draw();
+        if draw == UNBOUNDED {
+            return Clipping::Full;
+        }
+        let mut inside = true;
+        for c in clip.paths.iter() {
+            let Some(r) = axis_aligned_rect(&c.path) else {
+                return Clipping::Full;
+            };
+            if local_clip(&r, &draw).is_none() {
+                return Clipping::Skip;
+            }
+            // The pixels the rectangle covers fully.
+            inside &= draw[0] >= r[0].ceil()
+                && draw[1] >= r[1].ceil()
+                && draw[2] <= r[2].floor()
+                && draw[3] <= r[3].floor();
+        }
+        if inside {
+            Clipping::Unclipped
+        } else {
+            Clipping::Local(draw)
+        }
+    }
+}
+
+/// The clip rectangle `r` cut down to the pixels of `draw` (`None` if
+/// they share no area).
+fn local_clip(r: &PixelBox, draw: &PixelBox) -> Option<kurbo::Rect> {
+    let (x0, y0) = (r[0].max(draw[0]), r[1].max(draw[1]));
+    let (x1, y1) = (r[2].min(draw[2]), r[3].min(draw[3]));
+    (x0 < x1 && y0 < y1).then(|| kurbo::Rect::new(x0, y0, x1, y1))
+}
+
+fn is_axis_aligned_rect(path: &CanvasPath) -> bool {
+    // Rectangles have a handful of elements; anything long is not one.
+    path.els.len() <= 8 && axis_aligned_rect(path).is_some()
+}
+
+/// The rectangle `[x0, y0, x1, y1]` a path fills, if it is a single
+/// axis-aligned rectangle (as `rect()` builds it).
+fn axis_aligned_rect(path: &CanvasPath) -> Option<PixelBox> {
+    let mut corners = [(0.0, 0.0); 5];
+    let mut n = 0;
+    let mut closed = false;
+    let mut els = path.els.iter().peekable();
+    while let Some(el) = els.next() {
+        match *el {
+            // A subpath of one point fills nothing.
+            PathEl::MoveTo(..) if matches!(els.peek(), None | Some(PathEl::MoveTo(..))) => {}
+            PathEl::MoveTo(x, y) if n == 0 => {
+                corners[0] = (x, y);
+                n = 1;
+            }
+            PathEl::LineTo(x, y) if (1..5).contains(&n) && !closed => {
+                corners[n] = (x, y);
+                n += 1;
+            }
+            PathEl::Close if n > 0 && !closed => closed = true,
+            _ => return None,
+        }
+    }
+    if n == 5 && corners[4] == corners[0] {
+        n = 4;
+    }
+    let pts = &corners[..4];
+    if n != 4 || !pts.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
+        return None;
+    }
+    let axis = (pts[0].1 == pts[1].1
+        && pts[1].0 == pts[2].0
+        && pts[2].1 == pts[3].1
+        && pts[3].0 == pts[0].0)
+        || (pts[0].0 == pts[1].0
+            && pts[1].1 == pts[2].1
+            && pts[2].0 == pts[3].0
+            && pts[3].1 == pts[0].1);
+    if !axis {
+        return None;
+    }
+    let xs = pts.iter().map(|p| p.0);
+    let ys = pts.iter().map(|p| p.1);
+    Some([
+        xs.clone().fold(f64::INFINITY, f64::min),
+        ys.clone().fold(f64::INFINITY, f64::min),
+        xs.fold(f64::NEG_INFINITY, f64::max),
+        ys.fold(f64::NEG_INFINITY, f64::max),
+    ])
+}
+
+/// The pixels a command can touch, before clipping (with a pixel to spare
+/// on each side).
+fn cmd_bounds(cmd: &Cmd<'_>, st: &DrawState<'_>) -> PixelBox {
+    let control_box = |path: &BezPath| {
+        let mut r: Option<kurbo::Rect> = None;
+        let mut add = |p: kurbo::Point| {
+            r = Some(match r {
+                None => kurbo::Rect::from_points(p, p),
+                Some(r) => r.union_pt(p),
+            });
+        };
+        for el in path.elements() {
+            match *el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => add(p),
+                kurbo::PathEl::QuadTo(a, p) => {
+                    add(a);
+                    add(p);
+                }
+                kurbo::PathEl::CurveTo(a, b, p) => {
+                    add(a);
+                    add(b);
+                    add(p);
+                }
+                kurbo::PathEl::ClosePath => {}
+            }
+        }
+        r
+    };
+    let r = match cmd {
+        Cmd::Fill(path, _) => control_box(path),
+        Cmd::Stroke(path, stroke) => control_box(path).map(|r| {
+            let mut k: f64 = 1.0;
+            if stroke.join == Join::Miter {
+                k = k.max(stroke.miter_limit);
+            }
+            if stroke.start_cap == Cap::Square || stroke.end_cap == Cap::Square {
+                k = k.max(std::f64::consts::SQRT_2);
+            }
+            // Half a unit more for the tolerance of the stroker.
+            let reach = stroke.width / 2.0 * k + 0.5;
+            affine(&st.transform).transform_rect_bbox(r.inflate(reach, reach))
+        }),
+        Cmd::Image(_, _, d) => Some(affine(&st.transform).transform_rect_bbox(*d)),
+        Cmd::Glyphs(..) => None,
+    };
+    match r {
+        Some(r) if r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() => {
+            [
+                r.x0.floor() - 1.0,
+                r.y0.floor() - 1.0,
+                r.x1.ceil() + 1.0,
+                r.y1.ceil() + 1.0,
+            ]
+        }
+        _ => UNBOUNDED,
+    }
+}
+
 /// A canvas bitmap with its pending drawing.
 pub struct CanvasSurface {
     width: u32,
@@ -693,6 +896,10 @@ pub struct CanvasSurface {
     pixmap: Pixmap,
     batch: Option<RenderContext>,
     pending: bool,
+    /// Tests: clip every draw with the clip paths as they are (the
+    /// reference for [`Clipping`]).
+    #[cfg(test)]
+    clip_per_draw: bool,
     resources: Resources,
     level: Level,
     version: u64,
@@ -729,6 +936,8 @@ impl CanvasSurface {
             pixmap: Pixmap::new(width as u16, height as u16),
             batch: None,
             pending: false,
+            #[cfg(test)]
+            clip_per_draw: false,
             resources: Resources::new(),
             level: Level::try_detect().unwrap_or(Level::baseline()),
             version: 0,
@@ -932,16 +1141,45 @@ impl CanvasSurface {
         }
         let shadow = st.shadow.filter(Shadow::visible);
         if st.op == CompositeOp::SourceOver && shadow.is_none() && st.filter.is_empty() {
-            let clip = st.clip.paths.clone();
+            let clipping = Clipping::of(st.clip, || cmd_bounds(cmd, st));
+            #[cfg(test)]
+            let clipping = if self.clip_per_draw && !st.clip.paths.is_empty() {
+                Clipping::Full
+            } else {
+                clipping
+            };
+            if clipping == Clipping::Skip {
+                // Nothing to draw, but still a drawing call for observers.
+                self.touch();
+                return;
+            }
             let mut resources = std::mem::take(&mut self.resources);
             let ctx = self.batch();
-            for c in clip.iter() {
-                ctx.set_transform(kurbo::Affine::IDENTITY);
-                ctx.set_fill_rule(fill_rule(c.rule));
-                ctx.push_clip_layer(&c.path.to_bez());
+            let mut layers = 0;
+            if clipping != Clipping::Unclipped {
+                for c in st.clip.paths.iter() {
+                    ctx.set_transform(kurbo::Affine::IDENTITY);
+                    let local = match &clipping {
+                        Clipping::Local(draw) => {
+                            axis_aligned_rect(&c.path).and_then(|r| local_clip(&r, draw))
+                        }
+                        _ => None,
+                    };
+                    match local {
+                        Some(r) => {
+                            ctx.set_fill_rule(Fill::NonZero);
+                            ctx.push_clip_layer(&r.to_path(0.1));
+                        }
+                        None => {
+                            ctx.set_fill_rule(fill_rule(c.rule));
+                            ctx.push_clip_layer(&c.path.to_bez());
+                        }
+                    }
+                    layers += 1;
+                }
             }
             emit(ctx, &mut resources, cmd, paint, st, kurbo::Affine::IDENTITY);
-            for _ in clip.iter() {
+            for _ in 0..layers {
                 ctx.pop_layer();
             }
             self.resources = resources;
@@ -1906,6 +2144,654 @@ mod tests {
         );
         assert_eq!(px(&mut s, 25, 25), [0, 255, 0, 255]);
         assert_eq!(px(&mut s, 75, 25), [0, 0, 0, 0]);
+    }
+
+    // ---- clip runs ----
+
+    fn clip_of(id: u64, paths: Vec<CanvasPath>) -> Clip {
+        Clip {
+            id,
+            paths: Arc::new(
+                paths
+                    .into_iter()
+                    .map(|path| ClipPath {
+                        path,
+                        rule: FillRule::NonZero,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn circle(cx: f64, cy: f64, r: f64) -> CanvasPath {
+        let k = 0.552_284_749_830_793_4 * r;
+        CanvasPath {
+            els: vec![
+                PathEl::MoveTo(cx + r, cy),
+                PathEl::CubicTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r),
+                PathEl::CubicTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy),
+                PathEl::CubicTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r),
+                PathEl::CubicTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy),
+                PathEl::Close,
+            ],
+        }
+    }
+
+    /// A deterministic sequence of values in 0–1.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Runs `script` on a surface that clips as [`Clipping`] says and on one
+    /// that clips every draw with the whole clip (as all draws once were),
+    /// with a non-trivial backdrop, and returns both bitmaps.
+    fn both(w: u32, h: u32, script: impl Fn(&mut CanvasSurface)) -> (Vec<u8>, Vec<u8>) {
+        let render = |per_draw: bool| {
+            let mut s = CanvasSurface::new(w, h).unwrap();
+            s.clip_per_draw = per_draw;
+            let none = Clip::default();
+            s.fill_path(
+                &rect(0.0, 0.0, f64::from(w) * 0.7, f64::from(h)),
+                FillRule::NonZero,
+                &CanvasPaint::Solid([0.2, 0.4, 0.9, 0.6]),
+                &st(&none),
+            );
+            script(&mut s);
+            s.get_image_data(0, 0, w, h)
+        };
+        (render(false), render(true))
+    }
+
+    fn assert_same(got: &(Vec<u8>, Vec<u8>)) {
+        let diff = got.0.iter().zip(&got.1).filter(|(a, b)| a != b).count();
+        assert_eq!(diff, 0, "{diff} bytes differ from per-draw clipping");
+        assert!(got.0.iter().any(|&v| v != 0));
+    }
+
+    fn fill(s: &mut CanvasSurface, p: &CanvasPath, c: Rgba, clip: &Clip) {
+        s.fill_path(p, FillRule::NonZero, &CanvasPaint::Solid(c), &st(clip));
+    }
+
+    fn stroke(s: &mut CanvasSurface, p: &CanvasPath, width: f64, c: Rgba, clip: &Clip) {
+        let style = StrokeParams {
+            width,
+            ..StrokeParams::default()
+        };
+        s.stroke_path(p, &style, &CanvasPaint::Solid(c), &st(clip));
+    }
+
+    /// A rectangle clip off the pixel grid: one column or row of partially
+    /// covered pixels on each side, pixels 11–189 × 11–109 fully covered.
+    fn fractional_clip(id: u64) -> Clip {
+        clip_of(id, vec![rect(10.4, 10.3, 180.2, 100.5)])
+    }
+
+    /// Whether byte `i` of a 200 pixel wide bitmap is in a pixel that
+    /// [`fractional_clip`] covers fully.
+    fn fully_covered(i: usize) -> bool {
+        let (x, y) = (i / 4 % 200, i / 4 / 200);
+        (11..190).contains(&x) && (11..110).contains(&y)
+    }
+
+    /// Compares the two bitmaps of [`both`] under [`fractional_clip`]. On
+    /// the pixels the clip covers fully, draws skip a layer or go through
+    /// a smaller one: the bytes may differ by the 8-bit rounding of those
+    /// layers (`inside`). On all other pixels at most `edge` (0 unless
+    /// clip layers nest).
+    fn assert_close(got: &(Vec<u8>, Vec<u8>), edge: u8, inside: u8) {
+        for (i, (a, b)) in got.0.iter().zip(&got.1).enumerate() {
+            let tolerance = if fully_covered(i) { inside } else { edge };
+            assert!(a.abs_diff(*b) <= tolerance, "byte {i}: {a} {b}");
+        }
+        assert!(got.0.iter().any(|&v| v != 0));
+    }
+
+    fn random_color(rng: &mut Lcg) -> Rgba {
+        [
+            rng.next() as f32,
+            rng.next() as f32,
+            rng.next() as f32,
+            0.2 + rng.next() as f32 * 0.8,
+        ]
+    }
+
+    /// Circles, rectangles, strokes and images all over a 200 × 120 bitmap,
+    /// translucent and overlapping.
+    fn scatter(s: &mut CanvasSurface, clip: &Clip) {
+        let mut rng = Lcg(5);
+        let image = CanvasImage::from_premultiplied(2, 2, [255, 0, 0, 255].repeat(4)).unwrap();
+        for i in 0..300 {
+            let (x, y) = (rng.next() * 200.0, rng.next() * 120.0);
+            let c = random_color(&mut rng);
+            match i % 4 {
+                0 => fill(s, &circle(x, y, 3.0 + rng.next() * 14.0), c, clip),
+                1 => fill(s, &rect(x - 9.0, y - 5.0, 18.5, 10.5), c, clip),
+                2 => stroke(s, &circle(x, y, 9.0), 2.5, c, clip),
+                _ => {
+                    let mut state = st(clip);
+                    state.alpha = 0.5;
+                    s.draw_image(&image, [0.0, 0.0, 2.0, 2.0], [x, y, 12.5, 9.5], &state);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axis_aligned_rect_recognizes_rect_paths() {
+        // As `rect()` builds it: closed, then a new subpath at the origin.
+        let mut p = rect(1.5, 2.0, 10.0, 20.0);
+        p.els.push(PathEl::MoveTo(1.5, 2.0));
+        assert_eq!(axis_aligned_rect(&p), Some([1.5, 2.0, 11.5, 22.0]));
+        assert!(is_axis_aligned_rect(&p));
+        // Drawn backwards, with an explicit closing line and no `Close`.
+        let p = CanvasPath {
+            els: vec![
+                PathEl::MoveTo(10.0, 10.0),
+                PathEl::LineTo(10.0, 0.0),
+                PathEl::LineTo(0.0, 0.0),
+                PathEl::LineTo(0.0, 10.0),
+                PathEl::LineTo(10.0, 10.0),
+            ],
+        };
+        assert_eq!(axis_aligned_rect(&p), Some([0.0, 0.0, 10.0, 10.0]));
+        // Not rectangles: rotated, curved, two subpaths, a triangle, a
+        // pentagon, non-finite.
+        let rotated = rect(0.0, 0.0, 10.0, 10.0).transformed(&[0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+        assert_eq!(axis_aligned_rect(&rotated), None);
+        assert_eq!(axis_aligned_rect(&circle(5.0, 5.0, 3.0)), None);
+        let mut two = rect(0.0, 0.0, 10.0, 10.0);
+        two.els.extend(rect(20.0, 0.0, 10.0, 10.0).els);
+        assert_eq!(axis_aligned_rect(&two), None);
+        assert!(!is_axis_aligned_rect(&two));
+        let mut tri = rect(0.0, 0.0, 10.0, 10.0);
+        tri.els.remove(3);
+        assert_eq!(axis_aligned_rect(&tri), None);
+        let mut five = rect(0.0, 0.0, 10.0, 10.0);
+        five.els.insert(4, PathEl::LineTo(0.0, 5.0));
+        five.els.insert(5, PathEl::LineTo(-1.0, 5.0));
+        assert_eq!(axis_aligned_rect(&five), None);
+        assert_eq!(axis_aligned_rect(&rect(0.0, 0.0, f64::INFINITY, 1.0)), None);
+        assert_eq!(axis_aligned_rect(&CanvasPath::new()), None);
+    }
+
+    #[test]
+    fn clipping_of_a_draw() {
+        let of = |clip: &Clip, draw: PixelBox| Clipping::of(clip, || draw);
+        assert_eq!(of(&Clip::default(), UNBOUNDED), Clipping::Unclipped);
+
+        // Off the pixel grid: covers pixels 11–189 × 11–109 fully.
+        let c = fractional_clip(1);
+        assert_eq!(of(&c, [11.0, 11.0, 190.0, 110.0]), Clipping::Unclipped);
+        assert_eq!(of(&c, [20.0, 20.0, 30.0, 30.0]), Clipping::Unclipped);
+        let edge = [10.0, 20.0, 30.0, 30.0];
+        assert_eq!(of(&c, edge), Clipping::Local(edge));
+        assert_eq!(
+            of(&c, [20.0, 20.0, 30.0, 111.0]),
+            Clipping::Local([20.0, 20.0, 30.0, 111.0])
+        );
+        assert_eq!(
+            of(&c, [0.0, 0.0, 11.0, 11.0]),
+            Clipping::Local([0.0, 0.0, 11.0, 11.0])
+        );
+        assert_eq!(of(&c, [0.0, 0.0, 10.0, 10.0]), Clipping::Skip);
+        assert_eq!(of(&c, [191.0, 50.0, 200.0, 60.0]), Clipping::Skip);
+        assert_eq!(of(&c, [50.0, 111.0, 60.0, 120.0]), Clipping::Skip);
+        assert_eq!(of(&c, UNBOUNDED), Clipping::Full);
+        assert_eq!(
+            local_clip(&[10.4, 10.3, 190.6, 110.8], &[5.0, 5.0, 25.0, 111.0]),
+            Some(kurbo::Rect::new(10.4, 10.3, 25.0, 110.8))
+        );
+
+        // On the pixel grid: no partially covered pixels.
+        let c = clip_of(2, vec![rect(10.0, 10.0, 180.0, 100.0)]);
+        assert_eq!(of(&c, [10.0, 10.0, 190.0, 110.0]), Clipping::Unclipped);
+        assert_eq!(
+            of(&c, [9.0, 10.0, 190.0, 110.0]),
+            Clipping::Local([9.0, 10.0, 190.0, 110.0])
+        );
+
+        // Nested rectangles: all of them count.
+        let c = clip_of(
+            3,
+            vec![rect(0.0, 0.0, 100.0, 100.0), rect(10.5, 10.5, 50.0, 50.0)],
+        );
+        assert_eq!(of(&c, [11.0, 11.0, 60.0, 60.0]), Clipping::Unclipped);
+        assert_eq!(
+            of(&c, [5.0, 5.0, 20.0, 20.0]),
+            Clipping::Local([5.0, 5.0, 20.0, 20.0])
+        );
+        assert_eq!(of(&c, [70.0, 70.0, 90.0, 90.0]), Clipping::Skip);
+
+        // An empty clip clips everything.
+        let c = clip_of(4, vec![rect(10.0, 10.0, 0.0, 50.0)]);
+        assert_eq!(of(&c, [0.0, 0.0, 100.0, 100.0]), Clipping::Skip);
+
+        // Any other shape: the paths as they are, whatever the draw.
+        for c in [
+            clip_of(5, vec![circle(50.0, 50.0, 40.0)]),
+            clip_of(
+                6,
+                vec![rect(0.0, 0.0, 50.0, 50.0), circle(50.0, 50.0, 40.0)],
+            ),
+        ] {
+            assert_eq!(
+                Clipping::of(&c, || unreachable!("bounds are not needed")),
+                Clipping::Full
+            );
+        }
+    }
+
+    #[test]
+    fn cmd_bounds_cover_the_drawn_pixels() {
+        // Whatever a draw touches lies within its bounds: draw each command
+        // alone and compare the touched pixels with the box.
+        let none = Clip::default();
+        let rot = [0.8, 0.6, -0.6, 0.8, 30.0, 5.0];
+        let image = CanvasImage::from_premultiplied(2, 2, vec![255; 16]).unwrap();
+        let mut line = CanvasPath::new();
+        line.els.push(PathEl::MoveTo(20.3, 20.7));
+        line.els.push(PathEl::LineTo(40.2, 31.9));
+        line.els.push(PathEl::LineTo(22.0, 44.4));
+        for case in 0..6 {
+            let mut s = CanvasSurface::new(120, 120).unwrap();
+            let mut state = st(&none);
+            state.transform = rot;
+            let paint = CanvasPaint::Solid([1.0, 0.0, 0.0, 1.0]);
+            let b = match case {
+                0 => {
+                    let p = circle(40.3, 50.6, 17.2).to_bez();
+                    let cmd = Cmd::Fill(&p, Fill::NonZero);
+                    s.draw(&cmd, &paint, &state);
+                    cmd_bounds(&cmd, &state)
+                }
+                1..=4 => {
+                    let k = Stroke::new(7.0)
+                        .with_join([Join::Miter, Join::Round, Join::Bevel, Join::Miter][case - 1])
+                        .with_caps([Cap::Butt, Cap::Round, Cap::Square, Cap::Square][case - 1]);
+                    let p = line.to_bez();
+                    let cmd = Cmd::Stroke(&p, &k);
+                    s.draw(&cmd, &paint, &state);
+                    cmd_bounds(&cmd, &state)
+                }
+                _ => {
+                    let cmd = Cmd::Image(
+                        &image,
+                        kurbo::Rect::new(0.0, 0.0, 2.0, 2.0),
+                        kurbo::Rect::new(10.5, 20.5, 43.2, 51.7),
+                    );
+                    s.draw(&cmd, &paint, &state);
+                    cmd_bounds(&cmd, &state)
+                }
+            };
+            let data = s.get_image_data(0, 0, 120, 120);
+            let mut touched = 0;
+            for (i, p) in data.as_chunks::<4>().0.iter().enumerate() {
+                if p[3] != 0 {
+                    touched += 1;
+                    let (x, y) = ((i % 120) as f64, (i / 120) as f64);
+                    // With the spare pixel left.
+                    assert!(
+                        x > b[0] && x + 1.0 < b[2] && y > b[1] && y + 1.0 < b[3],
+                        "case {case}: pixel ({x}, {y}) outside {b:?}"
+                    );
+                }
+            }
+            assert!(touched > 0, "case {case}");
+        }
+        // Glyph runs and geometry that overflows have no bounds.
+        let state = st(&none);
+        assert_eq!(
+            cmd_bounds(&Cmd::Glyphs(&[], &IDENTITY, None), &state),
+            UNBOUNDED
+        );
+        let mut far = rect(30.0, 30.0, 10.0, 10.0);
+        far.els[1] = PathEl::LineTo(f64::MAX, 30.0);
+        let far = far.to_bez();
+        let scaled = DrawState {
+            transform: [4.0, 0.0, 0.0, 4.0, 0.0, 0.0],
+            ..state.clone()
+        };
+        assert_eq!(
+            cmd_bounds(&Cmd::Stroke(&far, &Stroke::new(1.0)), &scaled),
+            UNBOUNDED
+        );
+    }
+
+    #[test]
+    fn draws_inside_a_rectangular_clip_are_drawn_as_without_a_clip() {
+        // Thousands of points inside one chart area. Where the clip covers
+        // every pixel of a draw, the exact result is that of drawing
+        // without a clip, overlaps included; one layer per draw only came
+        // close to it (8-bit rounding in every layer).
+        let points = |s: &mut CanvasSurface, clip: &Clip| {
+            let mut rng = Lcg(7);
+            for i in 0..2000 {
+                let (x, y) = (30.0 + rng.next() * 140.0, 30.0 + rng.next() * 60.0);
+                let c = random_color(&mut rng);
+                let p = circle(x, y, 2.0 + rng.next() * 9.0);
+                if i % 5 == 0 {
+                    stroke(s, &p, 1.5, c, clip);
+                } else {
+                    fill(s, &p, c, clip);
+                }
+            }
+        };
+        let none = Clip::default();
+        let (unclipped, _) = both(200, 120, |s| points(s, &none));
+        for clip in [
+            fractional_clip(1),
+            clip_of(2, vec![rect(10.0, 10.0, 180.0, 100.0)]),
+            clip_of(
+                3,
+                vec![rect(10.4, 10.3, 180.2, 100.5), rect(2.5, 0.0, 190.0, 120.0)],
+            ),
+        ] {
+            let (local, per_draw) = both(200, 120, |s| points(s, &clip));
+            assert!(local == unclipped, "clip {}", clip.id);
+            let worst = per_draw
+                .iter()
+                .zip(&unclipped)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!((1..=40).contains(&worst), "{worst}");
+        }
+    }
+
+    #[test]
+    fn draws_across_a_rectangular_clip_edge_match_per_draw_clipping() {
+        // Translucent shapes that overlap across the clip edge. Each is
+        // clipped on its own, by the clip cut down to its pixels: on the
+        // partially covered clip pixels (and outside the clip) the bytes
+        // are those of per-draw clipping with the whole clip. Clipping the
+        // shapes as a group would not do that.
+        let clip = fractional_clip(1);
+        let (local, per_draw) = both(200, 120, |s| scatter(s, &clip));
+        let none = Clip::default();
+        let (unclipped, _) = both(200, 120, |s| scatter(s, &none));
+        let mut edge_bytes = 0;
+        let (mut local_error, mut per_draw_error) = (0u64, 0u64);
+        for (i, (a, b)) in local.iter().zip(&per_draw).enumerate() {
+            if fully_covered(i) {
+                // Draws inside the clip skip their layer: 8-bit rounding
+                // only, and closer to the unclipped drawing.
+                assert!(a.abs_diff(*b) <= 16, "byte {i}: {a} {b}");
+                local_error += u64::from(a.abs_diff(unclipped[i]));
+                per_draw_error += u64::from(b.abs_diff(unclipped[i]));
+            } else {
+                assert_eq!(a, b, "byte {i}");
+                edge_bytes += usize::from(*a != 0);
+            }
+        }
+        assert!(edge_bytes > 500, "{edge_bytes}");
+        assert!(
+            local_error < per_draw_error,
+            "{local_error} {per_draw_error}"
+        );
+
+        // Two rectangles whose edges share pixels: both coverages apply.
+        // Nested layers round on the way out, and which pixels of the
+        // outer layer are buffered depends on its extent: 8-bit rounding
+        // on the edge pixels too, nothing more.
+        let clip = clip_of(
+            2,
+            vec![rect(10.4, 10.3, 180.2, 100.5), rect(10.7, 30.5, 90.0, 80.3)],
+        );
+        let (local, per_draw) = both(200, 120, |s| scatter(s, &clip));
+        for (i, (a, b)) in local.iter().zip(&per_draw).enumerate() {
+            let (x, y) = (i / 4 % 200, i / 4 / 200);
+            let inside = (11..100).contains(&x) && (31..110).contains(&y);
+            let tolerance = if inside { 16 } else { 3 };
+            assert!(a.abs_diff(*b) <= tolerance, "byte {i}: {a} {b}");
+        }
+    }
+
+    #[test]
+    fn other_clip_shapes_are_clipped_as_before() {
+        for clip in [
+            clip_of(1, vec![circle(100.0, 60.0, 55.5)]),
+            clip_of(
+                2,
+                vec![rect(10.4, 10.3, 180.2, 100.5), circle(100.0, 60.0, 80.5)],
+            ),
+            clip_of(
+                3,
+                vec![
+                    rect(10.0, 10.0, 100.0, 100.0).transformed(&[0.8, 0.6, -0.6, 0.8, 60.0, -20.0]),
+                ],
+            ),
+        ] {
+            assert_same(&both(200, 120, |s| scatter(s, &clip)));
+        }
+    }
+
+    #[test]
+    fn disjoint_draws_under_a_clip_match_per_draw_clipping() {
+        // A grid of shapes that share no pixel, many of them across the
+        // clip edge.
+        let clip = fractional_clip(1);
+        let got = both(200, 120, |s| {
+            let mut rng = Lcg(3);
+            for row in 0..8 {
+                for col in 0..13 {
+                    let (x, y) = (f64::from(col) * 16.0 + 0.3, f64::from(row) * 16.0 + 0.6);
+                    let c = random_color(&mut rng);
+                    match (row + col) % 3 {
+                        0 => fill(s, &circle(x + 7.0, y + 7.0, 6.5), c, &clip),
+                        1 => fill(s, &rect(x + 1.2, y + 0.7, 12.1, 13.3), c, &clip),
+                        _ => stroke(s, &rect(x + 4.0, y + 4.0, 6.0, 6.0), 3.0, c, &clip),
+                    }
+                }
+            }
+        });
+        // One draw per pixel: at most the rounding of its one layer.
+        assert_close(&got, 0, 3);
+    }
+
+    #[test]
+    fn draws_outside_the_clip_draw_nothing() {
+        let clip = fractional_clip(1);
+        let got = both(200, 120, |s| {
+            let v = s.version();
+            fill(s, &rect(0.0, 0.0, 200.0, 8.0), [1.0, 0.0, 0.0, 1.0], &clip);
+            fill(s, &circle(196.0, 60.0, 3.0), [1.0, 0.0, 0.0, 1.0], &clip);
+            stroke(
+                s,
+                &rect(2.0, 2.0, 4.0, 116.0),
+                2.0,
+                [1.0, 0.0, 0.0, 1.0],
+                &clip,
+            );
+            assert!(s.version() > v, "still a modification for observers");
+            // The backdrop alone.
+            assert!(px(s, 100, 4)[0] < 100);
+        });
+        assert_same(&got);
+    }
+
+    #[test]
+    fn nested_clips_and_clip_changes_between_draws() {
+        // save / clip / restore sequences as seen by the surface: an outer
+        // clip, a nested one, the outer one again, a sibling, none.
+        let outer = fractional_clip(1);
+        let nested = clip_of(
+            2,
+            vec![rect(10.4, 10.3, 180.2, 100.5), rect(40.0, 0.0, 40.5, 60.0)],
+        );
+        let round = clip_of(
+            3,
+            vec![rect(10.4, 10.3, 180.2, 100.5), circle(60.0, 60.0, 30.5)],
+        );
+        let sibling = clip_of(4, vec![rect(150.0, 20.0, 30.0, 30.0)]);
+        let none = Clip::default();
+        let all = rect(0.0, 0.0, 200.0, 120.0);
+        let mut s = CanvasSurface::new(200, 120).unwrap();
+        fill(&mut s, &all, [0.0, 1.0, 0.0, 1.0], &outer);
+        fill(&mut s, &all, [1.0, 0.0, 0.0, 1.0], &nested);
+        fill(
+            &mut s,
+            &rect(100.0, 50.0, 10.0, 10.0),
+            [0.0, 0.0, 1.0, 1.0],
+            &outer,
+        );
+        fill(&mut s, &all, [0.0, 0.0, 1.0, 1.0], &sibling);
+        assert_eq!(px(&mut s, 60, 30), [255, 0, 0, 255]);
+        assert_eq!(px(&mut s, 60, 80), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 120, 30), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 105, 55), [0, 0, 255, 255]);
+        assert_eq!(px(&mut s, 160, 30), [0, 0, 255, 255]);
+        assert_eq!(px(&mut s, 160, 60), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 5, 5), [0, 0, 0, 0]);
+        assert_eq!(px(&mut s, 60, 5), [0, 0, 0, 0]);
+        // The right edge of the nested clip is half covered.
+        let edge = px(&mut s, 80, 30);
+        assert!(
+            edge[0].abs_diff(128) <= 2 && edge[1].abs_diff(128) <= 2,
+            "{edge:?}"
+        );
+        fill(&mut s, &all, [1.0, 1.0, 0.0, 1.0], &round);
+        assert_eq!(px(&mut s, 60, 60), [255, 255, 0, 255]);
+        assert_eq!(px(&mut s, 60, 100), [0, 255, 0, 255]);
+        fill(&mut s, &all, [0.0, 0.0, 0.0, 1.0], &none);
+        assert_eq!(px(&mut s, 5, 5), [0, 0, 0, 255]);
+
+        // The same clips in turn, against per-draw clipping.
+        let order = [
+            &outer, &outer, &nested, &nested, &outer, &round, &sibling, &none, &sibling, &outer,
+        ];
+        let got = both(200, 120, |s| {
+            let mut rng = Lcg(9);
+            for (i, clip) in order.iter().enumerate() {
+                let x = i as f64 * 20.0;
+                let c = random_color(&mut rng);
+                // Tall bars, disjoint from each other, across every clip.
+                fill(s, &rect(x + 2.5, -5.0, 15.0, 130.0), c, clip);
+            }
+        });
+        assert_close(&got, 3, 3);
+    }
+
+    #[test]
+    fn clipped_draws_between_readbacks_and_other_drawing() {
+        // Nothing is kept from one draw to the next: readbacks, drawing
+        // outside the batch (other composite operations, shadows, filters,
+        // clearRect) and clearing can come between any two clipped draws.
+        let clip = fractional_clip(1);
+        const BLUR: &[FilterOp] = &[FilterOp::Blur(1.5, 1.5)];
+        let events: [&dyn Fn(&mut CanvasSurface); 9] = [
+            &|s| s.flush(),
+            &|s| assert_eq!(s.get_image_data(100, 60, 1, 1)[3], 153),
+            &|s| assert!(s.snapshot().is_some() && s.to_png().is_some()),
+            &|s| {
+                // drawImage() with this canvas as its source.
+                let image = s.as_canvas_image().unwrap();
+                let clip = fractional_clip(1);
+                s.draw_image(
+                    &image,
+                    [30.0, 15.0, 10.0, 10.0],
+                    [90.0, 80.0, 10.0, 10.0],
+                    &st(&clip),
+                );
+            },
+            &|s| s.put_image_data(&[9, 8, 7, 255].repeat(4), 2, 2, 100, 100, (0, 0, 2, 2)),
+            &|s| {
+                let clip = fractional_clip(1);
+                let mut state = st(&clip);
+                state.op = CompositeOp::Xor;
+                let paint = CanvasPaint::Solid([0.5, 0.5, 0.0, 0.5]);
+                s.fill_path(
+                    &rect(80.0, 30.0, 30.0, 30.5),
+                    FillRule::NonZero,
+                    &paint,
+                    &state,
+                );
+                state.op = CompositeOp::SourceOver;
+                state.shadow = Some(Shadow {
+                    color: [0.0, 0.0, 0.0, 0.5],
+                    offset_x: 3.0,
+                    offset_y: 3.0,
+                    blur: 2.0,
+                });
+                s.fill_path(
+                    &rect(80.0, 70.0, 30.0, 30.5),
+                    FillRule::NonZero,
+                    &paint,
+                    &state,
+                );
+            },
+            &|s| {
+                let clip = fractional_clip(1);
+                let mut state = st(&clip);
+                state.filter = BLUR;
+                let paint = CanvasPaint::Solid([0.5, 0.5, 0.0, 0.5]);
+                s.fill_path(
+                    &rect(80.0, 30.0, 30.0, 30.5),
+                    FillRule::NonZero,
+                    &paint,
+                    &state,
+                );
+            },
+            &|s| s.clear_rect(30.0, 5.0, 100.0, 40.5, &IDENTITY, &fractional_clip(1)),
+            &|s| s.clear(),
+        ];
+        for (i, event) in events.iter().enumerate() {
+            let got = both(200, 120, |s| {
+                // Disjoint shapes across the clip edge, before and after.
+                fill(s, &circle(40.0, 12.0, 20.5), [1.0, 0.0, 0.0, 0.7], &clip);
+                fill(s, &circle(60.0, 60.0, 20.5), [1.0, 0.5, 0.0, 0.7], &clip);
+                event(s);
+                fill(s, &circle(120.0, 12.0, 20.5), [0.0, 0.0, 1.0, 0.7], &clip);
+                fill(s, &circle(140.0, 60.0, 20.5), [0.0, 0.5, 1.0, 0.7], &clip);
+                fill(
+                    s,
+                    &rect(0.0, 112.0, 200.0, 8.0),
+                    [0.0, 1.0, 0.0, 1.0],
+                    &clip,
+                );
+            });
+            eprintln!("event {i}");
+            assert_close(&got, 0, 3);
+            let at = |x: usize, y: usize| &got.0[(y * 200 + x) * 4..][..4];
+            assert_eq!(at(195, 115), [0, 0, 0, 0], "event {i}: outside the clip");
+            assert!(at(130, 20)[2] > 200, "event {i}: drawn after it");
+        }
+    }
+
+    #[test]
+    fn no_repeat_pattern_under_a_local_clip() {
+        // A pattern that does not repeat pushes a layer of its own inside
+        // the clip layers.
+        let clip = fractional_clip(1);
+        let image = CanvasImage::from_premultiplied(2, 2, [0, 0, 255, 255].repeat(4)).unwrap();
+        let pattern = CanvasPaint::Pattern(Arc::new(CanvasPattern {
+            image,
+            repeat_x: true,
+            repeat_y: false,
+            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 40.0],
+        }));
+        let got = both(200, 120, |s| {
+            fill(s, &circle(40.0, 40.0, 20.5), [1.0, 0.0, 0.0, 0.7], &clip);
+            s.fill_path(
+                &rect(70.0, 0.0, 140.0, 120.0),
+                FillRule::NonZero,
+                &pattern,
+                &st(&clip),
+            );
+            fill(s, &circle(150.0, 80.0, 20.5), [0.0, 1.0, 0.0, 0.7], &clip);
+        });
+        assert_close(&got, 3, 3);
+        let at = |x: usize, y: usize| &got.0[(y * 200 + x) * 4..][..4];
+        assert_eq!(at(90, 41), [0, 0, 255, 255]);
+        assert_eq!(at(195, 41), [0, 0, 0, 0]);
+        assert_eq!(at(150, 80)[1], 255);
     }
 
     #[test]
