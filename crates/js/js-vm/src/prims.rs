@@ -45,6 +45,8 @@ const FULL_DUE_BYTES: usize = 4 << 20;
 /// the table alone (large strings overwritten in an object or a closure
 /// variable, `s += x` on a global, would pile up until the next one).
 const MINOR_DUE_BYTES: usize = 1 << 20;
+/// Upper bound of the adaptive minor-collection threshold.
+const MINOR_DUE_BYTES_MAX: usize = 64 << 20;
 /// Approximate bytes an entry costs besides a string's characters.
 const ENTRY_BYTES: usize = 48;
 
@@ -63,6 +65,15 @@ pub(crate) struct Prims {
     escaped: Vec<u64>,
     /// String bytes of the entries escaped since the last collection.
     escaped_bytes: usize,
+    /// Escaped string bytes that make a minor collection due: between
+    /// [`MINOR_DUE_BYTES`] and [`MINOR_DUE_BYTES_MAX`], multiplied by 8 while
+    /// collections find most escaped bytes alive (strings stored into
+    /// objects that live: the collection was premature), halved while they
+    /// find most dead (0: not set yet).
+    minor_due_bytes: usize,
+    /// String bytes per entry (read by the collector's accounting without
+    /// touching the strings).
+    sizes: Vec<u32>,
     /// Occupied entries (a bit per entry): sweeps visit only the
     /// unmarked ones.
     occupied: Vec<u64>,
@@ -96,12 +107,18 @@ impl Prims {
     fn insert(&mut self, e: Entry) -> u32 {
         self.live += 1;
         self.added += 1;
+        let size = match &e {
+            Entry::Str(s) => u32::try_from(s.heap_bytes()).unwrap_or(u32::MAX),
+            _ => 0,
+        };
         let i = if let Some(i) = self.free.pop() {
             self.entries[i as usize] = e;
+            self.sizes[i as usize] = size;
             i
         } else {
             let i = u32::try_from(self.entries.len()).expect("primitive table overflow");
             self.entries.push(e);
+            self.sizes.push(size);
             i
         };
         let w = (i / 64) as usize;
@@ -314,9 +331,7 @@ impl Prims {
         }
         if self.escaped[w] & (1 << b) == 0 {
             self.escaped[w] |= 1 << b;
-            if let Some(Entry::Str(s)) = self.entries.get(p.0 as usize) {
-                self.escaped_bytes += s.heap_bytes();
-            }
+            self.escaped_bytes += self.sizes.get(p.0 as usize).copied().unwrap_or(0) as usize;
         }
     }
 
@@ -332,7 +347,7 @@ impl Prims {
     /// last collection to make a minor one due (see [`MINOR_DUE_BYTES`]).
     #[inline]
     pub(crate) fn minor_due(&self) -> bool {
-        self.escaped_bytes > MINOR_DUE_BYTES
+        self.escaped_bytes > self.minor_due_threshold()
     }
 
     /// Starts marking for a sweep of the table alone (no cells traced):
@@ -395,10 +410,36 @@ impl Prims {
         for (m, &c) in self.marks.iter_mut().zip(cells) {
             *m |= c;
         }
+        // Pacing (see `minor_due_bytes`): escaped bytes freed now versus
+        // escaped since the last collection.
+        if self.escaped_bytes > MINOR_DUE_BYTES {
+            let mut freed = 0usize;
+            for (w, &e) in self.escaped.iter().enumerate() {
+                let dead = e & !self.marks.get(w).copied().unwrap_or(0);
+                if dead != 0 {
+                    freed += self.bits_bytes(w, dead);
+                }
+            }
+            let due = self.minor_due_threshold();
+            self.minor_due_bytes = if freed * 2 < self.escaped_bytes {
+                (due * 8).min(MINOR_DUE_BYTES_MAX)
+            } else {
+                (due / 2).max(MINOR_DUE_BYTES)
+            };
+        }
         self.escaped.clear();
         self.escaped.extend_from_slice(&self.old);
         self.escaped_bytes = 0;
         self.sweep();
+    }
+
+    /// The current minor-collection threshold (see `minor_due_bytes`;
+    /// starts at 1 MiB).
+    fn minor_due_threshold(&self) -> usize {
+        match self.minor_due_bytes {
+            0 => MINOR_DUE_BYTES,
+            n => n,
+        }
     }
 
     /// Approximate bytes of the entries of word `w` whose bits are set in
@@ -408,11 +449,7 @@ impl Prims {
         while bits != 0 {
             let i = w * 64 + bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            sum += ENTRY_BYTES
-                + match self.entries.get(i) {
-                    Some(Entry::Str(s)) => s.heap_bytes(),
-                    _ => 0,
-                };
+            sum += ENTRY_BYTES + self.sizes.get(i).copied().unwrap_or(0) as usize;
         }
         sum
     }
@@ -482,6 +519,7 @@ impl Prims {
                 last -= 1;
             }
             self.entries.truncate(last);
+            self.sizes.truncate(last);
             self.entries.shrink_to(last.max(MIN_DUE_ENTRIES));
             self.occupied.truncate(last.div_ceil(64));
             self.free.clear();
