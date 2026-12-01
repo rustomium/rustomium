@@ -201,11 +201,12 @@ impl Vm {
     /// Copies `count` registers starting at `start` into a pooled vector.
     fn regs_to_vec(&mut self, start: usize, count: usize) -> Vec<Value> {
         let mut v = self.take_arg_vec();
-        v.extend(
-            self.stack[start..start + count]
-                .iter()
-                .map(|r| self.prims.val(r)),
-        );
+        v.reserve(count);
+        for r in &self.stack[start..start + count] {
+            // Field by field (compiled code writes the tag word and the
+            // payload separately: a 16-byte load would not be forwarded).
+            v.push(self.prims.val(r));
+        }
         v
     }
 
@@ -351,8 +352,12 @@ impl Vm {
         let base = self.stack.len();
         match args {
             ArgSrc::Slice(s) => {
+                self.stack.reserve(s.len() + code.num_regs as usize);
                 for v in s {
-                    let r = self.prims.raw(v);
+                    let r = match RawValue::plain(v) {
+                        Some(r) => r,
+                        None => self.prims.raw(v),
+                    };
                     self.stack.push(r);
                 }
             }

@@ -186,7 +186,9 @@ fn computed_number_keys_and_string_operators() {
     .unwrap();
     assert_eq!(
         rt.take_printed(),
-        ["11,3,5 xy 2 2 -3,-2,-1,0,1,2, true,true,true,false,a1e+21,1.5z,0s,q123456789012345,9007199254740992"]
+        [
+            "11,3,5 xy 2 2 -3,-2,-1,0,1,2, true,true,true,false,a1e+21,1.5z,0s,q123456789012345,9007199254740992"
+        ]
     );
 }
 

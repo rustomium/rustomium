@@ -32,8 +32,10 @@ enum Entry {
 /// frequent sweeps free short-lived strings while they are still in the
 /// cache).
 const MIN_DUE_ENTRIES: usize = 1 << 10;
-/// String bytes added since the last collection that make one due.
-const DUE_BYTES: usize = 64 << 20;
+/// String bytes added since the last sweep that make one due (large
+/// temporaries, `s.replace(...)` of a long text, die soon instead of
+/// growing the heap).
+const DUE_BYTES: usize = 256 << 10;
 
 /// The primitive table (see the module docs).
 #[derive(Default)]
@@ -147,18 +149,21 @@ impl Prims {
     }
 
     /// The raw form of `v`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn raw(&mut self, v: &Value) -> RawValue {
+        match RawValue::plain(v) {
+            Some(r) => r,
+            None => self.raw_prim(v),
+        }
+    }
+
+    #[inline(never)]
+    fn raw_prim(&mut self, v: &Value) -> RawValue {
         match v {
-            Value::Undefined => RawValue::Undefined,
-            Value::Null => RawValue::Null,
-            Value::Bool(b) => RawValue::Bool(*b),
-            Value::Number(n) => RawValue::Number(*n),
-            Value::Object(o) => RawValue::Object(*o),
-            Value::Empty => RawValue::Empty,
             Value::String(s) => RawValue::String(self.string(s)),
             Value::Symbol(s) => RawValue::Symbol(self.symbol(s)),
             Value::BigInt(b) => RawValue::BigInt(self.bigint(b)),
+            _ => unreachable!("plain value"),
         }
     }
 
@@ -194,7 +199,7 @@ impl Prims {
     }
 
     /// The value `r` stands for.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn val(&self, r: &RawValue) -> Value {
         match r {
             RawValue::Undefined => Value::Undefined,
@@ -203,9 +208,17 @@ impl Prims {
             RawValue::Number(n) => Value::Number(*n),
             RawValue::Object(o) => Value::Object(*o),
             RawValue::Empty => Value::Empty,
+            _ => self.val_prim(r),
+        }
+    }
+
+    #[inline(never)]
+    fn val_prim(&self, r: &RawValue) -> Value {
+        match r {
             RawValue::String(p) => Value::String(self.str(*p).clone()),
             RawValue::Symbol(p) => Value::Symbol(self.sym(*p).clone()),
             RawValue::BigInt(p) => Value::BigInt(self.big(*p).clone()),
+            _ => unreachable!("plain value"),
         }
     }
 
