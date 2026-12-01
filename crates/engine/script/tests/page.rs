@@ -349,6 +349,39 @@ log: inline 2"
     assert!(joined.contains("log: mapped 8 math"), "{joined}");
 }
 
+/// The module map is keyed by URL: a module script whose `src` was
+/// already imported (or used by another module script) is not evaluated
+/// again. es-module-shims imports the module scripts it sees; www.amd.com
+/// then ran its analytics module twice, loading OneTrust twice.
+#[test]
+fn module_scripts_with_the_same_url_run_once() {
+    let mut p = page_with(&[(
+        "once.js",
+        "globalThis.runs = (globalThis.runs || 0) + 1; console.log('once ran ' + runs); export const n = runs;",
+    )]);
+    p.load(
+        "<script type=module>import('./once.js').then((m) => {\
+           console.log('imported ' + m.n);\
+           const s = document.createElement('script'); s.type = 'module'; s.src = 'once.js';\
+           s.onload = () => console.log('element loaded ' + runs);\
+           document.head.appendChild(s);\
+         });</script>\
+         <script type=module src='once.js'></script>\
+         <script type=module src='once.js'></script>",
+        1000.0,
+    );
+    p.run_until_idle();
+    let out = log(&mut p);
+    assert_eq!(
+        out.iter().filter(|l| l.starts_with("once ran")).count(),
+        1,
+        "{out:?}"
+    );
+    assert!(out.contains(&"once ran 1".to_owned()), "{out:?}");
+    assert!(out.contains(&"imported 1".to_owned()), "{out:?}");
+    assert!(out.contains(&"element loaded 1".to_owned()), "{out:?}");
+}
+
 #[test]
 fn run_for_returns_while_a_page_keeps_queueing_tasks() {
     // A MessageChannel loop never lets the event loop go idle; `run_for`

@@ -45,6 +45,8 @@ struct PendingScript {
     fetch: Option<FetchId>,
     /// A module script (runs once its static imports are prefetched).
     module: bool,
+    /// An inline script (no `src`).
+    inline: bool,
 }
 
 impl PendingScript {
@@ -877,7 +879,7 @@ fn run_frame_script(
     };
     rustomium_bindings::frames::register_script_realm(&s.env, &url, realm);
     if module {
-        execute_module(vm, s, el, &source, &url)?;
+        execute_module(vm, s, el, &source, &url, src.is_none())?;
     } else {
         execute_script(vm, s, el, &source, &url, false)?;
     }
@@ -1259,6 +1261,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
             failed,
             fetch,
             module: true,
+            inline: src.is_none(),
         };
         let mut st = s.state.borrow_mut();
         if parser_inserted && !is_async {
@@ -1286,6 +1289,7 @@ fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool
         failed,
         fetch,
         module: false,
+        inline: false,
     };
     if parser_inserted && is_defer && !is_async {
         s.state.borrow_mut().deferred.push_back(pending);
@@ -1332,26 +1336,40 @@ fn promote_ready_modules(s: &Rc<Shared>) {
 
 /// Runs a module script: links and evaluates its graph (imports come from
 /// the prefetch cache or a blocking fetch); errors are reported.
+///
+/// An external module script whose URL is already in the module map (an
+/// earlier `<script type=module>` with the same `src`, a static import or
+/// `import()`) uses that module, which is evaluated once
+/// (<https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script>
+/// step 3: the module map is keyed by URL).
 fn execute_module(
     vm: &mut Vm,
     s: &Rc<Shared>,
     el: NodeId,
     source: &str,
     url: &str,
+    inline: bool,
 ) -> JsResult<()> {
     let w = rustomium_bindings::rt::wrap_node(vm, el);
     vm.root(&Value::Object(w));
     vm.script_path = url.to_owned();
-    // An inline module gets a unique path so that it is not mistaken for
-    // another inline module of the same document.
-    let path = if s.modules.borrow().contains_key(url) || url == s.url {
-        format!("{url}#inline-module-{}", el.to_bits())
-    } else {
-        url.to_owned()
-    };
     let realm = vm.realm;
-    let _ = realm;
-    match vm.run_module(path, source) {
+    let result = if inline {
+        // An inline module gets a unique path so that it is not mistaken
+        // for another inline module of the same document (or for a module
+        // at the document's URL).
+        vm.run_module(format!("{url}#inline-module-{}", el.to_bits()), source)
+    } else if let Some(m) = vm
+        .modules
+        .iter()
+        .position(|m| m.path == url && m.realm == realm)
+    {
+        let m = m as u32;
+        vm.link_module(m).and_then(|()| vm.evaluate_module(m))
+    } else {
+        vm.run_module(url.to_owned(), source)
+    };
+    match result {
         Ok(promise) => {
             microtask_checkpoint(vm, s)?;
             if let Value::Object(p) = promise
@@ -1378,9 +1396,11 @@ fn run_pending(
             Some(src) => {
                 let mut span = trace::span(Category::Js, "Evaluate module");
                 span.arg_with("url", || p.url.clone());
-                execute_module(vm, s, p.element, &src, &p.url)?;
+                execute_module(vm, s, p.element, &src, &p.url, p.inline)?;
                 drop(span);
-                if p.fetch.is_some() {
+                // External scripts fire `load`, also when their source
+                // was ready (cached) when they were prepared.
+                if !p.inline {
                     fire_element_event(vm, p.element, "load")?;
                 }
                 Ok(())
@@ -1996,6 +2016,7 @@ fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
                     failed: failed || fetch.is_some(),
                     fetch,
                     module: false,
+                    inline: false,
                 },
                 false,
             )
