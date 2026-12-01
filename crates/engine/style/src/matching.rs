@@ -215,62 +215,99 @@ fn is_ascii_ws(c: char) -> bool {
 }
 
 /// Whether element `e` matches attribute selector `a`.
+///
+/// This runs for every element a `querySelector()` with an attribute
+/// selector walks over, nearly always without finding the attribute: only
+/// the names are compared until one matches.
 pub(crate) fn attribute_matches(a: &AttrSelector, e: &ElementData) -> bool {
+    if e.attributes.is_empty() {
+        return false;
+    }
     let html = is_html(e);
     let name: &str = if html { &a.lower_name } else { &a.name };
-    let mut values = e.attributes.iter().filter(|attr| {
+    e.attributes.iter().any(|attr| {
         *attr.local_name == *name
             && match &a.namespace {
                 AttrNamespace::None => attr.namespace.is_none(),
                 AttrNamespace::Any => true,
                 AttrNamespace::Specific(ns) => attr.namespace.as_ref() == Some(ns),
             }
-    });
+            && attribute_value_matches(a, &attr.value, html)
+    })
+}
+
+/// Whether the value `v` of an attribute that `a` names satisfies `a` (on
+/// an HTML element if `html`).
+fn attribute_value_matches(a: &AttrSelector, v: &str, html: bool) -> bool {
+    let want: &str = &a.value;
+    if a.operator == AttrOperator::Exists {
+        return true;
+    }
     let insensitive = match a.case {
         AttrCase::Insensitive => true,
         AttrCase::Sensitive => false,
         AttrCase::Default => html && html_case_insensitive_attr(&a.lower_name),
     };
-    values.any(|attr| {
-        let v = attr.value.as_str();
-        let want: &str = &a.value;
-        match a.operator {
-            AttrOperator::Exists => true,
-            AttrOperator::Equals => eq_case(v, want, insensitive),
-            AttrOperator::Includes => {
-                !want.is_empty()
-                    && !want.contains(is_ascii_ws)
-                    && v.split(is_ascii_ws).any(|w| eq_case(w, want, insensitive))
-            }
-            AttrOperator::DashMatch => {
-                eq_case(v, want, insensitive)
-                    || (v.len() > want.len()
-                        && v.as_bytes()[want.len()] == b'-'
-                        && v.is_char_boundary(want.len())
-                        && eq_case(&v[..want.len()], want, insensitive))
-            }
-            AttrOperator::Prefix => {
-                !want.is_empty()
-                    && v.len() >= want.len()
-                    && v.is_char_boundary(want.len())
-                    && eq_case(&v[..want.len()], want, insensitive)
-            }
-            AttrOperator::Suffix => {
-                !want.is_empty()
-                    && v.len() >= want.len()
-                    && v.is_char_boundary(v.len() - want.len())
-                    && eq_case(&v[v.len() - want.len()..], want, insensitive)
-            }
-            AttrOperator::Substring => {
-                !want.is_empty()
-                    && if insensitive {
-                        v.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
-                    } else {
-                        v.contains(want)
-                    }
-            }
+    match a.operator {
+        AttrOperator::Exists => true,
+        AttrOperator::Equals => eq_case(v, want, insensitive),
+        AttrOperator::Includes => {
+            !want.is_empty()
+                && !want.contains(is_ascii_ws)
+                && v.split(is_ascii_ws).any(|w| eq_case(w, want, insensitive))
         }
+        AttrOperator::DashMatch => {
+            eq_case(v, want, insensitive)
+                || (v.len() > want.len()
+                    && v.as_bytes()[want.len()] == b'-'
+                    && v.is_char_boundary(want.len())
+                    && eq_case(&v[..want.len()], want, insensitive))
+        }
+        AttrOperator::Prefix => {
+            !want.is_empty()
+                && v.len() >= want.len()
+                && v.is_char_boundary(want.len())
+                && eq_case(&v[..want.len()], want, insensitive)
+        }
+        AttrOperator::Suffix => {
+            !want.is_empty()
+                && v.len() >= want.len()
+                && v.is_char_boundary(v.len() - want.len())
+                && eq_case(&v[v.len() - want.len()..], want, insensitive)
+        }
+        AttrOperator::Substring => {
+            !want.is_empty()
+                && if insensitive {
+                    // Bytes compared without allocating lowercase copies;
+                    // a match of valid UTF-8 starts on a character boundary.
+                    v.as_bytes()
+                        .windows(want.len())
+                        .any(|w| w.eq_ignore_ascii_case(want.as_bytes()))
+                } else {
+                    v.contains(want)
+                }
+        }
+    }
+}
+
+fn id_matches(e: &ElementData, id: &str, quirks: bool) -> bool {
+    e.attribute_ns(None, "id")
+        .is_some_and(|v| eq_case(v, id, quirks))
+}
+
+fn class_matches(e: &ElementData, class: &str, quirks: bool) -> bool {
+    e.attribute_ns(None, "class").is_some_and(|v| {
+        v.split(is_ascii_ws)
+            .any(|c| !c.is_empty() && eq_case(c, class, quirks))
     })
+}
+
+fn local_name_matches(e: &ElementData, name: &str, lower: &str) -> bool {
+    if is_html(e) {
+        *e.local_name == *lower
+    } else {
+        *e.local_name == *name
+    }
 }
 
 impl<'a> MatchingContext<'a> {
@@ -390,6 +427,33 @@ impl<'a> MatchingContext<'a> {
         self.matches_complex(&selector.components, 0, element, None) == MatchResult::Matched
     }
 
+    /// A cheap necessary condition for [`MatchingContext::matches`]: whether
+    /// the type, id, class and attribute selectors of the selector's
+    /// subject compound hold for an element with the data `e`. `false`
+    /// means the selector cannot match that element; `true` says nothing.
+    ///
+    /// For callers that test one selector against many elements
+    /// (`querySelector()` over a large document): it looks at nothing but
+    /// the element's own name and attributes, so most elements are
+    /// rejected without running the matcher.
+    pub fn may_match(&self, selector: &Selector, e: &ElementData) -> bool {
+        for c in &selector.components {
+            let holds = match c {
+                Component::Combinator(_) => break,
+                Component::LocalName { name, lower } => local_name_matches(e, name, lower),
+                Component::Namespace(ns) => e.namespace == *ns,
+                Component::Id(id) => id_matches(e, id, self.quirks),
+                Component::Class(class) => class_matches(e, class, self.quirks),
+                Component::Attribute(a) => attribute_matches(a, e),
+                _ => true,
+            };
+            if !holds {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether any selector of the list matches.
     pub fn matches_any(&self, list: &[Selector], element: NodeId) -> bool {
         list.iter().any(|s| self.matches(s, element))
@@ -481,21 +545,11 @@ impl<'a> MatchingContext<'a> {
         };
         match c {
             Component::Combinator(_) => false,
-            Component::LocalName { name, lower } => {
-                if is_html(e) {
-                    *e.local_name == **lower
-                } else {
-                    *e.local_name == **name
-                }
-            }
+            // These five are also what `may_match` evaluates.
+            Component::LocalName { name, lower } => local_name_matches(e, name, lower),
             Component::Namespace(ns) => e.namespace == *ns,
-            Component::Id(id) => e
-                .attribute_ns(None, "id")
-                .is_some_and(|v| eq_case(v, id, self.quirks)),
-            Component::Class(class) => e.attribute_ns(None, "class").is_some_and(|v| {
-                v.split(is_ascii_ws)
-                    .any(|c| !c.is_empty() && eq_case(c, class, self.quirks))
-            }),
+            Component::Id(id) => id_matches(e, id, self.quirks),
+            Component::Class(class) => class_matches(e, class, self.quirks),
             Component::Attribute(a) => self.matches_attribute(a, e),
             Component::Root => self
                 .dom

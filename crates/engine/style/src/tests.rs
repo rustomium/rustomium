@@ -170,6 +170,222 @@ fn simple_selector_matching() {
     assert!(matches(&h, "body:has(.x p)", "a") || true);
 }
 
+const ATTRS: &str = "<!DOCTYPE html><div id=a title='Hello World' data-v='a-b' data-id='1700000000001' \
+     data-e='' data-u='caf\u{e9} Stra\u{df}e' type=CHECKBOX DATA-Up=x>\
+     <svg id=s viewBox='0 0 1 1' xlink:href='#T' xml:lang='en' href=plain data-id=7><a id=l xlink:href='#u'/></svg>\
+     <p id=bare></p></div>";
+
+#[test]
+fn attribute_selector_operators() {
+    let yes = |s: &str| assert!(matches(ATTRS, s, "a"), "{s}");
+    let no = |s: &str| assert!(!matches(ATTRS, s, "a"), "{s}");
+    // [attr]
+    yes("[title]");
+    yes("[data-e]");
+    no("[titl]");
+    no("[title2]");
+    assert!(!matches(ATTRS, "[title]", "bare"), "no attributes at all");
+    assert!(!matches(ATTRS, "[id=a]", "bare"));
+    // [attr=value]
+    yes("[title='Hello World']");
+    yes("[data-id='1700000000001']");
+    yes("[data-e='']");
+    no("[data-id='1700000000002']");
+    no("[data-id='170000000000']");
+    no("[title=Hello]");
+    no("[title='']");
+    // [attr~=value]
+    yes("[title~=Hello]");
+    yes("[title~=World]");
+    no("[title~=Wor]");
+    no("[title~='Hello World']");
+    no("[title~='']");
+    no("[data-e~='']");
+    // [attr|=value]
+    yes("[data-v|=a]");
+    yes("[data-v|='a-b']");
+    yes("[data-e|='']");
+    no("[data-v|=b]");
+    no("[data-v|='a-']");
+    no("[title|=Hello]");
+    // [attr^=value]
+    yes("[title^=Hel]");
+    yes("[title^='Hello World']");
+    no("[title^=World]");
+    no("[title^='']");
+    no("[title^='Hello World!']");
+    // [attr$=value]
+    yes("[title$=rld]");
+    yes("[data-u$='\u{df}e']");
+    no("[title$=Hello]");
+    no("[title$='']");
+    // [attr*=value]
+    yes("[title*='o W']");
+    yes("[title*=Hello]");
+    yes("[data-u*='\u{e9} S']");
+    no("[title*=xyz]");
+    no("[title*='']");
+    no("[title*='Hello World and more']");
+}
+
+#[test]
+fn attribute_selector_case_sensitivity() {
+    let yes = |s: &str| assert!(matches(ATTRS, s, "a"), "{s}");
+    let no = |s: &str| assert!(!matches(ATTRS, s, "a"), "{s}");
+    // Values are case-sensitive unless flagged.
+    no("[title='hello world']");
+    yes("[title='hello world' i]");
+    yes("[title='HELLO WORLD' I]");
+    yes("[title='Hello World' s]");
+    no("[title='hello world' s]");
+    // The flag applies to every operator, ASCII letters only.
+    yes("[title~=WORLD i]");
+    yes("[data-v|=A i]");
+    yes("[title^=hEL i]");
+    yes("[title$=RLD i]");
+    yes("[title*='O w' i]");
+    no("[title*='O w']");
+    no("[title*='O  w' i]");
+    yes("[data-u*='CAF\u{e9} s' i]");
+    no("[data-u*='CAF\u{c9}' i]");
+    no("[data-u$='SS' i]");
+    // HTML's legacy list: `type` is case-insensitive on HTML elements
+    // without a flag, `data-*` and `title` are not.
+    yes("[type=checkbox]");
+    yes("[type^=check]");
+    yes("[type*=ECKB]");
+    no("[type=checkbox s]");
+    yes("[type=CHECKBOX s]");
+    no("[data-v=A-B]");
+}
+
+#[test]
+fn attribute_selector_name_case_and_namespaces() {
+    use crate::selectors::{SelectorContext, parse_selector_list};
+    // HTML elements: the selector's name is lowercased (the parser
+    // lowercased the attribute's).
+    assert!(matches(ATTRS, "[TITLE]", "a"));
+    assert!(matches(ATTRS, "[Data-ID='1700000000001']", "a"));
+    assert!(matches(ATTRS, "[data-up=x]", "a"));
+    assert!(matches(ATTRS, "[DATA-UP=x]", "a"));
+    // Other elements: names are case-sensitive.
+    assert!(matches(ATTRS, "[viewBox]", "s"));
+    assert!(!matches(ATTRS, "[viewbox]", "s"));
+    assert!(!matches(ATTRS, "[VIEWBOX]", "s"));
+    assert!(matches(ATTRS, "[data-id='7']", "s"));
+    // ... and so are the values of HTML's legacy list.
+    assert!(matches(ATTRS, "[href=plain]", "s"));
+    assert!(!matches(ATTRS, "[href=PLAIN]", "s"));
+    assert!(matches(ATTRS, "[href=PLAIN i]", "s"));
+
+    // Namespaces: `[href]` and `[|href]` are attributes in no namespace,
+    // `[*|href]` any, `[x|href]` the namespace declared for `x`.
+    let mut ctx = SelectorContext::default();
+    ctx.namespaces.insert(
+        "x".into(),
+        rustomium_dom::Namespace::from_url("http://www.w3.org/1999/xlink"),
+    );
+    ctx.namespaces.insert(
+        "xml".into(),
+        rustomium_dom::Namespace::from_url("http://www.w3.org/XML/1998/namespace"),
+    );
+    ctx.namespaces.insert(
+        "o".into(),
+        rustomium_dom::Namespace::from_url("http://example.org/other"),
+    );
+    let (dom, d) = doc(ATTRS);
+    let cx = MatchingContext::new(&dom, false, &NoElementState);
+    let m = |selector: &str, id: &str| {
+        let values = rustomium_css_parser::parse_component_values(selector).output;
+        let sel = parse_selector_list(&values, &ctx).unwrap_or_else(|| panic!("{selector}"));
+        cx.matches_any(&sel, by_id(&dom, d, id))
+    };
+    // #s has both a plain `href` and `xlink:href`; #l only `xlink:href`.
+    assert!(m("[href=plain]", "s"));
+    assert!(!m("[href='#T']", "s"));
+    assert!(m("[|href=plain]", "s"));
+    assert!(!m("[|href='#T']", "s"));
+    assert!(m("[x|href='#T']", "s"));
+    assert!(!m("[x|href=plain]", "s"));
+    assert!(m("[*|href='#T']", "s"));
+    assert!(m("[*|href=plain]", "s"));
+    assert!(!m("[o|href]", "s"));
+    assert!(m("[xml|lang=en]", "s"));
+    assert!(!m("[lang]", "s"));
+    assert!(m("[*|lang]", "s"));
+    assert!(!m("[href]", "l"));
+    assert!(!m("[|href]", "l"));
+    assert!(m("[x|href]", "l"));
+    assert!(m("[*|href$=u]", "l"));
+    assert!(!m("[x|HREF]", "l"));
+    assert!(!m("[x|href]", "a"));
+    // An undeclared prefix is invalid.
+    let values = rustomium_css_parser::parse_component_values("[nope|href]").output;
+    assert!(parse_selector_list(&values, &ctx).is_none());
+}
+
+#[test]
+fn may_match_is_a_necessary_condition_for_matches() {
+    let html = format!(
+        "{STD}<body class=b><div id=a class='x  y' title=T data-id=5><p id=p class=x>t</p>\
+         <span id=s data-id=6></span><svg id=g class=x viewBox='0 0 1 1'><a xlink:href='#u'/></svg>\
+         <input id=i type=CHECKBOX checked></div><ul><li></li><li class=y data-id=5></li></ul>"
+    );
+    // (selector, decided by the subject's own name and attributes alone)
+    let selectors = [
+        ("[data-id='5']", true),
+        ("[data-id]", true),
+        ("[DATA-ID='6']", true),
+        (".x", true),
+        (".y[data-id='5']", true),
+        ("#a", true),
+        ("#A", true),
+        ("p.x", true),
+        ("P", true),
+        ("li", true),
+        ("svg", true),
+        ("SVG", true),
+        ("[viewBox]", true),
+        ("[viewbox]", true),
+        ("[type=checkbox]", true),
+        ("*|a", true),
+        ("*", true),
+        ("div > .x", false),
+        (".b .x", false),
+        ("ul [data-id]", false),
+        ("p + [data-id]", false),
+        ("[data-id]:not(li)", false),
+        ("[data-id]:first-child", false),
+        (":is(p, span)", false),
+        (":not([data-id])", false),
+        ("input:checked", false),
+        ("li:has(+ li)", false),
+        (":root", false),
+    ];
+    for quirks in [false, true] {
+        let (dom, d) = doc(&html);
+        let cx = MatchingContext::new(&dom, quirks, &NoElementState);
+        let mut matched = 0;
+        let mut rejected = 0;
+        for (text, exact) in selectors {
+            let sel = &parse_selector_str(text).unwrap_or_else(|| panic!("invalid: {text}"))[0];
+            for n in dom.descendants(d) {
+                let Some(e) = dom.element(n) else {
+                    continue;
+                };
+                let (may, does) = (cx.may_match(sel, e), cx.matches(sel, n));
+                assert!(may || !does, "{text} matches <{}>", e.local_name);
+                if exact {
+                    assert_eq!(may, does, "{text} on <{}>", e.local_name);
+                }
+                matched += usize::from(does);
+                rejected += usize::from(!may);
+            }
+        }
+        assert!(matched > 30 && rejected > 100, "{matched} {rejected}");
+    }
+}
+
 #[test]
 fn quirks_mode_class_matching() {
     let h = "<div id=a class=Foo></div>";

@@ -153,13 +153,24 @@ fn matches_el(cx: &MatchingContext<'_>, sel: &[Selector], el: NodeId) -> bool {
         .any(|s| s.pseudo_element.is_none() && cx.matches(s, el))
 }
 
+/// [`matches_el`] for the walk of a query over a subtree: nearly every
+/// element fails on the type, id, class or attribute selectors of the
+/// subject compound, which are checked on the element's own data before
+/// the matcher runs.
+fn query_matches(d: &Dom, cx: &MatchingContext<'_>, sel: &[Selector], n: NodeId) -> bool {
+    d.element(n).is_some_and(|e| {
+        sel.iter()
+            .any(|s| s.pseudo_element.is_none() && cx.may_match(s, e) && cx.matches(s, n))
+    })
+}
+
 /// `querySelector()`.
 pub fn query_selector(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Option<NodeId>> {
     let sel = parse(vm, text)?;
     Ok(with_scope(vm, this, sel, |d, cx, sel| {
         d.descendants(this)
             .skip(1)
-            .find(|&n| d.element(n).is_some() && matches_el(cx, sel, n))
+            .find(|&n| query_matches(d, cx, sel, n))
     }))
 }
 
@@ -169,7 +180,7 @@ pub fn query_selector_all(vm: &mut Vm, this: NodeId, text: &str) -> JsResult<Obj
     let found = with_scope(vm, this, sel, |d, cx, sel| {
         d.descendants(this)
             .skip(1)
-            .filter(|&n| d.element(n).is_some() && matches_el(cx, sel, n))
+            .filter(|&n| query_matches(d, cx, sel, n))
             .collect::<Vec<_>>()
     });
     Ok(crate::dom::collections::new_node_list(
