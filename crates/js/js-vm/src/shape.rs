@@ -50,8 +50,67 @@ pub enum RawSlot {
     /// `[[Value]]`.
     Data(RawValue) = 0,
     /// `[[Get]]` / `[[Set]]`.
-    Accessor(Option<ObjRef>, Option<ObjRef>) = 1,
+    Accessor(AccessorPair) = 1,
 }
+
+/// An accessor property's getter and setter, packed into 12 bytes (handle
+/// indices, then 16-bit generations, `0xFFFF` for none; see
+/// [`oxide_js_gc::MAX_GENERATION`]) so that a [`RawSlot`] takes 16 bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct AccessorPair {
+    index: [u32; 2],
+    generation: [u16; 2],
+}
+
+impl AccessorPair {
+    const NONE: u16 = 0xFFFF;
+
+    /// A pair of `getter` and `setter`.
+    #[inline]
+    pub fn new(getter: Option<ObjRef>, setter: Option<ObjRef>) -> AccessorPair {
+        let part = |o: Option<ObjRef>| match o {
+            Some(o) => (o.0.index(), o.0.generation() as u16),
+            None => (0, AccessorPair::NONE),
+        };
+        let (gi, gg) = part(getter);
+        let (si, sg) = part(setter);
+        AccessorPair {
+            index: [gi, si],
+            generation: [gg, sg],
+        }
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> Option<ObjRef> {
+        (self.generation[i] != AccessorPair::NONE).then(|| {
+            ObjRef(oxide_js_gc::Handle::from_parts(
+                self.index[i],
+                u32::from(self.generation[i]),
+            ))
+        })
+    }
+
+    /// The getter.
+    #[inline]
+    pub fn getter(&self) -> Option<ObjRef> {
+        self.get(0)
+    }
+
+    /// The setter.
+    #[inline]
+    pub fn setter(&self) -> Option<ObjRef> {
+        self.get(1)
+    }
+}
+
+impl std::fmt::Debug for AccessorPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Accessor({:?}, {:?})", self.getter(), self.setter())
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<RawSlot>() == 16);
 
 impl Shapes {
     /// Offset of the primitive table (for the JIT layout).
@@ -66,7 +125,7 @@ impl Shapes {
     pub(crate) fn raw_slot(&mut self, s: Slot) -> RawSlot {
         match s {
             Slot::Data(v) => RawSlot::Data(self.prims.raw_heap(&v)),
-            Slot::Accessor(g, s) => RawSlot::Accessor(g, s),
+            Slot::Accessor(g, s) => RawSlot::Accessor(AccessorPair::new(g, s)),
         }
     }
 
@@ -75,7 +134,7 @@ impl Shapes {
     pub(crate) fn slot_val(&self, s: &RawSlot) -> Slot {
         match s {
             RawSlot::Data(r) => Slot::Data(self.prims.val(r)),
-            RawSlot::Accessor(g, s) => Slot::Accessor(*g, *s),
+            RawSlot::Accessor(p) => Slot::Accessor(p.getter(), p.setter()),
         }
     }
 }
@@ -524,7 +583,7 @@ impl PropertyMap {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
                 Elements::Dense(v) => match v.get(*i as usize) {
-                    Some(RawValue::Empty) | None => None,
+                    Some(&RawValue::Empty) | None => None,
                     Some(val) => Some((attrs::WEC, Slot::Data(shapes.prims.val(val)))),
                 },
                 Elements::Sparse(m) => m.get(i).map(|(a, s)| (*a, shapes.slot_val(s))),
@@ -539,7 +598,7 @@ impl PropertyMap {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
                 Elements::Dense(v) => match v.get(*i as usize) {
-                    Some(RawValue::Empty) | None => None,
+                    Some(&RawValue::Empty) | None => None,
                     Some(_) => Some(attrs::WEC),
                 },
                 Elements::Sparse(m) => m.get(i).map(|(a, _)| *a),
@@ -588,7 +647,7 @@ impl PropertyMap {
     pub fn contains(&self, shapes: &Shapes, key: &PropertyKey) -> bool {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
-                Elements::Dense(v) => !matches!(v.get(*i as usize), Some(RawValue::Empty) | None),
+                Elements::Dense(v) => v.get(*i as usize).is_some_and(|r| !r.is_empty()),
                 Elements::Sparse(m) => m.contains_key(i),
             };
         }
@@ -711,7 +770,7 @@ impl PropertyMap {
     pub fn set_value(&mut self, shapes: &mut Shapes, key: &PropertyKey, value: Value) -> bool {
         if let PropertyKey::Index(i) = key {
             let present = match &self.elements {
-                Elements::Dense(v) => !matches!(v.get(*i as usize), Some(RawValue::Empty) | None),
+                Elements::Dense(v) => v.get(*i as usize).is_some_and(|r| !r.is_empty()),
                 Elements::Sparse(m) => m.contains_key(i),
             };
             if !present {
@@ -755,7 +814,7 @@ impl PropertyMap {
                     let i = *i as usize;
                     if i + 1 == v.len() {
                         v.pop();
-                        while matches!(v.last(), Some(RawValue::Empty)) {
+                        while v.last().is_some_and(RawValue::is_empty) {
                             v.pop();
                         }
                     } else if i < v.len() {
@@ -817,7 +876,7 @@ impl PropertyMap {
             Elements::Dense(v) => v
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| !matches!(x, RawValue::Empty))
+                .filter(|(_, x)| !x.is_empty())
                 .map(|(i, _)| PropertyKey::Index(i as u32))
                 .collect(),
             Elements::Sparse(m) => m.keys().map(|&i| PropertyKey::Index(i)).collect(),
@@ -830,7 +889,8 @@ impl PropertyMap {
         fn raw(t: &mut oxide_js_gc::Tracer, s: &RawSlot) {
             match s {
                 RawSlot::Data(v) => crate::heap::trace_raw_cell(v, t),
-                RawSlot::Accessor(g, s) => {
+                RawSlot::Accessor(p) => {
+                    let (g, s) = (p.getter(), p.setter());
                     if let Some(g) = g {
                         t.mark(g.0);
                     }
@@ -865,7 +925,7 @@ impl PropertyMap {
         };
         named
             || match &self.elements {
-                Elements::Dense(v) => v.iter().any(|x| !matches!(x, RawValue::Empty)),
+                Elements::Dense(v) => v.iter().any(|x| !x.is_empty()),
                 Elements::Sparse(m) => m.values().any(|(a, _)| a & attrs::ENUMERABLE != 0),
             }
     }
@@ -927,7 +987,7 @@ impl PropertyMap {
                 shapes.bufs.slots.reserve(slots, 1);
                 let slot = match slot {
                     Slot::Data(v) => RawSlot::Data(shapes.prims.raw_heap(&v)),
-                    Slot::Accessor(g, s) => RawSlot::Accessor(g, s),
+                    Slot::Accessor(g, s) => RawSlot::Accessor(AccessorPair::new(g, s)),
                 };
                 slots.push(slot);
                 true

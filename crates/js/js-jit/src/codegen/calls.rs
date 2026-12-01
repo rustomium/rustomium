@@ -33,7 +33,7 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{BlockArg, InstBuilder, Value as V, types};
 use oxide_js_bytecode::code::Insn;
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{PTR, Tx, mem};
 use crate::rt;
@@ -155,17 +155,11 @@ impl Tx<'_, '_> {
         // objects as passed and `undefined` / `null` as the global `this`
         // (sloppy).
         let ta = self.reg_addr(this);
-        let t = self.tag(ta);
+        let tw = self.word(ta);
         let mode = self.load64(site, rt::SITE_THIS_MODE as usize);
         let strict = self.b.ins().icmp_imm_s(IntCC::NotEqual, mode, 0);
-        let is_obj = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_OBJECT));
-        let nullish =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
+        let is_obj = self.w_has_tag(tw, L::TAG_OBJECT);
+        let nullish = self.w_is_nullish(tw);
         let sloppy_ok = self.b.ins().bor(is_obj, nullish);
         let ok = self.b.ins().bor(strict, sloppy_ok);
         self.guard(ok, slow);
@@ -196,11 +190,8 @@ impl Tx<'_, '_> {
         self.b.ins().store(mem(), regs_idx, nf, f.frame_regs as i32);
         self.copy_bytes(nf, f.frame_env, fd, f.fn_env, 8);
         self.copy_bytes(nf, f.frame_sm, fd, f.fn_sm, 8);
-        let idx = self.b.ins().load(types::I32, mem(), ca, L::OBJECT_OFFSET);
-        let gen_ = self
-            .b
-            .ins()
-            .load(types::I32, mem(), ca, L::OBJECT_OFFSET + 4);
+        let idx = self.object_index(ca);
+        let gen_ = self.object_generation(ca);
         self.b
             .ins()
             .store(mem(), idx, nf, (f.frame_func as i32) + o.opt_index);
@@ -213,20 +204,15 @@ impl Tx<'_, '_> {
         let pushed = self.b.create_block();
         self.b.ins().brif(use_global, g_blk, &[], p_blk, &[]);
         self.b.switch_to_block(g_blk);
-        let tag = self.b.ins().iconst(types::I64, i64::from(L::TAG_OBJECT));
-        self.b.ins().store(mem(), tag, this_at, L::TAG_OFFSET);
         let gt = self.load64(site, rt::SITE_GLOBAL_THIS as usize);
         let gi = self.b.ins().ireduce(types::I32, gt);
         let gg = self.b.ins().ushr_imm_s(gt, 32);
         let gg = self.b.ins().ireduce(types::I32, gg);
-        self.b.ins().store(mem(), gi, this_at, L::OBJECT_OFFSET);
-        self.b.ins().store(mem(), gg, this_at, L::OBJECT_OFFSET + 4);
+        let gw = self.object_word(gi, gg);
+        self.store_word0(this_at, gw);
         self.b.ins().jump(pushed, &[]);
         self.b.switch_to_block(p_blk);
-        let w0 = self.b.ins().load(types::I64, mem(), ta, 0);
-        let w1 = self.b.ins().load(types::I64, mem(), ta, 8);
-        self.b.ins().store(mem(), w0, this_at, 0);
-        self.b.ins().store(mem(), w1, this_at, 8);
+        self.store_word0(this_at, tw);
         self.b.ins().jump(pushed, &[]);
         self.b.switch_to_block(pushed);
         let flen1 = self.b.ins().iadd_imm_s(flen, 1);
@@ -266,8 +252,8 @@ impl Tx<'_, '_> {
         let more = self.b.ins().icmp(IntCC::UnsignedLessThan, p, end);
         self.b.ins().brif(more, body, &[], filled, &[]);
         self.b.switch_to_block(body);
-        let u = self.b.ins().iconst(types::I64, i64::from(L::TAG_UNDEFINED));
-        self.b.ins().store(mem(), u, p, L::TAG_OFFSET);
+        let u = self.b.ins().iconst(types::I64, L::UNDEFINED as i64);
+        self.b.ins().store(mem(), u, p, 0);
         let p2 = self.b.ins().iadd_imm_s(p, L::SIZE as i64);
         self.b.ins().jump(head, &[BlockArg::Value(p2)]);
         self.b.switch_to_block(filled);

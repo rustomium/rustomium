@@ -1,5 +1,6 @@
 //! Heap cells (objects and environments) and their tracing.
 
+use crate::value::Raw;
 use std::rc::Rc;
 
 use oxide_js_bytecode::code::ScopeInfo;
@@ -78,7 +79,7 @@ pub(crate) fn trace_value(v: &Value, t: &mut Tracer) {
 /// Traces a raw value held by a root (the primitive table marks the roots'
 /// entries itself).
 pub(crate) fn trace_raw(v: &RawValue, t: &mut Tracer) {
-    if let RawValue::Object(o) = v {
+    if let Some(o) = v.as_object() {
         t.mark(o.0);
     }
 }
@@ -88,9 +89,9 @@ pub(crate) fn trace_raw(v: &RawValue, t: &mut Tracer) {
 /// ([`Tracer::mark_aux`]; see `Prims::finish_collection`).
 #[inline]
 pub(crate) fn trace_raw_cell(v: &RawValue, t: &mut Tracer) {
-    match v {
-        RawValue::Object(o) => t.mark(o.0),
-        RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => t.mark_aux(p.0),
+    match v.unpack() {
+        Raw::Object(o) => t.mark(o.0),
+        Raw::String(p) | Raw::Symbol(p) | Raw::BigInt(p) => t.mark_aux(p.0),
         _ => {}
     }
 }

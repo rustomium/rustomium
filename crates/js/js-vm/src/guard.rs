@@ -65,9 +65,11 @@ impl PropGuard {
 
 fn same_slot(prims: &crate::prims::Prims, a: &RawSlot, b: &Slot) -> bool {
     match (a, b) {
-        (RawSlot::Data(crate::value::RawValue::Object(x)), Slot::Data(Value::Object(y))) => x == y,
+        (RawSlot::Data(x), Slot::Data(Value::Object(y))) if x.is_object() => {
+            x.as_object() == Some(*y)
+        }
         (RawSlot::Data(x), Slot::Data(y)) => crate::conv::same_value(&prims.val(x), y),
-        (RawSlot::Accessor(g1, s1), Slot::Accessor(g2, s2)) => g1 == g2 && s1 == s2,
+        (RawSlot::Accessor(p), Slot::Accessor(g2, s2)) => p.getter() == *g2 && p.setter() == *s2,
         _ => false,
     }
 }

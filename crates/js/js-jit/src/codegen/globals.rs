@@ -29,7 +29,7 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{Block, InstBuilder, Value as V, types};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::{CELL_ENV, CELL_OBJECT, ENV_DECL, NAMED_DICT, SLOT_DATA};
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{PTR, Tx, mem};
 use crate::rt::{self, IcLayout, ObjLayout};
@@ -128,11 +128,8 @@ impl Tx<'_, '_> {
             let boff = self.b.ins().imul_imm_s(i, il.lex_size as i64);
             let b = self.b.ins().iadd(lptr, boff);
             let v = self.b.ins().iadd_imm_s(b, il.lex_value as i64);
-            let t = self.tag(v);
-            let mut ok = self
-                .b
-                .ins()
-                .icmp_imm_s(IntCC::NotEqual, t, i64::from(L::TAG_EMPTY));
+            let t = self.word(v);
+            let mut ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, t, L::EMPTY as i64);
             if store {
                 let c = self.b.ins().uload8(types::I32, mem(), b, off(il.lex_const));
                 let var = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);

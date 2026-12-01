@@ -20,7 +20,7 @@ use cranelift_codegen::ir::{
 use oxide_js_bytecode::code::JitInfo;
 use oxide_js_vm::jit::{CELL_OBJECT, ELEMENTS_DENSE};
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{PTR, TWO_POW_63, Tx, mem};
 use crate::rt::{IcLayout, ObjLayout};
@@ -54,7 +54,7 @@ impl Tx<'_, '_> {
     /// The array index held by the Number at `a` (an `i64`), or a jump to
     /// `miss`.
     fn index_at(&mut self, a: V, miss: Block) -> V {
-        let is_num = self.tag_is(a, L::TAG_NUMBER);
+        let is_num = self.is_number(a);
         self.guard(is_num, miss);
         let f = self.number(a);
         let i = self.b.ins().fcvt_to_sint_sat(types::I64, f);
@@ -120,10 +120,13 @@ impl Tx<'_, '_> {
                         continue;
                     };
                     let f = if ty == types::F64 {
-                        self.b.ins().load(types::F64, raw(), addr, 0)
+                        // A NaN's payload could look like a tagged word.
+                        let x = self.b.ins().load(types::F64, raw(), addr, 0);
+                        self.canonical_nan(x)
                     } else if ty == types::F32 {
                         let x = self.b.ins().load(types::F32, raw(), addr, 0);
-                        self.b.ins().fpromote(types::F64, x)
+                        let x = self.b.ins().fpromote(types::F64, x);
+                        self.canonical_nan(x)
                     } else {
                         let x = match (ty.bits(), signed) {
                             (8, true) => self.b.ins().sload8(types::I32, raw(), addr, 0),
@@ -200,7 +203,7 @@ impl Tx<'_, '_> {
                         .ins()
                         .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
                 let acc = self.acc_addr();
-                let num = self.tag_is(acc, L::TAG_NUMBER);
+                let num = self.is_number(acc);
                 let ok = self.b.ins().band(ta, num);
                 self.guard(ok, miss);
                 let (tk, addr) = self.typed_element(&o, &icl, ob, i, miss);
@@ -281,11 +284,8 @@ impl Tx<'_, '_> {
         let ptr = self.b.ins().load(PTR, mem(), v, o.vec_ptr);
         let byte = self.b.ins().imul_imm_s(i, L::SIZE as i64);
         let a = self.b.ins().iadd(ptr, byte);
-        let t = self.tag(a);
-        let present = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, t, i64::from(L::TAG_EMPTY));
+        let t = self.word(a);
+        let present = self.b.ins().icmp_imm_s(IntCC::NotEqual, t, L::EMPTY as i64);
         self.guard(present, miss);
         a
     }

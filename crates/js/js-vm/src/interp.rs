@@ -29,6 +29,7 @@
 //! through the code blocks' handler tables. Every `QUANTUM` instructions
 //! the loop reaches a GC safepoint and charges the step budget.
 
+use crate::value::Raw;
 use std::rc::Rc;
 
 use oxide_js_bytecode::code::{
@@ -632,9 +633,9 @@ impl Vm {
                         pc = t;
                     }
                     Insn::JumpIfTrue(t) => {
-                        let b = match &self.acc {
-                            RawValue::Bool(b) => *b,
-                            v => self.truthy_raw(v),
+                        let b = match self.acc.as_bool() {
+                            Some(b) => b,
+                            None => self.truthy_raw(&self.acc),
                         };
                         if b {
                             let t = t as usize;
@@ -645,9 +646,9 @@ impl Vm {
                         }
                     }
                     Insn::JumpIfFalse(t) => {
-                        let b = match &self.acc {
-                            RawValue::Bool(b) => *b,
-                            v => self.truthy_raw(v),
+                        let b = match self.acc.as_bool() {
+                            Some(b) => b,
+                            None => self.truthy_raw(&self.acc),
                         };
                         if !b {
                             pc = t as usize;
@@ -674,19 +675,19 @@ impl Vm {
                         }
                     }
                     Insn::JumpIfIntEq { reg, value, target } => {
-                        if matches!(self.stack[rb + reg as usize], RawValue::Number(n) if n == f64::from(value))
-                        {
+                        if self.stack[rb + reg as usize].as_number() == Some(f64::from(value)) {
                             pc = target as usize;
                         }
                     }
                     Insn::Binary { op, lhs } => {
-                        if let (RawValue::Number(x), RawValue::Number(y)) =
-                            (&self.stack[rb + lhs as usize], &self.acc)
-                            && let Some(v) = number_binary(op, *x, *y)
+                        if let (Some(x), Some(y)) = (
+                            self.stack[rb + lhs as usize].as_number(),
+                            self.acc.as_number(),
+                        ) && let Some(v) = number_binary(op, x, y)
                         {
                             // Fuse a comparison with the conditional jump
                             // that usually follows it.
-                            if let RawValue::Bool(b) = v {
+                            if let Some(b) = v.as_bool() {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -721,12 +722,12 @@ impl Vm {
                         }
                     }
                     Insn::BinaryReg { op, lhs, rhs } => {
-                        if let (RawValue::Number(x), RawValue::Number(y)) = (
-                            &self.stack[rb + lhs as usize],
-                            &self.stack[rb + rhs as usize],
-                        ) && let Some(v) = number_binary(op, *x, *y)
+                        if let (Some(x), Some(y)) = (
+                            self.stack[rb + lhs as usize].as_number(),
+                            self.stack[rb + rhs as usize].as_number(),
+                        ) && let Some(v) = number_binary(op, x, y)
                         {
-                            if let RawValue::Bool(b) = v {
+                            if let Some(b) = v.as_bool() {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -761,10 +762,10 @@ impl Vm {
                     }
                     Insn::BinaryInt { op, lhs, imm } => {
                         let y = f64::from(imm);
-                        if let RawValue::Number(x) = &self.stack[rb + lhs as usize]
-                            && let Some(v) = number_binary(op, *x, y)
+                        if let Some(x) = self.stack[rb + lhs as usize].as_number()
+                            && let Some(v) = number_binary(op, x, y)
                         {
-                            if let RawValue::Bool(b) = v {
+                            if let Some(b) = v.as_bool() {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -787,7 +788,7 @@ impl Vm {
                         }
                     }
                     Insn::Unary(op) => {
-                        if let RawValue::Number(n) = self.acc {
+                        if let Some(n) = self.acc.as_number() {
                             let r = match op {
                                 UnOp::Inc => Some(n + 1.0),
                                 UnOp::Dec => Some(n - 1.0),
@@ -804,7 +805,7 @@ impl Vm {
                             }
                         }
                         if op == UnOp::Not
-                            && let RawValue::Bool(b) = self.acc
+                            && let Some(b) = self.acc.as_bool()
                         {
                             self.acc = RawValue::Bool(!b);
                             continue;
@@ -822,7 +823,7 @@ impl Vm {
                     }
                     Insn::GetNamed { obj, name, ic } => {
                         let site = &code.ics[ic as usize];
-                        if let RawValue::Object(o) = self.stack[rb + obj as usize] {
+                        if let Some(o) = self.stack[rb + obj as usize].as_object() {
                             let h = site.0[0].get();
                             let Cell::Object(ob) = self.heap.get(o.0) else {
                                 unreachable!("object handle refers to an environment")
@@ -850,7 +851,7 @@ impl Vm {
                     }
                     Insn::SetNamed { obj, name, ic } => {
                         let site = &code.ics[ic as usize];
-                        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
+                        if let Some(o) = &self.stack[rb + obj as usize].as_object() {
                             let o = *o;
                             let h = site.0[0].get();
                             let ob = self.obj(o);
@@ -903,9 +904,10 @@ impl Vm {
                     }
                     Insn::GetKeyed { obj } => {
                         code.jit.note(pc - 1, JitInfo::SEEN);
-                        if let (RawValue::Object(o), RawValue::Number(n)) =
-                            (self.stack[rb + obj as usize], self.acc)
-                        {
+                        if let (Some(o), Some(n)) = (
+                            self.stack[rb + obj as usize].as_object(),
+                            self.acc.as_number(),
+                        ) {
                             let i = n as usize;
                             if i as f64 == n {
                                 let Cell::Object(ob) = self.heap.get(o.0) else {
@@ -957,15 +959,13 @@ impl Vm {
                     }
                     Insn::SetKeyed { obj, key } => {
                         code.jit.note(pc - 1, JitInfo::SEEN);
-                        if let (RawValue::Object(o), RawValue::Number(n)) = (
-                            &self.stack[rb + obj as usize],
-                            &self.stack[rb + key as usize],
+                        if let (Some(o), Some(n)) = (
+                            self.stack[rb + obj as usize].as_object(),
+                            self.stack[rb + key as usize].as_number(),
                         ) {
-                            let o = *o;
-                            let n = *n;
                             let i = n as usize;
                             if i as f64 == n {
-                                if let RawValue::Number(x) = self.acc
+                                if let Some(x) = self.acc.as_number()
                                     && self.typed_set_fast(o, i, x)
                                 {
                                     code.jit.note(pc - 1, JitInfo::SEEN_TYPED_ARRAY);
@@ -978,7 +978,7 @@ impl Vm {
                                     && ob.extensible
                                     && let Some(d) = ob.props.dense_mut()
                                     && let Some(slot) = d.get_mut(i)
-                                    && !matches!(slot, RawValue::Empty)
+                                    && !slot.is_empty()
                                 {
                                     *slot = r;
                                     continue;
@@ -1260,7 +1260,7 @@ impl Vm {
             }
             Insn::SetFunctionName { key, prefix } => {
                 let k = self.reg(rb, key);
-                if let RawValue::Object(f) = self.acc {
+                if let Some(f) = self.acc.as_object() {
                     let pk = self.to_property_key(&k)?;
                     let p = match prefix {
                         1 => Some("get"),
@@ -1814,9 +1814,9 @@ impl Vm {
             }
             return Some(None);
         }
-        let v = match tob.props.dense()?.get(index)? {
+        let v = match *tob.props.dense()?.get(index)? {
             RawValue::Empty => return None,
-            v => self.shapes.prims.val(v),
+            v => self.shapes.prims.val(&v),
         };
         if let ObjectKind::Slots(_, s) = &mut self.obj_mut(it).kind {
             s[1] = Value::Number((index + 1) as f64);
@@ -1879,8 +1879,8 @@ impl Vm {
         args: u32,
         argc: u32,
     ) -> JsResult<bool> {
-        if let RawValue::Object(o) = &self.stack[rb + callee as usize]
-            && let ObjectKind::Function(fd) = &self.obj(*o).kind
+        if let Some(o) = self.stack[rb + callee as usize].as_object()
+            && let ObjectKind::Function(fd) = &self.obj(o).kind
             && runs_inline(&fd.code)
         {
             if matches!(
@@ -1889,7 +1889,6 @@ impl Vm {
             ) {
                 return Err(self.type_error("Class constructor cannot be invoked without 'new'"));
             }
-            let o = *o;
             let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
             self.push_function_frame(
                 o,
@@ -1900,7 +1899,7 @@ impl Vm {
             )?;
             return Ok(true);
         }
-        if let RawValue::Object(o) = self.stack[rb + callee as usize]
+        if let Some(o) = self.stack[rb + callee as usize].as_object()
             && let ObjectKind::Native(n) = &self.obj(o).kind
         {
             let (f, realm, special) = (n.f, n.realm, n.special);
@@ -1946,7 +1945,7 @@ impl Vm {
         argc: u32,
     ) -> JsResult<bool> {
         use crate::object::NativeSpecial;
-        let RawValue::Object(target) = self.stack[rb + this as usize] else {
+        let Some(target) = self.stack[rb + this as usize].as_object() else {
             return Ok(false);
         };
         let ObjectKind::Function(fd) = &self.obj(target).kind else {
@@ -2034,10 +2033,8 @@ impl Vm {
                 if ob.props.shape().is_none() || ob.props.shape() != self.arguments_shapes[mapped] {
                     return None;
                 }
-                match ob.props.slot_raw(0) {
-                    Some(RawValue::Number(n)) if n >= 0.0 && n.fract() == 0.0 && n < 1e9 => {
-                        Some(n as usize)
-                    }
+                match ob.props.slot_raw(0).and_then(|r| r.as_number()) {
+                    Some(n) if n >= 0.0 && n.fract() == 0.0 && n < 1e9 => Some(n as usize),
                     _ => None,
                 }
             }
@@ -2174,9 +2171,9 @@ impl Vm {
         site: &InlineCache,
     ) -> JsResult<bool> {
         let recv = &self.stack[at];
-        let hit = if let RawValue::Object(o) = recv {
+        let hit = if let Some(o) = recv.as_object() {
             let h = site.0[0].get();
-            let ob = self.obj(*o);
+            let ob = self.obj(o);
             let mut hit = None;
             if ob.props.shape() == Some(ic::head_shape(h)) && ic::receiver_ok(h, ob) {
                 hit = self.ic_load_hit(site, ob, h);
@@ -2232,7 +2229,7 @@ impl Vm {
         site: &InlineCache,
     ) -> JsResult<()> {
         let v = self.acc_val();
-        if let RawValue::Object(o) = &self.stack[at] {
+        if let Some(o) = &self.stack[at].as_object() {
             let o = *o;
             let h = site.0[0].get();
             let ob = self.obj(o);
@@ -2327,7 +2324,7 @@ impl Vm {
             if matches!(ob.kind, ObjectKind::Array { .. } | ObjectKind::Ordinary)
                 && let Some(d) = ob.props.dense()
                 && let Some(v) = d.get(*n as usize)
-                && !matches!(v, RawValue::Empty)
+                && !v.is_empty()
             {
                 return Ok(self.shapes.prims.val(v));
             }
@@ -2419,7 +2416,7 @@ impl Vm {
                 && ob.extensible
                 && let Some(d) = ob.props.dense_mut()
                 && let Some(slot) = d.get_mut(i as usize)
-                && !matches!(slot, RawValue::Empty)
+                && !slot.is_empty()
             {
                 *slot = r;
                 return Ok(());
@@ -2466,23 +2463,23 @@ impl Vm {
         l: RawValue,
         r: RawValue,
     ) -> Option<RawValue> {
-        if !matches!(l, RawValue::String(_)) && !matches!(r, RawValue::String(_)) {
+        if !l.is_string() && !r.is_string() {
             return None;
         }
         match op {
             BinOp::Add => {
                 let (ln, rn);
-                let a = match l {
-                    RawValue::String(p) => self.shapes.prims.str(p),
-                    RawValue::Number(n) => {
+                let a = match l.unpack() {
+                    Raw::String(p) => self.shapes.prims.str(p),
+                    Raw::Number(n) => {
                         ln = crate::conv::number_to_jsstr(n);
                         &ln
                     }
                     _ => return None,
                 };
-                let b = match r {
-                    RawValue::String(p) => self.shapes.prims.str(p),
-                    RawValue::Number(n) => {
+                let b = match r.unpack() {
+                    Raw::String(p) => self.shapes.prims.str(p),
+                    Raw::Number(n) => {
                         rn = crate::conv::number_to_jsstr(n);
                         &rn
                     }
@@ -2495,7 +2492,7 @@ impl Vm {
                 Some(RawValue::String(self.shapes.prims.string_owned(s)))
             }
             BinOp::StrictEq | BinOp::StrictNotEq | BinOp::Eq | BinOp::NotEq => {
-                let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
+                let (Raw::String(x), Raw::String(y)) = (l.unpack(), r.unpack()) else {
                     // Strict equality of a string and anything else.
                     return matches!(op, BinOp::StrictEq | BinOp::StrictNotEq)
                         .then_some(RawValue::Bool(op == BinOp::StrictNotEq));
@@ -2506,7 +2503,7 @@ impl Vm {
                 ))
             }
             BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq => {
-                let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
+                let (Raw::String(x), Raw::String(y)) = (l.unpack(), r.unpack()) else {
                     return None;
                 };
                 let o = self

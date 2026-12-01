@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{ConstKind, PTR, Tx, mem};
 use crate::inline::{InlReg, InlineCall};
@@ -103,7 +103,7 @@ impl Tx<'_, '_> {
         self.guard(ok, call);
         if c.this_object {
             let ta = self.reg_addr(this);
-            let is_obj = self.tag_is(ta, L::TAG_OBJECT);
+            let is_obj = self.has_tag(ta, L::TAG_OBJECT);
             self.guard(is_obj, call);
         }
 
@@ -126,13 +126,11 @@ impl Tx<'_, '_> {
             args,
         };
         if let Some(ss) = slot {
-            let u = self.b.ins().iconst(types::I64, i64::from(L::TAG_UNDEFINED));
-            let z = self.b.ins().iconst(types::I64, 0);
+            let u = self.b.ins().iconst(types::I64, L::UNDEFINED as i64);
             let base = self.b.ins().stack_addr(PTR, ss, 0);
             for k in 0..c.raw {
                 let off = (k as usize * L::SIZE) as i32;
                 self.b.ins().store(mem(), u, base, off);
-                self.b.ins().store(mem(), z, base, off + 8);
             }
         }
         self.b.ins().jump(st.blocks[0], &[]);
@@ -143,7 +141,7 @@ impl Tx<'_, '_> {
         // Past the last instruction: `return undefined`.
         self.b.switch_to_block(st.blocks[n]);
         let acc = self.acc_addr();
-        self.store_tag(acc, L::TAG_UNDEFINED);
+        self.store_tag(acc, L::UNDEFINED);
         self.next(pc);
 
         // -------------------------------------------------- bail-outs
@@ -181,10 +179,8 @@ impl Tx<'_, '_> {
                     if let InlReg::Raw(k) = *k {
                         let off = (k as usize * L::SIZE) as i32;
                         let w0 = self.b.ins().load(types::I64, mem(), base, off);
-                        let w1 = self.b.ins().load(types::I64, mem(), base, off + 8);
                         let at = (r * L::SIZE) as i32;
                         self.b.ins().store(mem(), w0, regs, at);
-                        self.b.ins().store(mem(), w1, regs, at + 8);
                     }
                 }
             }
@@ -235,7 +231,7 @@ impl Tx<'_, '_> {
     /// The Number at `a` as an `f64`, or a bail-out at `p`.
     fn inl_num(&mut self, st: &mut Inl, a: V, p: usize) -> V {
         let bail = self.inl_bail(st, p);
-        let is_num = self.tag_is(a, L::TAG_NUMBER);
+        let is_num = self.is_number(a);
         self.guard(is_num, bail);
         self.number(a)
     }
@@ -254,55 +250,53 @@ impl Tx<'_, '_> {
     fn inl_truth(&mut self, st: &mut Inl, p: usize) -> V {
         let bail = self.inl_bail(st, p);
         let a = self.acc_addr();
-        let t = self.tag(a);
+        let w = self.word(a);
         let done = self.b.create_block();
         let res = self.b.append_block_param(done, types::I8);
-        let not_bool = self.b.create_block();
         let not_num = self.b.create_block();
-        let not_nullish = self.b.create_block();
-        let bool_blk = self.b.create_block();
+        let not_special = self.b.create_block();
         let num_blk = self.b.create_block();
-        let is_bool = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_BOOL));
-        self.b.ins().brif(is_bool, bool_blk, &[], not_bool, &[]);
-        self.b.switch_to_block(bool_blk);
-        let v = self.b.ins().uload8(types::I32, mem(), a, L::BOOL_OFFSET);
-        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, v, 0);
-        self.b.ins().jump(done, &[BlockArg::Value(c)]);
-        self.b.switch_to_block(not_bool);
-        let is_num = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_NUMBER));
+        let special_blk = self.b.create_block();
+        let is_num = self.w_is_double(w);
         self.b.ins().brif(is_num, num_blk, &[], not_num, &[]);
         self.b.switch_to_block(num_blk);
-        let x = self.number(a);
+        let x = self
+            .b
+            .ins()
+            .bitcast(types::F64, cranelift_codegen::ir::MemFlagsData::new(), w);
         let z = self.b.ins().f64const(0.0);
         let c = self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z);
         self.b.ins().jump(done, &[BlockArg::Value(c)]);
         self.b.switch_to_block(not_num);
-        let nullish =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
-        let f0 = self.b.ins().iconst(types::I8, 0);
+        let is_special = self.w_has_tag(w, L::TAG_SPECIAL);
         self.b
             .ins()
-            .brif(nullish, done, &[BlockArg::Value(f0)], not_nullish, &[]);
-        self.b.switch_to_block(not_nullish);
-        let is_obj = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_OBJECT));
+            .brif(is_special, special_blk, &[], not_special, &[]);
+        // undefined, null, false, true, empty: only `true` is truthy.
+        self.b.switch_to_block(special_blk);
+        let c = self.w_is(w, L::TRUE);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(not_special);
+        let is_obj = self.w_has_tag(w, L::TAG_OBJECT);
         let dda = self.html_dda_used();
         let no_dda = self.b.ins().icmp_imm_s(IntCC::Equal, dda, 0);
         let ok = self.b.ins().band(is_obj, no_dda);
         let t1 = self.b.ins().iconst(types::I8, 1);
+        let not_obj = self.b.create_block();
         self.b
             .ins()
-            .brif(ok, done, &[BlockArg::Value(t1)], bail, &[]);
+            .brif(ok, done, &[BlockArg::Value(t1)], not_obj, &[]);
+        // A string: truthy unless it is the empty string's entry.
+        self.b.switch_to_block(not_obj);
+        let is_str = self.w_has_tag(w, L::TAG_STRING);
+        let str_blk = self.b.create_block();
+        self.b.ins().brif(is_str, str_blk, &[], bail, &[]);
+        self.b.switch_to_block(str_blk);
+        let c = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, w, L::EMPTY_STRING as i64);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
         self.b.switch_to_block(done);
         res
     }
@@ -322,9 +316,9 @@ impl Tx<'_, '_> {
             Insn::LdaUndefined | Insn::LdaNull => {
                 let acc = self.acc_addr();
                 let tag = if insn == Insn::LdaNull {
-                    L::TAG_NULL
+                    L::NULL
                 } else {
-                    L::TAG_UNDEFINED
+                    L::UNDEFINED
                 };
                 self.store_tag(acc, tag);
                 self.b.ins().jump(next, &[]);
@@ -375,7 +369,7 @@ impl Tx<'_, '_> {
                         let a = self.reg_addr(r);
                         self.copy(acc, a);
                     }
-                    None => self.store_tag(acc, L::TAG_UNDEFINED),
+                    None => self.store_tag(acc, L::UNDEFINED),
                 }
                 self.b.ins().jump(next, &[]);
             }
@@ -510,17 +504,10 @@ impl Tx<'_, '_> {
             | Insn::JumpIfUndefined(t)
             | Insn::JumpIfNotUndefined(t) => {
                 let acc = self.acc_addr();
-                let tag = self.tag(acc);
+                let w = self.word(acc);
                 let c = match insn {
-                    Insn::JumpIfNullish(_) | Insn::JumpIfNotNullish(_) => self.b.ins().icmp_imm_s(
-                        IntCC::UnsignedLessThanOrEqual,
-                        tag,
-                        i64::from(L::TAG_NULL),
-                    ),
-                    _ => self
-                        .b
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, tag, i64::from(L::TAG_UNDEFINED)),
+                    Insn::JumpIfNullish(_) | Insn::JumpIfNotNullish(_) => self.w_is_nullish(w),
+                    _ => self.w_is(w, L::UNDEFINED),
                 };
                 let tb = st.blocks[t as usize];
                 let (yes, no) = if matches!(insn, Insn::JumpIfNullish(_) | Insn::JumpIfUndefined(_))

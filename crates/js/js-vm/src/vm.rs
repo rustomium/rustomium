@@ -1,5 +1,6 @@
 //! The agent: heap, realms, frames, job queue and GC integration.
 
+use crate::value::Raw;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -728,10 +729,10 @@ impl Vm {
         h: oxide_js_gc::Handle,
         r: &RawValue,
     ) -> &mut Cell {
-        match r {
-            RawValue::Object(o) => self.heap.get_mut_storing(h, Some(o.0)),
-            RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => {
-                self.shapes.prims.escape(*p);
+        match r.unpack() {
+            Raw::Object(o) => self.heap.get_mut_storing(h, Some(o.0)),
+            Raw::String(p) | Raw::Symbol(p) | Raw::BigInt(p) => {
+                self.shapes.prims.escape(p);
                 self.heap.get_mut(h)
             }
             _ => self.heap.get_mut_storing(h, None),
@@ -1229,8 +1230,8 @@ impl Vm {
     /// The string raw value `r` refers to, if it is one.
     #[inline]
     pub fn raw_str(&self, r: &RawValue) -> Option<&JsStr> {
-        match r {
-            RawValue::String(p) => Some(self.shapes.prims.str(*p)),
+        match r.unpack() {
+            Raw::String(p) => Some(self.shapes.prims.str(p)),
             _ => None,
         }
     }
@@ -1238,11 +1239,12 @@ impl Vm {
     /// ToBoolean of a raw value (see [`Vm::truthy`]).
     #[inline]
     pub(crate) fn truthy_raw(&self, r: &RawValue) -> bool {
-        match r {
-            RawValue::Bool(b) => *b,
-            RawValue::Number(n) => !(*n == 0.0 || n.is_nan()),
-            RawValue::Undefined | RawValue::Null | RawValue::Empty => false,
-            RawValue::String(p) => !self.shapes.prims.str(*p).is_empty(),
+        match r.unpack() {
+            Raw::Bool(b) => b,
+            Raw::Number(n) => !(n == 0.0 || n.is_nan()),
+            Raw::Undefined | Raw::Null | Raw::Empty => false,
+            // Every empty string is entry `EMPTY_STRING`.
+            Raw::String(p) => p.0 != crate::prims::EMPTY_STRING,
             _ => self.truthy(&self.shapes.prims.val(r)),
         }
     }

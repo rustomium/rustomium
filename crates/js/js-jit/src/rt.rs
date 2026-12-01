@@ -46,7 +46,7 @@ use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::shape::RawSlot;
 
 use crate::Jit;
-use oxide_js_vm::value::{JsStr, ObjRef, RawValue, Value, layout};
+use oxide_js_vm::value::{ObjRef, RawValue, Value, raw_layout};
 
 /// Exit code of a helper that caught a panic (see the module docs).
 pub(crate) const EXIT_PANIC: i64 = -3;
@@ -1011,109 +1011,31 @@ extern "C" fn h_fmod(x: f64, y: f64) -> f64 {
     x % y
 }
 
-/// Checks the [`Value`] layout the code generator assumes (it is fixed by
-/// `repr(u8)`; this guards against an accidental change).
+/// Checks the [`RawValue`] layout the code generator assumes (see
+/// [`raw_layout`]; this guards against an accidental change).
 pub(crate) fn layout_ok() -> bool {
-    fn bytes(v: &Value) -> (u8, u8, u64) {
-        let p = std::ptr::from_ref(v).cast::<u8>();
-        // SAFETY: `p` points to a 16-byte value; the tag byte is always
-        // initialized, and the callers below only interpret byte 1 of a
-        // Bool and bytes 8..16 of a Number, which those variants initialize.
-        unsafe {
-            (
-                p.read(),
-                p.add(layout::BOOL_OFFSET as usize).read(),
-                p.add(layout::NUMBER_OFFSET as usize)
-                    .cast::<u64>()
-                    .read_unaligned(),
-            )
-        }
-    }
-    let obj = Value::Object(ObjRef::from_bits(0x1234_5678_9abc_def0));
-    let p = std::ptr::from_ref(&obj).cast::<u8>();
-    // SAFETY: `p` points to an Object value: its tag byte and its handle
-    // (two `u32`s at `layout::OBJECT_OFFSET`) are initialized (checked against `ObjRef`'s
-    // bits, see `ObjRef::to_bits`: index low, generation high).
-    let handle = unsafe {
-        (
-            p.read(),
-            p.add(layout::OBJECT_OFFSET as usize)
-                .cast::<u32>()
-                .read_unaligned(),
-            p.add(layout::OBJECT_OFFSET as usize + 4)
-                .cast::<u32>()
-                .read_unaligned(),
-        )
+    use oxide_js_vm::value::PrimRef;
+    // In memory, a raw value is its bits (`repr(transparent)` over `u64`).
+    let in_memory = |r: RawValue| {
+        // SAFETY: a `RawValue` is 8 initialized bytes.
+        unsafe { std::ptr::from_ref(&r).cast::<u64>().read_unaligned() }
     };
-    let n = bytes(&Value::Number(1.5));
-    let t = bytes(&Value::Bool(true));
-    let f = bytes(&Value::Bool(false));
-    // Raw values: the same layout for the kinds that need no primitive
-    // table entry, the entry's index at `PRIM_OFFSET` for the others.
-    let raw_bytes = |v: &Value| match RawValue::plain(v) {
-        Some(r) => {
-            let p = std::ptr::from_ref(&r).cast::<u8>();
-            // SAFETY: as for `bytes` (`RawValue` has the same variants'
-            // payload layout; only initialized bytes are read).
-            unsafe {
-                let tag = p.read();
-                let b = if tag == layout::TAG_BOOL {
-                    p.add(layout::BOOL_OFFSET as usize).read()
-                } else {
-                    0
-                };
-                let w = if tag == layout::TAG_NUMBER {
-                    p.add(layout::NUMBER_OFFSET as usize)
-                        .cast::<u64>()
-                        .read_unaligned()
-                } else if tag == layout::TAG_OBJECT {
-                    p.add(layout::OBJECT_OFFSET as usize)
-                        .cast::<u64>()
-                        .read_unaligned()
-                } else {
-                    0
-                };
-                (tag, b, w)
-            }
-        }
-        None => (0xff, 0, 0),
-    };
-    let prim = RawValue::String(oxide_js_vm::value::PrimRef::from_index(0xdead_beef));
-    let pp = std::ptr::from_ref(&prim).cast::<u8>();
-    // SAFETY: the tag byte and the entry index (a `u32` at `PRIM_OFFSET`)
-    // of a String raw value are initialized.
-    let prim_ok = unsafe {
-        pp.read() == layout::TAG_STRING
-            && pp
-                .add(layout::PRIM_OFFSET as usize)
-                .cast::<u32>()
-                .read_unaligned()
-                == 0xdead_beef
-    };
-    let raw_ok = std::mem::size_of::<RawValue>() == layout::SIZE
-        && prim_ok
-        && raw_bytes(&Value::Number(1.5)) == (layout::TAG_NUMBER, 0, 1.5f64.to_bits())
-        && raw_bytes(&Value::Bool(true)) == (layout::TAG_BOOL, 1, 0)
-        && raw_bytes(&Value::Bool(false)) == (layout::TAG_BOOL, 0, 0)
-        && raw_bytes(&obj) == (layout::TAG_OBJECT, 0, 0x1234_5678_9abc_def0)
-        && raw_bytes(&Value::Undefined).0 == layout::TAG_UNDEFINED
-        && raw_bytes(&Value::Null).0 == layout::TAG_NULL
-        && raw_bytes(&Value::Empty).0 == layout::TAG_EMPTY;
-    raw_ok
-        && std::mem::size_of::<Value>() == layout::SIZE
-        && n.0 == layout::TAG_NUMBER
-        && n.2 == 1.5f64.to_bits()
-        && t.0 == layout::TAG_BOOL
-        && t.1 == 1
-        && f.1 == 0
-        && handle == (layout::TAG_OBJECT, 0x9abc_def0, 0x1234_5678)
-        && bytes(&Value::Undefined).0 == layout::TAG_UNDEFINED
-        && bytes(&Value::Null).0 == layout::TAG_NULL
-        && bytes(&Value::Empty).0 == layout::TAG_EMPTY
-        && bytes(&Value::String(JsStr::from(
-            "a string that is not stored inline",
-        )))
-        .0 == layout::TAG_STRING
+    let obj = RawValue::Object(ObjRef::from_bits(0x0000_1234_9abc_def0));
+    let s = RawValue::String(PrimRef::from_index(0xdead_beef));
+    std::mem::size_of::<RawValue>() == raw_layout::SIZE
+        && in_memory(obj) == obj.bits()
+        && obj.bits() == (raw_layout::TAG_OBJECT << raw_layout::TAG_SHIFT) | 0x1234_9abc_def0
+        && s.bits() == (raw_layout::TAG_STRING << raw_layout::TAG_SHIFT) | 0xdead_beef
+        && RawValue::Number(1.5).bits() == 1.5f64.to_bits()
+        && RawValue::Number(f64::NAN).bits() == raw_layout::CANONICAL_NAN
+        && RawValue::Bool(true).bits() == raw_layout::TRUE
+        && RawValue::Bool(false).bits() == raw_layout::FALSE
+        && RawValue::Undefined.bits() == raw_layout::UNDEFINED
+        && RawValue::Null.bits() == raw_layout::NULL
+        && RawValue::Empty.bits() == raw_layout::EMPTY
+        // Machine NaNs (x86's default NaN, Rust's) stay doubles.
+        && 0xFFF8_0000_0000_0000 < raw_layout::FIRST_TAGGED
+        && f64::NAN.to_bits() < raw_layout::FIRST_TAGGED
 }
 
 /// Everything compiled code needs to read objects in place: the VM's
@@ -1379,10 +1301,9 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
     // SAFETY: as documented. A handle the VM handed out has an index below
     // the cell count, which is the length of the flag array.
     unsafe {
-        let RawValue::Object(r) = &*obj else {
+        let Some(r) = (*obj).as_object() else {
             return;
         };
-        let r = *r;
         let stored = *(*ctx).acc;
         if stored.prim().is_some() {
             (*(*ctx).vm).jit_escape(&stored);
@@ -1397,11 +1318,9 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
         if f & o.l.barrier_mask != o.l.barrier_value {
             return;
         }
-        let needed = match stored {
-            RawValue::Object(v) => {
-                flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0
-            }
-            v => v.prim().is_some(),
+        let needed = match stored.as_object() {
+            Some(v) => flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0,
+            None => stored.prim().is_some(),
         };
         if needed {
             with_vm_light(ctx, |vm| {
@@ -1465,13 +1384,13 @@ impl Raw<'_> {
     /// `v` must point to a valid value.
     unsafe fn value_object(&self, v: *const RawValue) -> Option<*mut u8> {
         // SAFETY: as documented.
-        match unsafe { &*v } {
-            RawValue::Object(r) => {
+        match unsafe { (*v).as_object() } {
+            Some(r) => {
                 let bits = r.to_bits();
                 // SAFETY: a value holds a handle the VM handed out.
                 unsafe { self.object(bits as u32, (bits >> 32) as u32) }
             }
-            _ => None,
+            None => None,
         }
     }
 
@@ -1629,7 +1548,7 @@ impl Raw<'_> {
                 // only the object's slot vector, never the cell array, so
                 // `obj` stays valid; no reference into the heap is live
                 // during the call.
-                let RawValue::Object(r) = *value else {
+                let Some(r) = (*value).as_object() else {
                     return false;
                 };
                 with_vm_light(ctx, |vm| {
@@ -1688,13 +1607,9 @@ fn receiver_ok(k: u8, head: u64) -> bool {
 
 /// The array index held by `v`, if it is a Number holding one.
 fn index_of(v: &RawValue) -> Option<usize> {
-    match *v {
-        RawValue::Number(n) => {
-            let i = n as usize;
-            (i as f64 == n).then_some(i)
-        }
-        _ => None,
-    }
+    let n = v.as_number()?;
+    let i = n as usize;
+    (i as f64 == n).then_some(i)
 }
 
 /// `GetNamed` fast path through the instruction's site (own data

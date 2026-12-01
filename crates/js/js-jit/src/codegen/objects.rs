@@ -28,7 +28,7 @@ use cranelift_codegen::ir::{Block, InstBuilder, Value as V, types};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::{CELL_OBJECT, NAMED_SHAPED, SLOT_DATA};
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{PTR, Tx, mem};
 use crate::rt::ObjLayout;
@@ -60,13 +60,10 @@ impl Tx<'_, '_> {
         slow: Block,
         stored: Option<V>,
     ) -> V {
-        let is_obj = self.tag_is(a, L::TAG_OBJECT);
+        let is_obj = self.has_tag(a, L::TAG_OBJECT);
         self.guard(is_obj, slow);
-        let index = self.b.ins().load(types::I32, mem(), a, L::OBJECT_OFFSET);
-        let generation = self
-            .b
-            .ins()
-            .load(types::I32, mem(), a, L::OBJECT_OFFSET + 4);
+        let index = self.object_index(a);
+        let generation = self.object_generation(a);
         self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, stored)
     }
 
@@ -120,9 +117,9 @@ impl Tx<'_, '_> {
                 .b
                 .ins()
                 .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
-            let is_obj = self.tag_is(sv, L::TAG_OBJECT);
-            let si = self.b.ins().load(types::I32, mem(), sv, L::OBJECT_OFFSET);
-            let si = self.b.ins().uextend(types::I64, si);
+            let sw = self.word(sv);
+            let is_obj = self.w_has_tag(sw, L::TAG_OBJECT);
+            let si = self.b.ins().band_imm_s(sw, 0xFFFF_FFFF);
             let zero = self.b.ins().iconst(types::I64, 0);
             let si = self.b.ins().select(is_obj, si, zero);
             let sa = self.b.ins().iadd(flags, si);
@@ -132,8 +129,7 @@ impl Tx<'_, '_> {
             let young_obj = self.b.ins().band(is_obj, young);
             // Strings, symbols and BigInts in raw storage: the next minor
             // collection must trace the cell to find their table entries.
-            let st = self.tag(sv);
-            let prim = self.is_rc(st);
+            let prim = self.w_is_prim(sw);
             let dirty_value = self.b.ins().bor(young_obj, prim);
             let dirty = self.b.ins().band(needs, dirty_value);
             let clean = self.b.ins().icmp_imm_s(IntCC::Equal, dirty, 0);

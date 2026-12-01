@@ -22,7 +22,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, JumpTableData, Value as V, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
-use oxide_js_vm::value::layout as L;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
@@ -249,7 +249,7 @@ impl<'a> Tx<'a, '_> {
             for r in loads {
                 let a = self.reg_addr(r);
                 let fail = self.cold_block();
-                let is_num = self.tag_is(a, L::TAG_NUMBER);
+                let is_num = self.is_number(a);
                 self.guard(is_num, fail);
                 let f = self.number(a);
                 let rep = self.plan().rep[r as usize];
@@ -470,7 +470,7 @@ impl<'a> Tx<'a, '_> {
     /// number type; deopt at `pc`).
     fn mem_num(&mut self, a: V, ty: Ty, pc: usize) -> Num {
         if !ty.is_num() {
-            let is_num = self.tag_is(a, L::TAG_NUMBER);
+            let is_num = self.is_number(a);
             self.guard_deopt(is_num, pc);
         }
         let f = self.number(a);
@@ -597,7 +597,9 @@ impl<'a> Tx<'a, '_> {
             Acc::Mem => match self.plan().acc_in[pc] {
                 Ty::Bool => {
                     let a = self.acc_addr();
-                    let v = self.b.ins().uload8(types::I32, mem(), a, L::BOOL_OFFSET);
+                    // A Boolean's value is bit 0 of its word.
+                    let v = self.b.ins().uload8(types::I32, mem(), a, 0);
+                    let v = self.b.ins().band_imm_s(v, 1);
                     Some(self.b.ins().icmp_imm_s(IntCC::NotEqual, v, 0))
                 }
                 Ty::I32 | Ty::F64 => {
@@ -850,12 +852,21 @@ impl<'a> Tx<'a, '_> {
             MathOp::Floor => self.b.ins().floor(x),
             MathOp::Ceil => self.b.ins().ceil(x),
             MathOp::Trunc => self.b.ins().trunc(x),
-            MathOp::Min => self.b.ins().fmin(x, y),
-            MathOp::Max => self.b.ins().fmax(x, y),
+            // A NaN from `fmin` / `fmax` may combine the operands' bits.
+            MathOp::Min => {
+                let r = self.b.ins().fmin(x, y);
+                self.canonical_nan(r)
+            }
+            MathOp::Max => {
+                let r = self.b.ins().fmax(x, y);
+                self.canonical_nan(r)
+            }
             _ => {
                 let opc = self.iconst32(op as i64);
-                self.call(self.sig_math, self.helpers.math, &[opc, x, y])
-                    .expect("math returns a value")
+                let r = self
+                    .call(self.sig_math, self.helpers.math, &[opc, x, y])
+                    .expect("math returns a value");
+                self.canonical_nan(r)
             }
         };
         self.set_acc_num(Num { v: r, int: false });
@@ -987,7 +998,7 @@ impl<'a> Tx<'a, '_> {
         let Some(va) = self.named_slot(&o, pc, obj, ic, site_addr, d) else {
             return false;
         };
-        let is_num = self.tag_is(va, L::TAG_NUMBER);
+        let is_num = self.is_number(va);
         self.guard(is_num, d);
         let f = self.number(va);
         self.set_acc_num(Num { v: f, int: false });
@@ -1216,10 +1227,13 @@ impl<'a> Tx<'a, '_> {
                     continue;
                 }
                 let f = if ty == types::F64 {
-                    self.b.ins().load(types::F64, raw(), addr, 0)
+                    // A NaN's payload could look like a tagged word.
+                    let x = self.b.ins().load(types::F64, raw(), addr, 0);
+                    self.canonical_nan(x)
                 } else if ty == types::F32 {
                     let x = self.b.ins().load(types::F32, raw(), addr, 0);
-                    self.b.ins().fpromote(types::F64, x)
+                    let x = self.b.ins().fpromote(types::F64, x);
+                    self.canonical_nan(x)
                 } else {
                     let x = match (ty.bits(), signed) {
                         (8, true) => self.b.ins().sload8(types::I32, raw(), addr, 0),

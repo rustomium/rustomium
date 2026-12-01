@@ -1,10 +1,10 @@
 //! ECMAScript language values ([§6.1](https://tc39.es/ecma262/#sec-ecmascript-language-types)).
 //!
-//! Representation: a Rust enum (16 bytes). NaN-boxing (spec §5 of the
-//! architecture document) is planned; the enum keeps the first interpreter
-//! simple and safe. Heap objects are referenced by [`ObjRef`] handles into
-//! the GC heap; strings, symbols and BigInts are immutable and
-//! reference-counted (they cannot form cycles).
+//! [`Value`] is the API representation: a Rust enum (16 bytes). Heap
+//! objects are referenced by [`ObjRef`] handles into the GC heap; strings,
+//! symbols and BigInts are immutable and reference-counted (they cannot
+//! form cycles). The VM's storage representation is [`RawValue`], a
+//! NaN-boxed 64-bit word (see [`raw_layout`]).
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -223,70 +223,220 @@ impl PrimRef {
     }
 }
 
-/// A value as the VM stores it in its registers, accumulator and frames
-/// (see `docs/design-optjit.md` §16): plain data without drop glue, laid
-/// out like [`Value`] (same tags; the same payloads for undefined, null,
-/// booleans, numbers, objects and the empty marker), with strings,
-/// symbols and BigInts referring to an entry of the VM's primitive table
-/// ([`PrimRef`], a `u32` at byte 4) instead of owning a reference count.
+/// A value as the VM stores it in its registers, accumulator, frames and
+/// heap storage (see `docs/design-optjit.md` §16): one NaN-boxed 64-bit
+/// word (layout in [`raw_layout`]), plain data without drop glue. Strings,
+/// symbols and BigInts refer to an entry of the VM's primitive table
+/// ([`PrimRef`]) instead of owning a reference count; objects hold their
+/// handle (slot index and 16-bit generation, see
+/// [`oxide_js_gc::MAX_GENERATION`]). A raw value never holds an address.
 /// Copying one copies bits; overwriting one releases nothing.
 ///
+/// [`RawValue::unpack`] gives the [`Raw`] view to match on; the functions
+/// and constants named like its variants build raw values.
 /// [`Vm::raw`](crate::Vm::raw) makes one from a `Value`,
 /// [`Vm::val`](crate::Vm::val) turns one back into a `Value`. A raw value
 /// stays valid in the VM's raw storage (which the GC traces) or, in a Rust
 /// local, until the next safepoint: code that keeps a value across
 /// anything that may run JavaScript or collect garbage decodes it first.
-/// It is `Copy` (a derived `Clone` of this enum matches on the variant
-/// instead of copying two words).
-#[derive(Clone, Copy, Default)]
-#[repr(u8)]
-pub enum RawValue {
+///
+/// Equality (`==` on `RawValue`) compares bits: it exists so that the
+/// constants can be used as patterns, and is not any JavaScript equality.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct RawValue(u64);
+
+/// The unpacked view of a [`RawValue`].
+#[derive(Clone, Copy, Debug)]
+pub enum Raw {
     /// `undefined`.
-    #[default]
-    Undefined = layout::TAG_UNDEFINED,
+    Undefined,
     /// `null`.
-    Null = layout::TAG_NULL,
+    Null,
     /// A Boolean.
-    Bool(bool) = layout::TAG_BOOL,
+    Bool(bool),
     /// A Number.
-    Number(f64) = layout::TAG_NUMBER,
+    Number(f64),
     /// A String.
-    String(PrimRef) = layout::TAG_STRING,
+    String(PrimRef),
     /// A Symbol.
-    Symbol(PrimRef) = layout::TAG_SYMBOL,
+    Symbol(PrimRef),
     /// A BigInt.
-    BigInt(PrimRef) = layout::TAG_BIGINT,
+    BigInt(PrimRef),
     /// An Object.
-    Object(ObjRef) = layout::TAG_OBJECT,
+    Object(ObjRef),
     /// The internal empty marker.
-    Empty = layout::TAG_EMPTY,
+    Empty,
 }
 
+impl Default for RawValue {
+    #[inline]
+    fn default() -> RawValue {
+        RawValue::Undefined
+    }
+}
+
+#[allow(non_upper_case_globals, non_snake_case)]
 impl RawValue {
+    /// `undefined`.
+    pub const Undefined: RawValue = RawValue(raw_layout::UNDEFINED);
+    /// `null`.
+    pub const Null: RawValue = RawValue(raw_layout::NULL);
+    /// The internal empty marker (TDZ, array holes).
+    pub const Empty: RawValue = RawValue(raw_layout::EMPTY);
+    /// `false`.
+    pub const FALSE: RawValue = RawValue(raw_layout::FALSE);
+    /// `true`.
+    pub const TRUE: RawValue = RawValue(raw_layout::TRUE);
+
+    /// A Boolean.
+    #[inline]
+    pub const fn Bool(b: bool) -> RawValue {
+        RawValue(raw_layout::FALSE | b as u64)
+    }
+
+    /// A Number (NaNs are canonicalized: a NaN's payload could otherwise
+    /// look like a tagged value).
+    #[inline]
+    pub fn Number(n: f64) -> RawValue {
+        if n.is_nan() {
+            RawValue(raw_layout::CANONICAL_NAN)
+        } else {
+            RawValue(n.to_bits())
+        }
+    }
+
+    /// A String.
+    #[inline]
+    pub const fn String(p: PrimRef) -> RawValue {
+        RawValue((raw_layout::TAG_STRING << raw_layout::TAG_SHIFT) | p.0 as u64)
+    }
+
+    /// A Symbol.
+    #[inline]
+    pub const fn Symbol(p: PrimRef) -> RawValue {
+        RawValue((raw_layout::TAG_SYMBOL << raw_layout::TAG_SHIFT) | p.0 as u64)
+    }
+
+    /// A BigInt.
+    #[inline]
+    pub const fn BigInt(p: PrimRef) -> RawValue {
+        RawValue((raw_layout::TAG_BIGINT << raw_layout::TAG_SHIFT) | p.0 as u64)
+    }
+
+    /// An Object.
+    #[inline]
+    pub fn Object(o: ObjRef) -> RawValue {
+        debug_assert!(o.0.generation() <= oxide_js_gc::MAX_GENERATION);
+        RawValue(
+            (raw_layout::TAG_OBJECT << raw_layout::TAG_SHIFT)
+                | (u64::from(o.0.generation() & 0xFFFF) << 32)
+                | u64::from(o.0.index()),
+        )
+    }
+
+    /// The bits.
+    #[inline]
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// The tag (the top 16 bits; below [`raw_layout::TAG_INT32`] for doubles).
+    #[inline]
+    const fn tag(self) -> u64 {
+        self.0 >> raw_layout::TAG_SHIFT
+    }
+
+    /// The unpacked view.
+    #[inline]
+    pub fn unpack(self) -> Raw {
+        if self.0 < raw_layout::FIRST_TAGGED {
+            return Raw::Number(f64::from_bits(self.0));
+        }
+        let low = self.0 as u32;
+        match self.tag() {
+            raw_layout::TAG_INT32 => Raw::Number(f64::from(low as i32)),
+            raw_layout::TAG_OBJECT => Raw::Object(ObjRef(Handle::from_parts(
+                low,
+                (self.0 >> 32) as u32 & 0xFFFF,
+            ))),
+            raw_layout::TAG_STRING => Raw::String(PrimRef(low)),
+            raw_layout::TAG_SYMBOL => Raw::Symbol(PrimRef(low)),
+            raw_layout::TAG_BIGINT => Raw::BigInt(PrimRef(low)),
+            _ => match self.0 {
+                raw_layout::UNDEFINED => Raw::Undefined,
+                raw_layout::NULL => Raw::Null,
+                raw_layout::FALSE => Raw::Bool(false),
+                raw_layout::TRUE => Raw::Bool(true),
+                _ => Raw::Empty,
+            },
+        }
+    }
+
     /// Whether this is `undefined`.
     #[inline]
     pub fn is_undefined(&self) -> bool {
-        matches!(self, RawValue::Undefined)
+        self.0 == raw_layout::UNDEFINED
     }
 
     /// Whether this is `null` or `undefined`.
     #[inline]
     pub fn is_nullish(&self) -> bool {
-        matches!(self, RawValue::Undefined | RawValue::Null)
+        self.0 & !1 == raw_layout::UNDEFINED
+    }
+
+    /// Whether this is the empty marker.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0 == raw_layout::EMPTY
+    }
+
+    /// Whether this is a Number.
+    #[inline]
+    pub fn is_number(&self) -> bool {
+        self.0 < raw_layout::END_NUMBER
+    }
+
+    /// The Number, if this is one.
+    #[inline]
+    pub fn as_number(&self) -> Option<f64> {
+        if self.0 < raw_layout::FIRST_TAGGED {
+            Some(f64::from_bits(self.0))
+        } else if self.tag() == raw_layout::TAG_INT32 {
+            Some(f64::from(self.0 as u32 as i32))
+        } else {
+            None
+        }
+    }
+
+    /// The Boolean, if this is one.
+    #[inline]
+    pub fn as_bool(&self) -> Option<bool> {
+        (self.0 & !1 == raw_layout::FALSE).then_some(self.0 & 1 != 0)
     }
 
     /// Whether this is an object.
     #[inline]
     pub fn is_object(&self) -> bool {
-        matches!(self, RawValue::Object(_))
+        self.tag() == raw_layout::TAG_OBJECT
+    }
+
+    /// Whether this is a string.
+    #[inline]
+    pub fn is_string(&self) -> bool {
+        self.tag() == raw_layout::TAG_STRING
     }
 
     /// The object handle, if this is an object.
     #[inline]
     pub fn as_object(&self) -> Option<ObjRef> {
-        match self {
-            RawValue::Object(o) => Some(*o),
-            _ => None,
+        if self.is_object() {
+            Some(ObjRef(Handle::from_parts(
+                self.0 as u32,
+                (self.0 >> 32) as u32 & 0xFFFF,
+            )))
+        } else {
+            None
         }
     }
 
@@ -308,30 +458,91 @@ impl RawValue {
     /// The primitive table entry this value refers to, if any.
     #[inline]
     pub fn prim(&self) -> Option<PrimRef> {
-        match self {
-            RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => Some(*p),
-            _ => None,
-        }
+        (self.0 >= raw_layout::FIRST_PRIM).then_some(PrimRef(self.0 as u32))
     }
 }
 
 impl fmt::Debug for RawValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RawValue::Undefined => f.write_str("undefined"),
-            RawValue::Null => f.write_str("null"),
-            RawValue::Bool(b) => write!(f, "{b}"),
-            RawValue::Number(n) => write!(f, "{n}"),
-            RawValue::String(p) => write!(f, "string#{}", p.0),
-            RawValue::Symbol(p) => write!(f, "symbol#{}", p.0),
-            RawValue::BigInt(p) => write!(f, "bigint#{}", p.0),
-            RawValue::Object(o) => write!(f, "{o:?}"),
-            RawValue::Empty => f.write_str("<empty>"),
+        match self.unpack() {
+            Raw::Undefined => f.write_str("undefined"),
+            Raw::Null => f.write_str("null"),
+            Raw::Bool(b) => write!(f, "{b}"),
+            Raw::Number(n) => write!(f, "{n}"),
+            Raw::String(p) => write!(f, "string#{}", p.0),
+            Raw::Symbol(p) => write!(f, "symbol#{}", p.0),
+            Raw::BigInt(p) => write!(f, "bigint#{}", p.0),
+            Raw::Object(o) => write!(f, "{o:?}"),
+            Raw::Empty => f.write_str("<empty>"),
         }
     }
 }
 
-/// The memory layout of [`Value`], shared with the baseline JIT.
+/// The layout of a [`RawValue`], shared with the JIT: a 64-bit word,
+/// NaN-boxed.
+///
+/// * A double is its own bits, below [`FIRST_TAGGED`]: every NaN the VM
+///   stores is [`CANONICAL_NAN`] (or, from machine arithmetic on such NaNs,
+///   a NaN with a zero payload, which is below `FIRST_TAGGED` too).
+/// * Every other value has a tag in its top 16 bits ([`TAG_SHIFT`]):
+///   [`TAG_INT32`] (an int32 Number in the low 32 bits; reserved: the VM
+///   does not produce them yet but decodes them), [`TAG_SPECIAL`]
+///   (`undefined`, `null`, `false`, `true` and the empty marker, told apart
+///   by the low bits: see the constants), [`TAG_OBJECT`] (the handle's slot
+///   index in the low 32 bits, its generation in bits 32..48),
+///   [`TAG_STRING`], [`TAG_SYMBOL`], [`TAG_BIGINT`] (a primitive table
+///   index in the low 32 bits). Words from [`FIRST_PRIM`] up are exactly
+///   the table references.
+pub mod raw_layout {
+    /// Size of a raw value in bytes.
+    pub const SIZE: usize = 8;
+    /// The shift of the tag.
+    pub const TAG_SHIFT: u32 = 48;
+    /// Tag of an int32 Number.
+    pub const TAG_INT32: u64 = 0xFFF9;
+    /// Tag of `undefined`, `null`, Booleans and the empty marker.
+    pub const TAG_SPECIAL: u64 = 0xFFFA;
+    /// Tag of an Object.
+    pub const TAG_OBJECT: u64 = 0xFFFB;
+    /// Tag of a String.
+    pub const TAG_STRING: u64 = 0xFFFC;
+    /// Tag of a Symbol.
+    pub const TAG_SYMBOL: u64 = 0xFFFD;
+    /// Tag of a BigInt.
+    pub const TAG_BIGINT: u64 = 0xFFFE;
+    /// The smallest tagged word: doubles are below.
+    pub const FIRST_TAGGED: u64 = TAG_INT32 << TAG_SHIFT;
+    /// Numbers (doubles and int32s) are below this.
+    pub const END_NUMBER: u64 = TAG_SPECIAL << TAG_SHIFT;
+    /// The smallest primitive table reference.
+    pub const FIRST_PRIM: u64 = TAG_STRING << TAG_SHIFT;
+    /// `undefined`.
+    pub const UNDEFINED: u64 = TAG_SPECIAL << TAG_SHIFT;
+    /// `null` (`undefined | 1`: nullish is `w & !1 == UNDEFINED`).
+    pub const NULL: u64 = UNDEFINED | 1;
+    /// `false` (a Boolean is `FALSE | b`).
+    pub const FALSE: u64 = UNDEFINED | 2;
+    /// `true`.
+    pub const TRUE: u64 = UNDEFINED | 3;
+    /// The empty marker.
+    pub const EMPTY: u64 = UNDEFINED | 4;
+    /// The empty string: every empty string is the primitive table's first
+    /// entry (so a string is truthy iff its word is not this one).
+    pub const EMPTY_STRING: u64 = FIRST_PRIM;
+    /// The NaN the VM stores.
+    pub const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
+    /// Offset of the low 32 bits (object slot index, primitive table
+    /// index, int32) on a little-endian machine.
+    pub const LOW_OFFSET: i32 = 0;
+    /// Offset of an object handle's generation (a `u16`).
+    pub const GENERATION_OFFSET: i32 = 4;
+
+    const _: () = assert!(std::mem::size_of::<super::RawValue>() == SIZE);
+    const _: () = assert!(cfg!(target_endian = "little"));
+}
+
+/// The memory layout of [`Value`] (compiled code works on [`RawValue`]s,
+/// see [`raw_layout`]).
 ///
 /// `Value` is `#[repr(u8)]`, so (by the primitive-representation rules for
 /// enums with fields) it is laid out as a `repr(C)` union of `repr(C)`
@@ -378,10 +589,6 @@ pub mod layout {
     const _: () = assert!(std::mem::size_of::<super::Value>() == SIZE);
     const _: () = assert!(std::mem::align_of::<super::Value>() == 8);
     const _: () = assert!(std::mem::size_of::<Option<super::Value>>() == SIZE);
-    const _: () = assert!(std::mem::size_of::<super::RawValue>() == SIZE);
-    const _: () = assert!(std::mem::align_of::<super::RawValue>() == 8);
-    /// Offset of a [`super::RawValue`]'s primitive table index (`u32`).
-    pub const PRIM_OFFSET: i32 = 4;
 }
 
 impl fmt::Debug for Value {

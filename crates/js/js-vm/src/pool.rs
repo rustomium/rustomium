@@ -156,7 +156,7 @@ pub(crate) fn touch_raws(values: &[crate::value::RawValue]) -> usize {
     values
         .iter()
         .step_by(4)
-        .map(|v| usize::from(matches!(v, crate::value::RawValue::String(_))))
+        .map(|v| usize::from(v.is_string()))
         .sum()
 }
 

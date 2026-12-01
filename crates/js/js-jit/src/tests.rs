@@ -1639,3 +1639,28 @@ fn opt_shape_checks_reused_and_invalidated() {
     );
     assert!(!r.is_empty());
 }
+
+#[test]
+fn nan_boxed_values() {
+    // NaNs with payloads (typed arrays, `Math.atanh(42)` from the C
+    // runtime) must stay Numbers; truthiness and equality of every kind
+    // without helpers; empty strings from anywhere are falsy.
+    let r = check_compiled(
+        "var f64 = new Float64Array(4), u32 = new Uint32Array(f64.buffer), \
+         f32 = new Float32Array(2), u32b = new Uint32Array(f32.buffer); \
+         u32[0] = 0xffffffff; u32[1] = 0xffffffff; u32[2] = 1; u32[3] = 0xfffc0000; \
+         u32b[0] = 0xffc00001; \
+         function kinds(a) { var r = []; for (var v of a) { \
+           r.push(typeof v, v ? 1 : 0, !v, v === v, v == null, v === undefined); } \
+           return r.join(); } \
+         function eqs(a) { var r = []; for (var x of a) for (var y of a) \
+           r.push(x === y ? 1 : 0, x == y ? 1 : 0); return r.join(''); } \
+         var o = {}, s = Symbol('s'); \
+         var vals = [f64[0], f64[1], f32[0], Math.atanh(42), Math.min(NaN, -1.25), \
+           0, -0, 1, '', 'a'.slice(1), String(''), 'ab', 'a' + 'b', true, false, \
+           null, undefined, o, {}, s, 10n, 0n, [] + '']; \
+         var out = ''; for (var i = 0; i < 3; i++) out = kinds(vals) + '|' + eqs(vals); \
+         out.length + ':' + out.slice(0, 120)",
+    );
+    assert!(r.starts_with("string "), "{r}");
+}

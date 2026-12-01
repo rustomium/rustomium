@@ -5,6 +5,7 @@
 //! semantics (and the same inline-cache fast paths) as the interpreter
 //! loop.
 
+use crate::value::Raw;
 use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo};
 
 use super::{Flow, Outcome, number_binary};
@@ -131,8 +132,7 @@ impl Vm {
                 }
             }
             Insn::JumpIfIntEq { reg, value, target } => {
-                if matches!(self.stack[rb + reg as usize], RawValue::Number(n) if n == f64::from(value))
-                {
+                if self.stack[rb + reg as usize].as_number() == Some(f64::from(value)) {
                     self.frames[fi].pc = target as usize;
                 }
             }
@@ -184,7 +184,7 @@ impl Vm {
                 self.acc = RawValue::Object(o);
             }
             Insn::DefineNamed { obj, ic, .. } => {
-                if let RawValue::Object(o) = self.stack[rb + obj as usize] {
+                if let Some(o) = self.stack[rb + obj as usize].as_object() {
                     let code = self.frames[fi].code.clone();
                     let v = self.acc_val();
                     if self.ic_define(&code.ics[ic as usize], o, &v) {
@@ -265,9 +265,7 @@ impl Vm {
     /// primitive `this`, the frame or native stack limits.
     #[inline]
     fn jit_push_compiled(&mut self, rb: usize, op: &JitCallOp) -> Option<i64> {
-        let RawValue::Object(o) = self.stack[rb + op.callee as usize] else {
-            return None;
-        };
+        let o = self.stack[rb + op.callee as usize].as_object()?;
         let ObjectKind::Function(fd) = &self.obj(o).kind else {
             return None;
         };
@@ -292,10 +290,11 @@ impl Vm {
             return None;
         }
         // OrdinaryCallBindThis without conversions.
-        let this = match &self.stack[rb + op.this as usize] {
-            t if code.kind == CodeKind::Arrow || code.strict => *t,
-            RawValue::Object(t) => RawValue::Object(*t),
-            RawValue::Undefined | RawValue::Null => {
+        let t = self.stack[rb + op.this as usize];
+        let this = match t.unpack() {
+            _ if code.kind == CodeKind::Arrow || code.strict => t,
+            Raw::Object(_) => t,
+            Raw::Undefined | Raw::Null => {
                 RawValue::Object(self.realms[fd.realm as usize].global_this)
             }
             _ => return None,
@@ -415,7 +414,7 @@ impl Vm {
     pub fn jit_push_inlined(&mut self, op: &JitCallOp, aliases: &[u32]) -> i64 {
         let fi = self.frames.len() - 1;
         let rb = self.frames[fi].regs;
-        let RawValue::Object(o) = self.stack[rb + op.callee as usize] else {
+        let Some(o) = self.stack[rb + op.callee as usize].as_object() else {
             let e = self.type_error("internal error: inlined callee is not a function");
             return self.jit_throw(e);
         };
@@ -423,13 +422,13 @@ impl Vm {
             let e = self.type_error("internal error: inlined callee is not a function");
             return self.jit_throw(e);
         };
-        let this = match &self.stack[rb + op.this as usize] {
-            t if fd.code.kind == CodeKind::Arrow || fd.code.strict => *t,
-            RawValue::Object(t) => RawValue::Object(*t),
-            RawValue::Undefined | RawValue::Null => {
+        let t = self.stack[rb + op.this as usize];
+        let this = match t.unpack() {
+            _ if fd.code.kind == CodeKind::Arrow || fd.code.strict => t,
+            Raw::Undefined | Raw::Null => {
                 RawValue::Object(self.realms[fd.realm as usize].global_this)
             }
-            t => *t,
+            _ => t,
         };
         self.frames[fi].pc = op.pc as usize + 1;
         self.jit_push_frame(rb, op, o, this);
@@ -674,17 +673,13 @@ impl Vm {
             ),
             _ => return false,
         };
-        if !matches!(l, RawValue::Number(_)) || !matches!(r, RawValue::Number(_)) {
+        if !l.is_number() || !r.is_number() {
             f.code
                 .jit
                 .note(pc as usize, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
         }
-        let complex = |v: &RawValue| {
-            matches!(
-                v,
-                RawValue::Object(_) | RawValue::Symbol(_) | RawValue::Empty
-            )
-        };
+        let complex =
+            |v: &RawValue| matches!(v.unpack(), Raw::Object(_) | Raw::Symbol(_) | Raw::Empty);
         if complex(l) || complex(r) || matches!(op, BinOp::In | BinOp::InstanceOf) {
             return false;
         }
@@ -769,12 +764,13 @@ impl Vm {
     }
 
     fn jit_get_keyed_in(&mut self, rb: usize, obj: u32) -> JsResult<Flow> {
-        if let (RawValue::Object(o), RawValue::Number(n)) =
-            (&self.stack[rb + obj as usize], &self.acc)
-        {
-            let i = *n as usize;
-            if i as f64 == *n {
-                let ob = self.obj(*o);
+        if let (Some(o), Some(n)) = (
+            self.stack[rb + obj as usize].as_object(),
+            self.acc.as_number(),
+        ) {
+            let i = n as usize;
+            if i as f64 == n {
+                let ob = self.obj(o);
                 if matches!(ob.kind, ObjectKind::Array { .. } | ObjectKind::Ordinary) {
                     if let Some(d) = ob.props.dense()
                         && let Some(&v) = d.get(i)
@@ -797,15 +793,13 @@ impl Vm {
     }
 
     fn jit_set_keyed_in(&mut self, fi: usize, rb: usize, obj: u32, key: u32) -> JsResult<Flow> {
-        if let (RawValue::Object(o), RawValue::Number(n)) = (
-            &self.stack[rb + obj as usize],
-            &self.stack[rb + key as usize],
+        if let (Some(o), Some(n)) = (
+            self.stack[rb + obj as usize].as_object(),
+            self.stack[rb + key as usize].as_number(),
         ) {
-            let o = *o;
-            let n = *n;
             let i = n as usize;
             if i as f64 == n {
-                if let RawValue::Number(x) = self.acc
+                if let Some(x) = self.acc.as_number()
                     && self.typed_set_fast(o, i, x)
                 {
                     return Ok(Flow::Next);
@@ -817,7 +811,7 @@ impl Vm {
                     && ob.extensible
                     && let Some(d) = ob.props.dense_mut()
                     && let Some(slot) = d.get_mut(i)
-                    && !matches!(slot, RawValue::Empty)
+                    && !slot.is_empty()
                 {
                     *slot = r;
                     return Ok(Flow::Next);
@@ -840,7 +834,7 @@ impl Vm {
         name: u32,
         site: &InlineCache,
     ) -> JsResult<Flow> {
-        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
+        if let Some(o) = &self.stack[rb + obj as usize].as_object() {
             let h = site.0[0].get();
             let ob = self.obj(*o);
             if ob.props.shape() == Some(ic::head_shape(h))
@@ -866,7 +860,7 @@ impl Vm {
         name: u32,
         site: &InlineCache,
     ) -> JsResult<Flow> {
-        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
+        if let Some(o) = &self.stack[rb + obj as usize].as_object() {
             let o = *o;
             let h = site.0[0].get();
             let ob = self.obj(o);

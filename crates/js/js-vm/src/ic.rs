@@ -68,6 +68,7 @@
 //! could shadow it) and the global object's dictionary was not compacted
 //! (`PropertyMap::dict_epoch`) or its shape did not change.
 
+use crate::value::Raw;
 use oxide_js_bytecode::code::InlineCache;
 
 use crate::object::{JsObject, ObjectKind};
@@ -348,16 +349,16 @@ impl Vm {
     pub(crate) fn ic_prim_load_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<Value> {
         let h = ic.0[0].get();
         match head_kind(h) {
-            kind::PRIM_LENGTH => match recv {
-                RawValue::String(p) => Some(Value::Number(self.shapes.prims.str(p).len() as f64)),
+            kind::PRIM_LENGTH => match recv.unpack() {
+                Raw::String(p) => Some(Value::Number(self.shapes.prims.str(p).len() as f64)),
                 _ => None,
             },
             kind::PRIM_DATA => {
                 let i = self.intrinsics();
-                let start = match recv {
-                    RawValue::String(_) => i.string_prototype,
-                    RawValue::Number(_) => i.number_prototype,
-                    RawValue::Bool(_) => i.boolean_prototype,
+                let start = match recv.unpack() {
+                    Raw::String(_) => i.string_prototype,
+                    Raw::Number(_) => i.number_prototype,
+                    Raw::Bool(_) => i.boolean_prototype,
                     _ => return None,
                 };
                 self.ic_prim_walk(ic, h, start)
@@ -455,7 +456,7 @@ impl Vm {
                 .slot_raw(head_slot(h))
                 .map(|r| LoadHit::Value(self.shapes.prims.val(&r))),
             kind::OWN_ACCESSOR => match ob.props.slot(head_slot(h))? {
-                RawSlot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
+                RawSlot::Accessor(p) => Some(LoadHit::Getter(p.getter())),
                 RawSlot::Data(_) => None,
             },
             kind::PROTO_DATA => {
@@ -466,7 +467,7 @@ impl Vm {
             kind::PROTO_ACCESSOR => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
                 match self.try_obj(holder)?.props.slot(head_slot(h))? {
-                    RawSlot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
+                    RawSlot::Accessor(p) => Some(LoadHit::Getter(p.getter())),
                     RawSlot::Data(_) => None,
                 }
             }
@@ -824,9 +825,9 @@ impl Vm {
         let r = &self.realms[realm as usize];
         let i = ic.0[2].get() as usize;
         match k {
-            kind::GLOBAL_LEX => match &r.global_lex_values.get(i)?.value {
-                crate::value::RawValue::Empty => None,
-                v => Some(self.shapes.prims.val(v)),
+            kind::GLOBAL_LEX => match r.global_lex_values.get(i)?.value {
+                RawValue::Empty => None,
+                v => Some(self.shapes.prims.val(&v)),
             },
             kind::GLOBAL_DICT => {
                 if ic.0[4].get() != r.global_lex_values.len() as u64 {

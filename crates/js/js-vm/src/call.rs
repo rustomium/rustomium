@@ -245,7 +245,7 @@ impl Vm {
                 _ => None,
             };
             if let Some(slot) = slot
-                && let Some(RawValue::Object(p)) = ob.props.slot_raw(slot)
+                && let Some(p) = ob.props.slot_raw(slot).and_then(|r| r.as_object())
             {
                 return Ok(p);
             }
@@ -991,7 +991,7 @@ impl Vm {
                 )
             } else {
                 let t = self.intrinsics().throw_type_error;
-                RawSlot::Accessor(Some(t), Some(t))
+                RawSlot::Accessor(crate::shape::AccessorPair::new(Some(t), Some(t)))
             };
             let mut obj = JsObject::new(Some(proto), kind);
             let mut slots = self.shapes.bufs.slots.take(3);

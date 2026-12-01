@@ -34,7 +34,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use oxide_js_bytecode::code::{
     BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, JitInfo, UnOp,
 };
-use oxide_js_vm::value::{RawValue, Value, layout as L};
+use oxide_js_vm::value::{RawValue, Value, raw_layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
 
@@ -651,7 +651,7 @@ pub(crate) fn translate(
     let block = tx.blocks[n];
     tx.b.switch_to_block(block);
     let acc = tx.acc_addr();
-    tx.store_tag(acc, L::TAG_UNDEFINED);
+    tx.store_tag(acc, L::UNDEFINED);
     tx.exit_return(n);
     tx.b.seal_all_blocks();
     tx.b.finalize(config);
@@ -734,27 +734,95 @@ impl Tx<'_, '_> {
         self.vm_ptr
     }
 
-    fn tag(&mut self, a: V) -> V {
-        self.b.ins().uload8(types::I32, mem(), a, L::TAG_OFFSET)
+    /// The word (all 64 bits) of the raw value at `a` (see
+    /// `oxide_js_vm::value::raw_layout`).
+    fn word(&mut self, a: V) -> V {
+        self.b.ins().load(types::I64, mem(), a, 0)
     }
 
-    fn tag_is(&mut self, a: V, tag: u8) -> V {
-        let t = self.tag(a);
-        self.b.ins().icmp_imm_s(IntCC::Equal, t, i64::from(tag))
+    /// The tag of word `w` (its top 16 bits; doubles have smaller ones).
+    fn tag_of(&mut self, w: V) -> V {
+        self.b.ins().ushr_imm_s(w, i64::from(L::TAG_SHIFT))
+    }
+
+    /// Whether word `w` has tag `tag` (one of the `raw_layout::TAG_*`).
+    fn w_has_tag(&mut self, w: V, tag: u64) -> V {
+        let t = self.tag_of(w);
+        self.b.ins().icmp_imm_s(IntCC::Equal, t, tag as i64)
+    }
+
+    /// Whether the value at `a` has tag `tag`.
+    fn has_tag(&mut self, a: V, tag: u64) -> V {
+        let w = self.word(a);
+        self.w_has_tag(w, tag)
+    }
+
+    /// Whether word `w` is exactly `bits` (`undefined`, `null`, the empty
+    /// marker, a Boolean).
+    fn w_is(&mut self, w: V, bits: u64) -> V {
+        self.b.ins().icmp_imm_s(IntCC::Equal, w, bits as i64)
+    }
+
+    /// Whether the value at `a` is exactly `bits`.
+    fn is_bits(&mut self, a: V, bits: u64) -> V {
+        let w = self.word(a);
+        self.w_is(w, bits)
+    }
+
+    /// Whether word `w` is a double (the VM produces no int32 words yet).
+    fn w_is_double(&mut self, w: V) -> V {
+        self.b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, w, L::FIRST_TAGGED as i64)
+    }
+
+    /// Whether the value at `a` is a Number (a double).
+    fn is_number(&mut self, a: V) -> V {
+        let w = self.word(a);
+        self.w_is_double(w)
+    }
+
+    /// Whether word `w` is `undefined` or `null`.
+    fn w_is_nullish(&mut self, w: V) -> V {
+        let x = self.b.ins().band_imm_s(w, !1);
+        self.b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, x, L::UNDEFINED as i64)
     }
 
     fn number(&mut self, a: V) -> V {
-        self.b.ins().load(types::F64, mem(), a, L::NUMBER_OFFSET)
+        self.b.ins().load(types::F64, mem(), a, 0)
     }
 
-    /// Whether a value with tag `t` owns a reference count.
-    fn is_rc(&mut self, t: V) -> V {
-        let x = self.b.ins().iadd_imm_s(t, -i64::from(L::FIRST_RC));
-        self.b.ins().icmp_imm_s(
-            IntCC::UnsignedLessThanOrEqual,
-            x,
-            i64::from(L::LAST_RC - L::FIRST_RC),
-        )
+    /// Whether word `w` refers to a primitive table entry (a string,
+    /// symbol or BigInt).
+    fn w_is_prim(&mut self, w: V) -> V {
+        self.b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, w, L::FIRST_PRIM as i64)
+    }
+
+    /// An object word from a handle's slot index and generation (`i32`s).
+    fn object_word(&mut self, index: V, generation: V) -> V {
+        let i = self.b.ins().uextend(types::I64, index);
+        let g = self.b.ins().uextend(types::I64, generation);
+        let g = self.b.ins().ishl_imm_s(g, 32);
+        let w = self.b.ins().bor(i, g);
+        self.b
+            .ins()
+            .bor_imm_s(w, (L::TAG_OBJECT << L::TAG_SHIFT) as i64)
+    }
+
+    /// The slot index (`i32`) of the object handle at `a`.
+    fn object_index(&mut self, a: V) -> V {
+        self.b.ins().load(types::I32, mem(), a, L::LOW_OFFSET)
+    }
+
+    /// The generation (`i32`) of the object handle at `a`.
+    fn object_generation(&mut self, a: V) -> V {
+        self.b
+            .ins()
+            .uload16(types::I32, mem(), a, L::GENERATION_OFFSET)
     }
 
     /// Continues in a new block after `cond ? then : else`.
@@ -764,17 +832,17 @@ impl Tx<'_, '_> {
         blk
     }
 
-    /// Stores the first word of a value (its tag, padding and any payload
-    /// in bytes 1..8) with one 8-byte store. Values are always written in
-    /// whole words: a narrow store followed by the 8-byte loads of
-    /// [`Tx::copy`] would defeat store-to-load forwarding.
+    /// Stores a value's word. Values are always written whole: a narrow
+    /// store followed by the 8-byte load of [`Tx::copy`] would defeat
+    /// store-to-load forwarding.
     fn store_word0(&mut self, a: V, word: V) {
-        self.b.ins().store(mem(), word, a, L::TAG_OFFSET);
+        self.b.ins().store(mem(), word, a, 0);
     }
 
-    /// Stores a tag-only value into raw storage.
-    fn store_tag(&mut self, a: V, tag: u8) {
-        let t = self.b.ins().iconst(types::I64, i64::from(tag));
+    /// Stores a constant word (`undefined`, `null`, the empty marker, ...)
+    /// into raw storage.
+    fn store_tag(&mut self, a: V, bits: u64) {
+        let t = self.b.ins().iconst(types::I64, bits as i64);
         self.store_word0(a, t);
     }
 
@@ -783,28 +851,34 @@ impl Tx<'_, '_> {
         self.store_number_raw(a, f);
     }
 
-    /// Stores a Number over a value that owns nothing.
+    /// Stores a Number. A double is its own word: the NaNs of machine
+    /// arithmetic on the VM's values have a zero payload, which is not a
+    /// tagged word (see `raw_layout`); doubles from elsewhere (typed array
+    /// loads) go through [`Tx::canonical_nan`] first.
     fn store_number_raw(&mut self, a: V, f: V) {
-        let t = self.b.ins().iconst(types::I64, i64::from(L::TAG_NUMBER));
-        self.store_word0(a, t);
-        self.b.ins().store(mem(), f, a, L::NUMBER_OFFSET);
+        self.b.ins().store(mem(), f, a, 0);
+    }
+
+    /// `f`, or the canonical NaN if `f` is a NaN (whose payload could look
+    /// like a tagged word).
+    pub(crate) fn canonical_nan(&mut self, f: V) -> V {
+        let nan = self.b.ins().fcmp(FloatCC::Unordered, f, f);
+        let c = self.b.ins().f64const(f64::NAN);
+        self.b.ins().select(nan, c, f)
     }
 
     /// Stores a Boolean (`b`: an `i8` 0 / 1) into raw storage.
     fn store_bool(&mut self, a: V, b: V, _known_plain: bool) {
         let w = self.b.ins().uextend(types::I64, b);
-        let w = self.b.ins().ishl_imm_s(w, 8 * i64::from(L::BOOL_OFFSET));
-        let w = self.b.ins().bor_imm_s(w, i64::from(L::TAG_BOOL));
+        let w = self.b.ins().bor_imm_s(w, L::FALSE as i64);
         self.store_word0(a, w);
     }
 
-    /// Copies the raw value at `src` to the raw storage at `dst` (two
-    /// words: raw values own nothing).
+    /// Copies the raw value at `src` to the raw storage at `dst` (one
+    /// word: raw values own nothing).
     fn copy(&mut self, dst: V, src: V) {
-        let w0 = self.b.ins().load(types::I64, mem(), src, 0);
-        let w1 = self.b.ins().load(types::I64, mem(), src, 8);
-        self.b.ins().store(mem(), w0, dst, 0);
-        self.b.ins().store(mem(), w1, dst, 8);
+        let w = self.b.ins().load(types::I64, mem(), src, 0);
+        self.b.ins().store(mem(), w, dst, 0);
     }
 
     /// Copies the accumulator to the raw storage at `dst`.
@@ -818,8 +892,8 @@ impl Tx<'_, '_> {
     /// [`Tx::prim_barrier`]): strings, symbols and BigInts are marked
     /// escaped in the primitive table by a helper.
     pub(crate) fn copy_raw_out(&mut self, dst: V, src: V) {
-        let t = self.tag(src);
-        let rc = self.is_rc(t);
+        let w = self.word(src);
+        let rc = self.w_is_prim(w);
         let slow = self.cold_block();
         let fast = self.b.create_block();
         let cont = self.b.create_block();
@@ -828,7 +902,7 @@ impl Tx<'_, '_> {
             let check = self.b.create_block();
             self.b.ins().brif(rc, check, &[], fast, &[]);
             self.b.switch_to_block(check);
-            let idx = self.b.ins().uload32(mem(), src, L::PRIM_OFFSET);
+            let idx = self.b.ins().band_imm_s(w, 0xFFFF_FFFF);
             let w = self.b.ins().ushr_imm_s(idx, 6);
             let vm = self.vm_addr();
             let off = i32::try_from(o.l.escaped).expect("small offset");
@@ -1018,52 +1092,57 @@ impl Tx<'_, '_> {
     /// ToBoolean of the accumulator as an `i32` 0 / 1.
     fn truthy_acc(&mut self) -> V {
         let a = self.acc_addr();
-        let t = self.tag(a);
+        let w = self.word(a);
         let done = self.b.create_block();
         let res = self.b.append_block_param(done, types::I32);
-        let is_bool = self.b.create_block();
-        let not_bool = self.b.create_block();
         let is_num = self.b.create_block();
         let not_num = self.b.create_block();
-        let not_nullish = self.b.create_block();
+        let is_special = self.b.create_block();
+        let not_special = self.b.create_block();
         let is_obj = self.b.create_block();
         let slow = self.cold_block();
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_BOOL));
-        self.b.ins().brif(c, is_bool, &[], not_bool, &[]);
-        self.b.switch_to_block(is_bool);
-        let v = self.b.ins().uload8(types::I32, mem(), a, L::BOOL_OFFSET);
-        self.b.ins().jump(done, &[BlockArg::Value(v)]);
-        self.b.switch_to_block(not_bool);
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_NUMBER));
+        let c = self.w_is_double(w);
         self.b.ins().brif(c, is_num, &[], not_num, &[]);
         self.b.switch_to_block(is_num);
-        let f = self.number(a);
+        let f = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
         let zero = self.b.ins().f64const(0.0);
         let nz = self.b.ins().fcmp(FloatCC::OrderedNotEqual, f, zero);
         let v = self.b.ins().uextend(types::I32, nz);
         self.b.ins().jump(done, &[BlockArg::Value(v)]);
         self.b.switch_to_block(not_num);
-        // undefined = 0, null = 1.
+        let t = self.tag_of(w);
         let c = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
-        let zero = self.iconst32(0);
-        self.b
-            .ins()
-            .brif(c, done, &[BlockArg::Value(zero)], not_nullish, &[]);
-        self.b.switch_to_block(not_nullish);
+            .icmp_imm_s(IntCC::Equal, t, L::TAG_SPECIAL as i64);
+        self.b.ins().brif(c, is_special, &[], not_special, &[]);
+        // undefined, null, false, true, empty: only `true` is truthy.
+        self.b.switch_to_block(is_special);
+        let c = self.w_is(w, L::TRUE);
+        let v = self.b.ins().uextend(types::I32, c);
+        self.b.ins().jump(done, &[BlockArg::Value(v)]);
+        self.b.switch_to_block(not_special);
         let c = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_OBJECT));
-        self.b.ins().brif(c, is_obj, &[], slow, &[]);
+            .icmp_imm_s(IntCC::Equal, t, L::TAG_OBJECT as i64);
+        let not_obj = self.b.create_block();
+        self.b.ins().brif(c, is_obj, &[], not_obj, &[]);
+        // A string: truthy unless it is the empty string's entry.
+        self.b.switch_to_block(not_obj);
+        let s = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, t, L::TAG_STRING as i64);
+        let is_str = self.b.create_block();
+        self.b.ins().brif(s, is_str, &[], slow, &[]);
+        self.b.switch_to_block(is_str);
+        let c = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, w, L::EMPTY_STRING as i64);
+        let v = self.b.ins().uextend(types::I32, c);
+        self.b.ins().jump(done, &[BlockArg::Value(v)]);
         self.b.switch_to_block(is_obj);
         let dda = self.html_dda_used();
         let one = self.iconst32(1);
@@ -1090,76 +1169,110 @@ impl Tx<'_, '_> {
         let strict = matches!(op, BinOp::StrictEq | BinOp::StrictNotEq);
         let yes = self.b.ins().iconst(types::I8, i64::from(!neg));
         let no = self.b.ins().iconst(types::I8, i64::from(neg));
-        let tl = self.tag(la);
-        let tr = self.tag(ra);
-        let same_b = self.b.create_block();
-        let diff_b = self.b.create_block();
-        let same = self.b.ins().icmp(IntCC::Equal, tl, tr);
-        self.b.ins().brif(same, same_b, &[], diff_b, &[]);
+        let wl = self.word(la);
+        let wr = self.word(ra);
+        let nl = self.w_is_nullish(wl);
+        let nr = self.w_is_nullish(wr);
+        // A double against anything else (not both are doubles here):
+        // unequal to `undefined` / `null` and for `===`, else converted by
+        // the VM.
+        let dl = self.w_is_double(wl);
+        let dr = self.w_is_double(wr);
+        let any_d = self.b.ins().bor(dl, dr);
+        let one_double = self.b.create_block();
+        let no_double = self.b.create_block();
+        self.b.ins().brif(any_d, one_double, &[], no_double, &[]);
+        self.b.switch_to_block(one_double);
+        if strict {
+            self.b.ins().jump(done, &[BlockArg::Value(no)]);
+        } else {
+            let either = self.b.ins().bor(nl, nr);
+            self.b
+                .ins()
+                .brif(either, done, &[BlockArg::Value(no)], slow, &[]);
+        }
 
-        // Same type.
+        // The same word: the same value (`undefined`, `null`, a Boolean,
+        // the same object, the same primitive table entry).
+        self.b.switch_to_block(no_double);
+        let same_w = self.b.ins().icmp(IntCC::Equal, wl, wr);
+        let not_same = self.b.create_block();
+        self.b
+            .ins()
+            .brif(same_w, done, &[BlockArg::Value(yes)], not_same, &[]);
+        self.b.switch_to_block(not_same);
+        let either = self.b.ins().bor(nl, nr);
+        let nullish_b = self.b.create_block();
+        let other_b = self.b.create_block();
+        self.b.ins().brif(either, nullish_b, &[], other_b, &[]);
+
+        // `undefined` / `null` against a different word.
+        self.b.switch_to_block(nullish_b);
+        if strict {
+            self.b.ins().jump(done, &[BlockArg::Value(no)]);
+        } else {
+            // `undefined == null`; against anything else unequal, except
+            // for an `[[IsHTMLDDA]]` object (and the empty marker, which
+            // the VM sees).
+            let both = self.b.ins().band(nl, nr);
+            let d1 = self.b.create_block();
+            self.b
+                .ins()
+                .brif(both, done, &[BlockArg::Value(yes)], d1, &[]);
+            self.b.switch_to_block(d1);
+            let other = self.b.ins().select(nl, wr, wl);
+            let obj = self.w_has_tag(other, L::TAG_OBJECT);
+            let obj_b = self.b.create_block();
+            let d2 = self.b.create_block();
+            self.b.ins().brif(obj, obj_b, &[], d2, &[]);
+            self.b.switch_to_block(d2);
+            let e = self.w_is(other, L::EMPTY);
+            self.b
+                .ins()
+                .brif(e, slow, &[], done, &[BlockArg::Value(no)]);
+            self.b.switch_to_block(obj_b);
+            let dda = self.html_dda_used();
+            self.b
+                .ins()
+                .brif(dda, slow, &[], done, &[BlockArg::Value(no)]);
+        }
+
+        // Neither is `undefined` / `null` / a double, and the words differ.
+        self.b.switch_to_block(other_b);
+        let tl = self.tag_of(wl);
+        let tr = self.tag_of(wr);
+        let same_t = self.b.ins().icmp(IntCC::Equal, tl, tr);
+        let same_b = self.b.create_block();
+        if strict {
+            self.b
+                .ins()
+                .brif(same_t, same_b, &[], done, &[BlockArg::Value(no)]);
+        } else {
+            self.b.ins().brif(same_t, same_b, &[], slow, &[]);
+        }
         self.b.switch_to_block(same_b);
-        let not_nullish = self.b.create_block();
-        let c = self
+        // Strings and BigInts in different table entries may be equal.
+        let s = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tl, i64::from(L::TAG_NULL));
-        self.b
-            .ins()
-            .brif(c, done, &[BlockArg::Value(yes)], not_nullish, &[]);
-        self.b.switch_to_block(not_nullish);
-        let bool_b = self.b.create_block();
-        let not_bool = self.b.create_block();
-        let c = self
+            .icmp_imm_s(IntCC::Equal, tl, L::TAG_STRING as i64);
+        let big = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::Equal, tl, i64::from(L::TAG_BOOL));
-        self.b.ins().brif(c, bool_b, &[], not_bool, &[]);
-        self.b.switch_to_block(bool_b);
-        let x = self.b.ins().uload8(types::I32, mem(), la, L::BOOL_OFFSET);
-        let y = self.b.ins().uload8(types::I32, mem(), ra, L::BOOL_OFFSET);
-        let c = self.b.ins().icmp(IntCC::Equal, x, y);
-        self.eq_result(c, neg, done);
-        self.b.switch_to_block(not_bool);
-        let obj_b = self.b.create_block();
-        let not_obj = self.b.create_block();
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, tl, i64::from(L::TAG_OBJECT));
-        self.b.ins().brif(c, obj_b, &[], not_obj, &[]);
-        self.b.switch_to_block(obj_b);
-        // The same object: the same handle (index and generation).
-        let xi = self.b.ins().load(types::I32, mem(), la, L::OBJECT_OFFSET);
-        let yi = self.b.ins().load(types::I32, mem(), ra, L::OBJECT_OFFSET);
-        let xg = self
-            .b
-            .ins()
-            .load(types::I32, mem(), la, L::OBJECT_OFFSET + 4);
-        let yg = self
-            .b
-            .ins()
-            .load(types::I32, mem(), ra, L::OBJECT_OFFSET + 4);
-        let ci = self.b.ins().icmp(IntCC::Equal, xi, yi);
-        let cg = self.b.ins().icmp(IntCC::Equal, xg, yg);
-        let c = self.b.ins().band(ci, cg);
-        self.eq_result(c, neg, done);
-        self.b.switch_to_block(not_obj);
-        // Strings, symbols, BigInts (same-type loose equality is strict).
-        let rc_b = self.b.create_block();
-        let rc = self.is_rc(tl);
-        self.b.ins().brif(rc, rc_b, &[], slow, &[]);
-        self.b.switch_to_block(rc_b);
-        // The same primitive table entry: the same value (different
-        // entries may still hold equal strings or BigInts).
-        let xp = self.b.ins().load(types::I32, mem(), la, L::PRIM_OFFSET);
-        let yp = self.b.ins().load(types::I32, mem(), ra, L::PRIM_OFFSET);
-        let same_p = self.b.ins().icmp(IntCC::Equal, xp, yp);
+            .icmp_imm_s(IntCC::Equal, tl, L::TAG_BIGINT as i64);
+        let rc = self.b.ins().bor(s, big);
         let cmp_b = self.b.create_block();
-        let yes_now = self.b.ins().iconst(types::I8, i64::from(!neg));
+        let rest_b = self.b.create_block();
+        self.b.ins().brif(rc, cmp_b, &[], rest_b, &[]);
+        // Two different objects, symbols or Booleans are unequal; the empty
+        // marker goes to the VM.
+        self.b.switch_to_block(rest_b);
+        let el = self.w_is(wl, L::EMPTY);
+        let er = self.w_is(wr, L::EMPTY);
+        let e = self.b.ins().bor(el, er);
         self.b
             .ins()
-            .brif(same_p, done, &[BlockArg::Value(yes_now)], cmp_b, &[]);
+            .brif(e, slow, &[], done, &[BlockArg::Value(no)]);
         self.b.switch_to_block(cmp_b);
         let (sig, addr) = (self.sig_strict_eq, self.helpers.strict_eq);
         let ctx = self.ctx();
@@ -1168,54 +1281,6 @@ impl Tx<'_, '_> {
             .expect("strict_eq returns a value");
         let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
         self.eq_result(c, neg, done);
-
-        // Different types.
-        self.b.switch_to_block(diff_b);
-        if strict {
-            self.b.ins().jump(done, &[BlockArg::Value(no)]);
-            return;
-        }
-        let nl =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tl, i64::from(L::TAG_NULL));
-        let nr =
-            self.b
-                .ins()
-                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, tr, i64::from(L::TAG_NULL));
-        let both = self.b.ins().band(nl, nr);
-        let d1 = self.b.create_block();
-        self.b
-            .ins()
-            .brif(both, done, &[BlockArg::Value(yes)], d1, &[]);
-        self.b.switch_to_block(d1);
-        let either = self.b.ins().bor(nl, nr);
-        let d2 = self.b.create_block();
-        self.b.ins().brif(either, d2, &[], slow, &[]);
-        // `null` / `undefined` against another type: unequal, except for
-        // an `[[IsHTMLDDA]]` object.
-        self.b.switch_to_block(d2);
-        let other = self.b.ins().select(nl, tr, tl);
-        let obj2 = self.b.create_block();
-        let d3 = self.b.create_block();
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, other, i64::from(L::TAG_OBJECT));
-        self.b.ins().brif(c, obj2, &[], d3, &[]);
-        self.b.switch_to_block(d3);
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, other, i64::from(L::TAG_EMPTY));
-        self.b
-            .ins()
-            .brif(c, slow, &[], done, &[BlockArg::Value(no)]);
-        self.b.switch_to_block(obj2);
-        let dda = self.html_dda_used();
-        self.b
-            .ins()
-            .brif(dda, slow, &[], done, &[BlockArg::Value(no)]);
     }
 
     /// Jumps to `done` with equality result `c` (negated for `!=`, `!==`).
@@ -1246,9 +1311,9 @@ impl Tx<'_, '_> {
     fn emit(&mut self, pc: usize) {
         let insn = self.code.insns[pc];
         match insn {
-            Insn::LdaUndefined => self.load_tag(pc, L::TAG_UNDEFINED),
-            Insn::LdaNull => self.load_tag(pc, L::TAG_NULL),
-            Insn::LdaHole => self.load_tag(pc, L::TAG_EMPTY),
+            Insn::LdaUndefined => self.load_tag(pc, L::UNDEFINED),
+            Insn::LdaNull => self.load_tag(pc, L::NULL),
+            Insn::LdaHole => self.load_tag(pc, L::EMPTY),
             Insn::LdaTrue | Insn::LdaFalse => {
                 let a = self.acc_addr();
                 let v = self
@@ -1277,7 +1342,7 @@ impl Tx<'_, '_> {
             }
             Insn::ThrowIfHole(_) => {
                 let a = self.acc_addr();
-                let hole = self.tag_is(a, L::TAG_EMPTY);
+                let hole = self.is_bits(a, L::EMPTY);
                 let slow = self.cold_block();
                 let next = self.blocks[pc + 1];
                 self.b.ins().brif(hole, slow, &[], next, &[]);
@@ -1318,7 +1383,7 @@ impl Tx<'_, '_> {
                 self.next(pc);
                 self.b.switch_to_block(no);
                 let dst = self.acc_addr();
-                self.store_tag(dst, L::TAG_UNDEFINED);
+                self.store_tag(dst, L::UNDEFINED);
                 self.next(pc);
             }
             Insn::Jump(t) => {
@@ -1341,35 +1406,36 @@ impl Tx<'_, '_> {
             }
             Insn::JumpIfNullish(t) | Insn::JumpIfNotNullish(t) => {
                 let a = self.acc_addr();
-                let tag = self.tag(a);
-                let cc = if matches!(insn, Insn::JumpIfNullish(_)) {
-                    IntCC::UnsignedLessThanOrEqual
-                } else {
-                    IntCC::UnsignedGreaterThan
-                };
-                // undefined = 0, null = 1.
-                let c = self.b.ins().icmp_imm_s(cc, tag, i64::from(L::TAG_NULL));
+                let w = self.word(a);
+                let mut c = self.w_is_nullish(w);
+                if matches!(insn, Insn::JumpIfNotNullish(_)) {
+                    c = self.b.ins().bxor_imm_s(c, 1);
+                }
                 self.branch(pc, c, t as usize);
             }
             Insn::JumpIfUndefined(t)
             | Insn::JumpIfNotUndefined(t)
             | Insn::JumpIfObject(t)
             | Insn::JumpIfNotHole(t) => {
-                let (tag, eq) = match insn {
-                    Insn::JumpIfUndefined(_) => (L::TAG_UNDEFINED, true),
-                    Insn::JumpIfNotUndefined(_) => (L::TAG_UNDEFINED, false),
-                    Insn::JumpIfObject(_) => (L::TAG_OBJECT, true),
-                    _ => (L::TAG_EMPTY, false),
-                };
                 let a = self.acc_addr();
-                let t0 = self.tag(a);
-                let cc = if eq { IntCC::Equal } else { IntCC::NotEqual };
-                let c = self.b.ins().icmp_imm_s(cc, t0, i64::from(tag));
+                let w = self.word(a);
+                let c = match insn {
+                    Insn::JumpIfUndefined(_) => self.w_is(w, L::UNDEFINED),
+                    Insn::JumpIfNotUndefined(_) => {
+                        let c = self.w_is(w, L::UNDEFINED);
+                        self.b.ins().bxor_imm_s(c, 1)
+                    }
+                    Insn::JumpIfObject(_) => self.w_has_tag(w, L::TAG_OBJECT),
+                    _ => {
+                        let c = self.w_is(w, L::EMPTY);
+                        self.b.ins().bxor_imm_s(c, 1)
+                    }
+                };
                 self.branch(pc, c, t as usize);
             }
             Insn::JumpIfIntEq { reg, value, target } => {
                 let a = self.reg_addr(reg);
-                let is_num = self.tag_is(a, L::TAG_NUMBER);
+                let is_num = self.is_number(a);
                 let check = self.b.create_block();
                 let next = self.blocks[pc + 1];
                 self.b.ins().brif(is_num, check, &[], next, &[]);
@@ -1441,12 +1507,43 @@ impl Tx<'_, '_> {
         }
     }
 
+    /// The index into [`TYPEOF_NAMES`] (an `i64`) of the `typeof` of word
+    /// `w`, or a larger number for objects and the empty marker.
+    fn typeof_index(&mut self, w: V) -> V {
+        // Doubles: "number" (3). Specials: undefined 0, null 1, Booleans 2,
+        // the empty marker 4 -> out of range. Strings, symbols, BigInts:
+        // 4, 5, 6; objects: out of range.
+        let d = self.w_is_double(w);
+        let t = self.tag_of(w);
+        let special = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, t, L::TAG_SPECIAL as i64);
+        let low = self.b.ins().band_imm_s(w, 7);
+        // undefined 0 -> 0, null 1 -> 1, false 2 -> 2, true 3 -> 2,
+        // empty 4 -> 100.
+        let is_true = self.b.ins().icmp_imm_s(IntCC::Equal, low, 3);
+        let two = self.b.ins().iconst(types::I64, 2);
+        let s1 = self.b.ins().select(is_true, two, low);
+        let is_empty = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, low, 3);
+        let big = self.b.ins().iconst(types::I64, 100);
+        let s_idx = self.b.ins().select(is_empty, big, s1);
+        // Strings 0xFFFC -> 4 ... BigInts 0xFFFE -> 6; objects 0xFFFB -> 3
+        // must not pass: map them out of range.
+        let p = self.b.ins().iadd_imm_s(t, 4 - L::TAG_STRING as i64);
+        let is_prim = self.w_is_prim(w);
+        let p_idx = self.b.ins().select(is_prim, p, big);
+        let tagged = self.b.ins().select(special, s_idx, p_idx);
+        let three = self.b.ins().iconst(types::I64, 3);
+        self.b.ins().select(d, three, tagged)
+    }
+
     /// Address of entry `i` of the constant pool.
     fn pool_addr(&mut self, i: usize) -> V {
         self.b.ins().iconst(PTR, self.pool + (i * L::SIZE) as i64)
     }
 
-    fn load_tag(&mut self, pc: usize, tag: u8) {
+    fn load_tag(&mut self, pc: usize, tag: u64) {
         let a = self.acc_addr();
         self.store_tag(a, tag);
         self.next(pc);
@@ -1467,14 +1564,14 @@ impl Tx<'_, '_> {
         let slow = self.cold_block();
         // Operands: both must be Numbers.
         let la = self.reg_addr(lhs);
-        let mut ok = self.tag_is(la, L::TAG_NUMBER);
+        let mut ok = self.is_number(la);
         let ra = match rhs {
             Rhs::Acc => Some(self.acc_addr()),
             Rhs::Reg(r) => Some(self.reg_addr(r)),
             Rhs::Imm(_) => None,
         };
         if let Some(ra) = ra {
-            let c = self.tag_is(ra, L::TAG_NUMBER);
+            let c = self.is_number(ra);
             ok = self.b.ins().band(ok, c);
         }
         let fast = self.b.create_block();
@@ -1572,7 +1669,7 @@ impl Tx<'_, '_> {
         let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
         let xb = self.b.ins().fcvt_from_sint(types::F64, xi);
         let x_int = self.b.ins().fcmp(FloatCC::Equal, xb, x);
-        let x_bits = self.b.ins().load(types::I64, mem(), la, L::NUMBER_OFFSET);
+        let x_bits = self.word(la);
         let x_pos = self
             .b
             .ins()
@@ -1628,7 +1725,7 @@ impl Tx<'_, '_> {
         match op {
             UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Plus | UnOp::ToNumeric | UnOp::BitNot => {
                 let a = self.acc_addr();
-                let is_num = self.tag_is(a, L::TAG_NUMBER);
+                let is_num = self.is_number(a);
                 let fast = self.b.create_block();
                 let slow = self.cold_block();
                 self.b.ins().brif(is_num, fast, &[], slow, &[]);
@@ -1656,7 +1753,7 @@ impl Tx<'_, '_> {
                 };
                 if let Some(r) = r {
                     // The accumulator holds a Number: only the payload changes.
-                    self.b.ins().store(mem(), r, a, L::NUMBER_OFFSET);
+                    self.b.ins().store(mem(), r, a, 0);
                 }
                 self.next(pc);
                 self.b.switch_to_block(slow);
@@ -1671,7 +1768,8 @@ impl Tx<'_, '_> {
             }
             UnOp::TypeOf => {
                 let a = self.acc_addr();
-                let t = self.tag(a);
+                let w = self.word(a);
+                let t = self.typeof_index(w);
                 let prim =
                     self.b
                         .ins()
@@ -1680,8 +1778,7 @@ impl Tx<'_, '_> {
                 let slow = self.cold_block();
                 self.b.ins().brif(prim, fast, &[], slow, &[]);
                 self.b.switch_to_block(fast);
-                let t64 = self.b.ins().uextend(PTR, t);
-                let off = self.b.ins().imul_imm_s(t64, L::SIZE as i64);
+                let off = self.b.ins().imul_imm_s(t, L::SIZE as i64);
                 let base = self.pool_addr(self.code.consts.len());
                 let src = self.b.ins().iadd(base, off);
                 self.copy(a, src);
@@ -1693,19 +1790,17 @@ impl Tx<'_, '_> {
                 // Numbers, strings and symbols stay as they are (see the
                 // VM's `unary_op`).
                 let a = self.acc_addr();
-                let t = self.tag(a);
-                let n = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_NUMBER));
+                let w = self.word(a);
+                let n = self.w_is_double(w);
+                let t = self.tag_of(w);
                 let s = self
                     .b
                     .ins()
-                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_STRING));
+                    .icmp_imm_s(IntCC::Equal, t, L::TAG_STRING as i64);
                 let y = self
                     .b
                     .ins()
-                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_SYMBOL));
+                    .icmp_imm_s(IntCC::Equal, t, L::TAG_SYMBOL as i64);
                 let ns = self.b.ins().bor(n, s);
                 let keep = self.b.ins().bor(ns, y);
                 let fast = self.b.create_block();

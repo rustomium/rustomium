@@ -15,6 +15,7 @@
 //! very value, so a value shared by several VMs of one thread (each with
 //! its own table) is simply entered in each.
 
+use crate::value::Raw;
 use std::rc::Rc;
 
 use crate::bigint::BigInt;
@@ -103,8 +104,38 @@ impl std::fmt::Debug for Prims {
     }
 }
 
+/// The entry of the empty string: every empty string is entered there
+/// (pinned), so compiled code tests a string's truthiness by its index
+/// (`raw_layout::EMPTY_STRING`).
+pub(crate) const EMPTY_STRING: u32 = 0;
+
 impl Prims {
+    /// Enters the empty string at [`EMPTY_STRING`] (the first entry).
+    #[cold]
+    fn bootstrap(&mut self) {
+        debug_assert!(self.entries.is_empty());
+        let e = JsStr::from("");
+        e.set_gc_index(EMPTY_STRING + 1);
+        self.entries.push(Entry::Str(e));
+        self.sizes.push(0);
+        self.occupied.push(1);
+        self.pins.push(1);
+        self.live += 1;
+    }
+
+    /// The entry of the empty string.
+    #[inline]
+    fn empty_string(&mut self) -> PrimRef {
+        if self.entries.is_empty() {
+            self.bootstrap();
+        }
+        PrimRef(EMPTY_STRING)
+    }
+
     fn insert(&mut self, e: Entry) -> u32 {
+        if self.entries.is_empty() {
+            self.bootstrap();
+        }
         self.live += 1;
         self.added += 1;
         let size = match &e {
@@ -144,6 +175,9 @@ impl Prims {
 
     #[cold]
     fn enter_string(&mut self, s: &JsStr) -> PrimRef {
+        if s.is_empty() {
+            return self.empty_string();
+        }
         self.added_bytes += s.heap_bytes();
         let i = self.insert(Entry::Str(s.clone()));
         s.set_gc_index(i + 1);
@@ -159,6 +193,9 @@ impl Prims {
             && t.ptr_eq(&s)
         {
             return PrimRef(i - 1);
+        }
+        if s.is_empty() {
+            return self.empty_string();
         }
         self.added_bytes += s.heap_bytes();
         let i = self.insert_str(s);
@@ -271,23 +308,23 @@ impl Prims {
     /// The value `r` stands for.
     #[inline(always)]
     pub(crate) fn val(&self, r: &RawValue) -> Value {
-        match r {
-            RawValue::Undefined => Value::Undefined,
-            RawValue::Null => Value::Null,
-            RawValue::Bool(b) => Value::Bool(*b),
-            RawValue::Number(n) => Value::Number(*n),
-            RawValue::Object(o) => Value::Object(*o),
-            RawValue::Empty => Value::Empty,
+        match r.unpack() {
+            Raw::Undefined => Value::Undefined,
+            Raw::Null => Value::Null,
+            Raw::Bool(b) => Value::Bool(b),
+            Raw::Number(n) => Value::Number(n),
+            Raw::Object(o) => Value::Object(o),
+            Raw::Empty => Value::Empty,
             _ => self.val_prim(r),
         }
     }
 
     #[inline(never)]
     fn val_prim(&self, r: &RawValue) -> Value {
-        match r {
-            RawValue::String(p) => Value::String(self.str(*p).clone()),
-            RawValue::Symbol(p) => Value::Symbol(self.sym(*p).clone()),
-            RawValue::BigInt(p) => Value::BigInt(self.big(*p).clone()),
+        match r.unpack() {
+            Raw::String(p) => Value::String(self.str(p).clone()),
+            Raw::Symbol(p) => Value::Symbol(self.sym(p).clone()),
+            Raw::BigInt(p) => Value::BigInt(self.big(p).clone()),
             _ => unreachable!("plain value"),
         }
     }

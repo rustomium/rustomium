@@ -7,7 +7,7 @@ use crate::conv::same_value;
 use crate::heap::EnvKind;
 use crate::object::ObjectKind;
 use crate::shape::{Slot, attrs};
-use crate::value::{JsStr, ObjRef, PropertyKey, RawValue, Value};
+use crate::value::{JsStr, ObjRef, PropertyKey, Value};
 use crate::vm::{JsResult, Vm};
 
 /// A property descriptor ([§6.2.6](https://tc39.es/ecma262/#sec-property-descriptor-specification-type)).
@@ -1018,7 +1018,7 @@ impl Vm {
         let Some(d) = ob.props.dense() else {
             return false;
         };
-        if d.len() < len || d[..len].iter().any(|x| matches!(x, RawValue::Empty)) {
+        if d.len() < len || d[..len].iter().any(|x| x.is_empty()) {
             return false;
         }
         match &ob.kind {

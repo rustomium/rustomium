@@ -149,7 +149,7 @@ fn dense_elem(vm: &Vm, o: ObjRef, i: f64) -> Option<Value> {
         return None;
     }
     match d.get(idx)? {
-        oxide_js_vm::value::RawValue::Empty => None,
+        &oxide_js_vm::value::RawValue::Empty => None,
         v => Some(vm.val(v)),
     }
 }

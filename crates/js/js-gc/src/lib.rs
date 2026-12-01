@@ -19,7 +19,10 @@
 //!   [`PersistentRoots`] (long-lived embedder handles, e.g. DOM wrappers).
 //! * **Generations catch stale handles.** Freeing a slot bumps its
 //!   generation; using a stale handle is detected (and reported as a bug)
-//!   instead of silently aliasing a newer cell. In [`Heap::set_stress`]
+//!   instead of silently aliasing a newer cell. Generations never exceed
+//!   [`MAX_GENERATION`] (16 bits, so that a handle fits the payload of a
+//!   NaN-boxed value): a slot freed at that generation is retired (never
+//!   reused) instead of wrapping around. In [`Heap::set_stress`]
 //!   mode freed slots are never reused and the owner is told to collect at
 //!   every safepoint, which flushes out missing roots in tests.
 //! * **Non-moving mark-sweep** over the slot table with a free list. Weak
@@ -68,6 +71,9 @@ pub struct Handle {
     index: u32,
     generation: u32,
 }
+
+/// The largest generation a handle can have (see the module docs).
+pub const MAX_GENERATION: u32 = 0xFFFE;
 
 impl Handle {
     /// The slot index (useful as a hash key or for debugging).
@@ -1353,14 +1359,16 @@ impl<R> Sweep<'_, R> {
     where
         R: FnMut(T),
     {
-        let next = generation.wrapping_add(1);
+        let next = generation + 1;
         if let Slot::Occupied { value, .. } =
             std::mem::replace(slot, Slot::Free { generation: next })
         {
             (self.reclaim)(value);
         }
         self.flags[i] = 0;
-        if !self.stress {
+        // A slot past the last generation is retired: reusing it would
+        // wrap the generation around (see `MAX_GENERATION`).
+        if !self.stress && next <= MAX_GENERATION {
             self.free.push(i as u32);
         }
         if let Some(log) = &mut self.log {
@@ -1507,6 +1515,28 @@ mod tests {
         assert_eq!(d.index(), c.index());
         assert_ne!(d.generation(), c.generation());
         assert!(!heap.contains(c));
+    }
+
+    #[test]
+    fn slots_retire_at_the_last_generation() {
+        let mut heap = Heap::new();
+        let first = node(&mut heap, vec![]);
+        let mut last = first;
+        // Reuse one slot until its generation runs out.
+        for _ in 0..MAX_GENERATION {
+            heap.collect(|_| {});
+            last = node(&mut heap, vec![]);
+            assert_eq!(last.index(), first.index());
+        }
+        assert_eq!(last.generation(), MAX_GENERATION);
+        heap.collect(|_| {});
+        let next = node(&mut heap, vec![]);
+        assert_ne!(
+            next.index(),
+            first.index(),
+            "a retired slot is never reused"
+        );
+        assert!(next.generation() <= MAX_GENERATION);
     }
 
     #[test]
