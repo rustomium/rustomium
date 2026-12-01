@@ -149,8 +149,8 @@ fn dense_elem(vm: &Vm, o: ObjRef, i: f64) -> Option<Value> {
         return None;
     }
     match d.get(idx)? {
-        Value::Empty => None,
-        v => Some(v.clone()),
+        oxide_js_vm::value::RawValue::Empty => None,
+        v => Some(vm.val(v)),
     }
 }
 
@@ -456,31 +456,15 @@ fn concat(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 /// vector is equivalent to the generic `[[Get]]` / `[[Set]]` /
 /// `[[Delete]]` sequence. The array's `length` is updated to the vector's
 /// length afterwards.
-fn with_packed<T>(vm: &mut Vm, o: ObjRef, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
+fn with_packed<T>(
+    vm: &mut Vm,
+    o: ObjRef,
+    f: impl FnOnce(&mut oxide_js_vm::DenseElems<'_>) -> T,
+) -> Option<T> {
     if !no_proto_elements(vm, o) {
         return None;
     }
-    let ob = vm.obj_mut(o);
-    let ObjectKind::Array {
-        length,
-        length_writable: true,
-    } = ob.kind
-    else {
-        return None;
-    };
-    if !ob.extensible {
-        return None;
-    }
-    let d = ob.props.dense_mut()?;
-    if d.len() != length as usize {
-        return None;
-    }
-    let r = f(d);
-    let n = u32::try_from(d.len()).ok()?;
-    if let ObjectKind::Array { length, .. } = &mut ob.kind {
-        *length = n;
-    }
-    Some(r)
+    vm.with_packed_array(o, f)
 }
 
 /// Whether no object on `o`'s prototype chain can have indexed properties
@@ -1053,7 +1037,7 @@ fn pop(vm: &mut Vm, c: &CallCtx<'_>) -> R {
         set_len(vm, o, 0.0)?;
         return Ok(Value::Undefined);
     }
-    if let Some(Some(e)) = with_packed(vm, o, Vec::pop) {
+    if let Some(Some(e)) = with_packed(vm, o, |d| d.pop()) {
         return Ok(match e {
             Value::Empty => Value::Undefined,
             v => v,
@@ -1469,13 +1453,15 @@ fn splice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
         && let Some(removed) = with_packed(vm, o, |d| {
             let s = start as usize;
             let e = s + dc as usize;
-            d.splice(s..e, items.iter().cloned())
-                .collect::<Vec<Value>>()
+            d.splice(s..e, items)
         })
     {
         let n = removed.len() as u32;
         let ao = vm.obj_mut(a);
-        ao.props.elements = oxide_js_vm::shape::Elements::Dense(removed);
+        ao.props.elements = oxide_js_vm::shape::Elements::Dense(Vec::new());
+        let removed = vm.dense_elements(removed);
+        let ao = vm.obj_mut(a);
+        ao.props.elements = removed;
         if let ObjectKind::Array { length, .. } = &mut ao.kind {
             *length = n;
         }

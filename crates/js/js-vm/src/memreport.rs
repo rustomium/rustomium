@@ -311,8 +311,7 @@ impl Vm {
                     r.kinds.entry("env").or_default().add(bytes);
                 }
                 Cell::Object(o) => {
-                    // Named slots' strings: counted with the primitive table.
-                    o.props.for_each_element_value(|v| w.value(v));
+                    // Slot and element strings: counted with the primitive table.
                     o.props.for_each_dict_key(|s| w.string(s));
                     let mut bytes = o.props.heap_bytes()
                         + o.privates.capacity() * 48

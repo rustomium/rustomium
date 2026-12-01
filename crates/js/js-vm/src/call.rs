@@ -1001,7 +1001,12 @@ impl Vm {
                 callee,
             ]);
             obj.props = PropertyMap::from_shape(shape, slots);
-            obj.props.elements = crate::shape::Elements::Dense(args);
+            let mut raws = self.shapes.bufs.raws.take(args.len());
+            for v in &args {
+                raws.push(self.shapes.prims.raw_heap(v));
+            }
+            self.shapes.bufs.values.give(args);
+            obj.props.elements = crate::shape::Elements::Dense(raws);
             return self.alloc(obj);
         }
         let kind = match &map {

@@ -151,32 +151,12 @@ impl<E> VecPool<E> {
 /// Dead cells handled together by [`Bufs::defer`].
 const BATCH: usize = 32;
 
-/// Reads `values`, one per 64-byte cache line (see [`Bufs::defer`]).
-pub(crate) fn touch_values(values: &[crate::value::Value]) -> usize {
-    values
-        .iter()
-        .step_by(4)
-        .map(|v| usize::from(matches!(v, crate::value::Value::String(_))))
-        .sum()
-}
-
 /// Reads `values` (raw), one per 64-byte cache line.
 pub(crate) fn touch_raws(values: &[crate::value::RawValue]) -> usize {
     values
         .iter()
         .step_by(4)
         .map(|v| usize::from(matches!(v, crate::value::RawValue::String(_))))
-        .sum()
-}
-
-/// Reads the reference counts of the strings among `values`.
-pub(crate) fn touch_strings(values: &[crate::value::Value]) -> usize {
-    values
-        .iter()
-        .map(|v| match v {
-            crate::value::Value::String(s) => s.ref_count(),
-            _ => 0,
-        })
         .sum()
 }
 
@@ -288,12 +268,6 @@ impl Bufs {
                     EnvKind::Decl(d) => touch_raws(&d.slots),
                     _ => 0,
                 },
-            });
-        }
-        for c in &batch {
-            sum = sum.wrapping_add(match c {
-                Cell::Object(o) => o.props.touch_strings(),
-                Cell::Env(_) => 0,
             });
         }
         std::hint::black_box(sum);

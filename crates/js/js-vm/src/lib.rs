@@ -55,7 +55,7 @@ pub use object::{
 };
 pub use props::PropertyDescriptor;
 pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
-pub use vm::{ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
+pub use vm::{DenseElems, ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
 
 /// Maximum string length in code units.
 pub const MAX_STRING_LEN: usize = (1 << 30) - 25;

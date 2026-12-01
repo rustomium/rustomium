@@ -195,7 +195,6 @@ struct Tx<'a, 'b> {
     sig_exec: SigRef,
     sig_safepoint: SigRef,
     sig_truthy: SigRef,
-    sig_drop: SigRef,
     sig_assign: SigRef,
     sig_prop: SigRef,
     sig_strict_eq: SigRef,
@@ -510,7 +509,6 @@ pub(crate) fn translate(
     let sig_exec = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
     let sig_safepoint = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
     let sig_truthy = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
-    let sig_drop = b.import_signature(sig(cc, &[PTR], None));
     let sig_assign = b.import_signature(sig(cc, &[PTR, PTR, PTR], None));
     let sig_prop = b.import_signature(sig(
         cc,
@@ -587,7 +585,6 @@ pub(crate) fn translate(
         sig_exec,
         sig_safepoint,
         sig_truthy,
-        sig_drop,
         sig_assign,
         sig_prop,
         sig_strict_eq,
@@ -767,23 +764,6 @@ impl Tx<'_, '_> {
         blk
     }
 
-    /// Makes the owned value at `a` (an object slot, element or
-    /// environment slot: a `Value`) safe to overwrite bytewise. Raw storage
-    /// (registers, arguments, the accumulator, `this`: `RawValue`s) owns
-    /// nothing and needs no release.
-    fn release_owned(&mut self, a: V) {
-        let t = self.tag(a);
-        let rc = self.is_rc(t);
-        let slow = self.cold_block();
-        let cont = self.b.create_block();
-        self.b.ins().brif(rc, slow, &[], cont, &[]);
-        self.b.switch_to_block(slow);
-        let (sig, addr) = (self.sig_drop, self.helpers.drop);
-        self.call(sig, addr, &[a]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
-
     /// Stores the first word of a value (its tag, padding and any payload
     /// in bytes 1..8) with one 8-byte store. Values are always written in
     /// whole words: a narrow store followed by the 8-byte loads of
@@ -800,12 +780,6 @@ impl Tx<'_, '_> {
 
     /// Stores a Number into raw storage.
     fn store_number(&mut self, a: V, f: V) {
-        self.store_number_raw(a, f);
-    }
-
-    /// Stores a Number into owned storage (see [`Tx::release_owned`]).
-    fn store_number_owned(&mut self, a: V, f: V) {
-        self.release_owned(a);
         self.store_number_raw(a, f);
     }
 

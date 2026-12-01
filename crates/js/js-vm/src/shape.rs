@@ -380,10 +380,11 @@ enum Named {
 #[derive(Debug, Clone)]
 #[repr(u8)]
 pub enum Elements {
-    /// Plain data properties with default attributes; holes are `Value::Empty`.
-    Dense(Vec<Value>) = 0,
+    /// Plain data properties with default attributes (raw values, see
+    /// [`RawSlot`]); holes are `RawValue::Empty`.
+    Dense(Vec<RawValue>) = 0,
     /// Arbitrary attributes.
-    Sparse(BTreeMap<u32, (u8, Slot)>) = 1,
+    Sparse(BTreeMap<u32, (u8, RawSlot)>) = 1,
 }
 
 /// Property storage of an object.
@@ -420,8 +421,8 @@ impl PropertyMap {
             }
         };
         let elements = match &self.elements {
-            Elements::Dense(v) => v.capacity() * size_of::<Value>(),
-            Elements::Sparse(m) => m.len() * (size_of::<(u32, (u8, Slot))>() + 16),
+            Elements::Dense(v) => v.capacity() * size_of::<RawValue>(),
+            Elements::Sparse(m) => m.len() * (size_of::<(u32, (u8, RawSlot))>() + 16),
         };
         named + elements
     }
@@ -518,10 +519,10 @@ impl PropertyMap {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
                 Elements::Dense(v) => match v.get(*i as usize) {
-                    Some(Value::Empty) | None => None,
-                    Some(val) => Some((attrs::WEC, Slot::Data(val.clone()))),
+                    Some(RawValue::Empty) | None => None,
+                    Some(val) => Some((attrs::WEC, Slot::Data(shapes.prims.val(val)))),
                 },
-                Elements::Sparse(m) => m.get(i).cloned(),
+                Elements::Sparse(m) => m.get(i).map(|(a, s)| (*a, shapes.slot_val(s))),
             };
         }
         let (a, s) = self.get_named_raw(shapes, key)?;
@@ -533,7 +534,7 @@ impl PropertyMap {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
                 Elements::Dense(v) => match v.get(*i as usize) {
-                    Some(Value::Empty) | None => None,
+                    Some(RawValue::Empty) | None => None,
                     Some(_) => Some(attrs::WEC),
                 },
                 Elements::Sparse(m) => m.get(i).map(|(a, _)| *a),
@@ -582,7 +583,7 @@ impl PropertyMap {
     pub fn contains(&self, shapes: &Shapes, key: &PropertyKey) -> bool {
         if let PropertyKey::Index(i) = key {
             return match &self.elements {
-                Elements::Dense(v) => !matches!(v.get(*i as usize), Some(Value::Empty) | None),
+                Elements::Dense(v) => !matches!(v.get(*i as usize), Some(RawValue::Empty) | None),
                 Elements::Sparse(m) => m.contains_key(i),
             };
         }
@@ -596,8 +597,8 @@ impl PropertyMap {
         if let Elements::Dense(v) = &mut self.elements {
             let mut m = BTreeMap::new();
             for (i, val) in std::mem::take(v).into_iter().enumerate() {
-                if !matches!(val, Value::Empty) {
-                    m.insert(i as u32, (attrs::WEC, Slot::Data(val)));
+                if !matches!(val, RawValue::Empty) {
+                    m.insert(i as u32, (attrs::WEC, RawSlot::Data(val)));
                 }
             }
             self.elements = Elements::Sparse(m);
@@ -618,30 +619,36 @@ impl PropertyMap {
 
     /// Inserts or replaces an own property.
     pub fn set(&mut self, shapes: &mut Shapes, key: PropertyKey, a: u8, slot: Slot) {
+        let slot = shapes.raw_slot(slot);
         if let PropertyKey::Index(i) = key {
-            let dense_ok = a == attrs::WEC && matches!(slot, Slot::Data(_));
-            if let Elements::Dense(v) = &mut self.elements {
-                let i = i as usize;
-                if dense_ok && i <= v.len() + MAX_DENSE_GAP {
-                    let Slot::Data(val) = slot else {
-                        unreachable!()
-                    };
-                    if i >= v.len() {
-                        shapes.bufs.values.reserve(v, i + 1 - v.len());
-                        v.resize(i + 1, Value::Empty);
-                    }
-                    v[i] = val;
-                    return;
-                }
-                self.make_sparse_inner();
-            }
-            if let Elements::Sparse(m) = &mut self.elements {
-                m.insert(i, (a, slot));
-            }
+            self.set_index_raw(shapes, i, a, slot);
             return;
         }
-        let slot = shapes.raw_slot(slot);
         self.set_named_raw(shapes, key, a, slot);
+    }
+
+    /// Inserts or replaces an own index property (`slot`: valid storage,
+    /// escaped if it is a primitive table entry).
+    pub(crate) fn set_index_raw(&mut self, shapes: &mut Shapes, i: u32, a: u8, slot: RawSlot) {
+        let dense_ok = a == attrs::WEC && matches!(slot, RawSlot::Data(_));
+        if let Elements::Dense(v) = &mut self.elements {
+            let i = i as usize;
+            if dense_ok && i <= v.len() + MAX_DENSE_GAP {
+                let RawSlot::Data(val) = slot else {
+                    unreachable!()
+                };
+                if i >= v.len() {
+                    shapes.bufs.raws.reserve(v, i + 1 - v.len());
+                    v.resize(i + 1, RawValue::Empty);
+                }
+                v[i] = val;
+                return;
+            }
+            self.make_sparse_inner();
+        }
+        if let Elements::Sparse(m) = &mut self.elements {
+            m.insert(i, (a, slot));
+        }
     }
 
     /// Inserts or replaces an own named property (`slot`: valid storage,
@@ -698,22 +705,23 @@ impl PropertyMap {
     /// unchanged). Returns false if the property does not exist.
     pub fn set_value(&mut self, shapes: &mut Shapes, key: &PropertyKey, value: Value) -> bool {
         if let PropertyKey::Index(i) = key {
-            return match &mut self.elements {
-                Elements::Dense(v) => match v.get_mut(*i as usize) {
-                    Some(slot) if !matches!(slot, Value::Empty) => {
-                        *slot = value;
-                        true
-                    }
-                    _ => false,
-                },
-                Elements::Sparse(m) => match m.get_mut(i) {
-                    Some((_, s)) => {
-                        *s = Slot::Data(value);
-                        true
-                    }
-                    None => false,
-                },
+            let present = match &self.elements {
+                Elements::Dense(v) => !matches!(v.get(*i as usize), Some(RawValue::Empty) | None),
+                Elements::Sparse(m) => m.contains_key(i),
             };
+            if !present {
+                return false;
+            }
+            let r = shapes.prims.raw_heap(&value);
+            match &mut self.elements {
+                Elements::Dense(v) => v[*i as usize] = r,
+                Elements::Sparse(m) => {
+                    if let Some((_, s)) = m.get_mut(i) {
+                        *s = RawSlot::Data(r);
+                    }
+                }
+            }
+            return true;
         }
         let i = match &self.named {
             Named::Shaped { shape, .. } => shapes.find(*shape, key).map(|i| i as usize),
@@ -742,11 +750,11 @@ impl PropertyMap {
                     let i = *i as usize;
                     if i + 1 == v.len() {
                         v.pop();
-                        while matches!(v.last(), Some(Value::Empty)) {
+                        while matches!(v.last(), Some(RawValue::Empty)) {
                             v.pop();
                         }
                     } else if i < v.len() {
-                        v[i] = Value::Empty;
+                        v[i] = RawValue::Empty;
                     }
                 }
                 Elements::Sparse(m) => {
@@ -804,7 +812,7 @@ impl PropertyMap {
             Elements::Dense(v) => v
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| !matches!(x, Value::Empty))
+                .filter(|(_, x)| !matches!(x, RawValue::Empty))
                 .map(|(i, _)| PropertyKey::Index(i as u32))
                 .collect(),
             Elements::Sparse(m) => m.keys().map(|&i| PropertyKey::Index(i)).collect(),
@@ -831,33 +839,9 @@ impl PropertyMap {
             Named::Shaped { slots, .. } => slots.iter().for_each(|s| raw(t, s)),
             Named::Dict(d) => d.entries.iter().flatten().for_each(|(_, _, s)| raw(t, s)),
         }
-        self.for_each_element_value(|v| crate::heap::trace_value(v, t));
-    }
-
-    /// Visits every element value.
-    pub(crate) fn for_each_element_value(&self, mut f: impl FnMut(&Value)) {
-        fn slot(f: &mut impl FnMut(&Value), s: &Slot) {
-            match s {
-                Slot::Data(v) => f(v),
-                Slot::Accessor(g, s) => {
-                    if let Some(g) = g {
-                        f(&Value::Object(*g));
-                    }
-                    if let Some(s) = s {
-                        f(&Value::Object(*s));
-                    }
-                }
-            }
-        }
         match &self.elements {
-            Elements::Dense(v) => {
-                for x in v {
-                    if let Value::Object(_) = x {
-                        f(x);
-                    }
-                }
-            }
-            Elements::Sparse(m) => m.values().for_each(|(_, s)| slot(&mut f, s)),
+            Elements::Dense(v) => v.iter().for_each(|x| crate::heap::trace_raw_cell(x, t)),
+            Elements::Sparse(m) => m.values().for_each(|(_, s)| raw(t, s)),
         }
     }
 
@@ -876,7 +860,7 @@ impl PropertyMap {
         };
         named
             || match &self.elements {
-                Elements::Dense(v) => v.iter().any(|x| !matches!(x, Value::Empty)),
+                Elements::Dense(v) => v.iter().any(|x| !matches!(x, RawValue::Empty)),
                 Elements::Sparse(m) => m.values().any(|(a, _)| a & attrs::ENUMERABLE != 0),
             }
     }
@@ -967,17 +951,7 @@ impl PropertyMap {
             }
         }
         if let Elements::Dense(v) = &self.elements {
-            sum += crate::pool::touch_values(v);
-        }
-        sum
-    }
-
-    /// Reads the reference counts of the strings the map's buffers hold
-    /// (see `Bufs::defer`).
-    pub(crate) fn touch_strings(&self) -> usize {
-        let mut sum = 0;
-        if let Elements::Dense(v) = &self.elements {
-            sum += crate::pool::touch_strings(v);
+            sum += crate::pool::touch_raws(v);
         }
         sum
     }
@@ -990,7 +964,7 @@ impl PropertyMap {
             bufs.slots.give(std::mem::take(slots));
         }
         if let Elements::Dense(v) = &mut self.elements {
-            bufs.values.give(std::mem::take(v));
+            bufs.raws.give(std::mem::take(v));
         }
     }
 
@@ -1050,7 +1024,7 @@ impl PropertyMap {
     }
 
     /// Dense element vector, if dense.
-    pub fn dense(&self) -> Option<&Vec<Value>> {
+    pub fn dense(&self) -> Option<&Vec<RawValue>> {
         match &self.elements {
             Elements::Dense(v) => Some(v),
             Elements::Sparse(_) => None,
@@ -1058,7 +1032,7 @@ impl PropertyMap {
     }
 
     /// Mutable dense element vector, if dense.
-    pub fn dense_mut(&mut self) -> Option<&mut Vec<Value>> {
+    pub fn dense_mut(&mut self) -> Option<&mut Vec<RawValue>> {
         match &mut self.elements {
             Elements::Dense(v) => Some(v),
             Elements::Sparse(_) => None,

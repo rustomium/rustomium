@@ -197,6 +197,24 @@ fn gc_stress_primitives_in_heap() {
             )],
             "jit {jit}"
         );
+        // Named slots, dictionary entries and elements.
+        rt.eval_script(
+            "var o = { a: 'x' }, d = {}, arr = [], sp = [];
+             for (var i = 0; i < 30; i++) { o.a = 'a' + i; d['k' + i] = 'v' + i; arr.push('e' + i);
+                                           arr[i >> 1] = 'f' + i; sp[1000 + i * 1000] = 's' + i; }
+             delete d.k0; var cut = arr.splice(2, 3, 'p', 'q'); arr.pop(); arr.shift();
+             print(o.a, d.k29, arr.join(''), cut.join(), sp[30000], Object.keys(d).length);",
+            "t2.js",
+        )
+        .unwrap();
+        assert_eq!(
+            rt.take_printed(),
+            [concat!(
+                "a29 v29 f3pqf11f13f15f17f19f21f23f25f27f29e15e16e17e18e19e20e21e22e23e24e25e26e27e28 ",
+                "f5,f7,f9 s29 29"
+            )],
+            "jit {jit}"
+        );
     }
 }
 

@@ -389,11 +389,12 @@ impl Vm {
         {
             return -1;
         }
+        let r = self.shapes.prims.raw_heap(v);
         let ob = self.obj_mut_storing(o, v);
         let Some(d) = ob.props.dense_mut() else {
             return -1;
         };
-        d.push(v.clone());
+        d.push(r);
         let n = d.len() as u32;
         if let ObjectKind::Array { length, .. } = &mut ob.kind {
             *length = n;
@@ -776,10 +777,10 @@ impl Vm {
                 let ob = self.obj(*o);
                 if matches!(ob.kind, ObjectKind::Array { .. } | ObjectKind::Ordinary) {
                     if let Some(d) = ob.props.dense()
-                        && let Some(v) = d.get(i)
-                        && !matches!(v, Value::Empty)
+                        && let Some(&v) = d.get(i)
+                        && !matches!(v, RawValue::Empty)
                     {
-                        self.set_acc(&v.clone());
+                        self.acc = v;
                         return Ok(Flow::Next);
                     }
                 } else if let Some(v) = self.typed_get_fast(ob, i) {
@@ -809,16 +810,16 @@ impl Vm {
                 {
                     return Ok(Flow::Next);
                 }
-                let v = self.acc_val();
-                let ob = self.obj_mut(o);
-                if let ObjectKind::Array { length, .. } = ob.kind
+                let r = self.acc;
+                if let crate::heap::Cell::Object(ob) = self.cell_mut_storing_raw(o.0, &r)
+                    && let ObjectKind::Array { length, .. } = ob.kind
                     && i < length as usize
                     && ob.extensible
                     && let Some(d) = ob.props.dense_mut()
                     && let Some(slot) = d.get_mut(i)
-                    && !matches!(slot, Value::Empty)
+                    && !matches!(slot, RawValue::Empty)
                 {
-                    *slot = v;
+                    *slot = r;
                     return Ok(Flow::Next);
                 }
             }

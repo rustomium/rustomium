@@ -10,7 +10,7 @@ use std::rc::Rc;
 use oxide_js_regexp::{Flags, Regex};
 use oxide_js_vm::guard;
 use oxide_js_vm::object::RegExpData;
-use oxide_js_vm::shape::{Elements, Slot, attrs};
+use oxide_js_vm::shape::{Slot, attrs};
 use oxide_js_vm::{
     CallCtx, ErrorType, JsObject, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, RealmId, Value,
     Vm,
@@ -998,7 +998,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
                     Slot::Data(groups),
                 ],
             );
-            o.props.elements = Elements::Dense(values);
+            o.props.elements = vm.dense_elements(values);
             vm.alloc(o)
         }
         None => {

@@ -1251,7 +1251,7 @@ impl<'a> Tx<'a, '_> {
             self.guard(plain, miss);
             let e = self.dense_element(&o, ob, i, miss);
             let acc = self.acc_addr();
-            self.copy_in(acc, e);
+            self.copy(acc, e);
             let rep = self.o().acc;
             self.o_mut().acc = Acc::Mem;
             self.opt_goto(pc, pc + 1);
@@ -1372,10 +1372,10 @@ impl<'a> Tx<'a, '_> {
             if unboxed_acc {
                 let x = self.acc_num(pc);
                 let f = self.num_f64(x);
-                self.store_number_owned(e, f);
+                self.store_number_raw(e, f);
             } else {
                 let acc = self.acc_addr();
-                self.copy_out(e, acc);
+                self.copy_raw_out(e, acc);
             }
             self.opt_goto(pc, pc + 1);
             self.b.switch_to_block(miss);

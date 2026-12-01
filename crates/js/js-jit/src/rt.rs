@@ -18,11 +18,11 @@
 //!   code reloads them from the context after every helper call.
 //! * Compiled code only stores valid [`RawValue`] bit patterns into the
 //!   VM's raw storage (registers, arguments, the accumulator, `this`,
-//!   environment slots and named property slots; see
+//!   environment slots, property slots and elements; see
 //!   [`oxide_js_vm::value::layout`]), which owns nothing, and valid
-//!   [`Value`] bit patterns into owned storage (elements, global lexical
-//!   bindings), where it never overwrites a reference-counted value
-//!   bytewise: it calls [`h_drop`] / [`h_assign`] for those. Strings,
+//!   [`Value`] bit patterns into owned storage (global lexical bindings),
+//!   where it never overwrites a reference-counted value
+//!   bytewise: it calls [`h_assign`] for those. Strings,
 //!   symbols and BigInts move between the two through [`h_enter`] /
 //!   [`h_assign`] (the VM's primitive table). A string, symbol or BigInt
 //!   stored into raw heap storage is marked escaped ([`h_escape`],
@@ -106,8 +106,6 @@ pub(crate) struct Helpers {
     pub(crate) safepoint: i64,
     /// [`h_truthy`]: `(ctx) -> 0 / 1`.
     pub(crate) truthy: i64,
-    /// [`h_drop`]: `(value ptr)`.
-    pub(crate) drop: i64,
     /// [`h_enter`]: `(ctx, raw dst ptr, owned src ptr)`.
     pub(crate) enter: i64,
     /// [`h_finish`]: `(ctx, call site, depth, exit code) -> next pc or
@@ -179,7 +177,6 @@ impl Helpers {
             call: h_call as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
-            drop: h_drop as *const () as i64,
             enter: h_enter as *const () as i64,
             finish: h_finish as *const () as i64,
             assign: h_assign as *const () as i64,
@@ -806,15 +803,6 @@ extern "C" fn h_truthy(ctx: *mut Ctx) -> u32 {
     // VM is only read.
     let vm = unsafe { &*(*ctx).vm };
     u32::from(vm.jit_truthy_acc())
-}
-
-/// Drops the owned value at `p` (an object slot or element) and leaves
-/// `undefined` there, so compiled code can overwrite it bytewise.
-extern "C" fn h_drop(p: *mut Value) {
-    // SAFETY: compiled code passes a pointer to a valid owned value in the
-    // heap (see the module docs); nothing else references it during the
-    // call.
-    unsafe { *p = Value::Undefined };
 }
 
 /// Strict equality of two raw values (1 or 0); compiled code uses it for
@@ -1699,12 +1687,12 @@ impl Raw<'_> {
     /// # Safety
     ///
     /// As for [`Raw::kind`].
-    unsafe fn dense(&self, obj: *mut u8) -> Option<(*mut Value, usize)> {
+    unsafe fn dense(&self, obj: *mut u8) -> Option<(*mut RawValue, usize)> {
         let l = &self.o.l;
         // SAFETY: as documented.
         unsafe {
             let e = obj.add(l.elements);
-            (e.read() == ELEMENTS_DENSE).then(|| self.vec::<Value>(e.add(l.dense)))
+            (e.read() == ELEMENTS_DENSE).then(|| self.vec::<RawValue>(e.add(l.dense)))
         }
     }
 
@@ -1925,10 +1913,11 @@ extern "C" fn h_set_keyed_fast(
         let Some((ptr, len)) = raw.dense(ob) else {
             return 0;
         };
-        if i >= len || matches!(*ptr.add(i), Value::Empty) {
+        if i >= len || matches!(*ptr.add(i), RawValue::Empty) {
             return 0;
         }
-        *ptr.add(i) = raw_val(ctx, (*ctx).acc);
+        // Escaped and through the barrier (`write_barrier`).
+        *ptr.add(i) = *(*ctx).acc;
         1
     }
 }

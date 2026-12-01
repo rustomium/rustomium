@@ -25,6 +25,55 @@ pub enum Halt {
     Interrupted,
 }
 
+/// The dense elements of an Array, for the built-ins' packed fast paths
+/// (see [`Vm::with_packed_array`]); holes read as `Value::Empty`.
+#[derive(Debug)]
+pub struct DenseElems<'a> {
+    v: &'a mut Vec<RawValue>,
+    prims: &'a mut crate::prims::Prims,
+}
+
+impl DenseElems<'_> {
+    /// Number of elements.
+    pub fn len(&self) -> usize {
+        self.v.len()
+    }
+
+    /// Whether there are no elements.
+    pub fn is_empty(&self) -> bool {
+        self.v.is_empty()
+    }
+
+    /// Removes and returns the last element.
+    pub fn pop(&mut self) -> Option<Value> {
+        let r = self.v.pop()?;
+        Some(self.prims.val(&r))
+    }
+
+    /// Appends `values`.
+    pub fn extend_from_slice(&mut self, values: &[Value]) {
+        self.v.reserve(values.len());
+        for x in values {
+            let r = self.prims.raw_heap(x);
+            self.v.push(r);
+        }
+    }
+
+    /// Removes and returns element `i` (shifting the rest down).
+    pub fn remove(&mut self, i: usize) -> Value {
+        let r = self.v.remove(i);
+        self.prims.val(&r)
+    }
+
+    /// Replaces the elements in `range` by `items`; returns the removed
+    /// ones.
+    pub fn splice(&mut self, range: std::ops::Range<usize>, items: &[Value]) -> Vec<Value> {
+        let new: Vec<RawValue> = items.iter().map(|x| self.prims.raw_heap(x)).collect();
+        let removed: Vec<RawValue> = self.v.splice(range, new).collect();
+        removed.iter().map(|r| self.prims.val(r)).collect()
+    }
+}
+
 /// An abrupt completion propagating through Rust code.
 #[derive(Debug, Clone)]
 pub enum Throw {
@@ -1437,8 +1486,60 @@ impl Vm {
                 length_writable: true,
             },
         );
-        o.props.elements = crate::shape::Elements::Dense(values);
+        o.props.elements = self.dense_elements(values);
         self.alloc(o)
+    }
+
+    /// Runs `f` on the dense elements of Array `o` when they are packed
+    /// in the sense of the built-ins' fast paths: `o` is extensible with a
+    /// writable `length` equal to the number of dense elements. Afterwards
+    /// `length` is set to the new number of elements. `None` (nothing run)
+    /// otherwise. The caller checks that no prototype has elements.
+    pub fn with_packed_array<T>(
+        &mut self,
+        o: ObjRef,
+        f: impl FnOnce(&mut DenseElems<'_>) -> T,
+    ) -> Option<T> {
+        let Vm { heap, shapes, .. } = self;
+        // `get_mut`: the write barrier (stored values may be young objects
+        // or primitive table entries).
+        let Cell::Object(ob) = heap.get_mut(o.0) else {
+            return None;
+        };
+        let ObjectKind::Array {
+            length,
+            length_writable: true,
+        } = ob.kind
+        else {
+            return None;
+        };
+        if !ob.extensible {
+            return None;
+        }
+        let d = ob.props.dense_mut()?;
+        if d.len() != length as usize {
+            return None;
+        }
+        let mut e = DenseElems {
+            v: d,
+            prims: &mut shapes.prims,
+        };
+        let r = f(&mut e);
+        let n = u32::try_from(e.v.len()).ok()?;
+        if let ObjectKind::Array { length, .. } = &mut ob.kind {
+            *length = n;
+        }
+        Some(r)
+    }
+
+    /// Dense element storage holding `values` (in order; `Value::Empty`
+    /// for holes), for a new object.
+    pub fn dense_elements(&mut self, values: Vec<Value>) -> crate::shape::Elements {
+        let mut raws = self.shapes.bufs.raws.take(values.len());
+        for v in &values {
+            raws.push(self.shapes.prims.raw_heap(v));
+        }
+        crate::shape::Elements::Dense(raws)
     }
 
     /// Defines (or replaces) an own data property without checks.
