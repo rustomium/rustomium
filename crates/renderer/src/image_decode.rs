@@ -357,6 +357,19 @@ mod tests {
         assert!(!is_supported_mime_type("image/avif"));
     }
 
+    /// Image CDNs (Akamai Image Manager on www.amd.com) serve whatever the
+    /// `Accept` header lists first: every type it names must decode.
+    #[test]
+    fn image_accept_header_lists_only_decodable_types() {
+        for item in rustomium_net::IMAGE_ACCEPT.split(',') {
+            let mime = item.split(';').next().unwrap_or("").trim();
+            if mime.starts_with("image/") && mime != "image/*" {
+                assert!(is_supported_mime_type(mime), "{mime} is not decodable");
+            }
+        }
+        assert!(!rustomium_net::IMAGE_ACCEPT.contains("avif"));
+    }
+
     #[test]
     fn decodes_png() {
         let img = decode(&png_bytes(3, 2)).expect("decode");

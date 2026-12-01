@@ -76,7 +76,7 @@ pub use client::{
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;
 pub use error::NetError;
-pub use fetch::MAX_REDIRECTS;
+pub use fetch::{IMAGE_ACCEPT, MAX_REDIRECTS};
 pub use headers::Headers;
 pub use http_cache::{CacheMode, CachedResponse};
 pub use mime::MimeType;

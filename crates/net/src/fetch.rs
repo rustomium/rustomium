@@ -50,6 +50,15 @@ use crate::{data_url, file};
 /// Maximum number of redirects. <https://fetch.spec.whatwg.org/#http-redirect-fetch> step 9.
 pub const MAX_REDIRECTS: usize = 20;
 
+/// The default `Accept` header of image requests.
+///
+/// It lists only formats the renderer decodes
+/// (`rustomium_renderer::image_decode::is_supported_mime_type`): servers and
+/// CDNs negotiate the format from it (`Vary: Accept`), so a type listed here
+/// that cannot be decoded turns every such image into an empty box.
+pub const IMAGE_ACCEPT: &str =
+    "image/webp,image/apng,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
+
 /// Shared state of one network service instance.
 pub(crate) struct FetchContext {
     pub(crate) config: NetConfig,
@@ -267,9 +276,7 @@ fn cookie_context(
 fn default_accept(destination: Destination) -> &'static str {
     match destination {
         Destination::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        Destination::Image => {
-            "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
-        }
+        Destination::Image => IMAGE_ACCEPT,
         Destination::Style => "text/css,*/*;q=0.1",
         // Media: what Chromium sends (Firefox lists audio/video types).
         Destination::Script
