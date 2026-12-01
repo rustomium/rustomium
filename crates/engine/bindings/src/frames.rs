@@ -736,6 +736,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
     crate::dom::custom_elements::discard_registry(&env, w.global);
     crate::media::discard_realm(&env, realm);
     let _ = crate::workers::service::discard_client_realm(vm, realm);
+    crate::workers::discard_realm(vm, realm);
     if let Some(d) = doc {
         let mut dom = env.dom.borrow_mut();
         if dom.contains(d) {

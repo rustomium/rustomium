@@ -569,6 +569,17 @@ impl AgentContext {
         }
     }
 
+    /// Terminates the dedicated workers created in window realm `realm`
+    /// (its document was destroyed: the workers lost their owner).
+    fn terminate_realm_workers(&self, realm: RealmId) {
+        self.workers.borrow_mut().retain(|_, w| {
+            if w.realm == realm {
+                w.control.terminate();
+            }
+            w.realm != realm
+        });
+    }
+
     /// Dedicated workers: reports an event to the parent's `Worker` object.
     pub fn report_to_parent(&self, event: WorkerEvent) -> bool {
         match &*self.parent.borrow() {
@@ -583,6 +594,19 @@ impl AgentContext {
             Some((inbox, _)) => inbox.push(AgentMessage::Console { level, text }),
             None => false,
         }
+    }
+}
+
+/// The window realm `realm` was discarded (its frame navigated away or was
+/// removed): the dedicated workers its scripts created are terminated.
+/// Nothing else ends them: an idle worker runs until `terminate()`, its own
+/// `close()` or the end of the page, and it holds one of the page's worker
+/// slots ([`agent::DEFAULT_MAX_WORKERS`]) until then.
+///
+/// <https://html.spec.whatwg.org/multipage/workers.html#the-worker's-lifetime>
+pub(crate) fn discard_realm(vm: &Vm, realm: RealmId) {
+    if let Some(agent) = agent(vm) {
+        agent.terminate_realm_workers(realm);
     }
 }
 

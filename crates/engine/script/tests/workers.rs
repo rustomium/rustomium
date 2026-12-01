@@ -307,6 +307,42 @@ fn dropping_the_page_terminates_its_workers() {
 }
 
 #[test]
+fn removing_a_frame_terminates_the_workers_it_created() {
+    // An idle worker nobody terminates: only the end of its owner document
+    // stops it (JetStream's segmentation leaves such workers behind in its
+    // frame; they used up the page's worker slots for the next test).
+    let (mut page, _env) = page_with(&[("idle.js", "postMessage('up');")]);
+    let out = run(
+        &mut page,
+        r#"<iframe id=f srcdoc="<script>
+            const w = new Worker('/idle.js');
+            w.onmessage = () => parent.postMessage('up', '*');
+        </script>"></iframe>
+        <script>
+        const own = new Worker('idle.js');
+        let up = 0;
+        const step = () => { if (++up === 2) { console.log('workers ' + up); console.log('DONE'); } };
+        own.onmessage = step;
+        addEventListener('message', step);
+        </script>"#,
+    );
+    assert!(out.contains(&"workers 2".to_owned()), "{}", lines(&out));
+    let cluster = page.agent().cluster();
+    assert_eq!(cluster.live_workers(), 2);
+    page.eval("document.getElementById('f').remove();")
+        .expect("the frame is removed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cluster.live_workers() > 1 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cluster.live_workers(),
+        1,
+        "the frame's worker should have exited; the page's own worker runs on"
+    );
+}
+
+#[test]
 fn errors_fire_at_the_worker_object() {
     let (mut page, _env) = page_with(&[
         (
