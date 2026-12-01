@@ -183,10 +183,12 @@ const AUTOFILL_CONTACT_FIELDS: &[&str] = &[
 
 /// The IDL-exposed autofill value of an `input`, `select` or `textarea`
 /// (`autocomplete` getter): the normalized tokens of a valid `autocomplete`
-/// attribute, else "".
+/// attribute, else "". `anchor_mantle` is true for an `input` in the Hidden
+/// state (it wears the autofill anchor mantle), where "on" and "off" are not
+/// valid values.
 ///
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill-processing-model>
-fn autofill_idl_value(v: Option<String>) -> String {
+fn autofill_idl_value(v: Option<String>, anchor_mantle: bool) -> String {
     let Some(v) = v else {
         return String::new();
     };
@@ -198,6 +200,13 @@ fn autofill_idl_value(v: Option<String>) -> String {
         return String::new();
     }
     if tokens.len() == 1 && (tokens[0] == "on" || tokens[0] == "off") {
+        return if anchor_mantle {
+            String::new()
+        } else {
+            tokens.remove(0)
+        };
+    }
+    if tokens.len() == 1 && tokens[0] == "webauthn" {
         return tokens.remove(0);
     }
     let mut rest = tokens.as_slice();
@@ -612,11 +621,11 @@ fn step(vm: &mut Vm, el: NodeId, n: f64) -> JsResult<()> {
 
 impl g::HTMLInputElementMethods for Imp {
     fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(autofill_idl_value(rt::reflect::get_attr(
-            vm,
-            this,
-            "autocomplete",
-        )))
+        let anchor_mantle = input_type(vm, this) == InputType::Hidden;
+        Ok(autofill_idl_value(
+            rt::reflect::get_attr(vm, this, "autocomplete"),
+            anchor_mantle,
+        ))
     }
     fn color_space(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(rt::reflect::get_enumerated(
@@ -837,11 +846,10 @@ impl g::HTMLInputElementMethods for Imp {
 
 impl g::HTMLTextAreaElementMethods for Imp {
     fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(autofill_idl_value(rt::reflect::get_attr(
-            vm,
-            this,
-            "autocomplete",
-        )))
+        Ok(autofill_idl_value(
+            rt::reflect::get_attr(vm, this, "autocomplete"),
+            false,
+        ))
     }
     fn type_(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok("textarea".into())
@@ -1125,11 +1133,10 @@ fn set_options_length(vm: &mut Vm, select: NodeId, len: u32) -> JsResult<()> {
 
 impl g::HTMLSelectElementMethods for Imp {
     fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(autofill_idl_value(rt::reflect::get_attr(
-            vm,
-            this,
-            "autocomplete",
-        )))
+        Ok(autofill_idl_value(
+            rt::reflect::get_attr(vm, this, "autocomplete"),
+            false,
+        ))
     }
     fn type_(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(if dom_r(vm, |d| value::is_multiple(d, this)) {

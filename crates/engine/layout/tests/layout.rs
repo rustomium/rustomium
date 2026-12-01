@@ -859,7 +859,12 @@ fn clearfix_after_floats_grows_the_container() {
     // clearfix (OneTrust's cookie banner on www.amd.com): the cleared box
     // moves below the floats inside its container, which then contains
     // them; the container itself is not moved down.
-    for inner in ["", "display: table", "height: 0", "display: flow-root; margin-top: 5px"] {
+    for inner in [
+        "",
+        "display: table",
+        "height: 0",
+        "display: flow-root; margin-top: 5px",
+    ] {
         let d = run(
             &format!(
                 r#"<div id=a style="padding-bottom: 10px"><div style="float: left; width: 100px; height: 50px"></div><div id=c style="clear: both; {inner}"></div></div><div id=x style="height: 20px"></div>"#

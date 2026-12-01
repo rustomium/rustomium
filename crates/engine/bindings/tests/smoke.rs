@@ -215,6 +215,25 @@ fn enumerated_reflection_limited_to_known_values() {
 }
 
 #[test]
+fn autocomplete_on_hidden_input_and_bare_webauthn() {
+    // A hidden input wears the autofill anchor mantle: "on"/"off" are not
+    // valid there. "webauthn" alone is a valid value.
+    let out = run(
+        "<!doctype html><input id=h type=hidden autocomplete=on><input id=w autocomplete=webauthn>",
+        r#"
+        const h = document.getElementById('h');
+        const seen = [h.autocomplete];
+        h.setAttribute('autocomplete', 'off'); seen.push(h.autocomplete);
+        h.setAttribute('autocomplete', 'email'); seen.push(h.autocomplete);
+        h.type = 'text'; h.setAttribute('autocomplete', 'off'); seen.push(h.autocomplete);
+        seen.push(document.getElementById('w').autocomplete);
+        console.log(JSON.stringify(seen));
+        "#,
+    );
+    assert_eq!(out, [r#"["","","email","off","webauthn"]"#]);
+}
+
+#[test]
 fn autocomplete_exposes_valid_autofill_values() {
     let out = run(
         "<!doctype html><input id=a><input id=b autocomplete=ON><input id=c autocomplete=' Shipping  Email '>\
