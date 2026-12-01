@@ -204,6 +204,8 @@ pub struct Tracer {
     stale: Option<Vec<Handle>>,
     /// Marks, external references and [`Tracer::add_work`] units so far.
     work: usize,
+    /// Owner-defined marks ([`Tracer::mark_aux`]): a bit per index.
+    aux: Vec<u64>,
 }
 
 impl Default for Tracer {
@@ -219,6 +221,7 @@ impl Default for Tracer {
             weak: Vec::new(),
             stale: None,
             work: 0,
+            aux: Vec::new(),
         }
     }
 }
@@ -274,6 +277,18 @@ impl Tracer {
     /// [`Heap::set_nursery`]).
     pub fn add_work(&mut self, units: usize) {
         self.work = self.work.saturating_add(units);
+    }
+
+    /// Sets bit `index` of the owner-defined mark set (for example the
+    /// entries of a side table that marked cells refer to). The owner reads
+    /// the set with [`Collection::aux_marks`].
+    #[inline]
+    pub fn mark_aux(&mut self, index: u32) {
+        let (w, b) = ((index / 64) as usize, index % 64);
+        if self.aux.len() <= w {
+            self.aux.resize(w + 1, 0);
+        }
+        self.aux[w] |= 1 << b;
     }
 
     /// Whether this is a minor collection (old cells are not traced).
@@ -921,6 +936,7 @@ impl<T: Trace> Heap<T> {
             weak: Vec::new(),
             stale: verify.then(Vec::new),
             work: 0,
+            aux: Vec::new(),
         };
         roots(&mut tracer);
         if minor {
@@ -1109,6 +1125,12 @@ impl<T: Trace> Collection<'_, T> {
     /// ([`Tracer::weak_container`]).
     pub fn take_weak_containers(&mut self) -> Vec<Handle> {
         std::mem::take(&mut self.tracer.weak)
+    }
+
+    /// The owner-defined marks set so far ([`Tracer::mark_aux`]; marks
+    /// from roots included). Words past the end are zero.
+    pub fn aux_marks(&self) -> &[u64] {
+        &self.tracer.aux
     }
 
     /// Read access to the heap during weak processing.

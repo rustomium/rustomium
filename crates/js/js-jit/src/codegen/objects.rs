@@ -130,7 +130,12 @@ impl Tx<'_, '_> {
             let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
             let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
             let young_obj = self.b.ins().band(is_obj, young);
-            let dirty = self.b.ins().band(needs, young_obj);
+            // Strings, symbols and BigInts in raw storage: the next minor
+            // collection must trace the cell to find their table entries.
+            let st = self.tag(sv);
+            let prim = self.is_rc(st);
+            let dirty_value = self.b.ins().bor(young_obj, prim);
+            let dirty = self.b.ins().band(needs, dirty_value);
             let clean = self.b.ins().icmp_imm_s(IntCC::Equal, dirty, 0);
             ok = self.b.ins().band(ok, clean);
         }
@@ -383,7 +388,8 @@ impl Tx<'_, '_> {
             let ra = self.reg_addr(obj);
             let va = self.proto_data_slot(&o, ra, site, depth, fast);
             let acc = self.acc_addr();
-            self.copy_in(acc, va);
+            // Named slots are raw storage.
+            self.copy(acc, va);
             self.next(pc);
             self.b.switch_to_block(fast);
         } else if matches!(k, kind::OWN_DATA | kind::EMPTY) {
@@ -394,9 +400,9 @@ impl Tx<'_, '_> {
             let va = self.own_data_slot(&o, ra, site, fast, stored);
             let acc = self.acc_addr();
             if store {
-                self.copy_out(va, acc);
+                self.copy_raw_out(va, acc);
             } else {
-                self.copy_in(acc, va);
+                self.copy(acc, va);
             }
             self.next(pc);
             self.b.switch_to_block(fast);

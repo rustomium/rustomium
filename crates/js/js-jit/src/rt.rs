@@ -17,13 +17,17 @@
 //!   may resize the stack) refreshes them before returning, and compiled
 //!   code reloads them from the context after every helper call.
 //! * Compiled code only stores valid [`RawValue`] bit patterns into the
-//!   VM's raw storage (registers, arguments, the accumulator, `this`; see
+//!   VM's raw storage (registers, arguments, the accumulator, `this`,
+//!   environment slots and named property slots; see
 //!   [`oxide_js_vm::value::layout`]), which owns nothing, and valid
-//!   [`Value`] bit patterns into owned storage (object slots, elements,
-//!   environments), where it never overwrites a reference-counted value
+//!   [`Value`] bit patterns into owned storage (elements, global lexical
+//!   bindings), where it never overwrites a reference-counted value
 //!   bytewise: it calls [`h_drop`] / [`h_assign`] for those. Strings,
 //!   symbols and BigInts move between the two through [`h_enter`] /
-//!   [`h_assign`] (the VM's primitive table).
+//!   [`h_assign`] (the VM's primitive table). A string, symbol or BigInt
+//!   stored into raw heap storage is marked escaped ([`h_escape`],
+//!   `write_barrier`) after the cell passed the write barrier for it (old
+//!   cells are remembered).
 //! * Panics never unwind through compiled frames: helpers catch them and
 //!   `run` resumes them once compiled code has returned.
 
@@ -42,7 +46,7 @@ use oxide_js_vm::jit::{
     SLOT_DATA,
 };
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::shape::Slot;
+use oxide_js_vm::shape::RawSlot;
 
 use crate::Jit;
 use oxide_js_vm::value::{JsStr, ObjRef, RawValue, Value, layout};
@@ -111,6 +115,8 @@ pub(crate) struct Helpers {
     pub(crate) finish: i64,
     /// [`h_assign`]: `(ctx, owned dst ptr, raw src ptr)`.
     pub(crate) assign: i64,
+    /// [`h_escape`]: `(ctx, raw heap dst ptr, raw src ptr)`.
+    pub(crate) escape: i64,
     /// [`h_strict_eq`]: `(ctx, ptr, ptr) -> 0 / 1`.
     pub(crate) strict_eq: i64,
     /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_set_keyed_fast`]:
@@ -177,6 +183,7 @@ impl Helpers {
             enter: h_enter as *const () as i64,
             finish: h_finish as *const () as i64,
             assign: h_assign as *const () as i64,
+            escape: h_escape as *const () as i64,
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
@@ -831,6 +838,20 @@ extern "C" fn h_assign(ctx: *mut Ctx, dst: *mut Value, src: *const RawValue) {
     }
 }
 
+/// `*dst = *src` for a string, symbol or BigInt stored into raw heap
+/// storage (an environment slot): marks its primitive table entry escaped
+/// (see `Vm::jit_escape`). The cell has passed the write barrier.
+extern "C" fn h_escape(ctx: *mut Ctx, dst: *mut RawValue, src: *const RawValue) {
+    // SAFETY: compiled code passes its context block, a raw heap storage
+    // location (nothing else references it during the call) and a valid
+    // raw value; the `&mut Vm` lives for the call only.
+    unsafe {
+        let r = *src;
+        (*(*ctx).vm).jit_escape(&r);
+        dst.write(r);
+    }
+}
+
 /// The optimizing tier's state of one baseline function (see
 /// `docs/design-optjit.md`). The JIT keeps it boxed (at a fixed address,
 /// embedded in the function's baseline code and its optimized code) as long
@@ -1211,8 +1232,8 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
     // `Vec`: measured on the two element types compiled code reads.
     let mut a: Vec<Value> = Vec::with_capacity(7);
     a.extend([Value::Undefined, Value::Null, Value::Undefined]);
-    let mut b: Vec<Slot> = Vec::with_capacity(7);
-    b.extend((0..3).map(|_| Slot::Data(Value::Undefined)));
+    let mut b: Vec<RawSlot> = Vec::with_capacity(7);
+    b.extend((0..3).map(|_| RawSlot::Data(RawValue::Undefined)));
     let (vec_ptr, vec_len) = vec_offsets(&a)?;
     if vec_offsets(&b)? != (vec_ptr, vec_len) {
         return None;
@@ -1389,7 +1410,10 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
 /// The GC write barrier for an in-place store of the accumulator into the
 /// object referenced by the value at `obj`, if it is one (see
 /// [`JitLayout`]): if the object is old and not remembered and the
-/// accumulator is a young object, tells the VM.
+/// accumulator is a young object or a string, symbol or BigInt (raw
+/// storage: the next minor collection must trace the object to find the
+/// primitive table entry), tells the VM. A string, symbol or BigInt is
+/// also marked escaped (`docs/design-optjit.md` §16.5).
 ///
 /// # Safety
 ///
@@ -1404,6 +1428,10 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
             return;
         };
         let r = *r;
+        let stored = *(*ctx).acc;
+        if stored.prim().is_some() {
+            (*(*ctx).vm).jit_escape(&stored);
+        }
         let flags = (*ctx)
             .vm
             .cast::<u8>()
@@ -1414,10 +1442,13 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
         if f & o.l.barrier_mask != o.l.barrier_value {
             return;
         }
-        let RawValue::Object(v) = &*(*ctx).acc else {
-            return;
+        let needed = match stored {
+            RawValue::Object(v) => {
+                flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0
+            }
+            v => v.prim().is_some(),
         };
-        if flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0 {
+        if needed {
             with_vm_light(ctx, |vm| {
                 vm.jit_write_barrier(r);
                 0
@@ -1533,7 +1564,7 @@ impl Raw<'_> {
     /// # Safety
     ///
     /// As for [`Raw::kind`], and `obj` must be in shaped mode.
-    unsafe fn data_slot(&self, obj: *mut u8, slot: usize) -> Option<*mut Value> {
+    unsafe fn data_slot(&self, obj: *mut u8, slot: usize) -> Option<*mut RawValue> {
         let l = &self.o.l;
         // SAFETY: as documented; the slot is in bounds of the vector.
         unsafe {
@@ -1542,7 +1573,7 @@ impl Raw<'_> {
                 return None;
             }
             let sp = ptr.add(slot * l.slot_size);
-            (sp.read() == SLOT_DATA).then(|| sp.add(l.slot_value).cast::<Value>())
+            (sp.read() == SLOT_DATA).then(|| sp.add(l.slot_value).cast::<RawValue>())
         }
     }
 
@@ -1610,7 +1641,7 @@ impl Raw<'_> {
         h: u64,
     ) -> bool {
         let l = &self.o.l;
-        // SAFETY: as documented. The slot vector is the `Vec<Slot>` of the
+        // SAFETY: as documented. The slot vector is the `Vec<RawSlot>` of the
         // object's shaped storage (checked by `shape`), borrowed mutably
         // only for the push; no other reference to it exists. The VM call
         // that grows a full vector runs while no reference into the heap
@@ -1635,7 +1666,7 @@ impl Raw<'_> {
             }
             let named = obj.add(l.named);
             let full = {
-                let slots = &*named.add(l.named_slots).cast::<Vec<Slot>>();
+                let slots = &*named.add(l.named_slots).cast::<Vec<RawSlot>>();
                 slots.len() == slots.capacity()
             };
             if full {
@@ -1651,9 +1682,10 @@ impl Raw<'_> {
                     0
                 });
             }
-            let v = raw_val(ctx, (*ctx).acc);
-            let slots = &mut *named.add(l.named_slots).cast::<Vec<Slot>>();
-            slots.push(Slot::Data(v));
+            // Escaped and through the barrier (`write_barrier`).
+            let v = *(*ctx).acc;
+            let slots = &mut *named.add(l.named_slots).cast::<Vec<RawSlot>>();
+            slots.push(RawSlot::Data(v));
             named
                 .add(l.named_shape)
                 .cast::<u32>()
@@ -1739,7 +1771,7 @@ extern "C" fn h_get_named_fast(
         let h = w[0].get();
         let k = raw.kind(ob);
         let v = if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && k == kind_tags::ARRAY {
-            Value::Number(f64::from(raw.array_length(ob)))
+            RawValue::Number(f64::from(raw.array_length(ob)))
         } else {
             // The head, or a polymorphic own-data entry for the shape.
             let h = match raw.shape(ob) {
@@ -1768,11 +1800,11 @@ extern "C" fn h_get_named_fast(
                 _ => return 0,
             };
             match raw.data_slot(holder, ic::head_slot(h) as usize) {
-                Some(p) => (*p).clone(),
+                Some(p) => *p,
                 None => return 0,
             }
         };
-        set_raw(ctx, (*ctx).acc, &v);
+        (*ctx).acc.write(v);
         1
     }
 }
@@ -1813,7 +1845,8 @@ extern "C" fn h_set_named_fast(
         }
         match raw.data_slot(ob, ic::head_slot(h) as usize) {
             Some(p) => {
-                *p = raw_val(ctx, (*ctx).acc);
+                // Escaped and through the barrier (`write_barrier`).
+                *p = *(*ctx).acc;
                 1
             }
             None => 0,

@@ -69,10 +69,13 @@ impl Tx<'_, '_> {
         let site = self.b.ins().iconst(PTR, site_addr);
         let va = self.global_slot(&o, &icl, site, k, store, miss);
         let acc = self.acc_addr();
-        if store {
-            self.copy_out(va, acc);
-        } else {
-            self.copy_in(acc, va);
+        // Lexical bindings are owned storage (`Value`s), properties of the
+        // global object raw storage.
+        match (store, k == kind::GLOBAL_LEX) {
+            (true, true) => self.copy_out(va, acc),
+            (false, true) => self.copy_in(acc, va),
+            (true, false) => self.copy_raw_out(va, acc),
+            (false, false) => self.copy(acc, va),
         }
         self.next(pc);
         self.b.switch_to_block(miss);
@@ -263,10 +266,11 @@ impl Tx<'_, '_> {
             .ins()
             .iadd_imm_s(sptr, i64::from(slot) * L::SIZE as i64);
         let acc = self.acc_addr();
+        // Environment slots are raw storage.
         if store {
-            self.copy_out(va, acc);
+            self.copy_raw_out(va, acc);
         } else {
-            self.copy_in(acc, va);
+            self.copy(acc, va);
         }
         self.next(pc);
         self.b.switch_to_block(miss);

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use oxide_js_regexp::{Flags, Regex};
 use oxide_js_vm::guard;
 use oxide_js_vm::object::RegExpData;
-use oxide_js_vm::shape::{Elements, PropertyMap, Slot, attrs};
+use oxide_js_vm::shape::{Elements, Slot, attrs};
 use oxide_js_vm::{
     CallCtx, ErrorType, JsObject, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, RealmId, Value,
     Vm,
@@ -459,7 +459,7 @@ fn pristine(vm: &mut Vm, rx: ObjRef) -> Option<Fast> {
 /// `lastIndex` of a pristine RegExp after ToLength, if it is a number
 /// (reading and converting it are then unobservable).
 fn fast_last_index(vm: &Vm, rx: ObjRef) -> Option<f64> {
-    match vm.obj(rx).props.slot_value(0) {
+    match vm.named_slot_value(rx, 0) {
         Some(Value::Number(n)) => Some(if n.is_nan() {
             0.0
         } else {
@@ -472,7 +472,7 @@ fn fast_last_index(vm: &Vm, rx: ObjRef) -> Option<f64> {
 /// Sets `lastIndex` of a pristine RegExp (a writable data property in
 /// slot 0, so Set cannot fail or call anything).
 fn fast_set_last_index(vm: &mut Vm, rx: ObjRef, v: Value) {
-    vm.obj_mut(rx).props.set_slot_value(0, v);
+    vm.set_named_slot_value(rx, 0, &v);
 }
 
 /// Runs the matcher from `from` (sticky: only at `from`); the capture
@@ -990,7 +990,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
                     length_writable: true,
                 },
             );
-            o.props = PropertyMap::from_shape(
+            o.props = vm.props_from_shape(
                 shape,
                 vec![
                     Slot::Data(Value::Number(start as f64)),
@@ -1696,7 +1696,7 @@ fn symbol_search(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Some(f) = pristine(vm, rx) {
         // lastIndex is set to 0 for the match and restored afterwards
         // (only observable through its final value, the previous one).
-        let prev = vm.obj(rx).props.slot_value(0).cloned().unwrap_or_default();
+        let prev = vm.named_slot_value(rx, 0).unwrap_or_default();
         fast_set_last_index(vm, rx, Value::Number(0.0));
         let caps = fast_exec(vm, rx, &f, &s)?;
         fast_set_last_index(vm, rx, prev);

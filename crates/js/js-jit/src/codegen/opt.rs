@@ -1056,7 +1056,8 @@ impl<'a> Tx<'a, '_> {
         // The accumulator is overwritten.
         self.o_mut().acc = Acc::Mem;
         let acc = self.acc_addr();
-        self.copy_in(acc, va);
+        // Named slots are raw storage.
+        self.copy(acc, va);
         self.opt_goto(pc, pc + 1);
         true
     }
@@ -1079,7 +1080,7 @@ impl<'a> Tx<'a, '_> {
         let va = self.own_data_slot(&o, ra, site, miss, None);
         let x = self.acc_num(pc);
         let f = self.num_f64(x);
-        self.store_number_owned(va, f);
+        self.store_number_raw(va, f);
         self.opt_goto(pc, pc + 1);
         self.b.switch_to_block(miss);
         self.slow_generic(pc, true);

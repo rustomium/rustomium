@@ -203,6 +203,21 @@ impl Vm {
     // --------------------------------------------- [[GetOwnProperty]]
 
     /// `[[GetOwnProperty]]`.
+    /// Whether own property `key` of an ordinary object or Array exists
+    /// and is enumerable, without reading its value (`None` for other
+    /// kinds of objects, whose properties may be exotic).
+    pub fn ordinary_own_enumerable(&self, o: ObjRef, key: &PropertyKey) -> Option<bool> {
+        let ob = self.obj(o);
+        if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
+            return None;
+        }
+        Some(
+            ob.props
+                .attrs(&self.shapes, key)
+                .is_some_and(|a| a & attrs::ENUMERABLE != 0),
+        )
+    }
+
     pub fn get_own_property(
         &mut self,
         o: ObjRef,
@@ -1019,7 +1034,7 @@ impl Vm {
                 for (i, v) in d[..len].iter().enumerate() {
                     match a.slot(i as u32) {
                         Some(s) => match env.slots.get(s as usize) {
-                            Some(p) => out.push(p.clone()),
+                            Some(p) => out.push(self.shapes.prims.val(p)),
                             None => {
                                 out.truncate(start);
                                 return false;
@@ -1047,17 +1062,14 @@ impl Vm {
     fn arguments_mapped_value(&self, o: ObjRef, key: &PropertyKey) -> Option<Value> {
         let (env, slot) = self.arguments_slot(o, key)?;
         match &self.env(env).kind {
-            EnvKind::Decl(d) => d.slots.get(slot as usize).cloned(),
+            EnvKind::Decl(d) => d.slots.get(slot as usize).map(|r| self.shapes.prims.val(r)),
             _ => None,
         }
     }
 
     fn arguments_write(&mut self, o: ObjRef, key: &PropertyKey, v: Value) {
-        if let Some((env, slot)) = self.arguments_slot(o, key)
-            && let EnvKind::Decl(d) = &mut self.env_mut(env).kind
-            && let Some(s) = d.slots.get_mut(slot as usize)
-        {
-            *s = v;
+        if let Some((env, slot)) = self.arguments_slot(o, key) {
+            self.env_slot_set(env, slot, v);
         }
     }
 

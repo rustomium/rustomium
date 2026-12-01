@@ -410,7 +410,11 @@ fn enumerable_own_keys(vm: &mut Vm, o: ObjRef) -> JsResult<Vec<PropertyKey>> {
         if k.is_symbol() {
             continue;
         }
-        if let Some(d) = vm.get_own_property(o, &k)?
+        if let Some(e) = vm.ordinary_own_enumerable(o, &k) {
+            if e {
+                out.push(k);
+            }
+        } else if let Some(d) = vm.get_own_property(o, &k)?
             && d.enumerable == Some(true)
         {
             out.push(k);

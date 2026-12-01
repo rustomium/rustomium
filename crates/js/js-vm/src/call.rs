@@ -10,8 +10,8 @@ use crate::interp::{Frame, runs_inline};
 use crate::object::{FunctionData, JsObject, ObjectKind, PrivateElement, RealmId};
 use crate::props::PropertyDescriptor;
 use crate::realm::Intrinsics;
-use crate::shape::{PropertyMap, ShapeId, Slot, attrs};
-use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
+use crate::shape::{PropertyMap, RawSlot, ShapeId, Slot, attrs};
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
 use crate::vm::{JsResult, Vm};
 
 impl Vm {
@@ -245,9 +245,9 @@ impl Vm {
                 _ => None,
             };
             if let Some(slot) = slot
-                && let Some(Value::Object(p)) = ob.props.slot_value(slot)
+                && let Some(RawValue::Object(p)) = ob.props.slot_raw(slot)
             {
-                return Ok(*p);
+                return Ok(p);
             }
         }
         let key = self.keys.prototype.clone();
@@ -325,9 +325,10 @@ impl Vm {
         // `caller` properties of sloppy ordinary functions.
         let with_proto = gen_proto.is_some() || is_ctor;
         let sloppy = is_sloppy_function(&code);
+        let name = self.shapes.prims.raw_heap(&Value::String(name));
         let slots = vec![
-            Slot::Data(Value::Number(f64::from(length))),
-            Slot::Data(Value::String(name)),
+            RawSlot::Data(RawValue::Number(f64::from(length))),
+            RawSlot::Data(name),
         ];
         let mut obj = JsObject::new(
             Some(proto),
@@ -435,7 +436,7 @@ impl Vm {
                         let mut po = JsObject::new(Some(i.object_prototype), ObjectKind::Ordinary);
                         po.props = PropertyMap::from_shape(
                             proto_shape,
-                            vec![Slot::Data(Value::Object(f))],
+                            vec![RawSlot::Data(RawValue::Object(f))],
                         );
                         self.alloc(po)
                     }
@@ -983,16 +984,20 @@ impl Vm {
             };
             let values = self.intrinsics().array_proto_values;
             let callee = if mapped {
-                Slot::Data(self.frames[fi].func.map_or(Value::Undefined, Value::Object))
+                RawSlot::Data(
+                    self.frames[fi]
+                        .func
+                        .map_or(RawValue::Undefined, RawValue::Object),
+                )
             } else {
                 let t = self.intrinsics().throw_type_error;
-                Slot::Accessor(Some(t), Some(t))
+                RawSlot::Accessor(Some(t), Some(t))
             };
             let mut obj = JsObject::new(Some(proto), kind);
             let mut slots = self.shapes.bufs.slots.take(3);
             slots.extend([
-                Slot::Data(Value::Number(n as f64)),
-                Slot::Data(Value::Object(values)),
+                RawSlot::Data(RawValue::Number(n as f64)),
+                RawSlot::Data(RawValue::Object(values)),
                 callee,
             ]);
             obj.props = PropertyMap::from_shape(shape, slots);

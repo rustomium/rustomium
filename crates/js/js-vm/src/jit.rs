@@ -138,8 +138,8 @@ pub struct JitFrame {
 ///   the backend measures it).
 /// * `named`: the named-property storage, a tag byte ([`NAMED_SHAPED`]
 ///   for shaped storage) with the shape id (`u32`) at `named_shape` and
-///   the slot vector (`Vec<Slot>`) at `named_slots`; a
-///   [`Slot`](crate::shape::Slot) is `slot_size` bytes, a tag byte
+///   the slot vector (`Vec<RawSlot>`) at `named_slots`; a
+///   [`RawSlot`](crate::shape::RawSlot) is `slot_size` bytes, a tag byte
 ///   ([`SLOT_DATA`] for data properties) with the value at `slot_value`.
 /// * `elements`: the indexed storage, a tag byte ([`ELEMENTS_DENSE`] for
 ///   dense elements) with the `Vec<Value>` at `dense`.
@@ -290,7 +290,7 @@ pub const NAMED_DICT: u8 = 1;
 pub const CELL_OBJECT: u8 = 0;
 /// Tag of shaped named-property storage.
 pub const NAMED_SHAPED: u8 = 0;
-/// Tag of a data [`Slot`](crate::shape::Slot).
+/// Tag of a data [`RawSlot`](crate::shape::RawSlot).
 pub const SLOT_DATA: u8 = 0;
 /// Tag of dense [`Elements`](crate::shape::Elements).
 pub const ELEMENTS_DENSE: u8 = 0;
@@ -357,7 +357,7 @@ impl Vm {
     pub fn jit_layout(&self) -> Option<JitLayout> {
         use crate::heap::Cell;
         use crate::object::{JsObject, ObjectKind};
-        use crate::shape::Slot;
+        use crate::shape::RawSlot;
         let heap = self.heap.raw_layout()?;
         let global = self.realms.first()?.global;
         let cell = self.heap.get(global.0);
@@ -375,10 +375,10 @@ impl Vm {
             }
             _ => return None,
         };
-        let slot = Slot::Data(Value::Undefined);
+        let slot = RawSlot::Data(RawValue::Undefined);
         let slot_value = match &slot {
-            Slot::Data(v) => std::ptr::from_ref(v) as usize - std::ptr::from_ref(&slot) as usize,
-            Slot::Accessor(..) => return None,
+            RawSlot::Data(v) => std::ptr::from_ref(v) as usize - std::ptr::from_ref(&slot) as usize,
+            RawSlot::Accessor(..) => return None,
         };
         let (named, named_shape, named_slots, elements, dense) = crate::shape::jit_offsets();
         let props = std::mem::offset_of!(JsObject, props);
@@ -401,7 +401,7 @@ impl Vm {
             named: props + named,
             named_shape,
             named_slots,
-            slot_size: std::mem::size_of::<Slot>(),
+            slot_size: std::mem::size_of::<RawSlot>(),
             slot_value,
             elements: props + elements,
             dense,

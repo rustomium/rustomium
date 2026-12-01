@@ -219,7 +219,6 @@ pub struct Vm {
     /// The accumulator of the executing frame.
     pub(crate) acc: RawValue,
     /// The strings, symbols and BigInts raw values refer to.
-    pub(crate) prims: crate::prims::Prims,
     /// Reusable argument vectors for native calls.
     pub(crate) arg_pool: Vec<Vec<Value>>,
     pub(crate) roots: RootStack<Value>,
@@ -392,7 +391,6 @@ impl Vm {
             frames: Vec::new(),
             stack: Vec::new(),
             acc: RawValue::Undefined,
-            prims: Default::default(),
             arg_pool: Vec::new(),
             roots: RootStack::default(),
             persistent: PersistentRoots::default(),
@@ -497,7 +495,7 @@ impl Vm {
     /// Enables GC stress mode (collect at every safepoint).
     pub fn set_gc_stress(&mut self, on: bool) {
         self.heap.set_stress(on);
-        self.prims.set_stress(on);
+        self.shapes.prims.set_stress(on);
     }
 
     /// Sets a maximum number of live heap cells (checked at safepoints).
@@ -637,11 +635,14 @@ impl Vm {
         r: ObjRef,
         v: &Value,
     ) -> (&mut JsObject, &mut Shapes) {
-        let stored = match v {
-            Value::Object(s) => Some(s.0),
-            _ => None,
+        let cell = match v {
+            Value::Object(s) => self.heap.get_mut_storing(r.0, Some(s.0)),
+            // Raw storage of a primitive table entry: an old cell must be
+            // traced by the next minor collection (see `cell_mut_storing_raw`).
+            Value::String(_) | Value::Symbol(_) | Value::BigInt(_) => self.heap.get_mut(r.0),
+            _ => self.heap.get_mut_storing(r.0, None),
         };
-        match self.heap.get_mut_storing(r.0, stored) {
+        match cell {
             Cell::Object(o) => (o, &mut self.shapes),
             Cell::Env(_) => unreachable!("object handle refers to an environment"),
         }
@@ -660,28 +661,66 @@ impl Vm {
 
     /// Mutably borrows an object to store `v` into it (and no other
     /// object): the write barrier only records `o` if `v` is a young object
-    /// (see `Heap::get_mut_storing`).
+    /// (see `Heap::get_mut_storing`) or a string, symbol or BigInt (raw
+    /// storage, see [`Vm::cell_mut_storing_raw`]).
     pub(crate) fn obj_mut_storing(&mut self, r: ObjRef, v: &Value) -> &mut JsObject {
-        let stored = match v {
-            Value::Object(s) => Some(s.0),
-            _ => None,
-        };
-        match self.heap.get_mut_storing(r.0, stored) {
-            Cell::Object(o) => o,
-            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        self.obj_mut_storing_shapes(r, v).0
+    }
+
+    /// Mutably borrows cell `h` to store the raw value `r` (and nothing
+    /// else) into it: the write barrier of raw heap storage. A young object
+    /// makes an old cell remembered (as [`Heap::get_mut_storing`]); a
+    /// string, symbol or BigInt is marked escaped in the primitive table
+    /// and an old cell remembered, so that the next minor collection finds
+    /// the entry (`docs/design-optjit.md` §16.5).
+    #[inline]
+    pub(crate) fn cell_mut_storing_raw(
+        &mut self,
+        h: oxide_js_gc::Handle,
+        r: &RawValue,
+    ) -> &mut Cell {
+        match r {
+            RawValue::Object(o) => self.heap.get_mut_storing(h, Some(o.0)),
+            RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => {
+                self.shapes.prims.escape(*p);
+                self.heap.get_mut(h)
+            }
+            _ => self.heap.get_mut_storing(h, None),
         }
     }
 
-    /// [`Vm::obj_mut_storing`] for environments.
-    pub(crate) fn env_mut_storing(&mut self, r: EnvRef, v: &Value) -> &mut Env {
-        let stored = match v {
-            Value::Object(s) => Some(s.0),
-            _ => None,
-        };
-        match self.heap.get_mut_storing(r.0, stored) {
-            Cell::Env(e) => e,
-            Cell::Object(_) => unreachable!("environment handle refers to an object"),
+    /// Stores raw value `r` (valid) into data slot `i` of shaped object
+    /// `o` (through the write barrier); false if `o` has no such slot.
+    #[inline]
+    pub(crate) fn obj_set_slot_raw(&mut self, o: ObjRef, i: u32, r: RawValue) -> bool {
+        match self.cell_mut_storing_raw(o.0, &r) {
+            Cell::Object(ob) => ob.props.set_slot_raw(i, r),
+            Cell::Env(_) => false,
         }
+    }
+
+    /// Shaped property storage with shape `shape` and its slot values (one
+    /// per property of the shape, in order), for a new object.
+    pub fn props_from_shape(
+        &mut self,
+        shape: crate::shape::ShapeId,
+        slots: Vec<crate::shape::Slot>,
+    ) -> crate::shape::PropertyMap {
+        let raw = slots.into_iter().map(|s| self.shapes.raw_slot(s)).collect();
+        crate::shape::PropertyMap::from_shape(shape, raw)
+    }
+
+    /// The value of data slot `i` of shaped object `o`, if it has one.
+    pub fn named_slot_value(&self, o: ObjRef, i: u32) -> Option<Value> {
+        let r = self.obj(o).props.slot_raw(i)?;
+        Some(self.shapes.prims.val(&r))
+    }
+
+    /// Stores `v` into data slot `i` of shaped object `o`; false if `o` has
+    /// no such slot.
+    pub fn set_named_slot_value(&mut self, o: ObjRef, i: u32, v: &Value) -> bool {
+        let r = self.shapes.prims.raw_heap(v);
+        self.obj_set_slot_raw(o, i, r)
     }
 
     pub(crate) fn env(&self, r: EnvRef) -> &Env {
@@ -703,7 +742,7 @@ impl Vm {
         parent: Option<EnvRef>,
         scope: std::rc::Rc<oxide_js_bytecode::code::ScopeInfo>,
     ) -> EnvRef {
-        let mut slots = self.shapes.bufs.values.take(scope.kinds.len());
+        let mut slots = self.shapes.bufs.raws.take(scope.kinds.len());
         slots.extend(scope.kinds.iter().map(|k| {
             if k.is_lexical()
                 || matches!(
@@ -712,9 +751,9 @@ impl Vm {
                         | oxide_js_bytecode::code::BindKind::Import
                 )
             {
-                Value::Empty
+                RawValue::Empty
             } else {
-                Value::Undefined
+                RawValue::Undefined
             }
         }));
         self.alloc_env(Env {
@@ -837,7 +876,6 @@ impl Vm {
             frames,
             stack,
             acc,
-            prims,
             roots,
             persistent,
             jobs,
@@ -916,21 +954,6 @@ impl Vm {
             }
         };
         let verify = kind.is_none();
-        if !verify {
-            // The primitive table: raw values live only in roots (the value
-            // stack, the accumulator, the frames), so every collection,
-            // minor ones included, knows all references to its entries.
-            prims.begin_mark();
-            for v in stack.iter() {
-                prims.mark(v);
-            }
-            prims.mark(acc);
-            for f in frames.iter() {
-                prims.mark(&f.this);
-                prims.mark(&f.new_target);
-            }
-            prims.sweep();
-        }
         let trace = gc_trace();
         let t0 = std::time::Instant::now();
         let stats0 = heap.stats();
@@ -1030,8 +1053,29 @@ impl Vm {
             }
         }
         if verify {
+            let bad = shapes.prims.verify(collection.aux_marks());
+            assert!(
+                bad.is_empty(),
+                "oxide-js-gc verification: reachable cells refer to freed primitive table entries: {:?}",
+                &bad[..bad.len().min(16)]
+            );
             return (kind, collection.finish_verification());
         }
+        // The primitive table: the roots' raw values (the value stack, the
+        // accumulator, the frames) and the entries the traced cells refer
+        // to (`docs/design-optjit.md` §16.5).
+        let minor = kind == CollectionKind::Minor;
+        let prims = &mut shapes.prims;
+        prims.begin_collection(minor);
+        for v in stack.iter() {
+            prims.mark(v);
+        }
+        prims.mark(acc);
+        for f in frames.iter() {
+            prims.mark(&f.this);
+            prims.mark(&f.new_target);
+        }
+        prims.finish_collection(minor, collection.aux_marks());
         let t1 = std::time::Instant::now();
         let bufs = &mut shapes.bufs;
         bufs.start_cycle();
@@ -1117,27 +1161,27 @@ impl Vm {
     /// BigInts are entered in the primitive table; see [`RawValue`]).
     #[inline]
     pub fn raw(&mut self, v: &Value) -> RawValue {
-        self.prims.raw(v)
+        self.shapes.prims.raw(v)
     }
 
     /// The raw form of `v` for a constant of compiled code: a string,
     /// symbol or BigInt stays in the primitive table as long as the VM
     /// (compiled code copies the raw value without entering it).
     pub fn jit_pin(&mut self, v: &Value) -> RawValue {
-        self.prims.pin(v)
+        self.shapes.prims.pin(v)
     }
 
     /// The value raw value `r` stands for.
     #[inline]
     pub fn val(&self, r: &RawValue) -> Value {
-        self.prims.val(r)
+        self.shapes.prims.val(r)
     }
 
     /// The string raw value `r` refers to, if it is one.
     #[inline]
     pub fn raw_str(&self, r: &RawValue) -> Option<&JsStr> {
         match r {
-            RawValue::String(p) => Some(self.prims.str(*p)),
+            RawValue::String(p) => Some(self.shapes.prims.str(*p)),
             _ => None,
         }
     }
@@ -1149,34 +1193,36 @@ impl Vm {
             RawValue::Bool(b) => *b,
             RawValue::Number(n) => !(*n == 0.0 || n.is_nan()),
             RawValue::Undefined | RawValue::Null | RawValue::Empty => false,
-            RawValue::String(p) => !self.prims.str(*p).is_empty(),
-            _ => self.truthy(&self.prims.val(r)),
+            RawValue::String(p) => !self.shapes.prims.str(*p).is_empty(),
+            _ => self.truthy(&self.shapes.prims.val(r)),
         }
     }
 
     /// The accumulator.
     #[inline]
     pub(crate) fn acc_val(&self) -> Value {
-        self.prims.val(&self.acc)
+        self.shapes.prims.val(&self.acc)
     }
 
     /// Sets the accumulator.
     #[inline]
     pub(crate) fn set_acc(&mut self, v: &Value) {
-        self.acc = self.prims.raw(v);
+        self.acc = self.shapes.prims.raw(v);
     }
 
-    /// Frees the primitive table entries no raw value refers to. Raw values
-    /// live only in roots (the value stack, the accumulator, the frames),
-    /// so this needs no tracing of the heap (`docs/design-optjit.md` §16).
+    /// Frees the primitive table entries no raw value refers to, without
+    /// tracing the heap: entries stored into heap storage (escaped) are
+    /// kept, the others are referenced only from roots (the value stack,
+    /// the accumulator, the frames; `docs/design-optjit.md` §16).
     fn sweep_prims(&mut self) {
         let Vm {
             stack,
             acc,
             frames,
-            prims,
+            shapes,
             ..
         } = self;
+        let prims = &mut shapes.prims;
         prims.begin_mark();
         for v in stack.iter() {
             prims.mark(v);
@@ -1191,13 +1237,21 @@ impl Vm {
 
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
-        if self.prims.due(self.stack.len() + 2 * self.frames.len())
-            && self.heap.collection_due().is_none()
+        let due = match self.heap.collection_due() {
+            _ if self.shapes.prims.full_due() => Some(CollectionKind::Full),
+            None if self.shapes.prims.minor_due() => Some(CollectionKind::Minor),
+            d => d,
+        };
+        if due.is_none()
+            && self
+                .shapes
+                .prims
+                .due(self.stack.len() + 2 * self.frames.len())
         {
             self.sweep_prims();
             return;
         }
-        if let Some(kind) = self.heap.collection_due() {
+        if let Some(kind) = due {
             if self.profiler.is_some() {
                 let t = std::time::Instant::now();
                 self.collect_garbage_of(kind);

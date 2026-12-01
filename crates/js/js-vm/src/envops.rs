@@ -6,11 +6,11 @@
 
 use oxide_js_bytecode::code::{BindKind, GlobalDecls};
 
-use crate::heap::{DeclEnv, DynBinding, Env, EnvKind};
+use crate::heap::{Cell, DeclEnv, DynBinding, Env, EnvKind};
 use crate::props::PropertyDescriptor;
 use crate::realm::LexBinding;
 use crate::shape::attrs;
-use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Value};
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{ErrorType, JsResult, Vm};
 
 /// A dynamically resolved binding.
@@ -24,24 +24,42 @@ enum DynRef {
 }
 
 impl Vm {
-    pub(crate) fn env_slot_get(&self, e: EnvRef, slot: u32) -> Value {
+    /// The raw value of slot `slot` of declarative environment `e`
+    /// (following module import links).
+    #[inline]
+    pub(crate) fn env_slot_raw(&self, e: EnvRef, slot: u32) -> RawValue {
         match &self.env(e).kind {
             EnvKind::Decl(d) => {
                 if let Some(Some((target, ts))) = d.imports.get(slot as usize) {
-                    return self.env_slot_get(*target, *ts);
+                    return self.env_slot_raw(*target, *ts);
                 }
-                d.slots.get(slot as usize).cloned().unwrap_or_default()
+                d.slots.get(slot as usize).copied().unwrap_or_default()
             }
-            _ => Value::Undefined,
+            _ => RawValue::Undefined,
+        }
+    }
+
+    pub(crate) fn env_slot_get(&self, e: EnvRef, slot: u32) -> Value {
+        self.shapes.prims.val(&self.env_slot_raw(e, slot))
+    }
+
+    /// Stores raw value `r` (valid: from raw storage or just entered) into
+    /// slot `slot` of declarative environment `e`.
+    #[inline]
+    pub(crate) fn env_slot_set_raw(&mut self, e: EnvRef, slot: u32, r: RawValue) {
+        if let Cell::Env(Env {
+            kind: EnvKind::Decl(d),
+            ..
+        }) = self.cell_mut_storing_raw(e.0, &r)
+            && let Some(s) = d.slots.get_mut(slot as usize)
+        {
+            *s = r;
         }
     }
 
     pub(crate) fn env_slot_set(&mut self, e: EnvRef, slot: u32, v: Value) {
-        if let EnvKind::Decl(d) = &mut self.env_mut_storing(e, &v).kind
-            && let Some(s) = d.slots.get_mut(slot as usize)
-        {
-            *s = v;
-        }
+        let r = self.shapes.prims.raw(&v);
+        self.env_slot_set_raw(e, slot, r);
     }
 
     pub(crate) fn copy_env(&mut self, e: EnvRef) -> EnvRef {
@@ -437,13 +455,7 @@ impl Vm {
             self.set(g, PropertyKey::from_str_value(name), v, &Value::Object(g))?;
             return Ok(());
         }
-        if let EnvKind::Decl(d) = &mut self.env_mut(var_env).kind {
-            if let Some(i) = d.scope.slot_of(&name) {
-                d.slots[i] = v;
-            } else if let Some(b) = d.dynamic.iter_mut().find(|b| b.name == name) {
-                b.value = v;
-            }
-        }
+        self.decl_env_set_by_name(var_env, &name, v);
         Ok(())
     }
 
@@ -459,14 +471,27 @@ impl Vm {
             return self.create_global_function_binding(fi, name, v, true);
         }
         self.ensure_decl_binding(var_env, &name);
-        if let EnvKind::Decl(d) = &mut self.env_mut(var_env).kind {
-            if let Some(i) = d.scope.slot_of(&name) {
-                d.slots[i] = v;
-            } else if let Some(b) = d.dynamic.iter_mut().find(|b| b.name == name) {
-                b.value = v;
+        self.decl_env_set_by_name(var_env, &name, v);
+        Ok(())
+    }
+
+    /// Sets the binding `name` (a slot or a dynamic binding) of
+    /// declarative environment `e`, if it has one.
+    fn decl_env_set_by_name(&mut self, e: EnvRef, name: &JsStr, v: Value) {
+        let slot = match &self.env(e).kind {
+            EnvKind::Decl(d) => d.scope.slot_of(name),
+            _ => return,
+        };
+        match slot {
+            Some(i) => self.env_slot_set(e, i as u32, v),
+            None => {
+                if let EnvKind::Decl(d) = &mut self.env_mut(e).kind
+                    && let Some(b) = d.dynamic.iter_mut().find(|b| b.name == *name)
+                {
+                    b.value = v;
+                }
             }
         }
-        Ok(())
     }
 
     // ------------------------------------------------- dynamic resolution
@@ -854,7 +879,7 @@ impl Vm {
             match &env.kind {
                 EnvKind::Decl(d) if d.scope.is_function_scope => {
                     if let Some(i) = d.scope.slot_of(name) {
-                        return d.slots[i].clone();
+                        return self.shapes.prims.val(&d.slots[i]);
                     }
                 }
                 EnvKind::Global(r) => {

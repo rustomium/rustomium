@@ -23,8 +23,9 @@ pub struct DynBinding {
 pub struct DeclEnv {
     /// Layout.
     pub scope: Rc<ScopeInfo>,
-    /// Slot values.
-    pub slots: Vec<Value>,
+    /// Slot values (raw: strings, symbols and BigInts are entries of the
+    /// VM's primitive table; stores go through [`crate::vm::Vm::env_slot_set_raw`]).
+    pub slots: Vec<RawValue>,
     /// Bindings added by sloppy direct eval (deletable).
     pub dynamic: Vec<DynBinding>,
     /// Module environments: import links per slot.
@@ -74,9 +75,23 @@ pub(crate) fn trace_value(v: &Value, t: &mut Tracer) {
     }
 }
 
+/// Traces a raw value held by a root (the primitive table marks the roots'
+/// entries itself).
 pub(crate) fn trace_raw(v: &RawValue, t: &mut Tracer) {
     if let RawValue::Object(o) = v {
         t.mark(o.0);
+    }
+}
+
+/// Traces a raw value held by a cell: objects are marked, primitive table
+/// entries recorded in the tracer's owner-defined marks
+/// ([`Tracer::mark_aux`]; see `Prims::finish_collection`).
+#[inline]
+pub(crate) fn trace_raw_cell(v: &RawValue, t: &mut Tracer) {
+    match v {
+        RawValue::Object(o) => t.mark(o.0),
+        RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => t.mark_aux(p.0),
+        _ => {}
     }
 }
 
@@ -150,7 +165,7 @@ impl Trace for Cell {
                 match &e.kind {
                     EnvKind::Decl(d) => {
                         for v in &d.slots {
-                            trace_value(v, t);
+                            trace_raw_cell(v, t);
                         }
                         for b in &d.dynamic {
                             trace_value(&b.value, t);
@@ -165,7 +180,7 @@ impl Trace for Cell {
             }
             Cell::Object(o) => {
                 trace_obj(&o.proto, t);
-                o.props.for_each_value(|v| trace_value(v, t));
+                o.props.trace(t);
                 for (_, p) in &o.privates {
                     trace_private(p, t);
                 }

@@ -18,8 +18,8 @@
 
 use oxide_js_gc::Tracer;
 
-use crate::shape::{ShapeId, Slot};
-use crate::value::{ObjRef, PropertyKey};
+use crate::shape::{RawSlot, ShapeId, Slot};
+use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::Vm;
 
 /// Guard of `RegExp.prototype` (exec, flag getters, symbol methods,
@@ -63,10 +63,11 @@ impl PropGuard {
     }
 }
 
-fn same_slot(a: &Slot, b: &Slot) -> bool {
+fn same_slot(prims: &crate::prims::Prims, a: &RawSlot, b: &Slot) -> bool {
     match (a, b) {
-        (Slot::Data(x), Slot::Data(y)) => crate::conv::same_value(x, y),
-        (Slot::Accessor(g1, s1), Slot::Accessor(g2, s2)) => g1 == g2 && s1 == s2,
+        (RawSlot::Data(crate::value::RawValue::Object(x)), Slot::Data(Value::Object(y))) => x == y,
+        (RawSlot::Data(x), Slot::Data(y)) => crate::conv::same_value(&prims.val(x), y),
+        (RawSlot::Accessor(g1, s1), Slot::Accessor(g2, s2)) => g1 == g2 && s1 == s2,
         _ => false,
     }
 }
@@ -123,17 +124,24 @@ impl Vm {
             return false;
         };
         if g.shape == Some(shape) {
-            return g
-                .slots
-                .iter()
-                .zip(&g.expected)
-                .all(|(&i, e)| ob.props.slot(i).is_some_and(|s| same_slot(s, e)));
+            return g.slots.iter().zip(&g.expected).all(|(&i, e)| {
+                ob.props
+                    .slot(i)
+                    .is_some_and(|s| same_slot(&self.shapes.prims, s, e))
+            });
         }
         // New shape: resolve the slot indices again.
         let mut slots = Vec::with_capacity(g.keys.len());
         for (k, e) in g.keys.iter().zip(&g.expected) {
             match ob.props.shaped_slot(&self.shapes, k) {
-                Some((i, _)) if ob.props.slot(i).is_some_and(|s| same_slot(s, e)) => slots.push(i),
+                Some((i, _))
+                    if ob
+                        .props
+                        .slot(i)
+                        .is_some_and(|s| same_slot(&self.shapes.prims, s, e)) =>
+                {
+                    slots.push(i)
+                }
                 _ => return false,
             }
         }

@@ -92,12 +92,12 @@ impl Vm {
             Insn::LdaThisArg => self.acc = self.frames[fi].this,
             Insn::LdaEnv { depth, slot } => {
                 let e = self.env_at(fi, depth);
-                self.set_acc(&self.env_slot_get(e, slot));
+                self.acc = self.env_slot_raw(e, slot);
             }
             Insn::StaEnv { depth, slot } => {
                 let e = self.env_at(fi, depth);
-                let v = self.acc_val();
-                self.env_slot_set(e, slot, v);
+                let r = self.acc;
+                self.env_slot_set_raw(e, slot, r);
             }
             Insn::Jump(t) => self.frames[fi].pc = t as usize,
             Insn::JumpIfTrue(t) => {
@@ -137,21 +137,21 @@ impl Vm {
                 }
             }
             Insn::Binary { op, lhs } => {
-                let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
                 let r = self.acc_val();
                 self.note_operands(fi, &l, &r);
                 let v = self.jit_binary(op, &l, &r)?;
                 self.set_acc(&v);
             }
             Insn::BinaryReg { op, lhs, rhs } => {
-                let l = self.prims.val(&self.stack[rb + lhs as usize]);
-                let r = self.prims.val(&self.stack[rb + rhs as usize]);
+                let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
+                let r = self.shapes.prims.val(&self.stack[rb + rhs as usize]);
                 self.note_operands(fi, &l, &r);
                 let v = self.jit_binary(op, &l, &r)?;
                 self.set_acc(&v);
             }
             Insn::BinaryInt { op, lhs, imm } => {
-                let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
                 self.note_operands(fi, &l, &Value::Number(0.0));
                 let v = self.jit_binary(op, &l, &Value::Number(f64::from(imm)))?;
                 self.set_acc(&v);
@@ -692,7 +692,7 @@ impl Vm {
             self.acc = v;
             return true;
         }
-        let (l, r) = (self.prims.val(&l), self.prims.val(&r));
+        let (l, r) = (self.shapes.prims.val(&l), self.shapes.prims.val(&r));
         match self.binary_op(op, &l, &r) {
             Ok(v) => {
                 self.set_acc(&v);
@@ -745,15 +745,26 @@ impl Vm {
     pub fn jit_lda_env(&mut self, depth: u32, slot: u32) {
         let fi = self.frames.len() - 1;
         let e = self.env_at(fi, depth);
-        self.set_acc(&self.env_slot_get(e, slot));
+        self.acc = self.env_slot_raw(e, slot);
+    }
+
+    /// Marks the primitive table entry of `r` (if any) escaped: compiled
+    /// code stored it into raw heap storage, through the write barrier
+    /// (old cells receiving one are remembered; `docs/design-optjit.md`
+    /// §16.5).
+    #[inline]
+    pub fn jit_escape(&mut self, r: &RawValue) {
+        if let Some(p) = r.prim() {
+            self.shapes.prims.escape(p);
+        }
     }
 
     /// `StaEnv { depth, slot }` of the top frame (cannot throw).
     pub fn jit_sta_env(&mut self, depth: u32, slot: u32) {
         let fi = self.frames.len() - 1;
         let e = self.env_at(fi, depth);
-        let v = self.acc_val();
-        self.env_slot_set(e, slot, v);
+        let r = self.acc;
+        self.env_slot_set_raw(e, slot, r);
     }
 
     fn jit_get_keyed_in(&mut self, rb: usize, obj: u32) -> JsResult<Flow> {
@@ -777,7 +788,7 @@ impl Vm {
                 }
             }
         }
-        let o = self.prims.val(&self.stack[rb + obj as usize]);
+        let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.acc_val();
         let v = self.get_keyed(&o, &k)?;
         self.set_acc(&v);
@@ -812,8 +823,8 @@ impl Vm {
                 }
             }
         }
-        let o = self.prims.val(&self.stack[rb + obj as usize]);
-        let k = self.prims.val(&self.stack[rb + key as usize]);
+        let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
+        let k = self.shapes.prims.val(&self.stack[rb + key as usize]);
         let v = self.acc_val();
         let strict = self.frames[fi].code.strict;
         self.set_keyed(&o, &k, v, strict)?;
@@ -834,9 +845,9 @@ impl Vm {
             if ob.props.shape() == Some(ic::head_shape(h))
                 && ic::head_kind(h) == ic::kind::OWN_DATA
                 && ic::receiver_ok(h, ob)
-                && let Some(v) = ob.props.slot_value(ic::head_slot(h))
+                && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
             {
-                self.set_acc(&v.clone());
+                self.acc = v;
                 return Ok(Flow::Next);
             }
         }
@@ -862,8 +873,8 @@ impl Vm {
                 && ic::head_kind(h) == ic::kind::OWN_DATA
                 && ic::receiver_ok(h, ob)
             {
-                let v = self.acc_val();
-                if self.obj_mut(o).props.set_slot_value(ic::head_slot(h), v) {
+                let r = self.acc;
+                if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
                     return Ok(Flow::Next);
                 }
             }
@@ -902,7 +913,7 @@ impl Vm {
         if let (Value::Number(x), Value::Number(y)) = (l, r)
             && let Some(v) = number_binary(op, *x, *y)
         {
-            return Ok(self.prims.val(&v));
+            return Ok(self.shapes.prims.val(&v));
         }
         self.binary_op(op, l, r)
     }

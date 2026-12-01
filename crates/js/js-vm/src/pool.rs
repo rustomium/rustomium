@@ -160,6 +160,15 @@ pub(crate) fn touch_values(values: &[crate::value::Value]) -> usize {
         .sum()
 }
 
+/// Reads `values` (raw), one per 64-byte cache line.
+pub(crate) fn touch_raws(values: &[crate::value::RawValue]) -> usize {
+    values
+        .iter()
+        .step_by(4)
+        .map(|v| usize::from(matches!(v, crate::value::RawValue::String(_))))
+        .sum()
+}
+
 /// Reads the reference counts of the strings among `values`.
 pub(crate) fn touch_strings(values: &[crate::value::Value]) -> usize {
     values
@@ -175,9 +184,11 @@ pub(crate) fn touch_strings(values: &[crate::value::Value]) -> usize {
 #[derive(Debug, Default)]
 pub(crate) struct Bufs {
     /// Named property slots of shaped objects.
-    pub(crate) slots: VecPool<crate::shape::Slot>,
+    pub(crate) slots: VecPool<crate::shape::RawSlot>,
     /// Dense elements, environment bindings, argument lists.
     pub(crate) values: VecPool<crate::value::Value>,
+    /// Raw values: environment bindings.
+    pub(crate) raws: VecPool<crate::value::RawValue>,
     /// Dead cells waiting for [`Bufs::flush`].
     batch: Vec<crate::heap::Cell>,
     /// Boxes of mapped arguments objects (their maps reset to `empty_map`);
@@ -196,6 +207,7 @@ impl Bufs {
     pub(crate) fn start_cycle(&mut self) {
         self.slots.start_cycle();
         self.values.start_cycle();
+        self.raws.start_cycle();
     }
 
     /// Takes the buffers of a freed cell; drops the rest of it.
@@ -217,7 +229,7 @@ impl Bufs {
             }
             Cell::Env(e) => {
                 if let EnvKind::Decl(d) = e.kind {
-                    self.values.give(d.slots);
+                    self.raws.give(d.slots);
                 }
             }
         }
@@ -273,7 +285,7 @@ impl Bufs {
             sum = sum.wrapping_add(match c {
                 Cell::Object(o) => o.props.touch_buffers(),
                 Cell::Env(e) => match &e.kind {
-                    EnvKind::Decl(d) => touch_values(&d.slots),
+                    EnvKind::Decl(d) => touch_raws(&d.slots),
                     _ => 0,
                 },
             });
@@ -281,10 +293,7 @@ impl Bufs {
         for c in &batch {
             sum = sum.wrapping_add(match c {
                 Cell::Object(o) => o.props.touch_strings(),
-                Cell::Env(e) => match &e.kind {
-                    EnvKind::Decl(d) => touch_strings(&d.slots),
-                    _ => 0,
-                },
+                Cell::Env(_) => 0,
             });
         }
         std::hint::black_box(sum);
@@ -298,6 +307,7 @@ impl Bufs {
     pub(crate) fn held_bytes(&self) -> usize {
         self.slots.held_bytes()
             + self.values.held_bytes()
+            + self.raws.held_bytes()
             + self.args.capacity() * std::mem::size_of::<Box<crate::object::ArgumentsData>>()
             + self.args.len() * std::mem::size_of::<crate::object::ArgumentsData>()
     }

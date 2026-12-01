@@ -165,6 +165,41 @@ fn gc_stress_primitives_in_frames() {
     assert_eq!(rt.take_printed(), ["4a39b q! q!q! true abc string"]);
 }
 
+/// Strings, symbols and BigInts held only by heap storage (closure
+/// variables) across minor and full collections, in old and young
+/// environments: the primitive table keeps escaped entries until a
+/// collection proves them dead (`docs/design-optjit.md` §16.5).
+#[test]
+fn gc_stress_primitives_in_heap() {
+    for jit in [false, true] {
+        let mut rt = Runtime::new();
+        rt.set_jit(jit, 0);
+        rt.set_gc_stress(true);
+        rt.eval_script(
+            "function mk(p) { var s = p + '-x', sym = Symbol(p), big = 3n ** 50n;
+                              return { get() { return s + String(sym) + (big + 1n); },
+                                       set(v) { s = v + '!'; } }; }
+             var cs = [];
+             for (var i = 0; i < 20; i++) cs.push(mk('k' + i));
+             for (var r = 0; r < 5; r++) for (var i = 0; i < 20; i += 3) cs[i].set('n' + r + i);
+             var out = [];
+             for (var i = 0; i < 20; i += 7) out.push(cs[i].get());
+             var acc = ''; function add(x) { acc += x; } for (var i = 0; i < 30; i++) add(i % 10);
+             print(out.join('|'), acc.length, acc.slice(-5));",
+            "t.js",
+        )
+        .unwrap();
+        assert_eq!(
+            rt.take_printed(),
+            [concat!(
+                "n40!Symbol(k0)717897987691852588770250|k7-xSymbol(k7)717897987691852588770250|",
+                "k14-xSymbol(k14)717897987691852588770250 30 56789"
+            )],
+            "jit {jit}"
+        );
+    }
+}
+
 #[test]
 fn computed_number_keys_and_string_operators() {
     // Computed keys stay Numbers (`a[i] += x` converts once per access,

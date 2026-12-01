@@ -71,7 +71,7 @@
 use oxide_js_bytecode::code::InlineCache;
 
 use crate::object::{JsObject, ObjectKind};
-use crate::shape::{Slot, attrs};
+use crate::shape::{RawSlot, Slot, attrs};
 use crate::value::{ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::Vm;
 
@@ -349,7 +349,7 @@ impl Vm {
         let h = ic.0[0].get();
         match head_kind(h) {
             kind::PRIM_LENGTH => match recv {
-                RawValue::String(p) => Some(Value::Number(self.prims.str(p).len() as f64)),
+                RawValue::String(p) => Some(Value::Number(self.shapes.prims.str(p).len() as f64)),
                 _ => None,
             },
             kind::PRIM_DATA => {
@@ -386,7 +386,10 @@ impl Vm {
                 return None;
             }
             if i + 1 == depth {
-                return po.props.slot_value(head_slot(h)).cloned();
+                return po
+                    .props
+                    .slot_raw(head_slot(h))
+                    .map(|r| self.shapes.prims.val(&r));
             }
             cur = po.proto?;
         }
@@ -449,23 +452,22 @@ impl Vm {
         match head_kind(h) {
             kind::OWN_DATA => ob
                 .props
-                .slot_value(head_slot(h))
-                .cloned()
-                .map(LoadHit::Value),
+                .slot_raw(head_slot(h))
+                .map(|r| LoadHit::Value(self.shapes.prims.val(&r))),
             kind::OWN_ACCESSOR => match ob.props.slot(head_slot(h))? {
-                Slot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
-                Slot::Data(_) => None,
+                RawSlot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
+                RawSlot::Data(_) => None,
             },
             kind::PROTO_DATA => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
-                let v = self.try_obj(holder)?.props.slot_value(head_slot(h))?;
-                Some(LoadHit::Value(v.clone()))
+                let v = self.try_obj(holder)?.props.slot_raw(head_slot(h))?;
+                Some(LoadHit::Value(self.shapes.prims.val(&v)))
             }
             kind::PROTO_ACCESSOR => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
                 match self.try_obj(holder)?.props.slot(head_slot(h))? {
-                    Slot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
-                    Slot::Data(_) => None,
+                    RawSlot::Accessor(g, _) => Some(LoadHit::Getter(*g)),
+                    RawSlot::Data(_) => None,
                 }
             }
             kind::ARRAY_LENGTH => match ob.kind {
@@ -539,10 +541,12 @@ impl Vm {
         let local = InlineCache::default();
         copy_ic(&local, &e.ic);
         let done = match head_kind(h) {
-            kind::OWN_DATA => self
-                .obj_mut_storing(o, v)
-                .props
-                .set_slot_value(head_slot(h), v.clone()),
+            kind::OWN_DATA => {
+                let r = self.shapes.prims.raw_heap(v);
+                self.obj_mut_storing(o, v)
+                    .props
+                    .set_slot_raw(head_slot(h), r)
+            }
             kind::ADD => self.ic_store_add(&local, o, h, v),
             _ => false,
         };
@@ -833,7 +837,7 @@ impl Vm {
                     return None;
                 }
                 match g.props.dict_entry(i)? {
-                    (_, Slot::Data(v)) => Some(v.clone()),
+                    (_, RawSlot::Data(v)) => Some(self.shapes.prims.val(v)),
                     _ => None,
                 }
             }
@@ -845,7 +849,9 @@ impl Vm {
                 if g.props.shape() != Some(ic.0[3].get() as u32) {
                     return None;
                 }
-                g.props.slot_value(i as u32).cloned()
+                g.props
+                    .slot_raw(i as u32)
+                    .map(|r| self.shapes.prims.val(&r))
             }
             _ => None,
         }
@@ -878,8 +884,9 @@ impl Vm {
                 }
                 let g = self.realms[realm as usize].global;
                 let epoch = ic.0[3].get() as u32;
+                let r = self.shapes.prims.raw_heap(v);
                 let go = self.obj_mut_storing(g, v);
-                go.props.dict_epoch() == Some(epoch) && go.props.dict_set_writable(i, v.clone())
+                go.props.dict_epoch() == Some(epoch) && go.props.dict_set_writable(i, r)
             }
             kind::GLOBAL_SHAPED => {
                 if ic.0[4].get() != lex_len {
@@ -887,8 +894,9 @@ impl Vm {
                 }
                 let g = self.realms[realm as usize].global;
                 let shape = ic.0[3].get() as u32;
+                let r = self.shapes.prims.raw_heap(v);
                 let go = self.obj_mut_storing(g, v);
-                go.props.shape() == Some(shape) && go.props.set_slot_value(i as u32, v.clone())
+                go.props.shape() == Some(shape) && go.props.set_slot_raw(i as u32, r)
             }
             _ => false,
         }
@@ -933,7 +941,7 @@ impl Vm {
             return;
         }
         if let (Some(epoch), Some(i)) = (g.props.dict_epoch(), g.props.dict_find(&key))
-            && let Some((a, Slot::Data(_))) = g.props.dict_entry(i)
+            && let Some((a, RawSlot::Data(_))) = g.props.dict_entry(i)
             && (!store || a & attrs::WRITABLE != 0)
         {
             ic.0[1].set(u64::from(realm));

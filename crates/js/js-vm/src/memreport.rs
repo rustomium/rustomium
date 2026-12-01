@@ -301,8 +301,8 @@ impl Vm {
                 Cell::Env(e) => {
                     let bytes = match &e.kind {
                         EnvKind::Decl(d) => {
-                            d.slots.iter().for_each(|v| w.value(v));
-                            d.slots.capacity() * size_of::<Value>()
+                            // Strings: counted with the primitive table.
+                            d.slots.capacity() * size_of::<crate::value::RawValue>()
                                 + d.dynamic.capacity() * size_of::<crate::heap::DynBinding>()
                                 + d.imports.capacity() * 16
                         }
@@ -311,7 +311,8 @@ impl Vm {
                     r.kinds.entry("env").or_default().add(bytes);
                 }
                 Cell::Object(o) => {
-                    o.props.for_each_value(|v| w.value(v));
+                    // Named slots' strings: counted with the primitive table.
+                    o.props.for_each_element_value(|v| w.value(v));
                     o.props.for_each_dict_key(|s| w.string(s));
                     let mut bytes = o.props.heap_bytes()
                         + o.privates.capacity() * 48
@@ -326,7 +327,7 @@ impl Vm {
         for (_, code) in self.code_cache.entries() {
             w.code(code);
         }
-        self.prims.for_each_string(|s| w.string(s));
+        self.shapes.prims.for_each_string(|s| w.string(s));
         r.strings = w.string_bytes;
         r.code = w.code_bytes;
         r.syntax_trees = w.unit_bytes;
@@ -336,7 +337,7 @@ impl Vm {
             bytes: self.shapes.heap_bytes(),
         };
         r.stacks = self.stack.capacity() * size_of::<crate::value::RawValue>()
-            + self.prims.table_bytes()
+            + self.shapes.prims.table_bytes()
             + self.frames.capacity() * size_of::<crate::interp::ActiveFrame>()
             + self.roots.len() * size_of::<Value>();
         r

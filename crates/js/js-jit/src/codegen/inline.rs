@@ -421,7 +421,7 @@ impl Tx<'_, '_> {
                     self.own_data_slot(o, ra, site, bail, None)
                 };
                 let acc = self.acc_addr();
-                self.copy_in(acc, va);
+                self.copy(acc, va);
                 self.b.ins().jump(next, &[]);
             }
             Insn::SetNamed { obj, ic, .. } => {
@@ -434,7 +434,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let acc = self.acc_addr();
                 let va = self.own_data_slot(o, ra, site, bail, Some(acc));
-                self.copy_out(va, acc);
+                self.copy_raw_out(va, acc);
                 self.b.ins().jump(next, &[]);
             }
             Insn::LdaGlobal { ic, .. } => {
@@ -447,7 +447,11 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let va = self.global_slot(o, &icl, site, k, false, bail);
                 let acc = self.acc_addr();
-                self.copy_in(acc, va);
+                if k == kind::GLOBAL_LEX {
+                    self.copy_in(acc, va);
+                } else {
+                    self.copy(acc, va);
+                }
                 self.b.ins().jump(next, &[]);
             }
             Insn::Binary { op, lhs } => {

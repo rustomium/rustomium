@@ -36,6 +36,17 @@ const MIN_DUE_ENTRIES: usize = 1 << 10;
 /// temporaries, `s.replace(...)` of a long text, die soon instead of
 /// growing the heap).
 const DUE_BYTES: usize = 256 << 10;
+/// Bytes of entries that became old (referenced from old cells, freed only
+/// by full collections) since the last full collection that make one due,
+/// at least.
+const FULL_DUE_BYTES: usize = 4 << 20;
+/// String bytes that escaped into heap storage since the last collection
+/// that make a minor collection due: escaped entries survive the sweeps of
+/// the table alone (large strings overwritten in an object or a closure
+/// variable, `s += x` on a global, would pile up until the next one).
+const MINOR_DUE_BYTES: usize = 1 << 20;
+/// Approximate bytes an entry costs besides a string's characters.
+const ENTRY_BYTES: usize = 48;
 
 /// The primitive table (see the module docs).
 #[derive(Default)]
@@ -46,6 +57,25 @@ pub(crate) struct Prims {
     /// Pinned entries (a bit per entry): never freed (the JIT's constant
     /// pools refer to them from compiled code).
     pins: Vec<u64>,
+    /// Entries stored into heap storage (environment slots, ...) since the
+    /// last collection, plus the old ones: sweeps of the table alone, which
+    /// trace no cells, keep them.
+    escaped: Vec<u64>,
+    /// String bytes of the entries escaped since the last collection.
+    escaped_bytes: usize,
+    /// Occupied entries (a bit per entry): sweeps visit only the
+    /// unmarked ones.
+    occupied: Vec<u64>,
+    /// Entries referenced from old cells, as far as minor collections
+    /// know: set for the entries that cells surviving a minor collection
+    /// (or remembered old cells) refer to, recomputed by full collections.
+    /// Only full collections free them.
+    old: Vec<u64>,
+    /// Approximate bytes of the entries that became old since the last full
+    /// collection.
+    old_added_bytes: usize,
+    /// Approximate bytes of the old entries after the last full collection.
+    old_live_bytes: usize,
     live: usize,
     /// Entries added since the last sweep.
     added: usize,
@@ -66,12 +96,19 @@ impl Prims {
     fn insert(&mut self, e: Entry) -> u32 {
         self.live += 1;
         self.added += 1;
-        if let Some(i) = self.free.pop() {
+        let i = if let Some(i) = self.free.pop() {
             self.entries[i as usize] = e;
-            return i;
+            i
+        } else {
+            let i = u32::try_from(self.entries.len()).expect("primitive table overflow");
+            self.entries.push(e);
+            i
+        };
+        let w = (i / 64) as usize;
+        if self.occupied.len() <= w {
+            self.occupied.resize(w + 1, 0);
         }
-        let i = u32::try_from(self.entries.len()).expect("primitive table overflow");
-        self.entries.push(e);
+        self.occupied[w] |= 1 << (i % 64);
         i
     }
 
@@ -154,6 +191,22 @@ impl Prims {
         match RawValue::plain(v) {
             Some(r) => r,
             None => self.raw_prim(v),
+        }
+    }
+
+    /// The raw form of `v` for heap storage: a string, symbol or BigInt is
+    /// also marked escaped (see [`Prims::escape`]).
+    #[inline(always)]
+    pub(crate) fn raw_heap(&mut self, v: &Value) -> RawValue {
+        match RawValue::plain(v) {
+            Some(r) => r,
+            None => {
+                let r = self.raw_prim(v);
+                if let Some(p) = r.prim() {
+                    self.escape(p);
+                }
+                r
+            }
         }
     }
 
@@ -244,11 +297,138 @@ impl Prims {
             || self.added_bytes > DUE_BYTES
     }
 
-    /// Starts marking (a collection).
+    /// Records that the value of entry `p` was stored into heap storage
+    /// (it is no longer referenced only from frames). The cell must have
+    /// gone through the write barrier for a prim store: old cells are
+    /// remembered, so the next minor collection traces them.
+    #[inline]
+    pub(crate) fn escape(&mut self, p: PrimRef) {
+        let (w, b) = ((p.0 / 64) as usize, p.0 % 64);
+        if self.escaped.len() <= w {
+            self.escaped.resize(w + 1, 0);
+        }
+        if self.escaped[w] & (1 << b) == 0 {
+            self.escaped[w] |= 1 << b;
+            if let Some(Entry::Str(s)) = self.entries.get(p.0 as usize) {
+                self.escaped_bytes += s.heap_bytes();
+            }
+        }
+    }
+
+    /// Whether enough string bytes escaped into heap storage since the
+    /// last collection to make a minor one due (see [`MINOR_DUE_BYTES`]).
+    #[inline]
+    pub(crate) fn minor_due(&self) -> bool {
+        self.escaped_bytes > MINOR_DUE_BYTES
+    }
+
+    /// Starts marking for a sweep of the table alone (no cells traced):
+    /// pinned and escaped entries are kept.
     pub(crate) fn begin_mark(&mut self) {
         self.marks.clear();
         self.marks.extend_from_slice(&self.pins);
-        self.marks.resize(self.entries.len().div_ceil(64), 0);
+        let n = self.entries.len().div_ceil(64);
+        self.marks.resize(n.max(self.marks.len()), 0);
+        for (m, e) in self.marks.iter_mut().zip(&self.escaped) {
+            *m |= e;
+        }
+    }
+
+    /// Starts marking for a garbage collection: pinned entries are kept,
+    /// and in a minor collection the old ones. The cells' references come
+    /// in [`Prims::finish_collection`].
+    pub(crate) fn begin_collection(&mut self, minor: bool) {
+        self.marks.clear();
+        self.marks.extend_from_slice(&self.pins);
+        let n = self.entries.len().div_ceil(64);
+        self.marks.resize(n.max(self.marks.len()), 0);
+        if minor {
+            for (m, o) in self.marks.iter_mut().zip(&self.old) {
+                *m |= o;
+            }
+        }
+    }
+
+    /// Ends the marking of a collection: `cells` holds the entries the
+    /// traced cells refer to (all live cells in a full collection; the
+    /// surviving young cells and the remembered old cells in a minor one,
+    /// which all are old now). Frees the unmarked entries.
+    pub(crate) fn finish_collection(&mut self, minor: bool, cells: &[u64]) {
+        let n = self.marks.len();
+        if minor {
+            self.old.resize(n.max(self.old.len()), 0);
+            let mut added = 0usize;
+            for (w, &c) in cells.iter().enumerate().take(n) {
+                let new = c & !self.old[w];
+                if new != 0 {
+                    added += self.bits_bytes(w, new);
+                    self.old[w] |= new;
+                }
+            }
+            self.old_added_bytes += added;
+        } else {
+            self.old.clear();
+            self.old.extend(cells.iter().take(n).copied());
+            self.old_live_bytes = 0;
+            self.old_added_bytes = 0;
+            let mut bytes = 0usize;
+            for (w, &o) in self.old.iter().enumerate() {
+                if o != 0 {
+                    bytes += self.bits_bytes(w, o);
+                }
+            }
+            self.old_live_bytes = bytes;
+        }
+        for (m, &c) in self.marks.iter_mut().zip(cells) {
+            *m |= c;
+        }
+        self.escaped.clear();
+        self.escaped.extend_from_slice(&self.old);
+        self.escaped_bytes = 0;
+        self.sweep();
+    }
+
+    /// Approximate bytes of the entries of word `w` whose bits are set in
+    /// `bits`.
+    fn bits_bytes(&self, w: usize, mut bits: u64) -> usize {
+        let mut sum = 0;
+        while bits != 0 {
+            let i = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            sum += ENTRY_BYTES
+                + match self.entries.get(i) {
+                    Some(Entry::Str(s)) => s.heap_bytes(),
+                    _ => 0,
+                };
+        }
+        sum
+    }
+
+    /// Whether enough entries became old since the last full collection to
+    /// make one due (only full collections free old entries).
+    #[inline]
+    pub(crate) fn full_due(&self) -> bool {
+        self.old_added_bytes > FULL_DUE_BYTES.max(self.old_live_bytes)
+    }
+
+    /// Debug check after a verification pass (`cells`: the entries the
+    /// reachable cells refer to): every one is live.
+    pub(crate) fn verify(&self, cells: &[u64]) -> Vec<u32> {
+        let mut bad = Vec::new();
+        for (w, &c) in cells.iter().enumerate() {
+            let mut bits = c;
+            while bits != 0 {
+                let i = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if !matches!(
+                    self.entries.get(i),
+                    Some(Entry::Str(_) | Entry::Sym(_) | Entry::Big(_))
+                ) {
+                    bad.push(i as u32);
+                }
+            }
+        }
+        bad
     }
 
     /// Marks the entry `r` refers to, if any.
@@ -260,17 +440,25 @@ impl Prims {
         }
     }
 
-    /// Frees every entry not marked since [`Prims::begin_mark`].
+    /// Frees every entry not marked since [`Prims::begin_mark`] (or
+    /// [`Prims::begin_collection`]). Marked entries include every escaped
+    /// one, so freed entries have no escaped / old bits.
     pub(crate) fn sweep(&mut self) {
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            if matches!(e, Entry::Free) || self.marks[i / 64] & (1 << (i % 64)) != 0 {
+        for (w, occ) in self.occupied.iter_mut().enumerate() {
+            let mut dead = *occ & !self.marks.get(w).copied().unwrap_or(0);
+            if dead == 0 {
                 continue;
             }
-            *e = Entry::Free;
-            if !self.stress {
-                self.free.push(i as u32);
+            *occ &= !dead;
+            while dead != 0 {
+                let i = w * 64 + dead.trailing_zeros() as usize;
+                dead &= dead - 1;
+                self.entries[i] = Entry::Free;
+                if !self.stress {
+                    self.free.push(i as u32);
+                }
+                self.live -= 1;
             }
-            self.live -= 1;
         }
         // After a peak, shrink the table (dense again: the free slots
         // are rebuilt in order; the common case reuses the free list as a
@@ -282,6 +470,7 @@ impl Prims {
             }
             self.entries.truncate(last);
             self.entries.shrink_to(last.max(MIN_DUE_ENTRIES));
+            self.occupied.truncate(last.div_ceil(64));
             self.free.clear();
             for (i, e) in self.entries.iter().enumerate().rev() {
                 if matches!(e, Entry::Free) && !self.stress {
@@ -313,5 +502,6 @@ impl Prims {
             + self.free.capacity() * 4
             + self.marks.capacity() * 8
             + self.pins.capacity() * 8
+            + (self.escaped.capacity() + self.old.capacity() + self.occupied.capacity()) * 8
     }
 }

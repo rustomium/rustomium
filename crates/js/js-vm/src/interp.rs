@@ -165,12 +165,12 @@ impl Vm {
 
     #[inline]
     fn reg(&self, rb: usize, r: u32) -> Value {
-        self.prims.val(&self.stack[rb + r as usize])
+        self.shapes.prims.val(&self.stack[rb + r as usize])
     }
 
     #[inline]
     fn set_reg(&mut self, rb: usize, r: u32, v: &Value) {
-        self.stack[rb + r as usize] = self.prims.raw(v);
+        self.stack[rb + r as usize] = self.shapes.prims.raw(v);
     }
 
     /// The arguments of frame `fi` (raw).
@@ -182,7 +182,7 @@ impl Vm {
     /// The arguments of frame `fi` from the `from`th on, appended to `out`.
     pub(crate) fn frame_args_into(&self, fi: usize, from: usize, out: &mut Vec<Value>) {
         let args = self.frame_args(fi);
-        out.extend(args.iter().skip(from).map(|r| self.prims.val(r)));
+        out.extend(args.iter().skip(from).map(|r| self.shapes.prims.val(r)));
     }
 
     /// A vector for temporary argument lists (reused to avoid allocating
@@ -205,7 +205,7 @@ impl Vm {
         for r in &self.stack[start..start + count] {
             // Field by field (compiled code writes the tag word and the
             // payload separately: a 16-byte load would not be forwarded).
-            v.push(self.prims.val(r));
+            v.push(self.shapes.prims.val(r));
         }
         v
     }
@@ -234,12 +234,12 @@ impl Vm {
         let base = self.stack.len();
         let argc = args.len();
         for v in &args {
-            let r = self.prims.raw(v);
+            let r = self.shapes.prims.raw(v);
             self.stack.push(r);
         }
         let rb = self.stack.len();
         for v in &regs {
-            let r = self.prims.raw(v);
+            let r = self.shapes.prims.raw(v);
             self.stack.push(r);
         }
         let n = rb + code.num_regs as usize;
@@ -247,8 +247,8 @@ impl Vm {
             self.stack.resize(n, RawValue::Undefined);
         }
         self.set_acc(&acc);
-        let this = self.prims.raw(&this);
-        let new_target = self.prims.raw(&new_target);
+        let this = self.shapes.prims.raw(&this);
+        let new_target = self.shapes.prims.raw(&new_target);
         self.realm = realm;
         self.frames.push(ActiveFrame {
             code,
@@ -274,11 +274,11 @@ impl Vm {
         let f = self.frames.pop().expect("a frame to detach");
         let regs = self.stack[f.regs..]
             .iter()
-            .map(|r| self.prims.val(r))
+            .map(|r| self.shapes.prims.val(r))
             .collect();
         let args = self.stack[f.base..f.regs]
             .iter()
-            .map(|r| self.prims.val(r))
+            .map(|r| self.shapes.prims.val(r))
             .collect();
         self.stack.truncate(f.base);
         Frame {
@@ -289,8 +289,8 @@ impl Vm {
             env: f.env,
             env_depth: f.env_depth,
             args,
-            this: self.prims.val(&f.this),
-            new_target: self.prims.val(&f.new_target),
+            this: self.shapes.prims.val(&f.this),
+            new_target: self.shapes.prims.val(&f.new_target),
             func: f.func,
             realm: f.realm,
             construct: f.construct,
@@ -356,7 +356,7 @@ impl Vm {
                 for v in s {
                     let r = match RawValue::plain(v) {
                         Some(r) => r,
-                        None => self.prims.raw(v),
+                        None => self.shapes.prims.raw(v),
                     };
                     self.stack.push(r);
                 }
@@ -366,8 +366,8 @@ impl Vm {
         let rb = self.stack.len();
         self.stack
             .resize_with(rb + code.num_regs as usize, || RawValue::Undefined);
-        let this = self.prims.raw(&this);
-        let new_target = self.prims.raw(&new_target);
+        let this = self.shapes.prims.raw(&this);
+        let new_target = self.shapes.prims.raw(&new_target);
         self.realm = realm;
         self.frames.push(ActiveFrame {
             code,
@@ -514,7 +514,7 @@ impl Vm {
         let f = self.frames.pop().expect("frame");
         self.stack.truncate(f.base);
         let v = if f.construct && !v.is_object() {
-            self.prims.val(&f.this)
+            self.shapes.prims.val(&f.this)
         } else {
             v
         };
@@ -590,7 +590,9 @@ impl Vm {
                     Insn::LdaInt(i) => self.acc = RawValue::Number(f64::from(i)),
                     Insn::LdaConst(i) => match &code.consts[i as usize] {
                         Constant::Number(n) => self.acc = RawValue::Number(*n),
-                        Constant::String(s) => self.acc = RawValue::String(self.prims.string(s)),
+                        Constant::String(s) => {
+                            self.acc = RawValue::String(self.shapes.prims.string(s))
+                        }
                         _ => {
                             let v = self.load_const(fi, i);
                             self.set_acc(&v);
@@ -613,12 +615,12 @@ impl Vm {
                     Insn::LdaThisArg => self.acc = self.frames[fi].this,
                     Insn::LdaEnv { depth, slot } => {
                         let e = self.env_at(fi, depth);
-                        self.set_acc(&self.env_slot_get(e, slot));
+                        self.acc = self.env_slot_raw(e, slot);
                     }
                     Insn::StaEnv { depth, slot } => {
                         let e = self.env_at(fi, depth);
-                        let v = self.acc_val();
-                        self.env_slot_set(e, slot, v);
+                        let r = self.acc;
+                        self.env_slot_set_raw(e, slot, r);
                     }
                     Insn::Jump(t) => {
                         let t = t as usize;
@@ -707,7 +709,7 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                        let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
                         let r = self.acc_val();
                         note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
@@ -749,8 +751,8 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
-                        let r = self.prims.val(&self.stack[rb + rhs as usize]);
+                        let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
+                        let r = self.shapes.prims.val(&self.stack[rb + rhs as usize]);
                         note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
                             Ok(v) => self.set_acc(&v),
@@ -777,7 +779,7 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                        let l = self.shapes.prims.val(&self.stack[rb + lhs as usize]);
                         note_non_number(&code, pc - 1, &l, &Value::Number(y));
                         match self.binary_op(op, &l, &Value::Number(y)) {
                             Ok(v) => self.set_acc(&v),
@@ -822,18 +824,14 @@ impl Vm {
                         let site = &code.ics[ic as usize];
                         if let RawValue::Object(o) = self.stack[rb + obj as usize] {
                             let h = site.0[0].get();
-                            // The heap and the primitive table are borrowed
-                            // apart: the slot value is entered without a
-                            // clone.
                             let Cell::Object(ob) = self.heap.get(o.0) else {
                                 unreachable!("object handle refers to an environment")
                             };
                             if ob.props.shape() == Some(ic::head_shape(h))
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
                                 && ic::receiver_ok(h, ob)
-                                && let Some(v) = ob.props.slot_value(ic::head_slot(h))
+                                && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
                             {
-                                let v = self.prims.raw(v);
                                 // Fuse the `Star` that usually follows.
                                 if let Some(Insn::Star(r)) = insns.get(pc) {
                                     self.stack[rb + *r as usize] = v;
@@ -860,12 +858,8 @@ impl Vm {
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
                                 && ic::receiver_ok(h, ob)
                             {
-                                let v = self.acc_val();
-                                if self
-                                    .obj_mut_storing(o, &v)
-                                    .props
-                                    .set_slot_value(ic::head_slot(h), v)
-                                {
+                                let r = self.acc;
+                                if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
                                     continue;
                                 }
                             }
@@ -925,7 +919,7 @@ impl Vm {
                                         && let Some(v) = d.get(i)
                                         && !matches!(v, Value::Empty)
                                     {
-                                        self.acc = self.prims.raw(v);
+                                        self.acc = self.shapes.prims.raw(v);
                                         continue;
                                     }
                                 } else if let Some(v) = self.typed_get_fast(ob, i) {
@@ -954,7 +948,7 @@ impl Vm {
                             }
                         }
                         self.frames[fi].pc = pc;
-                        let o = self.prims.val(&self.stack[rb + obj as usize]);
+                        let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
                         let k = self.acc_val();
                         match self.get_keyed(&o, &k) {
                             Ok(v) => self.set_acc(&v),
@@ -992,8 +986,8 @@ impl Vm {
                             }
                         }
                         self.frames[fi].pc = pc;
-                        let o = self.prims.val(&self.stack[rb + obj as usize]);
-                        let k = self.prims.val(&self.stack[rb + key as usize]);
+                        let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
+                        let k = self.shapes.prims.val(&self.stack[rb + key as usize]);
                         let v = self.acc_val();
                         let strict = code.strict;
                         if let Err(e) = self.set_keyed(&o, &k, v, strict) {
@@ -1568,7 +1562,7 @@ impl Vm {
                 } else {
                     self.stack[rb + args as usize..rb + (args + argc) as usize]
                         .iter()
-                        .map(|r| self.prims.val(r))
+                        .map(|r| self.shapes.prims.val(r))
                         .collect()
                 };
                 let realm = self.frames[fi].realm;
@@ -1895,7 +1889,7 @@ impl Vm {
                 return Err(self.type_error("Class constructor cannot be invoked without 'new'"));
             }
             let o = *o;
-            let t = self.prims.val(&self.stack[rb + this as usize]);
+            let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
             self.push_function_frame(
                 o,
                 t,
@@ -1916,18 +1910,18 @@ impl Vm {
             }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
-            let t = self.prims.val(&self.stack[rb + this as usize]);
+            let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
             let a = self.regs_to_vec(rb + args as usize, argc as usize);
             let r = self.call_native_rooted(o, f, realm, t, &a);
             self.give_arg_vec(a);
             self.set_acc(&(r?));
             return Ok(false);
         }
-        let c = self.prims.val(&self.stack[rb + callee as usize]);
+        let c = self.shapes.prims.val(&self.stack[rb + callee as usize]);
         if !self.is_callable(&c) {
             return Err(self.not_callable_error(false));
         }
-        let t = self.prims.val(&self.stack[rb + this as usize]);
+        let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
         let a = self.regs_to_vec(rb + args as usize, argc as usize);
         let r = self.call(&c, t, &a);
         self.give_arg_vec(a);
@@ -1968,7 +1962,7 @@ impl Vm {
         let start = rb + args as usize;
         let argc = argc as usize;
         let new_this = if argc > 0 {
-            self.prims.val(&self.stack[start])
+            self.shapes.prims.val(&self.stack[start])
         } else {
             Value::Undefined
         };
@@ -1990,7 +1984,7 @@ impl Vm {
             }
             NativeSpecial::FunctionApply => {
                 let list = if argc > 1 {
-                    self.prims.val(&self.stack[start + 1])
+                    self.shapes.prims.val(&self.stack[start + 1])
                 } else {
                     Value::Undefined
                 };
@@ -2039,9 +2033,9 @@ impl Vm {
                 if ob.props.shape().is_none() || ob.props.shape() != self.arguments_shapes[mapped] {
                     return None;
                 }
-                match ob.props.slot_value(0) {
-                    Some(Value::Number(n)) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e9 => {
-                        Some(*n as usize)
+                match ob.props.slot_raw(0) {
+                    Some(RawValue::Number(n)) if n >= 0.0 && n.fract() == 0.0 && n < 1e9 => {
+                        Some(n as usize)
                     }
                     _ => None,
                 }
@@ -2191,9 +2185,8 @@ impl Vm {
             {
                 hit = ob
                     .props
-                    .slot_value(ic::head_slot(e))
-                    .cloned()
-                    .map(LoadHit::Value);
+                    .slot_raw(ic::head_slot(e))
+                    .map(|r| LoadHit::Value(self.shapes.prims.val(&r)));
             } else if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
                 && let ObjectKind::Array { length, .. } = ob.kind
             {
@@ -2207,7 +2200,7 @@ impl Vm {
             }
             hit
         } else {
-            let recv = self.prims.val(recv);
+            let recv = self.shapes.prims.val(recv);
             self.ic_prim_load(site, &recv).map(LoadHit::Value)
         };
         match hit {
@@ -2216,11 +2209,11 @@ impl Vm {
                 Ok(false)
             }
             Some(LoadHit::Getter(g)) => {
-                let recv = self.prims.val(&self.stack[at]);
+                let recv = self.shapes.prims.val(&self.stack[at]);
                 self.call_getter(g, recv)
             }
             None => {
-                let o = self.prims.val(&self.stack[at]);
+                let o = self.shapes.prims.val(&self.stack[at]);
                 let v = self.get_named_slow(fi, &o, name, site)?;
                 self.set_acc(&v);
                 Ok(false)
@@ -2250,11 +2243,8 @@ impl Vm {
                 && let Some(e) = ic::pic_find(site, shape)
                 && ic::receiver_ok(e, ob)
             {
-                if self
-                    .obj_mut_storing(o, &v)
-                    .props
-                    .set_slot_value(ic::head_slot(e), v.clone())
-                {
+                let r = self.shapes.prims.raw_heap(&v);
+                if self.obj_set_slot_raw(o, ic::head_slot(e), r) {
                     return Ok(());
                 }
             } else if let Some(shape) = ob.props.shape()
@@ -2266,7 +2256,7 @@ impl Vm {
                 }
             }
         }
-        let o = self.prims.val(&self.stack[at]);
+        let o = self.shapes.prims.val(&self.stack[at]);
         self.set_named_slow(fi, &o, name, site, v)
     }
 
@@ -2480,7 +2470,7 @@ impl Vm {
             BinOp::Add => {
                 let (ln, rn);
                 let a = match l {
-                    RawValue::String(p) => self.prims.str(p),
+                    RawValue::String(p) => self.shapes.prims.str(p),
                     RawValue::Number(n) => {
                         ln = crate::conv::number_to_jsstr(n);
                         &ln
@@ -2488,7 +2478,7 @@ impl Vm {
                     _ => return None,
                 };
                 let b = match r {
-                    RawValue::String(p) => self.prims.str(p),
+                    RawValue::String(p) => self.shapes.prims.str(p),
                     RawValue::Number(n) => {
                         rn = crate::conv::number_to_jsstr(n);
                         &rn
@@ -2499,7 +2489,7 @@ impl Vm {
                     return None;
                 }
                 let s = a.concat(b);
-                Some(RawValue::String(self.prims.string_owned(s)))
+                Some(RawValue::String(self.shapes.prims.string_owned(s)))
             }
             BinOp::StrictEq | BinOp::StrictNotEq | BinOp::Eq | BinOp::NotEq => {
                 let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
@@ -2507,7 +2497,7 @@ impl Vm {
                     return matches!(op, BinOp::StrictEq | BinOp::StrictNotEq)
                         .then_some(RawValue::Bool(op == BinOp::StrictNotEq));
                 };
-                let eq = x == y || self.prims.str(x) == self.prims.str(y);
+                let eq = x == y || self.shapes.prims.str(x) == self.shapes.prims.str(y);
                 Some(RawValue::Bool(
                     eq == matches!(op, BinOp::StrictEq | BinOp::Eq),
                 ))
@@ -2516,7 +2506,12 @@ impl Vm {
                 let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
                     return None;
                 };
-                let o = self.prims.str(x).units().cmp(self.prims.str(y).units());
+                let o = self
+                    .shapes
+                    .prims
+                    .str(x)
+                    .units()
+                    .cmp(self.shapes.prims.str(y).units());
                 Some(RawValue::Bool(match op {
                     BinOp::Lt => o.is_lt(),
                     BinOp::Gt => o.is_gt(),

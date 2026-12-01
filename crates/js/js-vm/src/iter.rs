@@ -155,8 +155,11 @@ impl Vm {
         let p = self.intrinsics().object_prototype;
         let mut obj = crate::object::JsObject::new(Some(p), crate::object::ObjectKind::Ordinary);
         let mut slots = self.shapes.bufs.slots.take(2);
-        slots.push(crate::shape::Slot::Data(value));
-        slots.push(crate::shape::Slot::Data(Value::Bool(done)));
+        let value = self.shapes.prims.raw_heap(&value);
+        slots.push(crate::shape::RawSlot::Data(value));
+        slots.push(crate::shape::RawSlot::Data(crate::value::RawValue::Bool(
+            done,
+        )));
         obj.props = crate::shape::PropertyMap::from_shape(shape, slots);
         Value::Object(self.alloc(obj))
     }
@@ -262,7 +265,11 @@ impl Vm {
                     // No prototype can contribute or shadow keys: only check
                     // that the property still exists and is enumerable.
                     let pk = self.to_property_key(&k)?;
-                    if let Some(d) = self.get_own_property(o, &pk)?
+                    if let Some(e) = self.ordinary_own_enumerable(o, &pk) {
+                        if e {
+                            return Ok(Some(k));
+                        }
+                    } else if let Some(d) = self.get_own_property(o, &pk)?
                         && d.enumerable == Some(true)
                     {
                         return Ok(Some(k));

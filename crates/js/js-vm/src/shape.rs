@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use oxide_js_bytecode::hash::FastHashMap as HashMap;
 
-use crate::value::{JsStr, ObjRef, PropertyKey, Value};
+use crate::value::{JsStr, ObjRef, PropertyKey, RawValue, Value};
 
 /// Attribute bits.
 pub mod attrs {
@@ -29,8 +29,8 @@ pub mod attrs {
     pub const WC: u8 = WRITABLE | CONFIGURABLE;
 }
 
-/// A property value: data or accessor pair (layout defined for the
-/// baseline JIT, see [`crate::jit::JitLayout`]).
+/// A property value: data or accessor pair (the API form; named
+/// properties are stored as [`RawSlot`]s).
 #[derive(Clone, Debug)]
 #[repr(u8)]
 pub enum Slot {
@@ -38,6 +38,41 @@ pub enum Slot {
     Data(Value) = 0,
     /// `[[Get]]` / `[[Set]]`.
     Accessor(Option<ObjRef>, Option<ObjRef>) = 1,
+}
+
+/// A named property's storage: [`Slot`] with a raw data value (strings,
+/// symbols and BigInts are entries of the VM's primitive table, see
+/// `docs/design-optjit.md` §16). Layout defined for the baseline JIT (see
+/// [`crate::jit::JitLayout`]).
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub enum RawSlot {
+    /// `[[Value]]`.
+    Data(RawValue) = 0,
+    /// `[[Get]]` / `[[Set]]`.
+    Accessor(Option<ObjRef>, Option<ObjRef>) = 1,
+}
+
+impl Shapes {
+    /// The storage form of `s` (a string, symbol or BigInt is entered in
+    /// the primitive table and marked escaped: the caller stores it into a
+    /// cell that passed the write barrier for it).
+    #[inline]
+    pub(crate) fn raw_slot(&mut self, s: Slot) -> RawSlot {
+        match s {
+            Slot::Data(v) => RawSlot::Data(self.prims.raw_heap(&v)),
+            Slot::Accessor(g, s) => RawSlot::Accessor(g, s),
+        }
+    }
+
+    /// The API form of `s`.
+    #[inline]
+    pub(crate) fn slot_val(&self, s: &RawSlot) -> Slot {
+        match s {
+            RawSlot::Data(r) => Slot::Data(self.prims.val(r)),
+            RawSlot::Accessor(g, s) => Slot::Accessor(*g, *s),
+        }
+    }
 }
 
 /// Identifies a shape.
@@ -123,6 +158,9 @@ pub struct Shapes {
     /// Recycled slot and element buffers (kept here because every change
     /// of a property map has the shape table at hand).
     pub(crate) bufs: crate::pool::Bufs,
+    /// The primitive table (kept here so that every property map access
+    /// can decode and encode raw slots; `docs/design-optjit.md` §16).
+    pub(crate) prims: crate::prims::Prims,
 }
 
 impl std::fmt::Debug for Shapes {
@@ -146,6 +184,7 @@ impl Default for Shapes {
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
             named_store: std::cell::Cell::new(false),
             bufs: crate::pool::Bufs::default(),
+            prims: Default::default(),
         }
     }
 }
@@ -292,7 +331,7 @@ impl Shapes {
 
 #[derive(Debug, Default, Clone)]
 struct Dict {
-    entries: Vec<Option<(PropertyKey, u8, Slot)>>,
+    entries: Vec<Option<(PropertyKey, u8, RawSlot)>>,
     index: HashMap<PropertyKey, usize>,
     /// Changes whenever entry positions change (inline caches keep
     /// positions), and when an entry is removed or changes its attributes
@@ -330,7 +369,7 @@ pub(crate) fn hash_bytes(capacity: usize, entry: usize) -> usize {
 #[derive(Debug, Clone)]
 #[repr(u8)]
 enum Named {
-    Shaped { shape: ShapeId, slots: Vec<Slot> } = 0,
+    Shaped { shape: ShapeId, slots: Vec<RawSlot> } = 0,
     Dict(Box<Dict>) = 1,
 }
 
@@ -373,10 +412,10 @@ impl PropertyMap {
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         let named = match &self.named {
-            Named::Shaped { slots, .. } => slots.capacity() * size_of::<Slot>(),
+            Named::Shaped { slots, .. } => slots.capacity() * size_of::<RawSlot>(),
             Named::Dict(d) => {
                 size_of::<Dict>()
-                    + d.entries.capacity() * size_of::<Option<(PropertyKey, u8, Slot)>>()
+                    + d.entries.capacity() * size_of::<Option<(PropertyKey, u8, RawSlot)>>()
                     + hash_bytes(d.index.capacity(), size_of::<(PropertyKey, usize)>())
             }
         };
@@ -405,7 +444,7 @@ impl PropertyMap {
 
     /// Shaped storage with shape `shape` and its slot values (one per
     /// property of the shape, in order).
-    pub fn from_shape(shape: ShapeId, slots: Vec<Slot>) -> PropertyMap {
+    pub fn from_shape(shape: ShapeId, slots: Vec<RawSlot>) -> PropertyMap {
         PropertyMap {
             named: Named::Shaped { shape, slots },
             elements: Elements::Dense(Vec::new()),
@@ -421,10 +460,10 @@ impl PropertyMap {
 /// within an entry)`; the dictionary is boxed at offset 8 of dictionary
 /// storage (`repr(u8)`).
 pub(crate) fn jit_dict_offsets() -> (usize, usize, usize, usize, usize) {
-    let e: Option<(PropertyKey, u8, Slot)> = Some((
+    let e: Option<(PropertyKey, u8, RawSlot)> = Some((
         PropertyKey::Index(0),
         attrs::WEC,
-        Slot::Data(Value::Undefined),
+        RawSlot::Data(RawValue::Undefined),
     ));
     let (slot, a) = match &e {
         Some((_, a, s)) => (
@@ -436,7 +475,7 @@ pub(crate) fn jit_dict_offsets() -> (usize, usize, usize, usize, usize) {
     (
         std::mem::offset_of!(Dict, entries),
         std::mem::offset_of!(Dict, epoch),
-        std::mem::size_of::<Option<(PropertyKey, u8, Slot)>>(),
+        std::mem::size_of::<Option<(PropertyKey, u8, RawSlot)>>(),
         slot,
         a,
     )
@@ -485,14 +524,48 @@ impl PropertyMap {
                 Elements::Sparse(m) => m.get(i).cloned(),
             };
         }
+        let (a, s) = self.get_named_raw(shapes, key)?;
+        Some((a, shapes.slot_val(&s)))
+    }
+
+    /// The attributes of an own property, without reading its value.
+    pub fn attrs(&self, shapes: &Shapes, key: &PropertyKey) -> Option<u8> {
+        if let PropertyKey::Index(i) = key {
+            return match &self.elements {
+                Elements::Dense(v) => match v.get(*i as usize) {
+                    Some(Value::Empty) | None => None,
+                    Some(_) => Some(attrs::WEC),
+                },
+                Elements::Sparse(m) => m.get(i).map(|(a, _)| *a),
+            };
+        }
         match &self.named {
-            Named::Shaped { shape, slots } => {
+            Named::Shaped { shape, .. } => {
                 let i = shapes.find(*shape, key)? as usize;
-                Some((shapes.props(*shape)[i].1, slots[i].clone()))
+                Some(shapes.props(*shape)[i].1)
             }
             Named::Dict(d) => {
                 let i = *d.index.get(key)?;
-                d.entries[i].as_ref().map(|(_, a, s)| (*a, s.clone()))
+                d.entries[i].as_ref().map(|(_, a, _)| *a)
+            }
+        }
+    }
+
+    /// Looks up an own named property (not an index), in storage form.
+    #[inline]
+    pub(crate) fn get_named_raw(
+        &self,
+        shapes: &Shapes,
+        key: &PropertyKey,
+    ) -> Option<(u8, RawSlot)> {
+        match &self.named {
+            Named::Shaped { shape, slots } => {
+                let i = shapes.find(*shape, key)? as usize;
+                Some((shapes.props(*shape)[i].1, slots[i]))
+            }
+            Named::Dict(d) => {
+                let i = *d.index.get(key)?;
+                d.entries[i].as_ref().map(|(_, a, s)| (*a, *s))
             }
         }
     }
@@ -537,7 +610,7 @@ impl PropertyMap {
             let mut d = Dict::default();
             for (i, (k, a)) in props.iter().enumerate() {
                 d.index.insert(k.clone(), i);
-                d.entries.push(Some((k.clone(), *a, slots[i].clone())));
+                d.entries.push(Some((k.clone(), *a, slots[i])));
             }
             self.named = Named::Dict(Box::new(d));
         }
@@ -567,6 +640,19 @@ impl PropertyMap {
             }
             return;
         }
+        let slot = shapes.raw_slot(slot);
+        self.set_named_raw(shapes, key, a, slot);
+    }
+
+    /// Inserts or replaces an own named property (`slot`: valid storage,
+    /// escaped if it is a primitive table entry).
+    pub(crate) fn set_named_raw(
+        &mut self,
+        shapes: &mut Shapes,
+        key: PropertyKey,
+        a: u8,
+        slot: RawSlot,
+    ) {
         match &mut self.named {
             Named::Shaped { shape, slots } => {
                 let found = shapes.find(*shape, &key);
@@ -586,15 +672,15 @@ impl PropertyMap {
                     return;
                 }
                 self.make_dict(shapes);
-                self.set(shapes, key, a, slot);
+                self.set_named_raw(shapes, key, a, slot);
             }
             Named::Dict(d) => match d.index.get(&key) {
                 Some(&i) => {
                     // Compiled code reads cached entries guarded by the
                     // epoch only: a change of attributes or of the kind
                     // of slot invalidates them.
-                    let same = matches!(&d.entries[i], Some((_, old, Slot::Data(_)))
-                        if *old == a && matches!(slot, Slot::Data(_)));
+                    let same = matches!(&d.entries[i], Some((_, old, RawSlot::Data(_)))
+                        if *old == a && matches!(slot, RawSlot::Data(_)));
                     if !same {
                         d.epoch = d.epoch.wrapping_add(1);
                     }
@@ -610,7 +696,7 @@ impl PropertyMap {
 
     /// Replaces the value of an existing own data property (attributes
     /// unchanged). Returns false if the property does not exist.
-    pub fn set_value(&mut self, shapes: &Shapes, key: &PropertyKey, value: Value) -> bool {
+    pub fn set_value(&mut self, shapes: &mut Shapes, key: &PropertyKey, value: Value) -> bool {
         if let PropertyKey::Index(i) = key {
             return match &mut self.elements {
                 Elements::Dense(v) => match v.get_mut(*i as usize) {
@@ -629,24 +715,23 @@ impl PropertyMap {
                 },
             };
         }
+        let i = match &self.named {
+            Named::Shaped { shape, .. } => shapes.find(*shape, key).map(|i| i as usize),
+            Named::Dict(d) => d.index.get(key).copied(),
+        };
+        let Some(i) = i else {
+            return false;
+        };
+        let r = RawSlot::Data(shapes.prims.raw_heap(&value));
         match &mut self.named {
-            Named::Shaped { shape, slots } => match shapes.find(*shape, key) {
-                Some(i) => {
-                    slots[i as usize] = Slot::Data(value);
-                    true
+            Named::Shaped { slots, .. } => slots[i] = r,
+            Named::Dict(d) => {
+                if let Some((_, _, s)) = &mut d.entries[i] {
+                    *s = r;
                 }
-                None => false,
-            },
-            Named::Dict(d) => match d.index.get(key) {
-                Some(&i) => {
-                    if let Some((_, _, s)) = &mut d.entries[i] {
-                        *s = Slot::Data(value);
-                    }
-                    true
-                }
-                None => false,
-            },
+            }
         }
+        true
     }
 
     /// Removes an own property.
@@ -726,8 +811,31 @@ impl PropertyMap {
         }
     }
 
-    /// Visits every value (for tracing).
-    pub fn for_each_value(&self, mut f: impl FnMut(&Value)) {
+    /// Traces every value (objects marked, primitive table entries of raw
+    /// slots recorded, see `heap::trace_raw_cell`).
+    pub(crate) fn trace(&self, t: &mut oxide_js_gc::Tracer) {
+        fn raw(t: &mut oxide_js_gc::Tracer, s: &RawSlot) {
+            match s {
+                RawSlot::Data(v) => crate::heap::trace_raw_cell(v, t),
+                RawSlot::Accessor(g, s) => {
+                    if let Some(g) = g {
+                        t.mark(g.0);
+                    }
+                    if let Some(s) = s {
+                        t.mark(s.0);
+                    }
+                }
+            }
+        }
+        match &self.named {
+            Named::Shaped { slots, .. } => slots.iter().for_each(|s| raw(t, s)),
+            Named::Dict(d) => d.entries.iter().flatten().for_each(|(_, _, s)| raw(t, s)),
+        }
+        self.for_each_element_value(|v| crate::heap::trace_value(v, t));
+    }
+
+    /// Visits every element value.
+    pub(crate) fn for_each_element_value(&self, mut f: impl FnMut(&Value)) {
         fn slot(f: &mut impl FnMut(&Value), s: &Slot) {
             match s {
                 Slot::Data(v) => f(v),
@@ -740,14 +848,6 @@ impl PropertyMap {
                     }
                 }
             }
-        }
-        match &self.named {
-            Named::Shaped { slots, .. } => slots.iter().for_each(|s| slot(&mut f, s)),
-            Named::Dict(d) => d
-                .entries
-                .iter()
-                .flatten()
-                .for_each(|(_, _, s)| slot(&mut f, s)),
         }
         match &self.elements {
             Elements::Dense(v) => {
@@ -801,12 +901,13 @@ impl PropertyMap {
         }
     }
 
-    /// Reads slot `i` in shaped mode.
+    /// Reads data slot `i` in shaped mode (raw: valid until the next
+    /// safepoint unless copied into raw storage).
     #[inline]
-    pub fn slot_value(&self, i: u32) -> Option<&Value> {
+    pub fn slot_raw(&self, i: u32) -> Option<RawValue> {
         match &self.named {
             Named::Shaped { slots, .. } => match slots.get(i as usize) {
-                Some(Slot::Data(v)) => Some(v),
+                Some(RawSlot::Data(v)) => Some(*v),
                 _ => None,
             },
             Named::Dict(_) => None,
@@ -814,7 +915,7 @@ impl PropertyMap {
     }
 
     /// Slot `i` in shaped mode.
-    pub fn slot(&self, i: u32) -> Option<&Slot> {
+    pub fn slot(&self, i: u32) -> Option<&RawSlot> {
         match &self.named {
             Named::Shaped { slots, .. } => slots.get(i as usize),
             Named::Dict(_) => None,
@@ -835,6 +936,10 @@ impl PropertyMap {
             Named::Shaped { shape, slots } if *shape == from => {
                 *shape = to;
                 shapes.bufs.slots.reserve(slots, 1);
+                let slot = match slot {
+                    Slot::Data(v) => RawSlot::Data(shapes.prims.raw_heap(&v)),
+                    Slot::Accessor(g, s) => RawSlot::Accessor(g, s),
+                };
                 slots.push(slot);
                 true
             }
@@ -858,7 +963,7 @@ impl PropertyMap {
         if let Named::Shaped { slots, .. } = &self.named {
             // Slots are 24 bytes: one in three is one per 64-byte line.
             for s in slots.iter().step_by(3) {
-                sum += usize::from(matches!(s, Slot::Data(_)));
+                sum += usize::from(matches!(s, RawSlot::Data(_)));
             }
         }
         if let Elements::Dense(v) = &self.elements {
@@ -871,13 +976,6 @@ impl PropertyMap {
     /// (see `Bufs::defer`).
     pub(crate) fn touch_strings(&self) -> usize {
         let mut sum = 0;
-        if let Named::Shaped { slots, .. } = &self.named {
-            for s in slots {
-                if let Slot::Data(Value::String(s)) = s {
-                    sum += s.ref_count();
-                }
-            }
-        }
         if let Elements::Dense(v) = &self.elements {
             sum += crate::pool::touch_strings(v);
         }
@@ -913,19 +1011,20 @@ impl PropertyMap {
     }
 
     /// Attributes and slot of dictionary entry `i`.
-    pub fn dict_entry(&self, i: usize) -> Option<(u8, &Slot)> {
+    pub fn dict_entry(&self, i: usize) -> Option<(u8, &RawSlot)> {
         match &self.named {
             Named::Dict(d) => d.entries.get(i)?.as_ref().map(|(_, a, s)| (*a, s)),
             Named::Shaped { .. } => None,
         }
     }
 
-    /// Writes dictionary entry `i` if it is a writable data property.
-    pub fn dict_set_writable(&mut self, i: usize, v: Value) -> bool {
+    /// Writes dictionary entry `i` if it is a writable data property
+    /// (`v`: valid storage, escaped if it is a primitive table entry).
+    pub fn dict_set_writable(&mut self, i: usize, v: RawValue) -> bool {
         match &mut self.named {
             Named::Dict(d) => match d.entries.get_mut(i) {
-                Some(Some((_, a, s @ Slot::Data(_)))) if *a & attrs::WRITABLE != 0 => {
-                    *s = Slot::Data(v);
+                Some(Some((_, a, s @ RawSlot::Data(_)))) if *a & attrs::WRITABLE != 0 => {
+                    *s = RawSlot::Data(v);
                     true
                 }
                 _ => false,
@@ -934,13 +1033,14 @@ impl PropertyMap {
         }
     }
 
-    /// Writes slot `i` in shaped mode.
+    /// Writes data slot `i` in shaped mode (`v`: valid storage, escaped if
+    /// it is a primitive table entry).
     #[inline]
-    pub fn set_slot_value(&mut self, i: u32, v: Value) -> bool {
+    pub fn set_slot_raw(&mut self, i: u32, v: RawValue) -> bool {
         match &mut self.named {
             Named::Shaped { slots, .. } => match slots.get_mut(i as usize) {
-                Some(s @ Slot::Data(_)) => {
-                    *s = Slot::Data(v);
+                Some(s @ RawSlot::Data(_)) => {
+                    *s = RawSlot::Data(v);
                     true
                 }
                 _ => false,

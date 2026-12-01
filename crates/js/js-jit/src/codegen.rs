@@ -884,6 +884,28 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(cont);
     }
 
+    /// Copies the raw value at `src` into raw heap storage at `dst` (an
+    /// environment slot) whose cell passed the write barrier for it (see
+    /// [`Tx::prim_barrier`]): strings, symbols and BigInts are marked
+    /// escaped in the primitive table by a helper.
+    pub(crate) fn copy_raw_out(&mut self, dst: V, src: V) {
+        let t = self.tag(src);
+        let rc = self.is_rc(t);
+        let slow = self.cold_block();
+        let fast = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(rc, slow, &[], fast, &[]);
+        self.b.switch_to_block(fast);
+        self.copy(dst, src);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(slow);
+        let (sig, addr) = (self.sig_assign, self.helpers.escape);
+        let ctx = self.ctx();
+        self.call(sig, addr, &[ctx, dst, src]);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
     fn next(&mut self, pc: usize) {
         let blk = self.blocks[pc + 1];
         self.b.ins().jump(blk, &[]);
