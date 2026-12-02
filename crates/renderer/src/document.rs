@@ -71,6 +71,17 @@ const MAX_IMAGES: usize = 512;
 const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
 /// How long render-blocking stylesheets may delay the first paint.
 pub(crate) const STYLESHEET_TIMEOUT: Duration = Duration::from_millis(3000);
+
+/// [`STYLESHEET_TIMEOUT`], or `RUSTOMIUM_STYLESHEET_TIMEOUT_MS` (tests).
+pub(crate) fn stylesheet_timeout() -> Duration {
+    static TIMEOUT: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
+        std::env::var("RUSTOMIUM_STYLESHEET_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map_or(STYLESHEET_TIMEOUT, Duration::from_millis)
+    });
+    *TIMEOUT
+}
 /// How long a slow document may delay the first paint while parsing.
 pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
 /// JS heap limit per document (live cells).
@@ -1860,7 +1871,13 @@ impl Document {
             for (keys, _) in self.frame_blocking.values_mut() {
                 keys.remove(&key);
             }
+            let before = self.frame_blocking.len();
             self.frame_blocking.retain(|_, (keys, _)| !keys.is_empty());
+            // (Loaded or failed: the frame renders now, whatever else the
+            // stylesheet does to the document.)
+            if self.frame_blocking.len() != before {
+                self.dirty = true;
+            }
         }
         let payload = self.check_stylesheet_type(key, payload);
         let mut requests = Vec::new();
@@ -2298,8 +2315,8 @@ impl Document {
         if self.first_paint_done {
             return Ok(());
         }
-        if !self.blocking.is_empty() && now < self.committed_at + STYLESHEET_TIMEOUT {
-            return Err(self.committed_at + STYLESHEET_TIMEOUT);
+        if !self.blocking.is_empty() && now < self.committed_at + stylesheet_timeout() {
+            return Err(self.committed_at + stylesheet_timeout());
         }
         let font_deadline = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
         if self.webfonts.blocking() && now < font_deadline {
@@ -2416,9 +2433,29 @@ impl Document {
         let now = Instant::now();
         self.frame_blocking
             .iter()
-            .filter(|(_, (keys, since))| !keys.is_empty() && now < *since + STYLESHEET_TIMEOUT)
+            .filter(|(_, (keys, since))| !keys.is_empty() && now < *since + stylesheet_timeout())
             .map(|(&d, _)| d)
             .collect()
+    }
+
+    /// When a frame waiting for its stylesheets stops waiting (the
+    /// renderer wakes up then: see [`Document::expire_frame_blocking`]).
+    pub(crate) fn frame_blocking_deadline(&self) -> Option<Instant> {
+        self.frame_blocking
+            .values()
+            .map(|(_, since)| *since + stylesheet_timeout())
+            .min()
+    }
+
+    /// Frames whose stylesheets did not arrive in time are rendered
+    /// without them (the document renders again: nothing else may).
+    pub(crate) fn expire_frame_blocking(&mut self, now: Instant) {
+        let before = self.frame_blocking.len();
+        self.frame_blocking
+            .retain(|_, (_, since)| now < *since + stylesheet_timeout());
+        if self.frame_blocking.len() != before {
+            self.dirty = true;
+        }
     }
 
     /// Hands the current frames to the engine (before layout / hit tests).
