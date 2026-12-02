@@ -545,8 +545,10 @@ pub enum ObjectKind {
     WeakMap(Box<MapData>) = kind_tags::WEAK_MAP,
     /// WeakSet (keys held weakly).
     WeakSet(Box<MapData>) = kind_tags::WEAK_SET,
-    /// WeakRef target.
-    WeakRef(Value) = kind_tags::WEAK_REF,
+    /// WeakRef target (boxed: a `Value` is 16 bytes and would make every
+    /// kind, and so every cell, 8 bytes larger; see [`ObjectKind`]'s size
+    /// test in `heap.rs`).
+    WeakRef(Box<Value>) = kind_tags::WEAK_REF,
     /// FinalizationRegistry cleanup callback and cells.
     FinalizationRegistry(Box<FinalizationCells>) = kind_tags::FINALIZATION_REGISTRY,
     /// Promise.
@@ -566,9 +568,51 @@ pub enum ObjectKind {
     /// Module namespace.
     Namespace(Box<NamespaceData>) = kind_tags::NAMESPACE,
     /// Generic internal slots for built-ins (`tag` identifies the kind).
-    Slots(u32, Vec<Value>) = kind_tags::SLOTS,
+    /// The list is boxed ([`SlotValues`]) so that the kind stays 16 bytes.
+    Slots(u32, SlotValues) = kind_tags::SLOTS,
     /// An embedder ("host") object, e.g. a DOM platform object.
     Host(Box<HostData>) = kind_tags::HOST,
+}
+
+/// The internal slot list of an [`ObjectKind::Slots`] object.
+///
+/// A `Vec<Value>` behind a box: the tag byte, the `u32` tag of the slot
+/// list and one pointer make the whole [`ObjectKind`] 16 bytes instead of
+/// 32 (a vector header is 24 bytes), which every heap cell pays. It
+/// dereferences to the vector, so slot lists are read and written as
+/// before; build one with [`Vm::slot_values`] (a recycled box) or with
+/// `From<Vec<Value>>`. It is deliberately not `Clone`: `list.clone()`
+/// copies the values into a plain `Vec<Value>`.
+#[derive(Debug, Default)]
+pub struct SlotValues(#[allow(clippy::box_collection)] pub(crate) Box<Vec<Value>>);
+
+impl From<Vec<Value>> for SlotValues {
+    fn from(v: Vec<Value>) -> SlotValues {
+        SlotValues(Box::new(v))
+    }
+}
+
+impl std::ops::Deref for SlotValues {
+    type Target = Vec<Value>;
+    #[inline]
+    fn deref(&self) -> &Vec<Value> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SlotValues {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a SlotValues {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
 }
 
 /// Data of an embedder-defined ("host") object: platform objects such as

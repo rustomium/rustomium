@@ -495,7 +495,7 @@ fn raw_json(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         ));
     }
     parse_text(vm, u, false)?;
-    let o = vm.new_object_with(None, ObjectKind::Slots(RAW_JSON_TAG, Vec::new()));
+    let o = vm.new_object_with(None, ObjectKind::Slots(RAW_JSON_TAG, Vec::new().into()));
     vm.define_value(o, "rawJSON", Value::String(s), attrs::ENUMERABLE);
     vm.prevent_extensions(o)?;
     Ok(Value::Object(o))

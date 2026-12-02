@@ -377,8 +377,7 @@ fn create_coll_iterator(
     let p = vm
         .intrinsic(pname)
         .unwrap_or(vm.intrinsics().iterator_prototype);
-    let mut slots = vm.take_values(3);
-    slots.extend([
+    let slots = vm.slot_values([
         Value::Object(o),
         Value::Number(0.0),
         Value::Number(f64::from(kind)),
@@ -965,7 +964,7 @@ fn weakref_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let proto = vm.get_prototype_from_constructor_named(nt, "WeakRefPrototype")?;
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(proto),
-        ObjectKind::WeakRef(target),
+        ObjectKind::WeakRef(Box::new(target)),
     ))))
 }
 
@@ -974,7 +973,7 @@ fn weakref_deref(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Value::Object(o) = &c.this
         && let ObjectKind::WeakRef(t) = &vm.obj(*o).kind
     {
-        return Ok(t.clone());
+        return Ok((**t).clone());
     }
     Err(vm.type_error("WeakRef.prototype.deref called on incompatible receiver"))
 }

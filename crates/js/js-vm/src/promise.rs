@@ -83,9 +83,10 @@ impl Vm {
     /// CreateResolvingFunctions.
     pub fn create_resolving_functions(&mut self, p: ObjRef) -> (Value, Value) {
         let proto = self.intrinsics().object_prototype;
+        let slots = self.slot_values([Value::Bool(false)]);
         let rec = self.alloc(JsObject::new(
             Some(proto),
-            ObjectKind::Slots(tags::RESOLVE_RECORD, vec![Value::Bool(false)]),
+            ObjectKind::Slots(tags::RESOLVE_RECORD, slots),
         ));
         let slots = vec![Value::Object(p), Value::Object(rec)];
         let res = self.new_native_closure(resolve_fn, slots.clone(), 1);
@@ -116,9 +117,10 @@ impl Vm {
             return Ok((Value::Object(p), res, rej));
         }
         let proto = self.intrinsics().object_prototype;
+        let slots = self.slot_values([Value::Undefined, Value::Undefined]);
         let rec = self.alloc(JsObject::new(
             Some(proto),
-            ObjectKind::Slots(100_000, vec![Value::Undefined, Value::Undefined]),
+            ObjectKind::Slots(100_000, slots),
         ));
         let exec = self.new_native_closure(capability_executor, vec![Value::Object(rec)], 2);
         let promise = self.construct(c, &[Value::Object(exec)], None)?;

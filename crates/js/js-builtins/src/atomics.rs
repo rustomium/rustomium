@@ -238,13 +238,8 @@ fn wait(vm: &mut Vm, c: &CallCtx<'_>, is_async: bool) -> R {
         // Register an async waiter; Atomics.notify resolves it with "ok".
         // (There is no timer facility, so finite timeouts never fire.)
         let (p, res, _) = vm.new_intrinsic_capability();
-        let w = vm.alloc(JsObject::new(
-            None,
-            ObjectKind::Slots(
-                WAITER,
-                vec![Value::Object(b), Value::Number(at as f64), res],
-            ),
-        ));
+        let slots = vm.slot_values([Value::Object(b), Value::Number(at as f64), res]);
+        let w = vm.alloc(JsObject::new(None, ObjectKind::Slots(WAITER, slots)));
         let list = waiter_list(vm);
         let n = crate::array::len_of(vm, list)?;
         vm.create_data_property_or_throw(list, crate::array::key(n), Value::Object(w))?;

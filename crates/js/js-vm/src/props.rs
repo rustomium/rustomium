@@ -1017,6 +1017,18 @@ impl Vm {
         self.shapes.bufs.values.take(n)
     }
 
+    /// An internal slot list ([`ObjectKind::Slots`](crate::object::ObjectKind::Slots))
+    /// holding `values`, in a recycled box and buffer when there are some.
+    pub fn slot_values<const N: usize>(&mut self, values: [Value; N]) -> crate::object::SlotValues {
+        self.shapes.bufs.slot_list(values, N)
+    }
+
+    /// An internal slot list holding `values` (e.g. a vector from
+    /// [`Vm::take_values`]), in a recycled box when there is one.
+    pub fn slot_values_from(&mut self, values: Vec<Value>) -> crate::object::SlotValues {
+        self.shapes.bufs.slot_list_from(values)
+    }
+
     /// Returns a vector from [`Vm::take_values`] (or any other) to the
     /// recycled buffers.
     pub fn recycle_values(&mut self, v: Vec<Value>) {

@@ -343,7 +343,7 @@ pub(super) fn i128_to_bigint(v: i128) -> Value {
 pub(super) fn slots_with(vm: &Vm, v: &Value, tag: u32) -> Option<Vec<Value>> {
     let Value::Object(o) = v else { return None };
     match &vm.obj(*o).kind {
-        ObjectKind::Slots(t, vals) if *t == tag => Some(vals.clone()),
+        ObjectKind::Slots(t, vals) if *t == tag => Some(vals.to_vec()),
         _ => None,
     }
 }
@@ -515,6 +515,7 @@ fn new_temporal(
             None => vm.intrinsics().object_prototype,
         },
     };
+    let vals = vm.slot_values_from(vals);
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(proto),
         ObjectKind::Slots(tag, vals),

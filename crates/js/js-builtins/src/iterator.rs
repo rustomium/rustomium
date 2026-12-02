@@ -52,8 +52,7 @@ pub(crate) fn init(vm: &mut Vm) {
 /// CreateArrayIterator (kind: 0 keys, 1 values, 2 entries).
 pub(crate) fn create_array_iterator(vm: &mut Vm, o: Value, kind: u8) -> Value {
     let p = vm.intrinsics().array_iterator_prototype;
-    let mut slots = vm.take_values(3);
-    slots.extend([o, Value::Number(0.0), Value::Number(f64::from(kind))]);
+    let slots = vm.slot_values([o, Value::Number(0.0), Value::Number(f64::from(kind))]);
     let it = vm.alloc(JsObject::new(Some(p), ObjectKind::Slots(ARRAY_ITER, slots)));
     Value::Object(it)
 }
@@ -127,9 +126,10 @@ pub(crate) fn create_string_iterator(vm: &mut Vm, s: Value) -> Value {
     let p = vm
         .intrinsic("StringIteratorPrototype")
         .unwrap_or(vm.intrinsics().iterator_prototype);
+    let slots = vm.slot_values([s, Value::Number(0.0)]);
     Value::Object(vm.alloc(JsObject::new(
         Some(p),
-        ObjectKind::Slots(STRING_ITER, vec![s, Value::Number(0.0)]),
+        ObjectKind::Slots(STRING_ITER, slots),
     )))
 }
 

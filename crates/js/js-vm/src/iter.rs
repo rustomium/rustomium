@@ -57,9 +57,10 @@ impl Vm {
     /// CreateAsyncFromSyncIterator.
     pub fn create_async_from_sync_iterator(&mut self, it: Value, next: Value) -> (Value, Value) {
         let proto = self.intrinsics().async_from_sync_iterator_prototype;
+        let slots = self.slot_values([it, next]);
         let o = self.alloc(JsObject::new(
             Some(proto),
-            ObjectKind::Slots(tags::ASYNC_FROM_SYNC, vec![it, next]),
+            ObjectKind::Slots(tags::ASYNC_FROM_SYNC, slots),
         ));
         let next = self
             .obj(proto)

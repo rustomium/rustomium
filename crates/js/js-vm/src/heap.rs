@@ -323,14 +323,38 @@ fn trace_private(p: &PrivateElement, t: &mut Tracer) {
 
 #[cfg(test)]
 mod tests {
+    use crate::object::{JsObject, ObjectKind};
+
     /// Every cell of the heap's slot table has this size, live or free, so
     /// it is most of a big page's script memory: keep rare data out of line.
+    /// The sizes are pinned (not bounded) so that a change in either
+    /// direction is noticed and recorded (docs/design-nursery.md §10.3, §12).
     #[test]
     fn cells_stay_small() {
+        let kind = std::mem::size_of::<ObjectKind>();
+        let object = std::mem::size_of::<JsObject>();
         let size = std::mem::size_of::<super::Cell>();
-        eprintln!("Cell: {size} bytes");
+        eprintln!("ObjectKind: {kind} bytes, JsObject: {object} bytes, Cell: {size} bytes");
+        // A tag byte, a `u32` and one word: the wide payloads (`Slots`'
+        // vector, `WeakRef`'s 16-byte value) are boxed.
+        assert_eq!(kind, 16, "ObjectKind is {kind} bytes");
         // 128 bytes before the named slots moved into the cell (six 8-byte
-        // words in place of a 24-byte vector header: +32).
-        assert!(size <= 160, "Cell grew to {size} bytes");
+        // words in place of a 24-byte vector header: +32), 160 with them,
+        // 144 since `ObjectKind` is 16 bytes instead of 32.
+        assert_eq!(size, 144, "Cell is {size} bytes");
+    }
+
+    /// The slot of the cell table (the cell plus the slot's generation and
+    /// tag): what one cell of any kind costs.
+    #[test]
+    fn table_slot_size() {
+        let mut heap = oxide_js_gc::Heap::<super::Cell>::new();
+        let _h = heap.alloc(super::Cell::Object(JsObject::new(
+            None,
+            ObjectKind::Ordinary,
+        )));
+        let stride = heap.raw_layout().expect("a live cell").stride;
+        eprintln!("table slot: {stride} bytes");
+        assert_eq!(stride, 160, "a table slot is {stride} bytes");
     }
 }

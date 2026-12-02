@@ -1174,7 +1174,7 @@ fn init_legacy(vm: &mut Vm, c: ObjRef) {
         None,
         ObjectKind::Slots(
             LEGACY_STATICS,
-            vec![Value::String(JsStr::empty()); LEGACY_SUBJECT],
+            vec![Value::String(JsStr::empty()); LEGACY_SUBJECT].into(),
         ),
     );
     vm.intrinsics_mut()
@@ -1519,18 +1519,16 @@ fn symbol_match_all(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let p = vm
         .intrinsic("RegExpStringIteratorPrototype")
         .unwrap_or(vm.intrinsics().iterator_prototype);
+    let slots = vm.slot_values([
+        matcher,
+        Value::String(s),
+        Value::Bool(global),
+        Value::Bool(unicode),
+        Value::Bool(false),
+    ]);
     let it = vm.alloc(JsObject::new(
         Some(p),
-        ObjectKind::Slots(
-            REGEXP_STRING_ITER,
-            vec![
-                matcher,
-                Value::String(s),
-                Value::Bool(global),
-                Value::Bool(unicode),
-                Value::Bool(false),
-            ],
-        ),
+        ObjectKind::Slots(REGEXP_STRING_ITER, slots),
     ));
     Ok(Value::Object(it))
 }
@@ -1539,7 +1537,7 @@ fn symbol_match_all(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn regexp_string_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let slots = match &c.this {
         Value::Object(o) => match &vm.obj(*o).kind {
-            ObjectKind::Slots(REGEXP_STRING_ITER, v) => Some((*o, v.clone())),
+            ObjectKind::Slots(REGEXP_STRING_ITER, v) => Some((*o, v.to_vec())),
             _ => None,
         },
         _ => None,

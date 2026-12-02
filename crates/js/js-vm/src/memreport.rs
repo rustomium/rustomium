@@ -263,8 +263,9 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
         ObjectKind::Namespace(n) => boxed(size_of_val(&**n)) + n.exports.capacity() * 8,
         ObjectKind::Slots(_, v) => {
             v.iter().for_each(|x| w.value(x));
-            v.capacity() * size_of::<Value>()
+            boxed(size_of::<Vec<Value>>()) + v.capacity() * size_of::<Value>()
         }
+        ObjectKind::WeakRef(_) => boxed(size_of::<Value>()),
         ObjectKind::Host(h) => {
             h.slots.iter().for_each(|v| w.value(v));
             boxed(size_of_val(&**h))
@@ -279,8 +280,7 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
         | ObjectKind::Symbol(_)
         | ObjectKind::BigInt(_)
         | ObjectKind::Date(_)
-        | ObjectKind::Arguments(None)
-        | ObjectKind::WeakRef(_) => 0,
+        | ObjectKind::Arguments(None) => 0,
     }
 }
 

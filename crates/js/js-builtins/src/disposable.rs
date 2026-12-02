@@ -146,10 +146,8 @@ fn take_resources(vm: &mut Vm, o: ObjRef) -> Vec<Value> {
 }
 
 fn new_stack(vm: &mut Vm, proto: ObjRef, tag: u32) -> ObjRef {
-    vm.alloc(JsObject::new(
-        Some(proto),
-        ObjectKind::Slots(tag, vec![Value::Bool(false)]),
-    ))
+    let slots = vm.slot_values([Value::Bool(false)]);
+    vm.alloc(JsObject::new(Some(proto), ObjectKind::Slots(tag, slots)))
 }
 
 /// The closure F of `adopt`: calls onDispose(value).
@@ -404,6 +402,7 @@ fn ads_dispose_async(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::Bool(false),
     ];
     slots.extend(resources);
+    let slots = vm.slot_values_from(slots);
     let job = vm.alloc(JsObject::new(None, ObjectKind::Slots(DJOB, slots)));
     dispose_step(vm, job)?;
     Ok(p)

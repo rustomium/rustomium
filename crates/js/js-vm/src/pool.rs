@@ -251,7 +251,14 @@ pub(crate) struct Bufs {
     args: Vec<Box<crate::object::ArgumentsData>>,
     /// A shared empty map, for the boxes in `args`.
     empty_map: Option<std::rc::Rc<[u32]>>,
+    /// Empty boxes of internal slot lists (`ObjectKind::Slots`; the boxes
+    /// are what is recycled, their buffers go through `values`).
+    #[allow(clippy::vec_box)]
+    slot_lists: Vec<Box<Vec<crate::value::Value>>>,
 }
+
+/// Boxes of internal slot lists kept by [`Bufs`].
+const MAX_SLOT_LIST_BOXES: usize = 4096;
 
 /// Boxes of mapped arguments objects kept by [`Bufs`].
 const MAX_ARGS_BOXES: usize = 4096;
@@ -284,6 +291,39 @@ impl Bufs {
         }
     }
 
+    /// An internal slot list holding `values` (a recycled box and buffer
+    /// when there are some).
+    pub(crate) fn slot_list(
+        &mut self,
+        values: impl IntoIterator<Item = crate::value::Value>,
+        n: usize,
+    ) -> crate::object::SlotValues {
+        let mut b = self.slot_lists.pop().unwrap_or_default();
+        *b = self.values.take(n);
+        b.extend(values);
+        crate::object::SlotValues(b)
+    }
+
+    /// An internal slot list holding the vector `v` (in a recycled box when
+    /// there is one).
+    pub(crate) fn slot_list_from(
+        &mut self,
+        v: Vec<crate::value::Value>,
+    ) -> crate::object::SlotValues {
+        let mut b = self.slot_lists.pop().unwrap_or_default();
+        *b = v;
+        crate::object::SlotValues(b)
+    }
+
+    /// Takes back an internal slot list.
+    fn give_slot_list(&mut self, list: &mut crate::object::SlotValues) {
+        let mut b = std::mem::take(&mut list.0);
+        self.values.give(std::mem::take(&mut *b));
+        if self.slot_lists.len() < MAX_SLOT_LIST_BOXES {
+            self.slot_lists.push(b);
+        }
+    }
+
     /// Takes the buffers of a freed cell; drops the rest of it.
     pub(crate) fn reclaim(&mut self, cell: crate::heap::Cell) {
         use crate::heap::{Cell, EnvKind};
@@ -297,7 +337,7 @@ impl Bufs {
                         }
                     }
                     // Iterator states and other internal slot lists.
-                    crate::object::ObjectKind::Slots(_, v) => self.values.give(std::mem::take(v)),
+                    crate::object::ObjectKind::Slots(_, v) => self.give_slot_list(v),
                     _ => {}
                 }
             }

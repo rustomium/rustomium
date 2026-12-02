@@ -221,9 +221,10 @@ fn iterator_from(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let wp = vm
         .intrinsic("WrapForValidIteratorPrototype")
         .unwrap_or(vm.intrinsics().iterator_prototype);
+    let slots = vm.slot_values([it, next]);
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(wp),
-        ObjectKind::Slots(WRAP, vec![it, next]),
+        ObjectKind::Slots(WRAP, slots),
     ))))
 }
 
@@ -288,6 +289,7 @@ fn new_helper(vm: &mut Vm, slots: Vec<Value>) -> ObjRef {
     let hp = vm
         .intrinsic("IteratorHelperPrototype")
         .unwrap_or(vm.intrinsics().iterator_prototype);
+    let slots = vm.slot_values_from(slots);
     vm.alloc(JsObject::new(Some(hp), ObjectKind::Slots(HELPER, slots)))
 }
 

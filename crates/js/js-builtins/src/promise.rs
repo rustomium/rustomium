@@ -153,7 +153,7 @@ enum Kind {
 
 fn rec_slots(vm: &Vm, rec: ObjRef) -> Vec<Value> {
     match &vm.obj(rec).kind {
-        ObjectKind::Slots(_, v) => v.clone(),
+        ObjectKind::Slots(_, v) => v.to_vec(),
         _ => Vec::new(),
     }
 }
@@ -265,18 +265,13 @@ fn combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
     vm.root(&it);
     let values = vm.new_array(Vec::new());
     let op = vm.intrinsics().object_prototype;
-    let rec = vm.new_object_with(
-        Some(op),
-        ObjectKind::Slots(
-            REC,
-            vec![
-                Value::Object(values),
-                Value::Number(1.0),
-                cap.1.clone(),
-                cap.2.clone(),
-            ],
-        ),
-    );
+    let slots = vm.slot_values([
+        Value::Object(values),
+        Value::Number(1.0),
+        cap.1.clone(),
+        cap.2.clone(),
+    ]);
+    let rec = vm.new_object_with(Some(op), ObjectKind::Slots(REC, slots));
     let mut index = 0u32;
     let mut done = false;
     let r = (|| -> JsResult<()> {
@@ -303,8 +298,8 @@ fn combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
                 continue;
             }
             vm.create_data_property_or_throw(values, PropertyKey::Index(index), Value::Undefined)?;
-            let flag =
-                vm.new_object_with(Some(op), ObjectKind::Slots(FLAG, vec![Value::Bool(false)]));
+            let slots = vm.slot_values([Value::Bool(false)]);
+            let flag = vm.new_object_with(Some(op), ObjectKind::Slots(FLAG, slots));
             let kn = Value::Number(match kind {
                 Kind::All => 0.0,
                 Kind::AllSettled => 1.0,
