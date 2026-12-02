@@ -474,6 +474,28 @@ impl Runtime {
         enter(self, |vm, _| Ok(vm.run_jobs()?))
     }
 
+    /// How many FinalizationRegistries wait for their cleanup task: the
+    /// collector queues one for each registry whose targets it collected
+    /// (HostEnqueueFinalizationRegistryCleanupJob). A host runs them as
+    /// tasks of their own, after the promise jobs of the current task
+    /// ([`Runtime::run_finalization_cleanup`]).
+    pub fn pending_finalization_cleanups(&self) -> usize {
+        self.vm.pending_finalization_cleanups()
+    }
+
+    /// Runs the first queued FinalizationRegistry cleanup task (the
+    /// registry's callback for each of its collected targets), then the
+    /// promise jobs it queued. Returns false if none was queued.
+    pub fn run_finalization_cleanup(&mut self) -> Result<bool, JsError> {
+        enter(self, |vm, _| {
+            let ran = vm.run_finalization_cleanup()?;
+            if ran {
+                vm.run_jobs()?;
+            }
+            Ok(ran)
+        })
+    }
+
     /// Runs jobs until `promise` settles; returns its value or its rejection
     /// reason as an error. Fails if the promise is still pending once the
     /// job queue is empty (it waits for something outside the engine).

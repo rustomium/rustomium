@@ -237,7 +237,9 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
                 )
         }
         ObjectKind::FinalizationRegistry(r) => {
-            ALLOC_OVERHEAD + size_of_val(&**r) + r.1.capacity() * size_of::<(Value, Value, Value)>()
+            ALLOC_OVERHEAD
+                + size_of_val(&**r)
+                + r.cells.capacity() * size_of::<crate::object::FinalizationCell>()
         }
         ObjectKind::Promise(p) => boxed(size_of_val(&**p)) + p.reactions.capacity() * 64,
         ObjectKind::Proxy(p) => boxed(size_of_val(&**p)),

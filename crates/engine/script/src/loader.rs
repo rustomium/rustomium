@@ -1846,6 +1846,19 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         microtask_checkpoint(vm, s)?;
         return Ok(true);
     }
+    // The cleanup of a FinalizationRegistry whose targets a collection
+    // freed: a task of the JavaScript engine task source
+    // (HostEnqueueFinalizationRegistryCleanupJob), one registry at a time.
+    if vm.pending_finalization_cleanups() > 0 {
+        let _span = trace::span(Category::Js, "Task: FinalizationRegistry cleanup");
+        match vm.run_finalization_cleanup() {
+            Ok(_) => {}
+            Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+            Err(t) => events::report_exception(vm, t)?,
+        }
+        microtask_checkpoint(vm, s)?;
+        return Ok(true);
+    }
     // Timers.
     let timer = {
         let mut st = s.env.state.borrow_mut();

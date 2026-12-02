@@ -138,7 +138,13 @@ fn run_file(path: &str, module: bool, opts: Opts) -> ExitCode {
     } else {
         rt.eval_script(&source, &abs)
     }
-    .and_then(|()| rt.run_jobs());
+    .and_then(|()| rt.run_jobs())
+    .and_then(|()| {
+        // FinalizationRegistry cleanup tasks, once the script and its
+        // promise jobs are done (each runs its own promise jobs).
+        while rt.run_finalization_cleanup()? {}
+        Ok(())
+    });
     flush(&mut rt);
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -233,14 +233,25 @@ impl Trace for Cell {
                     // while its key is (`Vm::collect_garbage` marks live
                     // entries to a fix-point and drops dead ones).
                     ObjectKind::WeakMap(_) | ObjectKind::WeakSet(_) => t.weak_container(),
-                    ObjectKind::WeakRef(v) => trace_value(v, t),
+                    // Weak references: the target (and a registry's
+                    // unregister tokens) are not marked; the collector
+                    // clears them once they die (`Vm::collect_garbage`).
+                    // Symbols are not heap cells.
+                    ObjectKind::WeakRef(v) => {
+                        if let Value::Object(_) = **v {
+                            t.weak_container();
+                        }
+                    }
                     ObjectKind::FinalizationRegistry(r) => {
-                        let (cb, cells) = &**r;
-                        trace_value(cb, t);
-                        for (a, b, c) in cells {
-                            trace_value(a, t);
-                            trace_value(b, t);
-                            trace_value(c, t);
+                        trace_value(&r.callback, t);
+                        let mut weak = false;
+                        for c in &r.cells {
+                            trace_value(&c.held, t);
+                            weak |= matches!(c.target, Value::Object(_))
+                                || matches!(c.token, Value::Object(_));
+                        }
+                        if weak {
+                            t.weak_container();
                         }
                     }
                     ObjectKind::Promise(p) => {

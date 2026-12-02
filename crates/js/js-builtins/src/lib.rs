@@ -48,6 +48,8 @@ mod reflect;
 mod regexp;
 mod string;
 mod symbol;
+#[cfg(test)]
+mod weakref_gc_tests;
 // Also compiled for `intl` alone: `Intl.DateTimeFormat` / `DurationFormat`
 // format Temporal objects and durations.
 #[cfg(any(feature = "intl", feature = "temporal"))]

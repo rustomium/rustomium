@@ -961,9 +961,12 @@ impl Page {
         !self.env.state.borrow().animation_frame_callbacks.is_empty()
     }
 
-    /// Whether tasks are queued (not counting timers).
+    /// Whether tasks are queued (not counting timers), FinalizationRegistry
+    /// cleanups included.
     pub fn has_tasks(&self) -> bool {
-        self.shared.has_tasks() || self.agent.inbox.has_messages()
+        self.shared.has_tasks()
+            || self.agent.inbox.has_messages()
+            || self.rt.vm().pending_finalization_cleanups() > 0
     }
 
     /// Runs queued tasks and due timers (with a microtask checkpoint after

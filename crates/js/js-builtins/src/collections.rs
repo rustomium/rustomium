@@ -3,14 +3,18 @@
 //! managed-memory objects WeakRef and FinalizationRegistry
 //! ([§26](https://tc39.es/ecma262/#sec-managing-memory)).
 //!
-//! The phase-1 collector holds weak collections strongly, so cleanup
-//! callbacks of FinalizationRegistry never run and WeakRef targets are
-//! never cleared (both permitted by the spec's liveness rules).
+//! WeakRef targets and the targets and unregister tokens of a
+//! FinalizationRegistry are weak: the collector empties them once they
+//! die (minor and full collections alike) and queues each registry with
+//! collected targets for a cleanup task, which the host runs as a task of
+//! its own (`Vm::run_finalization_cleanup`). Creating or dereferencing a
+//! WeakRef keeps its target alive until the end of the current job
+//! sequence (`Vm::keep_during_job`, `[[KeptAlive]]`).
 //!
 //! Slots tags used here: [`MAP_ITER`] = 120, [`SET_ITER`] = 121
 //! (each `[collection, index, kind]`; kind 0 keys, 1 values, 2 entries).
 
-use oxide_js_vm::object::MapData;
+use oxide_js_vm::object::{FinalizationCell, FinalizationCells, MapData};
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{CallCtx, JsObject, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm};
 
@@ -962,6 +966,7 @@ fn weakref_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Err(vm.type_error("WeakRef: invalid target"));
     }
     let proto = vm.get_prototype_from_constructor_named(nt, "WeakRefPrototype")?;
+    vm.keep_during_job(&target);
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(proto),
         ObjectKind::WeakRef(Box::new(target)),
@@ -973,7 +978,9 @@ fn weakref_deref(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Value::Object(o) = &c.this
         && let ObjectKind::WeakRef(t) = &vm.obj(*o).kind
     {
-        return Ok((**t).clone());
+        let t = (**t).clone();
+        vm.keep_during_job(&t);
+        return Ok(t);
     }
     Err(vm.type_error("WeakRef.prototype.deref called on incompatible receiver"))
 }
@@ -1001,7 +1008,11 @@ fn fr_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let proto = vm.get_prototype_from_constructor_named(nt, "FinalizationRegistryPrototype")?;
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(proto),
-        ObjectKind::FinalizationRegistry(Box::new((cb, Vec::new()))),
+        ObjectKind::FinalizationRegistry(Box::new(FinalizationCells {
+            callback: cb,
+            cells: Vec::new(),
+            scheduled: false,
+        })),
     ))))
 }
 
@@ -1034,7 +1045,11 @@ fn fr_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         );
     }
     if let ObjectKind::FinalizationRegistry(r) = &mut vm.obj_mut(o).kind {
-        r.1.push((target, held, token));
+        r.cells.push(FinalizationCell {
+            target,
+            held,
+            token,
+        });
     }
     Ok(Value::Undefined)
 }
@@ -1050,8 +1065,8 @@ fn fr_unregister(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     let mut removed = false;
     if let ObjectKind::FinalizationRegistry(r) = &mut vm.obj_mut(o).kind {
-        r.1.retain(|(_, _, t)| {
-            let m = oxide_js_vm::conv::same_value(t, &token);
+        r.cells.retain(|c| {
+            let m = oxide_js_vm::conv::same_value(&c.token, &token);
             removed |= m;
             !m
         });

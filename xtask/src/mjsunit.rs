@@ -10,7 +10,10 @@
 //! The d8 shell functions the tests use are provided by [`D8_PRELUDE`] and
 //! native functions (`print`, `printErr`, `quit`, `gc` with `--expose-gc`,
 //! `version`, `load`, `read`, `readbuffer`, `d8.file.execute`,
-//! `setTimeout`, `performance.now`). With `--allow-natives-syntax`, V8
+//! `setTimeout`, `performance.now`). `gc({execution: 'async'})` collects
+//! in a task of its own and returns a promise, as in d8; the cleanup tasks
+//! of FinalizationRegistries join the `setTimeout` queue when the collector
+//! queues them (after the task that collected). With `--allow-natives-syntax`, V8
 //! runtime calls `%Name(...)` are rewritten to `__v8.Name(...)` before
 //! parsing: optimisation hints are no-ops ([`NOOP_NATIVES`]) and a few
 //! natives have a JavaScript equivalent ([`SHIM_NATIVES`]). Tests that need
@@ -740,8 +743,14 @@ const D8_PRELUDE: &str = r#"
   define('clearTimeout', function clearTimeout(id) {
     queue = queue.filter((t) => t.id !== id);
   });
+  // A FinalizationRegistry cleanup task (run by the host).
+  const cleanup = {};
+  define('__v8_queueCleanup', function () {
+    queue.push({ id: 0, fn: cleanup, at: now, seq: seq++, args: [] });
+  });
+  // 0: no task left; 1: ran a task; 2: the host must run a cleanup task.
   define('__v8_runTimeout', function () {
-    if (queue.length === 0) return false;
+    if (queue.length === 0) return 0;
     let best = 0;
     for (let i = 1; i < queue.length; i++) {
       const a = queue[i], b = queue[best];
@@ -749,9 +758,10 @@ const D8_PRELUDE: &str = r#"
     }
     const t = queue.splice(best, 1)[0];
     now = t.at;
+    if (t.fn === cleanup) return 2;
     if (typeof t.fn === 'function') t.fn(...t.args);
     else (0, eval)(String(t.fn));
-    return true;
+    return 1;
   });
   delete g.$262;
 })($262);
@@ -915,15 +925,37 @@ fn run_test(v8_root: &Path, id: &str, jit: JitOpts) -> TestResult {
             rt.eval_script(&src, &file)
         };
     }
-    // Then the event loop: promise jobs, then timers one at a time.
+    // Then the event loop: promise jobs, then timers (and the cleanup
+    // tasks of FinalizationRegistries, queued with them once the task that
+    // collected their targets is done) one at a time.
+    let mut cleanups_queued = 0;
+    // A collection in the task that just ran (or in its promise jobs)
+    // queues its cleanup tasks before anything those jobs queue.
+    let queue_cleanups = |rt: &mut Runtime, queued: &mut usize| -> Result<(), JsError> {
+        // Registries that died before their cleanup ran left the queue.
+        *queued = (*queued).min(rt.pending_finalization_cleanups());
+        while *queued < rt.pending_finalization_cleanups() {
+            *queued += 1;
+            rt.eval_script("__v8_queueCleanup()", "event-loop")?;
+        }
+        Ok(())
+    };
     while result.is_ok() && quit_code.get().is_none() {
-        result = rt.run_jobs();
+        result = queue_cleanups(&mut rt, &mut cleanups_queued)
+            .and_then(|()| rt.run_jobs())
+            .and_then(|()| queue_cleanups(&mut rt, &mut cleanups_queued));
         if result.is_err() || quit_code.get().is_some() {
             break;
         }
-        match rt.eval_as::<bool>("__v8_runTimeout()") {
-            Ok(true) => {}
-            Ok(false) => break,
+        match rt.eval_as::<i32>("__v8_runTimeout()") {
+            Ok(0) => break,
+            Ok(2) => {
+                cleanups_queued = cleanups_queued.saturating_sub(1);
+                if let Err(e) = rt.run_finalization_cleanup() {
+                    result = Err(e);
+                }
+            }
+            Ok(_) => {}
             Err(e) => result = Err(e),
         }
     }
@@ -1097,9 +1129,23 @@ fn install_host(
     }
     rt.eval_script(&natives_prelude(), "natives-prelude")?;
     if header.has_flag("expose-gc") {
+        // d8's `gc(options)`: `{execution: 'async'}` collects in a task of
+        // its own (no script on the stack) and returns a promise. Every
+        // collection is full: V8's minor collections keep a survivor young
+        // once, ours promote it at once, and the `minor-gc-*` tests expect
+        // V8's ages.
         rt.eval_script(
-            "Object.defineProperty(globalThis, 'gc', \
-             { value: $262.gc, writable: true, configurable: true });",
+            "(function (host) {\
+               const collect = host.gc;\
+               Object.defineProperty(globalThis, 'gc', { value: function gc(options) {\
+                 if (options && options.execution === 'async') {\
+                   return new Promise(function (resolve) {\
+                     setTimeout(function () { collect.call(host); resolve(); }, 0);\
+                   });\
+                 }\
+                 collect.call(host);\
+               }, writable: true, configurable: true });\
+             })($262);",
             "gc-prelude",
         )?;
     }

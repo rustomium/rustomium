@@ -545,9 +545,10 @@ pub enum ObjectKind {
     WeakMap(Box<MapData>) = kind_tags::WEAK_MAP,
     /// WeakSet (keys held weakly).
     WeakSet(Box<MapData>) = kind_tags::WEAK_SET,
-    /// WeakRef target (boxed: a `Value` is 16 bytes and would make every
-    /// kind, and so every cell, 8 bytes larger; see [`ObjectKind`]'s size
-    /// test in `heap.rs`).
+    /// WeakRef `[[WeakRefTarget]]`, held weakly: `undefined` once the
+    /// target was collected (boxed: a `Value` is 16 bytes and would make
+    /// every kind, and so every cell, 8 bytes larger; see [`ObjectKind`]'s
+    /// size test in `heap.rs`).
     WeakRef(Box<Value>) = kind_tags::WEAK_REF,
     /// FinalizationRegistry cleanup callback and cells.
     FinalizationRegistry(Box<FinalizationCells>) = kind_tags::FINALIZATION_REGISTRY,
@@ -766,9 +767,32 @@ pub struct RegExpData {
     pub legacy: bool,
 }
 
-/// A `FinalizationRegistry`'s cleanup callback and its cells (target, held
-/// value, unregister token).
-pub type FinalizationCells = (Value, Vec<(Value, Value, Value)>);
+/// A `FinalizationRegistry`'s state
+/// ([§26.2](https://tc39.es/ecma262/#sec-finalization-registry-objects)).
+/// The callback and the held values are strong references; targets and
+/// unregister tokens are weak (see `Vm::collect_garbage`).
+#[derive(Debug)]
+pub struct FinalizationCells {
+    /// `[[CleanupCallback]]`.
+    pub callback: Value,
+    /// `[[Cells]]`.
+    pub cells: Vec<FinalizationCell>,
+    /// Whether the registry is queued for cleanup
+    /// (`Vm::run_finalization_cleanup`).
+    pub scheduled: bool,
+}
+
+/// One record of a `FinalizationRegistry`'s `[[Cells]]`.
+#[derive(Debug, Clone)]
+pub struct FinalizationCell {
+    /// `[[WeakRefTarget]]`: `undefined` (empty) once collected.
+    pub target: Value,
+    /// `[[HeldValue]]`.
+    pub held: Value,
+    /// `[[UnregisterToken]]`: `undefined` when there is none or it was
+    /// collected.
+    pub token: Value,
+}
 
 /// `[[PrivateElements]]` of an object: usually none, so the list is kept
 /// out of line (one word in every object instead of three).

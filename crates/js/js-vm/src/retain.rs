@@ -296,6 +296,12 @@ impl Vm {
                 trace_job(j, t);
             }
         });
+        w.root("kept objects (WeakRef targets used by the current job)", |t| {
+            for v in vm.kept_objects.iter() {
+                trace_value(v, t);
+            }
+        });
+
         w.root("running frames", |t| {
             for f in vm.frames.iter() {
                 trace_active_frame(f, t);
@@ -626,8 +632,12 @@ impl Vm {
                         }
                         "?".into()
                     }
-                    ObjectKind::WeakRef(_) => "WeakRef target (strong here)".into(),
-                    ObjectKind::FinalizationRegistry(_) => "finalization registry cell".into(),
+                    ObjectKind::FinalizationRegistry(r) if is(&r.callback) => {
+                        "finalization registry cleanup callback".into()
+                    }
+                    ObjectKind::FinalizationRegistry(_) => {
+                        "finalization registry held value".into()
+                    }
                     ObjectKind::Promise(p) => match &p.state {
                         crate::object::PromiseState::Fulfilled(v)
                         | crate::object::PromiseState::Rejected(v)

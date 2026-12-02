@@ -743,6 +743,50 @@ fn weak_references_to_wrappers_follow_the_node() {
 }
 
 #[test]
+fn weak_references_to_removed_nodes_are_cleared() {
+    // A removed node that only weak references reach dies with its wrapper
+    // (in DOM collections and full ones alike): the WeakRef is emptied and
+    // the FinalizationRegistry's cleanup runs as a task. A node still in
+    // the document keeps its wrapper, and so the WeakRef's target.
+    for full in [false, true] {
+        let mut p = page();
+        p.load(LIST, 0.0);
+        p.collect_garbage();
+        p.eval(
+            "var gone, kept, fr = new FinalizationRegistry(function (h) {
+               console.log('finalized', h);
+             });
+             (function () {
+               var two = document.getElementById('two');
+               gone = new WeakRef(two);
+               kept = new WeakRef(document.getElementById('one'));
+               fr.register(two, 'two');
+               fr.register(document.getElementById('one'), 'one');
+               two.remove();
+             })();",
+        )
+        .unwrap();
+        let before = live(&p);
+        if full {
+            p.collect_garbage();
+        } else {
+            p.collect_dom_garbage();
+        }
+        assert!(live(&p) < before, "the removed node is freed (full: {full})");
+        p.run_until_idle();
+        p.eval(
+            "console.log(String(gone.deref()), kept.deref() === document.getElementById('one'));",
+        )
+        .unwrap();
+        assert_eq!(
+            log(&mut p),
+            ["finalized two", "undefined true"],
+            "full: {full}"
+        );
+    }
+}
+
+#[test]
 fn elements_awaiting_host_events_keep_their_listeners() {
     // `new Image()` with a listener and a source: the host finds it in the
     // arena between tasks and fires `load` later. A file input made for one

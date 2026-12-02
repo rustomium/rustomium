@@ -397,6 +397,14 @@ pub struct Vm {
     /// Long-lived embedder roots.
     pub persistent: PersistentRoots<Value>,
     pub(crate) jobs: VecDeque<Job>,
+    /// `[[KeptAlive]]`: WeakRef targets created or dereferenced by the
+    /// current job, strong until [`Vm::clear_kept_objects`].
+    pub(crate) kept_objects: Vec<Value>,
+    /// FinalizationRegistries with collected targets, waiting for their
+    /// cleanup task ([`Vm::run_finalization_cleanup`]). Weak: a registry
+    /// that dies before its task runs is dropped, and its callback never
+    /// called (as in V8; the spec does not promise the call).
+    pub(crate) finalization_queue: VecDeque<ObjRef>,
     /// Well-known symbols.
     pub symbols: WellKnownSymbols,
     /// Property keys the VM uses often (built once).
@@ -582,6 +590,8 @@ impl Vm {
             roots: RootStack::default(),
             persistent: PersistentRoots::default(),
             jobs: VecDeque::new(),
+            kept_objects: Vec::new(),
+            finalization_queue: VecDeque::new(),
             symbols: WellKnownSymbols::default(),
             keys: CommonKeys::default(),
             strs: CommonStrs::default(),
@@ -1155,6 +1165,7 @@ impl Vm {
             roots,
             persistent,
             jobs,
+            kept_objects,
             modules,
             host_data,
             unhandled_rejections,
@@ -1193,7 +1204,11 @@ impl Vm {
             for v in persistent.iter() {
                 trace_value(v, t);
             }
-            for v in host_data.values().chain(unhandled_rejections.iter()) {
+            for v in host_data
+                .values()
+                .chain(unhandled_rejections.iter())
+                .chain(kept_objects.iter())
+            {
                 trace_value(v, t);
             }
             for j in jobs.iter() {
@@ -1368,6 +1383,8 @@ impl Vm {
             }
         }
         self.sweep_weak_containers(&weak);
+        let heap = &self.heap;
+        self.finalization_queue.retain(|r| heap.contains(r.0));
         if trace {
             let s = self.heap.stats();
             eprintln!(
@@ -1388,11 +1405,54 @@ impl Vm {
 
     /// Removes the entries of the (live) ephemeron tables `weak` whose key
     /// was just collected, compacting tables with many tombstones (weak
-    /// collections are not iterable, so entry positions may change).
+    /// collections are not iterable, so entry positions may change);
+    /// empties the WeakRefs whose target was collected; and empties the
+    /// cells of FinalizationRegistries whose target was collected (and the
+    /// unregister tokens that were), queueing each such registry for its
+    /// cleanup task ([`Vm::run_finalization_cleanup`]).
     fn sweep_weak_containers(&mut self, weak: &[oxide_js_gc::Handle]) {
         for &w in weak {
             let dead: Vec<usize> = match self.heap.try_get(w) {
                 Some(Cell::Object(o)) => match &o.kind {
+                    ObjectKind::WeakRef(t) => {
+                        let dead = matches!(**t, Value::Object(t) if !self.heap.contains(t.0));
+                        if dead
+                            && let Cell::Object(o) = self.heap.get_mut(w)
+                            && let ObjectKind::WeakRef(t) = &mut o.kind
+                        {
+                            **t = Value::Undefined;
+                        }
+                        continue;
+                    }
+                    ObjectKind::FinalizationRegistry(r) => {
+                        let dead = |v: &Value| matches!(v, Value::Object(o) if !self.heap.contains(o.0));
+                        if !r.cells.iter().any(|c| dead(&c.target) || dead(&c.token)) {
+                            continue;
+                        }
+                        let tokens: Vec<bool> = r.cells.iter().map(|c| dead(&c.token)).collect();
+                        let targets: Vec<bool> = r.cells.iter().map(|c| dead(&c.target)).collect();
+                        let Cell::Object(o) = self.heap.get_mut(w) else {
+                            continue;
+                        };
+                        let ObjectKind::FinalizationRegistry(r) = &mut o.kind else {
+                            continue;
+                        };
+                        let mut emptied = false;
+                        for ((c, token), target) in r.cells.iter_mut().zip(tokens).zip(targets) {
+                            if token {
+                                c.token = Value::Undefined;
+                            }
+                            if target {
+                                c.target = Value::Undefined;
+                                emptied = true;
+                            }
+                        }
+                        if emptied && !r.scheduled {
+                            r.scheduled = true;
+                            self.finalization_queue.push_back(ObjRef(w));
+                        }
+                        continue;
+                    }
                     ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => m
                         .entries
                         .iter()
@@ -2075,6 +2135,10 @@ impl Vm {
 
     /// Runs queued jobs until the queue is empty. Stops at the first
     /// uncatchable halt; JS exceptions in jobs are reported to `on_error`.
+    /// Once the queue is empty, the synchronous sequence of executions
+    /// that ran ends: the WeakRef targets it kept alive are released
+    /// ([`Vm::clear_kept_objects`]; HTML does the same at the end of a
+    /// microtask checkpoint).
     pub fn run_jobs(&mut self) -> JsResult<()> {
         while let Some(job) = self.jobs.pop_front() {
             let r = self.run_job(job);
@@ -2085,7 +2149,85 @@ impl Vm {
             }
             self.maybe_gc();
         }
+        self.clear_kept_objects();
         Ok(())
+    }
+
+    /// AddToKeptObjects ([§9.10.1](https://tc39.es/ecma262/#sec-addtokeptobjects)):
+    /// keeps the target of a WeakRef that was just created or dereferenced
+    /// alive until the end of the current synchronous sequence of jobs
+    /// ([§9.10.2](https://tc39.es/ecma262/#sec-clear-kept-objects)).
+    pub fn keep_during_job(&mut self, target: &Value) {
+        if let Value::Object(_) = target {
+            self.kept_objects.push(target.clone());
+        }
+    }
+
+    /// ClearKeptObjects ([§9.10.2](https://tc39.es/ecma262/#sec-clear-kept-objects)):
+    /// releases the WeakRef targets kept since the last call. Called by
+    /// [`Vm::run_jobs`] once the job queue is empty; a host that ends a
+    /// synchronous sequence of executions another way calls it itself.
+    pub fn clear_kept_objects(&mut self) {
+        self.kept_objects.clear();
+    }
+
+    /// How many FinalizationRegistries wait for their cleanup task
+    /// ([`Vm::run_finalization_cleanup`]).
+    pub fn pending_finalization_cleanups(&self) -> usize {
+        self.finalization_queue.len()
+    }
+
+    /// Runs the cleanup task of the first FinalizationRegistry queued by
+    /// a collection (HostEnqueueFinalizationRegistryCleanupJob: the host
+    /// runs it as a task of its own, not as a microtask, and runs the
+    /// microtasks it queues afterwards). Calls the registry's callback with
+    /// the held value of each cell whose target was collected, removing
+    /// the cell first
+    /// ([CleanupFinalizationRegistry](https://tc39.es/ecma262/#sec-cleanup-finalization-registry)).
+    /// Returns false if no registry was queued. An exception from the
+    /// callback ends the task; the cells not cleaned up yet wait for the
+    /// next one.
+    pub fn run_finalization_cleanup(&mut self) -> JsResult<bool> {
+        let Some(registry) = self.finalization_queue.pop_front() else {
+            return Ok(false);
+        };
+        let mark = self.roots.mark();
+        self.roots.push(Value::Object(registry));
+        let callback = match &mut self.obj_mut(registry).kind {
+            ObjectKind::FinalizationRegistry(r) => {
+                r.scheduled = false;
+                r.callback.clone()
+            }
+            _ => Value::Undefined,
+        };
+        self.roots.push(callback.clone());
+        let mut result = Ok(true);
+        // The next cell whose target was collected, removed.
+        let next = |vm: &mut Vm| match &mut vm.obj_mut(registry).kind {
+            ObjectKind::FinalizationRegistry(r) => r
+                .cells
+                .iter()
+                .position(|c| c.target.is_undefined())
+                .map(|i| r.cells.swap_remove(i).held),
+            _ => None,
+        };
+        while let Some(held) = next(self) {
+            self.roots.push(held.clone());
+            if let Err(e) = self.call(&callback, Value::Undefined, std::slice::from_ref(&held)) {
+                result = Err(e);
+                break;
+            }
+        }
+        if result.is_err()
+            && let ObjectKind::FinalizationRegistry(r) = &mut self.obj_mut(registry).kind
+            && !r.scheduled
+            && r.cells.iter().any(|c| c.target.is_undefined())
+        {
+            r.scheduled = true;
+            self.finalization_queue.push_back(registry);
+        }
+        self.roots.truncate(mark);
+        result
     }
 
     fn run_job(&mut self, job: Job) -> JsResult<()> {
