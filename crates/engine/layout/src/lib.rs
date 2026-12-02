@@ -190,10 +190,13 @@ pub fn layout_incremental(
     };
     let hook = options.intrinsic_sizes;
     cache.box_tree_check = None;
-    let plan = if cache.partial_builds() || cache.verify() {
-        tree.plan(dom, document, styles, hook)
+    let (plan, plan_info) = if cache.partial_builds() || cache.verify() {
+        tree.plan(dom, document, styles, hook, cache.verify())
     } else {
-        box_tree::Plan::Full("partial builds are off")
+        (
+            box_tree::Plan::Full("partial builds are off"),
+            box_tree::PlanInfo::default(),
+        )
     };
     let partial = cache.partial_builds() && !matches!(plan, box_tree::Plan::Full(_));
     // Checking with partial builds off: a copy of the tree takes the
@@ -216,7 +219,13 @@ pub fn layout_incremental(
         let counts = (tree.built(), tree.memo_counts());
         let build = t.elapsed();
         incremental::update_tree(tree, root);
-        tree.finish_pass(dom, document, matches!(plan, box_tree::Plan::Full(_)));
+        let full = matches!(plan, box_tree::Plan::Full(_));
+        tree.finish_pass(dom, document, full);
+        let dirty = match plan {
+            box_tree::Plan::Partial(d) => Some(d),
+            _ => None,
+        };
+        tree.note_styles(styles, dirty, full);
         (counts, build, t.elapsed() - build)
     };
     let full = box_tree::Plan::Full("");
@@ -239,10 +248,15 @@ pub fn layout_incremental(
         });
     }
     drop(shadow);
+    if let Some(e) = plan_info.check {
+        cache.box_tree_check = Some(Err(e));
+    }
     let mut pass = incremental::PassState::new(prev.as_ref(), &tree);
     pass.stats.built = built;
     pass.stats.built_elements = built_elements;
     pass.stats.kept_elements = kept_elements;
+    pass.stats.memos = plan_info.memos;
+    pass.stats.memos_looked_at = plan_info.looked_at;
     pass.stats.full_build = !partial;
     pass.stats.box_tree_checked = cache.box_tree_check.is_some();
     if let box_tree::Plan::Full(why) = &plan {

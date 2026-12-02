@@ -896,6 +896,9 @@ impl Engine {
                 crate::layout_reuse::adopt_equal_values(dom, document, old, &mut styles);
             }
             let tree = loop {
+                // (An identity for the box tree's memos: it looks only at
+                // the elements restyled since the styles of its last pass.)
+                styles.seal();
                 let tree = self.layout_pass(dom, document, &styles);
                 passes += 1;
                 let measured = rustomium_layout::container_sizes(&tree);
@@ -1127,6 +1130,8 @@ impl Engine {
                 .arg("built_boxes", stats.built)
                 .arg("built_elements", stats.built_elements)
                 .arg("kept_elements", stats.kept_elements)
+                .arg("memos", stats.memos)
+                .arg("memos_looked_at", stats.memos_looked_at)
                 .arg("shaped", stats.shaped)
                 .arg("shape_hits", stats.shape_hits)
                 .arg("full_build", stats.full_build)

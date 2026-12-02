@@ -27,8 +27,8 @@ use crate::geom::Size;
 
 mod partial;
 
-pub(crate) use partial::Plan;
 use partial::{Dirty, Memo, Memos, NO_BOX};
+pub(crate) use partial::{Plan, PlanInfo};
 
 /// Maximum box nesting depth; deeper elements are flattened into their
 /// ancestor at the limit (see module docs).
@@ -388,6 +388,14 @@ pub struct BoxTree {
     root_element: Option<NodeId>,
     dom_version: u64,
     top_layer: bool,
+    /// The identity of the styles the tree was built from
+    /// ([`StyleLookup::styles_epoch`]), and the elements whose memos
+    /// [`BoxTree::plan`] looks at even when their styles were not touched
+    /// since: volatile memos, replaced boxes (sizes from the embedder), and
+    /// memos found dirty that the pass did not build again.
+    styles_epoch: Option<u64>,
+    watch: rustomium_dom::NodeSet,
+    stale: rustomium_dom::NodeSet,
 }
 
 impl BoxTree {

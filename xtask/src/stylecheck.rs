@@ -273,7 +273,10 @@ pub(crate) fn mutate_and_check(
     after_step: &mut dyn FnMut(&Dom, &ComputedStyles, &str),
 ) {
     let mut step = |checker: &mut StyleChecker<'_>, dom: &Dom, what: &str| {
-        if let Some(styles) = checker.check(dom, document) {
+        if let Some(mut styles) = checker.check(dom, document) {
+            // (An identity: partial box tree builds look only at what the
+            // styles' journal says changed, checked against a scan.)
+            styles.seal();
             after_step(dom, &styles, what);
         }
     };

@@ -134,6 +134,10 @@ pub struct IncrementalStats {
     /// boxes were kept without looking at their subtrees.
     pub built_elements: usize,
     pub kept_elements: usize,
+    /// Memos of the box tree, and how many the plan looked at (all of
+    /// them without the styles' journal).
+    pub memos: usize,
+    pub memos_looked_at: usize,
     /// Text runs shaped by the pass, and those taken from the shaping
     /// cache.
     pub shaped: u64,

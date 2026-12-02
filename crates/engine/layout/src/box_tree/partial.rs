@@ -181,6 +181,9 @@ pub(crate) struct Dirty {
     /// The root element itself changed (the overflow of `<body>` depends
     /// on its styles).
     root: bool,
+    /// The elements whose memos are dirty by themselves (styles, replaced
+    /// sizes, volatile), for [`BoxTree::note_styles`].
+    memo_dirty: Vec<NodeId>,
 }
 
 impl Dirty {
@@ -286,6 +289,15 @@ impl Dirty {
     }
 }
 
+/// How [`BoxTree::plan`] went: memos, memos looked at, and the check of
+/// the styles' journal against a scan (see its `verify`).
+#[derive(Debug, Default)]
+pub(crate) struct PlanInfo {
+    pub(crate) memos: usize,
+    pub(crate) looked_at: usize,
+    pub(crate) check: Option<String>,
+}
+
 /// What a pass builds.
 #[derive(Debug)]
 pub(crate) enum Plan {
@@ -299,12 +311,30 @@ pub(crate) enum Plan {
 
 impl BoxTree {
     /// What the next pass has to build for `document` (see the module docs).
+    /// With `verify`, the memos looked at through the styles' journal are
+    /// checked against a scan of every memo (the error describes a
+    /// difference).
     pub(crate) fn plan(
         &self,
         dom: &Dom,
         document: NodeId,
         styles: &dyn StyleLookup,
         intrinsic: Option<&dyn IntrinsicSizes>,
+        verify: bool,
+    ) -> (Plan, PlanInfo) {
+        let mut info = PlanInfo::default();
+        let plan = self.plan_checked(dom, document, styles, intrinsic, verify, &mut info);
+        (plan, info)
+    }
+
+    fn plan_checked(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &dyn StyleLookup,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+        verify: bool,
+        info: &mut PlanInfo,
     ) -> Plan {
         if self.pass == 0 {
             return Plan::Full("no previous tree");
@@ -349,22 +379,112 @@ impl BoxTree {
                 dirty.touch(dom, p, true, shadows, root);
             }
         }
-        for (&node, memo) in &self.memo {
-            if !dom.contains(node) {
-                continue;
-            }
-            if memo.volatile
+        let memo_dirty = |node: NodeId, memo: &Memo| {
+            memo.volatile
                 || !same_styles(memo.styles.as_ref(), styles.element_styles(node))
                 || self.replaced_changed(dom, node, memo, intrinsic)
-            {
-                dirty.touch(dom, node, false, shadows, root);
+        };
+        // The memos whose styles may have changed: from the styles'
+        // journal when it reaches back to the styles of the last pass,
+        // with the ones that are dirty by other means; else all of them.
+        let touched = self
+            .styles_epoch
+            .and_then(|e| styles.touched_since(e))
+            .map(|mut t| {
+                t.extend(self.watch.iter().copied());
+                t.extend(self.stale.iter().copied());
+                t
+            });
+        let scan = || {
+            let mut out: Vec<NodeId> = self
+                .memo
+                .iter()
+                .filter(|&(&node, memo)| dom.contains(node) && memo_dirty(node, memo))
+                .map(|(&node, _)| node)
+                .collect();
+            out.sort_unstable_by_key(|n| (n.index(), n.generation()));
+            out
+        };
+        let found = match &touched {
+            Some(t) => {
+                let mut seen = NodeSet::default();
+                let mut out: Vec<NodeId> = t
+                    .iter()
+                    .copied()
+                    .filter(|&n| seen.insert(n))
+                    .filter(|&n| {
+                        dom.contains(n) && self.memo.get(&n).is_some_and(|m| memo_dirty(n, m))
+                    })
+                    .collect();
+                out.sort_unstable_by_key(|n| (n.index(), n.generation()));
+                if verify {
+                    let all = scan();
+                    if all != out {
+                        let missed: Vec<String> = all
+                            .iter()
+                            .filter(|n| !out.contains(n))
+                            .take(4)
+                            .map(|&n| describe_node(dom, Some(n), None))
+                            .collect();
+                        info.check = Some(format!(
+                            "memos found dirty through the styles' journal: {}, by a scan: {} (missed: {})",
+                            out.len(),
+                            all.len(),
+                            missed.join(", ")
+                        ));
+                    }
+                }
+                out
             }
+            None => scan(),
+        };
+        info.memos = self.memo.len();
+        info.looked_at = touched.as_ref().map_or(self.memo.len(), Vec::len);
+        for &node in &found {
+            dirty.touch(dom, node, false, shadows, root);
         }
+        dirty.memo_dirty = found;
         if dirty.nodes.is_empty() {
             Plan::Unchanged
         } else {
             Plan::Partial(dirty)
         }
+    }
+
+    /// After a pass with the plan `dirty` (styles `styles`): remembers the
+    /// identity of the styles, and the memos found dirty that were not
+    /// built again (later plans look at them however the styles change).
+    pub(crate) fn note_styles(
+        &mut self,
+        styles: &dyn StyleLookup,
+        dirty: Option<&Dirty>,
+        full: bool,
+    ) {
+        self.styles_epoch = styles.styles_epoch();
+        let mut stale = std::mem::take(&mut self.stale);
+        if full {
+            stale.clear();
+        }
+        if let Some(d) = dirty {
+            stale.extend(d.memo_dirty.iter().copied());
+        }
+        stale.retain(|&n| {
+            self.memo.get(&n).is_some_and(|m| {
+                m.volatile || !same_styles(m.styles.as_ref(), styles.element_styles(n))
+            })
+        });
+        self.stale = stale;
+    }
+
+    /// Whether every plan looks at the memo of `node` (volatile, or a
+    /// replaced box: its sizes come from the embedder).
+    fn watched(&self, node: NodeId) -> bool {
+        self.memo.get(&node).is_some_and(|m| {
+            m.volatile
+                || matches!(m.items.as_slice(), [(item, born)]
+                    if self.slots.get(item.id().index()).is_some_and(|s| s.live && s.born == *born)
+                        && matches!(self.boxes[item.id().index()].kind, BoxKind::Replaced(_)))
+        })
     }
 
     /// Whether the replaced box of `node` would be built with other sizes.
@@ -429,6 +549,8 @@ impl BoxTree {
     /// Forgets the memos (before a full build).
     pub(super) fn clear_memos(&mut self) {
         self.memo.clear();
+        self.watch.clear();
+        self.stale.clear();
     }
 
     /// Ends a pass, after the new root was matched against the previous
@@ -457,6 +579,11 @@ impl BoxTree {
             }
             if gone {
                 self.memo.remove(&node);
+            }
+            if self.watched(node) {
+                self.watch.insert(node);
+            } else {
+                self.watch.remove(&node);
             }
         }
         if full {
