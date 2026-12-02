@@ -1,0 +1,61 @@
+//! What a document's box tree is built from besides its DOM, its styles and
+//! the sizes of its replaced elements.
+//!
+//! An incremental layout pass builds only the boxes of the elements that
+//! changed (`rustomium_layout::LayoutCache::set_partial_builds`): the
+//! layout crate finds them in the DOM's change log, compares the computed
+//! values with the ones the kept boxes were built with, and asks again for
+//! the natural sizes of the replaced elements it knows. What it cannot see
+//! is engine state that decides *which* elements are replaced: the set of
+//! form controls the engine draws, and the frame elements that show a
+//! document. Those are compared here, together with the generation of the
+//! other layout inputs (images, frames) and the viewport, which rebuild
+//! all boxes to be on the safe side; the engine then asks for a full build
+//! (`LayoutCache::rebuild_box_tree`).
+
+use std::collections::HashMap;
+
+use rustomium_dom::{NodeId, NodeSet};
+use rustomium_layout::WidgetSize;
+
+use crate::protocol::Viewport;
+
+/// The inputs of the last incremental layout pass (see the module docs).
+#[derive(Default)]
+pub(crate) struct BoxTreeInputs {
+    layout_generation: u64,
+    viewport: Option<Viewport>,
+    /// The elements drawn as form controls.
+    widgets: NodeSet,
+    /// The frame elements showing a document (frame, document).
+    frames: Vec<(NodeId, NodeId)>,
+}
+
+impl BoxTreeInputs {
+    /// Takes the inputs of the next pass and returns whether they differ
+    /// from the last pass's.
+    pub(crate) fn update(
+        &mut self,
+        layout_generation: u64,
+        viewport: Viewport,
+        widgets: &HashMap<NodeId, WidgetSize>,
+        frames: &[(NodeId, NodeId)],
+    ) -> bool {
+        let mut changed = false;
+        if self.layout_generation != layout_generation || self.viewport != Some(viewport) {
+            self.layout_generation = layout_generation;
+            self.viewport = Some(viewport);
+            changed = true;
+        }
+        if self.widgets.len() != widgets.len() || widgets.keys().any(|n| !self.widgets.contains(n))
+        {
+            self.widgets = widgets.keys().copied().collect();
+            changed = true;
+        }
+        if self.frames != frames {
+            self.frames = frames.to_vec();
+            changed = true;
+        }
+        changed
+    }
+}

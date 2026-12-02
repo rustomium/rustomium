@@ -16,6 +16,17 @@
 //! found under the same id. The other boxes of the previous pass are
 //! released, the new ones take their slots.
 //!
+//! With **partial builds** ([`LayoutCache::set_partial_builds`]) a pass
+//! does not build all boxes: the box tree finds the elements that changed
+//! (the DOM's change log, the computed values and replaced sizes its boxes
+//! were built with; see `box_tree::partial`) and builds those and their
+//! ancestors; the boxes of all other elements stay in the tree as they
+//! are. The matching then only visits the new boxes and their old
+//! partners, so the work before layout is proportional to what changed.
+//! What the layout crate cannot see, the embedder reports
+//! ([`LayoutCache::rebuild_box_tree`]). [`LayoutCache::set_verify`] checks
+//! every partial build against a full one.
+//!
 //! During layout, results are recorded at two kinds of boundaries and
 //! reused in the next pass for clean boxes whose layout inputs are equal:
 //!
@@ -115,6 +126,16 @@ pub struct IncrementalStats {
     /// Boxes built in this pass (the clean ones among them were replaced
     /// by the boxes of the previous pass they equal).
     pub built: usize,
+    /// Elements whose boxes were built in this pass, and elements whose
+    /// boxes were kept without looking at their subtrees.
+    pub built_elements: usize,
+    pub kept_elements: usize,
+    /// All boxes were built (no partial build), and why.
+    pub full_build: bool,
+    pub full_reason: &'static str,
+    /// A partial build was checked against a full one (see
+    /// [`LayoutCache::set_verify`]).
+    pub box_tree_checked: bool,
     /// Clean boxes (unchanged subtrees) found by matching the previous tree.
     pub clean: usize,
     /// Formatting-context layouts kept.
@@ -149,6 +170,13 @@ pub struct LayoutCache {
     prev: Option<Previous>,
     /// Counters of the last pass.
     pub stats: IncrementalStats,
+    /// Passes build only the boxes of what changed (see
+    /// [`LayoutCache::set_partial_builds`]).
+    partial: bool,
+    /// Partial builds are checked (see [`LayoutCache::set_verify`]).
+    verify: bool,
+    /// The result of the last check of a partial build.
+    pub(crate) box_tree_check: Option<Result<(), String>>,
 }
 
 impl LayoutCache {
@@ -160,6 +188,48 @@ impl LayoutCache {
     /// Forgets everything kept (the next layout is a full one).
     pub fn clear(&mut self) {
         self.prev = None;
+    }
+
+    /// Whether a pass builds only the boxes of the elements that changed
+    /// since the previous one, keeping the others (see
+    /// `BoxTree::plan`), instead of building all boxes and matching them
+    /// against the previous tree. Off by default.
+    pub fn set_partial_builds(&mut self, on: bool) {
+        self.partial = on;
+    }
+
+    pub(crate) fn partial_builds(&self) -> bool {
+        self.partial
+    }
+
+    /// Whether partial builds are checked against full ones: with partial
+    /// builds on, the tree of each such pass is compared with a newly
+    /// built one; with partial builds off, a copy of the previous tree is
+    /// updated by a partial build and compared with the pass's tree. See
+    /// [`LayoutCache::take_box_tree_check`].
+    pub fn set_verify(&mut self, on: bool) {
+        self.verify = on;
+    }
+
+    pub(crate) fn verify(&self) -> bool {
+        self.verify
+    }
+
+    /// The result of the check of the last pass's partial build, if it
+    /// made one and checks are on: `Err` describes the first box that
+    /// differs from a full build's (or a fault in the arena).
+    pub fn take_box_tree_check(&mut self) -> Option<Result<(), String>> {
+        self.box_tree_check.take()
+    }
+
+    /// The next pass builds all boxes: something the box tree depends on
+    /// changed that neither the DOM's change log nor the styles nor the
+    /// sizes of replaced elements show (which elements are form controls
+    /// or frames, per [`crate::IntrinsicSizes`]).
+    pub fn rebuild_box_tree(&mut self) {
+        if let Some(p) = &mut self.prev {
+            p.tree.request_rebuild();
+        }
     }
 
     /// Whether a previous layout is kept.
@@ -312,9 +382,10 @@ pub(crate) fn update_tree(tree: &mut BoxTree, new: Option<BoxId>) {
             release_subtree(tree, o);
             None
         }
+        // (Nothing was built, or the root element's box was kept.)
         (Some(o), Some(n)) if o == n => Some(n),
         (Some(o), Some(n)) => {
-            if !same_key(tree.get(o), tree.get(n)) {
+            if tree.is_kept(n) || !same_key(tree.get(o), tree.get(n)) {
                 release_subtree(tree, o);
                 Some(n)
             } else if match_box(tree, o, n, false, 0) {
@@ -327,10 +398,15 @@ pub(crate) fn update_tree(tree: &mut BoxTree, new: Option<BoxId>) {
     tree.set_root(root);
 }
 
-/// Releases old box `id` and its descendants.
+/// Releases old box `id` and its descendants, except the subtrees this
+/// pass uses as they are, somewhere else in the tree
+/// ([`BoxTree::is_spliced`]).
 fn release_subtree(tree: &mut BoxTree, id: BoxId) {
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {
+        if tree.is_spliced(id) {
+            continue;
+        }
         stack.append(&mut tree.get_mut(id).children);
         tree.release(id);
     }
@@ -354,8 +430,16 @@ fn match_box(tree: &mut BoxTree, o: BoxId, n: BoxId, anon_parent: bool, depth: u
     // (By index: the recursion borrows the tree mutably.)
     for i in 0..tree.get(n).children.len() {
         let nc = tree.get(n).children[i];
-        let found = (j..old_children.len().min(j + LOOKAHEAD))
-            .find(|&k| same_key(tree.get(old_children[k]), tree.get(nc)));
+        let window = j..old_children.len().min(j + LOOKAHEAD);
+        let found = if tree.is_kept(nc) {
+            // A subtree a partial build left as it is: itself or nothing.
+            window.into_iter().find(|&k| old_children[k] == nc)
+        } else {
+            window.into_iter().find(|&k| {
+                !tree.is_spliced(old_children[k])
+                    && same_key(tree.get(old_children[k]), tree.get(nc))
+            })
+        };
         match found {
             Some(k) => {
                 // The old children skipped over find no partner.
@@ -363,10 +447,16 @@ fn match_box(tree: &mut BoxTree, o: BoxId, n: BoxId, anon_parent: bool, depth: u
                     release_subtree(tree, s);
                 }
                 skipped |= k != j;
-                let c = match_box(tree, old_children[k], nc, anonymous, depth + 1);
-                if c {
-                    tree.get_mut(n).children[i] = old_children[k];
-                }
+                let c = if old_children[k] == nc {
+                    tree.mark_seen(nc);
+                    true
+                } else {
+                    let c = match_box(tree, old_children[k], nc, anonymous, depth + 1);
+                    if c {
+                        tree.get_mut(n).children[i] = old_children[k];
+                    }
+                    c
+                };
                 clean &= c;
                 j = k + 1;
             }
@@ -385,7 +475,7 @@ fn match_box(tree: &mut BoxTree, o: BoxId, n: BoxId, anon_parent: bool, depth: u
     if clean {
         // The children of `n` are those of `o` now.
         tree.get_mut(o).children = old_children;
-        tree.release(n);
+        tree.release_replaced(n, o);
     } else {
         tree.release(o);
     }
@@ -512,12 +602,17 @@ fn push_entry<T>(v: &mut Vec<Rc<T>>, e: Rc<T>) {
 
 #[cfg(test)]
 mod tests {
-    use rustomium_dom::Dom;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use rustomium_dom::{Dom, NodeId};
+    use rustomium_style::computed::{ComputedValues, ElementStyles, StyleLookup};
     use rustomium_text::FontContext;
 
     use crate::testing::SimpleStyler;
     use crate::{
-        LayoutCache, LayoutOptions, Size, first_difference, layout_incremental, layout_with_options,
+        IntrinsicSizes, LayoutCache, LayoutOptions, Size, first_difference, layout_incremental,
+        layout_with_options,
     };
 
     /// The kept tree is updated in place: released slots are reused, and
@@ -560,5 +655,213 @@ mod tests {
                 assert_eq!(tree.slot_count(), slots, "released slots are reused");
             }
         }
+    }
+
+    /// Styles that keep their allocations where the values stay the same,
+    /// as an embedder's restyle does.
+    struct Stable(HashMap<NodeId, ElementStyles>);
+
+    impl StyleLookup for Stable {
+        fn element_styles(&self, element: NodeId) -> Option<&ElementStyles> {
+            self.0.get(&element)
+        }
+    }
+
+    fn restyle(dom: &Dom, doc: NodeId, css: &str, prev: &Stable) -> Stable {
+        let fresh = SimpleStyler::new(dom, doc, css);
+        let keep = |new: &mut Arc<ComputedValues>, old: &Arc<ComputedValues>| {
+            if **new == **old {
+                *new = old.clone();
+            }
+        };
+        let keep_opt = |new: &mut Option<Arc<ComputedValues>>,
+                        old: &Option<Arc<ComputedValues>>| {
+            if let (Some(n), Some(o)) = (new, old) {
+                keep(n, o);
+            }
+        };
+        let mut out = HashMap::new();
+        for n in dom.descendants(doc) {
+            let Some(es) = fresh.element_styles(n) else {
+                continue;
+            };
+            let mut es = es.clone();
+            if let Some(old) = prev.0.get(&n) {
+                keep(&mut es.primary, &old.primary);
+                keep_opt(&mut es.before, &old.before);
+                keep_opt(&mut es.after, &old.after);
+                keep_opt(&mut es.marker, &old.marker);
+            }
+            out.insert(n, es);
+        }
+        Stable(out)
+    }
+
+    fn by_id(dom: &Dom, id: &str) -> NodeId {
+        dom.all_nodes()
+            .find(|&n| dom.get_attribute(n, "id") == Some(id))
+            .unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    /// Says which `<object>` elements show a document.
+    struct Frames(Vec<NodeId>);
+
+    impl IntrinsicSizes for Frames {
+        fn intrinsic_size(&self, _node: NodeId) -> Option<Size> {
+            None
+        }
+
+        fn embeds_document(&self, node: NodeId) -> bool {
+            self.0.contains(&node)
+        }
+    }
+
+    const PAGE: &str = "<div id=a><p id=p>one <b id=b>bold</b></p><p>two</p></div>\
+        <ol id=ol><li id=l1>x</li><li id=l2>y</li><li id=l3>z</li></ol>\
+        <object id=o>fallback</object><div id=tail><span>s</span> t</div>";
+
+    /// A partial build builds the changed elements and their ancestors,
+    /// and whatever a changed list counter reaches; the result is the tree
+    /// a full build makes (checked by `set_verify`).
+    #[test]
+    fn partial_builds_build_what_changed() {
+        let (mut dom, doc) = Dom::parse_html(PAGE, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        cache.set_partial_builds(true);
+        cache.set_verify(true);
+        let mut styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        assert!(cache.stats.full_build);
+        assert_eq!(
+            cache.take_box_tree_check(),
+            None,
+            "a full build has no check"
+        );
+        let all = cache.stats.boxes;
+        let mut pass = |dom: &Dom, css: &str, cache: &mut LayoutCache| {
+            styles = restyle(dom, doc, css, &styles);
+            let incremental = layout_incremental(dom, doc, &styles, &mut fonts, options, cache);
+            let full = layout_with_options(dom, doc, &styles, &mut fonts, options);
+            assert_eq!(first_difference(&incremental, &full, dom), None);
+            assert_eq!(cache.take_box_tree_check(), Some(Ok(())));
+            assert!(!cache.stats.full_build, "{:?}", cache.stats);
+            cache.stats
+        };
+        // Nothing changed: nothing is built, every box is clean.
+        let stats = pass(&dom, "", &mut cache);
+        assert_eq!((stats.built, stats.clean, stats.laid_out), (0, all, 0));
+        // Text: the paragraph's boxes, on the path to the root.
+        let text = dom.first_child(by_id(&dom, "b")).expect("text");
+        dom.replace_data(text, 0, 4, "bolder");
+        let stats = pass(&dom, "", &mut cache);
+        assert_eq!(stats.built_elements, 5, "html, body, #a, #p, #b: {stats:?}");
+        assert!(stats.built < all / 2, "{stats:?}");
+        assert_eq!(stats.boxes, all);
+        // A style: the element and its ancestors.
+        let stats = pass(&dom, "#tail { width: 100px }", &mut cache);
+        assert_eq!(stats.built_elements, 3, "html, body, #tail: {stats:?}");
+        // A removed list item renumbers the following ones.
+        let l1 = by_id(&dom, "l1");
+        dom.remove(l1);
+        let stats = pass(&dom, "#tail { width: 100px }", &mut cache);
+        assert_eq!(
+            stats.built_elements, 5,
+            "html, body, ol, two items: {stats:?}"
+        );
+        // With bullets the following items keep their boxes.
+        pass(
+            &dom,
+            "#tail { width: 100px } ol { list-style-type: disc }",
+            &mut cache,
+        );
+        let l2 = by_id(&dom, "l2");
+        dom.remove(l2);
+        let stats = pass(
+            &dom,
+            "#tail { width: 100px } ol { list-style-type: disc }",
+            &mut cache,
+        );
+        assert_eq!(stats.built_elements, 3, "html, body, ol: {stats:?}");
+        // A decoration reaches every descendant.
+        let stats = pass(
+            &dom,
+            "#tail { width: 100px } ol { list-style-type: disc } #a { text-decoration: underline }",
+            &mut cache,
+        );
+        assert_eq!(
+            stats.built_elements, 6,
+            "html, body, #a and below: {stats:?}"
+        );
+    }
+
+    /// An input the layout crate cannot see changes without the embedder
+    /// asking for a full build: the check of the partial build reports the
+    /// stale box, and a full build repairs the tree.
+    #[test]
+    fn a_missed_change_is_reported() {
+        let (dom, doc) = Dom::parse_html(PAGE, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let object = by_id(&dom, "o");
+        let styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        let mut cache = LayoutCache::new();
+        cache.set_partial_builds(true);
+        cache.set_verify(true);
+        let none = Frames(Vec::new());
+        let shown = Frames(vec![object]);
+        fn with(hook: &Frames) -> LayoutOptions<'_> {
+            LayoutOptions {
+                viewport: Size::new(800.0, 600.0),
+                intrinsic_sizes: Some(hook),
+            }
+        }
+        layout_incremental(&dom, doc, &styles, &mut fonts, with(&none), &mut cache);
+        // The object shows a document now (a replaced box instead of its
+        // fallback content), and nobody said so.
+        let stale = layout_incremental(&dom, doc, &styles, &mut fonts, with(&shown), &mut cache);
+        let full = layout_with_options(&dom, doc, &styles, &mut fonts, with(&shown));
+        let check = cache.take_box_tree_check().expect("checked");
+        let difference = check.expect_err("the stale box is found");
+        assert!(difference.contains("<object#o>"), "{difference}");
+        assert!(first_difference(&stale, &full, &dom).is_some());
+        cache.rebuild_box_tree();
+        let repaired = layout_incremental(&dom, doc, &styles, &mut fonts, with(&shown), &mut cache);
+        assert!(cache.stats.full_build);
+        assert_eq!(cache.stats.full_reason, "requested");
+        assert_eq!(first_difference(&repaired, &full, &dom), None);
+        // The sizes of a replaced box are asked for again in every pass.
+        let stats = {
+            layout_incremental(&dom, doc, &styles, &mut fonts, with(&shown), &mut cache);
+            cache.stats
+        };
+        assert_eq!((stats.full_build, stats.built), (false, 0), "{stats:?}");
+        assert_eq!(cache.take_box_tree_check(), Some(Ok(())));
+    }
+
+    /// With partial builds off, verification runs the partial build on a
+    /// copy of the tree.
+    #[test]
+    fn partial_builds_are_checked_on_a_copy() {
+        let (mut dom, doc) = Dom::parse_html(PAGE, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        cache.set_verify(true);
+        let styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let text = dom.first_child(by_id(&dom, "b")).expect("text");
+        dom.replace_data(text, 0, 4, "bolder");
+        let styles = restyle(&dom, doc, "", &styles);
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        assert!(cache.stats.full_build && cache.stats.box_tree_checked);
+        assert!(cache.stats.built >= cache.stats.boxes, "{:?}", cache.stats);
+        assert_eq!(cache.take_box_tree_check(), Some(Ok(())));
     }
 }

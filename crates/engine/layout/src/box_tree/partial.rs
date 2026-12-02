@@ -1,0 +1,558 @@
+//! Partial builds: keeping the boxes of unchanged elements between passes.
+//!
+//! While a tree that is updated in passes is built, every
+//! `Builder::element_items` call leaves a [`Memo`]: what it read that is not
+//! in the element's own subtree (the parameters and the element's styles)
+//! and what it returned. A later pass can then build only the *dirty*
+//! elements ([`BoxTree::plan`]) and take the items of the others from their
+//! memos, with their boxes (and whole subtrees) as they are.
+//!
+//! What makes an element dirty:
+//!
+//! - a logged DOM change ([`Dom::changes_since`]) of the element, of its
+//!   child list or of its text;
+//! - other computed values than the ones its memo holds (compared by
+//!   pointer for every memo, so changes that reached the styles without a
+//!   layout pass count too);
+//! - other sizes of its replaced box from the [`IntrinsicSizes`] hook
+//!   (images, canvases, videos, form controls: engine state that neither
+//!   the DOM log nor the styles show);
+//! - a dirty descendant in the flat tree or in the DOM;
+//! - being built by flattening (below the depth limit the builder reads
+//!   elements that have no memo).
+//!
+//! What an element's boxes depend on outside its subtree is checked when
+//! its memo is about to be used (`Memo::reusable`): the depth, the text
+//! decorations of its ancestors, the list counter its preceding siblings
+//! left, and whether an ancestor's list marker is looking for a block
+//! container. A changed counter or decoration therefore rebuilds exactly
+//! the elements it reaches. Slot assignment is not local to a slot: a
+//! change of a shadow host, of its light children or of the child lists of
+//! its shadow tree rebuilds everything below the host.
+//!
+//! Everything else is a full build: no previous tree, another document or
+//! root element, a DOM change log that does not reach back (the top layer
+//! and other unlogged changes reset it), a non-empty top layer, and
+//! whatever the embedder reports with `LayoutCache::rebuild_box_tree`
+//! (frames, images, the viewport).
+
+use std::sync::Arc;
+
+use rustomium_dom::{Dom, DomChange, NodeData, NodeId, NodeMap, NodeSet};
+use rustomium_style::computed::{ComputedValues, ElementStyles, StyleLookup};
+
+use super::{
+    BoxId, BoxKind, BoxTree, IntrinsicSizes, Item, Items, ListStep, Slot, TextDecoration,
+    describe_node, replaced_of, root_element_of,
+};
+
+/// No forwarding (see [`Slot::forward`]).
+pub(super) const NO_BOX: u32 = u32::MAX;
+
+/// A list counter's state (next ordinal, step).
+pub(super) type Counter = (Option<i64>, i64);
+
+/// One `element_items` call: what it read outside the element's subtree,
+/// and what it returned.
+#[derive(Debug, Clone)]
+pub(super) struct Memo {
+    /// The element's styles (`None`: not styled).
+    styles: Option<ElementStyles>,
+    depth: usize,
+    /// The decorations of the parent.
+    decor: Arc<[TextDecoration]>,
+    /// Markers of an ancestor list item were offered.
+    offered: bool,
+    /// The parent's list counter on entry, and how the call counted, if
+    /// the element is a list item (other elements leave the counter alone).
+    counter_in: Counter,
+    list_step: Option<ListStep>,
+    /// The items, each with the pass that created its box: a slot that
+    /// was released and used again holds a box of a later pass.
+    items: Vec<(Item, u32)>,
+    /// Never reused, and dirty in every pass (see the module docs).
+    volatile: bool,
+}
+
+fn same_values(a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Whether the builder reads the same values from both.
+fn same_styles(a: Option<&ElementStyles>, b: Option<&ElementStyles>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            Arc::ptr_eq(&a.primary, &b.primary)
+                && same_values(&a.before, &b.before)
+                && same_values(&a.after, &b.after)
+                && same_values(&a.marker, &b.marker)
+                && same_values(&a.backdrop, &b.backdrop)
+        }
+        _ => false,
+    }
+}
+
+impl Memo {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        styles: Option<&ElementStyles>,
+        depth: usize,
+        decor: &Arc<[TextDecoration]>,
+        offered: bool,
+        counter_in: Counter,
+        list_step: Option<ListStep>,
+        items: &Items,
+        volatile: bool,
+        slots: &[Slot],
+    ) -> Memo {
+        Memo {
+            styles: styles.cloned(),
+            depth,
+            decor: decor.clone(),
+            offered,
+            counter_in,
+            list_step,
+            items: items
+                .as_slice()
+                .iter()
+                .map(|i| (*i, slots[i.id().index()].born))
+                .collect(),
+            volatile,
+        }
+    }
+
+    /// Whether a call with these parameters and styles returns the memo's
+    /// items (given that the element's subtree is unchanged), and their
+    /// boxes are still there.
+    pub(super) fn reusable(
+        &self,
+        depth: usize,
+        decor: &Arc<[TextDecoration]>,
+        counter_in: Counter,
+        styles: Option<&ElementStyles>,
+        slots: &[Slot],
+    ) -> bool {
+        !self.volatile
+            && !self.offered
+            && self.depth == depth
+            // Only a marker showing a counted ordinal depends on the
+            // preceding list items.
+            && (self.list_step.is_none_or(|s| !s.numbered) || self.counter_in == counter_in)
+            && (Arc::ptr_eq(&self.decor, decor) || self.decor == *decor)
+            && same_styles(self.styles.as_ref(), styles)
+            && self.items.iter().all(|(i, born)| {
+                slots
+                    .get(i.id().index())
+                    .is_some_and(|s| s.live && s.born == *born)
+            })
+    }
+
+    /// Whether box `id`, created by pass `born`, is one of the items.
+    pub(super) fn holds(&self, id: BoxId, born: u32) -> bool {
+        self.items.iter().any(|(i, b)| i.id() == id && *b == born)
+    }
+
+    pub(super) fn list_step(&self) -> Option<ListStep> {
+        self.list_step
+    }
+
+    pub(super) fn items(&self) -> Items {
+        match self.items.as_slice() {
+            [] => Items::None,
+            [(one, _)] => Items::One(*one),
+            many => Items::Many(many.iter().map(|(i, _)| *i).collect()),
+        }
+    }
+}
+
+/// The elements a partial build builds anew.
+#[derive(Debug, Default)]
+pub(crate) struct Dirty {
+    /// The changed elements and their ancestors, in the flat tree and in
+    /// the DOM (other kinds of nodes on the way are harmless).
+    nodes: NodeSet,
+    /// Shadow hosts below which no memo is used.
+    hosts: NodeSet,
+    /// The root element itself changed (the overflow of `<body>` depends
+    /// on its styles).
+    root: bool,
+}
+
+impl Dirty {
+    pub(super) fn contains(&self, node: NodeId) -> bool {
+        self.nodes.contains(&node)
+    }
+
+    pub(super) fn is_forced_host(&self, node: NodeId) -> bool {
+        !self.hosts.is_empty() && self.hosts.contains(&node)
+    }
+
+    pub(super) fn root_changed(&self) -> bool {
+        self.root
+    }
+
+    /// Marks `node` and its ancestors.
+    fn mark(&mut self, dom: &Dom, node: NodeId, shadows: bool) {
+        let mut work = vec![node];
+        while let Some(mut n) = work.pop() {
+            loop {
+                if !self.nodes.insert(n) {
+                    break;
+                }
+                match dom.parent(n) {
+                    Some(p) => {
+                        // A slotted child of a shadow host: its parent in
+                        // the flat tree is its slot.
+                        if shadows
+                            && dom.shadow_root(p).is_some()
+                            && let Some(slot) = dom.assigned_slot(n)
+                        {
+                            work.push(slot);
+                        }
+                        n = p;
+                    }
+                    // A shadow root: its host.
+                    None => match shadows.then(|| dom.shadow_host(n)).flatten() {
+                        Some(host) => n = host,
+                        None => break,
+                    },
+                }
+            }
+        }
+    }
+
+    /// A change of `node` itself (`child_list`: of its children).
+    fn touch(
+        &mut self,
+        dom: &Dom,
+        node: NodeId,
+        child_list: bool,
+        shadows: bool,
+        root: Option<NodeId>,
+    ) {
+        // The element whose `element_items` call reads the change.
+        let target = match dom.data(node) {
+            NodeData::Element(_) => node,
+            // Text boxes are made by the parent's call.
+            NodeData::Text(_) => match dom.parent(node) {
+                Some(p) => p,
+                None => return,
+            },
+            NodeData::DocumentFragment { .. } => {
+                // A shadow root: its children are its host's in the flat tree.
+                match shadows.then(|| dom.shadow_host(node)).flatten() {
+                    Some(host) => {
+                        self.hosts.insert(host);
+                        host
+                    }
+                    None => return,
+                }
+            }
+            // Comments make no boxes; the document's element is compared
+            // by `BoxTree::plan`.
+            _ => return,
+        };
+        if Some(target) == root {
+            self.root = true;
+        }
+        if shadows {
+            // Slot assignment: the host's light children, their `slot`
+            // attributes and text, manual assignment (logged on the host).
+            if dom.shadow_root(target).is_some() {
+                self.hosts.insert(target);
+            }
+            if let Some(p) = dom.parent(node)
+                && dom.shadow_root(p).is_some()
+            {
+                self.hosts.insert(p);
+                self.mark(dom, p, shadows);
+            }
+            // ... and the slots of the shadow tree: they come and go with
+            // child-list changes, and are renamed.
+            if (child_list || dom.is_html_element(target, "slot"))
+                && let Some(r) = dom.containing_shadow_root(target)
+                && let Some(host) = dom.shadow_host(r)
+            {
+                self.hosts.insert(host);
+                self.mark(dom, host, shadows);
+            }
+        }
+        self.mark(dom, target, shadows);
+    }
+}
+
+/// What a pass builds.
+#[derive(Debug)]
+pub(crate) enum Plan {
+    /// Everything, without memos (the reason, for traces).
+    Full(&'static str),
+    /// The dirty elements, and the others where their memo cannot be used.
+    Partial(Dirty),
+    /// Nothing: the boxes are what they were.
+    Unchanged,
+}
+
+impl BoxTree {
+    /// What the next pass has to build for `document` (see the module docs).
+    pub(crate) fn plan(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &dyn StyleLookup,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+    ) -> Plan {
+        if self.pass == 0 {
+            return Plan::Full("no previous tree");
+        }
+        if self.rebuild {
+            return Plan::Full("requested");
+        }
+        let root = root_element_of(dom, document);
+        if self.document != Some(document) || self.root_element != root {
+            return Plan::Full("another document");
+        }
+        if self.top_layer || !dom.top_layer().is_empty() {
+            return Plan::Full("top layer");
+        }
+        // Memos of elements that went away (without boxes: the memos of
+        // released boxes are found by their stamps) are only dropped here.
+        if self.memo.len() > 2 * self.memo_floor + 1024 {
+            return Plan::Full("memo garbage");
+        }
+        let Some(changes) = dom.changes_since(self.dom_version) else {
+            return Plan::Full("change log");
+        };
+        let shadows = dom.has_shadow_roots();
+        let mut dirty = Dirty::default();
+        for &(_, change) in changes {
+            let (node, child_list) = match change {
+                DomChange::Data(n) => (n, false),
+                DomChange::Children(p) => (p, true),
+                DomChange::Inserted(n) => (n, true),
+                DomChange::Removed { parent, .. } => (parent, true),
+            };
+            if !dom.contains(node) {
+                continue;
+            }
+            dirty.touch(dom, node, child_list, shadows, root);
+            if let DomChange::Inserted(n) = change
+                && let Some(p) = dom.parent(n)
+            {
+                dirty.touch(dom, p, true, shadows, root);
+            }
+        }
+        for (&node, memo) in &self.memo {
+            if !dom.contains(node) {
+                continue;
+            }
+            if memo.volatile
+                || !same_styles(memo.styles.as_ref(), styles.element_styles(node))
+                || self.replaced_changed(dom, node, memo, intrinsic)
+            {
+                dirty.touch(dom, node, false, shadows, root);
+            }
+        }
+        if dirty.nodes.is_empty() {
+            Plan::Unchanged
+        } else {
+            Plan::Partial(dirty)
+        }
+    }
+
+    /// Whether the replaced box of `node` would be built with other sizes.
+    fn replaced_changed(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        memo: &Memo,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+    ) -> bool {
+        let [(item, born)] = memo.items.as_slice() else {
+            return false;
+        };
+        let id = item.id();
+        let Some(slot) = self.slots.get(id.index()) else {
+            return false;
+        };
+        if !slot.live || slot.born != *born {
+            return false;
+        }
+        match &self.boxes[id.index()].kind {
+            BoxKind::Replaced(old) => replaced_of(dom, intrinsic, node) != Some(*old),
+            _ => false,
+        }
+    }
+
+    /// The memo of `node`, if a pass with `dirty` may use it.
+    pub(super) fn memo(&self, node: NodeId) -> Option<&Memo> {
+        self.memo.get(&node)
+    }
+
+    pub(super) fn record(&mut self, node: NodeId, memo: Memo) {
+        self.memo.insert(node, memo);
+        self.recorded.push(node);
+    }
+
+    /// Box `id`, kept from an earlier pass, is used by this pass as it is
+    /// (the root of an item taken from a memo).
+    pub(super) fn splice(&mut self, id: BoxId) {
+        self.slots[id.index()].spliced = self.pass;
+        self.spliced.push(id);
+    }
+
+    /// Whether box `id` was taken from a memo in this pass.
+    pub(crate) fn is_spliced(&self, id: BoxId) -> bool {
+        self.slots
+            .get(id.index())
+            .is_some_and(|s| s.live && s.spliced == self.pass)
+    }
+
+    /// Box `id` is in the tree of this pass.
+    pub(crate) fn mark_seen(&mut self, id: BoxId) {
+        self.slots[id.index()].seen = self.pass;
+    }
+
+    /// Releases new box `id`: kept box `by` takes its place.
+    pub(crate) fn release_replaced(&mut self, id: BoxId, by: BoxId) {
+        self.release(id);
+        self.slots[id.index()].forward = by.0;
+    }
+
+    /// Forgets the memos (before a full build).
+    pub(super) fn clear_memos(&mut self) {
+        self.memo.clear();
+    }
+
+    /// Ends a pass, after the new root was matched against the previous
+    /// one: releases the boxes that are in the arena but not in the tree,
+    /// brings the memos of this pass up to date (where a kept box took a
+    /// new one's place), and remembers what the tree was built from.
+    pub(crate) fn finish_pass(&mut self, dom: &Dom, document: NodeId, full: bool) {
+        self.release_orphans();
+        let pass = self.pass;
+        for node in std::mem::take(&mut self.recorded) {
+            let Some(memo) = self.memo.get_mut(&node) else {
+                continue;
+            };
+            let mut gone = false;
+            for (item, born) in &mut memo.items {
+                let slot = self.slots[item.id().index()];
+                if slot.live {
+                    *born = slot.born;
+                } else if slot.born == pass && slot.forward != NO_BOX {
+                    let by = BoxId(slot.forward);
+                    *item = item.with_id(by);
+                    *born = self.slots[by.index()].born;
+                } else {
+                    gone = true;
+                }
+            }
+            if gone {
+                self.memo.remove(&node);
+            }
+        }
+        if full {
+            self.memo_floor = self.memo.len();
+        }
+        self.rebuild = false;
+        self.document = Some(document);
+        self.root_element = root_element_of(dom, document);
+        self.dom_version = dom.version();
+        self.top_layer = !dom.top_layer().is_empty();
+    }
+
+    /// Asks for a full build in the next pass.
+    pub(crate) fn request_rebuild(&mut self) {
+        self.rebuild = true;
+    }
+
+    /// Number of elements whose items were taken from their memos in the
+    /// current pass, and of those that were built.
+    pub(crate) fn memo_counts(&self) -> (usize, usize) {
+        (self.memo_hits, self.recorded.len())
+    }
+
+    /// The first difference between this tree and `other` (kinds, nodes,
+    /// pseudo-elements, computed values, text, replaced sizes, decorations,
+    /// parts, spans, legends and children, in tree order), described with
+    /// the path of boxes leading to it. Verification of partial builds.
+    pub(crate) fn first_difference(&self, other: &BoxTree, dom: &Dom) -> Option<String> {
+        let (a, b) = match (self.root, other.root) {
+            (None, None) => return None,
+            (Some(a), Some(b)) => (a, b),
+            (a, b) => {
+                return Some(format!(
+                    "root box: {} / {}",
+                    if a.is_some() { "present" } else { "none" },
+                    if b.is_some() { "present" } else { "none" }
+                ));
+            }
+        };
+        let mut stack = vec![(a, b, 0usize)];
+        let mut path: Vec<String> = Vec::new();
+        while let Some((a, b, depth)) = stack.pop() {
+            let (x, y) = (self.get(a), other.get(b));
+            path.truncate(depth);
+            path.push(describe_node(dom, x.node, x.pseudo));
+            let what = if std::mem::discriminant(&x.kind) != std::mem::discriminant(&y.kind) {
+                Some(format!("kind {:?} / {:?}", x.kind, y.kind))
+            } else if x.node != y.node || x.pseudo != y.pseudo {
+                Some(format!(
+                    "box of {} / {}",
+                    describe_node(dom, x.node, x.pseudo),
+                    describe_node(dom, y.node, y.pseudo)
+                ))
+            } else if x.kind != y.kind {
+                Some(format!("content {:?} / {:?}", x.kind, y.kind))
+            } else if !Arc::ptr_eq(&x.style, &y.style) && *x.style != *y.style {
+                Some("computed values".to_owned())
+            } else if x.decorations != y.decorations {
+                Some(format!(
+                    "decorations {:?} / {:?}",
+                    x.decorations, y.decorations
+                ))
+            } else if (x.first_part, x.last_part) != (y.first_part, y.last_part) {
+                Some("inline parts".to_owned())
+            } else if (x.span, x.row_span) != (y.span, y.row_span) {
+                Some(format!(
+                    "spans {}x{} / {}x{}",
+                    x.span, x.row_span, y.span, y.row_span
+                ))
+            } else if x.rendered_legend != y.rendered_legend {
+                Some("rendered legend".to_owned())
+            } else if x.children.len() != y.children.len() {
+                let list = |t: &BoxTree, ids: &[BoxId]| {
+                    ids.iter()
+                        .map(|&c| {
+                            let c = t.get(c);
+                            describe_node(dom, c.node, c.pseudo)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                Some(format!(
+                    "children [{}] / [{}]",
+                    list(self, &x.children),
+                    list(other, &y.children)
+                ))
+            } else {
+                None
+            };
+            if let Some(what) = what {
+                return Some(format!("{}: {what}", path.join(" > ")));
+            }
+            for (&c, &d) in x.children.iter().zip(&y.children).rev() {
+                stack.push((c, d, depth + 1));
+            }
+        }
+        None
+    }
+}
+
+/// The table of memos.
+pub(super) type Memos = NodeMap<Memo>;

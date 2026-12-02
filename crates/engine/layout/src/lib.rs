@@ -188,18 +188,66 @@ pub fn layout_incremental(
         Some((tree, prev)) => (tree, Some(prev)),
         None => (BoxTree::default(), None),
     };
-    tree.begin_pass();
-    let root = tree.build_into(dom, document, styles, options.intrinsic_sizes);
-    let t1 = std::time::Instant::now();
-    let built = tree.built();
-    incremental::update_tree(&mut tree, root);
-    tree.release_orphans();
+    let hook = options.intrinsic_sizes;
+    cache.box_tree_check = None;
+    let plan = if cache.partial_builds() || cache.verify() {
+        tree.plan(dom, document, styles, hook)
+    } else {
+        box_tree::Plan::Full("partial builds are off")
+    };
+    let partial = cache.partial_builds() && !matches!(plan, box_tree::Plan::Full(_));
+    // Checking with partial builds off: a copy of the tree takes the
+    // partial build.
+    let mut shadow = (cache.verify() && !partial && !matches!(plan, box_tree::Plan::Full(_)))
+        .then(|| tree.clone());
+    let update = |tree: &mut BoxTree, plan: &box_tree::Plan| {
+        let t = std::time::Instant::now();
+        tree.begin_pass();
+        let root = match plan {
+            box_tree::Plan::Unchanged => tree.root(),
+            box_tree::Plan::Partial(dirty) => {
+                tree.build_into(dom, document, styles, hook, Some(dirty))
+            }
+            box_tree::Plan::Full(_) => tree.build_into(dom, document, styles, hook, None),
+        };
+        let counts = (tree.built(), tree.memo_counts());
+        let build = t.elapsed();
+        incremental::update_tree(tree, root);
+        tree.finish_pass(dom, document, matches!(plan, box_tree::Plan::Full(_)));
+        (counts, build, t.elapsed() - build)
+    };
+    let full = box_tree::Plan::Full("");
+    let ((built, (kept_elements, built_elements)), _, matching) =
+        update(&mut tree, if partial { &plan } else { &full });
+    // (Planning counts as building.)
+    let build = t0.elapsed() - matching;
     debug_assert_eq!(tree.check_consistency(), Ok(()));
+    if let Some(shadow) = &mut shadow {
+        update(shadow, &plan);
+        cache.box_tree_check = Some(match shadow.check_consistency() {
+            Ok(()) => shadow.first_difference(&tree, dom).map_or(Ok(()), Err),
+            Err(e) => Err(e),
+        });
+    } else if cache.verify() && partial {
+        let fresh = BoxTree::build(dom, document, styles, hook);
+        cache.box_tree_check = Some(match tree.check_consistency() {
+            Ok(()) => tree.first_difference(&fresh, dom).map_or(Ok(()), Err),
+            Err(e) => Err(e),
+        });
+    }
+    drop(shadow);
     let mut pass = incremental::PassState::new(prev.as_ref(), &tree);
     pass.stats.built = built;
+    pass.stats.built_elements = built_elements;
+    pass.stats.kept_elements = kept_elements;
+    pass.stats.full_build = !partial;
+    pass.stats.box_tree_checked = cache.box_tree_check.is_some();
+    if let box_tree::Plan::Full(why) = &plan {
+        pass.stats.full_reason = why;
+    }
+    pass.stats.build_us = build.as_micros() as u64;
+    pass.stats.match_us = matching.as_micros() as u64;
     let t2 = std::time::Instant::now();
-    pass.stats.build_us = (t1 - t0).as_micros() as u64;
-    pass.stats.match_us = (t2 - t1).as_micros() as u64;
     let (fragments, rec, mut stats) = {
         let mut ctx = LayoutContext::new(&tree, fonts);
         ctx.incremental = Some(pass);

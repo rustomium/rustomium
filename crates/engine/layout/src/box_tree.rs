@@ -25,6 +25,11 @@ use rustomium_style::computed::{
 
 use crate::geom::Size;
 
+mod partial;
+
+pub(crate) use partial::Plan;
+use partial::{Dirty, Memo, Memos, NO_BOX};
+
 /// Maximum box nesting depth; deeper elements are flattened into their
 /// ancestor at the limit (see module docs).
 pub const MAX_DEPTH: usize = 160;
@@ -316,7 +321,7 @@ fn outer_is_inline(display: &Display) -> bool {
 }
 
 /// Bookkeeping of one arena slot.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct Slot {
     /// The slot holds a box.
     live: bool,
@@ -327,12 +332,18 @@ struct Slot {
     /// The pass that found the box in the tree (see
     /// [`BoxTree::release_orphans`]).
     seen: u32,
+    /// The pass that took the box, kept from an earlier pass, from a memo
+    /// (see [`BoxTree::splice`]).
+    spliced: u32,
+    /// A released box of the current pass: the kept box that took its
+    /// place, or [`NO_BOX`].
+    forward: u32,
 }
 
 /// The box tree of one document: an arena of boxes with stable ids.
 ///
 /// A tree kept between layout passes (see the `incremental` module) is
-/// updated in place: every pass adds its new boxes ([`BoxTree::build_into`]),
+/// updated in place: every pass adds its new boxes (`BoxTree::build_into`),
 /// and the boxes that are no longer used are released, their slots being
 /// reused by later boxes. A box that survives a pass keeps its id and is
 /// never modified: it and its whole subtree are unchanged.
@@ -356,6 +367,25 @@ pub struct BoxTree {
     pass: u32,
     /// What released slots hold instead of their box's computed values.
     tombstone: Option<Arc<ComputedValues>>,
+    /// What each element's boxes were built from (trees updated in
+    /// passes; see the `partial` module).
+    memo: Memos,
+    /// The elements built in the current pass.
+    recorded: Vec<NodeId>,
+    /// The kept boxes the current pass took from memos.
+    spliced: Vec<BoxId>,
+    /// Number of elements whose items the current pass took from memos.
+    memo_hits: usize,
+    /// Number of memos after the last full build.
+    memo_floor: usize,
+    /// The embedder asked for a full build.
+    rebuild: bool,
+    /// What the tree was built from: the document, its root element, the
+    /// version of the DOM, and whether the top layer had elements.
+    document: Option<NodeId>,
+    root_element: Option<NodeId>,
+    dom_version: u64,
+    top_layer: bool,
 }
 
 impl BoxTree {
@@ -383,34 +413,38 @@ impl BoxTree {
             slots: Vec::with_capacity(capacity),
             ..BoxTree::default()
         };
-        tree.root = tree.build_into(dom, document, styles, intrinsic);
+        tree.root = tree.build_into(dom, document, styles, intrinsic, None);
         tree
     }
 
     /// Adds the boxes of `document` to the arena and returns the root
     /// element's box, without making it the tree's root: the caller
     /// reconciles it with the current one (see the `incremental` module).
+    /// With `dirty` (see [`BoxTree::plan`]), only the boxes of those
+    /// elements are built: the others keep theirs.
     pub(crate) fn build_into(
         &mut self,
         dom: &Dom,
         document: NodeId,
         styles: &dyn StyleLookup,
         intrinsic: Option<&dyn IntrinsicSizes>,
+        dirty: Option<&Dirty>,
     ) -> Option<BoxId> {
+        if dirty.is_none() {
+            self.clear_memos();
+        }
+        let root_element = root_element_of(dom, document);
         let mut builder = Builder {
             dom,
             styles,
             intrinsic,
             tree: self,
             no_decor: Arc::from([]),
-        };
-        let root_element = if dom.contains(document) {
-            match dom.data(document) {
-                NodeData::Element(_) => Some(document),
-                _ => dom.document_element(document),
-            }
-        } else {
-            None
+            dirty,
+            root_element,
+            forced: 0,
+            volatile: false,
+            list_step: None,
         };
         let mut root_box = None;
         if let Some(root) = root_element {
@@ -484,6 +518,9 @@ impl BoxTree {
         self.fresh = 0;
         self.built = 0;
         self.created.clear();
+        self.recorded.clear();
+        self.spliced.clear();
+        self.memo_hits = 0;
     }
 
     /// Whether box `id` was kept from an earlier pass: it and its whole
@@ -516,6 +553,8 @@ impl BoxTree {
             born: self.pass,
             legend,
             seen: 0,
+            spliced: 0,
+            forward: NO_BOX,
         };
         self.live += 1;
         self.fresh += 1;
@@ -564,6 +603,18 @@ impl BoxTree {
                 self.release(BoxId(i));
             }
         }
+        // Kept boxes taken from a memo that the parent then left out, or
+        // whose new parent was left out: nothing else holds them now.
+        for id in std::mem::take(&mut self.spliced) {
+            let s = self.slots[id.index()];
+            if s.live && s.seen != pass {
+                let mut stack = vec![id];
+                while let Some(id) = stack.pop() {
+                    stack.append(&mut self.boxes[id.index()].children);
+                    self.release(id);
+                }
+            }
+        }
     }
 
     /// Appends `children` to box `id` (a box of the current pass).
@@ -582,8 +633,16 @@ impl BoxTree {
             return;
         };
         slot.live = false;
-        if slot.born == self.pass {
+        slot.forward = NO_BOX;
+        let born = slot.born;
+        if born == self.pass {
             self.fresh -= 1;
+        } else if let Some(node) = self.boxes[i].node
+            && self.memo.get(&node).is_some_and(|m| m.holds(id, born))
+        {
+            // A box of an element that was not built again: its memo
+            // would only be found unusable later.
+            self.memo.remove(&node);
         }
         self.live -= 1;
         let tombstone = self
@@ -755,6 +814,7 @@ enum Item {
 
 /// The items an element generates: usually one box, kept without a
 /// vector.
+#[derive(Debug, Clone)]
 enum Items {
     None,
     One(Item),
@@ -803,6 +863,16 @@ impl Item {
     fn id(self) -> BoxId {
         match self {
             Item::Inline(id) | Item::Block(id) | Item::OutOfFlow(id) | Item::TablePart(id) => id,
+        }
+    }
+
+    /// The same kind of item for box `id`.
+    fn with_id(self, id: BoxId) -> Item {
+        match self {
+            Item::Inline(_) => Item::Inline(id),
+            Item::Block(_) => Item::Block(id),
+            Item::OutOfFlow(_) => Item::OutOfFlow(id),
+            Item::TablePart(_) => Item::TablePart(id),
         }
     }
 }
@@ -856,6 +926,32 @@ struct ListCounter {
     step: i64,
 }
 
+impl ListCounter {
+    /// Counts a list item (with the HTML `value` attribute `value`) and
+    /// returns its ordinal: `value` resets, otherwise the count goes on.
+    fn advance(&mut self, value: Option<i64>) -> i64 {
+        let ordinal = match value {
+            Some(v) => v,
+            None => self.next.unwrap_or(1),
+        };
+        let step = if self.step == 0 { 1 } else { self.step };
+        self.next = Some(ordinal.saturating_add(step));
+        if self.step == 0 {
+            self.step = 1;
+        }
+        ordinal
+    }
+}
+
+/// How a list item's `element_items` call used its parent's counter.
+#[derive(Debug, Clone, Copy)]
+struct ListStep {
+    /// The `value` attribute.
+    value: Option<i64>,
+    /// The marker shows the ordinal counted on from the preceding items.
+    numbered: bool,
+}
+
 struct Builder<'a> {
     dom: &'a Dom,
     styles: &'a dyn StyleLookup,
@@ -863,6 +959,111 @@ struct Builder<'a> {
     tree: &'a mut BoxTree,
     /// No text decorations (shared, not allocated per box).
     no_decor: Arc<[TextDecoration]>,
+    /// A partial build: the elements to build (see the `partial` module).
+    dirty: Option<&'a Dirty>,
+    root_element: Option<NodeId>,
+    /// Number of shadow hosts being built below which no memo is used.
+    forced: u32,
+    /// The element being built read elements that have no memo.
+    volatile: bool,
+    /// The element being built is a list item: how it counted.
+    list_step: Option<ListStep>,
+}
+
+/// The root element of `document` (which may be an element itself).
+fn root_element_of(dom: &Dom, document: NodeId) -> Option<NodeId> {
+    if !dom.contains(document) {
+        return None;
+    }
+    match dom.data(document) {
+        NodeData::Element(_) => Some(document),
+        _ => dom.document_element(document),
+    }
+}
+
+/// The sizing inputs of the replaced box of element `node`, if it is a
+/// replaced element (`<br>` aside): what the element's attributes and the
+/// [`IntrinsicSizes`] hook say now.
+fn replaced_of(
+    dom: &Dom,
+    intrinsic: Option<&dyn IntrinsicSizes>,
+    node: NodeId,
+) -> Option<Replaced> {
+    let el = dom.element(node)?;
+    let html = el.namespace == Some(Namespace::Html);
+    let local = &*el.local_name;
+    let widget = if html {
+        intrinsic.and_then(|p| p.widget(node))
+    } else {
+        None
+    };
+    let kind = if widget.is_some() {
+        ReplacedKind::Widget
+    } else if html {
+        match local {
+            "img" => ReplacedKind::Image,
+            "canvas" => ReplacedKind::Canvas,
+            "video" => ReplacedKind::Video,
+            "iframe" | "embed" => ReplacedKind::Embedded,
+            "object" if intrinsic.is_some_and(|p| p.embeds_document(node)) => {
+                ReplacedKind::Embedded
+            }
+            _ => return None,
+        }
+    } else if el.namespace == Some(Namespace::Svg) && local == "svg" {
+        ReplacedKind::Svg
+    } else {
+        return None;
+    };
+    let natural = match widget {
+        Some(w) => Some(NaturalDimensions::from_size(w.size)),
+        None => intrinsic
+            .and_then(|p| p.natural_dimensions(node))
+            .or_else(|| (kind == ReplacedKind::Svg).then(|| svg_natural(el)))
+            .or_else(|| (kind == ReplacedKind::Canvas).then(|| canvas_natural(el))),
+    };
+    // An `<svg>` root's `width`/`height` attributes are presentation
+    // attributes (CSS `width`/`height`), not HTML dimensions; a
+    // `<canvas>`'s give its bitmap (natural) size.
+    let html_dims = widget.is_none() && kind != ReplacedKind::Svg && kind != ReplacedKind::Canvas;
+    let (intrinsic, natural_ratio) = match natural {
+        Some(NaturalDimensions {
+            width: Some(w),
+            height: Some(h),
+            ..
+        }) => (Some(Size::new(w, h)), None),
+        Some(NaturalDimensions {
+            width: Some(w),
+            height: None,
+            ratio: Some(r),
+        }) if r > 0.0 => (Some(Size::new(w, w / r)), None),
+        Some(NaturalDimensions {
+            width: None,
+            height: Some(h),
+            ratio: Some(r),
+        }) => (Some(Size::new(h * r, h)), None),
+        Some(NaturalDimensions {
+            width: None,
+            height: None,
+            ratio: Some(r),
+        }) if r.is_finite() && r > 0.0 => (None, Some(r)),
+        _ => (None, None),
+    };
+    Some(Replaced {
+        kind,
+        intrinsic,
+        natural_ratio,
+        attr_width: el
+            .attribute("width")
+            .and_then(parse_dimension)
+            .filter(|_| html_dims),
+        attr_height: el
+            .attribute("height")
+            .and_then(parse_dimension)
+            .filter(|_| html_dims),
+        baseline: widget.and_then(|w| w.baseline),
+        ignores_aspect_ratio: html && local == "audio",
+    })
 }
 
 fn content_text(content: &Content) -> Option<String> {
@@ -1209,8 +1410,71 @@ impl Builder<'_> {
         }
     }
 
-    /// Boxes generated by `node` (an element) and its subtree.
+    /// Boxes generated by `node` (an element) and its subtree. In a tree
+    /// that is updated in passes, the call leaves a memo, and a partial
+    /// build takes the items of elements that are not dirty from theirs
+    /// (see the `partial` module).
     fn element_items(
+        &mut self,
+        node: NodeId,
+        depth: usize,
+        parent_decor: &Arc<[TextDecoration]>,
+        markers: &mut Vec<BoxId>,
+        counter: &mut ListCounter,
+    ) -> Items {
+        if self.tree.pass == 0 {
+            return self.build_element(node, depth, parent_decor, markers, counter);
+        }
+        let offered = !markers.is_empty();
+        let counter_in = (counter.next, counter.step);
+        if let Some(dirty) = self.dirty
+            && self.forced == 0
+            && !offered
+            && !dirty.contains(node)
+            && !(dirty.root_changed() && self.dom.parent(node) == self.root_element)
+            && let Some(memo) = self.tree.memo(node)
+            && memo.reusable(
+                depth,
+                parent_decor,
+                counter_in,
+                self.styles.element_styles(node),
+                &self.tree.slots,
+            )
+        {
+            if let Some(step) = memo.list_step() {
+                counter.advance(step.value);
+            }
+            let items = memo.items();
+            for item in items.as_slice() {
+                self.tree.splice(item.id());
+            }
+            self.tree.memo_hits += 1;
+            return items;
+        }
+        let host = self.dirty.is_some_and(|d| d.is_forced_host(node));
+        self.forced += u32::from(host);
+        let outer = (std::mem::take(&mut self.volatile), self.list_step.take());
+        let items = self.build_element(node, depth, parent_decor, markers, counter);
+        let (volatile, list_step) = (self.volatile, self.list_step);
+        (self.volatile, self.list_step) = outer;
+        self.forced -= u32::from(host);
+        let memo = Memo::new(
+            self.styles.element_styles(node),
+            depth,
+            parent_decor,
+            offered,
+            counter_in,
+            list_step,
+            &items,
+            volatile,
+            &self.tree.slots,
+        );
+        self.tree.record(node, memo);
+        items
+    }
+
+    /// Builds the boxes of `node` (an element) and its subtree.
+    fn build_element(
         &mut self,
         node: NodeId,
         depth: usize,
@@ -1284,81 +1548,7 @@ impl Builder<'_> {
             );
             return Items::One(Item::Inline(id));
         }
-        let widget = if html {
-            self.intrinsic.and_then(|p| p.widget(node))
-        } else {
-            None
-        };
-        let replaced_kind = if widget.is_some() {
-            Some(ReplacedKind::Widget)
-        } else if html {
-            match &*local {
-                "img" => Some(ReplacedKind::Image),
-                "canvas" => Some(ReplacedKind::Canvas),
-                "video" => Some(ReplacedKind::Video),
-                "iframe" | "embed" => Some(ReplacedKind::Embedded),
-                "object" if self.intrinsic.is_some_and(|p| p.embeds_document(node)) => {
-                    Some(ReplacedKind::Embedded)
-                }
-                _ => None,
-            }
-        } else if el.namespace == Some(Namespace::Svg) && &*local == "svg" {
-            Some(ReplacedKind::Svg)
-        } else {
-            None
-        };
-        if let Some(kind) = replaced_kind {
-            let natural = match widget {
-                Some(w) => Some(NaturalDimensions::from_size(w.size)),
-                None => self
-                    .intrinsic
-                    .and_then(|p| p.natural_dimensions(node))
-                    .or_else(|| (kind == ReplacedKind::Svg).then(|| svg_natural(el)))
-                    .or_else(|| (kind == ReplacedKind::Canvas).then(|| canvas_natural(el))),
-            };
-            // An `<svg>` root's `width`/`height` attributes are presentation
-            // attributes (CSS `width`/`height`), not HTML dimensions; a
-            // `<canvas>`'s give its bitmap (natural) size.
-            let html_dims =
-                widget.is_none() && kind != ReplacedKind::Svg && kind != ReplacedKind::Canvas;
-            let (intrinsic, natural_ratio) = match natural {
-                Some(NaturalDimensions {
-                    width: Some(w),
-                    height: Some(h),
-                    ..
-                }) => (Some(Size::new(w, h)), None),
-                Some(NaturalDimensions {
-                    width: Some(w),
-                    height: None,
-                    ratio: Some(r),
-                }) if r > 0.0 => (Some(Size::new(w, w / r)), None),
-                Some(NaturalDimensions {
-                    width: None,
-                    height: Some(h),
-                    ratio: Some(r),
-                }) => (Some(Size::new(h * r, h)), None),
-                Some(NaturalDimensions {
-                    width: None,
-                    height: None,
-                    ratio: Some(r),
-                }) if r.is_finite() && r > 0.0 => (None, Some(r)),
-                _ => (None, None),
-            };
-            let replaced = Replaced {
-                kind,
-                intrinsic,
-                natural_ratio,
-                attr_width: el
-                    .attribute("width")
-                    .and_then(parse_dimension)
-                    .filter(|_| html_dims),
-                attr_height: el
-                    .attribute("height")
-                    .and_then(parse_dimension)
-                    .filter(|_| html_dims),
-                baseline: widget.and_then(|w| w.baseline),
-                ignores_aspect_ratio: html && &*local == "audio",
-            };
+        if let Some(replaced) = replaced_of(self.dom, self.intrinsic, node) {
             let id = self.new_box(
                 BoxKind::Replaced(replaced),
                 Some(node),
@@ -1371,7 +1561,9 @@ impl Builder<'_> {
         }
 
         if depth >= MAX_DEPTH {
-            // Flatten the rest of the subtree into inline text.
+            // Flatten the rest of the subtree into inline text (reading
+            // the styles of elements that get no memo).
+            self.volatile = true;
             return self.flatten_text(node, &style, &decor).into();
         }
 
@@ -1533,22 +1725,28 @@ impl Builder<'_> {
             .dom
             .get_attribute(node, "value")
             .and_then(|v| v.trim().parse::<i64>().ok());
-        let ordinal = match value {
-            Some(v) => v,
-            None => counter.next.unwrap_or(1),
-        };
-        let step = if counter.step == 0 { 1 } else { counter.step };
-        counter.next = Some(ordinal.saturating_add(step));
-        if counter.step == 0 {
-            counter.step = 1;
-        }
+        let ordinal = counter.advance(value);
 
         let style = es.marker.clone().unwrap_or_else(|| {
             let mut s = ComputedValues::inherited_from(&es.primary);
             s.display = Display::INLINE;
             Arc::new(s)
         });
-        let text = match content_text(&style.content) {
+        let content = content_text(&style.content);
+        self.list_step = Some(ListStep {
+            value,
+            numbered: value.is_none()
+                && content.is_none()
+                && !matches!(
+                    es.primary.list_style_type,
+                    ListStyleType::None
+                        | ListStyleType::Disc
+                        | ListStyleType::Circle
+                        | ListStyleType::Square
+                        | ListStyleType::String(_)
+                ),
+        });
+        let text = match content {
             Some(t) => t,
             None => marker_string(&es.primary.list_style_type, ordinal)?,
         };

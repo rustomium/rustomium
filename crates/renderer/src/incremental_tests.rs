@@ -19,15 +19,15 @@ fn viewport(width: f32) -> Viewport {
     }
 }
 
-struct Page {
-    engine: Engine,
-    dom: Dom,
-    document: NodeId,
+pub(crate) struct Page {
+    pub(crate) engine: Engine,
+    pub(crate) dom: Dom,
+    pub(crate) document: NodeId,
     fonts: Rc<RefCell<FontContext>>,
 }
 
 impl Page {
-    fn new(html: &str) -> Page {
+    pub(crate) fn new(html: &str) -> Page {
         Page::with_shadow(html, None)
     }
 
@@ -54,6 +54,10 @@ impl Page {
                 dom.append_child(root, k).expect("append");
             }
         }
+        // Every relayout is verified (the box tree of a partial build
+        // against a full build, the fragments against a full layout).
+        crate::style_check::force_on();
+        crate::style_check::clear();
         let fonts = Rc::new(RefCell::new(FontContext::bundled_only()));
         let mut engine = Engine::new(fonts.clone(), viewport(800.0));
         engine.ensure_layout(&dom, document);
@@ -65,7 +69,7 @@ impl Page {
         }
     }
 
-    fn id(&self, id: &str) -> NodeId {
+    pub(crate) fn id(&self, id: &str) -> NodeId {
         self.dom
             .shadow_including_descendants(self.document)
             .into_iter()
@@ -77,7 +81,7 @@ impl Page {
             .unwrap_or_else(|| panic!("no #{id}"))
     }
 
-    fn text_of(&self, id: &str) -> NodeId {
+    pub(crate) fn text_of(&self, id: &str) -> NodeId {
         let e = self.id(id);
         self.dom
             .children(e)
@@ -85,7 +89,7 @@ impl Page {
             .expect("text child")
     }
 
-    fn element(&mut self, tag: &str, text: &str) -> NodeId {
+    pub(crate) fn element(&mut self, tag: &str, text: &str) -> NodeId {
         let e =
             self.dom
                 .create_element(self.document, Some(Namespace::Html), None, tag, Vec::new());
@@ -99,10 +103,21 @@ impl Page {
     /// Lays out incrementally and compares with a full layout (styles and
     /// geometry); returns how many formatting-context / block layouts were
     /// kept.
-    fn check(&mut self, what: &str) -> usize {
+    pub(crate) fn check(&mut self, what: &str) -> usize {
+        self.check_with(what, true)
+    }
+
+    /// [`Page::check`] of the layout only (`styles`: also of the styles).
+    pub(crate) fn check_with(&mut self, what: &str, styles: bool) -> usize {
+        let compare_styles = styles;
         let incremental = self.engine.ensure_layout(&self.dom, self.document).clone();
         let stats = self.engine.layout_stats();
+        let (reports, _, layout_mismatches) = crate::style_check::reports();
+        assert_eq!(layout_mismatches, 0, "{what}: {reports:#?}");
         let mut fresh = Engine::new(self.fonts.clone(), self.engine.viewport);
+        // (Engine state the tests set.)
+        fresh.frame_docs.clone_from(&self.engine.frame_docs);
+        fresh.ratio_only.clone_from(&self.engine.ratio_only);
         let full = fresh.ensure_layout(&self.dom, self.document);
         if let Some(d) = rustomium_layout::first_difference(&incremental, full, &self.dom) {
             panic!(
@@ -141,7 +156,7 @@ impl Page {
         let a = self.engine.styles().expect("styles");
         let b = fresh.styles().expect("styles");
         for n in self.dom.shadow_including_descendants(self.document) {
-            if self.dom.element(n).is_some() {
+            if compare_styles && self.dom.element(n).is_some() {
                 use rustomium_style::computed::StyleLookup;
                 assert!(
                     a.element_styles(n) == b.element_styles(n),

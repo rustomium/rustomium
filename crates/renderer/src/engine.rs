@@ -251,6 +251,12 @@ pub(crate) struct Engine {
     /// Layouts of unchanged subtrees kept for the next layout (incremental
     /// relayout, see [`rustomium_layout::layout_incremental`]).
     layout_cache: RefCell<rustomium_layout::LayoutCache>,
+    /// What the kept box tree was built from besides the DOM and the
+    /// styles (see [`crate::box_inputs`]).
+    box_tree_inputs: RefCell<crate::box_inputs::BoxTreeInputs>,
+    /// Incremental layout passes build only the boxes of what changed
+    /// (see `rustomium_layout::LayoutCache::set_partial_builds`).
+    pub(crate) partial_box_trees: bool,
     /// Serialized computed values for `getComputedStyle()` property reads,
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
@@ -381,6 +387,8 @@ impl Engine {
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
+            box_tree_inputs: RefCell::default(),
+            partial_box_trees: false,
             computed_cache: ComputedCache::default(),
             hidden_cache: None,
             painting: false,
@@ -1102,6 +1110,9 @@ impl Engine {
             let stats = self.layout_cache.borrow().stats;
             span.arg("boxes", stats.boxes)
                 .arg("built_boxes", stats.built)
+                .arg("built_elements", stats.built_elements)
+                .arg("kept_elements", stats.kept_elements)
+                .arg("full_build", stats.full_build)
                 .arg("clean_boxes", stats.clean)
                 .arg("reused", stats.kept_contexts + stats.kept_blocks)
                 .arg("laid_out", stats.laid_out)
@@ -1122,6 +1133,11 @@ impl Engine {
                     stats.match_us as f64 / 1e3,
                     stats.layout_us as f64 / 1e3
                 );
+            }
+            // The partial build of the box tree against a full one (the
+            // layout crate compares them when asked to).
+            if let Some(check) = self.layout_cache.borrow_mut().take_box_tree_check() {
+                self.check.report_layout(dom, "the box tree", check.err());
             }
             if verify_layouts() && stats.incremental {
                 let full = self.layout_pass_inner(dom, document, styles, false);
@@ -1166,13 +1182,19 @@ impl Engine {
             intrinsic_sizes: Some(&hooks),
         };
         if incremental {
+            let mut cache = self.layout_cache.borrow_mut();
+            cache.set_verify(verify_layouts());
+            cache.set_partial_builds(self.partial_box_trees);
+            if self.box_tree_inputs.borrow_mut().update(
+                self.layout_generation,
+                self.viewport,
+                &widgets,
+                &self.frame_docs,
+            ) {
+                cache.rebuild_box_tree();
+            }
             rustomium_layout::layout_incremental(
-                dom,
-                document,
-                styles,
-                &mut fonts,
-                options,
-                &mut self.layout_cache.borrow_mut(),
+                dom, document, styles, &mut fonts, options, &mut cache,
             )
         } else {
             rustomium_layout::layout_with_options(dom, document, styles, &mut fonts, options)

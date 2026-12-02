@@ -63,6 +63,9 @@
 #![forbid(unsafe_code)]
 
 mod animations;
+mod box_inputs;
+#[cfg(test)]
+mod box_tree_tests;
 mod css_images;
 mod document;
 mod element_state;
