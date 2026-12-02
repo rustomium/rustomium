@@ -2342,6 +2342,7 @@ impl Stylist {
             last_matched: None,
             reuse_matched: false,
             custom_readers: Default::default(),
+            content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
             known_revalidation: None,
@@ -4477,6 +4478,7 @@ impl Stylist {
             // and no longer do had DOM changes that invalidate them.)
             reuse_matched: previous.cascade.is_some(),
             custom_readers: Default::default(),
+            content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
             known_revalidation: None,
@@ -5039,6 +5041,9 @@ struct Resolver<'a, 'd> {
     /// Whether a declaration block reads or sets custom properties, by
     /// its address (see [`Resolver::reads_custom_properties`]).
     custom_readers: crate::fxhash::FxHashMap<usize, bool>,
+    /// Whether a declaration block may give a pseudo-element content, by
+    /// its address (see [`Resolver::may_give_content`]).
+    content_givers: crate::fxhash::FxHashMap<usize, bool>,
     /// The style sharing cache (`None`: no sharing).
     sharing: Option<StyleSharing>,
     /// The flat tree parent of the element [`Resolver::style_element`]
@@ -5597,6 +5602,31 @@ impl<'a> Resolver<'a, '_> {
                 self.filter.pop(e);
             }
         }
+    }
+
+    /// Whether block `b` declares `content`, or animations or transitions
+    /// (which could animate it): a `::before` / `::after` matching none
+    /// such has no box.
+    fn may_give_content(&mut self, b: &Arc<DeclarationBlock>) -> bool {
+        use crate::properties::{LonghandId as L, PropertyDeclaration as P};
+        *self
+            .content_givers
+            .entry(Arc::as_ptr(b) as usize)
+            .or_insert_with(|| {
+                b.declarations.iter().any(|d| {
+                    matches!(
+                        d.decl,
+                        P::Longhand(
+                            L::Content
+                                | L::AnimationName
+                                | L::TransitionProperty
+                                | L::TransitionDuration
+                                | L::TransitionBehavior,
+                            _
+                        )
+                    )
+                })
+            })
     }
 
     /// Whether a declaration of the blocks `m` reads or sets custom
@@ -6479,6 +6509,32 @@ impl<'a> Resolver<'a, '_> {
                 }
             }
             if pb.is_empty() && kind != PseudoElement::Marker {
+                return None;
+            }
+            // `::before` / `::after` without a `content` declaration have
+            // no box (`content: normal`): rules such as `*::before {
+            // box-sizing: border-box }` match every element, whose
+            // pseudo-element styles were computed for nothing. (Unless
+            // animations or transitions could give it content, or it had
+            // a box before, which the timeline may still animate.)
+            if matches!(kind, PseudoElement::Before | PseudoElement::After)
+                && !pb.iter().any(|b| me.may_give_content(b.block))
+                && (me.timeline.is_none()
+                    || me.previous.is_none_or(|p| {
+                        p.element_styles(element).is_none_or(|s| {
+                            if kind == PseudoElement::Before {
+                                s.before.is_none()
+                            } else {
+                                s.after.is_none()
+                            }
+                        })
+                    }))
+            {
+                if trace::enabled() {
+                    let mut c = COUNTERS.get();
+                    c.pseudo_skipped += 1;
+                    COUNTERS.set(c);
+                }
                 return None;
             }
             let inputs = ComputeInputs {
