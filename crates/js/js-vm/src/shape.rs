@@ -514,8 +514,8 @@ impl Shapes {
         self.enum_cache(shape).0.clone()
     }
 
-    /// [`Shapes::enum_keys`], and whether the shape has a symbol key
-    /// (enumerable or not).
+    /// [`Shapes::enum_keys`], and whether the shape has keys the list
+    /// leaves out (a symbol, or a key that is not enumerable).
     pub fn enum_cache(&self, shape: ShapeId) -> &(std::rc::Rc<[Value]>, bool) {
         self.shapes[shape as usize].enum_keys.get_or_init(|| {
             let props = self.props(shape);
@@ -524,7 +524,10 @@ impl Shapes {
                 .filter(|(k, a)| a & attrs::ENUMERABLE != 0 && !k.is_symbol())
                 .map(|(k, _)| k.to_value())
                 .collect();
-            (keys, props.iter().any(|(k, _)| k.is_symbol()))
+            let partial = props
+                .iter()
+                .any(|(k, a)| k.is_symbol() || a & attrs::ENUMERABLE == 0);
+            (keys, partial)
         })
     }
 

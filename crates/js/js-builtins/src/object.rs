@@ -138,6 +138,23 @@ fn assign(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             continue;
         }
         let from = vm.to_object(src)?;
+        if let Some((keys, shape)) = assign_fast_keys(vm, from) {
+            // An ordinary object in shaped mode without elements whose own
+            // keys are all enumerable strings: they are its shape's enum
+            // cache. While the source keeps that shape (a setter on the
+            // target may change it), each key is still there and
+            // enumerable.
+            for k in keys.iter() {
+                let Value::String(s) = k else { continue };
+                let k = PropertyKey::String(s.clone());
+                if vm.obj(from).props.shape() != Some(shape) && !own_enumerable(vm, from, &k)? {
+                    continue;
+                }
+                let v = vm.get(from, &k, &Value::Object(from))?;
+                vm.set_prop(to, k, v, true)?;
+            }
+            continue;
+        }
         for k in vm.own_property_keys(from)? {
             if own_enumerable(vm, from, &k)? {
                 let v = vm.get(from, &k, &Value::Object(from))?;
@@ -207,6 +224,12 @@ fn enum_own(vm: &mut Vm, c: &CallCtx<'_>, kind: u8) -> JsResult<Value> {
 
 /// EnumerableOwnProperties.
 pub(crate) fn enumerable_own_properties(vm: &mut Vm, o: ObjRef, kind: u8) -> JsResult<Vec<Value>> {
+    if kind == 0
+        && let Some(shape) = plain_shape(vm, o)
+    {
+        // `Object.keys` of a plain object: its shape's enum cache.
+        return Ok(vm.shapes.enum_keys(shape).to_vec());
+    }
     let mut out = Vec::new();
     for k in vm.own_property_keys(o)? {
         if k.is_symbol() {
@@ -381,6 +404,32 @@ fn has_own_property(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<Value> 
         return Ok(Value::Bool(b));
     }
     Ok(Value::Bool(vm.get_own_property(o, k)?.is_some()))
+}
+
+/// An ordinary object in shaped mode without elements: its shape (whose
+/// enum cache then lists its enumerable own keys, in order).
+fn plain_shape(vm: &Vm, o: ObjRef) -> Option<oxide_js_vm::shape::ShapeId> {
+    let ob = vm.obj(o);
+    if !matches!(ob.kind, ObjectKind::Ordinary) || !ob.props.dense().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    ob.props.shape()
+}
+
+/// The keys `Object.assign` copies from `o`, from its shape's enum cache,
+/// when they are all of its own keys: `o` has a plain shape (see
+/// [`plain_shape`]) without symbol and without non-enumerable keys. (The
+/// own keys are taken before the first store and each one's enumerability
+/// is checked when it is reached: a setter on the target may make a
+/// non-enumerable key of the source enumerable, so such a key must be in
+/// the list.)
+fn assign_fast_keys(
+    vm: &Vm,
+    o: ObjRef,
+) -> Option<(std::rc::Rc<[Value]>, oxide_js_vm::shape::ShapeId)> {
+    let shape = plain_shape(vm, o)?;
+    let (keys, partial) = vm.shapes.enum_cache(shape);
+    (!partial).then(|| (keys.clone(), shape))
 }
 
 /// Whether own property `k` exists and is enumerable, without building a

@@ -637,3 +637,43 @@ var ro = Object.freeze({ a: 1 }); set(ro, "a", 2); eq("frozen", get(ro, "a"), 1)
 var seen; var st = Object.create({ set s(v) { seen = v; } }); set(st, "s", 9); eq("setter", seen, 9); eq("no own", Object.keys(st).length, 0);
 "#);
 }
+
+#[test]
+fn for_in_and_assign_follow_shape_changes() {
+    // for-in and `Object.assign` read keys from the shape's enum cache:
+    // deleting, adding or hiding properties during the walk, and
+    // prototypes with enumerable properties, must give the generic order.
+    ok(r#"
+function keysOf(o) { var r = []; for (var k in o) r.push(k); return r.join(); }
+for (var i = 0; i < 200; i++) {
+  var o = { a: 1, b: 2, c: 3 };
+  eq("plain", keysOf(o), "a,b,c");
+  var seen = []; for (var k in o) { seen.push(k); if (k === "a") delete o.b; }
+  eq("deleted", seen.join(), "a,c");
+  var h = { a: 1, b: 2, c: 3 }; seen = [];
+  for (var k in h) { seen.push(k); if (k === "a") Object.defineProperty(h, "c", { enumerable: false }); }
+  eq("hidden", seen.join(), "a,b");
+  var g = { x: 1 }; g[2] = 0; g[0] = 0; seen = [];
+  for (var k in g) { seen.push(k); delete g[2]; }
+  eq("indices", seen.join(), "0,x");
+  var c = Object.create({ p: 1, x: 2 }); c.x = 3; c.y = 4;
+  eq("proto", keysOf(c), "x,y,p");
+  var s = { u: 1, get v() { delete this.w; return 2; }, w: 3, z: 4 };
+  eq("assign getter", JSON.stringify(Object.assign({}, s)), '{"u":1,"v":2,"z":4}');
+  var t = Object.create({ set b(v) { this.bb = v; } });
+  eq("assign setter", JSON.stringify(Object.assign(t, { a: 1, b: 2 })), '{"a":1,"bb":2}');
+  var ro = Object.create(Object.freeze({ k: 1 }));
+  eq("assign read-only", thrown(function () { Object.assign(ro, { k: 2 }); }), "TypeError");
+  var src = { k1: 10 }; Object.defineProperty(src, "k2", { value: 20, enumerable: false, configurable: true });
+  var tg = { set k1(v) { Object.defineProperty(src, "k2", { value: 20, enumerable: true }); } };
+  Object.assign(tg, src); eq("assign made enumerable", tg.k2, 20);
+  var src2 = { k1: 10 }; Object.defineProperty(src2, "k2", { value: 20, enumerable: false, configurable: true });
+  eq("assign skips hidden", Object.assign({}, src2).k2, undefined);
+  var sym = Symbol("q"); var sy = { a: 1 }; sy[sym] = 2;
+  eq("assign symbol", Object.assign({}, sy)[sym], 2);
+  eq("keys", Object.keys({ m: 1, n: 2 }).join(), "m,n");
+  var key = "fresh" + (i % 3); var n = {}; n[key] = i; eq("keyed add", n[key], i);
+  var wp = Object.create({ w: 1 }); wp.w = 5; eq("shadowing add", Object.keys(wp).join() + wp.w, "w5");
+}
+"#);
+}
