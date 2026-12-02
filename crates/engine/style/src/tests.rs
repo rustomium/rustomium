@@ -3857,3 +3857,45 @@ fn differing_values_agree_with_values_equal() {
     // Equal styles in different allocations: nothing differs.
     assert!(differing_values(&all, &values[0], &values[1]).is_empty());
 }
+
+#[test]
+fn ancestor_attributes_filter_but_still_match() {
+    // Ancestor compounds with attributes (the ancestor filter knows the
+    // attribute names on the ancestor chain): cells of a table with
+    // `rules` take the UA border colour, cells of a plain table and
+    // cells styled through a mixed-case SVG attribute name are matched
+    // as before.
+    let html = format!(
+        "{STD}<style>td {{ color: rgb(255, 0, 0) }} svg[viewBox] text {{ color: rgb(0, 128, 0) }} \
+         div[data-Mark] span {{ color: rgb(0, 128, 0) }}</style>\
+         <table rules=all><tbody><tr><td id=a>1</td><td id=b>2</td></tr></tbody></table>\
+         <table><tbody><tr><td id=c>3</td><td id=d>4</td></tr></tbody></table>\
+         <div data-mark><p><span id=s>x</span></p></div><div><span id=t>y</span></div>\
+         <svg viewBox='0 0 1 1'><text id=v>z</text></svg>"
+    );
+    let (dom, d) = doc(&html);
+    let styles = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id: &str| styles.element_styles(by_id(&dom, d, id)).unwrap().primary.clone();
+    for id in ["a", "b"] {
+        assert!(close(get(id).border.top.color, rgb(0, 0, 0)), "#{id}");
+    }
+    for id in ["c", "d"] {
+        assert!(close(get(id).border.top.color, rgb(255, 0, 0)), "#{id}");
+    }
+    assert!(close(get("s").color, rgb(0, 128, 0)));
+    assert!(!close(get("t").color, rgb(0, 128, 0)));
+    assert!(close(get("v").color, rgb(0, 128, 0)));
+
+    // The filter: a selector's ancestor attribute is a hash the filter
+    // finds only once an element with the attribute is pushed.
+    let sel = &parse_selector_str("table[rules=none i] > tbody > tr > td").unwrap()[0];
+    let hashes = crate::matching::ancestor_hashes(sel);
+    let attr = crate::matching::filter_hash(b'[', "rules");
+    assert!(hashes.contains(&attr), "{hashes:?}");
+    let mut filter = crate::matching::AncestorFilter::new();
+    let (dom2, d2) = doc("<table id=t rules=none></table><table id=u></table>");
+    filter.push(dom2.element(by_id(&dom2, d2, "u")).unwrap());
+    assert!(!filter.may_contain(attr));
+    filter.push(dom2.element(by_id(&dom2, d2, "t")).unwrap());
+    assert!(filter.may_contain(attr));
+}

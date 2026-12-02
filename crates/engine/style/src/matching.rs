@@ -1250,6 +1250,12 @@ impl AncestorFilter {
                 out.push(filter_hash(b'.', c));
             }
         }
+        // Attribute names: ancestor compounds such as UA's
+        // `table[rules=none i] > tbody > tr > td` are rejected without
+        // walking up when no ancestor has the attribute.
+        for a in &e.attributes {
+            out.push(filter_hash(b'[', &a.local_name));
+        }
     }
 
     /// Adds an element (when descending into its children).
@@ -1308,6 +1314,9 @@ pub fn ancestor_hashes(selector: &Selector) -> Vec<u32> {
             Component::LocalName { lower, .. } => out.push(filter_hash(b't', lower)),
             Component::Id(id) => out.push(filter_hash(b'#', id)),
             Component::Class(class) => out.push(filter_hash(b'.', class)),
+            // Any namespace: the name alone (the hash ignores ASCII case,
+            // so HTML and other elements agree).
+            Component::Attribute(a) => out.push(filter_hash(b'[', &a.lower_name)),
             _ => {}
         }
         if out.len() >= 4 {
