@@ -1,7 +1,7 @@
 //! Font handles, font stacks and metrics.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
@@ -185,7 +185,13 @@ pub(crate) struct FontInner {
     /// The content key of the installed font file the data was mapped
     /// from (system fonts, see [`crate::system`]).
     pub(crate) system_file: Option<u64>,
+    /// Shaping plans built for this face (see [`Font::shape_plan`]).
+    pub(crate) plans: Mutex<Vec<Arc<harfrust::ShapePlan>>>,
 }
+
+/// Most shaping plans kept per face: one per script, direction, language
+/// and feature set in use (a page rarely needs more than a few).
+const MAX_PLANS: usize = 16;
 
 /// A loaded font face at one location in its design space.
 ///
@@ -250,6 +256,7 @@ impl Font {
             skew,
             unicode_range: None,
             system_file: None,
+            plans: Mutex::new(Vec::new()),
         })))
     }
 
@@ -355,6 +362,41 @@ impl Font {
 
     pub(crate) fn shaper(&self) -> &harfrust::Font {
         &self.0.shaper
+    }
+
+    /// The shaping plan for these segment properties, built once per face
+    /// and kept (building one compiles the font's feature lookups, which
+    /// costs more than shaping a short text such as a table cell).
+    pub(crate) fn shape_plan(
+        &self,
+        direction: harfrust::Direction,
+        script: Option<harfrust::Script>,
+        language: Option<&harfrust::Language>,
+        features: &[harfrust::Feature],
+    ) -> Arc<harfrust::ShapePlan> {
+        let key = harfrust::ShapePlanKey::new(&self.0.shaper, script, direction)
+            .language(language)
+            .features(features);
+        let mut plans = self
+            .0
+            .plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(p) = plans.iter().find(|p| key.matches(p)) {
+            return p.clone();
+        }
+        let plan = Arc::new(harfrust::ShapePlan::new(
+            &self.0.shaper,
+            direction,
+            script,
+            language,
+            features,
+        ));
+        if plans.len() >= MAX_PLANS {
+            plans.remove(0);
+        }
+        plans.push(plan.clone());
+        plan
     }
 }
 

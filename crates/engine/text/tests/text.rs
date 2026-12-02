@@ -105,6 +105,45 @@ fn features_are_applied() {
 }
 
 #[test]
+fn shaping_plans_are_kept_per_segment_properties() {
+    // One face's plans are built once and reused: shaping in an order
+    // that alternates features and directions gives what shaping each
+    // text alone in a fresh context gives.
+    let tnum = TextStyle {
+        features: vec![FontFeature::new(b"tnum", 1)],
+        ..style(16.0)
+    };
+    let plain = style(16.0);
+    let texts: [(&str, &TextStyle); 6] = [
+        ("1", &tnum),
+        ("11", &plain),
+        ("ab \u{5D0}\u{5D1}", &plain),
+        ("111", &tnum),
+        ("1111", &plain),
+        ("\u{5D2}\u{5D3} cd", &plain),
+    ];
+    let glyphs = |s: &rustomium_text::ShapedText| -> Vec<(u32, u32, u32)> {
+        s.runs
+            .iter()
+            .flat_map(|r| {
+                r.glyphs
+                    .iter()
+                    .map(|g| (g.id, g.cluster, g.x_advance.to_bits()))
+            })
+            .collect()
+    };
+    let mut shared = ctx();
+    for (text, st) in texts {
+        let alone = ctx().shape(text, st);
+        assert_eq!(glyphs(&shared.shape(text, st)), glyphs(&alone), "{text}");
+    }
+    // Tabular figures are still applied when the plan comes from the cache.
+    let one = shared.shape("1", &tnum).width;
+    let zero = shared.shape("0", &tnum).width;
+    assert!((one - zero).abs() < 0.01, "{one} vs {zero}");
+}
+
+#[test]
 fn caret_and_hit_testing() {
     let mut cx = ctx();
     let shaped = cx.shape("abc", &style(16.0));

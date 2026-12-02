@@ -657,7 +657,18 @@ fn shape_item(
     } else {
         Direction::LeftToRight
     });
-    buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::new(&item.script)));
+    let script = harfrust::Script::from_iso15924_tag(Tag::new(&item.script));
+    buffer.set_script(script);
+    let plan = font.shape_plan(
+        if rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        },
+        script,
+        language.as_ref(),
+        features,
+    );
     buffer.set_language(language);
     let mut flags = BufferFlags::empty();
     if item.range.start == 0 {
@@ -672,7 +683,8 @@ fn shape_item(
     let scale = size / f32::from(font.units_per_em().max(1));
     let mut glyphs = Vec::new();
     let mut advance = 0.0;
-    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::new().features(features)).is_ok() {
+    let options = ShapeOptions::new().features(features).plan(Some(&plan));
+    if harfrust::shape(&shaper, &mut buffer, options).is_ok() {
         for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
             let g = ShapedGlyph {
                 id: info.glyph_id,
