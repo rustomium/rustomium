@@ -88,22 +88,22 @@ The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/s
 
 ### Performance
 
-Measured on 2026-12-01 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.9` (release build at `0c4c532`) against Google Chrome 158, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. Medians of 5 runs.
+Measured on 2026-12-02 with `cargo xtask bench all`: rustOmium `0.1.0-alpha.9` (release build at `66ebaa3`) against Google Chrome 158, on an AMD Ryzen Threadripper PRO 9965WX (24 cores), 127 GB RAM, Windows 11. Medians of 5 runs.
 
 | Benchmark | rustOmium | Chrome | |
 |---|---|---|---|
-| Startup to the first frame, headless (warm) | **82 ms** | 415 ms (first contentful paint) | 5.1× faster |
-| Startup to the first window frame (warm) | **129 ms** | 452 ms (first contentful paint) | 3.5× faster |
+| Startup to the first frame, headless (warm) | **79 ms** | 419 ms (first contentful paint) | 5.3× faster |
+| Startup to the first window frame (warm) | **125 ms** | 436 ms (first contentful paint) | 3.5× faster |
 | Memory, empty browser | **69 MB** (3 processes) | 410 MB (8 processes) | 5.9× less |
-| Memory, 10 pages open | **892 MB** (12 processes) | 1,271 MB (18 processes) | 30% less |
-| Page load, 6 recorded real pages (median of the load event) | 127 ms | 76 ms | 1.7× slower |
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | 4.25 | 40.8 | 9.6× slower |
-| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | 22.1 | 508 | 23× slower |
-| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 1.09 | 5,398 | does not run properly yet |
+| Memory, 10 pages open | **894 MB** (12 processes) | 1,260 MB (18 processes) | 29% less |
+| Page load, 6 recorded real pages (median of the load event) | 126 ms | 78 ms | 1.6× slower |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) (web app responsiveness) | 4.51 | 39.9 | 8.8× slower |
+| [JetStream 2.2](https://browserbench.org/JetStream2.2/) (JavaScript and WebAssembly) | 22.8 | 530 | 23× slower |
+| [MotionMark 1.3.2](https://browserbench.org/MotionMark1.3.2/) (graphics) | 1.09 | 5,331 | does not run properly yet |
 | Rendering similarity to Chrome, 11 synthetic CSS pages | mean SSIM 0.99 | reference | |
 | Rendering similarity to Chrome, 10 real and stress pages | mean SSIM 0.83 | reference | mostly text anti-aliasing and font fallback |
 
-**Where rustOmium is slower, and why.** JavaScript is the main gap. oxide-js has a baseline JIT and a young optimizing tier, 8-byte NaN-boxed values and int32 arithmetic, but V8 has three JIT tiers, a moving garbage collector and inline allocation: compute-heavy code runs 11–26× slower than in Chrome (SunSpider 11.5×, 26 JetStream subtests 26×, our microbenchmarks 13.6×; WebAssembly only 2.5×). On 2026-11-30, before the optimizing tier, the same tests were 21×, 38× and 25× slower. Speedometer measures DOM-heavy apps built with React, Angular, Vue, jQuery and others, where style and layout matter as well: its subtests range from 3.5× (Perf-Dashboard) to 24.5× (Charts-chartjs) slower. Startup and memory are already better than Chrome's, because rustOmium starts fewer and smaller processes. MotionMark finishes, but its animation tests score almost zero: drawing many moving elements per frame is the next rendering target.
+**Where rustOmium is slower, and why.** JavaScript is the main gap. oxide-js has a baseline JIT and a young optimizing tier, 8-byte NaN-boxed values and int32 arithmetic, but V8 has three JIT tiers, a moving garbage collector and inline allocation: compute-heavy code runs 12–27× slower than in Chrome (SunSpider 11.6×, 26 JetStream subtests 27×, our microbenchmarks 13.6×; WebAssembly only 2.5×). On 2026-11-30, before the optimizing tier, the same tests were 21×, 38× and 25× slower. Speedometer measures DOM-heavy apps built with React, Angular, Vue, jQuery and others, where style and layout matter as well: its subtests range from 2.7× (Perf-Dashboard) to 17.5× (React-Redux) slower. Startup and memory are already better than Chrome's, because rustOmium starts fewer and smaller processes. MotionMark finishes, but its animation tests score almost zero: drawing many moving elements per frame is the next rendering target.
 
 Each suite runs from a local server, in Chrome (headless, new profile) and in rustOmium's web view (with rustOmium's own memory allocator, as in the browser), with the same scripts. Page loads use a recorded corpus (Wikipedia, Hacker News, MDN, rust-lang.org, GitHub, example.com), served from loopback. The full report, with every subtest, is written to `target/bench/report.md`.
 
