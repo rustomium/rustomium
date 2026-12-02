@@ -754,6 +754,40 @@ impl<T: Trace> Heap<T> {
             .map_or(0, |i| i + 1)
     }
 
+    /// Bytes of the slot table in whole pages of `page` bytes that hold
+    /// only free slots: what returning fully free pages to the system
+    /// would release (for statistics: the table cannot do that today, see
+    /// the crate docs). Walks the whole table.
+    pub fn free_page_bytes(&self, page: usize) -> usize {
+        let stride = std::mem::size_of::<Slot<T>>();
+        if page == 0 || stride == 0 {
+            return 0;
+        }
+        let whole = |a: usize, b: usize| {
+            let (start, end) = (
+                (self.base + a * stride).next_multiple_of(page),
+                (self.base + b * stride) / page * page,
+            );
+            end.saturating_sub(start)
+        };
+        let mut total = 0;
+        let mut run = None;
+        for (i, s) in self.slots.iter().enumerate() {
+            match (s, run) {
+                (Slot::Free { .. }, None) => run = Some(i),
+                (Slot::Occupied { .. }, Some(a)) => {
+                    total += whole(a, i);
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(a) = run {
+            total += whole(a, self.slots.len());
+        }
+        total
+    }
+
     /// Cuts the slot table back to the live cells now, whatever the recent
     /// demand (for an embedder that knows the heap will stay small, such
     /// as a page that went idle or hidden; see the crate docs). Does not

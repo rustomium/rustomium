@@ -883,6 +883,28 @@ fn compiled_stores_honor_the_write_barrier() {
 }
 
 #[test]
+fn compiled_code_after_the_cell_table_shrinks() {
+    // Compiled functions that read and write objects in place keep
+    // running while collections cut the cell table back (the table moves
+    // and its length shrinks between calls) and while it grows again.
+    let (mut vm, _) = gc_test_vm();
+    let src = "function get(o) { return o.a + o.b.c; } \
+         function set(o, v) { o.a = v; o.b = {c: v}; } \
+         var keep = []; for (var i = 0; i < 100; i++) keep.push({a: i, b: {c: i}}); \
+         function peak(n) { var big = []; for (var i = 0; i < n; i++) big.push({a: i, b: {c: i}}); \
+           var s = 0; for (var o of keep) { set(o, get(o)); s += get(o); } return s + big.length; } \
+         var out = []; \
+         for (var r = 0; r < 6; r++) { out.push(peak(r % 2 ? 60000 : 1000)); fullGC(); fullGC(); fullGC(); \
+           var s = 0; for (var o of keep) s += get(o); out.push(s); } \
+         out.join(',')";
+    let expected = eval(&mut new_vm(), &format!("function fullGC() {{}} {src}"));
+    assert_eq!(eval(&mut vm, src), expected);
+    let stats = vm.heap_stats();
+    assert!(stats.table_trims >= 2, "{stats:?}");
+    assert!(stats.slots_released > 100_000, "{stats:?}");
+}
+
+#[test]
 fn compiled_code_under_generational_stress() {
     // Linked structures rebuilt by compiled loops while collections (three
     // minor ones for each full one) run at every safepoint, verified.

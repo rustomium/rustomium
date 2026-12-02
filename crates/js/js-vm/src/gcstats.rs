@@ -717,7 +717,7 @@ impl GcCounters {
         let mut out = String::with_capacity(8192);
         let _ = write!(
             out,
-            "{{\"vm\":{},\"pid\":{},\"cell_bytes\":{},\"generational\":{},\"live_cells\":{},\"table_slots\":{},\"table_end\":{},\"table_peak\":{},\"table_trims\":{},\"slots_released\":{}",
+            "{{\"vm\":{},\"pid\":{},\"cell_bytes\":{},\"generational\":{},\"live_cells\":{},\"table_slots\":{},\"table_end\":{},\"table_peak\":{},\"table_trims\":{},\"slots_released\":{},\"table_free_page_bytes\":{}",
             self.id,
             std::process::id(),
             heap.raw_layout().map_or(0, |l| l.stride),
@@ -727,7 +727,8 @@ impl GcCounters {
             heap.occupied_end(),
             stats.slots_peak,
             stats.table_trims,
-            stats.slots_released
+            stats.slots_released,
+            heap.free_page_bytes(4096)
         );
 
         // Collections.
