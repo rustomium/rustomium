@@ -23,6 +23,7 @@
 //! shaped per level run, and each line reorders its items per nesting level
 //! (rule L2 on item levels).
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -77,6 +78,53 @@ pub(crate) struct Piece {
     fonts: Vec<(Font, f32)>,
     /// Glyphs in visual order.
     glyphs: Vec<Glyph>,
+    /// How the glyphs' clusters are ordered (see [`Piece::glyph_span`]).
+    order: ClusterOrder,
+}
+
+/// The order of a piece's glyph clusters, from shaping: non-decreasing for
+/// left-to-right text, non-increasing for right-to-left text. `Mixed` is
+/// not expected from the shaper but handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClusterOrder {
+    Increasing,
+    Decreasing,
+    Mixed,
+}
+
+impl ClusterOrder {
+    fn of(glyphs: &[Glyph]) -> ClusterOrder {
+        if glyphs.windows(2).all(|w| w[0].cluster <= w[1].cluster) {
+            ClusterOrder::Increasing
+        } else if glyphs.windows(2).all(|w| w[0].cluster >= w[1].cluster) {
+            ClusterOrder::Decreasing
+        } else {
+            ClusterOrder::Mixed
+        }
+    }
+}
+
+impl Piece {
+    /// The indices of the glyphs whose cluster is in `range` form this
+    /// span of `glyphs` (or a part of it: `Mixed` order gives all glyphs,
+    /// to be filtered). A line uses its own glyphs without walking the
+    /// paragraph's (linear per line, not per paragraph).
+    fn glyph_span(&self, range: &Range<usize>) -> Range<usize> {
+        let (start, end) = (range.start as u32, range.end as u32);
+        match self.order {
+            ClusterOrder::Increasing => {
+                let lo = self.glyphs.partition_point(|g| g.cluster < start);
+                let hi = lo + self.glyphs[lo..].partition_point(|g| g.cluster < end);
+                lo..hi
+            }
+            ClusterOrder::Decreasing => {
+                let lo = self.glyphs.partition_point(|g| g.cluster >= end);
+                let hi = lo + self.glyphs[lo..].partition_point(|g| g.cluster >= start);
+                lo..hi
+            }
+            ClusterOrder::Mixed => 0..self.glyphs.len(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -175,6 +223,49 @@ impl Collector {
         }
     }
 
+    /// Appends `raw` with `white-space-collapse: collapse` and no text
+    /// transform (as `push_text` would char by char): each run of white
+    /// space becomes one collapsible space (none after one), every other
+    /// run is copied whole, with the source offset of each byte's char.
+    fn push_collapsed(&mut self, raw: &str, flags: u8) {
+        // The white space of `collapse` is ASCII, so scanning bytes never
+        // splits a char.
+        let ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if ws(bytes[i]) {
+                if !self.prev_collapsible {
+                    self.cur_src = i as u32;
+                    self.append(' ', flags | COLLAPSIBLE);
+                    self.prev_collapsible = true;
+                }
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && !ws(bytes[i]) {
+                i += 1;
+            }
+            let run = &raw[start..i];
+            self.text.push_str(run);
+            self.flags.resize(self.flags.len() + run.len(), flags);
+            if run.is_ascii() {
+                self.src.extend(start as u32..i as u32);
+            } else {
+                for (o, c) in run.char_indices() {
+                    let at = (start + o) as u32;
+                    self.src.extend(std::iter::repeat_n(at, c.len_utf8()));
+                }
+            }
+            self.cur_src = run
+                .char_indices()
+                .next_back()
+                .map_or(start as u32, |(o, _)| (start + o) as u32);
+            self.prev_collapsible = false;
+        }
+    }
+
     fn zero(&mut self, kind: ItemKind) {
         let o = self.text.len();
         self.items.push(Item { kind, range: o..o });
@@ -192,16 +283,26 @@ impl Collector {
 
     fn push_text(&mut self, box_id: BoxId, style: &Arc<ComputedValues>, raw: &str) {
         let prev = self.text.chars().next_back();
-        let transformed = transform_text(raw, style.text_transform, prev);
-        // Source offsets per transformed char (1:1 unless the transform
-        // changed the number of chars).
-        let raw_offsets: Vec<u32> = if transformed.len() == raw.len() || {
-            transformed.chars().count() == raw.chars().count()
-        } {
-            raw.char_indices().map(|(i, _)| i as u32).collect()
-        } else {
-            Vec::new()
+        let transformed: Cow<'_, str> = match style.text_transform {
+            TextTransform::None => Cow::Borrowed(raw),
+            t => Cow::Owned(transform_text(raw, t, prev)),
         };
+        // Source offsets per transformed char (1:1 unless the transform
+        // changed the number of chars); `None`: the char's own offset (no
+        // transform).
+        let raw_offsets: Option<Vec<u32>> = match &transformed {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(t) => Some(
+                if t.len() == raw.len() || t.chars().count() == raw.chars().count() {
+                    raw.char_indices().map(|(i, _)| i as u32).collect()
+                } else {
+                    Vec::new()
+                },
+            ),
+        };
+        self.text.reserve(transformed.len());
+        self.flags.reserve(transformed.len());
+        self.src.reserve(transformed.len());
         let mode = style.white_space_collapse;
         let wrap = style.text_wrap_mode == TextWrapMode::Wrap;
         let base = (if wrap { 0 } else { NOWRAP }) | overflow_wrap_flag(style);
@@ -218,8 +319,18 @@ impl Collector {
                 });
             }
         };
-        for (ci, c) in transformed.chars().enumerate() {
-            self.cur_src = raw_offsets.get(ci).copied().unwrap_or(0);
+        if mode == WhiteSpaceCollapse::Collapse && raw_offsets.is_none() {
+            // The common case (collapsible white space, no transform):
+            // words are appended whole instead of char by char.
+            self.push_collapsed(&transformed, base);
+            close(self, seg_start);
+            return;
+        }
+        for (ci, (byte, c)) in transformed.char_indices().enumerate() {
+            self.cur_src = match &raw_offsets {
+                None => byte as u32,
+                Some(o) => o.get(ci).copied().unwrap_or(0),
+            };
             match mode {
                 WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
                     if c == '\n' && mode == WhiteSpaceCollapse::PreserveBreaks {
@@ -387,13 +498,16 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         let mut start = item.range.start;
         while start < item.range.end {
             let level = levels.as_ref().map_or(0, |l| l[start]);
-            let mut end = start;
-            for (i, ch) in text[start..item.range.end].char_indices() {
-                let o = start + i;
-                if levels.as_ref().map_or(0, |l| l[o]) != level {
-                    break;
+            // Without bidi levels the run is the whole item.
+            let mut end = if levels.is_none() { item.range.end } else { start };
+            if let Some(levels) = &levels {
+                for (i, ch) in text[start..item.range.end].char_indices() {
+                    let o = start + i;
+                    if levels[o] != level {
+                        break;
+                    }
+                    end = o + ch.len_utf8();
                 }
-                end = o + ch.len_utf8();
             }
             if end == start {
                 end = start + text[start..].chars().next().map_or(1, char::len_utf8);
@@ -472,7 +586,7 @@ fn has_horizontal_mbp(style: &ComputedValues) -> bool {
 
 fn piece_from_shaped(shaped: &ShapedText, start: usize, end: usize, level: u8) -> Piece {
     let mut fonts: Vec<(Font, f32)> = Vec::new();
-    let mut glyphs = Vec::new();
+    let mut glyphs = Vec::with_capacity(shaped.runs.iter().map(|r| r.glyphs.len()).sum());
     for run in &shaped.runs {
         let idx = match fonts
             .iter()
@@ -496,11 +610,13 @@ fn piece_from_shaped(shaped: &ShapedText, start: usize, end: usize, level: u8) -
             });
         }
     }
+    let order = ClusterOrder::of(&glyphs);
     Piece {
         range: start..end,
         level,
         fonts,
         glyphs,
+        order,
     }
 }
 
@@ -1696,7 +1812,10 @@ fn slice_glyphs(
     let mut x = 0.0f32;
     let n = piece.glyphs.len();
     let mut last_cluster: Option<u32> = None;
-    for (i, g) in piece.glyphs.iter().enumerate() {
+    let span = piece.glyph_span(range);
+    stops.reserve(span.len());
+    for (i, g) in piece.glyphs[span.clone()].iter().enumerate() {
+        let i = span.start + i;
         let c = g.cluster as usize;
         if c < range.start || c >= range.end {
             continue;
@@ -1714,7 +1833,7 @@ fn slice_glyphs(
             runs.push(TextRun {
                 font,
                 size,
-                glyphs: Vec::new(),
+                glyphs: Vec::with_capacity(span.end - i),
             });
             cur = Some(g.run);
         }
@@ -1956,7 +2075,11 @@ fn text_offsets(
             map.push((rel, s));
         }
     }
-    stops.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let order = |a: &(u32, f32), b: &(u32, f32)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1));
+    // Left-to-right text gives them in order already.
+    if !stops.is_sorted_by(|a, b| order(a, b).is_le()) {
+        stops.sort_by(order);
+    }
     stops.dedup_by_key(|s| s.0);
     stops.push(((range.end - range.start) as u32, width));
     TextOffsets { map, stops }
@@ -1971,6 +2094,56 @@ mod tests {
         let flags = [COLLAPSIBLE, 0, 0, COLLAPSIBLE];
         assert_eq!(trimmed(&flags, 0, 4), (1, 3));
         assert_eq!(trimmed(&flags, 3, 4), (4, 4));
+    }
+
+    #[test]
+    fn glyph_span_finds_a_lines_glyphs() {
+        let piece = |clusters: &[u32]| {
+            let glyphs: Vec<Glyph> = clusters
+                .iter()
+                .map(|&cluster| Glyph {
+                    run: 0,
+                    id: 1,
+                    cluster,
+                    adv: 1.0,
+                    dx: 0.0,
+                    dy: 0.0,
+                })
+                .collect();
+            let order = ClusterOrder::of(&glyphs);
+            Piece {
+                range: 0..12,
+                level: 0,
+                fonts: Vec::new(),
+                glyphs,
+                order,
+            }
+        };
+        // Left to right (a ligature at 4..6), right to left, and an order
+        // the span cannot narrow.
+        let ltr = piece(&[0, 1, 2, 4, 4, 6, 7, 9, 10, 11]);
+        let rtl = piece(&[11, 10, 9, 7, 6, 4, 4, 2, 1, 0]);
+        let mixed = piece(&[0, 2, 1, 4, 3, 5]);
+        assert_eq!(ltr.order, ClusterOrder::Increasing);
+        assert_eq!(rtl.order, ClusterOrder::Decreasing);
+        assert_eq!(mixed.order, ClusterOrder::Mixed);
+        for p in [&ltr, &rtl, &mixed] {
+            for start in 0..=12 {
+                for end in start..=12 {
+                    let range = start..end;
+                    let span = p.glyph_span(&range);
+                    let inside: Vec<usize> = (0..p.glyphs.len())
+                        .filter(|&i| range.contains(&(p.glyphs[i].cluster as usize)))
+                        .collect();
+                    // Every glyph of the range is in the span; outside the
+                    // span there is none (for `Mixed`, the span is all).
+                    assert!(inside.iter().all(|i| span.contains(i)), "{range:?}");
+                    if p.order != ClusterOrder::Mixed {
+                        assert_eq!(span.len(), inside.len(), "{range:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
