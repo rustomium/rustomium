@@ -56,10 +56,38 @@ pub(crate) use media::{
 };
 mod selection_input;
 
-/// Shortest interval between two frames.
-const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// Shortest interval between two frames (60 Hz), counted from the start of
+/// one rendering opportunity to the start of the next.
+const MIN_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// Shortest interval between frames while the HTML is still being parsed.
 const PARSE_FRAME_INTERVAL: Duration = Duration::from_millis(300);
+
+/// When the rendering opportunity after one that was due at `due` and
+/// started at `now` is due: one frame interval after `due` if this one
+/// started within an interval of it (a late wake-up does not shift the
+/// cadence), else one interval after `now` (frames were skipped).
+fn frame_cadence(due: Instant, now: Instant) -> Instant {
+    let late = now.saturating_duration_since(due);
+    if late < MIN_FRAME_INTERVAL {
+        due + MIN_FRAME_INTERVAL
+    } else {
+        now + MIN_FRAME_INTERVAL
+    }
+}
+
+/// When the next frame is due after one that rendered in `cost` and
+/// ended at `end`, `cadence` being the next opportunity
+/// ([`frame_cadence`]). While the HTML is parsed, frames are rare (the
+/// parser and scripts come first). After that, a frame cheaper than an
+/// interval keeps the cadence; an expensive one leaves at least its own
+/// cost to tasks and input before the next one (the renderer spends at
+/// most about half its time rendering).
+fn next_frame_after(cadence: Instant, end: Instant, cost: Duration, parse_done: bool) -> Instant {
+    if !parse_done {
+        return end + PARSE_FRAME_INTERVAL.max(cost * 2);
+    }
+    cadence.max(end + cost)
+}
 /// How often a loaded document is checked for having settled.
 const SETTLE_POLL: Duration = Duration::from_millis(50);
 /// A loaded page gives back memory it can rebuild on demand (see
@@ -2313,6 +2341,11 @@ impl Renderer {
         if self.hidden || doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
             return;
         }
+        // The frame cadence: the next opportunity is one interval after
+        // this one was due (not after it ended, and not after a late
+        // wake-up), so rendering and `requestAnimationFrame` callbacks run
+        // at 60 Hz as long as a frame takes less than an interval.
+        let cadence = frame_cadence(doc.next_render_at, now);
         if doc.first_paint_done && doc.dirty {
             let generation = doc.loads;
             for r in doc.discover_fonts() {
@@ -2322,7 +2355,7 @@ impl Renderer {
         }
         if doc.wants_animation_frame() {
             doc.run_animation_frame(now);
-            doc.next_render_at = now + MIN_FRAME_INTERVAL;
+            doc.next_render_at = cadence;
             self.discover();
             // Fetches the callbacks asked for (scripts a loader inserts
             // from `requestAnimationFrame`) start before this frame is
@@ -2341,7 +2374,7 @@ impl Renderer {
                 && !doc.dirty
                 && !doc.anim_dirty
             {
-                doc.next_render_at = now + MIN_FRAME_INTERVAL;
+                doc.next_render_at = cadence;
             }
         }
         let Some(doc) = self.doc.as_mut() else { return };
@@ -2353,7 +2386,7 @@ impl Renderer {
                 doc.run_resize_observers(viewport);
                 doc.run_intersection_observers();
                 doc.release_lazy_images();
-                doc.next_render_at = now + MIN_FRAME_INTERVAL;
+                doc.next_render_at = cadence;
                 self.discover();
             }
             return;
@@ -2388,12 +2421,7 @@ impl Renderer {
                 .fetch_resource(generation, r.key, r.request, r.kind);
         }
         let Some(doc) = self.doc.as_mut() else { return };
-        let interval = if parse_done {
-            MIN_FRAME_INTERVAL
-        } else {
-            PARSE_FRAME_INTERVAL
-        };
-        doc.next_render_at = Instant::now() + interval.max(cost * 2);
+        doc.next_render_at = next_frame_after(cadence, Instant::now(), cost, parse_done);
         if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
             eprintln!(
                 "rustomium-renderer: frame {} for {} in {} ms ({} display items, {:.0}x{:.0}, {} layouts)",
@@ -2503,5 +2531,39 @@ impl Renderer {
                 state: LoadState::Interactive,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn cadence_counts_from_when_the_frame_was_due() {
+        let due = Instant::now();
+        // A wake-up 3 ms late keeps the 60 Hz grid.
+        let now = due + Duration::from_millis(3);
+        assert_eq!(frame_cadence(due, now), due + MIN_FRAME_INTERVAL);
+        // More than an interval late: frames were skipped, restart the grid.
+        let now = due + Duration::from_millis(40);
+        assert_eq!(frame_cadence(due, now), now + MIN_FRAME_INTERVAL);
+    }
+
+    #[test]
+    fn cheap_frames_keep_the_cadence_expensive_ones_back_off() {
+        let start = Instant::now();
+        let cadence = start + MIN_FRAME_INTERVAL;
+        // rAF callbacks and a 4 ms render: the next frame is 16.7 ms after
+        // the start of this one, not 16 ms after its end.
+        let end = start + Duration::from_millis(9);
+        let next = next_frame_after(cadence, end, Duration::from_millis(4), true);
+        assert_eq!(next, cadence);
+        // A 12 ms render leaves 12 ms to tasks.
+        let end = start + Duration::from_millis(14);
+        let next = next_frame_after(cadence, end, Duration::from_millis(12), true);
+        assert_eq!(next, end + Duration::from_millis(12));
+        // While parsing, frames are rare.
+        let next = next_frame_after(cadence, end, Duration::from_millis(1), false);
+        assert_eq!(next, end + PARSE_FRAME_INTERVAL);
     }
 }
