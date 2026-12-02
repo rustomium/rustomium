@@ -453,7 +453,11 @@ fn group_by(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 pub(crate) fn object_to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     match &c.this {
         Value::Undefined | Value::Null => {
-            let tag = if c.this.is_undefined() { "Undefined" } else { "Null" };
+            let tag = if c.this.is_undefined() {
+                "Undefined"
+            } else {
+                "Null"
+            };
             return Ok(vm.object_tag_string(tag).unwrap_or(Value::Undefined));
         }
         _ => {}

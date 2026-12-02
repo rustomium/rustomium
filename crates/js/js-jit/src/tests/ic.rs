@@ -36,7 +36,9 @@ function dict(n) {
 
 fn ok(src: &str) {
     oxide_js_vm::icstats::set_verify(true);
-    let (r, _) = check(&format!("{PRELUDE}{src}\nlog.length ? log.join('\\n') : 'ok'"));
+    let (r, _) = check(&format!(
+        "{PRELUDE}{src}\nlog.length ? log.join('\\n') : 'ok'"
+    ));
     assert_eq!(r, "string ok", "script:\n{src}");
 }
 

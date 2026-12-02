@@ -328,6 +328,12 @@ pub struct IcKnobs {
     /// `OXJS_IC_KEYED=0`: keyed access with a string key takes the generic
     /// path.
     pub keyed: bool,
+    /// `OXJS_IC_ARGUMENTS=0`: arguments objects and typed arrays are not
+    /// receivers (or prototype-chain members) of any site.
+    pub arguments: bool,
+    /// `OXJS_IC_PRIM_MISSING=0`: no entries for properties missing from a
+    /// primitive's prototype chain.
+    pub prim_missing: bool,
 }
 
 /// The switches (see [`IcKnobs`]).
@@ -344,6 +350,8 @@ pub fn knobs() -> &'static IcKnobs {
             native_accessor: on("OXJS_IC_NATIVE_ACCESSOR"),
             native_call: on("OXJS_NATIVE_CALL_FAST"),
             keyed: on("OXJS_IC_KEYED"),
+            arguments: on("OXJS_IC_ARGUMENTS"),
+            prim_missing: on("OXJS_IC_PRIM_MISSING"),
         }
     })
 }

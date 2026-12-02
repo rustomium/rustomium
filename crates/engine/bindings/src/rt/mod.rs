@@ -15,8 +15,7 @@ pub use oxide_js::vm::object::ObjectKind;
 pub use oxide_js::vm::shape::attrs;
 pub use oxide_js::vm::{
     CallCtx, ErrorType, HostClass, HostData, HostExotic, HostNamed, HostPayload, JsResult, JsStr,
-    NativeFn,
-    ObjRef, PropertyDescriptor, PropertyKey, Throw, Value, Vm,
+    NativeFn, ObjRef, PropertyDescriptor, PropertyKey, Throw, Value, Vm,
 };
 pub use rustomium_dom::NodeId;
 

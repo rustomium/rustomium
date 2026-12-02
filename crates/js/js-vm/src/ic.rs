@@ -233,7 +233,6 @@ impl IcChains {
         }
         self.entries.get(w as u32 as usize).map(|b| &**b)
     }
-
 }
 
 /// What a store through a site resolved to.
@@ -460,12 +459,11 @@ pub fn plain_for_ic(kind: &ObjectKind) -> bool {
         | ObjectKind::ArrayBuffer(_)
         | ObjectKind::DataView(_)
         | ObjectKind::Coroutine(_)
-        | ObjectKind::Slots(..)
+        | ObjectKind::Slots(..) => true,
         // Exotic for integer indices (mapped arguments) and canonical
         // numeric strings (typed arrays) only, which sites never cache
         // (see `uncacheable_key`).
-        | ObjectKind::Arguments(_)
-        | ObjectKind::TypedArray(_) => true,
+        ObjectKind::Arguments(_) | ObjectKind::TypedArray(_) => crate::icstats::knobs().arguments,
         ObjectKind::Host(h) => match h.class.exotic {
             None => true,
             Some(e) => host_recv_class(e.named) == Recv::Plain,
@@ -659,11 +657,9 @@ impl Vm {
 
     /// Records how a load of `key` on primitive `recv` resolves.
     pub(crate) fn ic_fill_prim_load(&self, ic: &InlineCache, recv: &Value, key: &PropertyKey) {
-        if matches!(recv, Value::String(_)) {
-            if is_length(key) {
-                ic.0[0].set(head(0, kind::PRIM_LENGTH, 0, 0));
-                return;
-            }
+        if matches!(recv, Value::String(_)) && is_length(key) {
+            ic.0[0].set(head(0, kind::PRIM_LENGTH, 0, 0));
+            return;
         }
         if uncacheable_key(key) {
             return;
@@ -707,7 +703,7 @@ impl Vm {
         }
         // Not found anywhere (`"div".defaultProps`, a feature test on a
         // string): every level is guarded, and the chain ends there.
-        if depth > 0 {
+        if depth > 0 && crate::icstats::knobs().prim_missing {
             self.ic_write_chain(ic, &chain, &shapes);
             ic.0[0].set(head(0, kind::PRIM_MISSING, depth, 0));
         }
@@ -818,7 +814,10 @@ impl Vm {
         while let Some(c) = cur {
             let ob = self.obj(c);
             if let Some((a, s)) = ob.props.get_named_raw(&self.shapes, key) {
-                let pos = ob.props.ic_find(&self.shapes, key).map_or(u32::MAX, |f| f.0);
+                let pos = ob
+                    .props
+                    .ic_find(&self.shapes, key)
+                    .map_or(u32::MAX, |f| f.0);
                 return Some((depth, pos, a, s));
             }
             depth += 1;
@@ -916,8 +915,7 @@ impl Vm {
             ok,
             "oxide-js: inline cache store of {key:?} (site kind {k:#x}, depth {depth}, slot {slot}) \
              disagrees with the lookup: {:?} (kind {:?})",
-            found,
-            ob.kind
+            found, ob.kind
         );
     }
 

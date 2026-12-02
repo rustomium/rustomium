@@ -371,8 +371,10 @@ impl Tx<'_, '_> {
             return false;
         };
         let k = self.code.ic_kind(ic);
-        if matches!(k, kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::MISSING | kind::SETTER)
-            || k & kind::X != 0
+        if matches!(
+            k,
+            kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::MISSING | kind::SETTER
+        ) || k & kind::X != 0
         {
             // Accessors, missing properties and the extended kinds
             // (dictionary-mode or deep chains) are answered by the VM.

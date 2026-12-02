@@ -62,7 +62,11 @@ fn run_with(jit: Option<u32>, js: &str) -> Vec<String> {
 fn ok(js: &str) {
     for jit in [None, Some(0), Some(3)] {
         let out = run_with(jit, js);
-        assert!(out.is_empty(), "jit {jit:?}:\n{}\nscript:\n{js}", out.join("\n"));
+        assert!(
+            out.is_empty(),
+            "jit {jit:?}:\n{}\nscript:\n{js}",
+            out.join("\n")
+        );
     }
 }
 
