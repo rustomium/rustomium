@@ -87,6 +87,12 @@ impl Tx<'_, '_> {
         let vm = self.vm_addr();
         let base = self.b.ins().load(PTR, mem(), vm, off(l.heap_base));
         let i = self.b.ins().uextend(types::I64, index);
+        // A handle past the table (only a stale one: the table may shrink
+        // at a collection) reads slot 0 instead and fails the guard.
+        let len = self.b.ins().load(types::I64, mem(), vm, off(l.heap_len));
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let i = self.b.ins().select(inb, i, zero);
         let byte = self.b.ins().imul_imm_s(i, l.stride as i64);
         let slot = self.b.ins().iadd(base, byte);
         let tag = self.b.ins().load(types::I32, mem(), slot, off(l.slot_tag));
@@ -105,7 +111,8 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, cell, i64::from(cell_tag));
         let ab = self.b.ins().band(a, b);
-        let mut ok = self.b.ins().band(ab, c);
+        let abc = self.b.ins().band(ab, c);
+        let mut ok = self.b.ins().band(abc, inb);
         if let Some(sv) = stored {
             // Handle indices are below the cell count, and so below the
             // length of the flag array (index 0 stands in for non-objects).

@@ -124,8 +124,11 @@ pub struct JitFrame {
 ///
 /// Objects live in the GC heap's cell array: the cell of handle `(i, g)`
 /// is at `base + i * stride`, where `base` is the `usize` at offset
-/// `heap_base` of the `Vm` (re-read after anything that may allocate). It
-/// is live iff its `u32` at `slot_tag` is `slot_occupied` and its `u32` at
+/// `heap_base` of the `Vm` (re-read after anything that may allocate). The
+/// table has `len` slots, the `usize` at offset `heap_len` (re-read like
+/// `heap_base`; it shrinks when a collection releases free slots at its
+/// end, so a stale handle may be past it: compiled code compares `i`
+/// with it before reading the slot). It is live iff its `u32` at `slot_tag` is `slot_occupied` and its `u32` at
 /// `slot_generation` is `g`. The [`Cell`](crate::heap::Cell) is at `cell`
 /// within the slot: a tag byte ([`CELL_OBJECT`] for objects), the
 /// [`JsObject`](crate::object::JsObject) at `object` within the cell. All
@@ -172,6 +175,7 @@ pub struct JitFrame {
 pub struct JitLayout {
     pub heap_base: usize,
     pub heap_flags: usize,
+    pub heap_len: usize,
     pub barrier_mask: u8,
     pub barrier_value: u8,
     pub old_flag: u8,
@@ -404,6 +408,7 @@ impl Vm {
         Some(JitLayout {
             heap_base: std::mem::offset_of!(Vm, heap) + heap.base_offset,
             heap_flags: std::mem::offset_of!(Vm, heap) + heap.flags_offset,
+            heap_len: std::mem::offset_of!(Vm, heap) + heap.len_offset,
             barrier_mask: heap.barrier_mask,
             barrier_value: heap.barrier_value,
             old_flag: heap.old_flag,
@@ -597,6 +602,12 @@ impl Vm {
     /// backend's view of [`JitLayout::heap_flags`]).
     pub fn jit_heap_flags(&self) -> usize {
         self.heap.raw_flags()
+    }
+
+    /// The number of slots of the GC heap's cell array (for checking the
+    /// backend's view of [`JitLayout::heap_len`]).
+    pub fn jit_heap_len(&self) -> usize {
+        self.heap.raw_len()
     }
 
     /// The write barrier for compiled code that stores into object `o` in

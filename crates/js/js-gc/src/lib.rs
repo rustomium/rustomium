@@ -57,6 +57,19 @@
 //!   lifetime model without reference counting. Minor collections do not
 //!   trace old cells, so they keep every young cell that answers
 //!   [`Trace::minor_root`] (such as wrappers of external objects).
+//! * **The slot table shrinks after a peak.** Cells never move, so the
+//!   table can only give back free slots at its end. Two rules make that
+//!   tail grow: a full collection rebuilds the free list so that the
+//!   lowest free slot is allocated first, and after a collection the table
+//!   is cut back to the highest live (or retired) slot, but never below a
+//!   decaying estimate of the slots recently needed (halved at every full
+//!   collection, raised to the cells live at the start of any collection)
+//!   plus a quarter, and only when that releases at least a third of the
+//!   table (hysteresis: a heap oscillating around a peak keeps its table).
+//!   [`Heap::shrink_table`] trims down to the live cells on demand. A
+//!   released slot's generation is kept per group of slots
+//!   (`FLOOR_CHUNK`), so a stale handle to it never matches a cell
+//!   allocated there after the table grows again.
 //!
 //! The crate contains no `unsafe` code.
 
@@ -425,6 +438,11 @@ pub struct RawLayout {
     pub value_offset: usize,
     /// Offset of the flag array's address (a `usize`) within the heap.
     pub flags_offset: usize,
+    /// Offset of the number of slots (a `usize`) within the heap: every
+    /// live handle's index is below it (re-read like `base`: the table
+    /// grows when cells are allocated and may shrink when the heap is
+    /// collected).
+    pub len_offset: usize,
     /// Mask of the flag bits the write barrier tests.
     pub barrier_mask: u8,
     /// The masked flag value of a cell that needs the write barrier.
@@ -437,6 +455,12 @@ pub struct RawLayout {
 /// Statistics about the heap.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeapStats {
+    /// Times the slot table was cut back (see the crate docs).
+    pub table_trims: usize,
+    /// Slots released by those cuts, in all.
+    pub slots_released: usize,
+    /// The largest number of slots the table ever had.
+    pub slots_peak: usize,
     /// Live (allocated, not yet swept) cells.
     pub live: usize,
     /// Cells allocated since the last collection.
@@ -471,6 +495,14 @@ pub struct Heap<T> {
     flags: Vec<u8>,
     /// The address of `flags`' buffer (see [`RawLayout`]).
     flags_base: usize,
+    /// `slots.len()` (see [`RawLayout`]).
+    len: usize,
+    /// Generation floors of released slots: a slot created at index `i`
+    /// starts at generation `floors[i / FLOOR_CHUNK]` (see the crate docs).
+    floors: Vec<u32>,
+    /// Slots recently needed: the cells live at the start of a collection,
+    /// decaying by half at every full collection (see the crate docs).
+    slot_demand: usize,
     free: Vec<u32>,
     /// Indices of the cells allocated since the last collection.
     young: Vec<u32>,
@@ -561,6 +593,12 @@ const NURSERY_BOOST_MAX: usize = NURSERY_MAX / NURSERY_MIN;
 /// garbage up to this much is left for later, as the full collector left
 /// up to twice the live heap).
 const OLD_LIMIT_MIN: usize = 256 * 1024;
+/// The slot table is never cut below this many slots.
+const TABLE_MIN: usize = 2 * NURSERY_MIN;
+/// A cut releases at least this many slots.
+const TRIM_MIN: usize = 4 * 1024;
+/// Slots per generation floor of released slots (see `Heap::floors`).
+const FLOOR_CHUNK: usize = 64;
 
 impl<T: Trace> Heap<T> {
     /// Creates an empty heap (generational; see [`Heap::set_generational`]).
@@ -572,6 +610,9 @@ impl<T: Trace> Heap<T> {
             slots,
             flags_base: flags.as_ptr() as usize,
             flags,
+            len: 0,
+            floors: Vec::new(),
+            slot_demand: 0,
             free: Vec::new(),
             young: Vec::new(),
             remembered: Vec::new(),
@@ -700,12 +741,101 @@ impl<T: Trace> Heap<T> {
         self.slots.len()
     }
 
+    /// One past the highest slot the table cannot release: the last live
+    /// cell or retired slot (0 for an empty heap). The table may be cut
+    /// back to it ([`Heap::shrink_table`]).
+    pub fn occupied_end(&self) -> usize {
+        self.slots
+            .iter()
+            .rposition(|s| match s {
+                Slot::Occupied { .. } => true,
+                Slot::Free { generation } => *generation > MAX_GENERATION,
+            })
+            .map_or(0, |i| i + 1)
+    }
+
+    /// Cuts the slot table back to the live cells now, whatever the recent
+    /// demand (for an embedder that knows the heap will stay small, such
+    /// as a page that went idle or hidden; see the crate docs). Does not
+    /// collect: call it after a full collection. Returns the slots
+    /// released.
+    pub fn shrink_table(&mut self) -> usize {
+        if self.stress {
+            return 0;
+        }
+        self.slot_demand = self.stats.live;
+        self.trim_to(TABLE_MIN, true)
+    }
+
+    /// Updates the demand estimate after a collection that started with
+    /// `need` live cells and cuts the table back if it is well above it
+    /// (see the crate docs).
+    fn after_collection(&mut self, kind: CollectionKind, need: usize) {
+        if self.stress {
+            return;
+        }
+        self.slot_demand = match kind {
+            CollectionKind::Full => need.max(self.slot_demand / 2),
+            CollectionKind::Minor => need.max(self.slot_demand),
+        };
+        let keep = self.slot_demand.saturating_add(self.slot_demand / 4);
+        self.trim_to(keep.max(TABLE_MIN), false);
+    }
+
+    /// Releases the free slots past `keep` and past the last live or
+    /// retired slot, unless fewer than `TRIM_MIN` slots or (without
+    /// `force`) less than a third of the table would go. Returns the slots
+    /// released.
+    fn trim_to(&mut self, keep: usize, force: bool) -> usize {
+        let len = self.slots.len();
+        if len <= keep || (!force && len - keep < len / 3) || len - keep < TRIM_MIN {
+            return 0;
+        }
+        // The free tail, scanned from the end (its length is what is
+        // released, so the scan costs about what the cut saves).
+        let mut end = len;
+        while end > keep {
+            match &self.slots[end - 1] {
+                Slot::Free { generation } if *generation <= MAX_GENERATION => end -= 1,
+                _ => break,
+            }
+        }
+        if len - end < TRIM_MIN {
+            return 0;
+        }
+        let chunks = len.div_ceil(FLOOR_CHUNK);
+        if self.floors.len() < chunks {
+            self.floors.resize(chunks, 0);
+        }
+        for (i, s) in self.slots[end..].iter().enumerate() {
+            if let Slot::Free { generation } = s {
+                let f = &mut self.floors[(end + i) / FLOOR_CHUNK];
+                *f = (*f).max(*generation);
+            }
+        }
+        self.free.retain(|&i| (i as usize) < end);
+        self.slots.truncate(end);
+        self.slots.shrink_to(end);
+        self.flags.truncate(end);
+        self.flags.shrink_to(end);
+        self.free.shrink_to(end);
+        self.young.shrink_to(end);
+        self.remembered.shrink_to(end);
+        self.base = self.slots.as_ptr() as usize;
+        self.flags_base = self.flags.as_ptr() as usize;
+        self.len = end;
+        self.stats.table_trims += 1;
+        self.stats.slots_released += len - end;
+        len - end
+    }
+
     /// Bytes reserved by the heap's own tables: the slot table (one
     /// `T`-sized slot per cell, live or free), the flag bytes and the
     /// index lists. Memory that cells own out of line is not included.
     pub fn table_bytes(&self) -> usize {
         self.slots.capacity() * std::mem::size_of::<Slot<T>>()
             + self.flags.capacity()
+            + self.floors.capacity() * std::mem::size_of::<u32>()
             + (self.free.capacity()
                 + self.young.capacity()
                 + self.remembered.capacity()
@@ -783,17 +913,19 @@ impl<T: Trace> Heap<T> {
                 self.flags
                     .reserve_exact(self.slots.capacity() - self.flags.len());
             }
-            self.slots.push(Slot::Occupied {
-                generation: 0,
-                value,
-            });
+            // A slot released before starts above its old generations.
+            let generation = self
+                .floors
+                .get(index as usize / FLOOR_CHUNK)
+                .copied()
+                .unwrap_or(0);
+            self.slots.push(Slot::Occupied { generation, value });
             self.flags.push(0);
             self.base = self.slots.as_ptr() as usize;
             self.flags_base = self.flags.as_ptr() as usize;
-            Handle {
-                index,
-                generation: 0,
-            }
+            self.len = self.slots.len();
+            self.stats.slots_peak = self.stats.slots_peak.max(self.len);
+            Handle { index, generation }
         };
         if self.generational {
             self.young.push(handle.index);
@@ -832,6 +964,7 @@ impl<T: Trace> Heap<T> {
             generation_offset: generation - slot,
             value_offset: value - slot,
             flags_offset: std::mem::offset_of!(Self, flags_base),
+            len_offset: std::mem::offset_of!(Self, len),
             barrier_mask: OLD | REMEMBERED,
             barrier_value: OLD,
             old_flag: OLD,
@@ -846,6 +979,12 @@ impl<T: Trace> Heap<T> {
     /// The address of the cell flag array (see [`RawLayout`]).
     pub fn raw_flags(&self) -> usize {
         self.flags_base
+    }
+
+    /// The number of slots as published for compiled code (see
+    /// [`RawLayout::len_offset`]).
+    pub fn raw_len(&self) -> usize {
+        self.len
     }
 
     /// Whether `handle` refers to a live cell.
@@ -1285,6 +1424,7 @@ impl<T: Trace> Collection<'_, T> {
             return 0;
         }
         let kind = self.kind;
+        let need = self.heap.stats.live;
         let freed = {
             let heap = &mut *self.heap;
             let old = if heap.generational { OLD } else { 0 };
@@ -1341,9 +1481,20 @@ impl<T: Trace> Collection<'_, T> {
                     }
                 }
                 CollectionKind::Full => {
-                    for (iu, slot) in heap.slots.iter_mut().enumerate() {
-                        let Slot::Occupied { generation, .. } = slot else {
-                            continue;
+                    // The free list is rebuilt from the top of the table
+                    // down, so that allocation takes the lowest free slot
+                    // first and the end of the table empties out (see the
+                    // crate docs).
+                    sw.free.clear();
+                    for (iu, slot) in heap.slots.iter_mut().enumerate().rev() {
+                        let generation = match slot {
+                            Slot::Occupied { generation, .. } => generation,
+                            Slot::Free { generation } => {
+                                if !sw.stress && *generation <= MAX_GENERATION {
+                                    sw.free.push(iu as u32);
+                                }
+                                continue;
+                            }
                         };
                         let f = sw.flags[iu];
                         if f & MARK == 0 {
@@ -1444,6 +1595,7 @@ impl<T: Trace> Collection<'_, T> {
             freed
         };
         self.restore(false);
+        self.heap.after_collection(kind, need);
         freed
     }
 }
@@ -2137,5 +2289,89 @@ mod tests {
         assert_eq!(heap.collection_due(), Some(CollectionKind::Minor));
         heap.set_stress(true);
         assert!(heap.should_collect());
+    }
+
+    /// A peak of cells, dropped: the table gives its tail back after the
+    /// demand estimate decays, and a stale handle into the released part
+    /// never matches a cell allocated there later.
+    #[test]
+    fn table_shrinks_after_a_peak() {
+        let mut heap = Heap::new();
+        let keep: Vec<Handle> = (0..1000).map(|_| node(&mut heap, vec![])).collect();
+        let peak: Vec<Handle> = (0..200_000).map(|_| node(&mut heap, vec![])).collect();
+        let roots = |t: &mut Tracer| keep.iter().for_each(|&h| t.mark(h));
+        // At the peak's collection the table still covers the demand.
+        heap.collect(roots);
+        assert_eq!(heap.slot_count(), 201_000);
+        assert_eq!(heap.stats().table_trims, 0);
+        // The demand halves with each full collection until a cut pays.
+        let mut collections = 0;
+        while heap.slot_count() > TABLE_MIN {
+            heap.collect(roots);
+            collections += 1;
+            assert!(collections < 16, "the table never shrank");
+        }
+        assert!(heap.stats().table_trims >= 1);
+        assert_eq!(heap.stats().slots_released, 201_000 - heap.slot_count());
+        assert_eq!(heap.raw_len(), heap.slot_count());
+        assert_eq!(heap.stats().slots_peak, 201_000);
+        // Released slots: stale handles are past the table, then, once it
+        // grows back, below a newer generation.
+        let stale = peak[150_000];
+        assert!(!heap.contains(stale) && heap.try_get(stale).is_none());
+        let again: Vec<Handle> = (0..200_000).map(|_| node(&mut heap, vec![])).collect();
+        let reused = again
+            .iter()
+            .find(|h| h.index() == stale.index())
+            .expect("the slot is allocated again");
+        assert!(reused.generation() > stale.generation());
+        assert!(!heap.contains(stale) && heap.contains(*reused));
+        for &h in &keep {
+            assert!(heap.contains(h));
+        }
+    }
+
+    /// After a full collection the lowest free slot is allocated first.
+    #[test]
+    fn full_collections_allocate_low_slots_first() {
+        let mut heap = Heap::new();
+        let all: Vec<Handle> = (0..100).map(|_| node(&mut heap, vec![])).collect();
+        let live: Vec<Handle> = all.iter().copied().step_by(3).collect();
+        heap.collect(|t| live.iter().for_each(|&h| t.mark(h)));
+        let next: Vec<u32> = (0..5).map(|_| node(&mut heap, vec![]).index()).collect();
+        assert_eq!(next, [1, 2, 4, 5, 7]);
+    }
+
+    /// A heap that keeps returning to its peak keeps its table.
+    #[test]
+    fn table_keeps_a_recurring_peak() {
+        let mut heap = Heap::new();
+        let keep = node(&mut heap, vec![]);
+        for _ in 0..6 {
+            for _ in 0..100_000 {
+                node(&mut heap, vec![]);
+            }
+            heap.collect(|t| t.mark(keep));
+        }
+        assert_eq!(heap.stats().table_trims, 0);
+        assert_eq!(heap.slot_count(), 100_001);
+    }
+
+    /// [`Heap::shrink_table`] cuts back to the last live cell at once.
+    #[test]
+    fn shrink_table_cuts_to_the_live_cells() {
+        let mut heap = Heap::new();
+        let keep: Vec<Handle> = (0..20_000).map(|_| node(&mut heap, vec![])).collect();
+        for _ in 0..100_000 {
+            node(&mut heap, vec![]);
+        }
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        assert_eq!(heap.slot_count(), 120_000);
+        assert_eq!(heap.occupied_end(), 20_000);
+        assert_eq!(heap.shrink_table(), 100_000);
+        assert_eq!(heap.slot_count(), 20_000);
+        assert!(keep.iter().all(|&h| heap.contains(h)));
+        // Nothing more to give back.
+        assert_eq!(heap.shrink_table(), 0);
     }
 }

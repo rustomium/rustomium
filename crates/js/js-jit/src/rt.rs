@@ -1260,6 +1260,11 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
     if flags != vm.jit_heap_flags() {
         return false;
     }
+    // SAFETY: as above, for the number of cell slots.
+    let len = unsafe { vm_addr.add(l.heap_len).cast::<usize>().read() };
+    if len != vm.jit_heap_len() {
+        return false;
+    }
     let bits = global.to_bits();
     let (index, generation) = (bits as u32 as usize, (bits >> 32) as u32);
     let slot = (base + index * l.stride) as *const u8;
@@ -1400,6 +1405,8 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
 struct Raw<'a> {
     o: &'a ObjLayout,
     base: *const u8,
+    /// The number of cell slots at `base`.
+    len: usize,
 }
 
 impl Raw<'_> {
@@ -1407,30 +1414,34 @@ impl Raw<'_> {
     ///
     /// `ctx` must be the context block of a live [`run`] and `o` the
     /// checked layout of its VM (see [`probe`]); the view must not outlive
-    /// the helper call (the cell array moves when the heap grows).
+    /// the helper call (the cell array moves when the heap grows, and
+    /// shrinks when a collection releases slots).
     unsafe fn new(ctx: *mut Ctx, o: &ObjLayout) -> Raw<'_> {
-        // SAFETY: see the function docs: `heap_base` is the offset of the
-        // cell array's address within the VM.
-        let base = unsafe {
-            (*ctx)
-                .vm
-                .cast::<u8>()
-                .add(o.l.heap_base)
-                .cast::<*const u8>()
-                .read()
+        // SAFETY: see the function docs: `heap_base` and `heap_len` are the
+        // offsets of the cell array's address and length within the VM.
+        let (base, len) = unsafe {
+            let vm = (*ctx).vm.cast::<u8>();
+            (
+                vm.add(o.l.heap_base).cast::<*const u8>().read(),
+                vm.add(o.l.heap_len).cast::<usize>().read(),
+            )
         };
-        Raw { o, base }
+        Raw { o, base, len }
     }
 
     /// The object of handle `(index, generation)` if the handle is live.
     ///
     /// # Safety
     ///
-    /// `index` must be below the number of cells (it is for any handle the
-    /// VM handed out: cells are never removed).
+    /// As for [`Raw::new`] (the view is current).
     unsafe fn object(&self, index: u32, generation: u32) -> Option<*mut u8> {
         let l = &self.o.l;
-        // SAFETY: cell `index` exists (see above); offsets as measured.
+        // Only a stale handle is past the table (a collection may release
+        // free slots at its end).
+        if index as usize >= self.len {
+            return None;
+        }
+        // SAFETY: cell `index` exists (checked above); offsets as measured.
         unsafe {
             let slot = self.base.add(index as usize * l.stride).cast_mut();
             let live = slot.add(l.slot_tag).cast::<u32>().read() == l.slot_occupied

@@ -1014,12 +1014,16 @@ impl Vm {
     /// Releases memory the agent can rebuild on demand: the syntax trees
     /// kept for lazily compiled functions (all of them, or with
     /// `only_unused` those no function was compiled from since the last
-    /// call; see [`oxide_js_bytecode::release_syntax_trees`]) and the
-    /// compiled code cache. Trees are per thread: this also releases those
-    /// of other agents on the same thread.
+    /// call; see [`oxide_js_bytecode::release_syntax_trees`]), the
+    /// compiled code cache and (without `only_unused`) the free slots at
+    /// the end of the cell table, down to the live cells (call it after a
+    /// full collection; see `oxide_js_gc::Heap::shrink_table`). Trees are
+    /// per thread: this also releases those of other agents on the same
+    /// thread.
     pub fn trim_memory(&mut self, only_unused: bool) -> oxide_js_bytecode::ReleasedTrees {
         if !only_unused {
             self.code_cache.trim();
+            self.heap.shrink_table();
         }
         oxide_js_bytecode::release_syntax_trees(only_unused)
     }
