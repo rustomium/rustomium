@@ -367,132 +367,20 @@
   const UNITLESS = new Set(
     'opacity z-index line-height flex flex-grow flex-shrink order font-weight zoom orphans widows column-count fill-opacity'.split(' '),
   );
-  const SHORTHANDS = {
-    margin: ['margin-top', 'margin-right', 'margin-bottom', 'margin-left'],
-    padding: ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
-    inset: ['top', 'right', 'bottom', 'left'],
-  };
-  const LONGHAND_OF = {};
-  for (const s in SHORTHANDS) SHORTHANDS[s].forEach((l, i) => (LONGHAND_OF[l] = [s, i]));
-
   function normName(name) {
     name = String(name);
     return name.startsWith('--') ? name : name.toLowerCase();
   }
-  // Numbers serialize with a leading zero (`.55` → `0.55`, CSSOM
-  // "serialize a CSS component value"); strings and url() are left alone.
-  // Libraries feature-test with it (jQuery's `support.opacity` checks
-  // `/^0.55/` against `style="opacity:.55"`).
-  function canonNumbers(v) {
-    if (v.indexOf('.') < 0) return v;
-    return v.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\([^)]*\))/i)
-      .map((part, i) => (i % 2 ? part : part.replace(/(^|[^\w.#\\-])(-?)\.(\d)/g, '$1$20.$3')))
-      .join('');
-  }
-  // Splits declarations on `;` outside quotes and parentheses.
-  function parseDeclarations(text) {
-    const out = [];
-    let depth = 0, quote = '', start = 0;
-    const push = (end) => {
-      const decl = text.slice(start, end);
-      const colon = decl.indexOf(':');
-      if (colon > 0) {
-        const name = normName(decl.slice(0, colon).trim());
-        let value = decl.slice(colon + 1).trim();
-        let priority = '';
-        const m = /!\s*important\s*$/i.exec(value);
-        if (m) {
-          priority = 'important';
-          value = value.slice(0, m.index).trim();
-        }
-        if (name && value) {
-          if (!name.startsWith('--')) value = canonNumbers(value);
-          const i = out.findIndex((p) => p[0] === name);
-          if (i >= 0) out.splice(i, 1);
-          out.push([name, value, priority]);
-        }
-      }
-    };
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (quote) {
-        if (c === '\\') i++;
-        else if (c === quote) quote = '';
-      } else if (c === '"' || c === "'") quote = c;
-      else if (c === '(') depth++;
-      else if (c === ')') depth = Math.max(0, depth - 1);
-      else if (c === ';' && depth === 0) {
-        push(i);
-        start = i + 1;
-      }
-    }
-    push(text.length);
-    return out;
-  }
-  const serializeDeclarations = (list) =>
-    list.map((p) => `${p[0]}: ${p[1]}${p[2] ? ' !important' : ''};`).join(' ');
-  function boxSide(value, index) {
-    const parts = value.split(/\s+/);
-    if (parts.length === 1) return parts[0];
-    if (parts.length === 2) return parts[index % 2];
-    if (parts.length === 3) return index === 3 ? parts[1] : parts[index];
-    return parts[index] || '';
-  }
-
-  // Inline style backend: the element's `style` attribute.
+  // Inline style backend: the element's `style` attribute, whose
+  // declarations the bindings keep parsed (N.style*: cssom_style.rs). The
+  // class's methods call those natives directly (`el` set).
   function inlineBackend(el) {
-    let cacheText = null, cacheList = [];
-    const list = () => {
-      const t = el.getAttribute('style') || '';
-      if (t !== cacheText) {
-        cacheText = t;
-        cacheList = parseDeclarations(t);
-      }
-      return cacheList;
-    };
-    const write = (l) => {
-      cacheText = serializeDeclarations(l);
-      cacheList = l;
-      el.setAttribute('style', cacheText);
-    };
     return {
       readonly: false,
-      list,
-      text: () => serializeDeclarations(list()),
-      setText: (v) => write(parseDeclarations(String(v))),
-      get(name) {
-        const l = list();
-        const e = l.find((p) => p[0] === name);
-        if (e) return e;
-        const sh = LONGHAND_OF[name];
-        if (sh) {
-          const s = l.find((p) => p[0] === sh[0]);
-          if (s) return [name, boxSide(s[1], sh[1]), s[2]];
-        }
-        return null;
-      },
-      set(name, value, priority) {
-        const l = list().slice();
-        const i = l.findIndex((p) => p[0] === name);
-        // CSSOM setProperty / removeProperty: the style attribute is only
-        // updated when a declaration changed ("updated" / "removed"), so a
-        // repeated write is no DOM mutation (and forces no restyle).
-        const before = l.length;
-        if (value === '') {
-          if (i >= 0) l.splice(i, 1);
-          if (SHORTHANDS[name]) {
-            for (const lh of SHORTHANDS[name]) {
-              const j = l.findIndex((p) => p[0] === lh);
-              if (j >= 0) l.splice(j, 1);
-            }
-          }
-          if (l.length === before) return;
-        } else if (i >= 0) {
-          if (l[i][1] === value && l[i][2] === priority) return;
-          l[i] = [name, value, priority];
-        } else l.push([name, value, priority]);
-        write(l);
-      },
+      el,
+      list: () => N.styleNames(el).map((n) => [n]),
+      text: () => N.styleText(el),
+      setText: (v) => N.styleSetText(el, String(v)),
     };
   }
   // Computed style backend (read-only snapshot refreshed when the DOM or
@@ -554,28 +442,39 @@
       return i < l.length ? l[i][0] : '';
     }
     getPropertyValue(name) {
-      const e = hidden.get(this).get(normName(name));
+      const b = hidden.get(this);
+      if (b.el) return N.styleGet(b.el, `${name}`, false);
+      const e = b.get(normName(name));
       return e ? e[1] : '';
     }
     getPropertyPriority(name) {
-      const e = hidden.get(this).get(normName(name));
+      const b = hidden.get(this);
+      if (b.el) return N.styleGet(b.el, `${name}`, true);
+      const e = b.get(normName(name));
       return e ? e[2] : '';
     }
     setProperty(name, value, priority = '') {
       const b = hidden.get(this);
+      if (b.el) {
+        N.styleSet(b.el, `${name}`, value === null || value === undefined ? '' : String(value), String(priority));
+        return;
+      }
+      // (A read-only declaration: getComputedStyle's.)
       name = normName(name);
       if (value === null || value === undefined) value = '';
       value = String(value).trim();
       priority = String(priority).toLowerCase();
       if (priority !== '' && priority !== 'important') return;
-      if (/[;{}]/.test(value) && !b.readonly) return;
-      if (!b.readonly && !name.startsWith('--')) value = canonNumbers(value);
-      // CSSOM setProperty: unsupported properties and values that do not
-      // parse for the property are ignored (the previous value stays).
-      if (!b.readonly && value !== '' && !N.cssSupports(name, value)) return;
       b.set(name, value, priority);
     }
     removeProperty(name) {
+      const b = hidden.get(this);
+      if (b.el) {
+        name = `${name}`;
+        const old = N.styleGet(b.el, name, false);
+        N.styleSet(b.el, name, '', '');
+        return old;
+      }
       const old = this.getPropertyValue(name);
       hidden.get(this).set(normName(name), '', '');
       return old;
@@ -588,9 +487,15 @@
   }
   function styleAccessor(prop, name) {
     getter(CSSStyleDeclaration.prototype, name, function () {
-      return this.getPropertyValue(prop);
+      const b = hidden.get(this);
+      return b && b.el ? N.styleGet(b.el, prop, false) : this.getPropertyValue(prop);
     }, function (v) {
-      if (typeof v === 'number' && v !== 0 && !UNITLESS.has(prop) && !hidden.get(this).readonly) return;
+      const b = hidden.get(this);
+      if (typeof v === 'number' && v !== 0 && !UNITLESS.has(prop) && !(b && b.readonly)) return;
+      if (b && b.el) {
+        N.styleSet(b.el, prop, v === null || v === undefined ? '' : String(v), '');
+        return;
+      }
       this.setProperty(prop, v);
     });
   }

@@ -29,6 +29,7 @@ pub mod compat;
 pub mod compression;
 pub mod cookies;
 pub mod crypto;
+pub mod cssom_style;
 pub mod dom;
 pub mod editing;
 pub mod fonts;
@@ -137,6 +138,7 @@ fn install_with(
         websockets: std::cell::RefCell::new(Default::default()),
         webrtc: std::cell::RefCell::new(Default::default()),
         webaudio: std::cell::RefCell::new(Default::default()),
+        inline_styles: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));
