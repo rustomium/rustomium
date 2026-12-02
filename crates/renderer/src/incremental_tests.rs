@@ -699,3 +699,107 @@ fn transitions_starting_and_ending_restyle_only_their_elements() {
     });
     assert!(reports.is_empty(), "{reports:#?}");
 }
+
+/// What the passes over a layout that look for a few boxes found (the
+/// scroll containers with their offsets, the size containers, the image
+/// URLs), and the layout itself.
+fn found(engine: &mut Engine, dom: &Dom, document: NodeId) -> String {
+    let tree = engine.ensure_layout(dom, document);
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    let scrollers: Vec<String> = rustomium_layout::scroll_containers(tree)
+        .iter()
+        .map(|c| format!("{:?} {:?} {:?}", c.node, c.offset, c.max))
+        .collect();
+    let mut containers: Vec<String> = rustomium_layout::container_sizes(tree)
+        .iter()
+        .map(|(n, s)| format!("{n:?} {s:?}"))
+        .collect();
+    containers.sort();
+    let images = rustomium_paint::css_image_urls(tree);
+    format!(
+        "scrollers {scrollers:?}\ncontainers {containers:?}\nimages {images:?}\n{}",
+        tree.dump(dom)
+    )
+}
+
+#[test]
+fn passes_over_a_relayout_find_what_changes_add_and_remove() {
+    // Passes that look for transformed, sticky, scrolled, container and
+    // image boxes skip the subtrees whose (kept) child lists remember
+    // none: a change that adds or removes one, deep inside otherwise
+    // unchanged subtrees, must be seen.
+    let reports = verified(|| {
+        let mut sections = String::new();
+        for i in 0..6 {
+            sections.push_str(&format!(
+                "<section id=s{i}><div class=box><p>Paragraph {i} <span id=sp{i}>span</span></p><div id=d{i} class=inner><div id=e{i} class=leaf>leaf {i}</div></div></div></section>"
+            ));
+        }
+        let mut p = Page::new(&format!(
+            "<!doctype html><style>
+               body {{ margin: 0 }} .box {{ padding: 2px }} .leaf {{ height: 30px }}
+               .t {{ transform: translate(7px, 3px) rotate(10deg) }}
+               .t2 {{ transform: scale(2) }}
+               .st {{ position: sticky; top: 5px }}
+               .sc {{ overflow: auto; height: 20px }}
+               .cq {{ container-type: inline-size }}
+               @container (min-width: 100px) {{ .leaf {{ padding-left: 9px }} }}
+               .bg {{ background-image: url(a.png) }} .mask {{ mask-image: url(m.png) }}
+               #tall {{ height: 2000px }}
+             </style>{sections}<div id=tall></div>"
+        ));
+        let compare = |p: &mut Page, what: &str| {
+            // (`check` compares with an engine that scrolled nothing.)
+            if p.engine.element_scroll.is_empty() {
+                p.check(what);
+            }
+            let kept = found(&mut p.engine, &p.dom, p.document);
+            let mut fresh = Engine::new(p.fonts.clone(), p.engine.viewport);
+            fresh.scroll = p.engine.scroll;
+            fresh.element_scroll.clone_from(&p.engine.element_scroll);
+            let full = found(&mut fresh, &p.dom, p.document);
+            assert_eq!(kept, full, "{what}");
+        };
+        compare(&mut p, "plain");
+        // Each kind appears deep in one section, changes, moves to
+        // another section and goes away.
+        for (class, other) in [
+            ("t", "t2"),
+            ("st", "st t"),
+            ("sc", "sc bg"),
+            ("cq", "cq sc"),
+            ("bg", "mask"),
+            ("t st sc cq bg", "leaf"),
+        ] {
+            let (d1, d4, e2) = (p.id("d1"), p.id("d4"), p.id("e2"));
+            p.dom.set_attribute(d1, "class", &format!("inner {class}"));
+            compare(&mut p, &format!("{class} added"));
+            p.dom.set_attribute(d1, "class", &format!("inner {other}"));
+            compare(&mut p, &format!("{class} changed to {other}"));
+            p.dom.set_attribute(d4, "class", &format!("inner {class}"));
+            p.dom.set_attribute(e2, "class", &format!("leaf {class}"));
+            compare(&mut p, &format!("{class} added elsewhere"));
+            // Scrolled: the page, and the boxes if they scroll.
+            p.engine.scroll = (0.0, 40.0);
+            p.engine
+                .scroll_element_to(&p.dom, p.document, d4, 0.0, 12.0);
+            compare(&mut p, &format!("{class} scrolled"));
+            p.dom.set_attribute(d1, "class", "inner");
+            compare(&mut p, &format!("{class} removed"));
+            p.dom.set_attribute(d4, "class", "inner");
+            p.dom.set_attribute(e2, "class", "leaf");
+            p.engine.scroll = (0.0, 0.0);
+            compare(&mut p, &format!("{class} removed everywhere"));
+            // (The engine forgets the offsets of boxes that are gone with
+            // the next scroll; here by hand.)
+            p.engine.scroll_element_to(&p.dom, p.document, d4, 0.0, 0.0);
+            p.engine.element_scroll.clear();
+            // A text edit elsewhere: everything else is kept.
+            let t = p.text_of("sp5");
+            p.dom.replace_data(t, 0, 1, "S");
+            compare(&mut p, &format!("{class}: text edit"));
+            p.dom.replace_data(t, 0, 1, "s");
+        }
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}

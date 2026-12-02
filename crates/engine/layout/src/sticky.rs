@@ -162,8 +162,14 @@ pub fn apply_sticky_offsets(tree: &mut FragmentTree, scroll: Point) -> StickyPas
     pass
 }
 
-fn find(children: &[Fragment], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>, depth: usize) {
-    if depth > MAX_DEPTH {
+fn find(
+    children: &crate::FragmentList,
+    path: &mut Vec<usize>,
+    out: &mut Vec<Vec<usize>>,
+    depth: usize,
+) {
+    // (Most layouts have no sticky box, and most subtrees of the others.)
+    if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::STICKY) {
         return;
     }
     for (i, c) in children.iter().enumerate() {
@@ -173,7 +179,9 @@ fn find(children: &[Fragment], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>,
         {
             out.push(path.clone());
         }
-        find(c.children(), path, out, depth + 1);
+        if let Some(list) = c.child_list() {
+            find(list, path, out, depth + 1);
+        }
         path.pop();
     }
 }

@@ -264,6 +264,7 @@ pub(crate) fn assign(f: &mut BoxFragment) {
     // boxes whose matrix differs are updated (see `update_fragments`).
     crate::update_fragments(
         f,
+        Some(crate::FragmentKinds::TRANSFORMED),
         &mut |f: &Fragment| {
             let Fragment::Box(b) = f else { return None };
             if b.kind == BoxFragmentKind::Inline || b.kind == BoxFragmentKind::Viewport {

@@ -1,0 +1,143 @@
+//! What child lists remember about their subtrees
+//! ([`rustomium_layout::FragmentList::kinds`]) and the passes that rely
+//! on it.
+
+use std::collections::HashMap;
+
+use rustomium_dom::{Dom, NodeId};
+use rustomium_layout::testing::SimpleStyler;
+use rustomium_layout::{
+    Fragment, FragmentKinds, FragmentTree, Point, Size, apply_fixed_offsets, apply_scroll_offsets,
+    apply_sticky_offsets, container_sizes, layout, scroll_containers,
+};
+use rustomium_text::FontContext;
+
+fn run(html: &str, css: &str) -> (Dom, FragmentTree) {
+    let (dom, doc) = Dom::parse_html(html, Default::default());
+    let styles = SimpleStyler::new(&dom, doc, css);
+    let mut fonts = FontContext::bundled_only();
+    let tree = layout(&dom, doc, &styles, &mut fonts, Size::new(800.0, 600.0));
+    (dom, tree)
+}
+
+fn node(dom: &Dom, id: &str) -> NodeId {
+    dom.all_nodes()
+        .find(|&n| dom.get_attribute(n, "id") == Some(id))
+        .unwrap_or_else(|| panic!("no element #{id}"))
+}
+
+/// The child list of the first box of `node`.
+fn list_of(tree: &FragmentTree, node: NodeId) -> &rustomium_layout::FragmentList {
+    fn find(f: &Fragment, node: NodeId) -> Option<&rustomium_layout::FragmentList> {
+        if let Fragment::Box(b) = f
+            && b.node == Some(node)
+        {
+            return Some(&b.children);
+        }
+        f.children().iter().find_map(|c| find(c, node))
+    }
+    tree.root
+        .children
+        .iter()
+        .find_map(|c| find(c, node))
+        .expect("a box")
+}
+
+const CSS: &str = "body { margin: 0 } div { display: block }
+    #st { position: sticky; top: 0; height: 10px }
+    #sc { overflow: auto; height: 50px } #long { height: 300px }
+    #tr { transform: translate(5px, 5px); height: 10px }
+    #cq { container-type: inline-size }
+    #bg { background-image: url(a.png); height: 10px }
+    #fix { position: fixed; top: 3px; height: 5px; width: 5px }
+    #tall { height: 3000px }";
+
+const HTML: &str = r#"<div id=plain><div id=p1><span>text</span></div></div>
+    <div id=a><div id=st></div><div id=a2>x</div></div>
+    <div id=b><div id=sc><div id=long></div></div></div>
+    <div id=c><div id=c2><div id=tr></div></div></div>
+    <div id=d><div id=cq><div id=bg></div></div></div>
+    <div id=fix></div><div id=tall></div>"#;
+
+#[test]
+fn lists_know_the_kinds_below_them() {
+    let (dom, tree) = run(HTML, CSS);
+    let kinds = |id: &str| list_of(&tree, node(&dom, id)).kinds();
+    let has = |id: &str, k: FragmentKinds| list_of(&tree, node(&dom, id)).has(k);
+    assert_eq!(kinds("plain"), FragmentKinds::NONE);
+    assert_eq!(kinds("a"), FragmentKinds::STICKY);
+    assert_eq!(kinds("b"), FragmentKinds::SCROLLS);
+    assert_eq!(kinds("sc"), FragmentKinds::NONE);
+    assert!(has("a", FragmentKinds::STICKY));
+    assert!(!has("a", FragmentKinds::SCROLLS));
+    assert!(!has("a2", FragmentKinds::ALL));
+    // (The test styler knows no transforms, containers or images: the
+    // renderer's incremental tests cover those kinds.)
+    assert_eq!(kinds("c"), FragmentKinds::NONE);
+    let both = FragmentKinds::STICKY.union(FragmentKinds::SCROLLS);
+    assert_eq!(tree.root.children.kinds(), both);
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    // The passes find their boxes.
+    assert_eq!(scroll_containers(&tree).len(), 1);
+    assert!(container_sizes(&tree).is_empty());
+}
+
+#[test]
+fn lists_forget_when_they_change() {
+    let (dom, mut tree) = run(HTML, CSS);
+    let both = FragmentKinds::STICKY.union(FragmentKinds::SCROLLS);
+    assert_eq!(tree.root.children.kinds(), both);
+    let (st, sc, long, fix) = (
+        node(&dom, "st"),
+        node(&dom, "sc"),
+        node(&dom, "long"),
+        node(&dom, "fix"),
+    );
+    let top = |tree: &FragmentTree, n: NodeId| tree.bounding_box(n).expect("a box").y;
+    // Scrolling a box moves its contents; the lists above know again
+    // afterwards (and the same boxes are found by the next passes).
+    let offsets = HashMap::from([(sc, (0.0, 120.0))]);
+    assert!(apply_scroll_offsets(&mut tree, &offsets));
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    assert_eq!(top(&tree, long), top(&tree, sc) - 120.0);
+    assert_eq!(scroll_containers(&tree)[0].offset, (0.0, 120.0));
+    assert!(!apply_scroll_offsets(&mut tree, &offsets));
+    // Back: found through the offset it holds.
+    assert!(apply_scroll_offsets(&mut tree, &HashMap::new()));
+    assert_eq!(top(&tree, long), top(&tree, sc));
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    // The document scrolls: the sticky and the fixed box move, and back.
+    let unstuck = top(&tree, st);
+    for y in [700.0, 40.0, 0.0] {
+        apply_fixed_offsets(&mut tree, Point::new(0.0, y));
+        let pass = apply_sticky_offsets(&mut tree, Point::new(0.0, y));
+        assert!(pass.any);
+        assert_eq!(tree.stale_fragment_kinds(), None);
+        assert_eq!(top(&tree, fix), y + 3.0);
+        // (It sticks within its parent, a line higher than the box.)
+        assert_eq!(top(&tree, st) > unstuck, y > 0.0);
+    }
+    assert_eq!(tree.root.children.kinds(), both);
+    // A copy shares the lists and what they know; changing one leaves
+    // the other alone.
+    let copy = tree.clone();
+    assert!(apply_scroll_offsets(&mut tree, &offsets));
+    assert_eq!(copy.stale_fragment_kinds(), None);
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    assert_eq!(scroll_containers(&copy)[0].offset, (0.0, 0.0));
+    assert_eq!(scroll_containers(&tree)[0].offset, (0.0, 120.0));
+}
+
+#[test]
+fn documents_without_such_boxes_are_not_walked() {
+    let (_dom, mut tree) = run(
+        "<div><p>one</p><p>two <b>bold</b></p></div>",
+        "body { margin: 0 }",
+    );
+    assert_eq!(tree.root.children.kinds(), FragmentKinds::NONE);
+    assert!(!apply_sticky_offsets(&mut tree, Point::new(0.0, 10.0)).any);
+    assert!(!apply_scroll_offsets(&mut tree, &HashMap::new()));
+    assert!(scroll_containers(&tree).is_empty());
+    assert!(container_sizes(&tree).is_empty());
+    assert_eq!(tree.stale_fragment_kinds(), None);
+}

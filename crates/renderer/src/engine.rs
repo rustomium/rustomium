@@ -822,6 +822,14 @@ impl Engine {
                 }
             }
         }
+        if verify_layouts()
+            && let Some(tree) = &self.layout
+        {
+            // The passes above (and those of layout) skip the subtrees
+            // whose child lists remember no box of the kind they look for.
+            self.check
+                .report_layout(dom, "the fragment kinds", tree.stale_fragment_kinds());
+        }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
 

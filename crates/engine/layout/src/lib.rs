@@ -92,9 +92,9 @@ pub use compare::first_difference;
 pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
-    AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentList,
-    FragmentTree, HitTestResult, LegendGap, LineFragment, PositionedGlyph, TextFragment,
-    TextOffsets, TextRun,
+    AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
+    FragmentList, FragmentTree, HitTestResult, LegendGap, LineFragment, PositionedGlyph,
+    TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, LayoutCache};
@@ -405,6 +405,7 @@ pub type RestyleLookup<'a> = dyn FnMut(NodeId, Option<PseudoElement>, bool, &Arc
 pub fn restyle_fragments(tree: &mut FragmentTree, dom: &Dom, lookup: &mut RestyleLookup<'_>) {
     update_fragments(
         &mut tree.root,
+        None,
         &mut |f: &Fragment| match f {
             Fragment::Box(b) => {
                 let n = b.node?;
@@ -447,8 +448,12 @@ pub fn restyle_fragments(tree: &mut FragmentTree, dom: &Dom, lookup: &mut Restyl
 /// whole tree without modifying it; then only the child lists on the paths
 /// to updated fragments are made mutable, so lists shared with kept
 /// layouts (see [`FragmentList`]) are copied only where something changes.
+///
+/// With `kinds`, `compute` only has values for fragments of those kinds:
+/// subtrees without them are not scanned (see [`FragmentList::kinds`]).
 pub(crate) fn update_fragments<T>(
     root: &mut BoxFragment,
+    kinds: Option<FragmentKinds>,
     compute: &mut dyn FnMut(&Fragment) -> Option<T>,
     apply: &mut dyn FnMut(&mut Fragment, T),
 ) {
@@ -463,6 +468,7 @@ pub(crate) fn update_fragments<T>(
     fn scan<T>(
         f: &Fragment,
         depth: usize,
+        kinds: Option<FragmentKinds>,
         compute: &mut dyn FnMut(&Fragment) -> Option<T>,
         plan: &mut Plan<T>,
     ) -> bool {
@@ -472,9 +478,9 @@ pub(crate) fn update_fragments<T>(
         plan.value.push(v);
         plan.any.push(false);
         plan.size.push(1);
-        if depth <= LIMIT {
+        if depth <= LIMIT && kinds.is_none_or(|k| f.subtree_has(k)) {
             for c in f.children() {
-                any |= scan(c, depth + 1, compute, plan);
+                any |= scan(c, depth + 1, kinds, compute, plan);
             }
         }
         plan.any[i] = any;
@@ -482,6 +488,10 @@ pub(crate) fn update_fragments<T>(
         any
     }
     fn children_at<T>(f: &Fragment, i: usize, plan: &Plan<T>) -> Vec<usize> {
+        // The children were not scanned (nothing to find below).
+        if plan.size[i] == 1 {
+            return Vec::new();
+        }
         let mut j = i + 1;
         let mut out = Vec::with_capacity(f.children().len());
         for _ in f.children() {
@@ -531,10 +541,13 @@ pub(crate) fn update_fragments<T>(
         any: Vec::new(),
         size: Vec::new(),
     };
+    if kinds.is_some_and(|k| !root.children.has(k)) {
+        return;
+    }
     let mut at = Vec::with_capacity(root.children.len());
     for c in &root.children {
         at.push(plan.value.len());
-        scan(c, 1, compute, &mut plan);
+        scan(c, 1, kinds, compute, &mut plan);
     }
     update_list(&mut root.children, &at, 1, &mut plan, apply);
 }
@@ -550,8 +563,10 @@ pub fn container_sizes(tree: &FragmentTree) -> std::collections::HashMap<NodeId,
         match f {
             Fragment::Box(b) => visit_box(b, out, depth),
             Fragment::Line(l) => {
-                for c in &l.children {
-                    visit(c, out, depth + 1);
+                if l.children.has(FragmentKinds::CONTAINER) {
+                    for c in &l.children {
+                        visit(c, out, depth + 1);
+                    }
                 }
             }
             Fragment::Text(_) => {}
@@ -579,8 +594,10 @@ pub fn container_sizes(tree: &FragmentTree) -> std::collections::HashMap<NodeId,
             };
             out.entry(n).or_insert((c.width.max(0.0), h));
         }
-        for c in &b.children {
-            visit(c, out, depth + 1);
+        if b.children.has(FragmentKinds::CONTAINER) {
+            for c in &b.children {
+                visit(c, out, depth + 1);
+            }
         }
     }
     let mut out = std::collections::HashMap::new();

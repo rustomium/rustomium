@@ -145,13 +145,14 @@ pub fn apply_scroll_offsets(
 }
 
 fn find(
-    children: &[Fragment],
+    children: &crate::FragmentList,
     offsets: &HashMap<NodeId, (f32, f32)>,
     path: &mut Vec<usize>,
     out: &mut Vec<(Vec<usize>, Point)>,
     depth: usize,
 ) {
-    if depth > MAX_DEPTH {
+    // Only scroll containers and boxes holding an offset can change.
+    if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::SCROLLS) {
         return;
     }
     for (i, c) in children.iter().enumerate() {
@@ -162,7 +163,9 @@ fn find(
                 out.push((path.clone(), to));
             }
         }
-        find(c.children(), offsets, path, out, depth + 1);
+        if let Some(list) = c.child_list() {
+            find(list, offsets, path, out, depth + 1);
+        }
         path.pop();
     }
 }
@@ -174,8 +177,13 @@ pub fn scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
     out
 }
 
-fn collect(children: &[Fragment], origin: Point, out: &mut Vec<ScrollContainer>, depth: usize) {
-    if depth > MAX_DEPTH {
+fn collect(
+    children: &crate::FragmentList,
+    origin: Point,
+    out: &mut Vec<ScrollContainer>,
+    depth: usize,
+) {
+    if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::SCROLLS) {
         return;
     }
     for c in children {
@@ -193,6 +201,8 @@ fn collect(children: &[Fragment], origin: Point, out: &mut Vec<ScrollContainer>,
                 user: (user(b.style.overflow_x), user(b.style.overflow_y)),
             });
         }
-        collect(c.children(), abs.origin(), out, depth + 1);
+        if let Some(list) = c.child_list() {
+            collect(list, abs.origin(), out, depth + 1);
+        }
     }
 }

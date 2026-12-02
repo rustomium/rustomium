@@ -1045,7 +1045,13 @@ pub(crate) fn paint_canvas(
 pub fn css_image_urls(tree: &FragmentTree) -> Vec<std::sync::Arc<str>> {
     let mut out: Vec<std::sync::Arc<str>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<&Fragment> = tree.root.children.iter().collect();
+    // Only the subtrees with boxes that have background or mask images.
+    let kinds = rustomium_layout::FragmentKinds::IMAGES;
+    let mut stack: Vec<&Fragment> = if tree.root.children.has(kinds) {
+        tree.root.children.iter().collect()
+    } else {
+        Vec::new()
+    };
     while let Some(f) = stack.pop() {
         if let Fragment::Box(b) = f {
             let bg = &b.style.backgrounds;
@@ -1064,7 +1070,9 @@ pub fn css_image_urls(tree: &FragmentTree) -> Vec<std::sync::Arc<str>> {
                 }
             }
         }
-        stack.extend(f.children().iter().rev());
+        if f.subtree_has(kinds) {
+            stack.extend(f.children().iter().rev());
+        }
     }
     out
 }

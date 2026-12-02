@@ -323,8 +323,128 @@ impl TextOffsets {
 /// unchanged subtrees with the fragment trees built from them, so cloning a
 /// fragment is cheap; mutable access (`DerefMut`) copies the list first if
 /// it is shared (one level: the children's own lists stay shared).
+///
+/// A list also remembers which kinds of fragments its subtrees hold
+/// ([`FragmentList::kinds`]), so that the passes over a new layout that
+/// look for a few boxes (transformed, sticky, scroll containers, size
+/// containers, boxes with images) skip the rest: a relayout shares most
+/// lists with the previous one, and what they remember with them.
 #[derive(Clone, Default)]
-pub struct FragmentList(Arc<Vec<Fragment>>);
+pub struct FragmentList(Arc<ListInner>);
+
+#[derive(Default)]
+struct ListInner {
+    items: Vec<Fragment>,
+    /// [`FragmentKinds`] of the subtrees with [`KINDS_KNOWN`] set, or 0:
+    /// not computed since the list last changed.
+    kinds: std::sync::atomic::AtomicU8,
+}
+
+impl Clone for ListInner {
+    fn clone(&self) -> Self {
+        // (Cloned to be changed: see `deref_mut`.)
+        ListInner {
+            items: self.items.clone(),
+            kinds: std::sync::atomic::AtomicU8::new(0),
+        }
+    }
+}
+
+/// Set in [`ListInner::kinds`] when the other bits are valid.
+const KINDS_KNOWN: u8 = 0x80;
+
+/// How many lists below the one asked [`FragmentList::kinds`] looks into
+/// (deeper than layout nests fragments).
+const KINDS_DEPTH: usize = crate::box_tree::MAX_DEPTH * 8;
+
+/// Which kinds of fragments a subtree holds (a set; see
+/// [`FragmentList::kinds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FragmentKinds(u8);
+
+impl FragmentKinds {
+    /// Nothing of note.
+    pub const NONE: FragmentKinds = FragmentKinds(0);
+    /// Boxes with a transform in their style or a matrix assigned.
+    pub const TRANSFORMED: FragmentKinds = FragmentKinds(1);
+    /// `position: sticky` boxes (or boxes holding a sticky offset).
+    pub const STICKY: FragmentKinds = FragmentKinds(2);
+    /// Scroll containers (or boxes holding a scroll offset).
+    pub const SCROLLS: FragmentKinds = FragmentKinds(4);
+    /// Size containers (`container-type`).
+    pub const CONTAINER: FragmentKinds = FragmentKinds(8);
+    /// Boxes with background or mask images.
+    pub const IMAGES: FragmentKinds = FragmentKinds(16);
+    /// Everything (what is assumed of subtrees too deep to look into).
+    pub const ALL: FragmentKinds = FragmentKinds(31);
+
+    /// Whether the sets have a kind in common.
+    pub fn intersects(self, other: FragmentKinds) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Both sets.
+    #[must_use]
+    pub fn union(self, other: FragmentKinds) -> FragmentKinds {
+        FragmentKinds(self.0 | other.0)
+    }
+}
+
+impl BoxFragment {
+    /// The kinds of this box alone (not of its descendants).
+    fn own_kinds(&self) -> FragmentKinds {
+        let mut k = FragmentKinds::NONE;
+        if self.transform.is_some() || self.style.transforms.is_transformed() {
+            k = k.union(FragmentKinds::TRANSFORMED);
+        }
+        if self.sticky.is_some()
+            || self.style.position == rustomium_style::computed::Position::Sticky
+        {
+            k = k.union(FragmentKinds::STICKY);
+        }
+        if self.scroll_offset != Point::ZERO || crate::scroll::is_scroll_container(self) {
+            k = k.union(FragmentKinds::SCROLLS);
+        }
+        if self.style.container.ty.is_container() {
+            k = k.union(FragmentKinds::CONTAINER);
+        }
+        let bg = &self.style.backgrounds;
+        if !bg.background.is_none() || !bg.mask.layers.is_none() {
+            k = k.union(FragmentKinds::IMAGES);
+        }
+        k
+    }
+}
+
+impl Fragment {
+    /// The kinds of the fragment and of its descendants, and whether
+    /// every descendant was looked at (see [`FragmentList::kinds_at`]).
+    fn kinds_at(&self, depth: usize) -> (FragmentKinds, bool) {
+        match self {
+            Fragment::Box(b) => {
+                let (k, exact) = b.children.kinds_at(depth + 1);
+                (b.own_kinds().union(k), exact)
+            }
+            Fragment::Line(l) => l.children.kinds_at(depth + 1),
+            Fragment::Text(_) => (FragmentKinds::NONE, true),
+        }
+    }
+
+    /// The child list of a box or line fragment.
+    pub fn child_list(&self) -> Option<&FragmentList> {
+        match self {
+            Fragment::Box(b) => Some(&b.children),
+            Fragment::Line(l) => Some(&l.children),
+            Fragment::Text(_) => None,
+        }
+    }
+
+    /// Whether a pass looking for `kinds` has anything to find below this
+    /// fragment (see [`FragmentList::kinds`]).
+    pub fn subtree_has(&self, kinds: FragmentKinds) -> bool {
+        self.child_list().is_some_and(|l| l.has(kinds))
+    }
+}
 
 impl FragmentList {
     /// An empty list.
@@ -336,36 +456,138 @@ impl FragmentList {
     pub fn ptr_eq(a: &FragmentList, b: &FragmentList) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+
+    /// The kinds of fragments in the list and below it. Computed on the
+    /// first call after the list changed (any mutable access forgets it:
+    /// reaching a fragment mutably goes through the lists above it, so
+    /// those forget too), from what the lists below remember.
+    pub fn kinds(&self) -> FragmentKinds {
+        self.kinds_at(0).0
+    }
+
+    /// Whether the list or the lists below hold a fragment of one of
+    /// `kinds`.
+    pub fn has(&self, kinds: FragmentKinds) -> bool {
+        self.kinds().intersects(kinds)
+    }
+
+    /// [`FragmentList::kinds`] for a list `depth` lists below the one
+    /// asked, and whether the answer is exact: lists deeper than layout
+    /// builds are not looked into (they count as holding every kind), and
+    /// the lists above them remember nothing.
+    fn kinds_at(&self, depth: usize) -> (FragmentKinds, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let known = self.0.kinds.load(Relaxed);
+        if known & KINDS_KNOWN != 0 {
+            return (FragmentKinds(known & !KINDS_KNOWN), true);
+        }
+        if self.0.items.is_empty() {
+            return (FragmentKinds::NONE, true);
+        }
+        if depth > KINDS_DEPTH {
+            return (FragmentKinds::ALL, false);
+        }
+        let mut k = FragmentKinds::NONE;
+        let mut exact = true;
+        for f in &self.0.items {
+            let (fk, fe) = f.kinds_at(depth);
+            k = k.union(fk);
+            exact &= fe;
+        }
+        if exact {
+            self.0.kinds.store(k.0 | KINDS_KNOWN, Relaxed);
+        }
+        (k, exact)
+    }
+
+    /// What [`FragmentList::kinds`] computes, without what the lists
+    /// remember: for checking that they remember the right thing.
+    fn kinds_uncached(&self, depth: usize) -> FragmentKinds {
+        let mut k = FragmentKinds::NONE;
+        // (A list that remembers was computed no deeper than this.)
+        if depth > KINDS_DEPTH + 1 {
+            return k;
+        }
+        for f in &self.0.items {
+            k = k.union(match f {
+                Fragment::Box(b) => b.own_kinds().union(b.children.kinds_uncached(depth + 1)),
+                Fragment::Line(l) => l.children.kinds_uncached(depth + 1),
+                Fragment::Text(_) => FragmentKinds::NONE,
+            });
+        }
+        k
+    }
+
+    /// The first list at or below this one that remembers kinds other
+    /// than what its fragments are now (a description), if any.
+    fn stale_kinds(&self, depth: usize) -> Option<String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if depth > KINDS_DEPTH * 2 {
+            return None;
+        }
+        let known = self.0.kinds.load(Relaxed);
+        if known & KINDS_KNOWN != 0 {
+            let now = self.kinds_uncached(0);
+            if FragmentKinds(known & !KINDS_KNOWN) != now {
+                return Some(format!(
+                    "a list of {} fragments at depth {depth} remembers kinds {:#x}, its fragments have {:#x}",
+                    self.0.items.len(),
+                    known & !KINDS_KNOWN,
+                    now.0
+                ));
+            }
+        }
+        self.0
+            .items
+            .iter()
+            .filter_map(Fragment::child_list)
+            .find_map(|l| l.stale_kinds(depth + 1))
+    }
+}
+
+impl FragmentTree {
+    /// Checks what the child lists remember about their subtrees
+    /// ([`FragmentList::kinds`]) against the fragments: a description of
+    /// the first list that is wrong (a fragment was changed without its
+    /// list knowing), or `None`. For tests and layout verification.
+    pub fn stale_fragment_kinds(&self) -> Option<String> {
+        self.root.children.stale_kinds(0)
+    }
 }
 
 impl std::fmt::Debug for FragmentList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.0.items.fmt(f)
     }
 }
 
 impl std::ops::Deref for FragmentList {
     type Target = Vec<Fragment>;
     fn deref(&self) -> &Vec<Fragment> {
-        &self.0
+        &self.0.items
     }
 }
 
 impl std::ops::DerefMut for FragmentList {
     fn deref_mut(&mut self) -> &mut Vec<Fragment> {
-        Arc::make_mut(&mut self.0)
+        let inner = Arc::make_mut(&mut self.0);
+        *inner.kinds.get_mut() = 0;
+        &mut inner.items
     }
 }
 
 impl From<Vec<Fragment>> for FragmentList {
     fn from(v: Vec<Fragment>) -> Self {
-        FragmentList(Arc::new(v))
+        FragmentList(Arc::new(ListInner {
+            items: v,
+            kinds: std::sync::atomic::AtomicU8::new(0),
+        }))
     }
 }
 
 impl FromIterator<Fragment> for FragmentList {
     fn from_iter<I: IntoIterator<Item = Fragment>>(iter: I) -> Self {
-        FragmentList(Arc::new(iter.into_iter().collect()))
+        FragmentList::from(iter.into_iter().collect::<Vec<Fragment>>())
     }
 }
 
@@ -373,7 +595,7 @@ impl<'a> IntoIterator for &'a FragmentList {
     type Item = &'a Fragment;
     type IntoIter = std::slice::Iter<'a, Fragment>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.0.items.iter()
     }
 }
 
@@ -381,7 +603,8 @@ impl<'a> IntoIterator for &'a mut FragmentList {
     type Item = &'a mut Fragment;
     type IntoIter = std::slice::IterMut<'a, Fragment>;
     fn into_iter(self) -> Self::IntoIter {
-        Arc::make_mut(&mut self.0).iter_mut()
+        use std::ops::DerefMut;
+        self.deref_mut().iter_mut()
     }
 }
 
