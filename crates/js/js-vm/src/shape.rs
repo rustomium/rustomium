@@ -201,6 +201,10 @@ struct Shape {
     /// per accessor (see [`PropertyMap`]).
     nslots: u32,
     transitions: HashMap<(PropertyKey, u8), ShapeId>,
+    /// The first transition made from this shape (most shapes have one),
+    /// found by key identity without hashing the key (see
+    /// [`Shapes::cached_transition`]).
+    first: Option<(PropertyKey, u8, ShapeId)>,
     /// The enumerable string keys, in order, as values (see
     /// [`Shapes::enum_keys`]), made on first use.
     /// Whether any key is a symbol, with them.
@@ -318,6 +322,7 @@ impl Default for Shapes {
                 len: 0,
                 nslots: 0,
                 transitions: HashMap::default(),
+                first: None,
                 enum_keys: Default::default(),
             }],
             chains: vec![Chain::default()],
@@ -406,11 +411,30 @@ impl Shapes {
         r
     }
 
-    fn transition(&mut self, from: ShapeId, key: &PropertyKey, a: u8) -> ShapeId {
-        if let Some(&s) = self.shapes[from as usize]
-            .transitions
-            .get(&(key.clone(), a))
+    /// The transition from `from` by `key` and `a`, if it exists.
+    #[inline]
+    fn cached_transition(&self, from: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
+        let sh = self.shapes.get(from as usize)?;
+        if let Some((k, fa, to)) = &sh.first
+            && *fa == a
+            && match (k, key) {
+                // Names of one script are one string: no hashing, no
+                // reading of the strings.
+                (PropertyKey::String(x), PropertyKey::String(y)) => x.ptr_eq(y),
+                (PropertyKey::String(_), _) => false,
+                _ => k == key,
+            }
         {
+            return Some(*to);
+        }
+        if sh.transitions.is_empty() {
+            return None;
+        }
+        sh.transitions.get(&(key.clone(), a)).copied()
+    }
+
+    fn transition(&mut self, from: ShapeId, key: &PropertyKey, a: u8) -> ShapeId {
+        if let Some(s) = self.cached_transition(from, key, a) {
             return s;
         }
         let (chain, len, nslots) = {
@@ -441,22 +465,21 @@ impl Shapes {
             len: len + 1,
             nslots: nslots + slot_words(a),
             transitions: HashMap::default(),
+            first: None,
             enum_keys: Default::default(),
         });
-        self.shapes[from as usize]
-            .transitions
-            .insert((key.clone(), a), id);
+        let base = &mut self.shapes[from as usize];
+        if base.first.is_none() {
+            base.first = Some((key.clone(), a, id));
+        }
+        base.transitions.insert((key.clone(), a), id);
         id
     }
 
     /// The shape reached from `from` by adding `key` with attributes `a`,
     /// if that transition exists.
     pub fn lookup_transition(&self, from: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
-        self.shapes
-            .get(from as usize)?
-            .transitions
-            .get(&(key.clone(), a))
-            .copied()
+        self.cached_transition(from, key, a)
     }
 
     /// The shape reached from `from` by adding `key` with attributes `a`
@@ -475,6 +498,7 @@ impl Shapes {
             len: base.len,
             nslots: base.nslots,
             transitions: HashMap::default(),
+            first: None,
             enum_keys: Default::default(),
         };
         self.shapes.push(sh);
