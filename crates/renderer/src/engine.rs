@@ -1318,7 +1318,6 @@ impl Engine {
             if self.box_tree_inputs.borrow_mut().update(
                 self.layout_generation,
                 self.viewport,
-                &widgets,
                 &self.frame_docs,
             ) {
                 cache.rebuild_box_tree();

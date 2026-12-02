@@ -6,17 +6,22 @@
 //! layout crate finds them in the DOM's change log, compares the computed
 //! values with the ones the kept boxes were built with, and asks again for
 //! the natural sizes of the replaced elements it knows. What it cannot see
-//! is engine state that decides *which* elements are replaced: the set of
-//! form controls the engine draws, and the frame elements that show a
-//! document. Those are compared here, together with the generation of the
-//! other layout inputs (images, frames) and the viewport, which rebuild
-//! all boxes to be on the safe side; the engine then asks for a full build
-//! (`LayoutCache::rebuild_box_tree`).
+//! is engine state that decides *which* elements are replaced: the frame
+//! elements that show a document. Those are compared here, together with
+//! the generation of the other layout inputs (images, frames) and the
+//! viewport, which rebuild all boxes to be on the safe side; the engine
+//! then asks for a full build (`LayoutCache::rebuild_box_tree`).
+//!
+//! The form controls the engine draws need no full build: whether an
+//! element is one depends on its own tag and attributes (`type`,
+//! `multiple`, `size`, `controls`) and on it having styles, so an element
+//! joins or leaves the set only with a change the layout crate sees (a
+//! logged DOM change of the element or new styles for it); a control that
+//! stops being drawn as one is a replaced box whose re-queried size
+//! changes. Adding a to-do item with a checkbox therefore rebuilds the
+//! item's boxes, not the document's.
 
-use std::collections::HashMap;
-
-use rustomium_dom::{NodeId, NodeSet};
-use rustomium_layout::WidgetSize;
+use rustomium_dom::NodeId;
 
 use crate::protocol::Viewport;
 
@@ -25,8 +30,6 @@ use crate::protocol::Viewport;
 pub(crate) struct BoxTreeInputs {
     layout_generation: u64,
     viewport: Option<Viewport>,
-    /// The elements drawn as form controls.
-    widgets: NodeSet,
     /// The frame elements showing a document (frame, document).
     frames: Vec<(NodeId, NodeId)>,
 }
@@ -38,18 +41,12 @@ impl BoxTreeInputs {
         &mut self,
         layout_generation: u64,
         viewport: Viewport,
-        widgets: &HashMap<NodeId, WidgetSize>,
         frames: &[(NodeId, NodeId)],
     ) -> bool {
         let mut changed = false;
         if self.layout_generation != layout_generation || self.viewport != Some(viewport) {
             self.layout_generation = layout_generation;
             self.viewport = Some(viewport);
-            changed = true;
-        }
-        if self.widgets.len() != widgets.len() || widgets.keys().any(|n| !self.widgets.contains(n))
-        {
-            self.widgets = widgets.keys().copied().collect();
             changed = true;
         }
         if self.frames != frames {
