@@ -117,6 +117,32 @@ fn parse_numeric_literal(text: &str) -> Option<f64> {
 
 /// Number::toString as a JS string.
 pub fn number_to_jsstr(n: f64) -> JsStr {
+    // A direct-mapped cache of recent conversions (as V8's number-string
+    // cache): code that builds strings from numbers (SVG paths, styles,
+    // keys) converts the same values over and over.
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<Option<(u64, JsStr)>>> =
+            std::cell::RefCell::new(vec![None; NUMBER_STRINGS]);
+    }
+    let bits = n.to_bits();
+    let h = (bits ^ (bits >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - NUMBER_STRINGS_LOG2);
+    let h = h as usize;
+    if let Some(s) = CACHE.with(|c| match &c.borrow()[h] {
+        Some((b, s)) if *b == bits => Some(s.clone()),
+        _ => None,
+    }) {
+        return s;
+    }
+    let s = number_to_jsstr_uncached(n);
+    CACHE.with(|c| c.borrow_mut()[h] = Some((bits, s.clone())));
+    s
+}
+
+/// Entries of `number_to_jsstr`'s cache.
+const NUMBER_STRINGS_LOG2: u32 = 10;
+const NUMBER_STRINGS: usize = 1 << NUMBER_STRINGS_LOG2;
+
+fn number_to_jsstr_uncached(n: f64) -> JsStr {
     // Integers (array indices, counters: `"k" + i`) without formatting.
     if n.fract() == 0.0 && n.abs() < 1e15 && !(n == 0.0 && n.is_sign_negative()) {
         let mut x = n.abs() as u64;
