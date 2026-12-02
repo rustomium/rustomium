@@ -29,7 +29,8 @@ use oxide_js_vm::value::raw_layout as L;
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
 use crate::opt::{
-    MathOp, OpKind, Plan, REASON_ENTRY, REASON_KEEP, Rep, StrOp, Ty, binary_kind, number_ty, unary_kind,
+    MathOp, OpKind, Plan, REASON_ENTRY, REASON_KEEP, Rep, StrOp, Ty, binary_kind, number_ty,
+    unary_kind,
 };
 use crate::rt;
 use crate::rt::ObjLayout;
@@ -296,10 +297,7 @@ impl<'a> Tx<'a, '_> {
         let back = self.b.ins().fcvt_from_sint(types::F64, i);
         let same = self.b.ins().fcmp(FloatCC::Equal, back, f);
         // -0: equal to 0 but with the sign bit set.
-        let bits = self
-            .b
-            .ins()
-            .bitcast(types::I64, MemFlagsData::new(), f);
+        let bits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), f);
         let neg_zero = self.b.ins().icmp_imm_s(IntCC::Equal, bits, i64::MIN);
         let not_nz = self.b.ins().bxor_imm_s(neg_zero, 1);
         let ok = self.b.ins().band(same, not_nz);
@@ -1169,8 +1167,7 @@ impl<'a> Tx<'a, '_> {
             }
         };
         self.o_mut().known = Some((obj, shape));
-        let slot = self.b.ins().iconst(types::I64, slot as i64);
-        Some(self.data_slot_addr(o, ob, slot, d))
+        Some(self.data_slot_addr_const(o, ob, slot, d))
     }
 
     /// [`Tx::named_slot`] for a site that saw 2-4 shapes when the code was

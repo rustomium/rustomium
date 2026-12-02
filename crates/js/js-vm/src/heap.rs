@@ -329,6 +329,8 @@ mod tests {
     fn cells_stay_small() {
         let size = std::mem::size_of::<super::Cell>();
         eprintln!("Cell: {size} bytes");
-        assert!(size <= 128, "Cell grew to {size} bytes");
+        // 128 bytes before the named slots moved into the cell (six 8-byte
+        // words in place of a 24-byte vector header: +32).
+        assert!(size <= 160, "Cell grew to {size} bytes");
     }
 }

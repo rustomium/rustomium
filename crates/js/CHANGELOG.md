@@ -45,6 +45,17 @@ First public pre-release.
   to a file instead; `OXJS_GC_STATS_EVERY=<n>` also writes the line after every `n`-th collection,
   for the agents of a browser, which are not dropped when the process exits). Off, a VM pays one test per allocated cell; `OXJS_GC_STATS=1` prints the
   pause times as before.
+- Named properties in the object's cell (stage 1 of the young-generation work,
+  `docs/design-nursery.md` §10): the named properties of an object in shaped mode are 8-byte words,
+  the first six inside the object and the rest in an overflow buffer, instead of 16-byte tagged
+  slots in a separate vector. An accessor takes two adjacent words (getter, setter), so a slot index
+  is a property's position only in shapes without accessors (`Shapes::nslots`,
+  `PropertyMap::shaped_slot`, `slot_count`, `slot_pair`). Objects with at most six words (96% of the
+  ordinary objects of the benchmark scripts) no longer take or return a slot buffer, closures,
+  iterator results and `arguments` objects neither; an inline-cache hit on such a word loads three
+  words fewer in compiled code and checks no slot tag. A heap cell is 160 bytes instead of 128.
+  `PropertyMap::from_shape` takes the slot words; `JitLayout` describes the new layout
+  (`named_len`, `named_inline`, `named_overflow`, `inline_slots`). No API change for embedders.
 
 ### Web compatibility
 

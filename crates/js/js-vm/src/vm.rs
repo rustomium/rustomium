@@ -910,8 +910,16 @@ impl Vm {
         shape: crate::shape::ShapeId,
         slots: Vec<crate::shape::Slot>,
     ) -> crate::shape::PropertyMap {
-        let raw = slots.into_iter().map(|s| self.shapes.raw_slot(s)).collect();
-        crate::shape::PropertyMap::from_shape(shape, raw)
+        let mut words = Vec::with_capacity(slots.len());
+        for s in slots {
+            match s {
+                crate::shape::Slot::Data(v) => words.push(self.shapes.prims.raw_heap(&v)),
+                crate::shape::Slot::Accessor(g, s) => {
+                    words.extend(crate::shape::AccessorPair::new(g, s).words());
+                }
+            }
+        }
+        crate::shape::PropertyMap::from_shape(&mut self.shapes, shape, &words)
     }
 
     /// The value of data slot `i` of shaped object `o`, if it has one.
@@ -1330,7 +1338,7 @@ impl Vm {
         if let Some(c) = gc_counters.as_deref_mut()
             && collection.heap().generational()
         {
-            collection.census(|h, cell, old, marked| c.decide(h, cell, old, marked, minor));
+            collection.census(|h, cell, old, marked| c.decide(shapes, h, cell, old, marked, minor));
             census = t1.elapsed();
         }
         let bufs = &mut shapes.bufs;

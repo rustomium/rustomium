@@ -13,6 +13,7 @@ use oxide_js_vm::{Halt, Throw, Value, Vm};
 use crate::{Jit, JitBackend, JitStats};
 
 mod ic;
+mod slots;
 
 fn new_vm() -> Vm {
     let mut vm = Vm::new(HostHooks {
@@ -1741,7 +1742,8 @@ fn check_int32(src: &str) -> String {
 }
 
 /// Prelude of the int32 tests: `h` shows -0.
-const H: &str = "function h(v) { return typeof v === 'number' && v === 0 && 1 / v < 0 ? '-0' : String(v); } ";
+const H: &str =
+    "function h(v) { return typeof v === 'number' && v === 0 && 1 / v < 0 ? '-0' : String(v); } ";
 
 #[test]
 fn int32_negative_zero_and_equalities() {

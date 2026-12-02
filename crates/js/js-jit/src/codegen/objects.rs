@@ -24,9 +24,9 @@
 //! is kept small: compile time grows with the IR size.
 
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{Block, InstBuilder, Value as V, types};
+use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, Value as V, types};
 use oxide_js_vm::ic::kind;
-use oxide_js_vm::jit::{CELL_OBJECT, NAMED_SHAPED, SLOT_DATA};
+use oxide_js_vm::jit::{CELL_OBJECT, NAMED_SHAPED};
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
@@ -177,59 +177,102 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
         let plain = self.b.ins().bor(ord, func);
-        // An own data property.
+        // An own data property: the site's slot is then a data property's
+        // word in objects of the site's shape.
         let k = self.b.ins().ushr_imm_s(head, 32);
         let k = self.b.ins().band_imm_s(k, 0xff);
         let own = self
             .b
             .ins()
             .icmp_imm_s(IntCC::Equal, k, i64::from(kind::OWN_DATA));
-        // In bounds of the slot vector.
         let slot = self.b.ins().ushr_imm_s(head, 48);
-        let vec = self
-            .b
-            .ins()
-            .iadd_imm_s(ob, (l.named + l.named_slots) as i64);
-        let len = self.b.ins().load(types::I64, mem(), vec, o.vec_len);
-        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, slot, len);
         let c1 = self.b.ins().band(shaped, same);
         let c2 = self.b.ins().band(plain, own);
-        let c3 = self.b.ins().band(c1, c2);
-        let ok = self.b.ins().band(c3, inb);
+        let ok = self.b.ins().band(c1, c2);
         self.guard(ok, slow);
-        let ptr = self.b.ins().load(PTR, mem(), vec, o.vec_ptr);
-        let byte = self.b.ins().imul_imm_s(slot, l.slot_size as i64);
-        let sp = self.b.ins().iadd(ptr, byte);
-        let st = self.b.ins().uload8(types::I32, mem(), sp, 0);
-        let data = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, st, i64::from(SLOT_DATA));
-        self.guard(data, slow);
-        self.b.ins().iadd_imm_s(sp, l.slot_value as i64)
+        self.data_slot_addr(o, ob, slot, slow)
     }
 
-    /// The shaped object `ob`'s data slot number `slot` (an `i64`): the
-    /// address of its value, or a jump to `slow`.
+    /// The address of slot word `slot` (an `i64`) of the shaped object
+    /// `ob`: one of the words in the cell, or an element of the overflow
+    /// buffer (a jump to `slow` if the buffer has no such element). The
+    /// caller's shape guard says that the object has the word and what it
+    /// is (a data property's value for every site kind compiled code reads
+    /// in place), so a word in the cell needs no check: the cell holds
+    /// `inline_slots` words whatever the object's shape (the unused ones
+    /// are `undefined` and nothing reads them as properties).
     pub(super) fn data_slot_addr(&mut self, o: &ObjLayout, ob: V, slot: V, slow: Block) -> V {
         let l = &o.l;
+        let inline = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, slot, l.inline_slots as i64);
+        let in_cell = self.b.create_block();
+        let out = self.cold_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, PTR);
+        self.b.ins().brif(inline, in_cell, &[], out, &[]);
+        // In the cell.
+        self.b.switch_to_block(in_cell);
+        let byte = self.b.ins().ishl_imm_s(slot, 3);
+        let a = self.b.ins().iadd(ob, byte);
+        let a = self
+            .b
+            .ins()
+            .iadd_imm_s(a, (l.named + l.named_inline) as i64);
+        self.b.ins().jump(done, &[BlockArg::Value(a)]);
+        // In the overflow buffer: in bounds of the `Vec` (which exists).
+        self.b.switch_to_block(out);
         let vec = self
             .b
             .ins()
-            .iadd_imm_s(ob, (l.named + l.named_slots) as i64);
+            .load(PTR, mem(), ob, off(l.named + l.named_overflow));
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, vec, 0);
+        self.guard(some, slow);
+        let i = self.b.ins().iadd_imm_s(slot, -(l.inline_slots as i64));
         let len = self.b.ins().load(types::I64, mem(), vec, o.vec_len);
-        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, slot, len);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
         self.guard(inb, slow);
         let ptr = self.b.ins().load(PTR, mem(), vec, o.vec_ptr);
-        let byte = self.b.ins().imul_imm_s(slot, l.slot_size as i64);
-        let sp = self.b.ins().iadd(ptr, byte);
-        let st = self.b.ins().uload8(types::I32, mem(), sp, 0);
-        let data = self
+        let byte = self.b.ins().ishl_imm_s(i, 3);
+        let a = self.b.ins().iadd(ptr, byte);
+        self.b.ins().jump(done, &[BlockArg::Value(a)]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
+    /// [`Tx::data_slot_addr`] for a slot number known when the code is
+    /// compiled (the optimizing tier's shape immediates): no test of where
+    /// the word is.
+    pub(super) fn data_slot_addr_const(
+        &mut self,
+        o: &ObjLayout,
+        ob: V,
+        slot: u64,
+        slow: Block,
+    ) -> V {
+        let l = &o.l;
+        if slot < l.inline_slots as u64 {
+            return self
+                .b
+                .ins()
+                .iadd_imm_s(ob, (l.named + l.named_inline) as i64 + 8 * slot as i64);
+        }
+        let i = slot - l.inline_slots as u64;
+        let vec = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::Equal, st, i64::from(SLOT_DATA));
-        self.guard(data, slow);
-        self.b.ins().iadd_imm_s(sp, l.slot_value as i64)
+            .load(PTR, mem(), ob, off(l.named + l.named_overflow));
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, vec, 0);
+        self.guard(some, slow);
+        let len = self.b.ins().load(types::I64, mem(), vec, o.vec_len);
+        let inb = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedGreaterThan, len, i as i64);
+        self.guard(inb, slow);
+        let ptr = self.b.ins().load(PTR, mem(), vec, o.vec_ptr);
+        self.b.ins().iadd_imm_s(ptr, 8 * i as i64)
     }
 
     /// Whether object `ob` is in shaped mode with shape `want` (an `i32`).

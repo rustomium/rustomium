@@ -1,7 +1,8 @@
 //! Recycled buffers for the out-of-line storage of heap cells.
 //!
-//! Objects keep their named property slots and dense elements, and
-//! declarative environments their bindings, in `Vec`s. Most cells die young,
+//! Objects keep their dense elements and the named property slots beyond
+//! the ones in the cell (see `crate::shape::PropertyMap`), and declarative
+//! environments their bindings, in `Vec`s. Most cells die young,
 //! so without recycling every short-lived object costs one or more calls to
 //! the system allocator to create its buffers and as many to free them when
 //! the collector sweeps it (on Windows, the process heap: a large share of
@@ -231,8 +232,13 @@ pub(crate) fn touch_raws(values: &[crate::value::RawValue]) -> usize {
 /// The pools of a VM.
 #[derive(Debug, Default)]
 pub(crate) struct Bufs {
-    /// Named property slots of shaped objects.
-    pub(crate) slots: VecPool<crate::shape::RawSlot>,
+    /// Named property slots of shaped objects beyond the ones in the cell
+    /// (overflow buffers, see `crate::shape::PropertyMap`).
+    pub(crate) slots: VecPool<crate::value::RawValue>,
+    /// Empty boxes of overflow buffers (the boxes themselves are what is
+    /// recycled; their buffers go through `slots`).
+    #[allow(clippy::vec_box)]
+    overflow: Vec<Box<Vec<crate::value::RawValue>>>,
     /// Dense elements, environment bindings, argument lists.
     pub(crate) values: VecPool<crate::value::Value>,
     /// Raw values: environment bindings.
@@ -250,12 +256,32 @@ pub(crate) struct Bufs {
 /// Boxes of mapped arguments objects kept by [`Bufs`].
 const MAX_ARGS_BOXES: usize = 4096;
 
+/// Boxes of overflow buffers kept by [`Bufs`].
+const MAX_OVERFLOW_BOXES: usize = 4096;
+
 impl Bufs {
     /// See [`VecPool::start_cycle`].
     pub(crate) fn start_cycle(&mut self) {
         self.slots.start_cycle();
         self.values.start_cycle();
         self.raws.start_cycle();
+    }
+
+    /// An empty overflow buffer for the named slots of a shaped object (a
+    /// recycled box when there is one).
+    #[inline]
+    #[allow(clippy::box_collection)]
+    pub(crate) fn overflow_box(&mut self) -> Box<Vec<crate::value::RawValue>> {
+        self.overflow.pop().unwrap_or_default()
+    }
+
+    /// Takes back an overflow buffer.
+    #[allow(clippy::box_collection)]
+    pub(crate) fn give_overflow(&mut self, mut b: Box<Vec<crate::value::RawValue>>) {
+        self.slots.give(std::mem::take(&mut *b));
+        if self.overflow.len() < MAX_OVERFLOW_BOXES {
+            self.overflow.push(b);
+        }
     }
 
     /// Takes the buffers of a freed cell; drops the rest of it.
@@ -352,6 +378,8 @@ impl Bufs {
             + self.raws.held_bytes()
             + self.args.capacity() * std::mem::size_of::<Box<crate::object::ArgumentsData>>()
             + self.args.len() * std::mem::size_of::<crate::object::ArgumentsData>()
+            + self.overflow.capacity() * std::mem::size_of::<usize>()
+            + self.overflow.len() * std::mem::size_of::<Vec<crate::value::RawValue>>()
     }
 }
 

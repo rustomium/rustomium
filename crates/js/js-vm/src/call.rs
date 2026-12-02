@@ -10,7 +10,7 @@ use crate::interp::{Frame, runs_inline};
 use crate::object::{FunctionData, JsObject, ObjectKind, PrivateElement, RealmId};
 use crate::props::PropertyDescriptor;
 use crate::realm::Intrinsics;
-use crate::shape::{PropertyMap, RawSlot, ShapeId, Slot, attrs};
+use crate::shape::{PropertyMap, ShapeId, Slot, attrs};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
 use crate::vm::{JsResult, Vm};
 
@@ -329,11 +329,8 @@ impl Vm {
         let with_proto = gen_proto.is_some() || is_ctor;
         let sloppy = is_sloppy_function(&code);
         let name = self.shapes.prims.raw_heap(&Value::String(name));
-        // From the recycled buffers (a dead closure's buffer goes back
-        // there): no allocation for the slots of most closures.
-        let mut slots = self.shapes.bufs.slots.take(2);
-        slots.push(RawSlot::Data(RawValue::Number(f64::from(length))));
-        slots.push(RawSlot::Data(name));
+        // `length` and `name`: in the cell.
+        let slots = [RawValue::Number(f64::from(length)), name];
         let mut obj = JsObject::new(
             Some(proto),
             ObjectKind::Function(Box::new(FunctionData {
@@ -347,6 +344,7 @@ impl Vm {
             })),
         );
         obj.props = PropertyMap::from_shape(
+            &mut self.shapes,
             if sloppy {
                 self.lazy_sloppy_shape
             } else if with_proto {
@@ -354,7 +352,7 @@ impl Vm {
             } else {
                 plain_shape
             },
-            slots,
+            &slots,
         );
         self.alloc(obj)
     }
@@ -439,8 +437,9 @@ impl Vm {
                     None => {
                         let mut po = JsObject::new(Some(i.object_prototype), ObjectKind::Ordinary);
                         po.props = PropertyMap::from_shape(
+                            &mut self.shapes,
                             proto_shape,
-                            vec![RawSlot::Data(RawValue::Object(f))],
+                            &[RawValue::Object(f)],
                         );
                         self.alloc(po)
                     }
@@ -991,24 +990,25 @@ impl Vm {
                 None => ObjectKind::Arguments(None),
             };
             let values = self.intrinsics().array_proto_values;
+            // `callee`: a data property of a mapped object, the
+            // %ThrowTypeError% accessor (two slot words: getter and
+            // setter) of an unmapped one.
             let callee = if mapped {
-                RawSlot::Data(
-                    self.frames[fi]
-                        .func
-                        .map_or(RawValue::Undefined, RawValue::Object),
-                )
+                self.frames[fi]
+                    .func
+                    .map_or(RawValue::Undefined, RawValue::Object)
             } else {
-                let t = self.intrinsics().throw_type_error;
-                RawSlot::Accessor(crate::shape::AccessorPair::new(Some(t), Some(t)))
+                RawValue::Object(self.intrinsics().throw_type_error)
             };
             let mut obj = JsObject::new(Some(proto), kind);
-            let mut slots = self.shapes.bufs.slots.take(3);
-            slots.extend([
-                RawSlot::Data(RawValue::Number(n as f64)),
-                RawSlot::Data(RawValue::Object(values)),
+            let slots = [
+                RawValue::Number(n as f64),
+                RawValue::Object(values),
                 callee,
-            ]);
-            obj.props = PropertyMap::from_shape(shape, slots);
+                callee,
+            ];
+            let words = if mapped { 3 } else { 4 };
+            obj.props = PropertyMap::from_shape(&mut self.shapes, shape, &slots[..words]);
             let mut raws = self.shapes.bufs.raws.take(args.len());
             for v in &args {
                 raws.push(self.shapes.prims.raw_heap(v));

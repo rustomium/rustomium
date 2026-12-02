@@ -18,7 +18,7 @@
 
 use oxide_js_gc::Tracer;
 
-use crate::shape::{RawSlot, ShapeId, Slot};
+use crate::shape::{PropertyMap, ShapeId, Slot, attrs};
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::Vm;
 
@@ -63,14 +63,18 @@ impl PropGuard {
     }
 }
 
-fn same_slot(prims: &crate::prims::Prims, a: &RawSlot, b: &Slot) -> bool {
-    match (a, b) {
-        (RawSlot::Data(x), Slot::Data(Value::Object(y))) if x.is_object() => {
-            x.as_object() == Some(*y)
-        }
-        (RawSlot::Data(x), Slot::Data(y)) => crate::conv::same_value(&prims.val(x), y),
-        (RawSlot::Accessor(p), Slot::Accessor(g2, s2)) => p.getter() == *g2 && p.setter() == *s2,
-        _ => false,
+/// Whether the property at slot `i` of shaped `props` (of the kind of
+/// `b`: the caller checked the shape's attributes, or the shape is the one
+/// they were checked for) is `b`.
+fn same_slot(prims: &crate::prims::Prims, props: &PropertyMap, i: u32, b: &Slot) -> bool {
+    match b {
+        Slot::Data(y) => props.slot_raw(i).is_some_and(|x| match y {
+            Value::Object(y) if x.is_object() => x.as_object() == Some(*y),
+            y => crate::conv::same_value(&prims.val(&x), y),
+        }),
+        Slot::Accessor(g2, s2) => props
+            .slot_pair(i)
+            .is_some_and(|p| p.getter() == *g2 && p.setter() == *s2),
     }
 }
 
@@ -126,21 +130,19 @@ impl Vm {
             return false;
         };
         if g.shape == Some(shape) {
-            return g.slots.iter().zip(&g.expected).all(|(&i, e)| {
-                ob.props
-                    .slot(i)
-                    .is_some_and(|s| same_slot(&self.shapes.prims, s, e))
-            });
+            return g
+                .slots
+                .iter()
+                .zip(&g.expected)
+                .all(|(&i, e)| same_slot(&self.shapes.prims, &ob.props, i, e));
         }
         // New shape: resolve the slot indices again.
         let mut slots = Vec::with_capacity(g.keys.len());
         for (k, e) in g.keys.iter().zip(&g.expected) {
             match ob.props.shaped_slot(&self.shapes, k) {
-                Some((i, _))
-                    if ob
-                        .props
-                        .slot(i)
-                        .is_some_and(|s| same_slot(&self.shapes.prims, s, e)) =>
+                Some((i, a))
+                    if (a & attrs::ACCESSOR != 0) == matches!(e, Slot::Accessor(..))
+                        && same_slot(&self.shapes.prims, &ob.props, i, e) =>
                 {
                     slots.push(i)
                 }

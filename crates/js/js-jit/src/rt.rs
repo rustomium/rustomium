@@ -40,10 +40,8 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
     CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
-    SLOT_DATA,
 };
 use oxide_js_vm::object::kind_tags;
-use oxide_js_vm::shape::RawSlot;
 
 use crate::Jit;
 use oxide_js_vm::value::{ObjRef, RawValue, Value, raw_layout};
@@ -1113,8 +1111,8 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
     // `Vec`: measured on the two element types compiled code reads.
     let mut a: Vec<Value> = Vec::with_capacity(7);
     a.extend([Value::Undefined, Value::Null, Value::Undefined]);
-    let mut b: Vec<RawSlot> = Vec::with_capacity(7);
-    b.extend((0..3).map(|_| RawSlot::Data(RawValue::Undefined)));
+    let mut b: Vec<RawValue> = Vec::with_capacity(7);
+    b.extend((0..3).map(|_| RawValue::Undefined));
     let (vec_ptr, vec_len) = vec_offsets(&a)?;
     if vec_offsets(&b)? != (vec_ptr, vec_len) {
         return None;
@@ -1284,7 +1282,68 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
             let g = proto.add(o.opt_generation as usize).cast::<u32>().read();
             ObjRef::from_bits((u64::from(g) << 32) | u64::from(i))
         });
-        found == vm.jit_proto_of(global)
+        if found != vm.jit_proto_of(global) {
+            return false;
+        }
+    }
+    named_ok(vm, o, base)
+}
+
+/// Checks the layout of shaped named storage (the shape, the number of
+/// slot words, the inline words and the overflow buffer) by reading a
+/// shaped object of the VM in place and comparing with what the VM says
+/// it holds. True also when the VM has no such object to offer.
+fn named_ok(vm: &Vm, o: &ObjLayout, base: usize) -> bool {
+    let Some((probe, shape, words)) = vm.jit_named_probe() else {
+        return true;
+    };
+    let l = &o.l;
+    if l.inline_slots == 0 || std::mem::size_of::<RawValue>() != 8 {
+        return false;
+    }
+    let bits = probe.to_bits();
+    let (index, generation) = (bits as u32 as usize, (bits >> 32) as u32);
+    let slot = (base + index * l.stride) as *const u8;
+    // SAFETY: `probe` is a live object, so its cell is in the cell array
+    // at `base` (as in `check`); the offsets come from the VM's
+    // measurements of the same types, the storage is read only if its tag
+    // says it is shaped, an inline word only below `inline_slots`, the
+    // overflow buffer only if its address is not null and within its
+    // length; nothing is mutated while `vm` is borrowed.
+    unsafe {
+        if slot.add(l.slot_tag).cast::<u32>().read() != l.slot_occupied
+            || slot.add(l.slot_generation).cast::<u32>().read() != generation
+            || slot.add(l.cell).read() != CELL_OBJECT
+        {
+            return false;
+        }
+        let named = slot.add(l.cell + l.object + l.named);
+        if named.read() != NAMED_SHAPED
+            || named.add(l.named_shape).cast::<u32>().read() != shape
+            || usize::from(named.add(l.named_len).cast::<u16>().read()) != words.len()
+        {
+            return false;
+        }
+        let ov = named.add(l.named_overflow).cast::<*const u8>().read();
+        let (optr, olen) = if ov.is_null() {
+            (std::ptr::null::<u64>(), 0)
+        } else {
+            (
+                ov.add(o.vec_ptr as usize).cast::<*const u64>().read(),
+                ov.add(o.vec_len as usize).cast::<usize>().read(),
+            )
+        };
+        if olen != words.len().saturating_sub(l.inline_slots) {
+            return false;
+        }
+        words.iter().enumerate().all(|(i, w)| {
+            let got = if i < l.inline_slots {
+                named.add(l.named_inline + 8 * i).cast::<u64>().read()
+            } else {
+                optr.add(i - l.inline_slots).read()
+            };
+            got == *w
+        })
     }
 }
 
@@ -1437,21 +1496,32 @@ impl Raw<'_> {
         }
     }
 
-    /// The value of data slot `slot` of shaped object `obj`.
+    /// Slot word `slot` of shaped object `obj`: the value of a data
+    /// property when the caller's site says so for the object's shape (the
+    /// words do not).
     ///
     /// # Safety
     ///
     /// As for [`Raw::kind`], and `obj` must be in shaped mode.
     unsafe fn data_slot(&self, obj: *mut u8, slot: usize) -> Option<*mut RawValue> {
         let l = &self.o.l;
-        // SAFETY: as documented; the slot is in bounds of the vector.
+        // SAFETY: as documented; the word is below the object's number of
+        // words, inline or in bounds of the overflow buffer.
         unsafe {
-            let (ptr, len) = self.vec::<u8>(obj.add(l.named + l.named_slots));
-            if slot >= len {
+            let named = obj.add(l.named);
+            if slot >= usize::from(named.add(l.named_len).cast::<u16>().read()) {
                 return None;
             }
-            let sp = ptr.add(slot * l.slot_size);
-            (sp.read() == SLOT_DATA).then(|| sp.add(l.slot_value).cast::<RawValue>())
+            if slot < l.inline_slots {
+                return Some(named.add(l.named_inline + 8 * slot).cast::<RawValue>());
+            }
+            let ov = named.add(l.named_overflow).cast::<*mut u8>().read();
+            if ov.is_null() {
+                return None;
+            }
+            let (ptr, len) = self.vec::<RawValue>(ov);
+            let i = slot - l.inline_slots;
+            (i < len).then(|| ptr.add(i))
         }
     }
 
@@ -1519,12 +1589,14 @@ impl Raw<'_> {
         h: u64,
     ) -> bool {
         let l = &self.o.l;
-        // SAFETY: as documented. The slot vector is the `Vec<RawSlot>` of the
-        // object's shaped storage (checked by `shape`), borrowed mutably
-        // only for the push; no other reference to it exists. The VM call
-        // that grows a full vector runs while no reference into the heap
-        // is held, and it does not move the cell array (it allocates no
-        // cells), so `obj` is still the object's cell afterwards.
+        // SAFETY: as documented. The new word is word `named_len` of the
+        // object's shaped storage (checked by `shape`): an inline word, or
+        // the next element of the overflow buffer, an
+        // `Option<Box<Vec<RawValue>>>` borrowed mutably only for the push;
+        // no other reference to it exists. The VM call that creates or
+        // grows the buffer runs while no reference into the heap is held,
+        // and it does not move the cell array (it allocates no cells), so
+        // `obj` is still the object's cell afterwards.
         unsafe {
             if self.shape(obj) != Some(ic::head_shape(h))
                 || !receiver_ok(self.kind(obj), h)
@@ -1543,27 +1615,50 @@ impl Raw<'_> {
                 return false;
             }
             let named = obj.add(l.named);
-            let full = {
-                let slots = &*named.add(l.named_slots).cast::<Vec<RawSlot>>();
-                slots.len() == slots.capacity()
-            };
-            if full {
-                // Grow through the VM's recycled buffers. That changes
-                // only the object's slot vector, never the cell array, so
-                // `obj` stays valid; no reference into the heap is live
-                // during the call.
-                let Some(r) = (*value).as_object() else {
-                    return false;
-                };
-                with_vm_light(ctx, |vm| {
-                    vm.jit_reserve_named_slot(r);
-                    0
-                });
+            // The site's slot is the word after the last one of the shape
+            // it guards on.
+            let slot = ic::head_slot(h) as usize;
+            let len = named.add(l.named_len).cast::<u16>();
+            if usize::from(len.read()) != slot || slot >= usize::from(u16::MAX) {
+                return false;
             }
-            // Escaped and through the barrier (`write_barrier`).
-            let v = *(*ctx).acc;
-            let slots = &mut *named.add(l.named_slots).cast::<Vec<RawSlot>>();
-            slots.push(RawSlot::Data(v));
+            if slot < l.inline_slots {
+                // Escaped and through the barrier (`write_barrier`).
+                let v = *(*ctx).acc;
+                named
+                    .add(l.named_inline + 8 * slot)
+                    .cast::<RawValue>()
+                    .write(v);
+            } else {
+                type Overflow = Option<Box<Vec<RawValue>>>;
+                let full = {
+                    let ov = &*named.add(l.named_overflow).cast::<Overflow>();
+                    ov.as_ref().is_none_or(|v| v.len() == v.capacity())
+                };
+                if full {
+                    // Create or grow the buffer through the VM's recycled
+                    // ones. That changes only the object's overflow buffer,
+                    // never the cell array, so `obj` stays valid; no
+                    // reference into the heap is live during the call.
+                    let Some(r) = (*value).as_object() else {
+                        return false;
+                    };
+                    with_vm_light(ctx, |vm| {
+                        vm.jit_reserve_named_slot(r);
+                        0
+                    });
+                }
+                // Escaped and through the barrier (`write_barrier`).
+                let v = *(*ctx).acc;
+                let ov = &mut *named.add(l.named_overflow).cast::<Overflow>();
+                match ov {
+                    Some(ov) if ov.len() == slot - l.inline_slots && ov.len() < ov.capacity() => {
+                        ov.push(v);
+                    }
+                    _ => return false,
+                }
+            }
+            len.write(slot as u16 + 1);
             named
                 .add(l.named_shape)
                 .cast::<u32>()

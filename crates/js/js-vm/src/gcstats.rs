@@ -38,7 +38,7 @@ use crate::interp::ActiveFrame;
 use crate::object::{JsObject, ObjectKind};
 use crate::pool::{Bufs, PoolStats};
 use crate::prims::Prims;
-use crate::shape::PropSummary;
+use crate::shape::{PropSummary, Shapes};
 use crate::value::ObjRef;
 use crate::vm::{GcPauseStats, Vm};
 
@@ -405,7 +405,7 @@ struct Acc {
 
 impl Acc {
     /// Reads the final state of `cell`.
-    fn final_state(&mut self, cell: &Cell, info: CellInfo, fate: Fate) {
+    fn final_state(&mut self, shapes: &Shapes, cell: &Cell, info: CellInfo, fate: Fate) {
         match cell {
             Cell::Env(e) => {
                 if let EnvKind::Decl(d) = &e.kind {
@@ -415,9 +415,9 @@ impl Acc {
                 }
             }
             Cell::Object(o) => match &o.kind {
-                ObjectKind::Ordinary => self.final_plain(o, info, fate),
+                ObjectKind::Ordinary => self.final_plain(shapes, o, info, fate),
                 ObjectKind::Array { .. } => {
-                    let s = o.props.summary();
+                    let s = o.props.summary(shapes);
                     let a = &mut self.arrays;
                     a.total += 1;
                     a.elements[match s.elements {
@@ -438,8 +438,8 @@ impl Acc {
         }
     }
 
-    fn final_plain(&mut self, o: &JsObject, info: CellInfo, fate: Fate) {
-        let s = o.props.summary();
+    fn final_plain(&mut self, shapes: &Shapes, o: &JsObject, info: CellInfo, fate: Fate) {
+        let s = o.props.summary(shapes);
         let compact = is_compact(o, &s);
         let old = matches!(fate, Fate::OldDead | Fate::LiveOld);
         let f = fate as usize;
@@ -594,7 +594,15 @@ impl GcCounters {
 
     /// A collection (`minor` or full) decides about `cell`: see
     /// [`oxide_js_gc::Collection::census`].
-    pub(crate) fn decide(&mut self, h: Handle, cell: &Cell, old: bool, marked: bool, minor: bool) {
+    pub(crate) fn decide(
+        &mut self,
+        shapes: &Shapes,
+        h: Handle,
+        cell: &Cell,
+        old: bool,
+        marked: bool,
+        minor: bool,
+    ) {
         if old && marked {
             return;
         }
@@ -606,7 +614,7 @@ impl GcCounters {
         let kind = kind_of(cell);
         if old {
             self.acc.kinds[kind].old_died += 1;
-            self.acc.final_state(cell, info, Fate::OldDead);
+            self.acc.final_state(shapes, cell, info, Fate::OldDead);
             return;
         }
         let k = &mut self.acc.kinds[kind];
@@ -620,7 +628,7 @@ impl GcCounters {
             if let Cell::Object(o) = cell
                 && matches!(o.kind, ObjectKind::Ordinary)
             {
-                let s = o.props.summary();
+                let s = o.props.summary(shapes);
                 let c = &mut self.cells[i];
                 c.promo_shape = s.shape.unwrap_or(DICT_SHAPE);
                 c.promo_slots = u16::try_from(s.named).unwrap_or(u16::MAX);
@@ -645,7 +653,7 @@ impl GcCounters {
             {
                 site.plain_died_young += 1;
             }
-            self.acc.final_state(cell, info, Fate::YoungDead);
+            self.acc.final_state(shapes, cell, info, Fate::YoungDead);
         }
     }
 
@@ -671,6 +679,7 @@ impl GcCounters {
     fn report(
         &self,
         heap: &Heap<Cell>,
+        shapes: &Shapes,
         bufs: &Bufs,
         prims: &Prims,
         pauses: GcPauseStats,
@@ -689,13 +698,14 @@ impl GcCounters {
                 a.kinds[kind].buffer_bytes += buffer_bytes(cell);
             }
             if let Cell::Object(o) = cell {
-                let n = o.props.summary().accessors;
+                let n = o.props.summary(shapes).accessors;
                 if n > 0 {
                     a.live_accessors[kind].0 += 1;
                     a.live_accessors[kind].1 += u64::from(n);
                 }
             }
             a.final_state(
+                shapes,
                 cell,
                 info,
                 if old { Fate::LiveOld } else { Fate::LiveYoung },
@@ -989,6 +999,7 @@ impl Vm {
         let c = self.gc_counters.as_deref()?;
         Some(c.report(
             &self.heap,
+            &self.shapes,
             &self.shapes.bufs,
             &self.shapes.prims,
             self.gc_pauses,

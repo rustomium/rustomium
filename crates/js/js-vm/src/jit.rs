@@ -137,10 +137,23 @@ pub struct JitFrame {
 /// * `proto`: the `Option<ObjRef>` prototype (its layout is not defined;
 ///   the backend measures it).
 /// * `named`: the named-property storage, a tag byte ([`NAMED_SHAPED`]
-///   for shaped storage) with the shape id (`u32`) at `named_shape` and
-///   the slot vector (`Vec<RawSlot>`) at `named_slots`; a
-///   [`RawSlot`](crate::shape::RawSlot) is `slot_size` bytes, a tag byte
-///   ([`SLOT_DATA`] for data properties) with the value at `slot_value`.
+///   for shaped storage) with the shape id (`u32`) at `named_shape`, the
+///   number of slot words (`u16`) at `named_len`, the first
+///   `inline_slots` words at `named_inline` (8 bytes each, raw values) and
+///   at `named_overflow` the address of a `Vec` of raw values holding the
+///   words from `inline_slots` on (0 when the object never had more). A
+///   slot word of an object whose shape an inline cache guards on is what
+///   the cache recorded for that shape (a data property's value for the
+///   kinds compiled code reads in place; see
+///   [`PropertyMap`](crate::shape::PropertyMap)), and the object has it:
+///   `named_len` is the same for all objects of a shape. The inline words
+///   from `named_len` on hold `undefined` and may be read (never as a
+///   property) but not written, except to append. Appending a word is
+///   writing it (inline, or by pushing it onto the overflow `Vec`),
+///   incrementing `named_len` and storing the new shape.
+/// * a [`RawSlot`](crate::shape::RawSlot) (dictionary entries, see
+///   [`JitIcLayout`]): a tag byte ([`SLOT_DATA`] for data properties) with
+///   the value at `slot_value`.
 /// * `elements`: the indexed storage, a tag byte ([`ELEMENTS_DENSE`] for
 ///   dense elements) with the `Vec<Value>` at `dense`.
 ///
@@ -174,8 +187,10 @@ pub struct JitLayout {
     pub array_length: usize,
     pub named: usize,
     pub named_shape: usize,
-    pub named_slots: usize,
-    pub slot_size: usize,
+    pub named_len: usize,
+    pub named_inline: usize,
+    pub named_overflow: usize,
+    pub inline_slots: usize,
     pub slot_value: usize,
     pub elements: usize,
     pub dense: usize,
@@ -384,7 +399,7 @@ impl Vm {
             RawSlot::Data(v) => std::ptr::from_ref(v) as usize - std::ptr::from_ref(&slot) as usize,
             RawSlot::Accessor(..) => return None,
         };
-        let (named, named_shape, named_slots, elements, dense) = crate::shape::jit_offsets();
+        let po = crate::shape::jit_offsets()?;
         let props = std::mem::offset_of!(JsObject, props);
         Some(JitLayout {
             heap_base: std::mem::offset_of!(Vm, heap) + heap.base_offset,
@@ -402,13 +417,15 @@ impl Vm {
             extensible: std::mem::offset_of!(JsObject, extensible),
             kind: std::mem::offset_of!(JsObject, kind),
             array_length,
-            named: props + named,
-            named_shape,
-            named_slots,
-            slot_size: std::mem::size_of::<RawSlot>(),
+            named: props + po.named,
+            named_shape: po.shape,
+            named_len: po.len,
+            named_inline: po.inline,
+            named_overflow: po.overflow,
+            inline_slots: crate::shape::INLINE_SLOTS,
             slot_value,
-            elements: props + elements,
-            dense,
+            elements: props + po.elements,
+            dense: po.dense,
             escaped: std::mem::offset_of!(Vm, shapes)
                 + crate::shape::Shapes::prims_offset()
                 + crate::prims::Prims::escaped_offset(),
@@ -546,6 +563,22 @@ impl Vm {
     /// [`JitLayout::proto`]).
     pub fn jit_proto_of(&self, o: crate::value::ObjRef) -> Option<crate::value::ObjRef> {
         self.obj(o).proto
+    }
+
+    /// A shaped object with the bits of its slot words, in order, and its
+    /// shape (for checking the backend's view of the named storage of
+    /// [`JitLayout`]): %Object.prototype%, which has more words than a
+    /// cell holds. `None` if it is not in shaped mode.
+    pub fn jit_named_probe(&self) -> Option<(crate::value::ObjRef, u32, Vec<u64>)> {
+        let realm = self.realms.get(self.realm as usize)?;
+        let o = realm.intrinsics.object_prototype;
+        let ob = self.try_obj(o)?;
+        let shape = ob.props.shape()?;
+        let n = ob.props.slot_count()?;
+        let words = (0..n)
+            .map(|i| ob.props.slot_raw(i).map(RawValue::bits))
+            .collect::<Option<Vec<u64>>>()?;
+        Some((o, shape, words))
     }
 
     /// The current realm's global object (for checking the backend's view

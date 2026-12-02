@@ -154,13 +154,9 @@ impl Vm {
         };
         let p = self.intrinsics().object_prototype;
         let mut obj = crate::object::JsObject::new(Some(p), crate::object::ObjectKind::Ordinary);
-        let mut slots = self.shapes.bufs.slots.take(2);
         let value = self.shapes.prims.raw_heap(&value);
-        slots.push(crate::shape::RawSlot::Data(value));
-        slots.push(crate::shape::RawSlot::Data(crate::value::RawValue::Bool(
-            done,
-        )));
-        obj.props = crate::shape::PropertyMap::from_shape(shape, slots);
+        let slots = [value, crate::value::RawValue::Bool(done)];
+        obj.props = crate::shape::PropertyMap::from_shape(&mut self.shapes, shape, &slots);
         Value::Object(self.alloc(obj))
     }
 

@@ -5,7 +5,11 @@
 //! shape maps keys to slot indices and attributes and is shared by all
 //! objects that added the same keys in the same order — or, after deletes,
 //! attribute changes or many properties, in a per-object *dictionary*.
-//! Inline caches remember `(shape, slot)` pairs (see `interp.rs`).
+//! Inline caches remember `(shape, slot)` pairs (see `ic.rs`).
+//!
+//! Shaped storage is 8-byte slot words, the first [`INLINE_SLOTS`] of them
+//! in the object's cell (`docs/design-nursery.md` §10); see
+//! [`PropertyMap`].
 
 use std::collections::BTreeMap;
 
@@ -29,8 +33,8 @@ pub mod attrs {
     pub const WC: u8 = WRITABLE | CONFIGURABLE;
 }
 
-/// A property value: data or accessor pair (the API form; named
-/// properties are stored as [`RawSlot`]s).
+/// A property value: data or accessor pair (the API form; see
+/// [`PropertyMap`] for how named properties are stored).
 #[derive(Clone, Debug)]
 #[repr(u8)]
 pub enum Slot {
@@ -40,10 +44,14 @@ pub enum Slot {
     Accessor(Option<ObjRef>, Option<ObjRef>) = 1,
 }
 
-/// A named property's storage: [`Slot`] with a raw data value (strings,
-/// symbols and BigInts are entries of the VM's primitive table, see
-/// `docs/design-optjit.md` §16). Layout defined for the baseline JIT (see
-/// [`crate::jit::JitLayout`]).
+/// A property's storage out of line (a dictionary entry, a sparse
+/// element) and the form lookups return: [`Slot`] with a raw data value
+/// (strings, symbols and BigInts are entries of the VM's primitive table,
+/// see `docs/design-optjit.md` §16). Layout defined for the baseline JIT
+/// (see [`crate::jit::JitLayout`]), which reads dictionary entries.
+///
+/// The named properties of an object in shaped mode are not stored in this
+/// form but as 8-byte words (see [`PropertyMap`]).
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum RawSlot {
@@ -102,6 +110,26 @@ impl AccessorPair {
     pub fn setter(&self) -> Option<ObjRef> {
         self.get(1)
     }
+
+    /// The pair held by the two words of an accessor property in shaped
+    /// storage (see [`PropertyMap`]): each an object or `undefined`.
+    /// `None` if a word is anything else (the words are not an accessor's).
+    #[inline]
+    pub fn from_words(getter: RawValue, setter: RawValue) -> Option<AccessorPair> {
+        let part = |w: RawValue| match w.as_object() {
+            Some(o) => Some(Some(o)),
+            None if w.is_undefined() => Some(None),
+            None => None,
+        };
+        Some(AccessorPair::new(part(getter)?, part(setter)?))
+    }
+
+    /// The two words of the pair in shaped storage: getter, setter.
+    #[inline]
+    pub fn words(&self) -> [RawValue; 2] {
+        let word = |o: Option<ObjRef>| o.map_or(RawValue::Undefined, RawValue::Object);
+        [word(self.getter()), word(self.setter())]
+    }
 }
 
 impl std::fmt::Debug for AccessorPair {
@@ -111,6 +139,8 @@ impl std::fmt::Debug for AccessorPair {
 }
 
 const _: () = assert!(std::mem::size_of::<RawSlot>() == 16);
+// Shaped storage: a header word, the inline words and the overflow word.
+const _: () = assert!(std::mem::size_of::<Named>() == 8 * (INLINE_SLOTS + 2));
 
 impl Shapes {
     /// Offset of the primitive table (for the JIT layout).
@@ -167,6 +197,9 @@ const SMALL_SHAPE: usize = 8;
 struct Shape {
     chain: u32,
     len: u32,
+    /// Slot words objects of this shape have: one per data property, two
+    /// per accessor (see [`PropertyMap`]).
+    nslots: u32,
     transitions: HashMap<(PropertyKey, u8), ShapeId>,
 }
 
@@ -181,6 +214,11 @@ struct Shape {
 #[derive(Debug, Default)]
 struct Chain {
     props: Vec<(PropertyKey, u8)>,
+    /// The first slot word of each property (parallel to `props`): its
+    /// position plus the number of accessors before it.
+    slots: Vec<u32>,
+    /// Slot words of all of `props`.
+    nslots: u32,
     /// Position of each key, kept once the chain is longer than
     /// [`SMALL_SHAPE`] (the key at position `i` belongs to the shapes with
     /// `len > i`).
@@ -190,6 +228,8 @@ struct Chain {
 impl Chain {
     fn push(&mut self, key: PropertyKey, a: u8) {
         self.props.push((key, a));
+        self.slots.push(self.nslots);
+        self.nslots += slot_words(a);
         let len = self.props.len();
         if len > SMALL_SHAPE {
             if self.index.len() + 1 == len {
@@ -205,6 +245,12 @@ impl Chain {
             }
         }
     }
+}
+
+/// Slot words of a property with attributes `a` in shaped storage.
+#[inline]
+fn slot_words(a: u8) -> u32 {
+    if a & attrs::ACCESSOR != 0 { 2 } else { 1 }
 }
 
 /// The shape table (owned by the VM; shapes are never freed).
@@ -252,6 +298,7 @@ impl Default for Shapes {
             shapes: vec![Shape {
                 chain: 0,
                 len: 0,
+                nslots: 0,
                 transitions: HashMap::default(),
             }],
             chains: vec![Chain::default()],
@@ -272,17 +319,31 @@ impl Shapes {
         &self.chains[sh.chain as usize].props[..sh.len as usize]
     }
 
-    /// The number of properties of the longest shape on the transition
-    /// chain of `shape`: how many named slots objects that got this shape
-    /// have grown to so far (a hint for sizing slot buffers).
+    /// The slot words of the longest shape on the transition chain of
+    /// `shape`: how many named slots objects that got this shape have
+    /// grown to so far (a hint for sizing overflow buffers).
     #[inline]
-    fn chain_len(&self, shape: ShapeId) -> usize {
-        self.chains[self.shapes[shape as usize].chain as usize]
-            .props
-            .len()
+    fn chain_slots(&self, shape: ShapeId) -> usize {
+        self.chains[self.shapes[shape as usize].chain as usize].nslots as usize
     }
 
-    /// Slot of `key` in shape `shape`.
+    /// The slot words objects of shape `shape` have (one per data
+    /// property, two per accessor).
+    #[inline]
+    pub fn nslots(&self, shape: ShapeId) -> u32 {
+        self.shapes[shape as usize].nslots
+    }
+
+    /// The first slot word and the attributes of the property at position
+    /// `pos` of shape `shape`.
+    #[inline]
+    fn slot_at(&self, shape: ShapeId, pos: u32) -> (u32, u8) {
+        let chain = &self.chains[self.shapes[shape as usize].chain as usize];
+        (chain.slots[pos as usize], chain.props[pos as usize].1)
+    }
+
+    /// Position of `key` among the properties of shape `shape` (see
+    /// [`Shapes::slot_at`] for its slot).
     #[inline]
     fn find(&self, shape: ShapeId, key: &PropertyKey) -> Option<u32> {
         let sh = &self.shapes[shape as usize];
@@ -320,9 +381,9 @@ impl Shapes {
         {
             return s;
         }
-        let (chain, len) = {
+        let (chain, len, nslots) = {
             let base = &self.shapes[from as usize];
-            (base.chain, base.len)
+            (base.chain, base.len, base.nslots)
         };
         let chain = if self.chains[chain as usize].props.len() == len as usize {
             // The end of its chain: extend the chain.
@@ -346,6 +407,7 @@ impl Shapes {
         self.shapes.push(Shape {
             chain,
             len: len + 1,
+            nslots: nslots + slot_words(a),
             transitions: HashMap::default(),
         });
         self.shapes[from as usize]
@@ -378,6 +440,7 @@ impl Shapes {
         let sh = Shape {
             chain: base.chain,
             len: base.len,
+            nslots: base.nslots,
             transitions: HashMap::default(),
         };
         self.shapes.push(sh);
@@ -401,6 +464,7 @@ impl Shapes {
         }
         for c in &self.chains {
             bytes += c.props.capacity() * size_of::<(PropertyKey, u8)>()
+                + c.slots.capacity() * size_of::<u32>()
                 + hash_bytes(c.index.capacity(), size_of::<(PropertyKey, u32)>());
         }
         bytes
@@ -460,13 +524,117 @@ pub(crate) fn hash_bytes(capacity: usize, entry: usize) -> usize {
     buckets * (entry + 1)
 }
 
+/// Named slot words kept in the object's cell (see [`PropertyMap`]).
+pub const INLINE_SLOTS: usize = 6;
+
+/// The slot words beyond [`INLINE_SLOTS`]: out of line and boxed, so that
+/// the objects without them (most) pay one word for the possibility.
+#[allow(clippy::box_collection)]
+type Overflow = Option<Box<Vec<RawValue>>>;
+
 /// Named property storage (layout defined for the baseline JIT, see
 /// [`crate::jit::JitLayout`]).
+///
+/// Shaped storage is `len` slot *words* (8 bytes each): the first
+/// [`INLINE_SLOTS`] in `inline` (the unused ones hold `undefined`), the
+/// rest in `overflow`, which holds exactly `len - INLINE_SLOTS` words
+/// when there are any (an empty buffer may stay behind otherwise). `len`
+/// is the shape's [`Shapes::nslots`]. Which words are a data property's
+/// value and which are an accessor's getter and setter is the shape's to
+/// say.
 #[derive(Debug, Clone)]
 #[repr(u8)]
 enum Named {
-    Shaped { shape: ShapeId, slots: Vec<RawSlot> } = 0,
+    Shaped {
+        len: u16,
+        shape: ShapeId,
+        inline: [RawValue; INLINE_SLOTS],
+        overflow: Overflow,
+    } = 0,
     Dict(Box<Dict>) = 1,
+}
+
+/// Slot word `i` of shaped storage.
+#[inline]
+fn word(
+    len: u16,
+    inline: &[RawValue; INLINE_SLOTS],
+    overflow: &Overflow,
+    i: u32,
+) -> Option<RawValue> {
+    let i = i as usize;
+    if i >= usize::from(len) {
+        return None;
+    }
+    if i < INLINE_SLOTS {
+        Some(inline[i])
+    } else {
+        overflow.as_ref()?.get(i - INLINE_SLOTS).copied()
+    }
+}
+
+/// Slot word `i` of shaped storage, mutably.
+#[inline]
+fn word_mut<'a>(
+    len: u16,
+    inline: &'a mut [RawValue; INLINE_SLOTS],
+    overflow: &'a mut Overflow,
+    i: u32,
+) -> Option<&'a mut RawValue> {
+    let i = i as usize;
+    if i >= usize::from(len) {
+        return None;
+    }
+    if i < INLINE_SLOTS {
+        Some(&mut inline[i])
+    } else {
+        overflow.as_mut()?.get_mut(i - INLINE_SLOTS)
+    }
+}
+
+/// Appends slot word `v` to shaped storage (`hint`: the words the object
+/// is expected to reach, see [`Shapes::chain_slots`]).
+#[inline]
+fn push_word(
+    bufs: &mut crate::pool::Bufs,
+    hint: usize,
+    len: &mut u16,
+    inline: &mut [RawValue; INLINE_SLOTS],
+    overflow: &mut Overflow,
+    v: RawValue,
+) {
+    let i = usize::from(*len);
+    if i < INLINE_SLOTS {
+        inline[i] = v;
+    } else {
+        push_overflow(bufs, hint, overflow, v);
+    }
+    *len += 1;
+}
+
+#[cold]
+fn push_overflow(bufs: &mut crate::pool::Bufs, hint: usize, overflow: &mut Overflow, v: RawValue) {
+    let ov = match overflow {
+        Some(ov) => ov,
+        None => overflow.insert(bufs.overflow_box()),
+    };
+    bufs.slots
+        .reserve_toward(ov, 1, hint.saturating_sub(INLINE_SLOTS));
+    ov.push(v);
+}
+
+/// The pair in slot words `i` and `i + 1` of shaped storage.
+#[inline]
+fn pair(
+    len: u16,
+    inline: &[RawValue; INLINE_SLOTS],
+    overflow: &Overflow,
+    i: u32,
+) -> Option<AccessorPair> {
+    AccessorPair::from_words(
+        word(len, inline, overflow, i)?,
+        word(len, inline, overflow, i + 1)?,
+    )
 }
 
 /// Integer-indexed storage.
@@ -487,7 +655,8 @@ pub enum Elements {
 /// ([`PropertyMap::summary`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PropSummary {
-    /// Named properties (slots of a shaped map, entries of a dictionary).
+    /// Named slot words of a shaped map (one per data property, two per
+    /// accessor), entries of a dictionary.
     pub(crate) named: u32,
     /// The shape (`None`: dictionary mode).
     pub(crate) shape: Option<ShapeId>,
@@ -497,13 +666,25 @@ pub(crate) struct PropSummary {
     pub(crate) elements: u32,
     /// Whether the elements are sparse.
     pub(crate) sparse: bool,
-    /// Bytes of the named storage out of line (the slot buffer's capacity).
+    /// Bytes of the named storage out of line (the overflow buffer of a
+    /// shaped map with more than [`INLINE_SLOTS`] words, or the
+    /// dictionary).
     pub(crate) named_bytes: usize,
     /// Bytes of the element storage.
     pub(crate) element_bytes: usize,
 }
 
 /// Property storage of an object.
+///
+/// Named properties in shaped mode are 8-byte slot words ([`RawValue`]s):
+/// a data property takes one, an accessor two adjacent ones (the getter,
+/// then the setter, each an object or `undefined`). The shape gives each
+/// key its first word ([`PropertyMap::shaped_slot`]) and says through the
+/// attribute bit [`attrs::ACCESSOR`] which kind it is, so a slot index is
+/// not a property's position once an accessor precedes it. The first
+/// [`INLINE_SLOTS`] words are in the object's cell, the rest in an
+/// overflow buffer. Dictionary entries and sparse elements hold
+/// [`RawSlot`]s.
 #[derive(Debug, Clone)]
 pub struct PropertyMap {
     named: Named,
@@ -515,21 +696,31 @@ impl Default for PropertyMap {
     fn default() -> Self {
         PropertyMap {
             named: Named::Shaped {
+                len: 0,
                 shape: 0,
-                slots: Vec::new(),
+                inline: [RawValue::Undefined; INLINE_SLOTS],
+                overflow: None,
             },
             elements: Elements::Dense(Vec::new()),
         }
     }
 }
 
+/// Bytes of an overflow buffer.
+fn overflow_bytes(overflow: &Overflow) -> usize {
+    use std::mem::size_of;
+    overflow.as_ref().map_or(0, |v| {
+        size_of::<Vec<RawValue>>() + v.capacity() * size_of::<RawValue>()
+    })
+}
+
 impl PropertyMap {
-    /// Approximate bytes this map owns out of line (named slots or the
+    /// Approximate bytes this map owns out of line (overflow slots or the
     /// dictionary, and the elements).
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         let named = match &self.named {
-            Named::Shaped { slots, .. } => slots.capacity() * size_of::<RawSlot>(),
+            Named::Shaped { overflow, .. } => overflow_bytes(overflow),
             Named::Dict(d) => {
                 size_of::<Dict>()
                     + d.entries.capacity() * size_of::<Option<(PropertyKey, u8, RawSlot)>>()
@@ -556,15 +747,21 @@ impl PropertyMap {
 
     /// What the collector's statistics read of the map (see
     /// `crate::gcstats`).
-    pub(crate) fn summary(&self) -> PropSummary {
+    pub(crate) fn summary(&self, shapes: &Shapes) -> PropSummary {
         use std::mem::size_of;
         let accessor = |s: &RawSlot| u32::from(matches!(s, RawSlot::Accessor(_)));
         let (named, shape, mut accessors, named_bytes) = match &self.named {
-            Named::Shaped { shape, slots } => (
-                slots.len(),
+            Named::Shaped {
+                len,
+                shape,
+                overflow,
+                ..
+            } => (
+                usize::from(*len),
                 Some(*shape),
-                slots.iter().map(accessor).sum::<u32>(),
-                slots.capacity() * size_of::<RawSlot>(),
+                // Two words per accessor.
+                u32::from(*len).saturating_sub(shapes.shapes[*shape as usize].len),
+                overflow_bytes(overflow),
             ),
             Named::Dict(d) => (
                 d.index.len(),
@@ -602,19 +799,52 @@ impl PropertyMap {
         matches!(self.named, Named::Dict(_))
     }
 
-    /// Shaped storage with shape `shape` and its slot values (one per
-    /// property of the shape, in order).
-    pub fn from_shape(shape: ShapeId, slots: Vec<RawSlot>) -> PropertyMap {
+    /// Shaped storage with shape `shape` and its slot words, in order
+    /// ([`Shapes::nslots`] of them: one per data property, the getter and
+    /// the setter of an accessor; valid storage, escaped if they are
+    /// primitive table entries).
+    pub fn from_shape(shapes: &mut Shapes, shape: ShapeId, words: &[RawValue]) -> PropertyMap {
+        assert_eq!(
+            words.len(),
+            shapes.nslots(shape) as usize,
+            "slot words of a shape"
+        );
+        let mut inline = [RawValue::Undefined; INLINE_SLOTS];
+        let n = words.len().min(INLINE_SLOTS);
+        inline[..n].copy_from_slice(&words[..n]);
+        let overflow = (words.len() > INLINE_SLOTS).then(|| {
+            let mut ov = shapes.bufs.overflow_box();
+            let rest = &words[INLINE_SLOTS..];
+            shapes.bufs.slots.reserve(&mut ov, rest.len());
+            ov.extend_from_slice(rest);
+            ov
+        });
         PropertyMap {
-            named: Named::Shaped { shape, slots },
+            named: Named::Shaped {
+                len: words.len() as u16,
+                shape,
+                inline,
+                overflow,
+            },
             elements: Elements::Dense(Vec::new()),
         }
     }
 }
 
 /// Offsets within [`PropertyMap`] for the baseline JIT (see
-/// [`crate::jit::JitLayout`]): `(named, shape, shaped slots, elements,
-/// dense elements)`, the last ones relative to their enums.
+/// [`crate::jit::JitLayout`]); those of shaped storage and of dense
+/// elements are relative to their enums.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JitPropOffsets {
+    pub(crate) named: usize,
+    pub(crate) shape: usize,
+    pub(crate) len: usize,
+    pub(crate) inline: usize,
+    pub(crate) overflow: usize,
+    pub(crate) elements: usize,
+    pub(crate) dense: usize,
+}
+
 /// Offsets for the baseline JIT's global-variable fast path within a
 /// dictionary: `(entries, epoch, entry size, slot within an entry, attributes
 /// within an entry)`; the dictionary is boxed at offset 8 of dictionary
@@ -641,18 +871,34 @@ pub(crate) fn jit_dict_offsets() -> (usize, usize, usize, usize, usize) {
     )
 }
 
-pub(crate) fn jit_offsets() -> (usize, usize, usize, usize, usize) {
+/// See [`JitPropOffsets`]; `None` if the overflow word is not a plain
+/// address.
+pub(crate) fn jit_offsets() -> Option<JitPropOffsets> {
     let named = Named::Shaped {
+        len: 0,
         shape: 0,
-        slots: Vec::new(),
+        inline: [RawValue::Undefined; INLINE_SLOTS],
+        overflow: None,
     };
-    let (shape, slots) = match &named {
-        Named::Shaped { shape, slots } => (
-            std::ptr::from_ref(shape) as usize - std::ptr::from_ref(&named) as usize,
-            std::ptr::from_ref(slots) as usize - std::ptr::from_ref(&named) as usize,
+    let base = std::ptr::from_ref(&named) as usize;
+    let (shape, len, inline, overflow) = match &named {
+        Named::Shaped {
+            len,
+            shape,
+            inline,
+            overflow,
+        } => (
+            std::ptr::from_ref(shape) as usize - base,
+            std::ptr::from_ref(len) as usize - base,
+            std::ptr::from_ref(inline) as usize - base,
+            std::ptr::from_ref(overflow) as usize - base,
         ),
-        Named::Dict(_) => (0, 0),
+        Named::Dict(_) => return None,
     };
+    // The overflow word is the buffer's address or 0 (`Option<Box<_>>`).
+    if std::mem::size_of::<Overflow>() != std::mem::size_of::<usize>() {
+        return None;
+    }
     let elements = Elements::Dense(Vec::new());
     let dense = match &elements {
         Elements::Dense(v) => {
@@ -660,13 +906,15 @@ pub(crate) fn jit_offsets() -> (usize, usize, usize, usize, usize) {
         }
         Elements::Sparse(_) => 0,
     };
-    (
-        std::mem::offset_of!(PropertyMap, named),
+    Some(JitPropOffsets {
+        named: std::mem::offset_of!(PropertyMap, named),
         shape,
-        slots,
-        std::mem::offset_of!(PropertyMap, elements),
+        len,
+        inline,
+        overflow,
+        elements: std::mem::offset_of!(PropertyMap, elements),
         dense,
-    )
+    })
 }
 
 /// Maximum gap allowed when growing dense elements.
@@ -701,8 +949,8 @@ impl PropertyMap {
         }
         match &self.named {
             Named::Shaped { shape, .. } => {
-                let i = shapes.find(*shape, key)? as usize;
-                Some(shapes.props(*shape)[i].1)
+                let i = shapes.find(*shape, key)?;
+                Some(shapes.slot_at(*shape, i).1)
             }
             Named::Dict(d) => {
                 let i = *d.index.get(key)?;
@@ -719,9 +967,20 @@ impl PropertyMap {
         key: &PropertyKey,
     ) -> Option<(u8, RawSlot)> {
         match &self.named {
-            Named::Shaped { shape, slots } => {
-                let i = shapes.find(*shape, key)? as usize;
-                Some((shapes.props(*shape)[i].1, slots[i]))
+            Named::Shaped {
+                len,
+                shape,
+                inline,
+                overflow,
+            } => {
+                let pos = shapes.find(*shape, key)?;
+                let (i, a) = shapes.slot_at(*shape, pos);
+                let slot = if a & attrs::ACCESSOR == 0 {
+                    RawSlot::Data(word(*len, inline, overflow, i)?)
+                } else {
+                    RawSlot::Accessor(pair(*len, inline, overflow, i)?)
+                };
+                Some((a, slot))
             }
             Named::Dict(d) => {
                 let i = *d.index.get(key)?;
@@ -765,12 +1024,25 @@ impl PropertyMap {
     }
 
     fn make_dict(&mut self, shapes: &Shapes) {
-        if let Named::Shaped { shape, slots } = &mut self.named {
+        if let Named::Shaped {
+            len,
+            shape,
+            inline,
+            overflow,
+        } = &self.named
+        {
             let props = shapes.props(*shape);
             let mut d = Dict::default();
-            for (i, (k, a)) in props.iter().enumerate() {
-                d.index.insert(k.clone(), i);
-                d.entries.push(Some((k.clone(), *a, slots[i])));
+            for (pos, (k, a)) in props.iter().enumerate() {
+                let (i, _) = shapes.slot_at(*shape, pos as u32);
+                let slot = if a & attrs::ACCESSOR == 0 {
+                    word(*len, inline, overflow, i).map(RawSlot::Data)
+                } else {
+                    pair(*len, inline, overflow, i).map(RawSlot::Accessor)
+                };
+                let slot = slot.expect("shaped storage has the words of its shape");
+                d.index.insert(k.clone(), pos);
+                d.entries.push(Some((k.clone(), *a, slot)));
             }
             self.named = Named::Dict(Box::new(d));
         }
@@ -819,24 +1091,57 @@ impl PropertyMap {
         a: u8,
         slot: RawSlot,
     ) {
+        // The accessor bit of the attributes is what says, in shaped mode,
+        // how many words the property has and what they are.
+        let a = match slot {
+            RawSlot::Data(_) => a & !attrs::ACCESSOR,
+            RawSlot::Accessor(_) => a | attrs::ACCESSOR,
+        };
         match &mut self.named {
-            Named::Shaped { shape, slots } => {
-                let found = shapes.find(*shape, &key);
-                let props = shapes.props(*shape);
-                if let Some(i) = found {
-                    if props[i as usize].1 == a {
-                        slots[i as usize] = slot;
+            Named::Shaped {
+                len,
+                shape,
+                inline,
+                overflow,
+            } => {
+                if let Some(pos) = shapes.find(*shape, &key) {
+                    let (i, old) = shapes.slot_at(*shape, pos);
+                    if old == a {
+                        match slot {
+                            RawSlot::Data(v) => {
+                                if let Some(w) = word_mut(*len, inline, overflow, i) {
+                                    *w = v;
+                                }
+                            }
+                            RawSlot::Accessor(p) => {
+                                for (n, v) in p.words().into_iter().enumerate() {
+                                    if let Some(w) = word_mut(*len, inline, overflow, i + n as u32)
+                                    {
+                                        *w = v;
+                                    }
+                                }
+                            }
+                        }
                         return;
                     }
-                } else if props.len() < MAX_SHAPED
-                    || (props.len() < MAX_SHAPED_NAMED && shapes.named_store.get())
-                {
-                    let ns = shapes.transition(*shape, &key, a);
-                    *shape = ns;
-                    let hint = shapes.chain_len(ns);
-                    shapes.bufs.slots.reserve_toward(slots, 1, hint);
-                    slots.push(slot);
-                    return;
+                } else {
+                    let n = shapes.shapes[*shape as usize].len as usize;
+                    if n < MAX_SHAPED || (n < MAX_SHAPED_NAMED && shapes.named_store.get()) {
+                        let ns = shapes.transition(*shape, &key, a);
+                        *shape = ns;
+                        let hint = shapes.chain_slots(ns);
+                        match slot {
+                            RawSlot::Data(v) => {
+                                push_word(&mut shapes.bufs, hint, len, inline, overflow, v);
+                            }
+                            RawSlot::Accessor(p) => {
+                                for v in p.words() {
+                                    push_word(&mut shapes.bufs, hint, len, inline, overflow, v);
+                                }
+                            }
+                        }
+                        return;
+                    }
                 }
                 self.make_dict(shapes);
                 self.set_named_raw(shapes, key, a, slot);
@@ -886,15 +1191,39 @@ impl PropertyMap {
             return true;
         }
         let i = match &self.named {
-            Named::Shaped { shape, .. } => shapes.find(*shape, key).map(|i| i as usize),
-            Named::Dict(d) => d.index.get(key).copied(),
+            Named::Shaped { shape, .. } => {
+                let Some(pos) = shapes.find(*shape, key) else {
+                    return false;
+                };
+                let (i, a) = shapes.slot_at(*shape, pos);
+                if a & attrs::ACCESSOR != 0 {
+                    // Not a value write (callers pass data properties): the
+                    // property becomes a data property, which is a change
+                    // of layout.
+                    let r = RawSlot::Data(shapes.prims.raw_heap(&value));
+                    self.set_named_raw(shapes, key.clone(), a & !attrs::ACCESSOR, r);
+                    return true;
+                }
+                i as usize
+            }
+            Named::Dict(d) => match d.index.get(key) {
+                Some(&i) => i,
+                None => return false,
+            },
         };
-        let Some(i) = i else {
-            return false;
-        };
-        let r = RawSlot::Data(shapes.prims.raw_heap(&value));
+        let v = shapes.prims.raw_heap(&value);
+        let r = RawSlot::Data(v);
         match &mut self.named {
-            Named::Shaped { slots, .. } => slots[i] = r,
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => {
+                if let Some(w) = word_mut(*len, inline, overflow, i as u32) {
+                    *w = v;
+                }
+            }
             Named::Dict(d) => {
                 if let Some((_, _, s)) = &mut d.entries[i] {
                     if !matches!(s, RawSlot::Data(_)) {
@@ -1006,7 +1335,22 @@ impl PropertyMap {
             }
         }
         match &self.named {
-            Named::Shaped { slots, .. } => slots.iter().for_each(|s| raw(t, s)),
+            // An accessor's words are objects (or `undefined`) like any
+            // other word.
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => {
+                let n = usize::from(*len).min(INLINE_SLOTS);
+                for v in &inline[..n] {
+                    crate::heap::trace_raw_cell(v, t);
+                }
+                if let Some(ov) = overflow {
+                    ov.iter().for_each(|v| crate::heap::trace_raw_cell(v, t));
+                }
+            }
             Named::Dict(d) => d.entries.iter().flatten().for_each(|(_, _, s)| raw(t, s)),
         }
         match &self.elements {
@@ -1095,22 +1439,42 @@ impl PropertyMap {
         }
     }
 
-    /// The slot at position `i` (see [`PropertyMap::ic_find`]) in either
-    /// mode.
+    /// The accessor at position `i` (see [`PropertyMap::ic_find`]) in
+    /// either mode. In shaped mode the caller's guard established that the
+    /// position is an accessor's (the shape says so, the words do not);
+    /// `None` if there is no accessor there.
     #[inline]
-    pub fn ic_slot(&self, i: u32) -> Option<&RawSlot> {
+    pub fn ic_slot_pair(&self, i: u32) -> Option<AccessorPair> {
         match &self.named {
-            Named::Shaped { slots, .. } => slots.get(i as usize),
-            Named::Dict(d) => d.entries.get(i as usize)?.as_ref().map(|(_, _, s)| s),
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => pair(*len, inline, overflow, i),
+            Named::Dict(d) => match d.entries.get(i as usize)?.as_ref()? {
+                (_, _, RawSlot::Accessor(p)) => Some(*p),
+                _ => None,
+            },
         }
     }
 
-    /// The value of the data property at position `i` in either mode.
+    /// The value of the data property at position `i` in either mode (in
+    /// shaped mode the caller's guard established that it is one, as for
+    /// [`PropertyMap::ic_slot_pair`]).
     #[inline]
     pub fn ic_slot_data(&self, i: u32) -> Option<RawValue> {
-        match self.ic_slot(i)? {
-            RawSlot::Data(v) => Some(*v),
-            RawSlot::Accessor(_) => None,
+        match &self.named {
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => word(*len, inline, overflow, i),
+            Named::Dict(d) => match d.entries.get(i as usize)?.as_ref()? {
+                (_, _, RawSlot::Data(v)) => Some(*v),
+                _ => None,
+            },
         }
     }
 
@@ -1126,41 +1490,63 @@ impl PropertyMap {
         }
     }
 
-    /// Slot index of `key` in shaped mode with its attributes.
+    /// The first slot word of `key` in shaped mode with its attributes
+    /// (an accessor's getter is in that word and its setter in the next).
     pub fn shaped_slot(&self, shapes: &Shapes, key: &PropertyKey) -> Option<(u32, u8)> {
         match &self.named {
             Named::Shaped { shape, .. } => {
-                let i = shapes.find(*shape, key)?;
-                Some((i, shapes.props(*shape)[i as usize].1))
+                let pos = shapes.find(*shape, key)?;
+                Some(shapes.slot_at(*shape, pos))
             }
             Named::Dict(_) => None,
         }
     }
 
-    /// Reads data slot `i` in shaped mode (raw: valid until the next
-    /// safepoint unless copied into raw storage).
+    /// Reads slot word `i` in shaped mode (raw: valid until the next
+    /// safepoint unless copied into raw storage). The word is a data
+    /// property's value if the shape says so: the caller knows from the
+    /// shape (an inline cache's guard, [`PropertyMap::shaped_slot`]).
     #[inline]
     pub fn slot_raw(&self, i: u32) -> Option<RawValue> {
         match &self.named {
-            Named::Shaped { slots, .. } => match slots.get(i as usize) {
-                Some(RawSlot::Data(v)) => Some(*v),
-                _ => None,
-            },
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => word(*len, inline, overflow, i),
             Named::Dict(_) => None,
         }
     }
 
-    /// Slot `i` in shaped mode.
-    pub fn slot(&self, i: u32) -> Option<&RawSlot> {
+    /// The accessor in slot words `i` and `i + 1` in shaped mode (the
+    /// caller knows from the shape that it is one, as for
+    /// [`PropertyMap::slot_raw`]).
+    #[inline]
+    pub fn slot_pair(&self, i: u32) -> Option<AccessorPair> {
         match &self.named {
-            Named::Shaped { slots, .. } => slots.get(i as usize),
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => pair(*len, inline, overflow, i),
             Named::Dict(_) => None,
         }
     }
 
-    /// Appends a slot in shaped mode, moving from shape `from` to `to`
-    /// (which must be `from` plus one property). Returns false (and does
-    /// nothing) unless the object has shape `from`.
+    /// The number of slot words in shaped mode.
+    #[inline]
+    pub fn slot_count(&self) -> Option<u32> {
+        match &self.named {
+            Named::Shaped { len, .. } => Some(u32::from(*len)),
+            Named::Dict(_) => None,
+        }
+    }
+
+    /// Appends a property in shaped mode, moving from shape `from` to `to`
+    /// (which must be `from` plus one property of the kind of `slot`).
+    /// Returns false (and does nothing) unless the object has shape `from`.
     pub fn push_shaped(
         &mut self,
         shapes: &mut Shapes,
@@ -1169,28 +1555,50 @@ impl PropertyMap {
         slot: Slot,
     ) -> bool {
         match &mut self.named {
-            Named::Shaped { shape, slots } if *shape == from => {
-                *shape = to;
-                let hint = shapes.chain_len(to);
-                shapes.bufs.slots.reserve_toward(slots, 1, hint);
-                let slot = match slot {
-                    Slot::Data(v) => RawSlot::Data(shapes.prims.raw_heap(&v)),
-                    Slot::Accessor(g, s) => RawSlot::Accessor(AccessorPair::new(g, s)),
+            Named::Shaped {
+                len,
+                shape,
+                inline,
+                overflow,
+            } if *shape == from => {
+                let (words, n) = match slot {
+                    Slot::Data(v) => ([shapes.prims.raw_heap(&v), RawValue::Undefined], 1),
+                    Slot::Accessor(g, s) => (AccessorPair::new(g, s).words(), 2),
                 };
-                slots.push(slot);
+                debug_assert_eq!(
+                    shapes.nslots(to),
+                    u32::from(*len) + n as u32,
+                    "the transition adds the pushed property"
+                );
+                *shape = to;
+                let hint = shapes.chain_slots(to);
+                for v in &words[..n] {
+                    push_word(&mut shapes.bufs, hint, len, inline, overflow, *v);
+                }
                 true
             }
             _ => false,
         }
     }
 
-    /// Makes room for one more named slot in shaped mode (through the
-    /// recycled buffers), for code that appends slots itself (the baseline
-    /// JIT's property-add fast path).
+    /// Makes room for one more slot word in shaped mode beyond the inline
+    /// ones (through the recycled buffers), for code that appends words
+    /// itself (the baseline JIT's property-add fast path).
     pub fn reserve_named_slot(&mut self, shapes: &mut Shapes) {
-        if let Named::Shaped { shape, slots } = &mut self.named {
-            let hint = shapes.chain_len(*shape);
-            shapes.bufs.slots.reserve_toward(slots, 1, hint);
+        if let Named::Shaped {
+            len,
+            shape,
+            overflow,
+            ..
+        } = &mut self.named
+            && usize::from(*len) >= INLINE_SLOTS
+        {
+            let hint = shapes.chain_slots(*shape).saturating_sub(INLINE_SLOTS);
+            let ov = match overflow {
+                Some(ov) => ov,
+                None => overflow.insert(shapes.bufs.overflow_box()),
+            };
+            shapes.bufs.slots.reserve_toward(ov, 1, hint);
         }
     }
 
@@ -1198,11 +1606,11 @@ impl PropertyMap {
     /// and returns a value derived from them (see `Bufs::defer`).
     pub(crate) fn touch_buffers(&self) -> usize {
         let mut sum = 0;
-        if let Named::Shaped { slots, .. } = &self.named {
-            // Slots are 24 bytes: one in three is one per 64-byte line.
-            for s in slots.iter().step_by(3) {
-                sum += usize::from(matches!(s, RawSlot::Data(_)));
-            }
+        if let Named::Shaped {
+            overflow: Some(ov), ..
+        } = &self.named
+        {
+            sum += crate::pool::touch_raws(ov);
         }
         if let Elements::Dense(v) = &self.elements {
             sum += crate::pool::touch_raws(v);
@@ -1214,8 +1622,10 @@ impl PropertyMap {
     /// dropping their contents (the map is left empty; used when its object
     /// is freed).
     pub(crate) fn recycle_buffers(&mut self, bufs: &mut crate::pool::Bufs) {
-        if let Named::Shaped { slots, .. } = &mut self.named {
-            bufs.slots.give(std::mem::take(slots));
+        if let Named::Shaped { overflow, .. } = &mut self.named
+            && let Some(ov) = overflow.take()
+        {
+            bufs.give_overflow(ov);
         }
         if let Elements::Dense(v) = &mut self.elements {
             bufs.raws.give(std::mem::take(v));
@@ -1261,17 +1671,24 @@ impl PropertyMap {
         }
     }
 
-    /// Writes data slot `i` in shaped mode (`v`: valid storage, escaped if
-    /// it is a primitive table entry).
+    /// Writes slot word `i` in shaped mode (`v`: valid storage, escaped if
+    /// it is a primitive table entry). The caller knows from the shape
+    /// that the word is a data property's value (see
+    /// [`PropertyMap::slot_raw`]); false if there is no such word.
     #[inline]
     pub fn set_slot_raw(&mut self, i: u32, v: RawValue) -> bool {
         match &mut self.named {
-            Named::Shaped { slots, .. } => match slots.get_mut(i as usize) {
-                Some(s @ RawSlot::Data(_)) => {
-                    *s = RawSlot::Data(v);
+            Named::Shaped {
+                len,
+                inline,
+                overflow,
+                ..
+            } => match word_mut(*len, inline, overflow, i) {
+                Some(w) => {
+                    *w = v;
                     true
                 }
-                _ => false,
+                None => false,
             },
             Named::Dict(_) => false,
         }
@@ -1406,6 +1823,159 @@ mod tests {
         assert_ne!(t1, t2);
         assert_eq!(shapes.props(t1), shapes.props(t2));
         assert_eq!(shapes.find(t2, &key(7)), Some(3));
+    }
+
+    fn obj(i: u32) -> ObjRef {
+        ObjRef(oxide_js_gc::Handle::from_parts(i, 1))
+    }
+
+    fn num(m: &PropertyMap, shapes: &Shapes, k: usize) -> Option<f64> {
+        match m.get_data(shapes, &key(k)) {
+            Some(Value::Number(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn slot_words_inline_and_overflow() {
+        let mut shapes = Shapes::default();
+        let mut m = build(&mut shapes, 0..INLINE_SLOTS);
+        assert_eq!(m.slot_count(), Some(INLINE_SLOTS as u32));
+        assert_eq!(m.heap_bytes(), 0, "no buffer up to the inline words");
+        // The next properties go to the overflow buffer.
+        for i in INLINE_SLOTS..INLINE_SLOTS + 5 {
+            m.set(
+                &mut shapes,
+                key(i),
+                attrs::WEC,
+                Slot::Data(Value::Number(i as f64)),
+            );
+        }
+        assert!(m.heap_bytes() > 0);
+        for i in 0..INLINE_SLOTS + 5 {
+            assert_eq!(num(&m, &shapes, i), Some(i as f64));
+            assert_eq!(
+                m.shaped_slot(&shapes, &key(i)),
+                Some((i as u32, attrs::WEC))
+            );
+            assert_eq!(
+                m.slot_raw(i as u32).and_then(|r| r.as_number()),
+                Some(i as f64)
+            );
+        }
+        assert_eq!(m.slot_raw((INLINE_SLOTS + 5) as u32), None);
+        assert!(m.set_slot_raw(INLINE_SLOTS as u32 + 1, RawValue::Number(-1.0)));
+        assert!(m.set_slot_raw(1, RawValue::Number(-2.0)));
+        assert!(!m.set_slot_raw((INLINE_SLOTS + 5) as u32, RawValue::Undefined));
+        assert_eq!(num(&m, &shapes, INLINE_SLOTS + 1), Some(-1.0));
+        assert_eq!(num(&m, &shapes, 1), Some(-2.0));
+        // The same words through `from_shape`, and a clone owns its own.
+        let words: Vec<RawValue> = (0..INLINE_SLOTS + 5)
+            .map(|i| RawValue::Number(i as f64 * 2.0))
+            .collect();
+        let shape = m.shape().expect("shaped");
+        let f = PropertyMap::from_shape(&mut shapes, shape, &words);
+        let mut g = f.clone();
+        g.set_slot_raw(INLINE_SLOTS as u32, RawValue::Number(0.5));
+        assert_eq!(
+            num(&f, &shapes, INLINE_SLOTS),
+            Some(INLINE_SLOTS as f64 * 2.0)
+        );
+        assert_eq!(num(&g, &shapes, INLINE_SLOTS), Some(0.5));
+        // Dictionary mode keeps every value.
+        m.remove(&shapes, &key(0));
+        assert!(m.is_dict());
+        assert_eq!(
+            num(&m, &shapes, INLINE_SLOTS + 4),
+            Some(INLINE_SLOTS as f64 + 4.0)
+        );
+        assert_eq!(num(&m, &shapes, 0), None);
+    }
+
+    #[test]
+    fn accessors_take_two_words() {
+        let mut shapes = Shapes::default();
+        let acc = attrs::ENUMERABLE | attrs::CONFIGURABLE | attrs::ACCESSOR;
+        let mut m = build(&mut shapes, 0..2);
+        m.set(
+            &mut shapes,
+            key(100),
+            acc,
+            Slot::Accessor(Some(obj(7)), None),
+        );
+        m.set(
+            &mut shapes,
+            key(2),
+            attrs::WEC,
+            Slot::Data(Value::Number(2.0)),
+        );
+        // k0, k1, the pair, k2: five words, and the slot of k2 is not its
+        // position.
+        assert_eq!(m.slot_count(), Some(5));
+        assert_eq!(m.shaped_slot(&shapes, &key(100)), Some((2, acc)));
+        assert_eq!(m.shaped_slot(&shapes, &key(2)), Some((4, attrs::WEC)));
+        assert_eq!(m.summary(&shapes).accessors, 1);
+        assert_eq!(m.slot_raw(2).and_then(|r| r.as_object()), Some(obj(7)));
+        assert!(m.slot_raw(3).is_some_and(|r| r.is_undefined()));
+        let p = m.slot_pair(2).expect("pair");
+        assert_eq!((p.getter(), p.setter()), (Some(obj(7)), None));
+        assert!(matches!(
+            m.get(&shapes, &key(100)),
+            Some((a, Slot::Accessor(Some(g), None))) if a == acc && g == obj(7)
+        ));
+        assert_eq!(num(&m, &shapes, 2), Some(2.0));
+        // Keys keep their order.
+        assert_eq!(m.keys(&shapes), vec![key(0), key(1), key(100), key(2)]);
+        // Replacing the functions keeps the shape; the attribute bit is
+        // forced to what the slot is.
+        let shape = m.shape();
+        m.set(
+            &mut shapes,
+            key(100),
+            acc & !attrs::ACCESSOR,
+            Slot::Accessor(None, Some(obj(8))),
+        );
+        assert_eq!(m.shape(), shape);
+        let p = m.ic_slot_pair(2).expect("pair");
+        assert_eq!((p.getter(), p.setter()), (None, Some(obj(8))));
+        // A pair across the inline boundary (words 5 and 6).
+        m.set(
+            &mut shapes,
+            key(101),
+            acc,
+            Slot::Accessor(Some(obj(1)), Some(obj(2))),
+        );
+        assert_eq!(m.shaped_slot(&shapes, &key(101)), Some((5, acc)));
+        assert_eq!(m.slot_count(), Some(7));
+        let p = m.slot_pair(5).expect("pair");
+        assert_eq!((p.getter(), p.setter()), (Some(obj(1)), Some(obj(2))));
+        // Another object along the same transitions gets the same shape.
+        let mut n = build(&mut shapes, 0..2);
+        n.set(&mut shapes, key(100), acc, Slot::Accessor(None, None));
+        n.set(
+            &mut shapes,
+            key(2),
+            attrs::WEC,
+            Slot::Data(Value::Number(9.0)),
+        );
+        n.set(&mut shapes, key(101), acc, Slot::Accessor(None, None));
+        assert_eq!(n.shape(), m.shape());
+        // Data in place of the accessor is a change of layout: dictionary
+        // mode, with the other accessor intact.
+        m.set(
+            &mut shapes,
+            key(100),
+            attrs::WEC,
+            Slot::Data(Value::Number(5.0)),
+        );
+        assert!(m.is_dict());
+        assert_eq!(num(&m, &shapes, 100), Some(5.0));
+        assert_eq!(num(&m, &shapes, 2), Some(2.0));
+        assert!(matches!(
+            m.get(&shapes, &key(101)),
+            Some((_, Slot::Accessor(Some(g), Some(s)))) if g == obj(1) && s == obj(2)
+        ));
+        assert_eq!(m.summary(&shapes).accessors, 1);
     }
 
     #[test]

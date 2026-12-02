@@ -748,15 +748,16 @@ impl Vm {
     /// A load through a site whose receiver guard (`ob` has guard word
     /// `head_shape(h)` and passes `receiver_ok`) already passed.
     pub(crate) fn ic_load_hit(&self, ic: &InlineCache, ob: &JsObject, h: u64) -> Option<LoadHit> {
-        fn getter(s: &RawSlot) -> Option<LoadHit> {
-            match s {
-                RawSlot::Accessor(p) => Some(LoadHit::Getter(p.getter())),
-                RawSlot::Data(_) => None,
-            }
+        // The kinds say whether the slot is a data property's or an
+        // accessor's, and the guards imply it (the shape, or the layout
+        // version of a dictionary): an accessor's getter is read from the
+        // holder at every hit.
+        fn getter(p: crate::shape::AccessorPair) -> LoadHit {
+            LoadHit::Getter(p.getter())
         }
         match head_kind(h) {
             kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
-            kind::OWN_ACCESSOR => getter(ob.props.slot(head_slot(h))?),
+            kind::OWN_ACCESSOR => ob.props.slot_pair(head_slot(h)).map(getter),
             kind::PROTO_DATA => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
                 let v = self.try_obj(holder)?.props.slot_raw(head_slot(h))?;
@@ -764,7 +765,10 @@ impl Vm {
             }
             kind::PROTO_ACCESSOR => {
                 let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
-                getter(self.try_obj(holder)?.props.slot(head_slot(h))?)
+                self.try_obj(holder)?
+                    .props
+                    .slot_pair(head_slot(h))
+                    .map(getter)
             }
             kind::ARRAY_LENGTH => match ob.kind {
                 ObjectKind::Array { length, .. } => Some(LoadHit::Raw(RawValue::uint(length))),
@@ -781,14 +785,14 @@ impl Vm {
                 Some(LoadHit::Raw(RawValue::Undefined))
             }
             kind::X_OWN_DATA => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
-            kind::X_OWN_ACCESSOR => getter(ob.props.ic_slot(head_slot(h))?),
+            kind::X_OWN_ACCESSOR => ob.props.ic_slot_pair(head_slot(h)).map(getter),
             kind::X_PROTO_DATA => {
                 let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
                 holder.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw)
             }
             kind::X_PROTO_ACCESSOR => {
                 let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
-                getter(holder.props.ic_slot(head_slot(h))?)
+                holder.props.ic_slot_pair(head_slot(h)).map(getter)
             }
             kind::X_MISSING => {
                 if head_depth(h) == 0 {
@@ -865,14 +869,12 @@ impl Vm {
             }
         };
         let ok = match k & !kind::X {
-            kind::OWN_DATA => match ob.props.ic_slot(slot) {
-                // The site applies only to a data slot.
-                Some(RawSlot::Data(_)) => matches!(
-                    found,
-                    Some((0, pos, a, RawSlot::Data(_))) if pos == slot && a & attrs::WRITABLE != 0
-                ),
-                _ => true,
-            },
+            // The store writes position `slot` of the receiver: it must be
+            // the key's writable data property.
+            kind::OWN_DATA => matches!(
+                found,
+                Some((0, pos, a, RawSlot::Data(_))) if pos == slot && a & attrs::WRITABLE != 0
+            ),
             kind::ADD => {
                 if !ob.extensible || !chain(true) {
                     return;
@@ -900,13 +902,20 @@ impl Vm {
                 } else {
                     self.ic_chain_x(ic, ob, depth, false)
                 };
-                match holder.and_then(|p| p.props.ic_slot(slot)) {
-                    Some(RawSlot::Accessor(p)) if p.setter().is_some() => matches!(
-                        found,
-                        Some((d, pos, _, RawSlot::Accessor(q)))
-                            if d == depth && pos == slot && q.setter() == p.setter()
-                    ),
-                    _ => true,
+                // The key must be an accessor at that position of the
+                // holder; with a setter the store calls it, without one
+                // the site misses.
+                match (holder, found) {
+                    (Some(holder), Some((d, pos, _, RawSlot::Accessor(q)))) => {
+                        d == depth
+                            && pos == slot
+                            && holder
+                                .props
+                                .ic_slot_pair(slot)
+                                .is_some_and(|p| p.setter() == q.setter())
+                    }
+                    (Some(_), _) => false,
+                    (None, _) => true,
                 }
             }
             _ => true,
@@ -1206,12 +1215,12 @@ impl Vm {
                 } else {
                     self.ic_chain_x(ic, ob, depth, false)
                 };
-                match holder.and_then(|p| p.props.ic_slot(head_slot(h))) {
-                    Some(RawSlot::Accessor(p)) => match p.setter() {
+                match holder.and_then(|p| p.props.ic_slot_pair(head_slot(h))) {
+                    Some(p) => match p.setter() {
                         Some(s) => StoreHit::Setter(s),
                         None => StoreHit::Miss,
                     },
-                    _ => StoreHit::Miss,
+                    None => StoreHit::Miss,
                 }
             }
             _ => StoreHit::Miss,
@@ -1342,8 +1351,7 @@ impl Vm {
                 return Err(C::StoreWhyReadOnly);
             }
             let holder = self.obj(ObjRef::from_bits(w.levels[depth - 1].0));
-            if !matches!(holder.props.ic_slot(slot), Some(RawSlot::Accessor(p)) if p.setter().is_some())
-            {
+            if !matches!(holder.props.ic_slot_pair(slot), Some(p) if p.setter().is_some()) {
                 return Err(C::StoreWhyReadOnly);
             }
             let h = self.ic_write_guards(ic, guard, &w, kind::SETTER, depth, slot);
@@ -1354,8 +1362,7 @@ impl Vm {
             if !knobs.setter {
                 return Err(C::StoreWhyAccessor);
             }
-            if !matches!(ob.props.ic_slot(slot), Some(RawSlot::Accessor(p)) if p.setter().is_some())
-            {
+            if !matches!(ob.props.ic_slot_pair(slot), Some(p) if p.setter().is_some()) {
                 return Err(C::StoreWhyReadOnly);
             }
             ic.0[0].set(head(guard, kind::SETTER | x, 0, slot));
