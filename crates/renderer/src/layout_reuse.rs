@@ -24,7 +24,10 @@
 //! relays out. Stylesheets, fonts, images and the viewport are separate
 //! layout inputs and always relay out. `RUSTOMIUM_VERIFY_LAYOUT=1` relays
 //! out anyway and compares geometry and fragment styles with the kept
-//! layout; `RUSTOMIUM_FULL_LAYOUT=1` turns keeping off.
+//! layout; `RUSTOMIUM_FULL_LAYOUT=1` turns keeping off. (A layout that
+//! is not kept is an incremental one: `rustomium_layout::layout_incremental`
+//! builds the boxes of what changed, unless `RUSTOMIUM_FULL_BOX_TREE=1`,
+//! and lays out what they affect.)
 
 use std::sync::Arc;
 

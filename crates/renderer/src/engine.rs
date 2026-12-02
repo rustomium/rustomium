@@ -78,8 +78,18 @@ fn reuse_layouts() -> bool {
     *ON
 }
 
+/// `RUSTOMIUM_FULL_BOX_TREE=1`: an incremental relayout builds all boxes
+/// and matches them against the previous ones, instead of building only
+/// the boxes of what changed (for bisecting; see
+/// `rustomium_layout::LayoutCache::set_partial_builds`).
+fn partial_box_trees() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_FULL_BOX_TREE").is_none());
+    *ON
+}
+
 /// `RUSTOMIUM_VERIFY_LAYOUT=1`: kept and incremental layouts are compared
-/// with full ones.
+/// with full ones, and the box trees of partial builds with full builds.
 fn verify_layouts() -> bool {
     crate::style_check::layout_enabled()
 }
@@ -388,7 +398,7 @@ impl Engine {
             container_sizes: HashMap::new(),
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
             box_tree_inputs: RefCell::default(),
-            partial_box_trees: false,
+            partial_box_trees: partial_box_trees(),
             computed_cache: ComputedCache::default(),
             hidden_cache: None,
             painting: false,
@@ -1092,9 +1102,10 @@ impl Engine {
         true
     }
 
-    /// Builds the box tree and lays it out with `styles`, keeping the
-    /// layouts of unchanged subtrees of the previous pass (unless
-    /// `RUSTOMIUM_FULL_LAYOUT` is set). `RUSTOMIUM_VERIFY_LAYOUT=1`
+    /// Builds the box tree (the boxes of what changed since the previous
+    /// pass, unless `RUSTOMIUM_FULL_BOX_TREE` is set) and lays it out with
+    /// `styles`, keeping the layouts of unchanged subtrees of the previous
+    /// pass (unless `RUSTOMIUM_FULL_LAYOUT` is set). `RUSTOMIUM_VERIFY_LAYOUT=1`
     /// compares the result with a full layout.
     fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
         let mut span = trace::span(Category::Layout, "Layout");
