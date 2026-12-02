@@ -118,6 +118,11 @@ fn install_with(
         hooks: std::cell::RefCell::new(None),
         quiescent: std::cell::Cell::new(false),
         gc_marks: std::cell::RefCell::new(Default::default()),
+        gc_held: std::cell::RefCell::new(Default::default()),
+        gc_verify: std::cell::Cell::new(
+            std::env::var_os("RUSTOMIUM_DOM_GC_VERIFY").is_some_and(|v| v == "1"),
+        ),
+        gc_check: std::cell::RefCell::new(None),
         url: std::cell::RefCell::new(url.to_owned()),
         global: std::cell::Cell::new(None),
         windows: std::cell::RefCell::new(Vec::new()),
@@ -172,12 +177,47 @@ pub fn set_document(vm: &mut Vm, env: &Env, document: NodeId) {
     }
 }
 
-/// Runs a garbage collection at a quiescent point (no native code on the
-/// stack holds node ids), which may also reclaim unreachable DOM nodes.
+/// Runs a full garbage collection at a quiescent point (no native code on
+/// the stack holds node ids), which also reclaims unreachable DOM nodes.
 pub fn collect_garbage(vm: &mut Vm, env: &Env) {
     env.quiescent.set(true);
     vm.collect_garbage();
     env.quiescent.set(false);
+}
+
+/// Runs a *DOM collection* at a quiescent point: a minor (young
+/// generation) collection that also frees the DOM nodes it leaves
+/// unmarked, i.e. those reachable neither from the roots, nor from a node
+/// an old host object may hold, nor from a young object that survives (see
+/// [`rt::gc`]). Nodes kept only by wrappers that grew old and died since
+/// wait for a full collection ([`collect_garbage`]). A full collection
+/// when the heap is not generational.
+///
+/// In verify mode ([`set_dom_gc_verify`]) the minor collection frees no
+/// node; a full collection follows at once and panics if its marking
+/// reaches a node the minor collection would have freed or a node whose
+/// wrapper it collected.
+pub fn collect_dom_garbage(vm: &mut Vm, env: &Env) {
+    env.quiescent.set(true);
+    vm.collect_garbage_of(oxide_js::vm::vm::CollectionKind::Minor);
+    if env.gc_check.borrow().is_some() {
+        vm.collect_garbage();
+        // Not consumed when the collection could not run.
+        env.gc_check.borrow_mut().take();
+    }
+    env.quiescent.set(false);
+}
+
+/// Switches the verify mode of DOM collections ([`collect_dom_garbage`];
+/// initially on when the environment variable `RUSTOMIUM_DOM_GC_VERIFY`
+/// is `1`). Slow; for tests.
+pub fn set_dom_gc_verify(env: &Env, on: bool) {
+    env.gc_verify.set(on);
+}
+
+/// Whether DOM collections are verified ([`set_dom_gc_verify`]).
+pub fn dom_gc_verify(env: &Env) -> bool {
+    env.gc_verify.get()
 }
 
 /// The JS wrapper of a node.

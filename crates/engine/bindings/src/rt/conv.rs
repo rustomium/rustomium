@@ -162,7 +162,7 @@ pub fn node(vm: &mut Vm, v: &Value, class: &'static HostClass, name: &str) -> Js
     if let Value::Object(o) = v
         && let Some(h) = vm.host_data(*o)
         && h.class.is_a(class)
-        && let Some(e) = h.external
+        && let Some(e) = super::wrap::external_of(h)
     {
         let id = NodeId::from_bits(e);
         if super::env(vm).dom.borrow().contains(id) {

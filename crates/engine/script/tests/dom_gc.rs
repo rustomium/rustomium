@@ -1,0 +1,756 @@
+//! Reclaiming DOM nodes without whole-heap collections.
+//!
+//! Nodes die with their wrappers. A *DOM collection*
+//! ([`Page::collect_dom_garbage`]) is a minor (young-generation) collection
+//! at a quiescent point that also sweeps the node arena: it frees the nodes
+//! no root, no old host object and no surviving young object reaches. The
+//! tests here check
+//!
+//! - the counts: content rebuilt through `innerHTML` is reclaimed by DOM
+//!   collections alone, the arena stays bounded, and full collections remain
+//!   the backstop for nodes whose wrappers grew old;
+//! - safety: every kind of reference keeps a removed node, and what the node
+//!   must keep, alive and usable across DOM collections while freed slots
+//!   are being reused by new nodes. Each scenario runs three times: with
+//!   DOM collections, with DOM collections in verify mode (every node a DOM
+//!   collection would free is checked against a full marking pass), and with
+//!   full collections, and must log the same lines.
+
+use rustomium_script::{Page, PageOptions};
+
+fn page() -> Page {
+    let mut p = Page::new(PageOptions {
+        url: "http://test/page.html".into(),
+        ..PageOptions::default()
+    });
+    p.set_step_limit(Some(200_000_000));
+    // Whatever `RUSTOMIUM_DOM_GC_VERIFY` says: the tests of the counts need
+    // it off (verifying is a full collection), the others choose.
+    p.set_dom_gc_verify(false);
+    p
+}
+
+fn log(page: &mut Page) -> Vec<String> {
+    page.take_console()
+        .into_iter()
+        .filter(|m| m.level == "log" || m.level == "error")
+        .map(|m| m.text)
+        .collect()
+}
+
+fn live(p: &Page) -> usize {
+    p.with_dom(|d, _| d.len())
+}
+
+fn slots(p: &Page) -> usize {
+    p.with_dom(|d, _| d.slot_count())
+}
+
+// ---------------------------------------------------------------- counts
+
+#[test]
+fn unreferenced_removed_subtrees_are_freed_by_a_dom_collection() {
+    let mut p = page();
+    p.load("<div id=list></div>", 0.0);
+    p.collect_garbage();
+    let base = live(&p);
+    let full = p.gc_counts().full;
+    p.eval(
+        "var list = document.getElementById('list');
+         var html = '';
+         for (var i = 0; i < 1000; i++) html += '<p><b>x</b> <i>y</i></p>';
+         list.innerHTML = html;",
+    )
+    .unwrap();
+    assert!(live(&p) >= base + 6000);
+    // Still in the document: nothing to free.
+    p.collect_dom_garbage();
+    assert!(live(&p) >= base + 6000);
+    p.eval("list.innerHTML = '';").unwrap();
+    assert!(live(&p) >= base + 6000, "removal alone frees nothing");
+    p.collect_dom_garbage();
+    assert_eq!(live(&p), base);
+    assert_eq!(p.gc_counts().full, full, "no full collection");
+}
+
+#[test]
+fn nodes_wrapped_and_dropped_die_young() {
+    // What jQuery's `html()` does before every re-render (`cleanData`):
+    // every old element gets a wrapper that is garbage right away.
+    let mut p = page();
+    p.load("<div id=list></div>", 0.0);
+    p.collect_garbage();
+    let base = live(&p);
+    let full = p.gc_counts().full;
+    p.eval(
+        "var list = document.getElementById('list');
+         var html = '';
+         for (var i = 0; i < 500; i++) html += '<li><input><label>x</label></li>';
+         function render() {
+           var all = list.getElementsByTagName('*'), seen = 0;
+           for (var i = 0; i < all.length; i++) if (all[i].nodeType === 1) seen++;
+           list.innerHTML = html;
+           return seen;
+         }
+         render(); render();",
+    )
+    .unwrap();
+    p.collect_dom_garbage();
+    // One rendering is live: 500 * (li, input, label, text).
+    assert_eq!(live(&p), base + 2000);
+    assert_eq!(p.gc_counts().full, full, "no full collection");
+}
+
+#[test]
+fn inner_html_churn_needs_no_full_collection() {
+    let mut p = page();
+    p.load(
+        "<div id=list></div><script>
+          var list = document.getElementById('list');
+          var html = '';
+          for (var i = 0; i < 1000; i++) html += '<p><b>x</b> <i>y</i></p>';
+          var frames = 0;
+          function clean() {
+            // jQuery's cleanData: touch every element about to be replaced.
+            var all = list.getElementsByTagName('*');
+            for (var i = 0; i < all.length; i++) all[i].nodeType;
+          }
+          function frame() {
+            for (var k = 0; k < 4; k++) { clean(); list.innerHTML = html; }
+            frames++;
+            requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        </script>",
+        0.0,
+    );
+    p.collect_garbage();
+    let before = p.gc_counts();
+    let (mut most_slots, mut most_live) = (0, 0);
+    for f in 1..120 {
+        p.run_animation_frame(f64::from(f) * 16.0);
+        most_slots = most_slots.max(slots(&p));
+        most_live = most_live.max(live(&p));
+    }
+    let after = p.gc_counts();
+    // 24,000 nodes per frame, 2.8 million in all.
+    assert!(p.with_dom(|d, _| d.allocated()) > 2_500_000);
+    assert!(most_slots < 200_000, "{most_slots} slots");
+    assert!(most_live < 200_000, "{most_live} live nodes");
+    // While the heap is small the engine's own minor collections are
+    // frequent; one that runs between `clean` and the next rendering finds
+    // the wrappers of nodes still in the document and promotes them, and
+    // only a full collection reclaims those nodes later (the backstop).
+    let full = after.full - before.full;
+    assert!(full <= 2, "{full} full collections");
+    assert!(after.minor - before.minor >= 30);
+    // The arena does not creep: a DOM collection leaves one rendering.
+    p.collect_dom_garbage();
+    assert!(live(&p) < 7000, "{} live nodes", live(&p));
+}
+
+#[test]
+fn nodes_with_old_wrappers_fall_back_to_full_collections() {
+    // Wrappers that survived a collection are old: only a full collection
+    // proves them dead. The backstop keeps the arena bounded, at a small
+    // fraction of the frames.
+    let mut p = page();
+    p.load(
+        "<div id=list></div><script>
+          var list = document.getElementById('list');
+          var html = '';
+          for (var i = 0; i < 1000; i++) html += '<p><b>x</b> <i>y</i></p>';
+          var held = [];
+          function frame() {
+            held = [];
+            for (var k = 0; k < 4; k++) {
+              list.innerHTML = html;
+              // Held until the next frame: these wrappers grow old.
+              held.push(Array.prototype.slice.call(list.getElementsByTagName('*')));
+            }
+            requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        </script>",
+        0.0,
+    );
+    p.collect_garbage();
+    let before = p.gc_counts();
+    let mut most_slots = 0;
+    let frames: u32 = 120;
+    for f in 1..=frames {
+        p.run_animation_frame(f64::from(f) * 16.0);
+        p.collect_dom_garbage();
+        most_slots = most_slots.max(slots(&p));
+    }
+    let after = p.gc_counts();
+    assert!(most_slots < 400_000, "{most_slots} slots");
+    let full = after.full - before.full;
+    assert!(full > 0, "the backstop ran");
+    assert!(
+        full * 2 < u64::from(frames),
+        "{full} full collections in {frames} frames"
+    );
+}
+
+// ---------------------------------------------------------------- safety
+
+/// How the garbage of a scenario is collected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mode {
+    /// DOM collections (minor).
+    Dom,
+    /// DOM collections, each checked against a full marking pass.
+    DomVerified,
+    /// Full collections (the reference behaviour).
+    Full,
+}
+
+/// Loads `html`, runs `setup`, then collects several times while new nodes
+/// take the freed slots, runs `after` and returns what the page logged.
+fn scenario(html: &str, setup: &str, after: &str, mode: Mode) -> Vec<String> {
+    let mut p = page();
+    p.set_dom_gc_verify(mode == Mode::DomVerified);
+    p.load(&format!("{html}<div id=churn></div>"), 0.0);
+    // Everything created by the page so far grows old, as on a page that
+    // has been running for a while.
+    p.collect_garbage();
+    if let Err(e) = p.eval(setup) {
+        panic!("setup: {e}");
+    }
+    p.run_until_idle();
+    let collect = |p: &mut Page| match mode {
+        Mode::Dom | Mode::DomVerified => p.collect_dom_garbage(),
+        Mode::Full => p.collect_garbage(),
+    };
+    for _ in 0..4 {
+        collect(&mut p);
+        // New nodes reuse the slots just freed: a stale id would now name
+        // another node.
+        p.eval(
+            "(function () {
+               var c = document.getElementById('churn'), s = '';
+               for (var i = 0; i < 300; i++) s += '<u><s>junk</s><!--c--></u>';
+               c.innerHTML = s;
+               var all = c.getElementsByTagName('*');
+               for (var i = 0; i < all.length; i += 3) all[i].junk = i;
+               c.innerHTML = '';
+             })();",
+        )
+        .unwrap();
+    }
+    collect(&mut p);
+    if let Err(e) = p.eval(after) {
+        panic!("after: {e}");
+    }
+    p.run_until_idle();
+    log(&mut p)
+}
+
+fn check(html: &str, setup: &str, after: &str, expected: &[&str]) {
+    for mode in [Mode::Full, Mode::Dom, Mode::DomVerified] {
+        let out = scenario(html, setup, after, mode);
+        assert_eq!(out, expected, "{mode:?}");
+    }
+}
+
+const LIST: &str =
+    "<ul id=list><li id=one><b>first</b> <i>item</i></li><li id=two><b>second</b></li></ul>";
+
+#[test]
+fn a_wrapper_in_a_variable_keeps_its_subtree() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var keep = list.firstChild;
+         list.innerHTML = '';",
+        "console.log(keep.id, keep.textContent, keep.parentNode, keep.childNodes.length,
+                     keep.firstChild.nodeName, keep.lastChild.firstChild.data,
+                     keep.ownerDocument === document, keep.isConnected);",
+        &["one first item null 3 B item true false"],
+    );
+}
+
+#[test]
+fn expandos_survive_on_unreferenced_wrappers() {
+    check(
+        LIST,
+        "document.getElementById('one').mark = 42;
+         document.getElementById('two').firstChild.firstChild.mark = 'text';
+         var root = document.createElement('div');
+         root.innerHTML = '<p><span>deep</span></p>';
+         root.firstChild.firstChild.mark = 7;
+         root.firstChild.firstChild.firstChild.mark = 8;",
+        "console.log(document.getElementById('one').mark,
+                     document.getElementById('two').firstChild.firstChild.mark,
+                     root.firstChild.firstChild.mark,
+                     root.querySelector('span').firstChild.mark);",
+        &["42 text 7 8"],
+    );
+}
+
+#[test]
+fn expandos_survive_on_a_removed_subtree_reachable_from_its_root() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         list.firstChild.firstChild.mark = 'b';
+         list.lastChild.mark = 'two';
+         var keep = list;
+         list.remove();
+         list = null;",
+        "console.log(keep.firstChild.firstChild.mark, keep.lastChild.mark, keep.parentNode);
+         document.body.appendChild(keep);
+         console.log(document.getElementById('two').mark);",
+        &["b two null", "two"],
+    );
+}
+
+#[test]
+fn range_endpoints_keep_removed_nodes() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var range = document.createRange();
+         (function () {
+           var one = list.firstChild;
+           list.innerHTML = '';
+           range.setStart(one.firstChild.firstChild, 2);
+           range.setEnd(one.lastChild.firstChild, 3);
+         })();",
+        "console.log(range.startContainer.data, range.startOffset,
+                     range.endContainer.data, range.endOffset, range.toString(),
+                     range.commonAncestorContainer.id,
+                     range.startContainer.parentNode.parentNode.parentNode);",
+        &["first 2 item 3 rst ite one null"],
+    );
+}
+
+#[test]
+fn an_old_range_moved_into_a_removed_subtree_keeps_it() {
+    // The Range object is old when its boundaries change: nothing reports
+    // the change to the collector but the range itself.
+    let setup = "var list = document.getElementById('list');
+         var range = document.createRange();
+         range.selectNode(list);";
+    let mut p = page();
+    p.set_dom_gc_verify(true);
+    p.load(LIST, 0.0);
+    p.eval(setup).unwrap();
+    p.collect_garbage();
+    p.collect_dom_garbage();
+    p.eval(
+        "(function () {
+           var two = list.lastChild;
+           list.innerHTML = '';
+           range.selectNodeContents(two.firstChild);
+         })();",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        p.collect_dom_garbage();
+        p.eval("list.innerHTML = '<li>a</li><li>b</li><li>c</li>'; list.innerHTML = '';")
+            .unwrap();
+    }
+    p.eval(
+        "console.log(range.startContainer.nodeName, range.toString(),
+                     range.startContainer.parentNode.id);",
+    )
+    .unwrap();
+    assert_eq!(log(&mut p), ["B second two"]);
+}
+
+#[test]
+fn node_iterators_keep_their_root_and_reference_node() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var it;
+         (function () {
+           var one = list.firstChild;
+           list.innerHTML = '';
+           it = document.createNodeIterator(one, NodeFilter.SHOW_ELEMENT);
+           it.nextNode(); it.nextNode();
+         })();",
+        "console.log(it.root.id, it.referenceNode.nodeName, it.nextNode().nodeName,
+                     it.nextNode(), it.previousNode().firstChild.data);",
+        &["one B I null item"],
+    );
+}
+
+#[test]
+fn tree_walkers_keep_their_current_node() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var w;
+         (function () {
+           var one = list.firstChild;
+           list.innerHTML = '';
+           w = document.createTreeWalker(one, NodeFilter.SHOW_TEXT);
+           w.nextNode();
+         })();",
+        "console.log(w.root.id, w.currentNode.data, w.nextNode().data, w.nextNode().data,
+                     w.currentNode.parentNode.parentNode.id);",
+        &["one first   item one"],
+    );
+}
+
+#[test]
+fn mutation_records_keep_removed_nodes() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var records = [];
+         var mo = new MutationObserver(function (r) { records = records.concat(r); });
+         mo.observe(list, { childList: true, subtree: true });
+         list.innerHTML = '<li id=three>third</li>';",
+        "var r = records[0];
+         console.log(records.length, r.type, r.target.id, r.removedNodes.length,
+                     r.removedNodes[0].id, r.removedNodes[0].textContent,
+                     r.removedNodes[1].firstChild.firstChild.data,
+                     r.removedNodes[0].parentNode, r.addedNodes[0].id,
+                     r.addedNodes[0].parentNode.id);",
+        &["1 childList list 2 one first item second null three list"],
+    );
+}
+
+#[test]
+fn undelivered_mutation_records_keep_removed_nodes() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var mo = new MutationObserver(function () {});
+         mo.observe(list, { childList: true });
+         var taken;
+         (function () {
+           list.removeChild(list.firstChild);
+           taken = mo.takeRecords();
+         })();",
+        "console.log(taken.length, taken[0].removedNodes[0].id,
+                     taken[0].removedNodes[0].lastChild.textContent,
+                     taken[0].nextSibling.id, taken[0].previousSibling);",
+        &["1 one item two null"],
+    );
+}
+
+#[test]
+fn listener_closures_keep_captured_nodes() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         (function () {
+           var one = list.firstChild, inner = list.lastChild.firstChild;
+           document.addEventListener('ping', function () {
+             console.log(one.id, one.textContent, inner.textContent,
+                         inner.parentNode.id, inner.parentNode.parentNode);
+           });
+           list.innerHTML = '';
+         })();",
+        "document.dispatchEvent(new Event('ping'));",
+        &["one first item second two null"],
+    );
+}
+
+#[test]
+fn listeners_of_removed_nodes_fire_after_reinsertion() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var keep = list.firstChild;
+         keep.firstChild.addEventListener('ping', function (e) {
+           console.log('b', e.target.nodeName, e.currentTarget.textContent);
+         });
+         keep.addEventListener('ping', function (e) {
+           console.log('li', e.target.nodeName, this.id);
+         });
+         list.innerHTML = '';",
+        "keep.firstChild.dispatchEvent(new Event('ping', { bubbles: true }));
+         list.appendChild(keep);
+         list.addEventListener('ping', function (e) { console.log('ul', e.target.nodeName); });
+         document.getElementById('one').firstChild
+           .dispatchEvent(new Event('ping', { bubbles: true }));",
+        &["b B first", "li B one", "b B first", "li B one", "ul B"],
+    );
+}
+
+#[test]
+fn a_removed_node_can_be_inserted_again() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var one = list.removeChild(list.firstChild);
+         var frag = document.createDocumentFragment();
+         frag.appendChild(list.firstChild);",
+        "list.appendChild(one);
+         list.appendChild(frag);
+         console.log(list.innerHTML, frag.childNodes.length,
+                     document.getElementById('one') === one, one.isConnected);",
+        &[
+            "<li id=\"one\"><b>first</b> <i>item</i></li><li id=\"two\"><b>second</b></li> 0 true true",
+        ],
+    );
+}
+
+#[test]
+fn a_referenced_descendant_keeps_the_removed_tree_around_it() {
+    check(
+        "<div id=box><section id=s><p id=p1>a</p><p id=p2><em id=deep>x</em>y</p><p id=p3>c</p></section><aside id=side>z</aside></div>",
+        "var deep = document.getElementById('deep');
+         document.getElementById('box').remove();",
+        "var chain = [];
+         for (var n = deep; n; n = n.parentNode) chain.push(n.id || n.nodeName);
+         var p2 = deep.parentNode;
+         console.log(chain.join('>'), p2.previousSibling.textContent,
+                     p2.nextSibling.id, deep.nextSibling.data,
+                     p2.parentNode.nextSibling.textContent,
+                     p2.parentNode.parentNode.querySelectorAll('p').length,
+                     deep.getRootNode().id, document.getElementById('deep'));",
+        &["deep>p2>s>box a p3 y z 3 box null"],
+    );
+}
+
+#[test]
+fn nodes_adopted_into_another_document_stay_with_it() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var other = document.implementation.createHTMLDocument('other');
+         other.body.appendChild(list.firstChild);
+         var moved = other.adoptNode(list.firstChild);
+         // Only `moved` keeps the second document below.
+         var second = document.implementation.createHTMLDocument('second');
+         var lone = second.createElement('q');
+         second.body.appendChild(lone);
+         second = null;",
+        "console.log(other.body.firstChild.id, other.body.firstChild.textContent,
+                     other.body.firstChild.ownerDocument === other,
+                     moved.id, moved.ownerDocument === other, moved.parentNode,
+                     lone.ownerDocument.title, lone.parentNode.nodeName,
+                     lone.ownerDocument.body.firstChild === lone,
+                     list.childNodes.length);",
+        &["one first item true two true null second BODY true 0"],
+    );
+}
+
+#[test]
+fn shadow_trees_live_and_die_with_their_hosts() {
+    check(
+        "<div id=host><span id=light>light</span></div>",
+        "var inner, host2;
+         (function () {
+           var host = document.getElementById('host');
+           var root = host.attachShadow({ mode: 'open' });
+           root.innerHTML = '<p id=in><slot></slot></p>';
+           inner = root.firstChild.firstChild;
+           host.remove();
+           host2 = document.createElement('div');
+           host2.attachShadow({ mode: 'open' }).innerHTML = '<b>shadow</b>';
+           host2.shadowRoot.firstChild.mark = 5;
+         })();",
+        "var root = inner.getRootNode();
+         console.log(inner.nodeName, root.nodeType, root.host.id,
+                     root.host.firstChild.textContent,
+                     inner.assignedNodes().length, inner.assignedNodes()[0].id,
+                     root.host.parentNode, root.host.shadowRoot === root,
+                     host2.shadowRoot.firstChild.textContent,
+                     host2.shadowRoot.firstChild.mark, host2.shadowRoot.host === host2);",
+        &["SLOT 11 host light 1 light null true shadow 5 true"],
+    );
+}
+
+#[test]
+fn template_contents_live_with_their_template() {
+    check(
+        "<template id=t><p id=tp>in <b>template</b></p></template><template id=u><i>u</i></template>",
+        "var inside, tpl;
+         (function () {
+           var t = document.getElementById('t');
+           inside = t.content.firstChild.lastChild;
+           t.remove();
+           tpl = document.getElementById('u');
+           tpl.remove();
+         })();",
+        "var frag = inside.parentNode.parentNode;
+         console.log(inside.textContent, inside.parentNode.id, frag.nodeType,
+                     frag.childNodes.length, inside.ownerDocument === document,
+                     inside.ownerDocument.defaultView,
+                     tpl.content.firstChild.textContent, tpl.content.childNodes.length,
+                     document.importNode(tpl.content, true).firstChild.nodeName);",
+        &["template tp 11 1 false null u 1 I"],
+    );
+}
+
+#[test]
+fn form_controls_keep_their_form_owner() {
+    check(
+        "<form id=f><input name=a value=1><fieldset><select name=s><option>o</option></select></fieldset></form><input id=out form=f name=x>",
+        "var input, option;
+         (function () {
+           var f = document.getElementById('f');
+           input = f.elements[0];
+           option = f.querySelector('option');
+           f.remove();
+         })();",
+        "console.log(input.form.id, input.form.elements.length, input.value,
+                     option.form.id, option.parentNode.name,
+                     input.form.elements.s === option.parentNode,
+                     document.getElementById('out').form,
+                     new FormData(input.form).get('a'));",
+        &["f 3 1 f s true null 1"],
+    );
+}
+
+#[test]
+fn custom_elements_keep_state_and_reactions() {
+    check(
+        "<div id=box></div>",
+        "var seen = [];
+         var created = 0;
+         class XItem extends HTMLElement {
+           static get observedAttributes() { return ['v']; }
+           constructor() { super(); this.serial = ++created; }
+           connectedCallback() { seen.push('+' + this.serial); }
+           disconnectedCallback() { seen.push('-' + this.serial); }
+           attributeChangedCallback(n, o, v) { seen.push(n + this.serial + '=' + v); }
+         }
+         var box = document.getElementById('box');
+         // Created before the definition: upgraded by `define`.
+         box.innerHTML = '<x-item id=a></x-item><x-item id=b></x-item>';
+         var pending = document.createElement('x-item');
+         customElements.define('x-item', XItem);
+         var kept = box.lastChild;
+         box.removeChild(kept);
+         box.appendChild(document.createElement('x-item'));",
+        "console.log(seen.join(' '));
+         seen = [];
+         console.log(document.getElementById('a').serial, kept.serial,
+                     box.lastChild.serial, pending instanceof XItem, pending.serial);
+         box.appendChild(pending);
+         kept.setAttribute('v', 'k');
+         box.appendChild(kept);
+         box.innerHTML = '';
+         console.log(seen.join(' '), pending.serial, kept.getAttribute('v'));",
+        &[
+            "+1 +2 -2 +3",
+            "1 2 3 false undefined",
+            "+4 v2=k +2 -1 -3 -4 -2 4 k",
+        ],
+    );
+}
+
+#[test]
+fn removed_iframes_keep_their_documents_while_referenced() {
+    check(
+        "<iframe id=f></iframe><iframe id=g></iframe>",
+        "var inner, gdoc;
+         (function () {
+           var f = document.getElementById('f');
+           f.contentDocument.body.innerHTML = '<p id=ip>framed <b>text</b></p>';
+           inner = f.contentDocument.getElementById('ip').lastChild;
+           f.remove();
+           var g = document.getElementById('g');
+           gdoc = g.contentDocument;
+           gdoc.body.innerHTML = '<i>g</i>';
+           g.remove();
+         })();",
+        "console.log(inner.textContent, inner.parentNode.id,
+                     inner.ownerDocument.body.firstChild.id,
+                     inner.ownerDocument === document,
+                     inner.ownerDocument.body.childNodes.length,
+                     gdoc.body.firstChild.textContent, gdoc.documentElement.nodeName,
+                     document.getElementsByTagName('iframe').length);",
+        &["text ip ip false 1 g HTML 0"],
+    );
+}
+
+#[test]
+fn attributes_and_their_owner_elements_keep_each_other() {
+    check(
+        LIST,
+        "var attr, owner;
+         (function () {
+           var list = document.getElementById('list');
+           attr = list.firstChild.getAttributeNode('id');
+           owner = list.lastChild;
+           owner.setAttribute('data-k', 'v');
+           owner.getAttributeNode('data-k').mark = 9;
+           list.innerHTML = '';
+         })();",
+        "console.log(attr.value, attr.ownerElement.id, attr.ownerElement.textContent,
+                     owner.getAttributeNode('data-k').mark, owner.dataset.k,
+                     owner.attributes.length);",
+        &["one one first item 9 v 2"],
+    );
+}
+
+#[test]
+fn live_collections_and_static_lists_keep_their_nodes() {
+    check(
+        LIST,
+        "var kids, items, found, tokens;
+         (function () {
+           var list = document.getElementById('list');
+           kids = list.firstChild.childNodes;
+           items = list.getElementsByTagName('b');
+           found = list.querySelectorAll('li');
+           tokens = list.lastChild.classList;
+           tokens.add('x');
+           list.remove();
+         })();",
+        "console.log(kids.length, kids[0].textContent, kids[0].parentNode.id,
+                     items.length, items[1].textContent, found.length, found[1].id,
+                     found[0].parentNode.id, String(tokens), found[1].className);",
+        &["3 first one 2 second 2 two list x x"],
+    );
+}
+
+#[test]
+fn timers_and_promises_keep_captured_nodes() {
+    check(
+        LIST,
+        "var list = document.getElementById('list');
+         var resolve;
+         (function () {
+           var one = list.firstChild;
+           new Promise(function (r) { resolve = r; }).then(function () {
+             console.log('promise', one.id, one.textContent);
+           });
+           window.later = function () { console.log('call', one.lastChild.textContent); };
+           list.innerHTML = '';
+         })();",
+        "later(); resolve();",
+        &["call item", "promise one first item"],
+    );
+}
+
+#[test]
+fn weak_references_to_wrappers_follow_the_node() {
+    // A wrapper lives as long as its node is reachable, even when nothing
+    // in the script refers to the wrapper itself.
+    check(
+        LIST,
+        "var wm = new WeakMap(), ref;
+         (function () {
+           var one = document.getElementById('one');
+           wm.set(one, 'data');
+           ref = new WeakRef(one.firstChild);
+         })();",
+        "console.log(wm.get(document.getElementById('one')),
+                     ref.deref() === document.getElementById('one').firstChild);",
+        &["data true"],
+    );
+}
+
+#[test]
+fn focus_and_selection_survive_collections() {
+    check(
+        "<input id=in value=abc><p id=p>select me</p>",
+        "document.getElementById('in').focus();
+         var sel = getSelection();
+         sel.selectAllChildren(document.getElementById('p'));",
+        "console.log(document.activeElement.id, String(getSelection()),
+                     getSelection().anchorNode.id, sel.rangeCount);",
+        &["in select me p 1"],
+    );
+}

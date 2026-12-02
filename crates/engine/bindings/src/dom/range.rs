@@ -33,6 +33,12 @@ impl HostPayload for RangeData {
         report(b.start.node.to_bits());
         report(b.end.node.to_bits());
     }
+    // The boundaries move behind a shared reference (DOM mutations,
+    // `setStart` ...): an old Range must report them to every minor
+    // collection (see `rt::gc`).
+    fn rescan_always(&self) -> bool {
+        true
+    }
 }
 
 /// Payload of `StaticRange` objects.

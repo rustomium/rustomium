@@ -472,11 +472,11 @@ const GC_TASKS: u32 = 64;
 pub const HIDDEN_TIMER_ALIGNMENT_MS: f64 = 1000.0;
 /// Tasks after which the periodic collection runs regardless of allocation.
 const GC_TASKS_MAX: u32 = 1024;
-/// DOM nodes created since the last collection after which the next task
-/// boundary or animation frame collects (at least; twice the nodes that
-/// survived the last collection when that is more). See
-/// `Page::dom_gc_due`.
-const DOM_GC_NODES: u64 = 50_000;
+/// Growth of the DOM arena since the last collection that reclaimed nodes
+/// after which the next task boundary or animation frame collects (at
+/// least; twice the nodes that survived that collection when that is
+/// more). See `Page::dom_gc_due`.
+const DOM_GC_NODES: usize = 50_000;
 
 /// Tasks stopped by the time budget before the page's scripts are halted
 /// for good.
@@ -486,6 +486,49 @@ const LONG_BUDGET: Duration = Duration::from_secs(10);
 /// Tasks stopped by a long time budget before scripts are halted.
 const MAX_ABORTED_LONG_TASKS: u32 = 2;
 
+/// Collections of a page's JS heap so far ([`Page::gc_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GcCounts {
+    /// Minor (young generation) collections.
+    pub minor: u64,
+    /// Full collections.
+    pub full: u64,
+}
+
+/// The growth of the arena, from `live` nodes, that makes a DOM collection
+/// due: [`DOM_GC_NODES`] or twice `live`. The environment variable
+/// `RUSTOMIUM_DOM_GC_NODES=<n>` replaces it by `n` nodes whatever `live`
+/// is (for tests: with 1, and `RUSTOMIUM_DOM_GC_VERIFY=1`, every task or
+/// animation frame that leaves a new node behind is followed by a
+/// verified DOM collection).
+fn dom_gc_growth(live: usize) -> usize {
+    static FORCED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let forced = FORCED.get_or_init(|| {
+        std::env::var("RUSTOMIUM_DOM_GC_NODES")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    });
+    forced.unwrap_or_else(|| DOM_GC_NODES.max(2 * live))
+}
+
+/// With the environment variable `RUSTOMIUM_DOM_GC_LOG=<file>`: appends a
+/// line per collection that reclaims DOM nodes (its kind and the live
+/// node counts before and after), to see that the arena stays bounded.
+fn dom_gc_log(kind: &str, before: usize, after: usize) {
+    use std::io::Write as _;
+    static FILE: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    let Some(path) = FILE.get_or_init(|| std::env::var_os("RUSTOMIUM_DOM_GC_LOG")) else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "dom-gc {kind} {before} -> {after}");
+    }
+}
+
 /// A document with its window, JS runtime, parser and event loop.
 #[derive(Debug)]
 pub struct Page {
@@ -494,9 +537,10 @@ pub struct Page {
     shared: Rc<Shared>,
     last_version: u64,
     tasks_since_gc: u32,
-    /// [`Dom::allocated`] and the live node count after the last
-    /// collection that could reclaim nodes (see [`Page::dom_gc_due`]).
-    dom_gc_mark: (u64, usize),
+    /// The live node count after the last collection that reclaimed nodes
+    /// (see [`Page::dom_gc_due`]) and after the last full one (see
+    /// [`Page::collect_dom_garbage`]).
+    dom_gc_mark: (usize, usize),
     watchdog: Option<Watchdog>,
     task_steps: Option<u64>,
     aborted_tasks: u32,
@@ -980,8 +1024,10 @@ impl Page {
                 break;
             }
             self.tasks_since_gc += 1;
-            if (self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due()) || self.dom_gc_due() {
+            if self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due() {
                 self.collect_garbage();
+            } else if self.dom_gc_due() {
+                self.collect_dom_garbage();
             }
         }
     }
@@ -1012,7 +1058,7 @@ impl Page {
         self.set_time(now);
         self.guard(|vm, s| loader::run_animation_frame(vm, s, now));
         if self.dom_gc_due() {
-            self.collect_garbage();
+            self.collect_dom_garbage();
         }
     }
 
@@ -1521,25 +1567,75 @@ impl Page {
         self.rt.trim_memory(!full)
     }
 
-    /// Whether enough DOM nodes were created since the last collection
-    /// that could reclaim nodes to run one now, whatever the JS heap did.
-    /// Scripts that rebuild content (`innerHTML` in a loop, frameworks
+    /// Whether the DOM arena grew enough since the last collection that
+    /// reclaimed nodes to run one now, whatever the JS heap did. Scripts
+    /// that rebuild content (`innerHTML` in a loop, frameworks
     /// re-rendering lists) create garbage nodes much faster than JS
     /// objects; left to the heap-driven policy they pile up in the arena,
     /// whose slots (and every table indexed by node index) stay as large
-    /// as that peak for the rest of the page's life.
+    /// as that peak for the rest of the page's life. Nodes are freed only
+    /// by collections (and by parsers, their own temporaries), so the
+    /// growth is the nodes created since that are still unfreed, garbage
+    /// or not.
     fn dom_gc_due(&self) -> bool {
-        let (allocated_then, live_then) = self.dom_gc_mark;
-        let allocated = self.env.dom.borrow().allocated();
-        allocated.saturating_sub(allocated_then) >= DOM_GC_NODES.max(2 * live_then as u64)
+        let (live_then, _) = self.dom_gc_mark;
+        let live = self.env.dom.borrow().len();
+        live.saturating_sub(live_then) >= dom_gc_growth(live_then)
     }
 
-    /// Runs a garbage collection that may also reclaim DOM nodes.
+    /// Runs a full garbage collection, which also reclaims DOM nodes.
     pub fn collect_garbage(&mut self) {
         self.tasks_since_gc = 0;
+        let before = self.env.dom.borrow().len();
         rustomium_bindings::collect_garbage(self.rt.vm_mut(), &self.env);
-        let dom = self.env.dom.borrow();
-        self.dom_gc_mark = (dom.allocated(), dom.len());
+        let live = self.env.dom.borrow().len();
+        self.dom_gc_mark = (live, live);
+        dom_gc_log("full", before, live);
+    }
+
+    /// Reclaims garbage DOM nodes with a minor (young generation)
+    /// collection: the nodes that no script can reach and whose wrappers,
+    /// if they ever had one, died young (`rustomium_bindings::rt::gc`).
+    /// That is what re-rendering through `innerHTML` leaves behind, and it
+    /// costs a fraction of a full collection.
+    ///
+    /// Nodes whose wrappers grew old before dying are out of its reach.
+    /// As a backstop, a full collection follows once the arena grew, since
+    /// the last full one, by what used to trigger a full collection after
+    /// every burst of node creation (`DOM_GC_NODES`, or twice the nodes
+    /// that survived).
+    pub fn collect_dom_garbage(&mut self) {
+        let before = self.env.dom.borrow().len();
+        rustomium_bindings::collect_dom_garbage(self.rt.vm_mut(), &self.env);
+        let live = self.env.dom.borrow().len();
+        dom_gc_log("minor", before, live);
+        let (_, live_full) = self.dom_gc_mark;
+        if live.saturating_sub(live_full) >= DOM_GC_NODES.max(2 * live_full) {
+            // Not a forced one (`dom_gc_growth`): this is the backstop.
+            self.collect_garbage();
+        } else {
+            self.dom_gc_mark = (live, live_full);
+        }
+    }
+
+    /// Switches the verify mode of DOM collections
+    /// ([`Page::collect_dom_garbage`]): no node is freed by the minor
+    /// collection; a full collection follows at once and panics if it
+    /// reaches a node the minor one would have freed. Initially on when
+    /// the environment variable `RUSTOMIUM_DOM_GC_VERIFY` is `1`. Slow;
+    /// for tests.
+    pub fn set_dom_gc_verify(&mut self, on: bool) {
+        rustomium_bindings::set_dom_gc_verify(&self.env, on);
+    }
+
+    /// The numbers of minor and full collections of the page's JS heap so
+    /// far.
+    pub fn gc_counts(&mut self) -> GcCounts {
+        let s = self.rt.vm_mut().gc_pause_stats();
+        GcCounts {
+            minor: s.minor.count,
+            full: s.full.count,
+        }
     }
 
     /// The document's `readyState`.

@@ -745,6 +745,15 @@ impl Dom {
         self.try_node(id).is_some()
     }
 
+    /// The live node in slot `index` ([`NodeId::index`]), if any.
+    pub fn node_at(&self, index: u32) -> Option<NodeId> {
+        let s = self.slots.get(index as usize)?;
+        s.node.as_ref().map(|_| NodeId {
+            index,
+            generation: s.generation,
+        })
+    }
+
     /// Iterates over all live nodes (in slot order).
     pub fn all_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.slots.iter().enumerate().filter_map(|(i, s)| {

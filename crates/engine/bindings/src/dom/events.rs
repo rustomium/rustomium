@@ -41,6 +41,12 @@ pub struct Listener {
 /// Event target state, the payload of every event target host object.
 #[derive(Debug, Default)]
 pub struct EventTargetData {
+    /// The node, when the event target is a node's wrapper. The id lives
+    /// here and not in [`HostData::external`] so that a wrapper is an
+    /// ordinary young object to minor collections: it survives one only
+    /// when something refers to it or its node is reachable (see
+    /// [`crate::rt::gc`]).
+    pub node: Option<NodeId>,
     /// The event listener list.
     pub listeners: Vec<Rc<Listener>>,
     /// Event handlers (`onclick` …) by event type.
@@ -60,6 +66,11 @@ impl HostPayload for EventTargetData {
         for (t, l) in &self.abort_algorithms {
             mark(t);
             mark(&l.callback);
+        }
+    }
+    fn externals(&self, report: &mut dyn FnMut(u64)) {
+        if let Some(n) = self.node {
+            report(n.to_bits());
         }
     }
 }
@@ -366,7 +377,7 @@ pub fn may_reach_listener(vm: &Vm, node: NodeId, type_: &str) -> bool {
             let o = ObjRef::from_bits(bits);
             if vm
                 .host_data(o)
-                .is_some_and(|h| h.external == Some(n.to_bits()))
+                .is_some_and(|h| rt::wrap::external_of(h) == Some(n.to_bits()))
                 && listens(o)
             {
                 return true;

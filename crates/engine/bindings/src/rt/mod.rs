@@ -333,7 +333,7 @@ pub fn this_node(vm: &mut Vm, this: &Value, class: &'static HostClass) -> JsResu
     if let Value::Object(o) = this
         && let Some(h) = vm.host_data(*o)
         && h.class.is_a(class)
-        && let Some(e) = h.external
+        && let Some(e) = wrap::external_of(h)
     {
         let id = NodeId::from_bits(e);
         // The binding state is borrowed, not cloned: this runs on every

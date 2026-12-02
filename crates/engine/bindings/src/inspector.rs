@@ -271,7 +271,7 @@ fn describe_object(vm: &mut Vm, o: ObjRef) -> (Option<&'static str>, String, Str
         ObjectKind::ArrayBuffer(b) => K::Buffer(b.bytes.as_ref().map_or(0, Vec::len), b.shared),
         ObjectKind::DataView(_) => K::DataView,
         ObjectKind::Coroutine(_) => K::Generator,
-        ObjectKind::Host(h) => K::Host(h.class.name, h.external),
+        ObjectKind::Host(h) => K::Host(h.class.name, crate::rt::wrap::external_of(h)),
         ObjectKind::Boolean(b) => K::Boxed("Boolean", Value::Bool(*b)),
         ObjectKind::Number(n) => K::Boxed("Number", Value::Number(*n)),
         ObjectKind::String(s) => K::Boxed("String", Value::String(s.clone())),

@@ -846,6 +846,10 @@ impl oxide_js::vm::object::HostPayload for IteratorPayload {
             report(c.reference.to_bits());
         }
     }
+    // The reference node moves behind a shared reference (see `rt::gc`).
+    fn rescan_always(&self) -> bool {
+        true
+    }
 }
 
 fn live_iterator(vm: &Vm, v: &Value) -> Option<rustomium_dom::LiveIterator> {

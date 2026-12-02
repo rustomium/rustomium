@@ -2060,7 +2060,7 @@ pub const FORMS_PRELUDE: &str = include_str!("../forms.js");
 
 fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
     let Value::Object(o) = v else { return None };
-    let id = vm.host_data(*o)?.external?;
+    let id = rt::wrap::external_of(vm.host_data(*o)?)?;
     let n = NodeId::from_bits(id);
     with_dom(vm, |d| d.contains(n)).then_some(n)
 }

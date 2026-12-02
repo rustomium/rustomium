@@ -336,6 +336,18 @@ pub struct Env {
     pub(crate) quiescent: Cell<bool>,
     /// Nodes marked during the current collection.
     pub(crate) gc_marks: RefCell<NodeMarks>,
+    /// The nodes host objects reported to the collector since the last
+    /// full collection began: every node an *old* host object may hold.
+    /// Minor collections do not trace old objects, so these nodes are
+    /// roots of theirs (see [`crate::rt::gc`]). By slot index: a node that
+    /// takes the slot of a freed one counts as held too, which only keeps
+    /// it until the next full collection.
+    pub(crate) gc_held: RefCell<NodeMarks>,
+    /// Verify mode of DOM collections ([`crate::set_dom_gc_verify`]).
+    pub(crate) gc_verify: Cell<bool>,
+    /// Verify mode: what the DOM collection that just ran would have
+    /// freed, to be checked against a full marking pass.
+    pub(crate) gc_check: RefCell<Option<GcCheck>>,
     /// The document URL used for `location` and `document.URL`.
     pub url: RefCell<String>,
     /// The (main) global object.
@@ -389,6 +401,16 @@ pub fn env(vm: &Vm) -> Rc<Env> {
         .expect("the DOM bindings are installed in this runtime")
 }
 
+/// What a DOM (minor) collection decided, kept in verify mode until the
+/// full collection that checks it.
+#[derive(Debug, Default)]
+pub(crate) struct GcCheck {
+    /// The nodes it left unmarked (it frees them when not verifying).
+    pub dead: Vec<NodeId>,
+    /// The nodes whose wrappers it collected.
+    pub lost: Vec<NodeId>,
+}
+
 /// A set of nodes of the arena as a bitset by node index (the nodes marked
 /// during a collection: no node is freed until its end, so an index names
 /// one node).
@@ -418,5 +440,19 @@ impl NodeMarks {
     pub(crate) fn contains(&self, id: &NodeId) -> bool {
         let (word, bit) = ((id.index() / 64) as usize, id.index() % 64);
         self.bits.get(word).is_some_and(|w| w & (1 << bit) != 0)
+    }
+
+    /// The indices in the set, in order.
+    pub(crate) fn indices(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bits
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w != 0)
+            .flat_map(|(i, &w)| {
+                let base = i as u32 * 64;
+                (0..64u32)
+                    .filter(move |b| w & (1 << b) != 0)
+                    .map(move |b| base + b)
+            })
     }
 }

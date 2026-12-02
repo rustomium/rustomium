@@ -1,7 +1,8 @@
 //! DOM node wrappers ("reflectors", decision D-05).
 //!
-//! A node's JS wrapper is a host object whose [`HostData::external`] is the
-//! node's [`NodeId`] and whose class is the node's most derived interface.
+//! A node's JS wrapper is a host object whose payload
+//! ([`EventTargetData::node`]) holds the node's [`NodeId`] and whose class
+//! is the node's most derived interface.
 //! The node stores the wrapper handle in its [`Reflector`] slot, so asking
 //! for the same node twice yields the same object (`node === node`). The GC
 //! hooks ([`super::gc`]) keep the two alive together.
@@ -11,6 +12,19 @@ use rustomium_dom::{NodeId, Reflector};
 use super::{HostData, JsResult, ObjRef, ObjectKind, PropertyKey, Value, Vm, attrs};
 use crate::dom::events::EventTargetData;
 use crate::state::env;
+
+/// The external id behind a host object: the node of a node wrapper, or
+/// the document of a window ([`HostData::external`]).
+#[inline]
+pub fn external_of(h: &HostData) -> Option<u64> {
+    match h.external {
+        Some(e) => Some(e),
+        None => h
+            .payload::<EventTargetData>()
+            .and_then(|p| p.node)
+            .map(NodeId::to_bits),
+    }
+}
 
 /// The wrapper of `id` (created on first use).
 pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
@@ -29,7 +43,7 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
         let o = ObjRef::from_bits(bits);
         if vm
             .host_data(o)
-            .is_some_and(|h| h.external == Some(id.to_bits()))
+            .is_some_and(|h| external_of(h) == Some(id.to_bits()))
         {
             return o;
         }
@@ -42,8 +56,10 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
     }
     let proto = super::interface_proto(vm, spec);
     let mut data = HostData::new(spec.class);
-    data.external = Some(id.to_bits());
-    data.payload = Some(Box::new(EventTargetData::default()));
+    data.payload = Some(Box::new(EventTargetData {
+        node: Some(id),
+        ..EventTargetData::default()
+    }));
     let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(data)));
     if super::install::has_unforgeables(spec) {
         super::install::define_unforgeables(vm, o, spec);
@@ -65,7 +81,7 @@ pub fn wrap_node_with_proto(vm: &mut Vm, id: NodeId, proto: ObjRef) -> ObjRef {
 
 /// The node behind a wrapper.
 pub fn node_of_object(vm: &mut Vm, o: ObjRef) -> JsResult<NodeId> {
-    match vm.host_data(o).and_then(|h| h.external) {
+    match vm.host_data(o).and_then(external_of) {
         Some(e) => Ok(NodeId::from_bits(e)),
         None => Err(vm.type_error("Illegal invocation")),
     }
@@ -78,7 +94,7 @@ pub fn node_of_value(vm: &Vm, v: &Value) -> Option<NodeId> {
     if !h.class.is_a(&crate::generated::NODE_CLASS) {
         return None;
     }
-    h.external.map(NodeId::from_bits)
+    external_of(h).map(NodeId::from_bits)
 }
 
 /// A per-wrapper cache for `[SameObject]` attributes (`classList`,
