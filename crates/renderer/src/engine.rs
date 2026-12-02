@@ -1124,6 +1124,7 @@ impl Engine {
                 .arg("built_elements", stats.built_elements)
                 .arg("kept_elements", stats.kept_elements)
                 .arg("full_build", stats.full_build)
+                .arg("full_reason", stats.full_reason)
                 .arg("clean_boxes", stats.clean)
                 .arg("reused", stats.kept_contexts + stats.kept_blocks)
                 .arg("laid_out", stats.laid_out)

@@ -70,7 +70,7 @@ impl<T: Clone + Default> NodeTable<T> {
     /// The entry at `i` for writing, if its chunk exists.
     fn get_mut(&mut self, i: usize) -> Option<&mut T> {
         let chunk = self.chunks.get_mut(i / NODE_TABLE_CHUNK)?.as_mut()?;
-        Some(&mut Arc::make_mut(chunk)[i % NODE_TABLE_CHUNK])
+        Some(&mut writable(chunk)[i % NODE_TABLE_CHUNK])
     }
 
     fn set(&mut self, i: usize, value: T) {
@@ -80,8 +80,25 @@ impl<T: Clone + Default> NodeTable<T> {
         }
         let chunk =
             self.chunks[c].get_or_insert_with(|| Arc::new(vec![T::default(); NODE_TABLE_CHUNK]));
-        Arc::make_mut(chunk)[i % NODE_TABLE_CHUNK] = value;
+        writable(chunk)[i % NODE_TABLE_CHUNK] = value;
     }
+}
+
+thread_local! {
+    /// Shared chunks copied for writing, and the time it took (traces).
+    static CHUNK_COPIES: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// A chunk for writing (copied if shared).
+fn writable<T: Clone>(chunk: &mut Arc<Vec<T>>) -> &mut Vec<T> {
+    if Arc::get_mut(chunk).is_none() && trace::enabled() {
+        let t = std::time::Instant::now();
+        let copy = Arc::make_mut(chunk);
+        let (n, ns) = CHUNK_COPIES.get();
+        CHUNK_COPIES.set((n + 1, ns + t.elapsed().as_nanos() as u64));
+        return copy;
+    }
+    Arc::make_mut(chunk)
 }
 
 #[cfg(test)]
@@ -2508,6 +2525,13 @@ struct MatchCounters {
     /// Elements kept as they were with their parent's new custom
     /// properties (nothing they matched reads them).
     kept_custom: u64,
+    /// `::before` / `::after` styles not computed (no `content`).
+    pseudo_skipped: u64,
+    /// Elements restyled alone as roots (not below one whose values
+    /// changed).
+    alone_roots: u64,
+    /// Time in `Resolver::style_element` (all of it).
+    style_ns: u64,
 }
 
 thread_local! {
@@ -2529,6 +2553,9 @@ thread_local! {
             style_shared: 0,
             share_ns: 0,
             kept_custom: 0,
+            pseudo_skipped: 0,
+            alone_roots: 0,
+            style_ns: 0,
         })
     };
 }
@@ -2541,6 +2568,7 @@ impl MatchSpan {
         let span = trace::span(Category::Style, name);
         if span.is_recording() {
             COUNTERS.set(MatchCounters::default());
+            CHUNK_COPIES.set((0, 0));
         }
         MatchSpan(span)
     }
@@ -2560,14 +2588,21 @@ impl MatchSpan {
                 .arg("reused_matches", c.reused)
                 .arg("style_shared", c.style_shared)
                 .arg("share_lookup_ms", c.share_ns as f64 / 1e6)
-                .arg("kept_custom", c.kept_custom);
+                .arg("kept_custom", c.kept_custom)
+                .arg("pseudo_skipped", c.pseudo_skipped)
+                .arg("style_element_ms", c.style_ns as f64 / 1e6);
+            let (copies, ns) = CHUNK_COPIES.get();
+            self.0
+                .arg("chunk_copies", copies)
+                .arg("chunk_copy_ms", ns as f64 / 1e6);
             if c.alone_kept + c.alone_primary + c.alone_pseudo + c.alone_custom + c.alone_new > 0 {
                 self.0
                     .arg("alone_kept", c.alone_kept)
                     .arg("alone_changed_values", c.alone_primary)
                     .arg("alone_changed_pseudo", c.alone_pseudo)
                     .arg("alone_changed_custom", c.alone_custom)
-                    .arg("alone_new", c.alone_new);
+                    .arg("alone_new", c.alone_new)
+                    .arg("alone_roots", c.alone_roots);
             }
         }
     }
@@ -3045,9 +3080,24 @@ impl Stylist {
         // (Traces: where the roots come from, by the index of their first.)
         let mut sources: Vec<(usize, Option<DomChange>, &'static str)> = Vec::new();
         let tracing = trace::enabled();
+        // (Traces: elements restyled alone by kind of change: data,
+        // inserted, children, removed.)
+        let mut alone_by_kind = [0usize; 4];
+        let mut last_kind: Option<usize> = None;
+        let mut last_len = 0usize;
         for &(_, change) in changes {
             if tracing {
                 sources.push((roots.len(), Some(change), "change"));
+                if let Some(k) = last_kind {
+                    alone_by_kind[k] += soft.len() - last_len;
+                }
+                last_len = soft.len();
+                last_kind = Some(match change {
+                    DomChange::Data(_) => 0,
+                    DomChange::Inserted(_) => 1,
+                    DomChange::Children(_) => 2,
+                    DomChange::Removed { .. } => 3,
+                });
             }
             // Changes inside nodes inserted since (not their insertions).
             match change {
@@ -3346,6 +3396,10 @@ impl Stylist {
                 }
             }
         }
+        if let Some(k) = last_kind {
+            alone_by_kind[k] += soft.len() - last_len;
+        }
+        invalidation.arg_with("alone_by_change", || format!("{alone_by_kind:?}"));
         soft.extend(
             extra
                 .iter()
@@ -3991,6 +4045,18 @@ impl Stylist {
         }
         invalidation.arg("roots", roots.len());
         invalidation.arg("alone", soft.len());
+        invalidation.arg_with("alone_labels", || {
+            let unique: crate::fxhash::FxHashSet<NodeId> = soft.iter().copied().collect();
+            let mut count: std::collections::HashMap<String, usize> = Default::default();
+            for &n in &unique {
+                *count
+                    .entry(crate::verify::element_label(dom, n))
+                    .or_default() += 1;
+            }
+            let mut v: Vec<(String, usize)> = count.into_iter().collect();
+            v.sort_by_key(|x| std::cmp::Reverse(x.1));
+            format!("{} distinct: {:?}", unique.len(), &v[..v.len().min(8)])
+        });
         invalidation.arg("invalidation_sets", invalidated);
         invalidation.arg_with("references", || deps.describe());
         invalidation.arg_with("features", || inv.describe());
@@ -5416,6 +5482,38 @@ impl<'a> Resolver<'a, '_> {
                 custom_only = same_primary && !same_custom && !contents_inherits;
                 if trace::enabled() {
                     let mut c = COUNTERS.get();
+                    if visit == Visit::Alone {
+                        c.alone_roots += 1;
+                    }
+                    // (A few elements per pass: what changed.)
+                    if let Some(o) = old
+                        && !same_primary
+                        && c.alone_primary < 2
+                    {
+                        let (diff, more) =
+                            crate::verify::value_differences(&o.primary, &styles.primary);
+                        trace::instant(
+                            Category::Style,
+                            "Restyled alone with other values",
+                            rustomium_base::trace_args![
+                                ("element", crate::verify::element_label(dom, child)),
+                                ("visit", format!("{visit:?}")),
+                                (
+                                    "properties",
+                                    format!(
+                                        "{} (+{more})",
+                                        diff.iter()
+                                            .map(|d| format!(
+                                                "{}: {} -> {}",
+                                                d.property, d.incremental, d.full
+                                            ))
+                                            .collect::<Vec<_>>()
+                                            .join("; ")
+                                    )
+                                ),
+                            ],
+                        );
+                    }
                     match (old.is_some(), same_primary, same, same_custom) {
                         (false, ..) => c.alone_new += 1,
                         (_, false, ..) => c.alone_primary += 1,
@@ -6456,6 +6554,11 @@ impl<'a> Resolver<'a, '_> {
                 }
                 sh.entries.push(*entry);
             }
+        }
+        if let Some(t) = timed {
+            let mut c = COUNTERS.get();
+            c.style_ns += t.elapsed().as_nanos() as u64;
+            COUNTERS.set(c);
         }
         (
             ElementStyles {
