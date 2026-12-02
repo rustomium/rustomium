@@ -348,6 +348,8 @@ pub struct FontContext {
     web: WebFonts,
     /// Bumped whenever the available fonts change (see [`FontContext::generation`]).
     generation: u64,
+    /// Shaped lines (see [`FontContext::shape_with_direction`]).
+    pub(crate) shape_cache: crate::shape::ShapeCache,
 }
 
 /// Web fonts registered for the current document (see
@@ -428,6 +430,7 @@ impl FontContext {
             next_id: 1,
             web: WebFonts::default(),
             generation: 0,
+            shape_cache: Default::default(),
         }
     }
 

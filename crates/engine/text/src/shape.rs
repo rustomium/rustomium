@@ -206,12 +206,34 @@ impl FontContext {
     }
 
     /// Shapes a single line with an explicit paragraph direction.
+    ///
+    /// Results are cached (see [`ShapeCache`]): layout shapes the same
+    /// text with the same style in every pass (intrinsic sizes and line
+    /// breaking, and again after each change elsewhere in the document).
     pub fn shape_with_direction(
         &mut self,
         text: &str,
         style: &TextStyle,
         base: BaseDirection,
     ) -> ShapedText {
+        let generation = self.generation();
+        let hash = ShapeCache::hash(text, style, base);
+        if let Some(hit) = self.shape_cache.get(generation, hash, text, style, base) {
+            return hit;
+        }
+        let shaped = self.shape_uncached(text, style, base);
+        self.shape_cache
+            .insert(generation, hash, text, style, base, &shaped);
+        shaped
+    }
+
+    /// Counts of [`FontContext::shape_with_direction`] calls answered from
+    /// the cache and shaped, since the context was created.
+    pub fn shape_counts(&self) -> (u64, u64) {
+        (self.shape_cache.hits, self.shape_cache.misses)
+    }
+
+    fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
         let stack = self.resolve(style);
         let primary = stack[0].metrics(style.size);
         let bidi = BidiLevels::new(text, base);
@@ -388,6 +410,160 @@ impl FontContext {
     /// Metrics of the primary font of `style`.
     pub fn metrics(&mut self, style: &TextStyle) -> FontMetrics {
         self.resolve(style)[0].metrics(style.size)
+    }
+}
+
+/// Shaped lines by text, style and direction: shaping is a pure function
+/// of those and of the available fonts (the cache is dropped when
+/// [`FontContext::generation`] changes). Two generations of entries are
+/// kept, so that what each layout pass shapes stays while older text
+/// goes.
+#[derive(Debug, Default)]
+pub(crate) struct ShapeCache {
+    generation: u64,
+    current: std::collections::HashMap<u64, Vec<CachedShape>, BuildHash>,
+    previous: std::collections::HashMap<u64, Vec<CachedShape>, BuildHash>,
+    /// Bytes of text in `current`.
+    bytes: usize,
+    entries: usize,
+    hits: u64,
+    misses: u64,
+}
+
+type BuildHash = std::hash::BuildHasherDefault<FxHasher>;
+
+#[derive(Debug)]
+struct CachedShape {
+    text: Box<str>,
+    style: TextStyle,
+    base: BaseDirection,
+    shaped: ShapedText,
+}
+
+/// Entries and text bytes in a generation before it becomes the previous.
+const SHAPE_CACHE_ENTRIES: usize = 8192;
+const SHAPE_CACHE_BYTES: usize = 1 << 20;
+
+impl ShapeCache {
+    fn hash(text: &str, style: &TextStyle, base: BaseDirection) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = FxHasher::default();
+        text.hash(&mut h);
+        style.families.hash(&mut h);
+        style.size.to_bits().hash(&mut h);
+        style.weight.0.to_bits().hash(&mut h);
+        style.italic.hash(&mut h);
+        style.language.hash(&mut h);
+        style.features.hash(&mut h);
+        (base as u8).hash(&mut h);
+        h.finish()
+    }
+
+    fn reset_if_stale(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.current.clear();
+            self.previous.clear();
+            self.bytes = 0;
+            self.entries = 0;
+            self.generation = generation;
+        }
+    }
+
+    fn get(
+        &mut self,
+        generation: u64,
+        hash: u64,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+    ) -> Option<ShapedText> {
+        self.reset_if_stale(generation);
+        let same = |c: &CachedShape| &*c.text == text && c.base == base && c.style == *style;
+        if let Some(c) = self
+            .current
+            .get(&hash)
+            .and_then(|v| v.iter().find(|c| same(c)))
+        {
+            self.hits += 1;
+            return Some(c.shaped.clone());
+        }
+        // From the previous generation: brought into the current one.
+        let list = self.previous.get_mut(&hash)?;
+        let i = list.iter().position(same)?;
+        let c = list.swap_remove(i);
+        let shaped = c.shaped.clone();
+        self.add(hash, c);
+        self.hits += 1;
+        Some(shaped)
+    }
+
+    fn insert(
+        &mut self,
+        generation: u64,
+        hash: u64,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+        shaped: &ShapedText,
+    ) {
+        self.reset_if_stale(generation);
+        self.misses += 1;
+        self.add(
+            hash,
+            CachedShape {
+                text: text.into(),
+                style: style.clone(),
+                base,
+                shaped: shaped.clone(),
+            },
+        );
+    }
+
+    fn add(&mut self, hash: u64, c: CachedShape) {
+        if self.entries >= SHAPE_CACHE_ENTRIES || self.bytes >= SHAPE_CACHE_BYTES {
+            self.previous = std::mem::take(&mut self.current);
+            self.entries = 0;
+            self.bytes = 0;
+        }
+        self.entries += 1;
+        self.bytes += c.text.len();
+        self.current.entry(hash).or_default().push(c);
+    }
+}
+
+/// FxHash (rustc's): fast for short keys.
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.write_u64(u64::from_le_bytes(*c));
+        }
+        for &b in rest {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
 
