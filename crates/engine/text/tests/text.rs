@@ -188,6 +188,23 @@ fn bidi_levels_and_visual_order() {
 }
 
 #[test]
+fn ascii_paragraphs_are_left_to_right() {
+    // ASCII text in a left-to-right or auto paragraph: all levels 0 (the
+    // fast path), as a non-ASCII left-to-right character beside it gives.
+    for text in ["", "123", "a b\tc\n(d)", "x\u{e9}y"] {
+        for base in [BaseDirection::Auto, BaseDirection::Ltr] {
+            let l = BidiLevels::new(text, base);
+            assert_eq!(l.base_level, 0, "{text:?}");
+            assert_eq!(l.levels, vec![0; text.len()], "{text:?}");
+        }
+    }
+    // In a right-to-left paragraph ASCII letters are embedded (level 2).
+    let rtl = BidiLevels::new("ab", BaseDirection::Rtl);
+    assert!(rtl.is_rtl());
+    assert_eq!(rtl.levels, vec![2, 2]);
+}
+
+#[test]
 fn grapheme_segmentation() {
     // e + combining acute is one grapheme; the family emoji ZWJ sequence is one grapheme.
     let text = "e\u{301}x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";

@@ -44,6 +44,15 @@ pub struct BidiLevels {
 impl BidiLevels {
     /// Resolves levels for `text`.
     pub fn new(text: &str, base: BaseDirection) -> Self {
+        // ASCII has no right-to-left characters and no explicit embedding
+        // controls: in a left-to-right or auto paragraph every level is 0
+        // (the common case, e.g. every cell of a table of numbers).
+        if base != BaseDirection::Rtl && text.is_ascii() {
+            return Self {
+                levels: vec![0; text.len()],
+                base_level: 0,
+            };
+        }
         let default = match base {
             BaseDirection::Auto => None,
             BaseDirection::Ltr => Some(Level::ltr()),
