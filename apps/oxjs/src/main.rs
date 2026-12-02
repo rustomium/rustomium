@@ -6,7 +6,9 @@
 //! `--jit` / `--no-jit` turn the baseline JIT on or off (default: on,
 //! unless the `OXJS_JIT` environment variable is `0`); `--jit-threshold <n>` sets
 //! the calls plus loop iterations before a function is compiled (0: on
-//! first execution; default `OXJS_JIT_THRESHOLD`, else 500).
+//! first execution; default `OXJS_JIT_THRESHOLD`, else 500). `--host-262`
+//! installs the test262 host object `$262` (`$262.gc()` runs a full
+//! garbage collection, for memory measurements).
 
 #![forbid(unsafe_code)]
 
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
 struct Opts {
     jit: Option<bool>,
     jit_threshold: Option<u32>,
+    host_262: bool,
 }
 
 fn new_runtime(opts: Opts) -> Runtime {
@@ -56,7 +59,8 @@ fn new_runtime(opts: Opts) -> Runtime {
     // the importing file (or the working directory).
     let mut b = Runtime::builder()
         .stack_limit(STACK_SIZE / 2)
-        .module_loader(FsLoader::new("."));
+        .module_loader(FsLoader::new("."))
+        .test262_host(opts.host_262);
     if let Some(on) = opts.jit {
         b = b.jit(on);
     }
@@ -67,7 +71,7 @@ fn new_runtime(opts: Opts) -> Runtime {
 }
 
 const USAGE: &str =
-    "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--module] [<script.js>]";
+    "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--host-262] [--module] [<script.js>]";
 
 fn run(args: &[String]) -> ExitCode {
     let mut opts = Opts::default();
@@ -76,6 +80,7 @@ fn run(args: &[String]) -> ExitCode {
         match a.as_str() {
             "--jit" => opts.jit = Some(true),
             "--no-jit" => opts.jit = Some(false),
+            "--host-262" => opts.host_262 = true,
             "--jit-threshold" => match rest.get(1).and_then(|v| v.parse().ok()) {
                 Some(t) => {
                     opts.jit_threshold = Some(t);
