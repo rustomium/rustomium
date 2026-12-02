@@ -61,6 +61,17 @@
 //!   the held nodes, the nodes of young host objects that survive, and the
 //!   nodes of old host objects changed since the last collection.
 //!
+//! One more root makes up for what the old rule (every young wrapper
+//! survives minor collections) gave for free. The host fires the events of
+//! some elements later, from a bare node id that is no root: it finds the
+//! images to load by looking at the arena between tasks, it answers a file
+//! chooser. A `new Image()` with a `load` listener that nothing else
+//! refers to would lose its wrapper, and the listener, before the event.
+//! So a node whose wrapper got a listener or handler since the last
+//! collection is a root of the next minor collection
+//! (`LoopState::listening`); its wrapper is old after that, and full
+//! collections decide about it as they always did.
+//!
 //! What a minor collection cannot free is a node kept only by a wrapper
 //! (or another host object) that grew old and died since: its id stays in
 //! the held set until the next full collection.
@@ -281,6 +292,9 @@ impl GcHooks for DomGc {
             }
         }
         roots.extend(state.pinned.iter().copied());
+        if self.minor {
+            roots.extend(state.listening.iter().copied());
+        }
         roots.extend(env.document.get());
         if let Some(g) = env.global.get() {
             marker.mark_object(g);
@@ -362,6 +376,8 @@ impl GcHooks for DomGc {
         crate::webaudio::after_collection(&env, is_live);
         self.marking = false;
         let minor = self.minor;
+        // The wrappers that survived are old now.
+        env.state.borrow_mut().listening.clear();
         let verify = env.gc_verify.get();
         let check = env.gc_check.borrow_mut().take();
         if let Some(check) = check.filter(|_| !minor) {

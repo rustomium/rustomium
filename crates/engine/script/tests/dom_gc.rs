@@ -743,6 +743,63 @@ fn weak_references_to_wrappers_follow_the_node() {
 }
 
 #[test]
+fn elements_awaiting_host_events_keep_their_listeners() {
+    // `new Image()` with a listener and a source: the host finds it in the
+    // arena between tasks and fires `load` later. A file input made for one
+    // `click()`: the host fires `change` when the chooser answers. Until
+    // then nothing in the script refers to the elements, and the engine's
+    // own minor collections run in between.
+    let mut p = page();
+    p.load("<p>images</p>", 0.0);
+    p.eval(
+        "(function () {
+           for (var i = 0; i < 3; i++) {
+             var image = new Image();
+             image.serial = i;
+             image.addEventListener('load', function () {
+               console.log('loaded', this.serial, this.getAttribute('src'));
+             }, { once: true });
+             image.src = 'squares_' + i + '.jpg';
+           }
+           var input = document.createElement('input');
+           input.type = 'file';
+           input.onchange = function () { console.log('changed', this.type); };
+         })();
+         // Enough garbage for several minor collections.
+         var junk;
+         for (var k = 0; k < 300000; k++) junk = { k: k, list: [k] };",
+    )
+    .unwrap();
+    assert!(p.gc_counts().minor > 0);
+    p.collect_dom_garbage();
+    let images: Vec<_> = p.with_dom(|d, _| {
+        d.all_nodes()
+            .filter(|&n| d.is_html_element(n, "img"))
+            .collect()
+    });
+    assert_eq!(images.len(), 3);
+    for n in images {
+        p.dispatch_simple_event(n, "load", false);
+    }
+    let input = p.with_dom(|d, _| d.all_nodes().find(|&n| d.is_html_element(n, "input")));
+    p.dispatch_simple_event(input.expect("the file input"), "change", true);
+    assert_eq!(
+        log(&mut p),
+        [
+            "loaded 0 squares_0.jpg",
+            "loaded 1 squares_1.jpg",
+            "loaded 2 squares_2.jpg",
+            "changed file"
+        ]
+    );
+    // Unreferenced: garbage like any other node (their wrappers are old by
+    // now, so for a full collection).
+    let before = live(&p);
+    p.collect_garbage();
+    assert_eq!(live(&p), before - 4);
+}
+
+#[test]
 fn focus_and_selection_survive_collections() {
     check(
         "<input id=in value=abc><p id=p>select me</p>",

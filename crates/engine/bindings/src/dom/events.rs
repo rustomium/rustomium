@@ -429,6 +429,18 @@ pub fn set_event_handler(vm: &mut Vm, o: ObjRef, event: &str, handler: Value) {
         once: false,
         removed: Cell::new(false),
     }));
+    let node = d.node;
+    note_listening(vm, node);
+}
+
+/// A listener was added to the wrapper of `node` (see
+/// `LoopState::listening`).
+fn note_listening(vm: &Vm, node: Option<NodeId>) {
+    if let Some(n) = node
+        && let Some(env) = vm.embedder_ref::<crate::Env>()
+    {
+        env.state.borrow_mut().listening.push(n);
+    }
 }
 
 /// The default passive value: `touchstart`, `touchmove`, `wheel` and
@@ -663,6 +675,8 @@ pub fn add_listener(
         removed: Cell::new(false),
     });
     d.listeners.push(l.clone());
+    let node = d.node;
+    note_listening(vm, node);
     if let Some(s) = signal
         && let Some(sd) = target_data_mut(vm, s)
     {

@@ -273,6 +273,15 @@ pub struct LoopState {
     pub parsing: u32,
     /// Nodes kept alive by the embedder.
     pub pinned: Vec<NodeId>,
+    /// Nodes whose wrappers got an event listener or handler since the
+    /// last collection. They are roots of the next minor collection: the
+    /// events of an element that nothing refers to are often fired by the
+    /// host later, from a bare node id (the `load` of `new Image()`, the
+    /// `change` of a file input made for one `click()`), and the wrapper
+    /// with its listeners must still be there. A wrapper that survives is
+    /// old, and from then on only a full collection decides, as it always
+    /// did for wrappers.
+    pub listening: Vec<NodeId>,
     /// Exceptions reported while no `error` listener handled them.
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.
