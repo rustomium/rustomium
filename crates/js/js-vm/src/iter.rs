@@ -2,9 +2,10 @@
 //! and for-in enumeration ([§14.7.5.10](https://tc39.es/ecma262/#sec-for-in-iterator-objects)).
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use crate::object::{ForInData, JsObject, MapKey, ObjectKind, tags};
-use crate::shape::attrs;
+use crate::shape::{ShapeId, attrs};
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::{Halt, JsResult, Throw, Vm};
 
@@ -189,8 +190,18 @@ impl Vm {
                     ob.kind,
                     ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Native(_)
                 )
-                || ob.props.has_enumerable(&self.shapes)
             {
+                return false;
+            }
+            // Shaped prototypes answer from their shape's enum cache (an
+            // enumerable symbol is never visited, so it does not count).
+            let enumerable = match ob.props.shape() {
+                Some(s) if ob.props.dense().is_some_and(Vec::is_empty) => {
+                    !self.shapes.enum_cache(s).0.is_empty()
+                }
+                _ => ob.props.has_enumerable(&self.shapes),
+            };
+            if enumerable {
                 return false;
             }
             p = ob.proto;
@@ -210,6 +221,9 @@ impl Vm {
             ObjectKind::ForIn(Box::new(ForInData {
                 object,
                 keys: VecDeque::new(),
+                named: None,
+                pos: 0,
+                shape: 0,
                 visited: Default::default(),
                 fetched: false,
                 last: false,
@@ -223,6 +237,27 @@ impl Vm {
             ObjectKind::ForIn(f) => Some(f),
             _ => None,
         }
+    }
+
+    /// The keys for-in visits of `o` when nothing in its prototype chain
+    /// is enumerable and `o` is an ordinary object in shaped mode: its
+    /// index keys and its shape's enum cache.
+    fn for_in_fast_keys(&self, o: ObjRef) -> Option<(VecDeque<Value>, Rc<[Value]>, ShapeId)> {
+        let ob = self.obj(o);
+        if !matches!(ob.kind, ObjectKind::Ordinary) {
+            return None;
+        }
+        let shape = ob.props.shape()?;
+        let index: VecDeque<Value> = match ob.props.dense() {
+            Some(v) if v.is_empty() => VecDeque::new(),
+            _ => ob
+                .props
+                .index_keys()
+                .into_iter()
+                .map(|k| k.to_value())
+                .collect(),
+        };
+        Some((index, self.shapes.enum_keys(shape), shape))
     }
 
     pub(crate) fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
@@ -241,22 +276,54 @@ impl Vm {
                 // (Keys visited on an earlier object could be shadowed.)
                 let last =
                     state.visited.is_empty() && self.no_enumerable_in_chain(self.obj(o).proto);
-                let keys = self.own_property_keys(o)?;
-                let state = self.for_in_state(it).expect("for-in state");
-                state.fetched = true;
-                state.last = last;
-                state.keys = keys
-                    .into_iter()
-                    .filter(|k| !k.is_symbol())
-                    .map(|k| k.to_value())
-                    .collect();
+                let fast = if last { self.for_in_fast_keys(o) } else { None };
+                if let Some((index, named, shape)) = fast {
+                    let state = self.for_in_state(it).expect("for-in state");
+                    state.fetched = true;
+                    state.last = true;
+                    state.keys = index;
+                    state.named = Some(named);
+                    state.pos = 0;
+                    state.shape = shape;
+                } else {
+                    let keys = self.own_property_keys(o)?;
+                    let state = self.for_in_state(it).expect("for-in state");
+                    state.fetched = true;
+                    state.last = last;
+                    state.named = None;
+                    state.keys = keys
+                        .into_iter()
+                        .filter(|k| !k.is_symbol())
+                        .map(|k| k.to_value())
+                        .collect();
+                }
             }
             loop {
                 let Some(state) = self.for_in_state(it) else {
                     return Ok(None);
                 };
-                let Some(k) = state.keys.pop_front() else {
-                    break;
+                let k = match state.keys.pop_front() {
+                    Some(k) => k,
+                    None => {
+                        // The enum cache's keys, after the index keys.
+                        let Some(named) = &state.named else {
+                            break;
+                        };
+                        let Some(k) = named.get(state.pos).cloned() else {
+                            break;
+                        };
+                        state.pos += 1;
+                        let shape = state.shape;
+                        if self.obj(o).props.shape() == Some(shape) {
+                            // Same shape: the key still exists and is
+                            // enumerable.
+                            return Ok(Some(k));
+                        }
+                        k
+                    }
+                };
+                let Some(state) = self.for_in_state(it) else {
+                    return Ok(None);
                 };
                 if state.last {
                     // No prototype can contribute or shadow keys: only check
@@ -289,6 +356,7 @@ impl Vm {
             if self.for_in_state(it).is_some_and(|s| s.last) {
                 if let Some(state) = self.for_in_state(it) {
                     state.object = None;
+                    state.named = None;
                 }
                 return Ok(None);
             }

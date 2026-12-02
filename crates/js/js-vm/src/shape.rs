@@ -201,6 +201,10 @@ struct Shape {
     /// per accessor (see [`PropertyMap`]).
     nslots: u32,
     transitions: HashMap<(PropertyKey, u8), ShapeId>,
+    /// The enumerable string keys, in order, as values (see
+    /// [`Shapes::enum_keys`]), made on first use.
+    /// Whether any key is a symbol, with them.
+    enum_keys: std::cell::OnceCell<(std::rc::Rc<[Value]>, bool)>,
 }
 
 /// A property list shared by the shapes along a transition chain (like
@@ -300,6 +304,7 @@ impl Default for Shapes {
                 len: 0,
                 nslots: 0,
                 transitions: HashMap::default(),
+                enum_keys: Default::default(),
             }],
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
@@ -409,6 +414,7 @@ impl Shapes {
             len: len + 1,
             nslots: nslots + slot_words(a),
             transitions: HashMap::default(),
+            enum_keys: Default::default(),
         });
         self.shapes[from as usize]
             .transitions
@@ -442,6 +448,7 @@ impl Shapes {
             len: base.len,
             nslots: base.nslots,
             transitions: HashMap::default(),
+            enum_keys: Default::default(),
         };
         self.shapes.push(sh);
         (self.shapes.len() - 1) as ShapeId
@@ -461,6 +468,9 @@ impl Shapes {
                 sh.transitions.capacity(),
                 size_of::<((PropertyKey, u8), ShapeId)>(),
             );
+            if let Some((k, _)) = sh.enum_keys.get() {
+                bytes += 16 + k.len() * size_of::<Value>();
+            }
         }
         for c in &self.chains {
             bytes += c.props.capacity() * size_of::<(PropertyKey, u8)>()
@@ -468,6 +478,27 @@ impl Shapes {
                 + hash_bytes(c.index.capacity(), size_of::<(PropertyKey, u32)>());
         }
         bytes
+    }
+
+    /// The enumerable string keys of shape `shape`, in property order:
+    /// what for-in visits of an object with this shape and no elements
+    /// (the enum cache; shapes are immutable, so it never goes stale).
+    pub fn enum_keys(&self, shape: ShapeId) -> std::rc::Rc<[Value]> {
+        self.enum_cache(shape).0.clone()
+    }
+
+    /// [`Shapes::enum_keys`], and whether the shape has a symbol key
+    /// (enumerable or not).
+    pub fn enum_cache(&self, shape: ShapeId) -> &(std::rc::Rc<[Value]>, bool) {
+        self.shapes[shape as usize].enum_keys.get_or_init(|| {
+            let props = self.props(shape);
+            let keys = props
+                .iter()
+                .filter(|(k, a)| a & attrs::ENUMERABLE != 0 && !k.is_symbol())
+                .map(|(k, _)| k.to_value())
+                .collect();
+            (keys, props.iter().any(|(k, _)| k.is_symbol()))
+        })
     }
 
     /// Number of shapes created.

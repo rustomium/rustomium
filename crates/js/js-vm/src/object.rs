@@ -483,8 +483,19 @@ pub struct NamespaceData {
 pub struct ForInData {
     /// Current object.
     pub object: Option<ObjRef>,
-    /// Keys of the current object still to visit.
+    /// Keys of the current object still to visit (before `named`).
     pub keys: VecDeque<Value>,
+    /// The enumerable string keys of `shape` (the shape's enum cache,
+    /// [`crate::shape::Shapes::enum_keys`]), visited from `pos` on after
+    /// `keys` (the object's index keys): set when `object` is an ordinary
+    /// object in shaped mode whose prototype chain has nothing to
+    /// enumerate.
+    pub named: Option<Rc<[Value]>>,
+    /// The next key of `named`.
+    pub pos: usize,
+    /// The shape `named` was taken from: while the object keeps it, every
+    /// key of `named` still exists and is enumerable.
+    pub shape: crate::shape::ShapeId,
     /// Keys already visited.
     pub visited: oxide_js_bytecode::hash::FastHashSet<crate::object::MapKey>,
     /// Whether keys of `object` have been collected.
