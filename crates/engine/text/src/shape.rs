@@ -578,7 +578,13 @@ impl ShapeCache {
 
     fn add(&mut self, hash: u64, c: CachedShape) {
         if self.entries >= SHAPE_CACHE_ENTRIES || self.bytes >= SHAPE_CACHE_BYTES {
-            self.previous = std::mem::take(&mut self.current);
+            // The oldest generation's table becomes the new current one:
+            // emptied, it keeps its capacity, so a page with many distinct
+            // texts (a big table) does not grow a table from nothing (and
+            // rehash it a dozen times) every generation.
+            let mut oldest = std::mem::take(&mut self.previous);
+            oldest.clear();
+            self.previous = std::mem::replace(&mut self.current, oldest);
             self.entries = 0;
             self.bytes = 0;
         }
