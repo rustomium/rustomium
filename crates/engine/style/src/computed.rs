@@ -2114,7 +2114,7 @@ impl ComputedValues {
 }
 
 /// Styles of one element: its own, plus generated pseudo-elements.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ElementStyles {
     /// The element's computed values.
     pub primary: Arc<ComputedValues>,
@@ -2128,6 +2128,29 @@ pub struct ElementStyles {
     pub selection: Option<Arc<ComputedValues>>,
     /// `::backdrop` of a top-layer element.
     pub backdrop: Option<Arc<ComputedValues>>,
+}
+
+/// Equal values, the same allocation first (comparing every computed value
+/// of the many elements an incremental restyle visits was a large part of
+/// it).
+fn same_values(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
+    Arc::ptr_eq(a, b) || **a == **b
+}
+
+impl PartialEq for ElementStyles {
+    fn eq(&self, o: &Self) -> bool {
+        let opt = |a: &Option<Arc<ComputedValues>>, b: &Option<Arc<ComputedValues>>| match (a, b) {
+            (Some(a), Some(b)) => same_values(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_values(&self.primary, &o.primary)
+            && opt(&self.before, &o.before)
+            && opt(&self.after, &o.after)
+            && opt(&self.marker, &o.marker)
+            && opt(&self.selection, &o.selection)
+            && opt(&self.backdrop, &o.backdrop)
+    }
 }
 
 /// Read access to the result of style resolution, used by layout.

@@ -5468,7 +5468,9 @@ impl<'a> Resolver<'a, '_> {
             let mut custom_only = false;
             if alone {
                 let old = out.element_styles(child);
-                let same_primary = old.is_some_and(|o| o.primary == styles.primary);
+                let same_primary = old.is_some_and(|o| {
+                    Arc::ptr_eq(&o.primary, &styles.primary) || o.primary == styles.primary
+                });
                 let same = same_primary && old == Some(&styles);
                 let inherits_changed = Arc::ptr_eq(&custom, &parent_custom)
                     && parent_id.is_some_and(|p| custom_changed.contains(&p));
