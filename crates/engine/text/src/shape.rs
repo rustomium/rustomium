@@ -233,6 +233,18 @@ impl FontContext {
         (self.shape_cache.hits, self.shape_cache.misses)
     }
 
+    /// The entries of the shaped-line cache and an estimate of their heap
+    /// bytes (a diagnostic, see `RUSTOMIUM_MEM_STATS`).
+    pub fn shape_cache_size(&self) -> (usize, usize) {
+        self.shape_cache.size()
+    }
+
+    /// Empties the shaped-line cache (memory trims: the next layout shapes
+    /// its text again).
+    pub fn clear_shape_cache(&mut self) {
+        self.shape_cache.clear();
+    }
+
     fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
         let stack = self.resolve(style);
         let primary = stack[0].metrics(style.size);
@@ -423,7 +435,8 @@ pub(crate) struct ShapeCache {
     generation: u64,
     current: std::collections::HashMap<u64, Vec<CachedShape>, BuildHash>,
     previous: std::collections::HashMap<u64, Vec<CachedShape>, BuildHash>,
-    /// Bytes of text in `current`.
+    /// Estimated heap bytes of the entries in `current` (see
+    /// [`CachedShape::heap_bytes`]).
     bytes: usize,
     entries: usize,
     hits: u64,
@@ -440,9 +453,31 @@ struct CachedShape {
     shaped: ShapedText,
 }
 
-/// Entries and text bytes in a generation before it becomes the previous.
+impl CachedShape {
+    fn heap_bytes(&self) -> usize {
+        let style = self.style.families.capacity() * size_of::<crate::FontFamily>()
+            + self.style.features.capacity() * size_of::<crate::FontFeature>()
+            + self.style.language.as_ref().map_or(0, String::capacity);
+        let runs = self.shaped.runs.capacity() * size_of::<ShapedRun>()
+            + self
+                .shaped
+                .runs
+                .iter()
+                .map(|r| r.glyphs.capacity() * size_of::<ShapedGlyph>())
+                .sum::<usize>();
+        self.text.len()
+            + style
+            + runs
+            + self.shaped.clusters.capacity() * size_of::<ClusterExtent>()
+    }
+}
+
+/// Entries and estimated heap bytes in a generation before it becomes the
+/// previous one: the cache holds at most twice that. An entry costs far
+/// more than its text (glyphs, clusters, runs, the style: about 1 KiB for
+/// a short table cell), so the budget is on the estimate, not on the text.
 const SHAPE_CACHE_ENTRIES: usize = 8192;
-const SHAPE_CACHE_BYTES: usize = 1 << 20;
+const SHAPE_CACHE_BYTES: usize = 3 << 20;
 
 impl ShapeCache {
     fn hash(text: &str, style: &TextStyle, base: BaseDirection) -> u64 {
@@ -457,6 +492,28 @@ impl ShapeCache {
         style.features.hash(&mut h);
         (base as u8).hash(&mut h);
         h.finish()
+    }
+
+    fn clear(&mut self) {
+        self.current = Default::default();
+        self.previous = Default::default();
+        self.bytes = 0;
+        self.entries = 0;
+    }
+
+    /// Entries and estimated heap bytes of both generations.
+    fn size(&self) -> (usize, usize) {
+        let mut entries = 0;
+        let mut bytes = 0;
+        for map in [&self.current, &self.previous] {
+            bytes += map.capacity() * (size_of::<u64>() + size_of::<Vec<CachedShape>>() + 1);
+            for list in map.values() {
+                entries += list.len();
+                bytes += list.capacity() * size_of::<CachedShape>();
+                bytes += list.iter().map(CachedShape::heap_bytes).sum::<usize>();
+            }
+        }
+        (entries, bytes)
     }
 
     fn reset_if_stale(&mut self, generation: u64) {
@@ -526,7 +583,7 @@ impl ShapeCache {
             self.bytes = 0;
         }
         self.entries += 1;
-        self.bytes += c.text.len();
+        self.bytes += size_of::<CachedShape>() + c.heap_bytes();
         self.current.entry(hash).or_default().push(c);
     }
 }

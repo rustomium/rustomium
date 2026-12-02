@@ -511,6 +511,19 @@ impl BoxTree {
         &mut self.boxes[id.index()]
     }
 
+    /// Estimated heap bytes of the arena: boxes, slots and child lists
+    /// (computed values and decorations are shared, not counted).
+    pub(crate) fn arena_bytes(&self) -> usize {
+        self.boxes.capacity() * size_of::<LayoutBox>()
+            + self.slots.capacity() * size_of::<Slot>()
+            + self.free.capacity() * 4
+            + self
+                .boxes
+                .iter()
+                .map(|b| b.children.capacity() * size_of::<BoxId>())
+                .sum::<usize>()
+    }
+
     /// Number of boxes.
     pub fn len(&self) -> usize {
         self.live

@@ -97,7 +97,7 @@ pub use fragment::{
     TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
-pub use incremental::{IncrementalStats, LayoutCache};
+pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
 pub use observe::{ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{

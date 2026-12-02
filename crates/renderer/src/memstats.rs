@@ -6,7 +6,12 @@
 //! shuts down (then once before and once after a full garbage collection),
 //! which `cargo xtask bench memory --breakdown` parses. The figures are
 //! estimates from container sizes (see `oxide_js::vm::memreport`), meant to
-//! show which part of a page's memory dominates.
+//! show which part of a page's memory dominates. `engine` holds the sizes
+//! of the style and layout caches (shaped lines, box tree and memos, the
+//! styles' journal), `alloc_in_use` the allocator's bytes in use; the last
+//! line (`shutdown-after-gc`) also has `freed_by_dropping`: what dropping
+//! each cache and the layout state, one after the other, gave back to the
+//! allocator (measured, with rustomium-alloc as the global allocator).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;

@@ -244,6 +244,33 @@ impl LayoutCache {
         }
     }
 
+    /// What is kept, with estimates of the heap bytes of the parts that
+    /// are not shared with the styles or the fragment tree (a diagnostic,
+    /// see `RUSTOMIUM_MEM_STATS`).
+    pub fn kept_size(&self) -> KeptSize {
+        let Some(p) = &self.prev else {
+            return KeptSize::default();
+        };
+        let (memos, memo_bytes) = p.tree.memo_size();
+        KeptSize {
+            boxes: p.tree.len(),
+            box_bytes: p.tree.arena_bytes(),
+            memos,
+            memo_bytes,
+            fc: p.results.fc.values().map(Vec::len).sum(),
+            block: p.results.block.values().map(Vec::len).sum(),
+            intrinsic: p.results.intrinsic.len(),
+        }
+    }
+
+    /// Forgets the box tree's memos (memory trims): the next pass builds
+    /// every box, and leaves memos again; the kept layouts stay usable.
+    pub fn drop_memos(&mut self) {
+        if let Some(p) = &mut self.prev {
+            p.tree.drop_memos();
+        }
+    }
+
     /// Whether a previous layout is kept.
     pub fn is_empty(&self) -> bool {
         self.prev.is_none()
@@ -268,6 +295,22 @@ impl LayoutCache {
             results: rec,
         });
     }
+}
+
+/// See [`LayoutCache::kept_size`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct KeptSize {
+    /// Boxes of the kept tree, and the bytes of its arena (boxes, slots,
+    /// child lists).
+    pub boxes: usize,
+    pub box_bytes: usize,
+    /// Memos of box generation (see `BoxTree::plan`) and their bytes.
+    pub memos: usize,
+    pub memo_bytes: usize,
+    /// Recorded formatting-context and block layouts, and intrinsic sizes.
+    pub fc: usize,
+    pub block: usize,
+    pub intrinsic: usize,
 }
 
 /// The results of the previous pass, while the next one runs.

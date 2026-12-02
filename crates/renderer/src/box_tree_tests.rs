@@ -557,6 +557,35 @@ fn a_partial_build_builds_what_changed() {
     assert_eq!((stats.full_build, stats.built), (false, 0), "{stats:?}");
 }
 
+/// The memory trim forgets the memos and the shaped lines: the next pass
+/// builds every box (and leaves memos), the one after is partial again.
+#[test]
+fn a_memory_trim_drops_memos_until_the_next_layout() {
+    let mut items = String::new();
+    for i in 0..50 {
+        items.push_str(&format!("<p>paragraph {i}</p>"));
+    }
+    let html = format!("<!doctype html><body><div id=box>{items}</div></body>");
+    let mut p = Page::new(&html);
+    p.engine.partial_box_trees = true;
+    let b = p.id("box");
+    p.dom.set_attribute(b, "style", "width: 300px");
+    p.check("style write");
+    assert!(!p.engine.layout_stats().full_build);
+    assert!(p.engine.fonts.borrow().shape_cache_size().0 > 0);
+    let released = p.engine.trim_memory();
+    assert!(released > 0);
+    assert_eq!(p.engine.fonts.borrow().shape_cache_size(), (0, 0));
+    p.dom.set_attribute(b, "style", "width: 310px");
+    p.check("after the trim");
+    let stats = p.engine.layout_stats();
+    assert!(stats.full_build, "{stats:?}");
+    p.dom.set_attribute(b, "style", "width: 320px");
+    p.check("partial again");
+    let stats = p.engine.layout_stats();
+    assert!(!stats.full_build && stats.box_tree_checked, "{stats:?}");
+}
+
 #[test]
 fn list_numbers_follow_removed_items() {
     let mut p = Page::new(

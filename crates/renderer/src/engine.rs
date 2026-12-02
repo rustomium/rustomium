@@ -335,6 +335,113 @@ impl Engine {
         }
     }
 
+    /// Sizes of the caches of this engine and of its frames' engines
+    /// (estimates, see [`crate::memstats`]).
+    pub(crate) fn mem_json(&self, o: &mut crate::memstats::JsonOut) {
+        let (shape_entries, shape_bytes) = self.fonts.borrow().shape_cache_size();
+        o.count("shape_cache", shape_entries, shape_bytes);
+        let mut kept = rustomium_layout::KeptSize::default();
+        let mut journal = 0;
+        let mut styled = 0;
+        self.add_kept(&mut kept, &mut journal, &mut styled);
+        o.num("styled_elements", styled);
+        o.num("style_journal_bytes", journal);
+        o.count("boxes", kept.boxes, kept.box_bytes);
+        o.count("box_memos", kept.memos, kept.memo_bytes);
+        o.num("kept_fc_layouts", kept.fc);
+        o.num("kept_block_layouts", kept.block);
+        o.num("kept_intrinsic", kept.intrinsic);
+    }
+
+    fn add_kept(
+        &self,
+        kept: &mut rustomium_layout::KeptSize,
+        journal: &mut usize,
+        styled: &mut usize,
+    ) {
+        let k = self.layout_cache.borrow().kept_size();
+        kept.boxes += k.boxes;
+        kept.box_bytes += k.box_bytes;
+        kept.memos += k.memos;
+        kept.memo_bytes += k.memo_bytes;
+        kept.fc += k.fc;
+        kept.block += k.block;
+        kept.intrinsic += k.intrinsic;
+        if let Some(s) = &self.styles {
+            *journal += s.journal_bytes();
+            *styled += s.styled_elements;
+        }
+        for child in self.children.values() {
+            child.engine.add_kept(kept, journal, styled);
+        }
+    }
+
+    /// The renderer's memory trim (see `Document::trim_memory`): empties
+    /// the shaped-line cache and forgets the box trees' memos (the next
+    /// layout shapes its text again and builds every box, leaving memos
+    /// again). Returns the estimated bytes released.
+    pub(crate) fn trim_memory(&mut self) -> usize {
+        let mut released = {
+            let mut fonts = self.fonts.borrow_mut();
+            let (_, bytes) = fonts.shape_cache_size();
+            fonts.clear_shape_cache();
+            bytes
+        };
+        self.for_each_engine(&mut |e| {
+            let mut cache = e.layout_cache.borrow_mut();
+            released += cache.kept_size().memo_bytes;
+            cache.drop_memos();
+        });
+        released
+    }
+
+    /// Drops the engine's caches and layout state one at a time, and
+    /// reports the heap bytes each step freed (the allocator's count of
+    /// bytes in use, so only with rustomium-alloc as the global
+    /// allocator). Destructive: for the last breakdown of a renderer that
+    /// shuts down (see [`crate::memstats`]).
+    pub(crate) fn mem_probe(&mut self, o: &mut crate::memstats::JsonOut) {
+        fn in_use() -> usize {
+            let s = rustomium_alloc::stats();
+            s.in_use.iter().sum::<usize>() + s.huge_live
+        }
+        let mut last = in_use();
+        let mut step = |o: &mut crate::memstats::JsonOut, name: &str| {
+            let now = in_use();
+            o.num(name, last.saturating_sub(now));
+            last = now;
+        };
+        self.fonts.borrow_mut().clear_shape_cache();
+        step(o, "shape_cache");
+        self.for_each_engine(&mut |e| e.layout_cache.borrow_mut().drop_memos());
+        step(o, "box_memos");
+        self.for_each_engine(&mut |e| e.layout_cache.borrow_mut().clear());
+        step(o, "layout_cache");
+        self.for_each_engine(&mut |e| {
+            e.computed_cache = ComputedCache::default();
+            e.hidden_cache = None;
+            e.style_only = None;
+            e.scroll_sizes.borrow_mut().clear();
+        });
+        step(o, "query_caches");
+        self.for_each_engine(&mut |e| {
+            e.metrics_index = None;
+            e.layout = None;
+        });
+        step(o, "fragments");
+        self.for_each_engine(&mut |e| e.styles = None);
+        step(o, "styles");
+        self.for_each_engine(&mut |e| e.stylist = Stylist::new());
+        step(o, "stylist");
+    }
+
+    fn for_each_engine(&mut self, f: &mut dyn FnMut(&mut Engine)) {
+        f(self);
+        for child in self.children.values_mut() {
+            child.engine.for_each_engine(f);
+        }
+    }
+
     /// The CSS images used by the last layouts of this engine and of its
     /// frame engines (nested at any depth), taken: frame documents' CSS
     /// images load through the page's document like its own.

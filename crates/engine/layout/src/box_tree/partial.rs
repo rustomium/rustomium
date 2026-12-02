@@ -601,6 +601,27 @@ impl BoxTree {
         self.rebuild = true;
     }
 
+    /// Number of memos and an estimate of their heap bytes (a diagnostic).
+    pub(crate) fn memo_size(&self) -> (usize, usize) {
+        let table = self.memo.capacity() * (size_of::<(NodeId, Memo)>() + 1);
+        let items: usize = self
+            .memo
+            .values()
+            .map(|m| m.items.capacity() * size_of::<(Item, u32)>())
+            .sum();
+        (self.memo.len(), table + items)
+    }
+
+    /// Forgets the memos (memory trims): the next pass is a full build,
+    /// which leaves them again.
+    pub(crate) fn drop_memos(&mut self) {
+        self.memo = Memos::default();
+        self.has_memos = false;
+        self.memo_floor = 0;
+        self.watch = Default::default();
+        self.stale = Default::default();
+    }
+
     /// Number of elements whose items were taken from their memos in the
     /// current pass, and of those that were built.
     pub(crate) fn memo_counts(&self) -> (usize, usize) {

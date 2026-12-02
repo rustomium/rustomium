@@ -272,8 +272,8 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     renderer.run(&events);
     crate::stats::print_shutdown();
     crate::style_check::print_totals();
-    renderer.print_mem_stats("shutdown", false);
-    renderer.print_mem_stats("shutdown-after-gc", true);
+    renderer.print_mem_stats("shutdown", false, false);
+    renderer.print_mem_stats("shutdown-after-gc", true, true);
     // Pages are gone with the renderer: stop their service workers too.
     drop(renderer);
     crate::workers::shutdown();
@@ -539,11 +539,14 @@ impl Renderer {
 
     /// Prints the memory breakdown of the current document (with
     /// `RUSTOMIUM_MEM_STATS`; see [`crate::memstats`]).
-    fn print_mem_stats(&mut self, reason: &str, gc: bool) {
+    fn print_mem_stats(&mut self, reason: &str, gc: bool, probe: bool) {
         if crate::memstats::enabled()
             && let Some(doc) = self.doc.as_mut()
         {
-            eprintln!("rustomium-mem-stats {}", doc.mem_stats_json(reason, gc));
+            eprintln!(
+                "rustomium-mem-stats {}",
+                doc.mem_stats_json(reason, gc, probe)
+            );
         }
     }
 
@@ -2483,7 +2486,7 @@ impl Renderer {
             if crate::memstats::enabled() {
                 eprintln!(
                     "rustomium-mem-stats {}",
-                    doc.mem_stats_json("complete", false)
+                    doc.mem_stats_json("complete", false, false)
                 );
             }
             doc.complete_sent = true;

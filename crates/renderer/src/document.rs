@@ -543,15 +543,24 @@ impl Document {
     }
 
     /// Gives back memory the page's scripts can rebuild on demand (see
-    /// [`rustomium_script::Page::trim_memory`]): the approximate bytes
+    /// [`rustomium_script::Page::trim_memory`]) and, with `full`, the
+    /// layout caches (see [`Engine::trim_memory`]): the approximate bytes
     /// released and the number of syntax trees kept.
     pub(crate) fn trim_memory(&mut self, full: bool) -> (usize, usize) {
-        self.with_page(|p| p.trim_memory(full)).unwrap_or((0, 0))
+        let (released, kept) = self.with_page(|p| p.trim_memory(full)).unwrap_or((0, 0));
+        let layout = if full {
+            self.engine.borrow_mut().trim_memory()
+        } else {
+            0
+        };
+        (released + layout, kept)
     }
 
     /// The memory breakdown line printed with `RUSTOMIUM_MEM_STATS` (see
     /// [`crate::memstats`]); `gc` runs a full collection first.
-    pub(crate) fn mem_stats_json(&mut self, reason: &str, gc: bool) -> String {
+    /// With `probe`, the engine's caches and layout state are then dropped
+    /// one at a time to measure what each held (destructive: shutdown).
+    pub(crate) fn mem_stats_json(&mut self, reason: &str, gc: bool, probe: bool) -> String {
         use crate::memstats::{ImageTally, JsonOut};
         if gc {
             self.with_page(|p| p.collect_garbage());
@@ -559,6 +568,14 @@ impl Document {
         let mut o = JsonOut::default();
         o.str("reason", reason);
         o.str("url", &self.url.href());
+        {
+            let a = rustomium_alloc::stats();
+            o.num("alloc_in_use", a.in_use.iter().sum::<usize>() + a.huge_live);
+            o.num(
+                "alloc_committed",
+                a.committed.iter().sum::<usize>() + a.huge_live,
+            );
+        }
         if let Some((dom, _)) = self.dom() {
             o.num("dom_nodes", dom.len());
             o.num("dom_slots", dom.slot_count());
@@ -575,8 +592,18 @@ impl Document {
         }
         o.count("images", images.count, images.bytes);
         o.count("css_images", css.count, css.bytes);
+        {
+            let mut engine = JsonOut::default();
+            self.engine.borrow().mem_json(&mut engine);
+            o.raw("engine", &engine.finish());
+        }
         if let Some(js) = self.with_page(|p| p.memory_report()) {
             o.raw("js", &crate::memstats::js_json(&js));
+        }
+        if probe {
+            let mut freed = JsonOut::default();
+            self.engine.borrow_mut().mem_probe(&mut freed);
+            o.raw("freed_by_dropping", &freed.finish());
         }
         o.finish()
     }

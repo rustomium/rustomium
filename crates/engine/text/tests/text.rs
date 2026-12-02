@@ -272,3 +272,24 @@ fn registered_fonts_are_available_by_name() {
         Err(FontRegistrationError::Invalid)
     );
 }
+
+#[test]
+fn shape_cache_stays_bounded_and_clears() {
+    let mut c = ctx();
+    let s = style(16.0);
+    for i in 0..30_000 {
+        c.shape(&format!("Cell {i} of a long table"), &s);
+    }
+    let (entries, bytes) = c.shape_cache_size();
+    // Two generations of at most 8192 entries and about 3 MiB each.
+    assert!(entries <= 2 * 8192, "{entries} entries");
+    assert!(bytes < 8 << 20, "{bytes} bytes");
+    // Recent text is still answered from the cache.
+    let (hits, _) = c.shape_counts();
+    c.shape("Cell 29999 of a long table", &s);
+    assert_eq!(c.shape_counts().0, hits + 1);
+    c.clear_shape_cache();
+    assert_eq!(c.shape_cache_size(), (0, 0));
+    let shaped = c.shape("Cell 1 of a long table", &s);
+    assert!(shaped.width > 0.0);
+}

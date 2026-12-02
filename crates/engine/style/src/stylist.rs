@@ -212,6 +212,21 @@ impl ComputedStyles {
         to
     }
 
+    /// Estimated heap bytes of the journal of restyled elements (see
+    /// [`ComputedStyles::seal`]; a diagnostic).
+    pub fn journal_bytes(&self) -> usize {
+        let mut bytes = self.touched.capacity() * size_of::<NodeId>();
+        let mut step = self.steps.as_deref();
+        while let Some(s) = step {
+            bytes += size_of::<StyleStep>()
+                + s.touched
+                    .as_ref()
+                    .map_or(0, |t| t.len() * size_of::<NodeId>());
+            step = s.prev.as_deref();
+        }
+        bytes
+    }
+
     /// Notes that the styles of `id` were set or removed.
     fn touch(&mut self, id: NodeId) {
         if self.touched_overflow {
