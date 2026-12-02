@@ -181,17 +181,22 @@ pub fn layout_incremental(
     cache: &mut LayoutCache,
 ) -> FragmentTree {
     let t0 = std::time::Instant::now();
-    let mut tree = BoxTree::build_sized(
-        dom,
-        document,
-        styles,
-        options.intrinsic_sizes,
-        cache.previous_boxes(),
-    );
-    let t1 = std::time::Instant::now();
     let font_generation = fonts.generation();
-    let prev = cache.take_previous(font_generation);
-    let mut pass = incremental::PassState::new(prev.as_ref(), &mut tree);
+    // The kept tree is updated in place: the boxes of unchanged subtrees
+    // keep their ids.
+    let (mut tree, prev) = match cache.take_previous(font_generation) {
+        Some((tree, prev)) => (tree, Some(prev)),
+        None => (BoxTree::default(), None),
+    };
+    tree.begin_pass();
+    let root = tree.build_into(dom, document, styles, options.intrinsic_sizes);
+    let t1 = std::time::Instant::now();
+    let built = tree.built();
+    incremental::update_tree(&mut tree, root);
+    tree.release_orphans();
+    debug_assert_eq!(tree.check_consistency(), Ok(()));
+    let mut pass = incremental::PassState::new(prev.as_ref(), &tree);
+    pass.stats.built = built;
     let t2 = std::time::Instant::now();
     pass.stats.build_us = (t1 - t0).as_micros() as u64;
     pass.stats.match_us = (t2 - t1).as_micros() as u64;

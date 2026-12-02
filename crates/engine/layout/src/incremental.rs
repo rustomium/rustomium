@@ -1,14 +1,20 @@
 //! Incremental relayout: layouts of unchanged subtrees are kept between
 //! layout passes.
 //!
-//! Every pass builds a new box tree and matches it against the previous
-//! pass's tree ([`diff`]): a box is *clean* when it and its whole subtree
-//! are unchanged (same kind, node, pseudo-element, computed values, text,
+//! Every pass builds the document's boxes anew, into the arena of the box
+//! tree kept from the previous pass, and matches them against that tree
+//! ([`update_tree`]): a box is *clean* when it and its whole subtree are
+//! unchanged (same kind, node, pseudo-element, computed values, text,
 //! replaced sizes, decorations and children). Changes of the DOM or of
 //! computed styles therefore mark their boxes and all ancestors dirty
 //! without a separate invalidation log, and the result cannot miss a
 //! layout input the box tree carries (list markers, `::before` content,
 //! image sizes, form-control sizes, inherited values, ...).
+//!
+//! A clean box keeps the box of the previous pass, and with it its id
+//! ([`BoxTree`] is an arena with stable ids): the results kept for it are
+//! found under the same id. The other boxes of the previous pass are
+//! released, the new ones take their slots.
 //!
 //! During layout, results are recorded at two kinds of boundaries and
 //! reused in the next pass for clean boxes whose layout inputs are equal:
@@ -54,8 +60,6 @@ const MAX_ENTRIES: usize = 4;
 /// How far ahead the children of a box are searched for a match (an
 /// inserted or removed sibling shifts the rest).
 const LOOKAHEAD: usize = 16;
-
-const NONE: u32 = u32::MAX;
 
 /// Inputs of an independent formatting context's layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,6 +112,9 @@ pub(crate) struct BlockEntry {
 pub struct IncrementalStats {
     /// Boxes in the tree.
     pub boxes: usize,
+    /// Boxes built in this pass (the clean ones among them were replaced
+    /// by the boxes of the previous pass they equal).
+    pub built: usize,
     /// Clean boxes (unchanged subtrees) found by matching the previous tree.
     pub clean: usize,
     /// Formatting-context layouts kept.
@@ -128,11 +135,11 @@ pub struct IncrementalStats {
 /// The results of a layout pass kept for the next one.
 #[derive(Debug)]
 struct Previous {
+    /// The document's box tree (see [`BoxTree`]): the next pass updates it
+    /// in place, so the boxes of unchanged subtrees keep their ids.
     tree: BoxTree,
     font_generation: u64,
-    fc: HashMap<BoxId, Vec<Rc<FcEntry>>>,
-    block: HashMap<BoxId, Vec<Rc<BlockEntry>>>,
-    intrinsic: HashMap<BoxId, IntrinsicSizes>,
+    results: Recorded,
 }
 
 /// Layout results kept between passes (see the module docs). Owned by the
@@ -155,38 +162,35 @@ impl LayoutCache {
         self.prev = None;
     }
 
-    /// The number of boxes of the kept box tree (0 if none): a size hint
-    /// for the next one.
-    pub(crate) fn previous_boxes(&self) -> usize {
-        self.prev.as_ref().map_or(0, |p| p.tree.len())
-    }
-
     /// Whether a previous layout is kept.
     pub fn is_empty(&self) -> bool {
         self.prev.is_none()
     }
 
-    pub(crate) fn take_previous(&mut self, font_generation: u64) -> Option<PreviousPass> {
+    /// The kept box tree and the results recorded for it, if they were
+    /// made with the fonts of `font_generation`.
+    pub(crate) fn take_previous(
+        &mut self,
+        font_generation: u64,
+    ) -> Option<(BoxTree, PreviousPass)> {
         self.prev
             .take()
             .filter(|p| p.font_generation == font_generation)
-            .map(PreviousPass)
+            .map(|p| (p.tree, PreviousPass(p.results)))
     }
 
     pub(crate) fn store(&mut self, tree: BoxTree, font_generation: u64, rec: Recorded) {
         self.prev = Some(Previous {
             tree,
             font_generation,
-            fc: rec.fc,
-            block: rec.block,
-            intrinsic: rec.intrinsic,
+            results: rec,
         });
     }
 }
 
-/// The previous pass, while the next one runs.
+/// The results of the previous pass, while the next one runs.
 #[derive(Debug)]
-pub(crate) struct PreviousPass(Previous);
+pub(crate) struct PreviousPass(Recorded);
 
 /// What a pass records for the next one.
 #[derive(Debug, Default)]
@@ -197,36 +201,31 @@ pub(crate) struct Recorded {
 }
 
 /// Per-pass incremental state (in the [`LayoutContext`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct PassState<'p> {
-    prev: Option<&'p Previous>,
-    /// New box → old box, for clean boxes.
-    new_to_old: Vec<u32>,
-    /// Old box → new box, for clean boxes.
-    old_to_new: Vec<u32>,
-    /// Boxes whose subtree has a rendered legend (never kept).
-    legend: Vec<bool>,
+    /// The previous pass's results: valid for the boxes kept from it
+    /// ([`BoxTree::is_kept`]), under the same ids.
+    prev: Option<&'p Recorded>,
+    tree: &'p BoxTree,
     pub(crate) rec: Recorded,
     pub(crate) stats: IncrementalStats,
 }
 
 impl<'p> PassState<'p> {
-    /// Matches `tree` (new, mutable to adopt the old tree's shared
-    /// computed values where they are equal) against the previous pass.
-    pub(crate) fn new(prev: Option<&'p PreviousPass>, tree: &mut BoxTree) -> PassState<'p> {
+    /// The state of a pass over `tree`, which was updated
+    /// ([`update_tree`]) from the tree `prev` was recorded with.
+    pub(crate) fn new(prev: Option<&'p PreviousPass>, tree: &'p BoxTree) -> PassState<'p> {
         let mut s = PassState {
             prev: prev.map(|p| &p.0),
-            ..PassState::default()
+            tree,
+            rec: Recorded::default(),
+            stats: IncrementalStats::default(),
         };
         s.stats.boxes = tree.len();
-        if let Some(p) = s.prev {
-            s.new_to_old = vec![NONE; tree.len()];
-            s.old_to_new = vec![NONE; p.tree.len()];
-            diff(&p.tree, tree, &mut s.new_to_old, &mut s.old_to_new);
-            s.stats.clean = s.new_to_old.iter().filter(|&&o| o != NONE).count();
+        if s.prev.is_some() {
+            s.stats.clean = tree.kept();
             s.stats.incremental = true;
         }
-        s.legend = legend_flags(tree);
         s
     }
 
@@ -234,75 +233,36 @@ impl<'p> PassState<'p> {
     /// pass did not ask for (inside kept subtrees).
     pub(crate) fn carry_intrinsic(&mut self) {
         let Some(p) = self.prev else { return };
-        for (old, sizes) in &p.intrinsic {
-            if let Some(&n) = self.old_to_new.get(old.index())
-                && n != NONE
-            {
-                self.rec
-                    .intrinsic
-                    .entry(BoxId::from_index(n as usize))
-                    .or_insert(*sizes);
+        for (id, sizes) in &p.intrinsic {
+            if self.tree.is_kept(*id) {
+                self.rec.intrinsic.entry(*id).or_insert(*sizes);
             }
         }
     }
 
-    fn old_of(&self, id: BoxId) -> Option<BoxId> {
-        match self.new_to_old.get(id.index()) {
-            Some(&o) if o != NONE => Some(BoxId::from_index(o as usize)),
-            _ => None,
-        }
-    }
-
-    fn map_pending(&self, pending: &[PendingAbs]) -> Option<Vec<PendingAbs>> {
-        pending
-            .iter()
-            .map(|p| {
-                let n = *self.old_to_new.get(p.box_id.index())?;
-                (n != NONE).then(|| PendingAbs {
-                    box_id: BoxId::from_index(n as usize),
-                    // Claimed already (the old box ids are stale anyway).
-                    slot: None,
-                    ..*p
-                })
-            })
-            .collect()
+    /// The previous pass's results, if box `id` is clean.
+    fn kept(&self, id: BoxId) -> Option<&'p Recorded> {
+        self.prev.filter(|_| self.tree.is_kept(id))
     }
 }
 
-/// For each box, whether its subtree holds a fieldset's rendered legend.
-fn legend_flags(tree: &BoxTree) -> Vec<bool> {
-    let mut out = Vec::new();
-    if !(0..tree.len()).any(|i| tree.get(BoxId::from_index(i)).rendered_legend.is_some()) {
-        return out;
-    }
-    out = vec![false; tree.len()];
-    fn visit(tree: &BoxTree, id: BoxId, out: &mut [bool], depth: usize) -> bool {
-        let b = tree.get(id);
-        let mut any = b.rendered_legend.is_some();
-        if depth < crate::box_tree::MAX_DEPTH * 8 {
-            for &c in &b.children {
-                any |= visit(tree, c, out, depth + 1);
-            }
-        }
-        out[id.index()] = any;
-        any
-    }
-    if let Some(r) = tree.root() {
-        visit(tree, r, &mut out, 0);
-    }
-    for (i, flag) in out.iter_mut().enumerate() {
-        // Boxes outside the root's subtree (none expected): never kept.
-        *flag |= tree.get(BoxId::from_index(i)).rendered_legend.is_some();
-    }
-    out
+/// The pending abspos boxes of a kept layout: their slots were claimed
+/// when it was made.
+fn claimed(pending: &[PendingAbs]) -> Vec<PendingAbs> {
+    pending
+        .iter()
+        .map(|p| PendingAbs { slot: None, ..*p })
+        .collect()
 }
 
-/// Whether two boxes are equal apart from their children. Equal computed
-/// values in another allocation: anonymous boxes (and text directly in
-/// them), whose values nobody else holds, adopt `old`'s; other boxes count
-/// as changed, so their fragments always hold the embedder's shared values
-/// (animations and paint-only changes patch fragments by pointer).
-fn same_box(old: &LayoutBox, new: &mut LayoutBox, anon_parent: bool) -> bool {
+/// Whether old box `o` and new box `n` are equal apart from their children.
+/// Equal computed values in another allocation: anonymous boxes (and text
+/// directly in them), whose values nobody else holds, adopt `o`'s; other
+/// boxes count as changed, so their fragments always hold the embedder's
+/// shared values (animations and paint-only changes patch fragments by
+/// pointer).
+fn same_box(tree: &mut BoxTree, o: BoxId, n: BoxId, anon_parent: bool) -> bool {
+    let (old, new) = (tree.get(o), tree.get(n));
     if old.node != new.node
         || old.pseudo != new.pseudo
         || old.kind != new.kind
@@ -324,7 +284,8 @@ fn same_box(old: &LayoutBox, new: &mut LayoutBox, anon_parent: bool) -> bool {
         if !anonymous {
             return false;
         }
-        new.style = old.style.clone();
+        let style = old.style.clone();
+        tree.get_mut(n).style = style;
     }
     true
 }
@@ -336,54 +297,76 @@ fn same_key(a: &LayoutBox, b: &LayoutBox) -> bool {
         && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
 }
 
-/// Matches the new tree against the old one, filling the maps for clean
-/// boxes.
-fn diff(old: &BoxTree, new: &mut BoxTree, n2o: &mut [u32], o2n: &mut [u32]) {
-    let (Some(nr), Some(or)) = (new.root(), old.root()) else {
-        return;
+/// Makes `new` the tree's root: the root of the boxes this pass added to
+/// the arena ([`BoxTree::build_into`]). It is matched against the previous
+/// root: where a new box and its whole subtree equal the old box they are
+/// matched with (same kind, node, pseudo-element, computed values, text,
+/// replaced sizes, decorations and children), the old box takes the new
+/// one's place, keeping its id, and the new one is released. All other old
+/// boxes are released. Afterwards the boxes kept from earlier passes
+/// ([`BoxTree::is_kept`]) are exactly the clean ones.
+pub(crate) fn update_tree(tree: &mut BoxTree, new: Option<BoxId>) {
+    let root = match (tree.root(), new) {
+        (None, n) => n,
+        (Some(o), None) => {
+            release_subtree(tree, o);
+            None
+        }
+        (Some(o), Some(n)) if o == n => Some(n),
+        (Some(o), Some(n)) => {
+            if !same_key(tree.get(o), tree.get(n)) {
+                release_subtree(tree, o);
+                Some(n)
+            } else if match_box(tree, o, n, false, 0) {
+                Some(o)
+            } else {
+                Some(n)
+            }
+        }
     };
-    if same_key(old.get(or), new.get(nr)) {
-        match_box(old, new, or, nr, n2o, o2n, false, 0);
+    tree.set_root(root);
+}
+
+/// Releases old box `id` and its descendants.
+fn release_subtree(tree: &mut BoxTree, id: BoxId) {
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        stack.append(&mut tree.get_mut(id).children);
+        tree.release(id);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn match_box(
-    old: &BoxTree,
-    new: &mut BoxTree,
-    o: BoxId,
-    n: BoxId,
-    n2o: &mut [u32],
-    o2n: &mut [u32],
-    anon_parent: bool,
-    depth: usize,
-) -> bool {
-    let mut clean = same_box(old.get(o), new.get_mut(n), anon_parent);
-    let anonymous = new.get(n).node.is_none();
+/// Matches new box `n` against old box `o` (they have the same key). If
+/// they and their subtrees are equal, `n` is released and `true` returned:
+/// the caller uses `o` instead. Otherwise `o` is released, with the
+/// subtrees of those of its children that no child of `n` was matched with.
+fn match_box(tree: &mut BoxTree, o: BoxId, n: BoxId, anon_parent: bool, depth: usize) -> bool {
+    let mut clean = same_box(tree, o, n, anon_parent);
+    let anonymous = tree.get(n).node.is_none();
     if depth > crate::box_tree::MAX_DEPTH * 8 {
+        release_subtree(tree, o);
         return false;
     }
-    let old_children = &old.get(o).children;
+    // (Nothing reads the children of `o` while its subtree is matched.)
+    let old_children = std::mem::take(&mut tree.get_mut(o).children);
     let mut j = 0;
     let mut skipped = false;
-    // (By index: the recursion borrows `new` mutably.)
-    for i in 0..new.get(n).children.len() {
-        let nc = new.get(n).children[i];
+    // (By index: the recursion borrows the tree mutably.)
+    for i in 0..tree.get(n).children.len() {
+        let nc = tree.get(n).children[i];
         let found = (j..old_children.len().min(j + LOOKAHEAD))
-            .find(|&k| same_key(old.get(old_children[k]), new.get(nc)));
+            .find(|&k| same_key(tree.get(old_children[k]), tree.get(nc)));
         match found {
             Some(k) => {
+                // The old children skipped over find no partner.
+                for &s in &old_children[j..k] {
+                    release_subtree(tree, s);
+                }
                 skipped |= k != j;
-                let c = match_box(
-                    old,
-                    new,
-                    old_children[k],
-                    nc,
-                    n2o,
-                    o2n,
-                    anonymous,
-                    depth + 1,
-                );
+                let c = match_box(tree, old_children[k], nc, anonymous, depth + 1);
+                if c {
+                    tree.get_mut(n).children[i] = old_children[k];
+                }
                 clean &= c;
                 j = k + 1;
             }
@@ -393,12 +376,18 @@ fn match_box(
             }
         }
     }
+    for &s in &old_children[j..] {
+        release_subtree(tree, s);
+    }
     if skipped || j != old_children.len() {
         clean = false;
     }
     if clean {
-        n2o[n.index()] = o.index() as u32;
-        o2n[o.index()] = n.index() as u32;
+        // The children of `n` are those of `o` now.
+        tree.get_mut(o).children = old_children;
+        tree.release(n);
+    } else {
+        tree.release(o);
     }
     clean
 }
@@ -406,12 +395,7 @@ fn match_box(
 impl LayoutContext<'_> {
     /// Whether results of `id` may be kept (and looked up).
     pub(crate) fn cacheable(&self, id: BoxId) -> bool {
-        self.incremental.is_some()
-            && !self.subgrid.contains_key(&id)
-            && !self
-                .incremental
-                .as_ref()
-                .is_some_and(|s| s.legend.get(id.index()).copied().unwrap_or(false))
+        self.incremental.is_some() && !self.subgrid.contains_key(&id) && !self.tree.has_legend(id)
     }
 
     /// A kept layout of formatting context `id` for `inputs`: from this
@@ -432,31 +416,17 @@ impl LayoutContext<'_> {
             s.stats.kept_contexts += 1;
             return Some((e.frag.clone(), e.pending.clone()));
         }
-        let old = s.old_of(id)?;
         let e = s
-            .prev?
+            .kept(id)?
             .fc
-            .get(&old)?
+            .get(&id)?
             .iter()
             .find(|e| e.inputs == *inputs)?
             .clone();
-        let pending = s.map_pending(&e.pending)?;
+        let pending = claimed(&e.pending);
         let frag = e.frag.clone();
         s.stats.kept_contexts += 1;
-        // Kept for the next pass too, under the new id (with new ids).
-        let e = if pending
-            .iter()
-            .zip(&e.pending)
-            .all(|(a, b)| a.box_id == b.box_id)
-        {
-            e
-        } else {
-            Rc::new(FcEntry {
-                inputs: e.inputs,
-                frag: e.frag.clone(),
-                pending: pending.clone(),
-            })
-        };
+        // Kept for the next pass too.
         push_entry(s.rec.fc.entry(id).or_default(), e);
         Some((frag, pending))
     }
@@ -500,37 +470,16 @@ impl LayoutContext<'_> {
             s.stats.kept_blocks += 1;
             return Some((e.clone(), e.pending.clone()));
         }
-        let old = s.old_of(id)?;
         let e = s
-            .prev?
+            .kept(id)?
             .block
-            .get(&old)?
+            .get(&id)?
             .iter()
             .find(|e| e.cb == cb)?
             .clone();
-        let pending = s.map_pending(&e.pending)?;
+        let pending = claimed(&e.pending);
         s.stats.kept_blocks += 1;
-        let e = if pending
-            .iter()
-            .zip(&e.pending)
-            .all(|(a, b)| a.box_id == b.box_id)
-        {
-            e
-        } else {
-            Rc::new(BlockEntry {
-                cb: e.cb,
-                frag: e.frag.clone(),
-                offset: e.offset,
-                margin_left: e.margin_left,
-                mt: e.mt,
-                mb: e.mb,
-                top_separated: e.top_separated,
-                leading: e.leading,
-                trailing: e.trailing,
-                queries: e.queries,
-                pending: pending.clone(),
-            })
-        };
+        // Kept for the next pass too.
         push_entry(s.rec.block.entry(id).or_default(), e.clone());
         Some((e, pending))
     }
@@ -550,8 +499,7 @@ impl LayoutContext<'_> {
     /// Min/max-content sizes of clean box `id` from the previous pass.
     pub(crate) fn kept_intrinsic(&self, id: BoxId) -> Option<IntrinsicSizes> {
         let s = self.incremental.as_ref()?;
-        let old = s.old_of(id)?;
-        s.prev?.intrinsic.get(&old).copied()
+        s.kept(id)?.intrinsic.get(&id).copied()
     }
 }
 
@@ -560,4 +508,57 @@ fn push_entry<T>(v: &mut Vec<Rc<T>>, e: Rc<T>) {
         v.remove(0);
     }
     v.push(e);
+}
+
+#[cfg(test)]
+mod tests {
+    use rustomium_dom::Dom;
+    use rustomium_text::FontContext;
+
+    use crate::testing::SimpleStyler;
+    use crate::{
+        LayoutCache, LayoutOptions, Size, first_difference, layout_incremental, layout_with_options,
+    };
+
+    /// The kept tree is updated in place: released slots are reused, and
+    /// every box of the arena is in the tree.
+    #[test]
+    fn passes_update_the_tree_in_place() {
+        let html = "<table><tr><td>a</td> <td>b</td></tr> text</table>\
+            <ul><li>one</li><li>two <b>bold</b></li></ul>\
+            <div id=a><span>inline <div>block</div> split</span></div><p>tail</p>";
+        let (dom, doc) = Dom::parse_html(html, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        let mut slots = 0;
+        for pass in 0..4 {
+            // (The test styler allocates new values each time: every box
+            // with a node is new in every pass, anonymous ones are kept.)
+            let styles = SimpleStyler::new(&dom, doc, "td { padding: 1px }");
+            let incremental =
+                layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+            let full = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+            assert_eq!(first_difference(&incremental, &full, &dom), None);
+            let tree = &cache.prev.as_ref().expect("kept").tree;
+            assert_eq!(tree.check_consistency(), Ok(()));
+            assert_eq!(cache.stats.boxes, tree.len());
+            assert_eq!(cache.stats.incremental, pass > 0);
+            if pass == 1 {
+                slots = tree.slot_count();
+                // (Both trees are in the arena while they are matched; the
+                // builder also makes a few boxes it then leaves out.)
+                assert!(
+                    slots <= 2 * tree.len() + 8,
+                    "{slots} slots, {} boxes",
+                    tree.len()
+                );
+            } else if pass > 1 {
+                assert_eq!(tree.slot_count(), slots, "released slots are reused");
+            }
+        }
+    }
 }

@@ -1101,6 +1101,7 @@ impl Engine {
         if incremental {
             let stats = self.layout_cache.borrow().stats;
             span.arg("boxes", stats.boxes)
+                .arg("built_boxes", stats.built)
                 .arg("clean_boxes", stats.clean)
                 .arg("reused", stats.kept_contexts + stats.kept_blocks)
                 .arg("laid_out", stats.laid_out)

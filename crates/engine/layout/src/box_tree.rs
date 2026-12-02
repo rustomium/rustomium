@@ -38,10 +38,6 @@ impl BoxId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
-
-    pub(crate) fn from_index(i: usize) -> BoxId {
-        BoxId(u32::try_from(i).unwrap_or(u32::MAX))
-    }
 }
 
 /// Which generated pseudo-element a box belongs to.
@@ -319,11 +315,47 @@ fn outer_is_inline(display: &Display) -> bool {
     )
 }
 
-/// The box tree of one document.
+/// Bookkeeping of one arena slot.
+#[derive(Debug, Clone, Copy, Default)]
+struct Slot {
+    /// The slot holds a box.
+    live: bool,
+    /// The pass that created the box (see [`BoxTree::begin_pass`]).
+    born: u32,
+    /// The box or one of its descendants has a rendered legend.
+    legend: bool,
+    /// The pass that found the box in the tree (see
+    /// [`BoxTree::release_orphans`]).
+    seen: u32,
+}
+
+/// The box tree of one document: an arena of boxes with stable ids.
+///
+/// A tree kept between layout passes (see the `incremental` module) is
+/// updated in place: every pass adds its new boxes ([`BoxTree::build_into`]),
+/// and the boxes that are no longer used are released, their slots being
+/// reused by later boxes. A box that survives a pass keeps its id and is
+/// never modified: it and its whole subtree are unchanged.
 #[derive(Debug, Clone, Default)]
 pub struct BoxTree {
     boxes: Vec<LayoutBox>,
+    slots: Vec<Slot>,
+    /// Released slots.
+    free: Vec<u32>,
+    /// Number of boxes.
+    live: usize,
+    /// Number of boxes created in the current pass.
+    fresh: usize,
+    /// Boxes created in the current pass, released ones included.
+    built: usize,
+    /// The slots of the boxes created in the current pass (of a tree that
+    /// is updated in passes).
+    created: Vec<u32>,
     root: Option<BoxId>,
+    /// The current pass (boxes of earlier passes are the kept ones).
+    pass: u32,
+    /// What released slots hold instead of their box's computed values.
+    tombstone: Option<Arc<ComputedValues>>,
 }
 
 impl BoxTree {
@@ -346,14 +378,30 @@ impl BoxTree {
         intrinsic: Option<&dyn IntrinsicSizes>,
         capacity: usize,
     ) -> BoxTree {
+        let mut tree = BoxTree {
+            boxes: Vec::with_capacity(capacity),
+            slots: Vec::with_capacity(capacity),
+            ..BoxTree::default()
+        };
+        tree.root = tree.build_into(dom, document, styles, intrinsic);
+        tree
+    }
+
+    /// Adds the boxes of `document` to the arena and returns the root
+    /// element's box, without making it the tree's root: the caller
+    /// reconciles it with the current one (see the `incremental` module).
+    pub(crate) fn build_into(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &dyn StyleLookup,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+    ) -> Option<BoxId> {
         let mut builder = Builder {
             dom,
             styles,
             intrinsic,
-            tree: BoxTree {
-                boxes: Vec::with_capacity(capacity),
-                root: None,
-            },
+            tree: self,
             no_decor: Arc::from([]),
         };
         let root_element = if dom.contains(document) {
@@ -364,12 +412,13 @@ impl BoxTree {
         } else {
             None
         };
+        let mut root_box = None;
         if let Some(root) = root_element {
             let empty: Arc<[TextDecoration]> = Arc::from([]);
             let mut markers = Vec::new();
             let mut counter = ListCounter::default();
             let items = builder.element_items(root, 0, &empty, &mut markers, &mut counter);
-            let root_box = match items.as_slice() {
+            root_box = match items.as_slice() {
                 [Item::Block(id)] | [Item::OutOfFlow(id)] => Some(*id),
                 [] => None,
                 _ => {
@@ -386,12 +435,11 @@ impl BoxTree {
                     Some(builder.finish_container(None, None, anon, items, &empty))
                 }
             };
-            builder.tree.root = root_box;
             if let Some(root_box) = root_box {
                 builder.top_layer_boxes(root, root_box, &mut markers, &mut counter);
             }
         }
-        builder.tree
+        root_box
     }
 
     /// The root element's box (`None` for an empty document).
@@ -399,29 +447,209 @@ impl BoxTree {
         self.root
     }
 
+    pub(crate) fn set_root(&mut self, root: Option<BoxId>) {
+        self.root = root;
+    }
+
     /// The box with id `id`.
     pub fn get(&self, id: BoxId) -> &LayoutBox {
+        debug_assert!(self.slots[id.index()].live, "released box {id:?}");
         &self.boxes[id.index()]
     }
 
     pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
+        debug_assert!(self.slots[id.index()].live, "released box {id:?}");
         &mut self.boxes[id.index()]
     }
 
     /// Number of boxes.
     pub fn len(&self) -> usize {
-        self.boxes.len()
+        self.live
     }
 
     /// Whether the tree has no boxes.
     pub fn is_empty(&self) -> bool {
-        self.boxes.is_empty()
+        self.live == 0
+    }
+
+    /// Number of slots of the arena (boxes and released slots).
+    #[cfg(test)]
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Starts a pass: the boxes in the arena become the kept ones.
+    pub(crate) fn begin_pass(&mut self) {
+        self.pass += 1;
+        self.fresh = 0;
+        self.built = 0;
+        self.created.clear();
+    }
+
+    /// Whether box `id` was kept from an earlier pass: it and its whole
+    /// subtree are what they were then.
+    pub(crate) fn is_kept(&self, id: BoxId) -> bool {
+        self.slots
+            .get(id.index())
+            .is_some_and(|s| s.live && s.born < self.pass)
+    }
+
+    /// Number of boxes kept from earlier passes.
+    pub(crate) fn kept(&self) -> usize {
+        self.live - self.fresh
+    }
+
+    /// Number of boxes created in the current pass (released ones included).
+    pub(crate) fn built(&self) -> usize {
+        self.built
+    }
+
+    /// Whether the subtree of `id` holds a fieldset's rendered legend.
+    pub(crate) fn has_legend(&self, id: BoxId) -> bool {
+        self.slots.get(id.index()).is_some_and(|s| s.legend)
     }
 
     fn push(&mut self, b: LayoutBox) -> BoxId {
-        let id = BoxId(u32::try_from(self.boxes.len()).unwrap_or(u32::MAX));
-        self.boxes.push(b);
+        let legend = b.rendered_legend.is_some() || b.children.iter().any(|&c| self.has_legend(c));
+        let slot = Slot {
+            live: true,
+            born: self.pass,
+            legend,
+            seen: 0,
+        };
+        self.live += 1;
+        self.fresh += 1;
+        self.built += 1;
+        let id = match self.free.pop() {
+            Some(i) => {
+                self.boxes[i as usize] = b;
+                self.slots[i as usize] = slot;
+                BoxId(i)
+            }
+            None => {
+                let id = BoxId(u32::try_from(self.boxes.len()).unwrap_or(u32::MAX));
+                self.boxes.push(b);
+                self.slots.push(slot);
+                id
+            }
+        };
+        if self.pass > 0 {
+            self.created.push(id.0);
+        }
         id
+    }
+
+    /// Releases the boxes of the current pass that are not in the tree:
+    /// the builder makes boxes it then leaves out (white space between
+    /// table parts, markers nobody takes, ...).
+    pub(crate) fn release_orphans(&mut self) {
+        let pass = self.pass;
+        let mut stack: Vec<BoxId> = self.root.into_iter().collect();
+        if let Some(r) = self.root {
+            self.slots[r.index()].seen = pass;
+        }
+        // Boxes kept from earlier passes have no new boxes below them.
+        while let Some(id) = stack.pop() {
+            if self.slots[id.index()].born != pass {
+                continue;
+            }
+            for &c in &self.boxes[id.index()].children {
+                self.slots[c.index()].seen = pass;
+                stack.push(c);
+            }
+        }
+        for i in std::mem::take(&mut self.created) {
+            let s = self.slots[i as usize];
+            if s.live && s.born == pass && s.seen != pass {
+                self.release(BoxId(i));
+            }
+        }
+    }
+
+    /// Appends `children` to box `id` (a box of the current pass).
+    fn extend_children(&mut self, id: BoxId, children: Vec<BoxId>) {
+        let legend = children.iter().any(|&c| self.has_legend(c));
+        self.slots[id.index()].legend |= legend;
+        self.boxes[id.index()].children.extend(children);
+    }
+
+    /// Releases box `id` (not its children): its slot is free for a later
+    /// box.
+    pub(crate) fn release(&mut self, id: BoxId) {
+        let i = id.index();
+        let Some(slot) = self.slots.get_mut(i).filter(|s| s.live) else {
+            debug_assert!(false, "box {id:?} released twice");
+            return;
+        };
+        slot.live = false;
+        if slot.born == self.pass {
+            self.fresh -= 1;
+        }
+        self.live -= 1;
+        let tombstone = self
+            .tombstone
+            .get_or_insert_with(|| Arc::new(ComputedValues::initial()))
+            .clone();
+        let b = &mut self.boxes[i];
+        b.kind = BoxKind::LineBreak;
+        b.node = None;
+        b.pseudo = None;
+        b.style = tombstone;
+        b.children = Vec::new();
+        b.rendered_legend = None;
+        self.free.push(i as u32);
+    }
+
+    /// Checks the arena (tests and verification): every box is reachable
+    /// from the root exactly once, and the free list holds the other slots.
+    pub(crate) fn check_consistency(&self) -> Result<(), String> {
+        let mut seen = vec![false; self.boxes.len()];
+        let mut reached = 0usize;
+        let mut stack: Vec<BoxId> = self.root.into_iter().collect();
+        while let Some(id) = stack.pop() {
+            let i = id.index();
+            match self.slots.get(i) {
+                Some(s) if s.live => {}
+                _ => return Err(format!("box {i} is reachable but released")),
+            }
+            if std::mem::replace(&mut seen[i], true) {
+                return Err(format!("box {i} is reachable twice"));
+            }
+            reached += 1;
+            let legend = self.boxes[i].rendered_legend.is_some()
+                || self.boxes[i].children.iter().any(|&c| self.has_legend(c));
+            if legend != self.slots[i].legend {
+                return Err(format!("box {i} has a stale legend flag"));
+            }
+            stack.extend(self.boxes[i].children.iter().copied());
+        }
+        if reached != self.live {
+            return Err(format!(
+                "{reached} boxes are reachable, {} are live",
+                self.live
+            ));
+        }
+        let live = self.slots.iter().filter(|s| s.live).count();
+        if live != self.live || self.free.len() + live != self.slots.len() {
+            return Err(format!(
+                "{live} live slots and {} free ones of {}, {} counted",
+                self.free.len(),
+                self.slots.len(),
+                self.live
+            ));
+        }
+        if self.free.iter().any(|&i| self.slots[i as usize].live) {
+            return Err("a live slot is in the free list".into());
+        }
+        let fresh = self
+            .slots
+            .iter()
+            .filter(|s| s.live && s.born == self.pass)
+            .count();
+        if fresh != self.fresh {
+            return Err(format!("{fresh} new boxes, {} counted", self.fresh));
+        }
+        Ok(())
     }
 
     /// A readable dump of the box tree (one box per line, indented).
@@ -632,7 +860,7 @@ struct Builder<'a> {
     dom: &'a Dom,
     styles: &'a dyn StyleLookup,
     intrinsic: Option<&'a dyn IntrinsicSizes>,
-    tree: BoxTree,
+    tree: &'a mut BoxTree,
     /// No text decorations (shared, not allocated per box).
     no_decor: Arc<[TextDecoration]>,
 }
@@ -879,7 +1107,7 @@ impl Builder<'_> {
                     Item::Inline(_) | Item::TablePart(_) => {}
                 }
             }
-            self.tree.boxes[root_box.index()].children.extend(ids);
+            self.tree.extend_children(root_box, ids);
         }
     }
 
