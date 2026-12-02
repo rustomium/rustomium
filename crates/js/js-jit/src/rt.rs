@@ -108,10 +108,12 @@ pub(crate) struct Helpers {
     pub(crate) escape: i64,
     /// [`h_strict_eq`]: `(ctx, ptr, ptr) -> 0 / 1`.
     pub(crate) strict_eq: i64,
-    /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_set_keyed_fast`]:
-    /// `(ctx, object ptr, site or key ptr, layout) -> 1 if done / 0`.
+    /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_define_named_fast`],
+    /// [`h_set_keyed_fast`]: `(ctx, object ptr, site or key ptr, layout) ->
+    /// 1 if done / 0`.
     pub(crate) get_named_fast: i64,
     pub(crate) set_named_fast: i64,
+    pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
     /// [`h_lda_global_fast`], [`h_sta_global_fast`]: the same signature,
     /// with the site in place of the object.
@@ -173,6 +175,7 @@ impl Helpers {
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
+            define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
             lda_global_fast: h_lda_global_fast as *const () as i64,
             sta_global_fast: h_sta_global_fast as *const () as i64,
@@ -1583,9 +1586,13 @@ impl Raw<'_> {
         unsafe { obj.add(o.l.proto + o.opt_tag as usize).read() != o.opt_some }
     }
 
-    /// A site's `ADD` store (see `Vm::ic_store_add`): adds the
-    /// accumulator as a new data property of `obj` by the cached shape
-    /// transition, if the site's guards hold. Returns whether it did.
+    /// A site's `ADD` store (see `Vm::ic_store_add`; `chain`) or `DEFINE`
+    /// (see `Vm::ic_define`; `!chain`): adds the accumulator as a new data
+    /// property of `obj` by the cached shape transition, if the site's
+    /// guards hold. A store also checks the site's prototype chain (no
+    /// setter, no read-only property: the shapes it recorded, and nothing
+    /// after them); a definition ignores the chain but needs an ordinary
+    /// object. Returns whether it did.
     ///
     /// # Safety
     ///
@@ -1598,6 +1605,7 @@ impl Raw<'_> {
         obj: *mut u8,
         w: &[std::cell::Cell<u64>; 8],
         h: u64,
+        chain: bool,
     ) -> bool {
         let l = &self.o.l;
         // SAFETY: as documented. The new word is word `named_len` of the
@@ -1615,14 +1623,18 @@ impl Raw<'_> {
             {
                 return false;
             }
-            let mut cur = obj;
-            for i in 0..ic::head_depth(h) {
-                match self.proto_step(cur, w, i) {
-                    Some(p) => cur = p,
-                    None => return false,
+            if chain {
+                let mut cur = obj;
+                for i in 0..ic::head_depth(h) {
+                    match self.proto_step(cur, w, i) {
+                        Some(p) => cur = p,
+                        None => return false,
+                    }
                 }
-            }
-            if !self.proto_is_none(cur) {
+                if !self.proto_is_none(cur) {
+                    return false;
+                }
+            } else if self.kind(obj) != kind_tags::ORDINARY {
                 return false;
             }
             let named = obj.add(l.named);
@@ -1810,7 +1822,7 @@ extern "C" fn h_set_named_fast(
         let w = &(*site).0;
         let h = w[0].get();
         if ic::head_kind(h) == ic::kind::ADD {
-            return u32::from(raw.add_property(ctx, obj, ob, w, h));
+            return u32::from(raw.add_property(ctx, obj, ob, w, h, true));
         }
         let h = match raw.shape(ob) {
             Some(s) if s == ic::head_shape(h) => h,
@@ -1831,6 +1843,33 @@ extern "C" fn h_set_named_fast(
             }
             None => 0,
         }
+    }
+}
+
+/// `DefineNamed` fast path (object literals, class fields): a hit of the
+/// site's cached transition adds the accumulator as the new property
+/// (1 if done; 0: the VM runs the instruction).
+extern "C" fn h_define_named_fast(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const InlineCache,
+    layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: as for `h_set_named_fast`: the barrier runs before any
+    // pointer into the heap is derived, and `add_property` writes only the
+    // object's own shaped storage.
+    unsafe {
+        write_barrier(ctx, &*layout, obj);
+        let raw = Raw::new(ctx, &*layout);
+        let Some(ob) = raw.value_object(obj) else {
+            return 0;
+        };
+        let w = &(*site).0;
+        let h = w[0].get();
+        if ic::head_kind(h) != ic::kind::DEFINE {
+            return 0;
+        }
+        u32::from(raw.add_property(ctx, obj, ob, w, h, false))
     }
 }
 

@@ -639,6 +639,34 @@ var seen; var st = Object.create({ set s(v) { seen = v; } }); set(st, "s", 9); e
 }
 
 #[test]
+fn object_literal_and_class_field_definitions() {
+    // `DefineNamed` sites (literals, class fields) cache the transition
+    // and compiled code adds the property through a fast helper: it must
+    // step aside for objects that are not fresh ordinary objects of the
+    // cached shape (a base constructor returning something else).
+    ok(r#"
+function lit(i) { return { a: i, b: i + 1, c: "s" + i, d: null, e: i, f: i, g: i, h: [i] }; }
+var frozen = Object.freeze({ z: 1 });
+var ret = null;
+function Base() { if (ret) return ret; }
+class D extends Base { x = 1; y = 2; }
+for (var i = 0; i < 300; i++) {
+  var o = lit(i);
+  eq("lit a", o.a, i); eq("lit c", o.c, "s" + i); eq("lit h", o.h[0], i);
+  eq("lit keys", Object.keys(o).join(), "a,b,c,d,e,f,g,h");
+  var d = new D(); eq("field x", d.x, 1); eq("field y", d.y, 2);
+}
+ret = frozen; eq("frozen base", thrown(function () { new D(); }), "TypeError");
+ret = new Proxy({}, {}); var p = new D(); eq("proxy base", p.x + p.y, 3);
+ret = [7]; var a = new D(); eq("array base", a.x + a.y + a[0] + a.length, 11);
+ret = function () {}; var f = new D(); eq("function base", f.y, 2);
+ret = Object.defineProperty({}, "x", { value: 0, writable: false, configurable: true });
+var r2 = new D(); eq("redefined", r2.x, 1);
+ret = null; eq("fresh again", new D().y, 2);
+"#);
+}
+
+#[test]
 fn for_in_and_assign_follow_shape_changes() {
     // for-in and `Object.assign` read keys from the shape's enum cache:
     // deleting, adding or hiding properties during the walk, and

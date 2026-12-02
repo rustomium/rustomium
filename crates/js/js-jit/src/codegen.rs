@@ -1627,6 +1627,10 @@ impl Tx<'_, '_> {
                     self.prop(pc, self.helpers.set_named, obj, name, ic);
                 }
             }
+            Insn::DefineNamed { obj, ic, .. } => {
+                self.define_named_fast(pc, obj, ic);
+                self.exec(pc);
+            }
             Insn::LdaGlobal { name, ic } => {
                 self.global_inline(pc, ic, false);
                 self.global_fast(pc, self.helpers.lda_global_fast, ic);

@@ -473,6 +473,23 @@ impl Tx<'_, '_> {
         true
     }
 
+    /// `DefineNamed`: the fast helper (a hit of the site's cached
+    /// transition); the code emitted after this (the VM) runs on a miss.
+    /// Only for sites that cached a transition or have not run yet.
+    pub(super) fn define_named_fast(&mut self, pc: usize, obj: u32, ic: u32) {
+        let (Some(_), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
+            return;
+        };
+        if !matches!(self.code.ic_kind(ic), kind::DEFINE | kind::EMPTY) {
+            return;
+        }
+        let vm_path = self.cold_block();
+        let ra = self.reg_addr(obj);
+        let site = self.b.ins().iconst(PTR, site_addr);
+        self.fast_helper(pc, self.helpers.define_named_fast, ra, site, vm_path);
+        self.b.switch_to_block(vm_path);
+    }
+
     /// `LdaGlobal` / `StaGlobal`: a site hit through fast helper `addr`;
     /// the code emitted after this (the VM helper) runs on a miss.
     pub(super) fn global_fast(&mut self, pc: usize, addr: i64, ic: u32) {
