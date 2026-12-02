@@ -4489,6 +4489,8 @@ impl Stylist {
                 for d in dom.shadow_including_descendants(r) {
                     out.remove(d);
                 }
+                // (And the light-DOM children assigned to its slots.)
+                remove_flat_descendants(dom, out, r);
             } else {
                 for d in dom.descendants(r) {
                     out.remove(d);
@@ -4853,6 +4855,22 @@ fn invalidate_children(
             }
         }
         Some(_) => alone.extend(reached),
+    }
+}
+
+/// Forgets the styles of the flat-tree descendants of `n`: the elements
+/// assigned to the slots of a subtree that is no longer rendered are
+/// outside it in the DOM.
+fn remove_flat_descendants(dom: &Dom, out: &mut ComputedStyles, n: NodeId) {
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        let mut kids = Kids::of(dom, x);
+        while let Some(c) = kids.next(dom) {
+            if dom.element(c).is_some() {
+                out.remove(c);
+                stack.push(c);
+            }
+        }
     }
 }
 
@@ -5323,6 +5341,8 @@ impl<'a> Resolver<'a, '_> {
                 for d in dom.shadow_including_descendants(start) {
                     out.remove(d);
                 }
+                // (And the light-DOM children assigned to its slots.)
+                remove_flat_descendants(dom, out, start);
             } else {
                 for d in dom.descendants(start) {
                     out.remove(d);

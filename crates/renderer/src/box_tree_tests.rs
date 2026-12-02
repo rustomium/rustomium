@@ -385,7 +385,7 @@ fn attach_shadow(p: &mut Page, host: NodeId) {
 /// boxes in their trees). `styles`: the styles are compared with a full
 /// restyle too.
 fn run(seed: u64, steps: usize, batch: usize, partial: bool) -> (usize, usize, usize) {
-    run_with(seed, steps, batch, partial, false)
+    run_with(seed, steps, batch, partial, true)
 }
 
 fn run_with(
@@ -437,14 +437,45 @@ fn run_with(
     (partials, built, boxes)
 }
 
-/// The incremental restyle of this sequence of edits leaves elements
-/// styled that a full restyle does not style (below a slot that became
-/// `display: none`); found by these tests, which therefore compare
-/// layouts only. Not a layout difference.
+/// A sequence of edits whose incremental restyle left styled the
+/// light-DOM children of a slot whose shadow-tree ancestor became `display:
+/// none` (a full restyle does not style them).
 #[test]
-#[ignore = "an incremental restyle differs from a full one (styles of unrendered elements)"]
 fn random_edits_restyle_like_a_full_restyle() {
     run_with(201, 80, 1, false, true);
+    run_with(154, 80, 2, true, true);
+    run_with(316, 80, 2, true, true);
+}
+
+/// Elements assigned to a slot lose their styles when an ancestor of the
+/// slot in the shadow tree stops being rendered, and get them back.
+#[test]
+fn slotted_elements_follow_a_hidden_slot() {
+    let mut p = Page::new(
+        "<!doctype html><body><div id=host><span id=a>light <b>bold</b></span><i slot=n>named</i></div></body>",
+    );
+    let host = p.id("host");
+    let root = p.dom.attach_shadow_root(
+        host,
+        rustomium_dom::ShadowRootData::new(host, rustomium_dom::ShadowRootMode::Open),
+    );
+    let frag = rustomium_dom::parse_fragment(
+        &mut p.dom,
+        host,
+        "<div><p><slot></slot></p></div><section><slot name=n></slot></section>",
+    );
+    let kids: Vec<NodeId> = p.dom.children(frag).collect();
+    for k in kids {
+        p.dom.append_child(root, k).expect("append");
+    }
+    p.check("shadow tree attached");
+    let wrappers: Vec<NodeId> = p.dom.children(root).collect();
+    for &w in &wrappers {
+        p.dom.set_attribute(w, "style", "display: none");
+        p.check("a slot's ancestor hidden");
+        p.dom.set_attribute(w, "style", "color: green");
+        p.check("shown again");
+    }
 }
 
 #[test]

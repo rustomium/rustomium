@@ -158,9 +158,20 @@ impl Page {
         for n in self.dom.shadow_including_descendants(self.document) {
             if compare_styles && self.dom.element(n).is_some() {
                 use rustomium_style::computed::StyleLookup;
+                let (x, y) = (a.element_styles(n), b.element_styles(n));
                 assert!(
-                    a.element_styles(n) == b.element_styles(n),
-                    "{what}: styles of {n:?} differ"
+                    x == y,
+                    "{what}: styles of {n:?} {} ({}) differ: incremental {}, full {}",
+                    rustomium_style::verify::element_label(&self.dom, n),
+                    rustomium_style::verify::element_path(&self.dom, n),
+                    x.map_or("unstyled".to_owned(), |s| format!(
+                        "{:?}",
+                        s.primary.display
+                    )),
+                    y.map_or("unstyled".to_owned(), |s| format!(
+                        "{:?}",
+                        s.primary.display
+                    )),
                 );
             }
         }
