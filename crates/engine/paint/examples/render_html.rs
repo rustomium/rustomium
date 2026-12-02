@@ -5,7 +5,8 @@
 //! cargo run -p rustomium-paint --example render_html -- page.html out.png [width] [--system-fonts] [--height N] [--dump]
 //! ```
 //!
-//! `--dump` prints the fragment tree (for debugging layout).
+//! `--dump` prints the fragment tree (for debugging layout). `--repeat N`
+//! runs parse, style, layout and paint N times (for profiling).
 //!
 //! ```text
 //! ```
@@ -43,6 +44,34 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    let repeat: usize = args
+        .iter()
+        .position(|a| a == "--repeat")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    for _ in 1..repeat {
+        let (dom, document) = Dom::parse_html(&html, ParseOptions::default());
+        let device = Device {
+            viewport_width: width,
+            viewport_height: 600.0,
+            device_pixel_ratio: 1.0,
+            color_scheme: ColorScheme::Light,
+        };
+        let styles = Stylist::new().resolve(&dom, document, &device);
+        let mut fonts = FontContext::new(if system_fonts {
+            FontSource::System
+        } else {
+            FontSource::BundledOnly
+        });
+        let size = Size {
+            width,
+            height: 600.0,
+        };
+        let tree = rustomium_layout::layout(&dom, document, &styles, &mut fonts, size);
+        std::hint::black_box(rustomium_paint::paint(&tree));
+    }
 
     let t0 = std::time::Instant::now();
     let (dom, document) = Dom::parse_html(&html, ParseOptions::default());
