@@ -445,3 +445,122 @@ fn late_registrations_of_a_discarded_window_are_released() {
         samples.iter().map(|s| s.live).collect::<Vec<_>>()
     );
 }
+
+/// The observers a discarded frame's page left registered do not keep its
+/// realm through collections that run inside scripts (not at a quiescent
+/// point), which keep every observer of a window's document: the frame's
+/// document is in no window any more. Observers of the page's own
+/// document, and of a document a script still holds, stay.
+#[test]
+fn observers_of_a_discarded_frame_do_not_survive_collections_inside_scripts() {
+    let app = r#"<!doctype html><title>observed</title><div id=box></div><script>
+        const box = document.getElementById('box');
+        new MutationObserver(() => {}).observe(document, { childList: true, subtree: true });
+        new ResizeObserver(() => {}).observe(box);
+        new IntersectionObserver(() => {}).observe(box);
+        parent.postMessage('ready', '*');
+      </script>"#;
+    let files = [("/app.html?r0", app)];
+    let (mut p, _) = run_rounds(&files, &[], "0", 0, 1);
+    p.eval(
+        "window.seen = [];
+         new MutationObserver((r) => seen.push('page ' + r.length)).observe(document.body, { childList: true });
+         window.other = document.implementation.createHTMLDocument('other');
+         new MutationObserver((r) => seen.push('other ' + r.length)).observe(other.body, { childList: true });
+         removeCycle(1);",
+    )
+    .unwrap();
+    let mut clock = 2000.0;
+    for _ in 0..10 {
+        clock += 100.0;
+        p.run_virtual(clock);
+    }
+    p.run_until_idle();
+    // As inside a script: not quiescent, DOM nodes are not reclaimed.
+    p.with_vm(|vm| vm.collect_garbage());
+    let report = p.with_vm(|vm| vm.detached_realms_report(&|_| false));
+    assert_eq!(p.with_vm(|vm| vm.live_realm_count()), 1, "{report}");
+    p.eval(
+        "document.body.appendChild(document.createElement('i'));
+         other.body.appendChild(other.createElement('i'));",
+    )
+    .unwrap();
+    p.run_until_idle();
+    p.eval("console.log(seen.join())").unwrap();
+    let log: Vec<String> = p.take_console().into_iter().map(|m| m.text).collect();
+    // (The page's observer also saw the frame come and go.)
+    assert!(log.iter().any(|l| l.ends_with("page 1,other 1")), "{log:?}");
+}
+
+/// `ElementInternals` and custom element state under DOM (minor)
+/// collections, now that neither the elements with internals nor their
+/// internals objects are roots: an element in the document keeps its
+/// wrapper's state and refuses a second `attachInternals()`; an internals
+/// object alone keeps its element; an element parsed before its
+/// definition is upgraded after collections; elements nothing refers to
+/// are freed.
+#[test]
+fn internals_and_custom_element_state_survive_dom_collections() {
+    for verify in [false, true] {
+        let mut p = Page::new(PageOptions {
+            url: format!("{ORIGIN}/"),
+            ..PageOptions::default()
+        });
+        p.set_step_limit(Some(200_000_000));
+        p.set_dom_gc_verify(verify);
+        p.load(
+            r#"<body><x-late id=late></x-late><form id=f></form><script>
+              class XI extends HTMLElement {
+                static formAssociated = true;
+                constructor() { super(); this.secret = { n: 42 }; this.internals_ = this.attachInternals(); }
+              }
+              customElements.define('x-i', XI);
+              // In the document; no script reference to it or its internals.
+              (() => { const e = new XI(); e.id = 'kept'; f.appendChild(e); e.internals_.setFormValue('v'); })();
+              // Only the internals object is referenced.
+              window.alone = (() => {
+                const e = new XI(); e.id = 'alone';
+                e.appendChild(document.createElement('b'));
+                const i = e.internals_; e.internals_ = null; return i;
+              })();
+              // Referenced by nothing.
+              (() => { for (let i = 0; i < 50; i++) { const e = new XI(); e.appendChild(document.createElement('u')); } })();
+            </script>"#,
+            1000.0,
+        );
+        p.run_until_idle();
+        let before = p.with_dom(|d, _| d.len());
+        for _ in 0..3 {
+            p.collect_dom_garbage();
+            p.with_vm(|vm| vm.collect_garbage_of(oxide_js::vm::vm::CollectionKind::Minor));
+        }
+        p.collect_garbage();
+        p.collect_dom_garbage();
+        let after = p.with_dom(|d, _| d.len());
+        assert!(
+            after + 100 <= before,
+            "verify {verify}: {before} -> {after}"
+        );
+        p.eval(
+            r#"const out = [];
+               const k = document.getElementById('kept');
+               out.push(k instanceof XI, k.secret.n, k.internals_.form === f, k.internals_ instanceof ElementInternals);
+               try { k.attachInternals(); out.push('attached twice'); } catch (e) { out.push(e.name); }
+               out.push(alone.form === null, typeof alone.setFormValue, alone.willValidate);
+               class Late extends HTMLElement { constructor() { super(); this.upgraded = true; } }
+               customElements.define('x-late', Late);
+               out.push(document.getElementById('late').upgraded, late instanceof Late);
+               console.log(out.join());"#,
+        )
+        .unwrap();
+        let log: Vec<String> = p.take_console().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            log,
+            ["true,42,true,true,NotSupportedError,true,function,true,true,true"],
+            "verify {verify}"
+        );
+        p.eval("alone = null").unwrap();
+        p.collect_garbage();
+        assert!(p.with_dom(|d, _| d.len()) < after, "verify {verify}");
+    }
+}

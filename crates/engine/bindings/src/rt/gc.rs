@@ -301,20 +301,34 @@ impl GcHooks for DomGc {
         // Mutation observers with records to deliver stay alive; the others
         // live while a node they observe does (`trace_external`). Outside
         // quiescent points native code may hold unreachable nodes, so every
-        // observer that observes something is kept.
-        marker.section("observers (pending records; all of them outside quiescent points)");
+        // observer that observes a node of a document shown in a window is
+        // kept. Not those whose targets are all in other documents (a
+        // discarded frame's above all: the observers its page left behind
+        // kept its whole realm until the next quiescent collection): the
+        // host works on no node of such a document by itself, so these
+        // observers live while a target is reachable, as at quiescent
+        // points.
+        marker.section("observers (pending records; outside quiescent points, all that observe a window's document)");
         for v in &state.pending_mutation_observers {
             marker.mark(v);
         }
         if !self.quiescent(&env, &state) {
+            let dom = env.dom.borrow();
+            let windows = env.windows.borrow();
+            let shown = |n: &NodeId| {
+                dom.contains(*n) && {
+                    let d = Some(dom.node_document(*n));
+                    env.document.get() == d || windows.iter().any(|w| w.document.get() == d)
+                }
+            };
             for (v, targets) in &state.mutation_observers {
-                if !targets.is_empty() {
+                if targets.iter().any(shown) {
                     marker.mark(v);
                 }
             }
             // Intersection and resize observers likewise.
             for o in &state.layout_observers {
-                if !o.targets.is_empty() {
+                if o.targets.iter().any(shown) {
                     marker.mark(&o.observer);
                 }
             }
