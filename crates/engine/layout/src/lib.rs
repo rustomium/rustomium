@@ -251,6 +251,7 @@ pub fn layout_incremental(
     pass.stats.build_us = build.as_micros() as u64;
     pass.stats.match_us = matching.as_micros() as u64;
     let t2 = std::time::Instant::now();
+    let (hits0, shaped0) = fonts.shape_counts();
     let (fragments, rec, mut stats) = {
         let mut ctx = LayoutContext::new(&tree, fonts);
         ctx.incremental = Some(pass);
@@ -262,6 +263,9 @@ pub fn layout_incremental(
     };
     drop(prev);
     stats.layout_us = t2.elapsed().as_micros() as u64;
+    let (hits1, shaped1) = fonts.shape_counts();
+    stats.shape_hits = hits1 - hits0;
+    stats.shaped = shaped1 - shaped0;
     cache.stats = stats;
     cache.store(tree, font_generation, rec);
     fragments

@@ -134,6 +134,10 @@ pub struct IncrementalStats {
     /// boxes were kept without looking at their subtrees.
     pub built_elements: usize,
     pub kept_elements: usize,
+    /// Text runs shaped by the pass, and those taken from the shaping
+    /// cache.
+    pub shaped: u64,
+    pub shape_hits: u64,
     /// All boxes were built (no partial build), and why.
     pub full_build: bool,
     pub full_reason: &'static str,

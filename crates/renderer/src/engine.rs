@@ -1127,6 +1127,8 @@ impl Engine {
                 .arg("built_boxes", stats.built)
                 .arg("built_elements", stats.built_elements)
                 .arg("kept_elements", stats.kept_elements)
+                .arg("shaped", stats.shaped)
+                .arg("shape_hits", stats.shape_hits)
                 .arg("full_build", stats.full_build)
                 .arg("full_reason", stats.full_reason)
                 .arg("clean_boxes", stats.clean)
