@@ -117,3 +117,60 @@ fn an_unreferenced_detached_realm_is_freed() {
     vm.collect_garbage();
     assert!(!vm.is_realm_alive(b));
 }
+
+/// `Vm::retention` names what keeps a detached realm (and any object)
+/// alive: the path from a root, with property names and scope variables.
+#[test]
+fn retaining_paths_name_the_holders_of_a_detached_realm() {
+    let (mut vm, a, b) = setup(
+        "(() => { const secret = { tag: 'payload' }; \
+         const o = Object.create(null); o.get = () => secret; \
+         Object.setPrototypeOf(o.get, null); return o; })()",
+    );
+    vm.collect_garbage();
+    assert!(vm.is_realm_alive(b));
+    let report = vm.detached_realms_report(&|_| false);
+    eprintln!("{report}");
+    assert!(
+        report.starts_with("1 detached realms reachable of 2 realms"),
+        "{report}"
+    );
+    assert!(report.contains(&format!("realm {b} (")), "{report}");
+    for step in [
+        "  root: ",
+        "global object ->",
+        ".\"kept\" ->",
+        ".\"get\" -> ",
+        &format!("of realm {b} "),
+        &format!("[[Realm]] -> realm {b} (detached)"),
+    ] {
+        assert!(report.contains(step), "no {step:?} in:\n{report}");
+    }
+    // An object: through the closure's scope.
+    let v = eval(&mut vm, a, "kept.get()");
+    let Value::Object(secret) = v else {
+        panic!("not an object");
+    };
+    let path = vm.why_alive(secret);
+    eprintln!("{path}");
+    assert!(path.contains("[[Environment]] ->"), "{path}");
+    assert!(path.contains("variable secret ->"), "{path}");
+    assert!(path.contains("{\"tag\"}"), "{path}");
+    // Nothing is retained once the reference is gone, and the walk frees
+    // and marks nothing itself.
+    let live = vm.heap_stats().live;
+    let r = vm.retention();
+    assert_eq!(vm.heap_stats().live, live);
+    assert!(r.reaches_realm(b) && r.reaches(secret));
+    eval(&mut vm, a, "kept = undefined; 0");
+    let r = vm.retention();
+    assert!(!r.reaches_realm(b) && !r.reaches(secret));
+    assert_eq!(vm.detached_realms_report(&|_| false).lines().count(), 1);
+    vm.collect_garbage();
+    assert!(!vm.is_realm_alive(b));
+    // A collection after a walk still sees every live cell.
+    let v = vm
+        .eval_script_in("[1, 2, 3].map((x) => x * 2).join()", a)
+        .unwrap();
+    assert_eq!(vm.to_string(&v).unwrap().to_rust_string(), "2,4,6");
+}

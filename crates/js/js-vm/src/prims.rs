@@ -355,6 +355,14 @@ impl Prims {
         }
     }
 
+    /// Live entries and how many of them are pinned (diagnostics).
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.live,
+            self.pins.iter().map(|w| w.count_ones() as usize).sum(),
+        )
+    }
+
     /// The raw form of `v`, pinned: its entry (if any) is never freed.
     pub(crate) fn pin(&mut self, v: &Value) -> RawValue {
         let r = self.raw(v);

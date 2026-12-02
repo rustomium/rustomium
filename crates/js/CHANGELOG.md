@@ -24,6 +24,17 @@ First public pre-release.
   compilation, with its start and end time and what was compiled; while the hook reports itself
   disabled a report costs one load. `Vm::function_origin` names a function and its script for
   traces, `Vm::has_pending_jobs` tells whether microtasks are queued.
+- "Why is this alive?" (`oxide_js_vm::retain`): `Vm::retention` walks everything a full collection
+  would keep, outside any collection, and records what reaches each cell and realm first;
+  `Vm::retaining_path`, `Vm::why_alive(object)` and `Vm::detached_realms_report` print the path
+  from a root, one step per line, with cell kinds, function names and scripts, property names and
+  scope variables. Embedders name their root sets (`GcMarker::section`) and describe their
+  external objects and state (`GcHooks::describe_external`, `GcHooks::describe_state`);
+  `oxide_js_gc::EdgeScanner` lists what one cell or root set refers to. `OXJS_GC_RETAIN=1` prints
+  one line per full collection (live cells, realms in use, detached and alive, freed, primitive
+  table entries and pins, shapes, the code cache, the embedder's state) and the retaining path of
+  every detached realm that survived, the first time it is seen (`oxjs-retain …` lines, to stderr
+  or `OXJS_GC_STATS_FILE`). Off, nothing changes: a `GcMarker::section` call is one test.
 - Allocation and collection counters (`OXJS_GC_STATS=2`, `Vm::set_gc_counters`,
   `Vm::gc_counters_json`; stage 0 of the young-generation work): cells allocated by kind and by
   site (an instruction, or the receivers of a constructor), how many die in or survive their first

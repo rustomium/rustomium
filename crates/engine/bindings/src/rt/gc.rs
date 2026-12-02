@@ -211,7 +211,15 @@ impl GcHooks for DomGc {
         let Some(env) = self.env.upgrade() else {
             return;
         };
-        if self.marking {
+        // A retention walk (`Vm::retention`) marks like a full collection
+        // but is none: it leaves the state of the collections alone, apart
+        // from the marks (cleared by the next pass) and the held set,
+        // which it only adds to.
+        let diagnostic = marker.is_diagnostic();
+        if diagnostic {
+            // The marks of a verification pass are about to be replaced.
+            self.lost.clear();
+        } else if self.marking {
             // Nothing ended the marking pass before this one: it was the
             // engine's verification pass, a full marking right after a
             // minor collection, and `Env::gc_marks` still holds its marks.
@@ -224,41 +232,59 @@ impl GcHooks for DomGc {
             }
             self.lost.clear();
         }
-        self.minor = marker.is_minor();
-        self.marking = true;
+        let minor = marker.is_minor();
+        if !diagnostic {
+            self.minor = minor;
+            self.marking = true;
+        }
         env.gc_marks.borrow_mut().clear();
         // Node roots, marked at the end (they are not "held": a root is
         // reported again by every collection for as long as it is one).
         let mut roots: Vec<NodeId> = Vec::new();
-        if self.minor {
+        // Where each kind of node root starts in `roots`, for the
+        // retaining paths of `Vm::retention` (see the end).
+        let mut groups: Vec<(&'static str, usize)> = Vec::new();
+        if minor {
+            groups.push(("nodes held by old host objects (minor collections)", 0));
             // Old host objects are not traced: the nodes they may hold.
             let dom = env.dom.borrow();
             let held = env.gc_held.borrow();
             roots.extend(held.indices().filter_map(|i| dom.node_at(i)));
-        } else {
+        } else if !diagnostic {
             // Every live host object reports its nodes again.
             env.gc_held.borrow_mut().clear();
         }
+        marker.section("custom element registries and reaction queues");
         crate::dom::custom_elements::trace_roots(&env, marker);
+        marker.section("media elements");
         crate::media::trace_roots(&env, marker);
+        marker.section("web audio");
         crate::webaudio::trace_roots(&env, marker);
+        groups.push((
+            "nodes held by the script hooks (loader, renderer)",
+            roots.len(),
+        ));
         if let Some(hooks) = env.hooks() {
             hooks.trace_nodes(&mut |n| roots.push(n));
         }
         let state = env.state.borrow();
+        marker.section("timers and queued tasks");
         for t in &state.timers {
             marker.mark(&t.callback);
             for a in &t.args {
                 marker.mark(a);
             }
         }
+        marker.section("animation frame callbacks");
         for (_, cb) in &state.animation_frame_callbacks {
             marker.mark(cb);
         }
         // DevTools object handles (released with the document).
+        marker.section("devtools object handles");
         for v in state.inspector.values() {
             marker.mark(v);
         }
+        marker.section("network callbacks, prelude hooks and realm hooks");
         for cb in state
             .net_callbacks
             .iter()
@@ -268,6 +294,7 @@ impl GcHooks for DomGc {
         {
             marker.mark(cb);
         }
+        groups.push(("focused element", roots.len()));
         if let Some(f) = state.focused {
             roots.push(f);
         }
@@ -275,6 +302,7 @@ impl GcHooks for DomGc {
         // live while a node they observe does (`trace_external`). Outside
         // quiescent points native code may hold unreachable nodes, so every
         // observer that observes something is kept.
+        marker.section("observers (pending records; all of them outside quiescent points)");
         for v in &state.pending_mutation_observers {
             marker.mark(v);
         }
@@ -291,21 +319,32 @@ impl GcHooks for DomGc {
                 }
             }
         }
+        groups.push(("pinned nodes", roots.len()));
         roots.extend(state.pinned.iter().copied());
-        if self.minor {
+        if minor {
+            groups.push((
+                "nodes that just got a listener (minor collections)",
+                roots.len(),
+            ));
             roots.extend(state.listening.iter().copied());
         }
+        groups.push(("the page's document", roots.len()));
         roots.extend(env.document.get());
+        marker.section("the page's window");
         if let Some(g) = env.global.get() {
             marker.mark_object(g);
         }
+        marker.section("remote frame proxies");
         for (_, token) in &state.oopif.proxies {
             marker.mark_object(*token);
         }
+        marker.section("windows of the page (Env::windows)");
+        groups.push(("documents of the page's windows", roots.len()));
         for w in env.windows.borrow().iter() {
             marker.mark_object(w.global);
             roots.extend(w.document.get());
         }
+        groups.push(("selections; every node while a parser runs", roots.len()));
         {
             // Live ranges kept by the embedder (selections) keep their
             // boundary nodes alive.
@@ -323,6 +362,27 @@ impl GcHooks for DomGc {
             roots.extend(dom.all_nodes());
         }
         drop(state);
+        if marker.is_diagnostic() {
+            // A retention walk: one kind of node root at a time, so that
+            // the wrappers and observers each kind reaches carry its name
+            // (the union marked is the same).
+            for (i, &(name, start)) in groups.iter().enumerate() {
+                let end = groups.get(i + 1).map_or(roots.len(), |g| g.1);
+                marker.section(name);
+                {
+                    let dom = env.dom.borrow();
+                    let mut marks = env.gc_marks.borrow_mut();
+                    self.pending.clear();
+                    for &id in &roots[start..end] {
+                        if dom.contains(id) && marks.insert(id) {
+                            self.pending.push(id);
+                        }
+                    }
+                }
+                self.mark_pending(&env, marker);
+            }
+            return;
+        }
         {
             let dom = env.dom.borrow();
             let mut marks = env.gc_marks.borrow_mut();
@@ -359,6 +419,67 @@ impl GcHooks for DomGc {
             }
         }
         self.mark_pending(&env, marker);
+    }
+
+    fn describe_external(&self, id: u64) -> String {
+        let Some(env) = self.env.upgrade() else {
+            return String::new();
+        };
+        let Ok(dom) = env.dom.try_borrow() else {
+            return String::new();
+        };
+        let n = NodeId::from_bits(id);
+        if !dom.contains(n) {
+            return "(freed node)".into();
+        }
+        let doc = dom.node_document(n);
+        let url = dom
+            .document_data(doc)
+            .and_then(|d| d.url.as_ref().map(|u| u.to_string()))
+            .unwrap_or_else(|| "about:blank".into());
+        let mut s = format!("{:?}", dom.node_type(n));
+        if let Some(e) = dom.element(n) {
+            s = format!("<{}", e.qualified_name());
+            for a in ["id", "class", "src"] {
+                if let Some(v) = dom.get_attribute(n, a) {
+                    s.push_str(&format!(" {a}=\"{v}\""));
+                }
+            }
+            s.push('>');
+        }
+        format!(
+            "{s} in document {doc:?} of {url}{}",
+            if dom.is_connected(n) {
+                ""
+            } else {
+                " (disconnected)"
+            }
+        )
+    }
+
+    fn describe_state(&self) -> String {
+        let Some(env) = self.env.upgrade() else {
+            return String::new();
+        };
+        let (Ok(dom), Ok(st), Ok(custom)) = (
+            env.dom.try_borrow(),
+            env.state.try_borrow(),
+            env.custom.try_borrow(),
+        ) else {
+            return String::new();
+        };
+        format!(
+            "DOM: {} nodes in {} slots; {} windows, {} timers, {} mutation observers, {} layout observers, {} network callbacks, {} console messages, {} custom element definitions",
+            dom.len(),
+            dom.slot_count(),
+            env.windows.borrow().len(),
+            st.timers.len(),
+            st.mutation_observers.len(),
+            st.layout_observers.len(),
+            st.net_callbacks.len(),
+            st.console.len(),
+            custom.defs.len(),
+        )
     }
 
     fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool) {

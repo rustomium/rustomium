@@ -297,6 +297,13 @@ impl Tracer {
         self.aux[w] |= 1 << b;
     }
 
+    /// How many cells are marked and not traced yet and how many external
+    /// references are reported and not drained yet (positions in what an
+    /// [`EdgeScanner::scan`] returns, for diagnostics).
+    pub fn pending(&self) -> (usize, usize) {
+        (self.gray.len(), self.externals.len())
+    }
+
     /// Whether this is a minor collection (old cells are not traced).
     pub fn is_minor(&self) -> bool {
         self.done & OLD != 0
@@ -321,6 +328,61 @@ impl Tracer {
         self.flags
             .get(index as usize)
             .is_some_and(|f| f & self.done != 0)
+    }
+}
+
+/// What one [`EdgeScanner::scan`] reported.
+#[derive(Debug, Default)]
+pub struct Edges {
+    /// The handles marked (each once).
+    pub cells: Vec<Handle>,
+    /// The external references reported ([`Tracer::external`]).
+    pub externals: Vec<u64>,
+    /// The owner-defined objects referred to ([`Tracer::refer`]).
+    pub referred: Vec<(u8, u32)>,
+    /// Whether the traced cell called [`Tracer::weak_container`].
+    pub weak: bool,
+}
+
+/// Lists what single cells or root sets refer to, outside any collection,
+/// for diagnostics (retaining paths, see the owner's tools): a [`Tracer`]
+/// that marks nothing in the heap.
+#[derive(Debug)]
+pub struct EdgeScanner {
+    tracer: Tracer,
+}
+
+impl EdgeScanner {
+    /// A scanner for a heap of `slots` cell slots ([`Heap::slot_count`]).
+    pub fn new(slots: usize) -> EdgeScanner {
+        EdgeScanner {
+            tracer: Tracer {
+                flags: vec![0; slots],
+                ..Tracer::default()
+            },
+        }
+    }
+
+    /// Runs `trace` (the [`Trace::trace`] of the cell `cell`, or the
+    /// marking of a root set with `None`) and returns what it reported.
+    pub fn scan(&mut self, cell: Option<Handle>, trace: impl FnOnce(&mut Tracer)) -> Edges {
+        let t = &mut self.tracer;
+        t.current = cell.unwrap_or(NO_CELL);
+        trace(t);
+        t.current = NO_CELL;
+        let cells = std::mem::take(&mut t.gray);
+        for h in &cells {
+            t.flags[h.index as usize] = 0;
+        }
+        for seen in &mut t.referred_seen {
+            seen.clear();
+        }
+        Edges {
+            cells,
+            externals: std::mem::take(&mut t.externals),
+            referred: std::mem::take(&mut t.referred),
+            weak: !std::mem::take(&mut t.weak).is_empty(),
+        }
     }
 }
 

@@ -149,11 +149,46 @@ impl std::fmt::Debug for HostHooks {
     }
 }
 
+/// Marks what a queued job holds.
+pub(crate) fn trace_job(j: &Job, t: &mut Tracer) {
+    match j {
+        Job::Reaction { reaction, argument } => {
+            trace_value(argument, t);
+            if let Some(h) = &reaction.handler {
+                trace_value(h, t);
+            }
+            if let Some((a, b, c)) = &reaction.capability {
+                trace_value(a, t);
+                trace_value(b, t);
+                trace_value(c, t);
+            }
+        }
+        Job::ResolveThenable {
+            promise,
+            thenable,
+            then,
+        } => {
+            trace_value(promise, t);
+            trace_value(thenable, t);
+            trace_value(then, t);
+        }
+        Job::Callback { f, args } => {
+            trace_value(f, t);
+            for a in args {
+                trace_value(a, t);
+            }
+        }
+    }
+}
+
 fn no_init(_: &mut Vm, _: RealmId) {}
 
 /// Marks values (and reports external ids) on behalf of [`GcHooks`].
 pub struct GcMarker<'a> {
-    tracer: &'a mut oxide_js_gc::Tracer,
+    pub(crate) tracer: &'a mut oxide_js_gc::Tracer,
+    /// Diagnostics ([`Vm::retention`]): the names given with
+    /// [`GcMarker::section`] and how much had been marked before each.
+    pub(crate) sections: Option<&'a mut Vec<(&'static str, (usize, usize))>>,
 }
 
 impl std::fmt::Debug for GcMarker<'_> {
@@ -186,6 +221,24 @@ impl GcMarker<'_> {
     /// [`GcHooks::trace_external`]).
     pub fn external(&mut self, id: u64) {
         self.tracer.external(id);
+    }
+
+    /// Names the roots marked from here on (until the next call), for the
+    /// retaining paths of [`Vm::retention`]: "timers", "listeners of
+    /// window 3", … Free during collections.
+    #[inline]
+    pub fn section(&mut self, name: &'static str) {
+        if let Some(s) = self.sections.as_deref_mut() {
+            s.push((name, self.tracer.pending()));
+        }
+    }
+
+    /// Whether this marking is a retention walk ([`Vm::retention`]), not a
+    /// collection: the embedder may mark its roots kind by kind, with a
+    /// [`GcMarker::section`] before each, so that paths name them.
+    #[inline]
+    pub fn is_diagnostic(&self) -> bool {
+        self.sections.is_some()
     }
 
     /// Reports `units` of tracing work done by the embedder (for example
@@ -224,6 +277,16 @@ pub trait GcHooks: std::fmt::Debug {
     fn trace_external(&mut self, ids: &[u64], marker: &mut GcMarker<'_>);
     /// Called after sweeping. `is_live` tells whether an object survived.
     fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool);
+    /// Describes the external object `id` for diagnostics (the retaining
+    /// paths of [`Vm::retention`]).
+    fn describe_external(&self, _id: u64) -> String {
+        String::new()
+    }
+    /// One line about the embedder's objects (how many exist), for the
+    /// per-collection line of `OXJS_GC_RETAIN`.
+    fn describe_state(&self) -> String {
+        String::new()
+    }
 }
 
 /// Property keys used often by the VM.
@@ -428,6 +491,9 @@ pub struct Vm {
     pub track_rejections: bool,
     /// Rejected promises without a handler, not yet taken by the host.
     pub(crate) unhandled_rejections: Vec<Value>,
+    /// `OXJS_GC_RETAIN`: the detached realms whose retaining path was
+    /// printed (see [`crate::retain`]).
+    pub(crate) retain_seen: Vec<RealmId>,
     /// The baseline JIT, if installed (see [`crate::jit`]).
     pub(crate) jit: Option<std::rc::Rc<dyn crate::jit::JitBackend>>,
     /// Calls plus loop iterations before a code block is compiled.
@@ -553,6 +619,7 @@ impl Vm {
             stack_private: Symbol::new_private(JsStr::from("stack")),
             track_rejections: false,
             unhandled_rejections: Vec::new(),
+            retain_seen: Vec::new(),
             jit: None,
             jit_threshold: crate::jit::DEFAULT_THRESHOLD,
             jit_pending: None,
@@ -1007,6 +1074,43 @@ impl Vm {
         }
         self.gc_hooks = hooks;
         self.gc_count += 1;
+        if kind == CollectionKind::Full && gc_retain() {
+            let count = |f: fn(&Realm) -> bool| self.realms.iter().filter(|r| f(r)).count();
+            let (prims, pinned) = self.shapes.prims.counts();
+            gc_stats_emit(&format!(
+                "oxjs-retain full collection {}: live {} cells; realms: {} in use, {} detached and alive, {} freed; primitive table {} entries, {} pinned; {} shapes; {:?}; {}",
+                self.heap.stats().full_collections,
+                self.heap.stats().live,
+                count(|r| !r.detached && !r.dead),
+                count(|r| r.detached && !r.dead),
+                count(|r| r.dead),
+                prims,
+                pinned,
+                self.shapes.len(),
+                self.code_cache,
+                self.gc_hooks
+                    .as_ref()
+                    .map(|h| h.describe_state())
+                    .unwrap_or_default(),
+            ));
+        }
+        if kind == CollectionKind::Full
+            && gc_retain()
+            && self.realms.iter().any(|r| r.detached && !r.dead)
+        {
+            let seen = std::mem::take(&mut self.retain_seen);
+            let report = self.detached_realms_report(&|id| seen.contains(&id));
+            self.retain_seen = self
+                .realms
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.detached && !r.dead)
+                .map(|(i, _)| i as RealmId)
+                .collect();
+            for line in report.lines() {
+                gc_stats_emit(&format!("oxjs-retain {line}"));
+            }
+        }
         if crate::icstats::on()
             && crate::icstats::every() != 0
             && self.gc_count.is_multiple_of(crate::icstats::every())
@@ -1050,7 +1154,10 @@ impl Vm {
         let current_realm = *current_realm;
         let mark_roots = |t: &mut Tracer| {
             if let Some(h) = hooks.as_mut() {
-                h.roots(&mut GcMarker { tracer: t });
+                h.roots(&mut GcMarker {
+                    tracer: t,
+                    sections: None,
+                });
             }
             // Detached realms are roots of minor collections only (old
             // cells are not traced then, so their reachability is unknown);
@@ -1078,34 +1185,7 @@ impl Vm {
                 trace_value(v, t);
             }
             for j in jobs.iter() {
-                match j {
-                    Job::Reaction { reaction, argument } => {
-                        trace_value(argument, t);
-                        if let Some(h) = &reaction.handler {
-                            trace_value(h, t);
-                        }
-                        if let Some((a, b, c)) = &reaction.capability {
-                            trace_value(a, t);
-                            trace_value(b, t);
-                            trace_value(c, t);
-                        }
-                    }
-                    Job::ResolveThenable {
-                        promise,
-                        thenable,
-                        then,
-                    } => {
-                        trace_value(promise, t);
-                        trace_value(thenable, t);
-                        trace_value(then, t);
-                    }
-                    Job::Callback { f, args } => {
-                        trace_value(f, t);
-                        for a in args {
-                            trace_value(a, t);
-                        }
-                    }
-                }
+                trace_job(j, t);
             }
             for m in modules.iter() {
                 let r = &realms[m.realm as usize];
@@ -1182,7 +1262,13 @@ impl Vm {
                 && let Some(h) = hooks.as_mut()
             {
                 collection.with_tracer(|t| {
-                    h.trace_external(&ids, &mut GcMarker { tracer: t });
+                    h.trace_external(
+                        &ids,
+                        &mut GcMarker {
+                            tracer: t,
+                            sections: None,
+                        },
+                    );
                 });
                 progress = true;
             }
@@ -2176,6 +2262,12 @@ pub(crate) mod interp_profile {
 fn gc_trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("OXJS_GC_TRACE") == Some(true))
+}
+
+/// Whether `OXJS_GC_RETAIN=1` (see [`crate::retain`]).
+fn gc_retain() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_GC_RETAIN") == Some(true))
 }
 
 /// The value of `OXJS_GC_STATS`: 1 (pause times), 2 (also the counters of
