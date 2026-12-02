@@ -50,15 +50,28 @@ pub(crate) struct CustomProperties {
     overlay: FxHashMap<Arc<str>, Option<Arc<[ComponentValue]>>>,
 }
 
-/// Most overlay entries before they are folded into a new base.
+/// Most overlay entries before they are folded into a new base (see
+/// [`CustomProperties::overlay_limit`]).
 const MAX_OVERLAY: usize = 32;
 
 impl CustomProperties {
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<[ComponentValue]>> {
+        if self.overlay.is_empty() {
+            return self.base.get(name);
+        }
         match self.overlay.get(name) {
             Some(v) => v.as_ref(),
             None => self.base.get(name),
         }
+    }
+
+    /// The overlay size past which it is folded into a new base: a fixed
+    /// floor, and a fraction of the base, so that elements declaring a few
+    /// dozen properties below a design system's hundreds keep sharing its
+    /// base (copying it for each of them was a large part of restyles, and
+    /// a shared base keeps [`CustomProperties::same_values`] cheap).
+    fn overlay_limit(&self) -> usize {
+        MAX_OVERLAY.max(self.base.len() / 16)
     }
 
     pub(crate) fn insert(&mut self, name: Arc<str>, value: Arc<[ComponentValue]>) {
@@ -75,7 +88,7 @@ impl CustomProperties {
 
     /// Folds a large overlay into a new shared base.
     fn compact(&mut self) {
-        if self.overlay.len() <= MAX_OVERLAY {
+        if self.overlay.len() <= self.overlay_limit() {
             return;
         }
         let mut base = (*self.base).clone();
@@ -118,8 +131,20 @@ impl CustomProperties {
 
     /// Whether both define the same properties with the same values.
     pub(crate) fn same_values(&self, other: &CustomProperties) -> bool {
-        if Arc::ptr_eq(&self.base, &other.base) && self.overlay == other.overlay {
-            return true;
+        if Arc::ptr_eq(&self.base, &other.base) {
+            // Only the overlays can differ.
+            let same =
+                |a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>| match (a, b)
+                {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                    (None, None) => true,
+                    _ => false,
+                };
+            return self
+                .overlay
+                .keys()
+                .chain(other.overlay.keys())
+                .all(|k| same(self.get(k), other.get(k)));
         }
         let mut count = 0usize;
         for (k, v) in self.iter() {
