@@ -9,7 +9,7 @@
 //! `offsetTop` after a DOM change forces a synchronous restyle + relayout.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -234,6 +234,9 @@ pub(crate) struct Engine {
     /// All nested browsing contexts of the page: (frame element, its
     /// document), set by the document before rendering.
     pub(crate) frame_docs: Vec<(NodeId, NodeId)>,
+    /// Frame documents not rendered yet: their render-blocking
+    /// stylesheets are loading (set by the document before rendering).
+    pub(crate) blocked_frames: HashSet<NodeId>,
     /// The observed boxes of an intersection observation step in progress
     /// (see [`crate::observers`]): one walk for all its observers.
     pub(crate) observation: Option<crate::observers::Observed>,
@@ -389,6 +392,7 @@ impl Engine {
             restyle_count: 0,
             reuse_check_count: 0,
             frame_docs: Vec::new(),
+            blocked_frames: HashSet::new(),
             observation: None,
             frame_visibility: None,
             remote_frames: HashMap::new(),
@@ -1223,9 +1227,14 @@ impl Engine {
         let mine = self.sync_children(dom, document);
         let mut out = HashMap::new();
         for (frame, doc) in mine {
+            // (Not rendered before its stylesheets arrive.)
+            if self.blocked_frames.contains(&doc) {
+                continue;
+            }
             let Some(child) = self.children.get_mut(&frame) else {
                 continue;
             };
+            child.engine.blocked_frames.clone_from(&self.blocked_frames);
             child.engine.canvas_images = self.canvas_images.clone();
             child.engine.webgl_surfaces = self.webgl_surfaces.clone();
             let r = child.engine.paint(dom, doc);

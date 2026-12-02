@@ -244,6 +244,14 @@ pub(crate) struct Document {
     discovered_docs: Vec<NodeId>,
     pending: HashSet<u64>,
     blocking: HashSet<u64>,
+    /// The render-blocking stylesheets of frame documents that were not
+    /// rendered yet (by document, with when the first was found): a frame
+    /// is not styled or painted before they arrive, like the page before
+    /// its first paint. (Styled earlier, its elements would see the
+    /// stylesheets arrive as style changes, and start transitions.)
+    frame_blocking: HashMap<NodeId, (HashSet<u64>, Instant)>,
+    /// Frame documents rendered at least once.
+    frames_rendered: HashSet<NodeId>,
     /// Script fetches in flight.
     pub(crate) script_fetches: HashSet<FetchId>,
     /// `fetch()` / XHR requests in flight.
@@ -441,6 +449,8 @@ impl Document {
             discovered_docs: Vec::new(),
             pending: HashSet::new(),
             blocking: HashSet::new(),
+            frame_blocking: HashMap::new(),
+            frames_rendered: HashSet::new(),
             script_fetches: HashSet::new(),
             net_inflight: HashSet::new(),
             frame_fetches: HashSet::new(),
@@ -879,6 +889,7 @@ impl Document {
         self.finish_body();
         self.pending.clear();
         self.blocking.clear();
+        self.frame_blocking.clear();
         self.fail_loads_in_flight();
         self.update_load_delay();
         self.after_script();
@@ -1618,6 +1629,7 @@ impl Document {
         }
         let mut requests = Vec::new();
         let mut image_events: Vec<(NodeId, &'static str)> = Vec::new();
+        let top = self.dom().map(|(_, d)| d);
         for f in found {
             match f {
                 Found::Base(href) => {
@@ -1663,6 +1675,13 @@ impl Document {
                     self.pending.insert(key);
                     if blocking && !self.first_paint_done {
                         self.blocking.insert(key);
+                    }
+                    if blocking && Some(doc) != top && !self.frames_rendered.contains(&doc) {
+                        self.frame_blocking
+                            .entry(doc)
+                            .or_insert_with(|| (HashSet::new(), Instant::now()))
+                            .0
+                            .insert(key);
                     }
                     requests.push(ResourceRequest {
                         key,
@@ -1837,6 +1856,12 @@ impl Document {
             return Vec::new();
         }
         self.blocking.remove(&key);
+        if !self.frame_blocking.is_empty() {
+            for (keys, _) in self.frame_blocking.values_mut() {
+                keys.remove(&key);
+            }
+            self.frame_blocking.retain(|_, (keys, _)| !keys.is_empty());
+        }
         let payload = self.check_stylesheet_type(key, payload);
         let mut requests = Vec::new();
         // The `<link>` a stylesheet (or one of its imports) belongs to:
@@ -1910,6 +1935,11 @@ impl Document {
                         self.pending.insert(child);
                         if self.blocking.contains(&root) || (!self.first_paint_done && depth == 0) {
                             self.blocking.insert(child);
+                        }
+                        for (keys, _) in self.frame_blocking.values_mut() {
+                            if keys.contains(&root) {
+                                keys.insert(child);
+                            }
                         }
                         children.push((index, child));
                         requests.push(ResourceRequest {
@@ -2079,6 +2109,10 @@ impl Document {
     /// and the elements of theirs it handled (`nodes`). Sheets still
     /// loading are dropped when they finish.
     fn forget_documents(&mut self, docs: &[NodeId], nodes: &[NodeId]) {
+        for d in docs {
+            self.frame_blocking.remove(d);
+            self.frames_rendered.remove(d);
+        }
         let gone: HashSet<NodeId> = nodes.iter().copied().collect();
         let mut owners = Vec::new();
         let mut images_gone = Vec::new();
@@ -2289,6 +2323,13 @@ impl Document {
             }
             engine.paint(&dom, document)
         };
+        // (Frames shown in this paint no longer wait for stylesheets.)
+        let blocked = self.blocked_frames();
+        for (_, d) in self.frame_docs() {
+            if !blocked.contains(&d) {
+                self.frames_rendered.insert(d);
+            }
+        }
         self.first_paint_done = true;
         self.dirty = false;
         self.anim_dirty = false;
@@ -2369,11 +2410,26 @@ impl Document {
         rustomium_bindings::oopif::take_out(p.env())
     }
 
+    /// The frame documents still waiting for their render-blocking
+    /// stylesheets (for a while: see [`STYLESHEET_TIMEOUT`]).
+    fn blocked_frames(&self) -> HashSet<NodeId> {
+        let now = Instant::now();
+        self.frame_blocking
+            .iter()
+            .filter(|(_, (keys, since))| !keys.is_empty() && now < *since + STYLESHEET_TIMEOUT)
+            .map(|(&d, _)| d)
+            .collect()
+    }
+
     /// Hands the current frames to the engine (before layout / hit tests).
     pub(crate) fn sync_frames(&self) {
         let frames = self.frame_docs();
         let remote = self.remote_frames();
+        let blocked = self.blocked_frames();
         let mut engine = self.engine.borrow_mut();
+        if engine.blocked_frames != blocked {
+            engine.blocked_frames = blocked;
+        }
         if engine.remote_frames != remote {
             engine.remote_frames = remote;
             engine.invalidate_layout();
