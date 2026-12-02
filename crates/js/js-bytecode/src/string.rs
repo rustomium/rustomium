@@ -562,6 +562,14 @@ impl Hash for JsStr {
     }
 }
 
+// Consistent with `Hash` and `Eq` (both are the code units'), so sets of
+// strings can be searched by units.
+impl std::borrow::Borrow<[u16]> for JsStr {
+    fn borrow(&self) -> &[u16] {
+        self.units()
+    }
+}
+
 impl PartialOrd for JsStr {
     fn partial_cmp(&self, other: &JsStr) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))

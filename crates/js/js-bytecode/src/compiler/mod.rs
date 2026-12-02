@@ -219,6 +219,9 @@ pub(crate) struct Compiler<'a> {
     lexical_init: bool,
     /// Context of the direct eval being compiled (for nested evals).
     eval_ctx: Rc<crate::code::EvalInfo>,
+    /// Interned strings when there is no `unit` (see
+    /// [`lazy::Unit::intern`]).
+    strs: std::cell::RefCell<crate::hash::FastHashSet<JsStr>>,
 }
 
 pub(crate) fn err(msg: impl Into<String>) -> CompileError {
@@ -411,6 +414,7 @@ impl<'a> Compiler<'a> {
             module: None,
             lexical_init: false,
             eval_ctx: Rc::default(),
+            strs: Default::default(),
         }
     }
 
@@ -530,7 +534,11 @@ impl<'a> Compiler<'a> {
     }
 
     fn atom_str(&self, a: Atom) -> JsStr {
-        JsStr::from_units(self.atoms.get(a))
+        let units = self.atoms.get(a);
+        match &self.unit {
+            Some(u) => u.intern(units),
+            None => lazy::intern_in(&mut self.strs.borrow_mut(), units),
+        }
     }
 
     fn atom_const(&mut self, a: Atom) -> u32 {

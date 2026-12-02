@@ -223,6 +223,10 @@ struct Chain {
     slots: Vec<u32>,
     /// Slot words of all of `props`.
     nslots: u32,
+    /// The length of each string key (parallel to `props`; `u32::MAX` for
+    /// a symbol): a scan by content skips keys of another length without
+    /// reading their strings.
+    lens: Vec<u32>,
     /// Position of each key, kept once the chain is longer than
     /// [`SMALL_SHAPE`] (the key at position `i` belongs to the shapes with
     /// `len > i`).
@@ -231,6 +235,7 @@ struct Chain {
 
 impl Chain {
     fn push(&mut self, key: PropertyKey, a: u8) {
+        self.lens.push(key_len(&key));
         self.props.push((key, a));
         self.slots.push(self.nslots);
         self.nslots += slot_words(a);
@@ -248,6 +253,15 @@ impl Chain {
                     .collect();
             }
         }
+    }
+}
+
+/// The length a [`Chain`] records for `key`.
+#[inline]
+fn key_len(key: &PropertyKey) -> u32 {
+    match key {
+        PropertyKey::String(s) => u32::try_from(s.len()).unwrap_or(u32::MAX - 1),
+        _ => u32::MAX,
     }
 }
 
@@ -355,10 +369,23 @@ impl Shapes {
         let len = sh.len;
         let chain = &self.chains[sh.chain as usize];
         if len as usize <= SMALL_SHAPE {
-            // Small shapes: a scan beats hashing the key.
-            return chain.props[..len as usize]
+            // Small shapes: a scan beats hashing the key. Names from the
+            // same script are the same string (interned per compilation
+            // unit), so a scan by identity, which reads no string, finds
+            // most keys; then one by content.
+            let props = &chain.props[..len as usize];
+            if let PropertyKey::String(s) = key
+                && let Some(i) = props
+                    .iter()
+                    .position(|(k, _)| matches!(k, PropertyKey::String(t) if t.ptr_eq(s)))
+            {
+                return Some(i as u32);
+            }
+            let n = key_len(key);
+            return props
                 .iter()
-                .position(|(k, _)| k == key)
+                .zip(&chain.lens)
+                .position(|((k, _), &l)| l == n && k == key)
                 .map(|i| i as u32);
         }
         let PropertyKey::String(s) = key else {
@@ -474,7 +501,7 @@ impl Shapes {
         }
         for c in &self.chains {
             bytes += c.props.capacity() * size_of::<(PropertyKey, u8)>()
-                + c.slots.capacity() * size_of::<u32>()
+                + (c.slots.capacity() + c.lens.capacity()) * size_of::<u32>()
                 + hash_bytes(c.index.capacity(), size_of::<(PropertyKey, u32)>());
         }
         bytes

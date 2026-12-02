@@ -123,6 +123,9 @@ pub(crate) struct Unit {
     /// A function was compiled from the tree since the last
     /// [`release_syntax_trees`].
     used: Cell<bool>,
+    /// The strings of the unit's names and literals (see
+    /// [`Unit::intern`]).
+    strs: RefCell<crate::hash::FastHashSet<JsStr>>,
 }
 
 thread_local! {
@@ -146,6 +149,13 @@ fn stress() -> bool {
 }
 
 impl Unit {
+    /// The string of `units`, shared by every function compiled from the
+    /// unit (eagerly or lazily): property names in shapes and inline
+    /// caches then compare by pointer across functions.
+    pub(crate) fn intern(&self, units: &[u16]) -> JsStr {
+        intern_in(&mut self.strs.borrow_mut(), units)
+    }
+
     /// A unit for `program` (already resolved as `res`), registered for
     /// [`release_syntax_trees`].
     pub(crate) fn new(
@@ -166,6 +176,7 @@ impl Unit {
             eval_ctx,
             origin,
             used: Cell::new(true),
+            strs: RefCell::default(),
         });
         UNITS.with_borrow_mut(|(units, prune_at)| {
             if units.len() >= *prune_at {
@@ -377,6 +388,16 @@ impl LazyCode {
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_LAZY_COMPILE").is_none_or(|v| v != "0"))
+}
+
+/// The string of `units` from `set`, added if missing.
+pub(crate) fn intern_in(set: &mut crate::hash::FastHashSet<JsStr>, units: &[u16]) -> JsStr {
+    if let Some(s) = set.get(units) {
+        return s.clone();
+    }
+    let s = JsStr::from_units(units);
+    set.insert(s.clone());
+    s
 }
 
 #[cfg(test)]
