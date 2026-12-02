@@ -1440,7 +1440,11 @@ fn verify_page(
         .trim_start_matches('/');
     let mut checker = crate::stylecheck::StyleChecker::new(stylist, device);
     checker.set_container_sizes(container_sizes.clone());
+    // Partial builds of the box tree, each checked against a full build.
     let mut cache = rustomium_layout::LayoutCache::new();
+    cache.set_partial_builds(true);
+    cache.set_verify(true);
+    let mut widget_nodes: Vec<NodeId> = Vec::new();
     let mut layouts = 0;
     let mut reports: Vec<String> = Vec::new();
     let mut lay = |dom: &Dom, styles: &rustomium_style::ComputedStyles, what: &str| {
@@ -1459,6 +1463,14 @@ fn verify_page(
                 );
             }
         }
+        // Which elements are form controls is not something the layout
+        // crate can see.
+        let mut nodes: Vec<NodeId> = widgets.keys().copied().collect();
+        nodes.sort_unstable_by_key(|n| (n.index(), n.generation()));
+        if nodes != widget_nodes {
+            widget_nodes = nodes;
+            cache.rebuild_box_tree();
+        }
         let sizes = ImageSizes(images, &widgets, ratio_only);
         let options = LayoutOptions {
             viewport: Size::new(WIDTH as f32, HEIGHT as f32),
@@ -1470,6 +1482,11 @@ fn verify_page(
             return;
         }
         layouts += 1;
+        if let Some(Err(d)) = cache.take_box_tree_check()
+            && reports.len() < 5
+        {
+            reports.push(format!("box tree after {what}: {d}"));
+        }
         let full = rustomium_layout::layout_with_options(dom, document, styles, fonts, options);
         if let Some(d) = rustomium_layout::first_difference(&incremental, &full, dom)
             && reports.len() < 5
