@@ -255,7 +255,28 @@ pub(crate) struct Bufs {
     /// are what is recycled, their buffers go through `values`).
     #[allow(clippy::vec_box)]
     slot_lists: Vec<Box<Vec<crate::value::Value>>>,
+    /// Boxes of dead closures' function data (their code replaced by
+    /// `no_code`); the boxes are what is recycled.
+    #[allow(clippy::vec_box)]
+    functions: Vec<Box<crate::object::FunctionData>>,
+    /// An empty code block, for the boxes in `functions` (so that they do
+    /// not keep a dead function's code alive).
+    no_code: Option<std::rc::Rc<oxide_js_bytecode::CodeBlock>>,
+    /// Boxes taken from `functions` or allocated in this collection cycle,
+    /// and how many `functions` may keep in this one (the previous cycle's
+    /// demand, bounded).
+    function_demand: usize,
+    function_cap: usize,
+    /// Boxes of for-in iterator states (emptied, their buffers kept).
+    #[allow(clippy::vec_box)]
+    for_ins: Vec<Box<crate::object::ForInData>>,
+    for_in_demand: usize,
+    for_in_cap: usize,
 }
+
+/// Bounds of how many function data and for-in boxes [`Bufs`] keeps.
+const MIN_BOXES: usize = 1024;
+const MAX_BOXES: usize = 64 * 1024;
 
 /// Boxes of internal slot lists kept by [`Bufs`].
 const MAX_SLOT_LIST_BOXES: usize = 4096;
@@ -272,6 +293,10 @@ impl Bufs {
         self.slots.start_cycle();
         self.values.start_cycle();
         self.raws.start_cycle();
+        self.function_cap = std::mem::take(&mut self.function_demand).clamp(MIN_BOXES, MAX_BOXES);
+        self.functions.truncate(self.function_cap);
+        self.for_in_cap = std::mem::take(&mut self.for_in_demand).clamp(MIN_BOXES, MAX_BOXES);
+        self.for_ins.truncate(self.for_in_cap);
     }
 
     /// An empty overflow buffer for the named slots of a shaped object (a
@@ -315,6 +340,86 @@ impl Bufs {
         crate::object::SlotValues(b)
     }
 
+    /// The function data of a closure, boxed (in a recycled box when there
+    /// is one: creating a closure then calls the system allocator for
+    /// nothing, and neither does freeing it).
+    #[inline]
+    pub(crate) fn function(
+        &mut self,
+        data: crate::object::FunctionData,
+    ) -> Box<crate::object::FunctionData> {
+        self.function_demand += 1;
+        match self.functions.pop() {
+            Some(mut b) => {
+                *b = data;
+                b
+            }
+            None => Box::new(data),
+        }
+    }
+
+    fn give_function(&mut self, mut b: Box<crate::object::FunctionData>) {
+        if self.functions.len() >= self.function_cap.max(MIN_BOXES) {
+            return;
+        }
+        b.code = self
+            .no_code
+            .get_or_insert_with(|| std::rc::Rc::new(empty_code()))
+            .clone();
+        b.home = None;
+        b.fields = None;
+        b.private_methods = Vec::new();
+        self.functions.push(b);
+    }
+
+    /// A for-in iterator state over `object` (in a recycled box, with the
+    /// buffers of a dead iterator, when there is one).
+    #[inline]
+    pub(crate) fn for_in(
+        &mut self,
+        object: Option<crate::value::ObjRef>,
+    ) -> Box<crate::object::ForInData> {
+        self.for_in_demand += 1;
+        match self.for_ins.pop() {
+            Some(mut b) => {
+                b.object = object;
+                b
+            }
+            None => Box::new(crate::object::ForInData {
+                object,
+                keys: std::collections::VecDeque::new(),
+                named: None,
+                pos: 0,
+                shape: 0,
+                visited: Default::default(),
+                fetched: false,
+                last: false,
+            }),
+        }
+    }
+
+    fn give_for_in(&mut self, mut b: Box<crate::object::ForInData>) {
+        if self.for_ins.len() >= self.for_in_cap.max(MIN_BOXES) {
+            return;
+        }
+        b.object = None;
+        b.keys.clear();
+        if b.keys.capacity() > 64 {
+            b.keys = std::collections::VecDeque::new();
+        }
+        b.named = None;
+        b.pos = 0;
+        b.shape = 0;
+        if b.visited.capacity() > 64 {
+            b.visited = Default::default();
+        } else {
+            b.visited.clear();
+        }
+        b.fetched = false;
+        b.last = false;
+        self.for_ins.push(b);
+    }
+
     /// Takes back an internal slot list.
     fn give_slot_list(&mut self, list: &mut crate::object::SlotValues) {
         let mut b = std::mem::take(&mut list.0);
@@ -338,6 +443,14 @@ impl Bufs {
                     }
                     // Iterator states and other internal slot lists.
                     crate::object::ObjectKind::Slots(_, v) => self.give_slot_list(v),
+                    crate::object::ObjectKind::Function(_)
+                    | crate::object::ObjectKind::ForIn(_) => {
+                        match std::mem::replace(&mut o.kind, crate::object::ObjectKind::Ordinary) {
+                            crate::object::ObjectKind::Function(b) => self.give_function(b),
+                            crate::object::ObjectKind::ForIn(b) => self.give_for_in(b),
+                            _ => {}
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -420,6 +533,35 @@ impl Bufs {
             + self.args.len() * std::mem::size_of::<crate::object::ArgumentsData>()
             + self.overflow.capacity() * std::mem::size_of::<usize>()
             + self.overflow.len() * std::mem::size_of::<Vec<crate::value::RawValue>>()
+            + self.functions.capacity() * std::mem::size_of::<usize>()
+            + self.functions.len() * std::mem::size_of::<crate::object::FunctionData>()
+            + self.for_ins.capacity() * std::mem::size_of::<usize>()
+            + self.for_ins.len() * std::mem::size_of::<crate::object::ForInData>()
+    }
+}
+
+/// The code block of the function data boxes [`Bufs`] keeps: runs nothing
+/// (never called; the box gets a real function's code before it is used).
+fn empty_code() -> oxide_js_bytecode::CodeBlock {
+    oxide_js_bytecode::CodeBlock {
+        name: crate::value::JsStr::empty(),
+        kind: oxide_js_bytecode::code::CodeKind::Normal,
+        strict: true,
+        is_async: false,
+        is_generator: false,
+        length: 0,
+        insns: Vec::new(),
+        consts: Vec::new(),
+        handlers: Vec::new(),
+        num_regs: 0,
+        ics: Box::new([]),
+        source: std::rc::Rc::from(""),
+        span: (0, 0),
+        positions: Box::new([]),
+        is_constructor: false,
+        has_fields: false,
+        jit: Default::default(),
+        lazy: None,
     }
 }
 

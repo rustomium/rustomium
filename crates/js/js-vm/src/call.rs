@@ -331,18 +331,16 @@ impl Vm {
         let name = self.shapes.prims.raw_heap(&Value::String(name));
         // `length` and `name`: in the cell.
         let slots = [RawValue::Number(f64::from(length)), name];
-        let mut obj = JsObject::new(
-            Some(proto),
-            ObjectKind::Function(Box::new(FunctionData {
-                code,
-                env,
-                realm: self.realm,
-                home: None,
-                fields: None,
-                private_methods: Vec::new(),
-                script_or_module: sm,
-            })),
-        );
+        let data = self.shapes.bufs.function(FunctionData {
+            code,
+            env,
+            realm: self.realm,
+            home: None,
+            fields: None,
+            private_methods: Vec::new(),
+            script_or_module: sm,
+        });
+        let mut obj = JsObject::new(Some(proto), ObjectKind::Function(data));
         obj.props = PropertyMap::from_shape(
             &mut self.shapes,
             if sloppy {

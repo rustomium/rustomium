@@ -216,19 +216,8 @@ impl Vm {
             Some(self.to_object(v)?)
         };
         let proto = self.intrinsics().for_in_iterator_prototype;
-        let o = self.alloc(JsObject::new(
-            Some(proto),
-            ObjectKind::ForIn(Box::new(ForInData {
-                object,
-                keys: VecDeque::new(),
-                named: None,
-                pos: 0,
-                shape: 0,
-                visited: Default::default(),
-                fetched: false,
-                last: false,
-            })),
-        ));
+        let state = self.shapes.bufs.for_in(object);
+        let o = self.alloc(JsObject::new(Some(proto), ObjectKind::ForIn(state)));
         Ok(Value::Object(o))
     }
 
