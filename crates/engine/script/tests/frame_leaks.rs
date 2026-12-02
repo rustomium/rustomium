@@ -175,6 +175,22 @@ fn run_rounds(
             nodes: p.with_dom(|d, _| d.len()),
             realms: p.with_vm(|vm| vm.live_realm_count()),
         };
+        // The retention walk reaches exactly the cells the collection kept
+        // (wrappers report their nodes from their payload; the hooks mark
+        // the wrappers of the node roots themselves), and it disturbs
+        // nothing: the next collection frees no more and no less.
+        let reached = p.with_vm(|vm| vm.retention().cell_count());
+        assert_eq!(
+            reached, s.live,
+            "round {round}: the walk and the collector differ"
+        );
+        p.collect_garbage();
+        assert_eq!(
+            p.with_vm(|vm| vm.heap_stats().live),
+            s.live,
+            "round {round}"
+        );
+        assert_eq!(p.with_dom(|d, _| d.len()), s.nodes, "round {round}");
         eprintln!(
             "round {round}: live cells {}, DOM nodes {}, realms {}",
             s.live, s.nodes, s.realms
@@ -537,8 +553,10 @@ fn internals_and_custom_element_state_survive_dom_collections() {
         p.collect_garbage();
         p.collect_dom_garbage();
         let after = p.with_dom(|d, _| d.len());
+        // The 50 unreferenced elements and their children are gone (they
+        // may have gone before `before` when collections are forced).
         assert!(
-            after + 100 <= before,
+            after <= before && after < 40,
             "verify {verify}: {before} -> {after}"
         );
         p.eval(
