@@ -2161,6 +2161,19 @@ impl PartialEq for ElementStyles {
 pub trait StyleLookup {
     /// Styles of `element`, if it was styled.
     fn element_styles(&self, element: NodeId) -> Option<&ElementStyles>;
+
+    /// An identity of these styles as they are, if they have one (see
+    /// `ComputedStyles::seal`): equal identities, equal styles.
+    fn styles_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    /// The elements whose styles may differ between the styles of identity
+    /// `epoch` and these (`None`: not known; every element may differ).
+    fn touched_since(&self, epoch: u64) -> Option<Vec<NodeId>> {
+        let _ = epoch;
+        None
+    }
 }
 
 /// The environment styles are resolved against (media queries, viewport units).

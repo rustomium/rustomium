@@ -159,9 +159,72 @@ pub struct ComputedStyles {
     pub distinct_styles: usize,
     /// Number of styled elements.
     pub styled_elements: usize,
+    /// The identity of these styles when they were last sealed (0: never),
+    /// the elements whose styles were set or removed since, and how the
+    /// sealed identities came about (see [`ComputedStyles::seal`]).
+    epoch: u64,
+    touched: Vec<NodeId>,
+    touched_overflow: bool,
+    steps: Option<Arc<StyleStep>>,
 }
 
+/// A change between two sealed identities of [`ComputedStyles`]: the
+/// elements whose styles were set or removed (`None`: too many to list).
+#[derive(Debug)]
+struct StyleStep {
+    from: u64,
+    touched: Option<Box<[NodeId]>>,
+    prev: Option<Arc<StyleStep>>,
+    depth: u32,
+}
+
+/// Most steps kept (older identities are forgotten).
+const MAX_STYLE_STEPS: u32 = 16;
+/// Most elements listed in a step.
+const MAX_TOUCHED: usize = 1 << 16;
+
+static NEXT_STYLES_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl ComputedStyles {
+    /// Gives these styles an identity (see [`StyleLookup::styles_epoch`]):
+    /// a new one if styles were set or removed since the last seal. A
+    /// layout that kept data from styles of an earlier identity asks
+    /// [`StyleLookup::touched_since`] which elements to look at again.
+    pub fn seal(&mut self) -> u64 {
+        if self.epoch != 0 && self.touched.is_empty() && !self.touched_overflow {
+            return self.epoch;
+        }
+        let to = NEXT_STYLES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.epoch != 0 {
+            let prev = self.steps.take().filter(|p| p.depth + 1 < MAX_STYLE_STEPS);
+            let touched = (!self.touched_overflow)
+                .then(|| std::mem::take(&mut self.touched).into_boxed_slice());
+            self.steps = Some(Arc::new(StyleStep {
+                from: self.epoch,
+                touched,
+                depth: prev.as_ref().map_or(0, |p| p.depth + 1),
+                prev,
+            }));
+        }
+        self.touched.clear();
+        self.touched_overflow = false;
+        self.epoch = to;
+        to
+    }
+
+    /// Notes that the styles of `id` were set or removed.
+    fn touch(&mut self, id: NodeId) {
+        if self.touched_overflow {
+            return;
+        }
+        if self.touched.len() >= MAX_TOUCHED {
+            self.touched_overflow = true;
+            self.touched = Vec::new();
+        } else {
+            self.touched.push(id);
+        }
+    }
+
     /// Replaces the style of an element or one of its pseudo-elements
     /// (animation sampling between resolves). Returns whether the element
     /// had styles.
@@ -180,6 +243,7 @@ impl ComputedStyles {
         let slot = match pseudo {
             None => {
                 s.primary = style;
+                self.touch(id);
                 return true;
             }
             Some(PseudoElement::Before) => &mut s.before,
@@ -191,6 +255,7 @@ impl ComputedStyles {
         match slot {
             Some(v) => {
                 *v = style;
+                self.touch(id);
                 true
             }
             None => false,
@@ -199,6 +264,7 @@ impl ComputedStyles {
 
     fn insert(&mut self, id: NodeId, styles: ElementStyles, custom: Arc<CustomProperties>) {
         let i = id.index() as usize;
+        self.touch(id);
         self.styles.set(i, Some((id.generation(), styles)));
         self.custom.set(i, Some(custom));
         self.styled_elements += 1;
@@ -274,6 +340,7 @@ impl ComputedStyles {
         if matches!(self.styles.get(i), Some(Some(_))) {
             self.styles.set(i, None);
             self.styled_elements = self.styled_elements.saturating_sub(1);
+            self.touch(id);
         }
         if matches!(self.custom.get(i), Some(Some(_))) {
             self.custom.set(i, None);
@@ -357,6 +424,26 @@ impl StyleLookup for ComputedStyles {
             Some((generation, s)) if *generation == element.generation() => Some(s),
             _ => None,
         }
+    }
+
+    fn styles_epoch(&self) -> Option<u64> {
+        (self.epoch != 0 && self.touched.is_empty() && !self.touched_overflow).then_some(self.epoch)
+    }
+
+    fn touched_since(&self, epoch: u64) -> Option<Vec<NodeId>> {
+        if self.styles_epoch()? == epoch {
+            return Some(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut at = self.steps.as_deref();
+        while let Some(step) = at {
+            out.extend_from_slice(step.touched.as_deref()?);
+            if step.from == epoch {
+                return Some(out);
+            }
+            at = step.prev.as_deref();
+        }
+        None
     }
 }
 
@@ -2305,6 +2392,8 @@ impl Stylist {
         drop(collect_span);
         let mut out = ComputedStyles {
             cascade: Some(data.clone()),
+            // (Every element: a new identity unrelated to earlier ones.)
+            touched_overflow: true,
             ..ComputedStyles::default()
         };
         let Some(root) = (if matches!(dom.data(document), NodeData::Document(_)) {
