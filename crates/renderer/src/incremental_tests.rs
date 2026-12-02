@@ -829,3 +829,26 @@ fn passes_over_a_relayout_find_what_changes_add_and_remove() {
     });
     assert!(reports.is_empty(), "{reports:#?}");
 }
+
+/// An empty block whose margins collapse through it, after an absolutely
+/// positioned sibling, once the paragraph before their parent goes
+/// (css/CSS2/margin-padding-clear/margin-bottom-103.xht under the
+/// mutation checker).
+#[test]
+fn collapsed_through_block_after_a_removal() {
+    let html = "<!doctype html><style>div { position: relative; width: 2in }
+        #div1 { border-bottom: 3px solid red; position: absolute; width: 100% }
+        #div2 { margin-bottom: 50% } #div3 { border-bottom: 3px solid black; margin-top: -1in }</style>
+        <body><p id=p>Test passes if there is no red.</p>
+        <div id=wrapper><div id=div1></div><div id=div2></div><div id=div3></div></div></body>";
+    for id in ["p", "wrapper", "div1", "div2", "div3"] {
+        let mut p = Page::new(html);
+        let n = p.id(id);
+        let parent = p.dom.parent(n).expect("parent");
+        let next = p.dom.next_sibling(n);
+        p.dom.remove(n);
+        p.check(&format!("#{id} removed"));
+        p.dom.insert_before(parent, n, next).expect("insert");
+        p.check(&format!("#{id} inserted again"));
+    }
+}

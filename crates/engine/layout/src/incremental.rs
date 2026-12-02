@@ -104,6 +104,10 @@ pub(crate) struct BlockEntry {
     pub(crate) mb: f32,
     /// Border or padding separates the top margin from the contents.
     pub(crate) top_separated: bool,
+    /// The incoming margins, when the contents read them (see
+    /// [`crate::block::Flow::unresolved_reads`]): the layout is kept only
+    /// after the same ones.
+    pub(crate) incoming: Option<Strut>,
     /// Margins inside that collapse with the top margin.
     pub(crate) leading: Strut,
     /// Margins at the end of the contents that collapse with the bottom

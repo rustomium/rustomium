@@ -914,6 +914,7 @@ pub(crate) fn layout_inline_content(
     let mut y = if prep.has_content {
         flow.resolve()
     } else {
+        flow.note_unresolved_read();
         flow.hypothetical_y()
     };
 

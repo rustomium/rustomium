@@ -80,9 +80,30 @@ pub(crate) struct Flow {
     /// margins they place the container's top border edge, which lets a
     /// kept layout of the container be placed again (see `incremental`).
     pub(crate) leading: Strut,
+    /// A position was taken from the pending margins before
+    /// `resolved_at` (a box whose margins collapse through it, the static
+    /// position of an abspos box, a float): it depends on the margins
+    /// that came in from outside the container, so a kept layout of the
+    /// container is only placed again after the same ones (see
+    /// [`crate::incremental::BlockEntry::incoming`]).
+    pub(crate) unresolved_reads: bool,
+}
+
+impl Strut {
+    /// Same margins (a kept layout read them, see [`Flow::unresolved_reads`]).
+    pub(crate) fn same(self, other: Strut) -> bool {
+        self.pos.to_bits() == other.pos.to_bits() && self.neg.to_bits() == other.neg.to_bits()
+    }
 }
 
 impl Flow {
+    /// Notes a read of the pending margins (see [`Flow::unresolved_reads`]).
+    pub(crate) fn note_unresolved_read(&mut self) {
+        if self.resolved_at.is_none() {
+            self.unresolved_reads = true;
+        }
+    }
+
     /// Adds a margin to the pending ones.
     pub(crate) fn push_margin(&mut self, m: f32) {
         self.strut.push(m);
@@ -392,6 +413,7 @@ fn layout_bfc_root_uncached(
         strut: Strut::default(),
         resolved_at: Some(content_top),
         leading: Strut::default(),
+        unresolved_reads: false,
     };
     let mut children = Vec::new();
     let mut pending = Vec::new();
@@ -636,6 +658,7 @@ fn layout_block_children(
     for &child in &tree.get(id).children {
         let cbox = tree.get(child);
         if cbox.is_absolutely_positioned() {
+            flow.note_unresolved_read();
             pending.push(PendingAbs {
                 box_id: child,
                 static_pos: Point::new(content_x, flow.hypothetical_y()),
@@ -648,6 +671,7 @@ fn layout_block_children(
             continue;
         }
         if cbox.is_float() {
+            flow.note_unresolved_read();
             let min_y = flow.hypothetical_y();
             let (frag, mut pend) = layout_float(ctx, child, bfc, min_y, content_x, cb);
             pending.append(&mut pend);
@@ -818,6 +842,7 @@ pub(crate) fn layout_in_flow_block(
             strut: Strut::default(),
             resolved_at: Some(y + border.top + padding.top),
             leading: Strut::default(),
+            unresolved_reads: false,
         }
     } else {
         Flow {
@@ -825,6 +850,7 @@ pub(crate) fn layout_in_flow_block(
             strut: std::mem::take(&mut flow.strut),
             resolved_at: None,
             leading: Strut::default(),
+            unresolved_reads: false,
         }
     };
     let border_x = cb_x + h.margin_left;
@@ -867,6 +893,11 @@ pub(crate) fn layout_in_flow_block(
 
     let (border_top_y, content_h);
     let mut trailing = Strut::default();
+    // The contents read the incoming margins: so did this container while
+    // its own flow is unresolved.
+    if !top_separated && (inner.unresolved_reads || collapse_through) {
+        flow.note_unresolved_read();
+    }
     if collapse_through {
         // Top and bottom margins adjoin (CSS 2 §8.3.1): the box sits where
         // its top border edge would be; all margins carry on.
@@ -958,6 +989,7 @@ pub(crate) fn layout_in_flow_block(
                 mt,
                 mb,
                 top_separated,
+                incoming: (!top_separated && inner.unresolved_reads).then_some(before.strut),
                 leading: inner.leading,
                 trailing,
                 queries: queries.map(|q| q - border_top_y),
@@ -982,6 +1014,13 @@ fn place_kept_block(
     flow: &mut Flow,
     cb_x: f32,
 ) -> Option<(BoxFragment, Vec<PendingAbs>)> {
+    // Laid out after other incoming margins, which its contents read.
+    if let Some(s) = e.incoming {
+        if !s.same(flow.strut) {
+            return None;
+        }
+        flow.note_unresolved_read();
+    }
     if let Some(fb) = bfc.floats.max_bottom() {
         // Still below every float: the block's own clearance and the
         // contents' float queries (as when it was laid out) see none.
