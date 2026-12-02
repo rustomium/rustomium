@@ -200,15 +200,18 @@ pub fn layout_incremental(
     // partial build.
     let mut shadow = (cache.verify() && !partial && !matches!(plan, box_tree::Plan::Full(_)))
         .then(|| tree.clone());
+    // Memos are only of use to a later partial build (while the top layer
+    // has elements there is none).
+    let memos = (cache.partial_builds() || cache.verify()) && dom.top_layer().is_empty();
     let update = |tree: &mut BoxTree, plan: &box_tree::Plan| {
         let t = std::time::Instant::now();
         tree.begin_pass();
         let root = match plan {
             box_tree::Plan::Unchanged => tree.root(),
             box_tree::Plan::Partial(dirty) => {
-                tree.build_into(dom, document, styles, hook, Some(dirty))
+                tree.build_into(dom, document, styles, hook, Some(dirty), true)
             }
-            box_tree::Plan::Full(_) => tree.build_into(dom, document, styles, hook, None),
+            box_tree::Plan::Full(_) => tree.build_into(dom, document, styles, hook, None, memos),
         };
         let counts = (tree.built(), tree.memo_counts());
         let build = t.elapsed();

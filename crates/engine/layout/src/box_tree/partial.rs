@@ -30,8 +30,8 @@
 //! change of a shadow host, of its light children or of the child lists of
 //! its shadow tree rebuilds everything below the host.
 //!
-//! Everything else is a full build: no previous tree, another document or
-//! root element, a DOM change log that does not reach back (the top layer
+//! Everything else is a full build: no previous tree or one built without
+//! memos, another document or root element, a DOM change log that does not reach back (the top layer
 //! and other unlogged changes reset it), a non-empty top layer, and
 //! whatever the embedder reports with `LayoutCache::rebuild_box_tree`
 //! (frames, images, the viewport).
@@ -311,6 +311,9 @@ impl BoxTree {
         }
         if self.rebuild {
             return Plan::Full("requested");
+        }
+        if !self.has_memos {
+            return Plan::Full("no memos");
         }
         let root = root_element_of(dom, document);
         if self.document != Some(document) || self.root_element != root {

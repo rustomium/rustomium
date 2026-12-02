@@ -378,6 +378,8 @@ pub struct BoxTree {
     memo_hits: usize,
     /// Number of memos after the last full build.
     memo_floor: usize,
+    /// The last full build left memos.
+    has_memos: bool,
     /// The embedder asked for a full build.
     rebuild: bool,
     /// What the tree was built from: the document, its root element, the
@@ -413,7 +415,7 @@ impl BoxTree {
             slots: Vec::with_capacity(capacity),
             ..BoxTree::default()
         };
-        tree.root = tree.build_into(dom, document, styles, intrinsic, None);
+        tree.root = tree.build_into(dom, document, styles, intrinsic, None, false);
         tree
     }
 
@@ -421,7 +423,8 @@ impl BoxTree {
     /// element's box, without making it the tree's root: the caller
     /// reconciles it with the current one (see the `incremental` module).
     /// With `dirty` (see [`BoxTree::plan`]), only the boxes of those
-    /// elements are built: the others keep theirs.
+    /// elements are built: the others keep theirs. A full build leaves
+    /// memos for later partial builds if `memos` is set.
     pub(crate) fn build_into(
         &mut self,
         dom: &Dom,
@@ -429,10 +432,13 @@ impl BoxTree {
         styles: &dyn StyleLookup,
         intrinsic: Option<&dyn IntrinsicSizes>,
         dirty: Option<&Dirty>,
+        memos: bool,
     ) -> Option<BoxId> {
         if dirty.is_none() {
             self.clear_memos();
+            self.has_memos = memos && self.pass > 0;
         }
+        let memos = self.has_memos;
         let root_element = root_element_of(dom, document);
         let mut builder = Builder {
             dom,
@@ -441,6 +447,7 @@ impl BoxTree {
             tree: self,
             no_decor: Arc::from([]),
             dirty,
+            memos,
             root_element,
             forced: 0,
             volatile: false,
@@ -961,6 +968,8 @@ struct Builder<'a> {
     no_decor: Arc<[TextDecoration]>,
     /// A partial build: the elements to build (see the `partial` module).
     dirty: Option<&'a Dirty>,
+    /// Memos are recorded.
+    memos: bool,
     root_element: Option<NodeId>,
     /// Number of shadow hosts being built below which no memo is used.
     forced: u32,
@@ -1422,7 +1431,7 @@ impl Builder<'_> {
         markers: &mut Vec<BoxId>,
         counter: &mut ListCounter,
     ) -> Items {
-        if self.tree.pass == 0 {
+        if !self.memos {
             return self.build_element(node, depth, parent_decor, markers, counter);
         }
         let offered = !markers.is_empty();
