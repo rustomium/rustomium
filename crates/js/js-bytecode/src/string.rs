@@ -155,13 +155,20 @@ impl JsStr {
         if units.len() <= INLINE_LEN {
             let mut a = [0u16; INLINE_LEN];
             a[..units.len()].copy_from_slice(units);
-            return JsStr(Rc::new(Inner {
-                len: Cell::new(len32(units.len())),
-                gc: Cell::new(0),
-                data: Data::Inline(a),
-            }));
+            return JsStr::inline(&a, units.len());
         }
         JsStr::heap(units.into())
+    }
+
+    /// A string of the first `len` (at most [`INLINE_LEN`]) units of `a`,
+    /// stored in its header.
+    #[inline]
+    fn inline(a: &[u16; INLINE_LEN], len: usize) -> JsStr {
+        JsStr(Rc::new(Inner {
+            len: Cell::new(len32(len)),
+            gc: Cell::new(0),
+            data: Data::Inline(*a),
+        }))
     }
 
     fn heap(units: Box<[u16]>) -> JsStr {
@@ -365,6 +372,15 @@ impl JsStr {
             return other.clone();
         }
         let len = self.len() + other.len();
+        if len <= INLINE_LEN {
+            // Short results go straight into the header: no buffer to
+            // allocate and free again.
+            let (a, b) = (self.units(), other.units());
+            let mut u = [0u16; INLINE_LEN];
+            u[..a.len()].copy_from_slice(a);
+            u[a.len()..len].copy_from_slice(b);
+            return JsStr::inline(&u, len);
+        }
         if len < MIN_ROPE_LEN {
             let mut v = Vec::with_capacity(len);
             v.extend_from_slice(self.units());
