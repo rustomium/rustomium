@@ -53,6 +53,18 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- Pages that create and discard iframes no longer keep the discarded
+  documents' script heaps: a frame whose scripts defined custom elements
+  kept its whole realm (global object, prototypes, the frameworks' code and
+  data) alive for the rest of the page's life through the definitions'
+  registry, as did an element with `attachInternals()` (with its document)
+  and a `fetch()`, `XMLHttpRequest` or event stream that was still open when
+  the frame went away (until it was answered, if ever). Over a Speedometer
+  3.1 run the live script heap grew 17-fold (39,000 to 683,000 cells, every
+  later full collection tracing all of it); it now returns to 22,000 to
+  31,000 cells between suites and never exceeds 100,000.
+  A discarded window's `customElements` keeps answering with the same
+  object.
 - A frame's `load` events (its window's, then the frame element's) wait for
   the frame document's stylesheets and images, as in browsers; they fired
   right after its `DOMContentLoaded`, before any of them was requested.

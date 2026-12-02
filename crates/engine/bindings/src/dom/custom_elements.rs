@@ -59,8 +59,10 @@ const FORM_CALLBACKS: [&str; 4] = [
 /// A custom element definition.
 #[derive(Debug)]
 pub struct Definition {
-    /// The registry (a `CustomElementRegistry` object) it belongs to.
-    pub registry: ObjRef,
+    /// The registry (a `CustomElementRegistry` object) it belongs to;
+    /// `None` once its window was discarded (the definition then matches
+    /// nothing and holds no JS value: see [`discard_registry`]).
+    pub registry: Option<ObjRef>,
     /// Name.
     pub name: String,
     /// Local name (`extends` for customized built-ins).
@@ -98,7 +100,10 @@ enum Reaction {
 pub struct CeState {
     /// All definitions (index = definition id).
     pub defs: Vec<Definition>,
-    /// `CustomElementRegistry` objects of windows: (global, registry).
+    /// `CustomElementRegistry` objects of the page's windows: (global,
+    /// registry). A discarded window's entry is removed; its registry
+    /// object lives on in the window's [`REGISTRY_SLOT`] while scripts can
+    /// still reach the window.
     registries: Vec<(ObjRef, ObjRef)>,
     /// Registries whose "element definition is running" flag is set.
     defining: Vec<ObjRef>,
@@ -112,8 +117,10 @@ pub struct CeState {
     backup: Vec<NodeId>,
     /// A microtask to process the backup queue is queued.
     backup_queued: bool,
-    /// Elements whose `attachInternals()` was called.
-    internals: HashMap<NodeId, ObjRef>,
+    /// Elements whose `attachInternals()` was called (not a root: the
+    /// `ElementInternals` object keeps its element alive, not the other
+    /// way round; ids of freed nodes are dropped as the set grows).
+    internals: std::collections::HashSet<NodeId>,
     /// Slots with a pending `slotchange` ("signal slots").
     pub(crate) signal_slots: Vec<NodeId>,
     /// A microtask to fire `slotchange` events is queued.
@@ -132,7 +139,10 @@ pub(crate) fn discard_registry(env: &Env, global: ObjRef) {
     let (_, registry) = st.registries.remove(i);
     st.when_defined.retain(|(r, ..)| *r != registry);
     st.defining.retain(|r| *r != registry);
-    for d in st.defs.iter_mut().filter(|d| d.registry == registry) {
+    for d in st.defs.iter_mut().filter(|d| d.registry == Some(registry)) {
+        // Not a root any more: the registry object inherits from the
+        // window's `Object.prototype`, which would keep the whole realm.
+        d.registry = None;
         d.ctor = Value::Undefined;
         d.proto = Value::Undefined;
         d.callbacks = Default::default();
@@ -147,7 +157,9 @@ pub fn trace_roots(env: &Env, marker: &mut GcMarker<'_>) {
         return;
     };
     for d in &st.defs {
-        marker.mark_object(d.registry);
+        if let Some(r) = d.registry {
+            marker.mark_object(r);
+        }
         marker.mark(&d.ctor);
         marker.mark(&d.proto);
         for c in d.callbacks.iter().chain(&d.form_callbacks) {
@@ -179,10 +191,6 @@ pub fn trace_roots(env: &Env, marker: &mut GcMarker<'_>) {
     }
     for n in st.stack.iter().flatten().chain(&st.backup) {
         marker.external(n.to_bits());
-    }
-    for (n, o) in &st.internals {
-        marker.external(n.to_bits());
-        marker.mark_object(*o);
     }
     for n in &st.signal_slots {
         marker.external(n.to_bits());
@@ -224,24 +232,52 @@ fn new_registry_object(vm: &mut Vm, proto: ObjRef) -> ObjRef {
 /// `window.customElements` of the window whose global is `global`.
 pub fn registry_for_global(vm: &mut Vm, global: ObjRef) -> ObjRef {
     let env = env(vm);
-    if let Some(&(_, r)) = env
-        .custom
+    // The window holds its registry, so a discarded window (no longer in
+    // `registries`) keeps answering with the same object without the page
+    // holding on to either.
+    let window = crate::frames::window_for_global(&env, global);
+    let r = match vm
+        .host_data(global)
+        .and_then(|h| h.slots.get(REGISTRY_SLOT).cloned())
+    {
+        Some(Value::Object(r)) => r,
+        _ => {
+            let saved = vm.realm;
+            if let Some(w) = &window {
+                vm.realm = w.realm;
+            }
+            let proto = rt::interface_proto(vm, &CUSTOM_ELEMENT_REGISTRY_SPEC);
+            let r = new_registry_object(vm, proto);
+            vm.realm = saved;
+            if let Some(h) = vm.host_data_mut(global) {
+                while h.slots.len() <= REGISTRY_SLOT {
+                    h.slots.push(Value::Undefined);
+                }
+                h.slots[REGISTRY_SLOT] = Value::Object(r);
+            }
+            r
+        }
+    };
+    if window.is_some() {
+        let mut st = env.custom.borrow_mut();
+        if !st.registries.iter().any(|(g, _)| *g == global) {
+            st.registries.push((global, r));
+        }
+    }
+    r
+}
+
+/// Host slot of a `Window` that holds its `CustomElementRegistry`.
+pub(crate) const REGISTRY_SLOT: usize = 5;
+
+/// Whether `registry` belongs to a window of the page (not to a discarded
+/// one).
+fn registry_in_use(env: &Env, registry: ObjRef) -> bool {
+    env.custom
         .borrow()
         .registries
         .iter()
-        .find(|(g, _)| *g == global)
-    {
-        return r;
-    }
-    let saved = vm.realm;
-    if let Some(w) = crate::frames::window_for_global(&env, global) {
-        vm.realm = w.realm;
-    }
-    let proto = rt::interface_proto(vm, &CUSTOM_ELEMENT_REGISTRY_SPEC);
-    let r = new_registry_object(vm, proto);
-    vm.realm = saved;
-    env.custom.borrow_mut().registries.push((global, r));
-    r
+        .any(|(_, r)| *r == registry)
 }
 
 /// The registry used for elements of `doc` (its window's), if any.
@@ -277,7 +313,7 @@ pub fn lookup_definition(
     st.defs
         .iter()
         .position(|d| {
-            d.registry == registry
+            d.registry == Some(registry)
                 && d.local_name == local
                 && (d.name == local || is.is_some_and(|i| i == d.name))
         })
@@ -691,7 +727,7 @@ pub fn html_constructor(
         .borrow()
         .defs
         .iter()
-        .position(|d| d.registry == registry && same_object(&d.ctor, &Value::Object(nt)))
+        .position(|d| d.registry == Some(registry) && same_object(&d.ctor, &Value::Object(nt)))
         .map(|i| i as u32);
     let Some(def) = def else {
         return Err(
@@ -989,9 +1025,19 @@ impl CustomElementRegistryMethods for Imp {
             ));
         }
         let env = env(vm);
+        // A discarded window's registry (its document has no browsing
+        // context, so nothing could be upgraded) records nothing: the
+        // page's definitions are roots.
+        if !registry_in_use(&env, this) {
+            return Ok(());
+        }
         {
             let st = env.custom.borrow();
-            if st.defs.iter().any(|d| d.registry == this && d.name == name) {
+            if st
+                .defs
+                .iter()
+                .any(|d| d.registry == Some(this) && d.name == name)
+            {
                 drop(st);
                 return Err(rt::dom_exception(
                     vm,
@@ -1002,7 +1048,7 @@ impl CustomElementRegistryMethods for Imp {
             if st
                 .defs
                 .iter()
-                .any(|d| d.registry == this && same_object(&d.ctor, &constructor))
+                .any(|d| d.registry == Some(this) && same_object(&d.ctor, &constructor))
             {
                 drop(st);
                 return Err(rt::dom_exception(
@@ -1084,7 +1130,7 @@ impl CustomElementRegistryMethods for Imp {
         let def = {
             let mut st = env.custom.borrow_mut();
             st.defs.push(Definition {
-                registry: this,
+                registry: Some(this),
                 name: name.clone(),
                 local_name: local.clone(),
                 ctor: constructor.clone(),
@@ -1160,7 +1206,7 @@ impl CustomElementRegistryMethods for Imp {
             .borrow()
             .defs
             .iter()
-            .find(|d| d.registry == this && d.name == name)
+            .find(|d| d.registry == Some(this) && d.name == name)
             .map(|d| d.ctor.clone());
         Ok(match c {
             Some(c) => unions::CustomElementConstructorOrUndefined::CustomElementConstructor(c),
@@ -1174,7 +1220,7 @@ impl CustomElementRegistryMethods for Imp {
             .borrow()
             .defs
             .iter()
-            .find(|d| d.registry == this && same_object(&d.ctor, &constructor))
+            .find(|d| d.registry == Some(this) && same_object(&d.ctor, &constructor))
             .map(|d| d.name.clone()))
     }
 
@@ -1195,7 +1241,7 @@ impl CustomElementRegistryMethods for Imp {
             if let Some(d) = st
                 .defs
                 .iter()
-                .find(|d| d.registry == this && d.name == name)
+                .find(|d| d.registry == Some(this) && d.name == name)
             {
                 Err(d.ctor.clone())
             } else {
@@ -1213,6 +1259,8 @@ impl CustomElementRegistryMethods for Imp {
                 Ok(p)
             }
             Ok(Some(p)) => Ok(p),
+            // Never defined in a discarded window (see `define`).
+            Ok(None) if !registry_in_use(&env, this) => Ok(vm.new_intrinsic_capability().0),
             Ok(None) => {
                 let (p, resolve, _) = vm.new_intrinsic_capability();
                 env.custom
@@ -1289,7 +1337,7 @@ pub fn attach_internals(vm: &mut Vm, el: NodeId) -> JsResult<ObjRef> {
             drop(st);
             return not_supported(vm, "ElementInternals is disabled by disabledFeatures.");
         }
-        if st.internals.contains_key(&el) {
+        if st.internals.contains(&el) {
             drop(st);
             return not_supported(
                 vm,
@@ -1301,7 +1349,14 @@ pub fn attach_internals(vm: &mut Vm, el: NodeId) -> JsResult<ObjRef> {
     let mut hd = HostData::new(&ELEMENT_INTERNALS_CLASS);
     hd.payload = Some(Box::new(InternalsData { target: el }));
     let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)));
-    env.custom.borrow_mut().internals.insert(el, o);
+    {
+        let mut st = env.custom.borrow_mut();
+        st.internals.insert(el);
+        if st.internals.len() >= 256 && st.internals.len().is_power_of_two() {
+            let dom = env.dom.borrow();
+            st.internals.retain(|n| dom.contains(*n));
+        }
+    }
     Ok(o)
 }
 

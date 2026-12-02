@@ -59,7 +59,7 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     let proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);
     hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));
-    hd.slots = vec![Value::Undefined; 5];
+    hd.slots = vec![Value::Undefined; 6];
     let obj = vm.obj_mut(global);
     obj.proto = Some(proto);
     obj.kind = ObjectKind::Host(Box::new(hd));
@@ -716,22 +716,36 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
                 st.focused = None;
             }
         }
-        std::mem::take(&mut st.animation_frame_callbacks)
+        (
+            std::mem::take(&mut st.animation_frame_callbacks),
+            std::mem::take(&mut st.net_callbacks),
+        )
+    };
+    let (callbacks, net_callbacks) = callbacks;
+    let mut theirs = |cb: &Value| {
+        cb.as_object()
+            .is_some_and(|o| vm.get_function_realm(o).is_ok_and(|r| r == realm))
     };
     // Animation frame callbacks belong to the document of their realm.
-    let mut keep = Vec::with_capacity(callbacks.len());
-    for (id, cb) in callbacks {
-        let theirs = cb
-            .as_object()
-            .is_some_and(|o| vm.get_function_realm(o).is_ok_and(|r| r == realm));
-        if !theirs {
-            keep.push((id, cb));
-        }
-    }
+    let mut keep: Vec<(u32, Value)> = callbacks
+        .into_iter()
+        .filter(|(_, cb)| !theirs(cb))
+        .collect();
+    // "Abort the document's fetch group": the responses of the requests
+    // its scripts started (`fetch()`, XHR, event sources, also the answers
+    // to its requests to the browser) are dropped when they arrive. Until
+    // then, which is never for a stream that stays open, the callbacks
+    // would keep the window's realm alive.
+    let mut keep_net: Vec<(u64, Value)> = net_callbacks
+        .into_iter()
+        .filter(|(_, cb)| !theirs(cb))
+        .collect();
     {
         let mut st = env.state.borrow_mut();
         keep.append(&mut st.animation_frame_callbacks);
         st.animation_frame_callbacks = keep;
+        keep_net.append(&mut st.net_callbacks);
+        st.net_callbacks = keep_net;
     }
     crate::dom::custom_elements::discard_registry(&env, w.global);
     crate::media::discard_realm(&env, realm);
