@@ -63,6 +63,17 @@ fn handle(mut stream: TcpStream) {
             std::thread::sleep(Duration::from_millis(LATE_MS));
             respond(&mut stream, "200 OK", "text/css", css);
         }
+        // A frame document whose stylesheets resolve against its `<base>`
+        // (twice the same URL: the discovery resolves it once).
+        "/frame-based" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html",
+            "<!doctype html><html><head><base href=/sub/><link rel=stylesheet href=ok.css>\
+             <link rel=stylesheet href=ok.css></head><body style=\"margin:0\">\
+             <div id=d style=\"width:100px;height:100px;background:blue\"></div></body></html>",
+        ),
+        "/sub/ok.css" => respond(&mut stream, "200 OK", "text/css", css),
         p if p.starts_with("/frame-") => {
             let sheet = &p["/frame-".len()..];
             respond(&mut stream, "200 OK", "text/html", &frame_doc(sheet));
@@ -209,4 +220,10 @@ fn the_page_waits_for_its_own_stylesheet_as_before() {
         at >= Duration::from_millis(TIMEOUT_MS - 200),
         "painted before the timeout: {seen:?}"
     );
+}
+
+#[test]
+fn a_frame_resolves_its_stylesheets_against_its_own_base() {
+    let seen = colours("based", Duration::from_millis(2000));
+    assert!(first(&seen, GREEN).is_some(), "not restyled: {seen:?}");
 }

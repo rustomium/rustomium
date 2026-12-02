@@ -1444,6 +1444,7 @@ impl Document {
         let mut gone_docs: Vec<NodeId> = Vec::new();
         let mut gone_nodes: Vec<NodeId> = Vec::new();
         let mut live_docs = None;
+        let mut frame_urls = FrameUrls::default();
         {
             let Some((dom, document)) = self.dom() else {
                 return Vec::new();
@@ -1519,9 +1520,9 @@ impl Document {
                             let mut href = href.trim().to_owned();
                             // Frame documents resolve against their own base.
                             if dom.node_document(n) != document
-                                && let Ok(u) = self.base_of(dom, n).join(&href)
+                                && let Some(u) = self.resolve_in_frame(dom, n, &href, &mut frame_urls)
                             {
-                                href = u.href();
+                                href = u;
                             }
                             if previous != Some(&href) {
                                 let blocking = e
@@ -1554,9 +1555,10 @@ impl Document {
                         let selected = select_image(dom, n, &media).map(|mut sel| {
                             // Frame documents resolve against their own base.
                             if dom.node_document(n) != document
-                                && let Ok(u) = self.base_of(dom, n).join(sel.url.trim())
+                                && let Some(u) =
+                                    self.resolve_in_frame(dom, n, sel.url.trim(), &mut frame_urls)
                             {
-                                sel.url = u.href();
+                                sel.url = u;
                             }
                             sel
                         });
@@ -1586,9 +1588,9 @@ impl Document {
                         {
                             let mut url = poster.to_owned();
                             if dom.node_document(n) != document
-                                && let Ok(u) = self.base_of(dom, n).join(&url)
+                                && let Some(u) = self.resolve_in_frame(dom, n, &url, &mut frame_urls)
                             {
-                                url = u.href();
+                                url = u;
                             }
                             if previous != Some(&url) {
                                 seen_now.push((n, url.clone()));
@@ -1627,9 +1629,10 @@ impl Document {
                 let selected = select_image(dom, n, &media).map(|mut sel| {
                     // Frame documents resolve against their own base.
                     if owner != document
-                        && let Ok(u) = self.base_of(dom, n).join(sel.url.trim())
+                        && let Some(u) =
+                            self.resolve_in_frame(dom, n, sel.url.trim(), &mut frame_urls)
                     {
-                        sel.url = u.href();
+                        sel.url = u;
                     }
                     sel
                 });
@@ -2524,6 +2527,32 @@ impl Document {
     }
 
     /// The base URL of the document containing `node`.
+    /// `raw` resolved against the base URL of `node`'s (frame) document,
+    /// through `cache`: a discovery pass finds each frame document's base
+    /// once, not once per element (that walked the document for `<base>`
+    /// per image: quadratic, and every frame of an animation that changes
+    /// the DOM is discovered), and resolves each distinct URL once.
+    fn resolve_in_frame(
+        &self,
+        dom: &Dom,
+        node: NodeId,
+        raw: &str,
+        cache: &mut FrameUrls,
+    ) -> Option<String> {
+        let doc = dom.node_document(node);
+        let urls = cache.resolved.entry(doc).or_default();
+        if let Some(r) = urls.get(raw) {
+            return r.clone();
+        }
+        let base = cache
+            .bases
+            .entry(doc)
+            .or_insert_with(|| self.base_of(dom, node));
+        let r = base.join(raw).ok().map(|u| u.href());
+        urls.insert(raw.to_owned(), r.clone());
+        r
+    }
+
     fn base_of(&self, dom: &Dom, node: NodeId) -> Url {
         let doc = dom.node_document(node);
         if self.dom().is_some_and(|(_, d)| d == doc) {
@@ -2765,4 +2794,12 @@ fn select_image(dom: &Dom, img: NodeId, media: &MediaContext) -> Option<srcset::
             srcset::parse_sizes(s, media)
         });
     srcset::select(&candidates, dom.get_attribute(img, "src"), dpr, size)
+}
+
+/// Frame documents' base URLs and resolved URLs during one discovery
+/// pass (see [`Document::resolve_in_frame`]).
+#[derive(Default)]
+struct FrameUrls {
+    bases: HashMap<NodeId, Url>,
+    resolved: HashMap<NodeId, HashMap<String, Option<String>>>,
 }
