@@ -66,8 +66,32 @@ pub fn first_difference(a: &FragmentTree, b: &FragmentTree, dom: &Dom) -> Option
     if a.canvas_background != b.canvas_background {
         return Some("canvas background".into());
     }
-    if a.legend_gaps != b.legend_gaps {
-        return Some("legend gaps".into());
+    // (Within rounding, like the geometry: a gap derives from positions
+    // that another order of additions rounds differently.)
+    let same_gap = |g: &crate::fragment::LegendGap, h: Option<&crate::fragment::LegendGap>| {
+        h.is_some_and(|h| {
+            close(g.border_offset, h.border_offset) && close(g.x0, h.x0) && close(g.x1, h.x1)
+        })
+    };
+    if a.legend_gaps.len() != b.legend_gaps.len()
+        || a.legend_gaps
+            .iter()
+            .any(|(n, g)| !same_gap(g, b.legend_gaps.get(n)))
+    {
+        let mut nodes: Vec<String> = a
+            .legend_gaps
+            .iter()
+            .filter(|(n, g)| !same_gap(g, b.legend_gaps.get(n)))
+            .map(|(n, g)| format!("{n:?} {g:?} vs {:?}", b.legend_gaps.get(n)))
+            .chain(
+                b.legend_gaps
+                    .iter()
+                    .filter(|(n, _)| !a.legend_gaps.contains_key(n))
+                    .map(|(n, g)| format!("{n:?} none vs {g:?}")),
+            )
+            .collect();
+        nodes.sort();
+        return Some(format!("legend gaps: {}", nodes.join("; ")));
     }
     if a.top_layer != b.top_layer {
         return Some("top layer".into());
