@@ -145,6 +145,19 @@ fn inner_html_churn_needs_no_full_collection() {
     assert!(full <= 2, "{full} full collections");
     assert!(after.minor - before.minor >= 30);
     // The arena does not creep: a DOM collection leaves one rendering.
+    // Whether the last frames left a rendering promoted depends on where
+    // the engine's own minor collections fell (the nursery follows the
+    // live heap; a promoted rendering waits for a full collection, see
+    // `nodes_with_old_wrappers_fall_back_to_full_collections`). So the
+    // check starts from a full collection and runs a frame of churn with
+    // no engine collection inside it: the DOM collection after it must
+    // free the three renderings the frame replaced.
+    p.collect_garbage();
+    p.runtime().vm_mut().set_gc_nursery(Some(1 << 20));
+    let minor = p.gc_counts().minor;
+    p.run_animation_frame(120.0 * 16.0);
+    assert_eq!(p.gc_counts().minor, minor, "no collection inside the frame");
+    assert!(live(&p) > 20_000, "{} live nodes before", live(&p));
     p.collect_dom_garbage();
     assert!(live(&p) < 7000, "{} live nodes", live(&p));
 }
