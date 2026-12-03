@@ -60,12 +60,13 @@ const MIN_ITEMS: usize = 16;
 
 /// Display items of stacking contexts kept between paints of one document
 /// (see the module documentation).
-#[derive(Default)]
 pub struct PaintCache {
     entries: HashMap<ContextKey, Entry, std::hash::BuildHasherDefault<rustomium_dom::NodeIdHasher>>,
     /// The paint being made (entries not used in it are dropped after it).
     generation: u64,
     stats: PaintCacheStats,
+    /// Contexts painting fewer items are not kept.
+    min_items: usize,
 }
 
 impl std::fmt::Debug for PaintCache {
@@ -295,10 +296,30 @@ fn same_content(old: &BoxFragment, new: &BoxFragment) -> bool {
         && same_content_style(&old.style, &new.style)
 }
 
+impl Default for PaintCache {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            generation: 0,
+            stats: PaintCacheStats::default(),
+            min_items: MIN_ITEMS,
+        }
+    }
+}
+
 impl PaintCache {
     /// An empty cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A cache that keeps small contexts too (checks of the cache: reuse
+    /// does not depend on size, and most contexts are small).
+    pub fn keeping_small_contexts() -> Self {
+        Self {
+            min_items: 0,
+            ..Self::default()
+        }
     }
 
     /// The counters so far.
@@ -395,7 +416,7 @@ impl PaintCache {
             self.entries.remove(&key);
             return;
         };
-        let resting = misses >= MAX_MISSES || items.len() < MIN_ITEMS;
+        let resting = misses >= MAX_MISSES || items.len() < self.min_items;
         if resting {
             self.stats.not_kept += 1;
         } else {

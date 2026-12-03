@@ -67,7 +67,7 @@ pub(crate) fn check_paint(
     tree: &rustomium_layout::FragmentTree,
     options: rustomium_paint::PaintOptions<'_>,
 ) {
-    let mut cache = rustomium_paint::PaintCache::new();
+    let mut cache = rustomium_paint::PaintCache::keeping_small_contexts();
     let mut found = None;
     for pass in ["kept", "reused"] {
         if let Some(d) = rustomium_paint::verify_cached(tree, options, &mut cache) {
