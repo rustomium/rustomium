@@ -159,14 +159,29 @@ pub(crate) fn summarize(suite: &str) -> usize {
     );
     if paint_enabled() {
         paint.2.sort();
+        let path = crate::suites::workspace_root()
+            .join("target")
+            .join(format!("{suite}-verify-paint.txt"));
+        let text: String = paint
+            .2
+            .iter()
+            .map(|(id, d)| {
+                format!(
+                    "{id}: {d}
+"
+                )
+            })
+            .collect();
+        let _ = std::fs::write(&path, text);
         for (id, d) in paint.2.iter().take(50) {
             eprintln!("verify-paint: {id}: {d}");
         }
         eprintln!(
-            "verify-paint: {} documents painted with kept stacking contexts, {} contexts reused; {} documents with mismatches",
+            "verify-paint: {} documents painted with kept stacking contexts, {} contexts reused; {} documents with mismatches (details: {})",
             paint.0,
             paint.1,
-            paint.2.len()
+            paint.2.len(),
+            path.display()
         );
     }
     found.len() + paint.2.len()

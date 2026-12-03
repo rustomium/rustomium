@@ -255,7 +255,8 @@ pub fn verify_cached(
 }
 
 /// Where two display lists first differ, described (`None`: they are
-/// the same).
+/// the same). Images compare by their pixels (providers may decode or
+/// rasterize an image anew for each paint).
 pub fn first_difference(a: &DisplayList, b: &DisplayList) -> Option<String> {
     if a == b {
         return None;
@@ -264,8 +265,11 @@ pub fn first_difference(a: &DisplayList, b: &DisplayList) -> Option<String> {
     let i = x
         .iter()
         .zip(y)
-        .position(|(p, q)| p != q)
+        .position(|(p, q)| !same_item(p, q))
         .unwrap_or(x.len().min(y.len()));
+    if i == x.len() && x.len() == y.len() {
+        return None;
+    }
     let cut = |v: Option<&rustomium_gfx::DisplayItem>| {
         let mut s = format!("{v:?}");
         if s.len() > 200 {
@@ -285,6 +289,48 @@ pub fn first_difference(a: &DisplayList, b: &DisplayList) -> Option<String> {
         cut(x.get(i)),
         cut(y.get(i))
     ))
+}
+
+/// Whether two display items draw the same (see [`first_difference`]).
+fn same_item(a: &rustomium_gfx::DisplayItem, b: &rustomium_gfx::DisplayItem) -> bool {
+    use rustomium_gfx::DisplayItem as D;
+    if a == b {
+        return true;
+    }
+    let same_pixels = |i: &Image, j: &Image| {
+        i.width() == j.width()
+            && i.height() == j.height()
+            && i.is_premultiplied() == j.is_premultiplied()
+            && i.straight_rgba() == j.straight_rgba()
+    };
+    match (a, b) {
+        (D::Image { image: i, dest: d }, D::Image { image: j, dest: e }) => {
+            d == e && same_pixels(i, j)
+        }
+        (
+            D::TiledImage {
+                image: i,
+                tile: t,
+                area: r,
+                smoothing: s,
+            },
+            D::TiledImage {
+                image: j,
+                tile: u,
+                area: q,
+                smoothing: z,
+            },
+        ) => t == u && r == q && s == z && same_pixels(i, j),
+        (D::List(p), D::List(q)) => {
+            p.len() == q.len()
+                && p.items()
+                    .iter()
+                    .zip(q.items())
+                    .all(|(m, n)| same_item(m, n))
+        }
+        // (NaN in a transform is not equal to itself.)
+        _ => format!("{a:?}") == format!("{b:?}"),
+    }
 }
 
 fn paint_inner(
