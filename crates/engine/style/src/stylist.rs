@@ -3193,7 +3193,21 @@ impl Stylist {
         let mut alone_by_kind = [0usize; 4];
         let mut last_kind: Option<usize> = None;
         let mut last_len = 0usize;
-        for &(_, change) in changes {
+        // Elements whose only changes are of their `style` attribute, which
+        // no selector reads (it changed no feature): restyled from what they
+        // matched before (see `Prune::inline`), with how often their own
+        // changes restyle them alone; `None`: other changes too.
+        let inline_ok = env.rule_changes.is_none();
+        let mut inline: crate::fxhash::FxHashMap<NodeId, Option<usize>> = Default::default();
+        for &(version, change) in changes {
+            let style_only = inline_ok
+                && matches!(change, DomChange::Data(_))
+                && dom.is_style_attribute_change(version);
+            if let DomChange::Data(n) = change
+                && !style_only
+            {
+                inline.insert(n, None);
+            }
             if tracing {
                 sources.push((roots.len(), Some(change), "change"));
                 if let Some(k) = last_kind {
@@ -3437,6 +3451,11 @@ impl Stylist {
                                 }
                                 Some(i) => {
                                     soft.push(n);
+                                    let entry = inline.entry(n).or_insert(Some(0));
+                                    match (&i, &mut *entry) {
+                                        (None, Some(c)) if style_only => *c += 1,
+                                        _ => *entry = None,
+                                    }
                                     if let Some(i) = i {
                                         invalidated += 1;
                                         invalidate(dom, previous, n, &i, &mut roots, &mut soft);
@@ -4261,6 +4280,30 @@ impl Stylist {
                     .join("; ")
             });
         }
+        // (Restyled alone by their own changes only.)
+        let inline: crate::fxhash::FxHashSet<NodeId> = {
+            let mut count: crate::fxhash::FxHashMap<NodeId, usize> = inline
+                .iter()
+                .filter(|(_, c)| c.is_some_and(|c| c > 0))
+                .map(|(&n, _)| (n, 0))
+                .collect();
+            if !count.is_empty() {
+                for n in &soft {
+                    if let Some(c) = count.get_mut(n) {
+                        *c += 1;
+                    }
+                }
+                for n in &roots {
+                    count.remove(n);
+                }
+            }
+            count
+                .into_iter()
+                .filter(|(n, c)| inline.get(n) == Some(&Some(*c)))
+                .map(|(n, _)| n)
+                .collect()
+        };
+        invalidation.arg("inline_only", inline.len());
         drop(invalidation);
         let mut out = self.restyle_roots(
             dom,
@@ -4271,6 +4314,7 @@ impl Stylist {
             has_matches,
             roots,
             soft,
+            inline,
         )?;
         // Positions changed only among the children of these.
         if deps_positions {
@@ -4339,6 +4383,7 @@ impl Stylist {
             has_matches,
             roots,
             Vec::new(),
+            Default::default(),
         )
     }
 
@@ -4435,6 +4480,7 @@ impl Stylist {
         has_matches: Arc<HasMatches>,
         mut roots: Vec<NodeId>,
         alone: Vec<NodeId>,
+        inline: crate::fxhash::FxHashSet<NodeId>,
     ) -> Option<ComputedStyles> {
         let IncrementalEnv {
             root,
@@ -4544,6 +4590,7 @@ impl Stylist {
             full: &full,
             alone: &alone,
             above: &above,
+            inline: &inline,
         };
         // Outermost roots only.
         let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
@@ -4775,6 +4822,10 @@ struct Prune<'a> {
     alone: &'a crate::fxhash::FxHashSet<NodeId>,
     /// The ancestors of all roots.
     above: &'a crate::fxhash::FxHashSet<NodeId>,
+    /// Elements restyled alone whose only change was their `style`
+    /// attribute, which no selector reads: styled from the blocks they
+    /// matched before with the attribute's new blocks.
+    inline: &'a crate::fxhash::FxHashSet<NodeId>,
 }
 
 /// The flags of [`SelectorFeatures`] (of several rule maps together).
@@ -5088,6 +5139,26 @@ fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
     None
 }
 
+/// The cascade key of the `style` attribute's normal declarations.
+const STYLE_ATTRIBUTE: CascadeKey = CascadeKey {
+    level: 2,
+    context: 255,
+    attached: true,
+    layer: u32::MAX,
+    specificity: 0,
+    order: u32::MAX,
+};
+
+/// The cascade key of the `style` attribute's important declarations.
+const STYLE_ATTRIBUTE_IMPORTANT: CascadeKey = CascadeKey {
+    level: 3,
+    context: 0,
+    attached: true,
+    layer: u32::MAX,
+    specificity: 0,
+    order: u32::MAX,
+};
+
 /// Matched blocks by address, importance and priority.
 type BlockKeys = Vec<(usize, bool, CascadeKey)>;
 
@@ -5297,8 +5368,17 @@ impl<'a> Resolver<'a, '_> {
         let dom = self.mctx.dom;
         let initial = Arc::new(ComputedValues::initial());
         let empty_custom: Arc<CustomProperties> = Arc::new(CustomProperties::default());
-        let root_styles =
-            self.style_element(root, &initial, &empty_custom, true, None, 16.0, 19.2, None);
+        let root_styles = self.style_element(
+            root,
+            &initial,
+            &empty_custom,
+            true,
+            None,
+            16.0,
+            19.2,
+            None,
+            false,
+        );
         let root_matched = self.last_matched.take();
         let root_font = root_styles.0.primary.font.size;
         let root_lh = root_styles.0.primary.line_height_px(root_font * 1.2);
@@ -5388,6 +5468,7 @@ impl<'a> Resolver<'a, '_> {
                 ctx_root.0,
                 ctx_root.1,
                 None,
+                false,
             );
             let matched = self.last_matched.take();
             if push(&mut stack, &mut self.filter, child, &styles, custom.clone()) {
@@ -5548,9 +5629,14 @@ impl<'a> Resolver<'a, '_> {
             // (`@container` conditions too: the sizes are those of the last
             // layout, after which the subtrees of the containers whose sizes
             // changed were restyled; the containers are the same, see below.)
-            let reuse = (matches!(visit, Visit::Inherit | Visit::CustomOnly) && self.reuse_matched)
+            // Or only its `style` attribute changed, which no selector
+            // reads (see `Prune::inline`).
+            let new_attr = visit == Visit::Alone && prune.inline.contains(&child);
+            let reuse = ((matches!(visit, Visit::Inherit | Visit::CustomOnly) || new_attr)
+                && self.reuse_matched)
                 .then(|| out.matched_of(child).cloned())
                 .flatten();
+            let new_attr = new_attr && reuse.is_some();
             let is_root = ancestors.is_empty() && child == start;
             // Nothing it matched reads custom properties, and its parent's
             // other values are the same: its values are too.
@@ -5584,6 +5670,7 @@ impl<'a> Resolver<'a, '_> {
                         ctx_root.0,
                         ctx_root.1,
                         reuse,
+                        new_attr,
                     )
                 }
             };
@@ -6368,9 +6455,10 @@ impl<'a> Resolver<'a, '_> {
     }
 
     /// Styles `element`. With `reuse`, from the blocks it matched before
-    /// (its selectors match as before; what it inherits changed) instead
-    /// of matching its selectors. What it matched is left in
-    /// `self.last_matched`.
+    /// (its selectors match as before; what it inherits or its `style`
+    /// attribute changed, with `new_attr`: the attribute's blocks are
+    /// taken anew) instead of matching its selectors. What it matched is
+    /// left in `self.last_matched`.
     #[allow(clippy::too_many_arguments)]
     fn style_element(
         &mut self,
@@ -6382,6 +6470,7 @@ impl<'a> Resolver<'a, '_> {
         root_font: f32,
         root_lh: f32,
         reuse: Option<Arc<MatchedBlocks>>,
+        new_attr: bool,
     ) -> (ElementStyles, Arc<CustomProperties>) {
         let dom = self.mctx.dom;
         self.last_matched = None;
@@ -6448,7 +6537,7 @@ impl<'a> Resolver<'a, '_> {
         let attr_block = e
             .attribute_ns(None, "style")
             .filter(|_| {
-                reuse.is_none()
+                (reuse.is_none() || new_attr)
                     && matches!(
                         e.namespace,
                         Some(Namespace::Html | Namespace::Svg | Namespace::MathMl)
@@ -6471,6 +6560,37 @@ impl<'a> Resolver<'a, '_> {
                     }
                 }
             });
+        // (What it matched before with the new attribute's blocks.)
+        let reuse = match reuse {
+            Some(m) if new_attr => {
+                let mut primary: Vec<OwnedBlock> = m
+                    .primary
+                    .iter()
+                    .filter(|b| b.key != STYLE_ATTRIBUTE && b.key != STYLE_ATTRIBUTE_IMPORTANT)
+                    .cloned()
+                    .collect();
+                if let Some(b) = &attr_block {
+                    primary.push(OwnedBlock {
+                        key: STYLE_ATTRIBUTE,
+                        block: b.clone(),
+                        important: false,
+                    });
+                    if b.has_important() {
+                        primary.push(OwnedBlock {
+                            key: STYLE_ATTRIBUTE_IMPORTANT,
+                            block: b.clone(),
+                            important: true,
+                        });
+                    }
+                }
+                primary.sort_by_key(|b| b.key);
+                Some(Arc::new(MatchedBlocks {
+                    primary: primary.into(),
+                    pseudo: m.pseudo.clone(),
+                }))
+            }
+            r => r,
+        };
         if let Some(m) = &reuse {
             blocks.extend(m.primary.iter().map(OwnedBlock::applicable));
             #[cfg(test)]
@@ -6506,27 +6626,13 @@ impl<'a> Resolver<'a, '_> {
             }
             if let Some(b) = &attr_block {
                 blocks.push(ApplicableBlock {
-                    key: CascadeKey {
-                        level: 2,
-                        context: 255,
-                        attached: true,
-                        layer: u32::MAX,
-                        specificity: 0,
-                        order: u32::MAX,
-                    },
+                    key: STYLE_ATTRIBUTE,
                     block: b,
                     important: false,
                 });
                 if b.has_important() {
                     blocks.push(ApplicableBlock {
-                        key: CascadeKey {
-                            level: 3,
-                            context: 0,
-                            attached: true,
-                            layer: u32::MAX,
-                            specificity: 0,
-                            order: u32::MAX,
-                        },
+                        key: STYLE_ATTRIBUTE_IMPORTANT,
                         block: b,
                         important: true,
                     });

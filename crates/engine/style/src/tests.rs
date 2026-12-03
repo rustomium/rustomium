@@ -4079,3 +4079,73 @@ fn inline_style_blocks_are_the_attribute_parse() {
     );
     assert!(crate::stylesheet::parse_inline_declaration("nope", "1px", false).is_none());
 }
+
+/// Sets the `style` attribute of `el` as the CSSOM does (a change of that
+/// attribute alone), with the CSSOM's parse kept when `typed`.
+fn write_style_attribute(dom: &mut Dom, el: NodeId, text: &str, typed: bool) {
+    if typed {
+        let decls = text
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .map(|(n, v)| {
+                crate::inline_style::InlineDeclaration::new(n.trim().into(), v.trim().into(), false)
+            })
+            .collect();
+        crate::inline_style::InlineStyle::new(decls).store(dom, el);
+    }
+    let text = match crate::inline_style::InlineStyle::of(dom, el) {
+        Some(s) if typed => s.text().to_owned(),
+        _ => text.to_owned(),
+    };
+    let e = dom.style_attribute_mut(el).expect("element");
+    match e.attributes.iter_mut().find(|a| &*a.local_name == "style") {
+        Some(a) => a.value = text,
+        None => e
+            .attributes
+            .push(rustomium_dom::Attribute::new("style", &text)),
+    }
+}
+
+#[test]
+fn style_attribute_changes_restyle_without_matching() {
+    let page = "<style>.a { color: red } .a > span { margin-left: 1px }</style>\
+                <p id=t class=a style='width: 1px'>x<span>y</span></p><p>z</p>";
+    for typed in [false, true] {
+        // The element and the child inheriting from it: both styled from
+        // what they matched before.
+        let (styled, reused) = restyled_by_incremental(page, |dom, d| {
+            let t = by_id(dom, d, "t");
+            write_style_attribute(dom, t, "width: 2px; color: blue", typed);
+        });
+        assert_eq!((styled, reused), (2, 2), "typed {typed}");
+        // Twice in one batch, and removed.
+        let (styled, reused) = restyled_by_incremental(page, |dom, d| {
+            let t = by_id(dom, d, "t");
+            write_style_attribute(dom, t, "color: blue", typed);
+            write_style_attribute(dom, t, "color: green; display: block", typed);
+        });
+        assert_eq!((styled, reused), (2, 2), "typed {typed}");
+    }
+    // Other changes of the element in the batch: matched again.
+    let (_, reused) = restyled_by_incremental(page, |dom, d| {
+        let t = by_id(dom, d, "t");
+        write_style_attribute(dom, t, "color: blue", false);
+        dom.set_attribute(t, "class", "");
+    });
+    assert_eq!(reused, 0);
+    // Set otherwise (generic attribute change): matched again.
+    let (_, reused) = restyled_by_incremental(page, |dom, d| {
+        let t = by_id(dom, d, "t");
+        dom.set_attribute(t, "style", "color: blue");
+    });
+    // (The child only.)
+    assert_eq!(reused, 1);
+    // A selector reads the attribute: matched again.
+    let page = "<style>[style*=blue] > span { color: red } .a { color: green }</style>\
+                <p id=t class=a style='width: 1px'>x<span>y</span></p>";
+    let (styled, reused) = restyled_by_incremental(page, |dom, d| {
+        let t = by_id(dom, d, "t");
+        write_style_attribute(dom, t, "color: blue", true);
+    });
+    assert!(styled == 2 && reused == 0, "{styled} {reused}");
+}

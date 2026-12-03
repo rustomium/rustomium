@@ -63,6 +63,7 @@ fn compound(r: &mut Rng, depth: u32) -> String {
             "[class^=a]",
             "[class*=\"b \"]",
             "[id$=y]",
+            "[style*=red]",
         ]));
     }
     if r.chance(30) {
@@ -215,7 +216,16 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
                 _ => e,
             };
             let v = r.pick(&["--v: 3", "--w: 7px", "--v: 4; --w: 1px", "", "color: red"]);
-            dom.set_attribute(at, "style", v);
+            if r.chance(50) {
+                dom.set_attribute(at, "style", v);
+            } else {
+                // As the CSSOM writes it: a change of the attribute alone.
+                let e = dom.style_attribute_mut(at).expect("element");
+                match e.attributes.iter_mut().find(|a| &*a.local_name == "style") {
+                    Some(a) => a.value = v.to_owned(),
+                    None => e.attributes.push(rustomium_dom::Attribute::new("style", v)),
+                }
+            }
             format!("style={v:?} on {at:?}")
         }
         // An element among the body's children.
