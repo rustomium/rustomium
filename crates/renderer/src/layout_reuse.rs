@@ -139,6 +139,15 @@ fn in_svg_content(dom: &Dom, n: NodeId) -> bool {
     dom.ancestors(n).any(|a| is_svg_root(dom, a))
 }
 
+/// Whether node `n` is a `<select>` or inside one: the widget is measured
+/// from its options' text and attributes whatever their styles (an option's
+/// label is the text of all its descendants, hidden ones included).
+fn in_select(dom: &Dom, n: NodeId) -> bool {
+    std::iter::once(n)
+        .chain(dom.ancestors(n))
+        .any(|a| dom.is_html_element(a, "select"))
+}
+
 /// Whether the node `n`, now inserted under `parent`, adds no boxes.
 fn insertion_invisible(dom: &Dom, styles: &ComputedStyles, n: NodeId, parent: NodeId) -> bool {
     if !dom.contains(n) || dom.parent(n) != Some(parent) {
@@ -202,6 +211,9 @@ pub(crate) fn layout_change(
                 if in_svg_content(dom, n) {
                     continue;
                 }
+                if in_select(dom, n) {
+                    return Some("a change inside a <select>".into());
+                }
                 match dom.data(n) {
                     NodeData::Element(e) => {
                         if unrendered(dom, styles, n) {
@@ -248,6 +260,9 @@ pub(crate) fn layout_change(
                 if is_svg_root(dom, p) || in_svg_content(dom, p) {
                     continue;
                 }
+                if dom.element(p).is_some() && in_select(dom, p) {
+                    return Some(format!("children of <{}> inside a <select>", name(p)));
+                }
                 if dom.element(p).is_none() || !unrendered(dom, styles, p) {
                     // An insertion is logged as `Children(parent)` and then
                     // `Inserted(node)`; anything else is a removal.
@@ -274,6 +289,9 @@ pub(crate) fn layout_change(
                 let Some(p) = dom.parent(n) else { continue };
                 if in_svg_content(dom, n) {
                     continue;
+                }
+                if in_select(dom, p) {
+                    return Some(format!("<{}> inserted inside a <select>", name(n)));
                 }
                 if dom.element(p).is_none() {
                     return Some("a node inserted outside an element".into());
@@ -748,6 +766,34 @@ mod tests {
             let body = dom.parent(a).expect("body");
             let div = element(dom, d, "div");
             dom.append_child(body, div).expect("appended");
+        });
+        assert!(affects);
+    }
+
+    /// A select is measured from its options' text, hidden descendants
+    /// included: a `display: none` element with text inserted into an
+    /// option, an attribute or text change inside a hidden option, all
+    /// relay out. (Fuzz seed 481: a `<dialog>` inserted into an option.)
+    #[test]
+    fn changes_inside_a_select_relay_out() {
+        const SELECT: &str = "<!doctype html><body><select>            <option id=o>one</option><option id=h style=display:none>two</option>            </select></body>";
+        let (affects, _) = check(SELECT, |dom, d| {
+            let o = find(dom, d, "o");
+            let dialog = element(dom, d, "dialog");
+            let t = dom.create_text(d, " longer label");
+            dom.append_child(dialog, t).expect("appended");
+            dom.append_child(o, dialog).expect("appended");
+        });
+        assert!(affects);
+        let (affects, _) = check(SELECT, |dom, d| {
+            let h = find(dom, d, "h");
+            dom.set_attribute(h, "label", "a much longer label");
+        });
+        assert!(affects);
+        let (affects, _) = check(SELECT, |dom, d| {
+            let h = find(dom, d, "h");
+            let t = dom.first_child(h).expect("text");
+            dom.replace_data(t, 0, 3, "a much longer label");
         });
         assert!(affects);
     }

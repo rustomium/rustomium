@@ -488,6 +488,24 @@ fn kept_blocks_pass_their_float_queries_on() {
     p.check("float above the list");
 }
 
+/// The width of a select follows its options' text, also text in hidden
+/// elements inside them: no layout is kept. (Fuzz seed 481.)
+#[test]
+fn selects_follow_hidden_text_in_their_options() {
+    let mut p = Page::new(
+        "<!doctype html><body><p>pick <select><option id=o>one</option>\
+         <option id=h style='display: none'>two</option></select></p></body>",
+    );
+    let o = p.id("o");
+    let dialog = p.element("dialog", "a longer label");
+    p.dom.append_child(o, dialog).expect("append");
+    p.check("hidden text inserted into an option");
+    let h = p.id("h");
+    let t = p.dom.first_child(h).expect("text");
+    p.dom.replace_data(t, 0, 3, "an even longer label");
+    p.check("text of a hidden option");
+}
+
 #[test]
 fn container_size_changes() {
     let mut p = Page::new(
