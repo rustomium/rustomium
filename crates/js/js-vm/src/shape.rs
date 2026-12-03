@@ -1389,6 +1389,92 @@ impl PropertyMap {
         out
     }
 
+    /// Makes the configurable named properties that `pick` selects (by key
+    /// and current attributes) enumerable, keeping their values, kinds, other
+    /// attributes and order. A shaped map stays shaped: its properties are
+    /// added again from the root along the transitions of the new
+    /// attributes (shared by every object rebuilt the same way), where
+    /// changing the attribute of one property at a time turns it into a
+    /// dictionary. Returns whether a property changed.
+    pub(crate) fn make_enumerable(
+        &mut self,
+        shapes: &mut Shapes,
+        pick: impl Fn(&PropertyKey, u8) -> bool,
+    ) -> bool {
+        // Only configurable properties may change their attributes.
+        let change = |k: &PropertyKey, a: u8| {
+            a & (attrs::ENUMERABLE | attrs::CONFIGURABLE) == attrs::CONFIGURABLE && pick(k, a)
+        };
+        let entries = match &mut self.named {
+            Named::Shaped {
+                len,
+                shape,
+                inline,
+                overflow,
+            } => {
+                let props = shapes.props(*shape);
+                if !props.iter().any(|(k, a)| change(k, *a)) {
+                    return false;
+                }
+                let mut entries = Vec::with_capacity(props.len());
+                for (pos, (k, a)) in props.iter().enumerate() {
+                    let (i, _) = shapes.slot_at(*shape, pos as u32);
+                    let slot = if a & attrs::ACCESSOR == 0 {
+                        word(*len, inline, overflow, i).map(RawSlot::Data)
+                    } else {
+                        pair(*len, inline, overflow, i).map(RawSlot::Accessor)
+                    };
+                    let slot = slot.expect("shaped storage has the words of its shape");
+                    let a = if change(k, *a) {
+                        a | attrs::ENUMERABLE
+                    } else {
+                        *a
+                    };
+                    entries.push((k.clone(), a, slot));
+                }
+                entries
+            }
+            Named::Dict(d) => {
+                let mut changed = false;
+                for (k, a, _) in d.entries.iter_mut().flatten() {
+                    if change(k, *a) {
+                        *a |= attrs::ENUMERABLE;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    // As for any change of attributes (see `set_named_raw`).
+                    d.epoch = d.epoch.wrapping_add(1);
+                    d.version.set(0);
+                }
+                return changed;
+            }
+        };
+        self.named = PropertyMap::default().named;
+        for (k, a, slot) in entries {
+            self.set_named_raw(shapes, k, a, slot);
+        }
+        true
+    }
+
+    /// The number of own string keys (named properties not keyed by a
+    /// symbol), without collecting them.
+    pub fn string_key_count(&self, shapes: &Shapes) -> usize {
+        match &self.named {
+            Named::Shaped { shape, .. } => shapes
+                .props(*shape)
+                .iter()
+                .filter(|(k, _)| !k.is_symbol())
+                .count(),
+            Named::Dict(d) => d
+                .entries
+                .iter()
+                .flatten()
+                .filter(|(k, _, _)| !k.is_symbol())
+                .count(),
+        }
+    }
+
     /// Index keys ascending.
     pub fn index_keys(&self) -> Vec<PropertyKey> {
         match &self.elements {

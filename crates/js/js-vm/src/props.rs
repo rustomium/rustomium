@@ -1030,6 +1030,31 @@ impl Vm {
         Ok(self.ordinary_own_keys(o))
     }
 
+    /// The number of own string-keyed named properties of `o` (its own
+    /// property map only, as [`Vm::ordinary_own_keys`] without indices and
+    /// symbols), without collecting the keys.
+    pub fn ordinary_string_key_count(&self, o: ObjRef) -> usize {
+        self.obj(o).props.string_key_count(&self.shapes)
+    }
+
+    /// Makes the own named properties of `o` that `pick` selects (by key
+    /// and attributes; only configurable, non-enumerable ones are offered)
+    /// enumerable,
+    /// in place and in order. Unlike redefining them one at a time, a
+    /// shaped object stays shaped (it is rebuilt along shared transitions),
+    /// so embedders can adjust whole prototypes cheaply (WebIDL members of
+    /// interfaces written as classes are enumerable). Returns whether a
+    /// property changed.
+    pub fn make_enumerable(&mut self, o: ObjRef, pick: impl Fn(&PropertyKey, u8) -> bool) -> bool {
+        if self.proto_pending(o) {
+            self.materialize_proto(o);
+        }
+        match self.heap.get_mut(o.0) {
+            crate::heap::Cell::Object(ob) => ob.props.make_enumerable(&mut self.shapes, pick),
+            crate::heap::Cell::Env(_) => false,
+        }
+    }
+
     /// OrdinaryOwnPropertyKeys (with String exotic indices and Array length).
     pub fn ordinary_own_keys(&self, o: ObjRef) -> Vec<PropertyKey> {
         let obj = self.obj(o);

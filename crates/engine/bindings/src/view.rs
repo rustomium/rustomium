@@ -2095,7 +2095,7 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:prelude".into());
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
-    let before = string_keys(vm, global).count();
+    let before = vm.ordinary_string_key_count(global);
     let f = crate::images::eval(vm, PRELUDE, realm);
     vm.script_path = saved_path;
     match f {
@@ -2141,7 +2141,7 @@ pub(crate) fn run_prelude_module(
     let saved_path = std::mem::replace(&mut vm.script_path, path.into());
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
-    let before = string_keys(vm, global).count();
+    let before = vm.ordinary_string_key_count(global);
     let f = crate::images::eval(vm, source, realm);
     vm.script_path = saved_path;
     let failure = match f {
@@ -2191,28 +2191,13 @@ pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
         let (Some(Value::Object(p)), Some(false)) = (d.value, d.writable) else {
             continue;
         };
-        for k in vm.ordinary_own_keys(p) {
-            let PropertyKey::String(name) = &k else {
-                continue;
-            };
-            let name = name.to_rust_string();
-            if name == "constructor" || name.starts_with('_') {
-                continue;
+        // In one pass, keeping a shaped prototype shaped.
+        vm.make_enumerable(p, |k, _| match k {
+            PropertyKey::String(name) => {
+                !name.eq_str("constructor") && name.units().first() != Some(&u16::from(b'_'))
             }
-            let Some(d) = vm.ordinary_get_own(p, &k) else {
-                continue;
-            };
-            if d.enumerable == Some(false) && d.configurable == Some(true) {
-                vm.ordinary_define_own_property(
-                    p,
-                    k,
-                    PropertyDescriptor {
-                        enumerable: Some(true),
-                        ..PropertyDescriptor::default()
-                    },
-                );
-            }
-        }
+            _ => false,
+        });
     }
 }
 

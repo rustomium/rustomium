@@ -2287,7 +2287,7 @@ pub fn install_forms_prelude(vm: &mut Vm) {
     let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:forms".into());
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
-    let before = crate::view::string_keys(vm, global).count();
+    let before = vm.ordinary_string_key_count(global);
     let f = crate::images::eval(vm, FORMS_PRELUDE, realm);
     vm.script_path = saved_path;
     let failure = match f {
