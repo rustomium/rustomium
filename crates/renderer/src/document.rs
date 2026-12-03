@@ -378,7 +378,9 @@ fn discovery_changes(dom: &Dom, since: (u64, usize)) -> bool {
     };
     let subtree_read = |n: NodeId| !dom.contains(n) || read(n) || dom.descendants(n).any(read);
     changes.iter().any(|&(_, c)| match c {
-        DomChange::Data(n) => !dom.contains(n) || read(n) || in_title(n),
+        DomChange::Data(n) => {
+            !dom.contains(n) || read(n) || (dom.element(n).is_none() && in_title(n))
+        }
         DomChange::Inserted(n) => subtree_read(n) || (dom.contains(n) && in_title(n)),
         DomChange::Removed { node, parent, .. } => {
             subtree_read(node) || (dom.contains(parent) && dom.is_html_element(parent, "title"))

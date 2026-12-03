@@ -2308,6 +2308,9 @@ impl Renderer {
                 .is_some_and(|since| !doc.discovery_needed(since));
         if unchanged {
             self.discovered = Some(seen);
+            // (Nothing discovery reads changed up to here: the next check
+            // reads the log from here, not from the last walk.)
+            self.discovered_dom = doc.discovery_state();
         } else if self.discovered != Some(seen) || lazy {
             self.discovered = Some(seen);
             self.discovered_dom = doc.discovery_state();
