@@ -154,7 +154,8 @@ struct Inner {
     opt_inlined: usize,
     /// Optimized compilations in the background: baseline function index
     /// -> module id and entry points.
-    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>)>,
+    /// The name and size of the function go with it for statistics.
+    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>, Option<NameAndSize>)>,
     /// Code blocks of inlined callees and the alias tables of inlined
     /// calls (optimized code embeds the addresses of their inline-cache
     /// sites and of the tables).
@@ -168,10 +169,15 @@ thread_local! {
     pub(crate) static OPT_DEOPTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// A function's name and instruction count (statistics).
+type NameAndSize = (String, usize);
+
 /// What `OXJS_JIT_STATS=1` records about one compiled function.
 struct FuncStats {
     name: String,
     insns: usize,
+    /// Compiled without optimization passes ([`LARGE_FUNCTION`]).
+    fast: bool,
     time: std::time::Duration,
     /// Machine code bytes.
     bytes: usize,
@@ -230,9 +236,62 @@ const OPT_POLL: i64 = 200;
 /// Baseline calls plus loop iterations before a function is optimized.
 pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
 
-fn stats_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_STATS").is_some_and(|v| v == "1"))
+/// `OXJS_JIT_STATS=1`: statistics on stderr; `OXJS_JIT_STATS=<file>`:
+/// appended to that file instead, plus one line per compilation as it
+/// finishes (for processes whose stderr is not kept, such as the bench's
+/// web view, and that may exit without dropping their VMs).
+pub(crate) fn stats_enabled() -> bool {
+    stats_target().is_some()
+}
+
+/// Where statistics go: `None` (off), `Some(None)` (stderr) or the file.
+fn stats_target() -> Option<&'static Option<std::sync::Mutex<std::fs::File>>> {
+    static TARGET: std::sync::OnceLock<Option<Option<std::sync::Mutex<std::fs::File>>>> =
+        std::sync::OnceLock::new();
+    TARGET
+        .get_or_init(|| {
+            let v = std::env::var_os("OXJS_JIT_STATS")?;
+            if v == "0" || v.is_empty() {
+                return None;
+            }
+            if v == "1" {
+                return Some(None);
+            }
+            let f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&v)
+                .ok()?;
+            Some(Some(std::sync::Mutex::new(f)))
+        })
+        .as_ref()
+}
+
+/// Writes a statistics line (see [`stats_enabled`]).
+pub(crate) fn stats_line(line: &str) {
+    use std::io::Write as _;
+    match stats_target() {
+        Some(Some(f)) => {
+            if let Ok(mut f) = f.lock() {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        Some(None) => eprintln!("{line}"),
+        None => {}
+    }
+}
+
+/// Logs one finished compilation to a statistics file (not to stderr:
+/// one line per function would drown it): tier (`base`, `base-fast`,
+/// `opt`), bytecode instructions, microseconds, machine code bytes (0:
+/// failed) and the function's name, tab-separated.
+fn stats_compiled(tier: &str, insns: usize, time: std::time::Duration, bytes: usize, name: &str) {
+    if matches!(stats_target(), Some(Some(_))) {
+        stats_line(&format!(
+            "oxjs-jit-compile\t{tier}\t{insns}\t{}\t{bytes}\t{name}",
+            time.as_micros()
+        ));
+    }
 }
 
 impl std::fmt::Debug for Jit {
@@ -589,6 +648,7 @@ impl Inner {
             st.push(FuncStats {
                 name: code.name.to_rust_string(),
                 insns: code.insns.len(),
+                fast: code.insns.len() >= LARGE_FUNCTION,
                 time: std::time::Duration::ZERO,
                 bytes: 0,
             });
@@ -664,6 +724,8 @@ impl Inner {
         if let Some(f) = self.stats.as_mut().and_then(|s| s.last_mut()) {
             f.time = start.elapsed();
             f.bytes = bytes;
+            let tier = if f.fast { "base-fast" } else { "base" };
+            stats_compiled(tier, f.insns, f.time, f.bytes, &f.name);
         }
         self.funcs.push(m.module.get_finalized_function(id));
         self.ids.push(id);
@@ -719,14 +781,14 @@ impl Inner {
             plan.useful(&src)
         }) {
             if stats_enabled() {
-                eprintln!(
+                stats_line(&format!(
                     "oxjs-jit-stats: not optimized {} ({} insns, weights {:?}, {} calls inline of {})",
                     code.name,
                     code.insns.len(),
                     plan.weight_profile(&src),
                     plan.inline.iter().filter(|c| c.is_some()).count(),
                     inlines.len()
-                );
+                ));
             }
             return None;
         }
@@ -777,16 +839,17 @@ impl Inner {
                 plan: Some(Box::new(plan)),
             });
             if stats_enabled() {
-                eprintln!(
+                stats_line(&format!(
                     "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?})",
                     code.insns.len(),
                     weights,
                     ninline,
                     analysis_start.elapsed().as_secs_f64() * 1e3
-                );
+                ));
             }
             if worker::submit(job).is_ok() {
-                self.opt_pending.insert(slot.func, (id, entries));
+                let info = stats_enabled().then(|| (name.clone(), code.insns.len()));
+                self.opt_pending.insert(slot.func, (id, entries, info));
                 self.pending += 1;
                 slot.state.set(rt::OPT_COMPILING);
                 return Some(());
@@ -832,11 +895,12 @@ impl Inner {
         slot.entry.set(entry);
         self.opt_compiles += 1;
         if stats_enabled() {
-            eprintln!(
+            stats_line(&format!(
                 "oxjs-jit-stats: optimized {name} ({} insns, {:.2} ms, deopts {failed:?})",
                 code.insns.len(),
                 start.elapsed().as_secs_f64() * 1e3
-            );
+            ));
+            stats_compiled("opt", code.insns.len(), start.elapsed(), 1, &name);
         }
         Some(())
     }
@@ -916,9 +980,13 @@ impl Inner {
             self.pending = self.pending.saturating_sub(1);
             let i = done.index as usize;
             if done.opt {
-                let Some((id, entries)) = self.opt_pending.remove(&done.index) else {
+                let Some((id, entries, info)) = self.opt_pending.remove(&done.index) else {
                     continue;
                 };
+                if let Some((name, insns)) = &info {
+                    let bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
+                    stats_compiled("opt", *insns, done.time, bytes, name);
+                }
                 let ok = done.code.is_some_and(|(bytes, align)| {
                     m.module
                         .define_function_bytes(id, align, &bytes, &[])
@@ -934,6 +1002,8 @@ impl Inner {
             if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
                 f.time = done.time;
                 f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
+                let tier = if f.fast { "base-fast" } else { "base" };
+                stats_compiled(tier, f.insns, f.time, f.bytes, &f.name);
             }
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
@@ -1036,23 +1106,23 @@ fn print_stats(st: &[FuncStats], failed: &[bool]) {
     let total: std::time::Duration = st.iter().map(|f| f.time).sum();
     let insns: usize = st.iter().map(|f| f.insns).sum();
     let bytes: usize = st.iter().map(|f| f.bytes).sum();
-    eprintln!(
+    stats_line(&format!(
         "oxjs-jit-stats: {} functions, {} instructions, {} bytes of code, {} failed, {:.1} ms compiling",
         st.len(),
         insns,
         bytes,
         failed.iter().filter(|&&f| f).count(),
         total.as_secs_f64() * 1e3
-    );
+    ));
     let mut by_time: Vec<&FuncStats> = st.iter().collect();
     by_time.sort_by_key(|f| std::cmp::Reverse(f.time));
     for f in by_time.iter().take(10) {
-        eprintln!(
+        stats_line(&format!(
             "oxjs-jit-stats:   {:8.2} ms {:7} insns  {}",
             f.time.as_secs_f64() * 1e3,
             f.insns,
             f.name
-        );
+        ));
     }
     let mut counts: std::collections::HashMap<&str, (usize, std::time::Duration)> =
         std::collections::HashMap::new();
@@ -1064,10 +1134,10 @@ fn print_stats(st: &[FuncStats], failed: &[bool]) {
     let mut repeated: Vec<_> = counts.into_iter().filter(|(_, (n, _))| *n > 1).collect();
     repeated.sort_by_key(|(_, (_, t))| std::cmp::Reverse(*t));
     for (name, (n, t)) in repeated.iter().take(10) {
-        eprintln!(
+        stats_line(&format!(
             "oxjs-jit-stats:   compiled {n}x ({:.2} ms): {name}",
             t.as_secs_f64() * 1e3
-        );
+        ));
     }
 }
 
