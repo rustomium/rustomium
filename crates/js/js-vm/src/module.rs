@@ -225,13 +225,27 @@ impl Vm {
 
     /// Parses and registers a module and loads its dependencies.
     pub fn add_module(&mut self, path: String, source: &str) -> JsResult<u32> {
-        let program = match oxide_js_parser::parse_module(source) {
-            Ok(p) => p,
-            Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.describe(source))),
-        };
-        let (code, info) = match oxide_js_bytecode::compile_module_lazy(program, Rc::from(source)) {
-            Ok(r) => r,
-            Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
+        let (code, info) = match self.code_cache.module(source) {
+            Some(cached) => cached,
+            None => {
+                let program = match oxide_js_parser::parse_module(source) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return Err(self.throw_error(ErrorType::Syntax, &e.describe(source)));
+                    }
+                };
+                let cacheable = crate::codecache::cacheable(&program);
+                let text: Rc<str> = Rc::from(source);
+                let (code, info) =
+                    match oxide_js_bytecode::compile_module_lazy(program, text.clone()) {
+                        Ok(r) => r,
+                        Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
+                    };
+                if cacheable {
+                    self.code_cache.insert_module(text, &code, &info);
+                }
+                (code, info)
+            }
         };
         let idx = self.modules.len() as u32;
         let requests = info.requests.clone();

@@ -804,6 +804,38 @@ print(eval('(function () { return function () { return "from eval"; }; })')()())
     );
 }
 
+/// Modules with the same source share their compiled code (from the
+/// third load on, as scripts), while every module record keeps its own
+/// environment and namespace.
+#[test]
+fn code_cache_reuses_module_code() {
+    let mut rt = Runtime::new();
+    let src = "globalThis.k = (globalThis.k || 0) + 1; export let n = globalThis.k;                export function f() { return n * 10; } export const o = {};";
+    let h0 = rt.vm().code_cache_hits();
+    let a = rt.load_module("a.mjs", src).unwrap();
+    let b = rt.load_module("b.mjs", src).unwrap();
+    assert_eq!(rt.vm().code_cache_hits(), h0);
+    let c = rt.load_module("c.mjs", src).unwrap();
+    assert_eq!(
+        rt.vm().code_cache_hits(),
+        h0 + 1,
+        "the third load reuses the code"
+    );
+    assert_eq!(a.get_as::<f64>(&mut rt, "n").unwrap(), 1.0);
+    assert_eq!(b.get_as::<f64>(&mut rt, "n").unwrap(), 2.0);
+    assert_eq!(c.get_as::<f64>(&mut rt, "n").unwrap(), 3.0);
+    rt.set_global("ma", a).unwrap();
+    rt.set_global("mc", c).unwrap();
+    assert_eq!(
+        rt.eval_to_string(
+            "String([ma.f(), mc.f(), ma.o !== mc.o, ma.f !== mc.f])",
+            "t.js"
+        )
+        .unwrap(),
+        "\"10,30,true,true\""
+    );
+}
+
 /// Scripts, `eval` code and dynamic functions with the same source reuse
 /// their compiled code, without observable differences.
 #[test]

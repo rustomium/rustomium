@@ -1,9 +1,9 @@
 //! Per-agent cache of compiled code, keyed by source text.
 //!
 //! Pages evaluate the same source text again and again: every realm (each
-//! iframe) runs the embedder's preludes, ad frames load the same scripts,
-//! and libraries rebuild code with `eval` or `new Function` from the same
-//! strings. Parsing and compiling are pure functions of the source (and,
+//! iframe) runs the embedder's preludes, ad frames load the same scripts
+//! and modules, and libraries rebuild code with `eval` or `new Function`
+//! from the same strings. Parsing and compiling are pure functions of the source (and,
 //! for a direct eval, of the call site's [`EvalInfo`]), so the compiled
 //! [`CodeBlock`] can be reused: it is immutable apart from its inline
 //! caches and JIT state, which are valid for any execution (inline caches
@@ -22,6 +22,7 @@
 
 use std::rc::Rc;
 
+use oxide_js_bytecode::ModuleInfo;
 use oxide_js_bytecode::code::{CodeBlock, EvalInfo};
 use oxide_js_bytecode::hash::FastHashMap;
 use oxide_js_parser::Program;
@@ -52,6 +53,9 @@ pub(crate) struct CodeCache {
     evals: FastHashMap<(JsStr, usize), EvalEntry>,
     /// Dynamic functions by their synthesized source text.
     functions: FastHashMap<Rc<str>, Rc<CodeBlock>>,
+    /// Module bodies and their static information, by source text (a
+    /// module record is per realm and per load; its code is not).
+    modules: FastHashMap<Rc<str>, (Rc<CodeBlock>, ModuleInfo)>,
     /// Scripts decoded from code images, by the image's address (images
     /// are static; see `Vm::eval_script_image`).
     images: FastHashMap<usize, Rc<CodeBlock>>,
@@ -122,6 +126,7 @@ impl CodeCache {
             .iter()
             .map(|(k, c)| (k.len(), c))
             .chain(self.functions.iter().map(|(k, c)| (k.len(), c)))
+            .chain(self.modules.iter().map(|(k, (c, _))| (k.len(), c)))
             .chain(self.evals.iter().map(|((k, _), e)| (k.len() * 2, &e.code)))
             .chain(self.images.values().map(|c| (c.source.len(), c)))
     }
@@ -144,6 +149,7 @@ impl CodeCache {
         self.scripts.clear();
         self.evals.clear();
         self.functions.clear();
+        self.modules.clear();
         self.images.clear();
         self.bytes = 0;
     }
@@ -237,6 +243,26 @@ impl CodeCache {
     pub(crate) fn insert_image(&mut self, addr: usize, code: &Rc<CodeBlock>) {
         if !self.off {
             self.images.insert(addr, code.clone());
+        }
+    }
+
+    pub(crate) fn module(&self, source: &str) -> Option<(Rc<CodeBlock>, ModuleInfo)> {
+        if self.off {
+            return None;
+        }
+        let entry = self.modules.get(source)?;
+        self.hit(Some(entry.0.clone()));
+        Some(entry.clone())
+    }
+
+    pub(crate) fn insert_module(
+        &mut self,
+        source: Rc<str>,
+        code: &Rc<CodeBlock>,
+        info: &ModuleInfo,
+    ) {
+        if self.reserve((3u8, &*source), source.len()) {
+            self.modules.insert(source, (code.clone(), info.clone()));
         }
     }
 
