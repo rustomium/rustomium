@@ -57,8 +57,10 @@
 #![forbid(unsafe_code)]
 
 mod background;
+mod cache;
 
 pub use background::css_image_urls;
+pub use cache::{PaintCache, PaintCacheStats};
 
 use rustomium_dom::NodeId;
 use rustomium_gfx::{
@@ -211,6 +213,86 @@ pub fn paint_with_options(tree: &FragmentTree, options: PaintOptions<'_>) -> Dis
 
 /// Appends the painting of `tree` to `list`.
 pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut DisplayList) {
+    paint_inner(tree, options, list, None);
+}
+
+/// [`paint_with_options`] reusing the display items of stacking contexts
+/// kept in `cache` from earlier paints of the same document, and keeping
+/// those of this one (see [`PaintCache`]). The list is the one
+/// [`paint_with_options`] gives.
+pub fn paint_cached(
+    tree: &FragmentTree,
+    options: PaintOptions<'_>,
+    cache: &mut PaintCache,
+) -> DisplayList {
+    let recorder = cache::Recorder {
+        images: options.images,
+        widgets: options.widgets,
+        log: Default::default(),
+    };
+    let recorded = PaintOptions {
+        images: options.images.map(|_| &recorder as &dyn ImageProvider),
+        widgets: options.widgets.map(|_| &recorder as &dyn WidgetPainter),
+    };
+    let mut list = DisplayList::new();
+    cache.begin();
+    paint_inner(tree, recorded, &mut list, Some((cache, &recorder)));
+    cache.end();
+    list
+}
+
+/// Paints `tree` with `cache` and without, and describes the first
+/// difference (`None`: the same lists): a check of the cache
+/// (`RUSTOMIUM_VERIFY_PAINT`).
+pub fn verify_cached(
+    tree: &FragmentTree,
+    options: PaintOptions<'_>,
+    cache: &mut PaintCache,
+) -> Option<String> {
+    let cached = paint_cached(tree, options, cache);
+    let fresh = paint_with_options(tree, options);
+    first_difference(&cached, &fresh)
+}
+
+/// Where two display lists first differ, described (`None`: they are
+/// the same).
+pub fn first_difference(a: &DisplayList, b: &DisplayList) -> Option<String> {
+    if a == b {
+        return None;
+    }
+    let (x, y) = (a.items(), b.items());
+    let i = x
+        .iter()
+        .zip(y)
+        .position(|(p, q)| p != q)
+        .unwrap_or(x.len().min(y.len()));
+    let cut = |v: Option<&rustomium_gfx::DisplayItem>| {
+        let mut s = format!("{v:?}");
+        if s.len() > 200 {
+            let mut end = 200;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+            s.push_str("...");
+        }
+        s
+    };
+    Some(format!(
+        "item {i} of {} vs {}: {} vs {}",
+        x.len(),
+        y.len(),
+        cut(x.get(i)),
+        cut(y.get(i))
+    ))
+}
+
+fn paint_inner(
+    tree: &FragmentTree,
+    options: PaintOptions<'_>,
+    list: &mut DisplayList,
+    cache: Option<(&mut PaintCache, &cache::Recorder<'_>)>,
+) {
     // The viewport at the document scroll offset the tree is laid out for
     // (where fixed boxes are, see `rustomium_layout::apply_fixed_offsets`).
     let fixed_scroll = tree.fixed_scroll;
@@ -229,7 +311,11 @@ pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut Dis
         legend_gaps: &tree.legend_gaps,
         inline_shadows: background::InlineFragments::new(tree),
         stash: std::collections::HashMap::new(),
+        stash_ops: 0,
         ctm: Affine::IDENTITY,
+        // (Not while the top layer is in use: its boxes are hoisted
+        // across contexts.)
+        cache: cache.filter(|_| tree.top_layer.is_empty()),
     };
     let size = tree.document_size;
     let canvas = Rect::new(
@@ -459,9 +545,14 @@ struct Painter<'l, 'o> {
     /// Layers of absolutely positioned boxes painted at a slot that was
     /// not reached yet (it is in a stacking context painted later).
     stash: std::collections::HashMap<SlotKey, Vec<Entry<'o>>>,
+    /// Changes of `stash` so far (contexts that change it are not kept).
+    stash_ops: u64,
     /// The transforms of the stacking contexts being painted, composed
     /// (for filters, which rasterize at the resulting scale).
     ctm: Affine,
+    /// Contexts kept between paints, and the providers recording what
+    /// painting asks them.
+    cache: Option<(&'l mut PaintCache, &'o cache::Recorder<'o>)>,
 }
 
 /// Resolved corner radii of a box (CSS Backgrounds 3 §5.5, horizontal radii).
@@ -590,6 +681,39 @@ impl<'o> Painter<'_, 'o> {
             (_, true, Some(node)) => self.options.images.map(|p| (p, node)),
         };
         let saved = filtered.map(|_| std::mem::take(&mut *self.list));
+        // (Kept between paints: real contexts with a node, unfiltered.)
+        let key = match (sc.kind, sc.node, filtered.is_some(), &self.cache) {
+            (BoxFragmentKind::Viewport, ..) | (_, None, ..) | (_, _, true, _) | (.., None) => None,
+            (_, Some(node), false, Some(_)) => Some((node, sc.pseudo)),
+        };
+        match key {
+            Some(key) => self.cached_content(key, sc, abs, origin, depth),
+            None => self.context_content(sc, abs, origin, depth),
+        }
+        if let (Some((provider, node)), Some(saved)) = (filtered, saved) {
+            let mut content = std::mem::replace(&mut *self.list, saved);
+            while content.depth() > 0 {
+                content.pop();
+            }
+            match provider.filter(node, &content, grect(abs), self.ctm, grect(self.viewport)) {
+                Some(out) => self.list.push_list(std::sync::Arc::new(out)),
+                None => self.list.push_list(std::sync::Arc::new(content)),
+            }
+        }
+        if masked {
+            let bg = self.bg();
+            background::end_mask(self.list, sc, abs, &bg);
+        }
+        for _ in 0..pushes {
+            self.list.pop();
+        }
+        self.ctm = saved_ctm;
+    }
+
+    /// The content of stacking context `sc` at `abs` (inside the effects
+    /// its parent paints around it): its decorations, descendants and
+    /// child contexts.
+    fn context_content(&mut self, sc: &'o BoxFragment, abs: Rect, origin: Point, depth: usize) {
         if sc.kind != BoxFragmentKind::Viewport {
             self.box_decorations(sc, abs);
         }
@@ -618,24 +742,43 @@ impl<'o> Painter<'_, 'o> {
         if own_clip {
             self.list.pop();
         }
-        if let (Some((provider, node)), Some(saved)) = (filtered, saved) {
-            let mut content = std::mem::replace(&mut *self.list, saved);
-            while content.depth() > 0 {
-                content.pop();
+    }
+
+    /// [`Painter::context_content`] through the cache: the kept items when
+    /// they are still what it paints, else painted (and kept).
+    fn cached_content(
+        &mut self,
+        key: cache::ContextKey,
+        sc: &'o BoxFragment,
+        abs: Rect,
+        origin: Point,
+        depth: usize,
+    ) {
+        let viewport = self.viewport;
+        let Some((cache, rec)) = self.cache.as_mut() else {
+            return self.context_content(sc, abs, origin, depth);
+        };
+        let rec: &cache::Recorder<'_> = rec;
+        if cache.resting(&key) {
+            cache.touch(&key);
+            return self.context_content(sc, abs, origin, depth);
+        }
+        if let Some(items) = cache.lookup(key, sc, abs, viewport, rec) {
+            for item in items.iter() {
+                self.list.push(item.clone());
             }
-            match provider.filter(node, &content, grect(abs), self.ctm, grect(self.viewport)) {
-                Some(out) => self.list.push_list(std::sync::Arc::new(out)),
-                None => self.list.push_list(std::sync::Arc::new(content)),
-            }
+            return;
         }
-        if masked {
-            let bg = self.bg();
-            background::end_mask(self.list, sc, abs, &bg);
-        }
-        for _ in 0..pushes {
-            self.list.pop();
-        }
-        self.ctm = saved_ctm;
+        let start = self.list.len();
+        let logged = rec.log.borrow().len();
+        let stash_ops = self.stash_ops;
+        self.context_content(sc, abs, origin, depth);
+        let stashed = self.stash_ops != stash_ops;
+        let Some((cache, rec)) = self.cache.as_mut() else {
+            return;
+        };
+        let deps = (!stashed).then(|| rec.log.borrow()[logged..].to_vec());
+        cache.store(key, sc, abs, viewport, deps, &self.list.items()[start..]);
     }
 
     fn layer(&mut self, l: &Layer<'o>, depth: usize) {
@@ -704,6 +847,7 @@ impl<'o> Painter<'_, 'o> {
                         let mut own = Vec::new();
                         self.collect_box(b, origin, clip.clone(), &mut own, depth);
                         self.stash.insert((node, b.pseudo), own);
+                        self.stash_ops += 1;
                         continue;
                     }
                     self.collect_box(b, origin, clip.clone(), out, depth);
@@ -795,6 +939,7 @@ impl<'o> Painter<'_, 'o> {
                     if depth < MAX_PAINT_DEPTH
                         && let Some(own) = self.stash.remove(&key)
                     {
+                        self.stash_ops += 1;
                         self.fill_slots(own, out, depth + 1);
                     }
                 }

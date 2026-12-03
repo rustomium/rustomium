@@ -46,6 +46,45 @@ pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// Paint checks (with `RUSTOMIUM_VERIFY_PAINT` set): (documents checked,
+/// stacking contexts reused, documents with mismatches and the first).
+static PAINT: Mutex<PaintTotals> = Mutex::new((0, 0, Vec::new()));
+
+/// See [`PAINT`].
+type PaintTotals = (u64, u64, Vec<(String, String)>);
+
+/// Whether paints are checked too: `--verify-style` with
+/// `RUSTOMIUM_VERIFY_PAINT` set.
+pub(crate) fn paint_enabled() -> bool {
+    enabled() && std::env::var_os("RUSTOMIUM_VERIFY_PAINT").is_some()
+}
+
+/// Paints document `id`'s `tree` twice with a cache of stacking contexts
+/// (kept, then reused) and compares each paint with one without the cache
+/// ([`rustomium_paint::verify_cached`]).
+pub(crate) fn check_paint(
+    id: &str,
+    tree: &rustomium_layout::FragmentTree,
+    options: rustomium_paint::PaintOptions<'_>,
+) {
+    let mut cache = rustomium_paint::PaintCache::new();
+    let mut found = None;
+    for pass in ["kept", "reused"] {
+        if let Some(d) = rustomium_paint::verify_cached(tree, options, &mut cache) {
+            found = Some(format!("{pass}: {d}"));
+            break;
+        }
+    }
+    let mut p = PAINT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    p.0 += 1;
+    p.1 += cache.stats().hits;
+    if let Some(f) = found {
+        p.2.push((id.to_owned(), f));
+    }
+}
+
 /// Records the outcome of the checks of one document.
 pub(crate) fn record(
     id: &str,
@@ -113,7 +152,24 @@ pub(crate) fn summarize(suite: &str) -> usize {
         found.len(),
         path.display()
     );
-    found.len()
+    let mut paint = std::mem::take(
+        &mut *PAINT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if paint_enabled() {
+        paint.2.sort();
+        for (id, d) in paint.2.iter().take(50) {
+            eprintln!("verify-paint: {id}: {d}");
+        }
+        eprintln!(
+            "verify-paint: {} documents painted with kept stacking contexts, {} contexts reused; {} documents with mismatches",
+            paint.0,
+            paint.1,
+            paint.2.len()
+        );
+    }
+    found.len() + paint.2.len()
 }
 
 /// Checks incremental restyles of one document.

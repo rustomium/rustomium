@@ -70,6 +70,14 @@ pub(crate) fn style_enabled() -> bool {
     *ON || forced()
 }
 
+/// Whether paints with the kept display items of stacking contexts are
+/// compared with paints without them (`RUSTOMIUM_VERIFY_PAINT`).
+pub(crate) fn paint_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_PAINT").is_some());
+    *ON || forced()
+}
+
 /// Whether kept and incremental layouts are verified
 /// (`RUSTOMIUM_VERIFY_LAYOUT`).
 pub(crate) fn layout_enabled() -> bool {
@@ -103,6 +111,8 @@ struct Registry {
     animated: u64,
     layout_checks: u64,
     layout_mismatches: u64,
+    paint_checks: u64,
+    paint_mismatches: u64,
     /// Occurrences by signature.
     seen: HashMap<String, u64>,
     /// The distinct report lines (capped).
@@ -111,6 +121,14 @@ struct Registry {
 
 impl Registry {
     fn totals(&self) -> String {
+        let paint = if self.paint_checks > 0 {
+            format!(
+                ", {} paint checks, {} paint mismatches",
+                self.paint_checks, self.paint_mismatches
+            )
+        } else {
+            String::new()
+        };
         format!(
             "{} style checks, {} style mismatches, {} layout checks, {} layout mismatches, {} distinct, {} animated skipped",
             self.style_checks,
@@ -119,7 +137,7 @@ impl Registry {
             self.layout_mismatches,
             self.seen.len(),
             self.animated
-        )
+        ) + &paint
     }
 
     fn record(&mut self, signature: String, line: impl FnOnce(&str) -> String) {
@@ -140,14 +158,14 @@ impl Registry {
 
 /// A new page was committed (reports name it).
 pub(crate) fn set_page(url: &str) {
-    if style_enabled() || layout_enabled() {
+    if style_enabled() || layout_enabled() || paint_enabled() {
         REGISTRY.with_borrow_mut(|r| r.page = url.to_owned());
     }
 }
 
 /// Prints the counters (at shutdown).
 pub(crate) fn print_totals() {
-    if style_enabled() || layout_enabled() {
+    if style_enabled() || layout_enabled() || paint_enabled() {
         REGISTRY.with_borrow(|r| eprintln!("rustomium-verify: totals: {}", r.totals()));
     }
 }
@@ -157,6 +175,12 @@ pub(crate) fn print_totals() {
 #[cfg(test)]
 pub(crate) fn reports() -> (Vec<String>, u64, u64) {
     REGISTRY.with_borrow(|r| (r.reports.clone(), r.style_mismatches, r.layout_mismatches))
+}
+
+/// The paint checks and paint mismatches so far (tests).
+#[cfg(test)]
+pub(crate) fn paint_counts() -> (u64, u64) {
+    REGISTRY.with_borrow(|r| (r.paint_checks, r.paint_mismatches))
 }
 
 /// Forgets the reports (tests).
@@ -330,6 +354,21 @@ impl Journal {
                     )
                 });
             }
+        });
+    }
+
+    /// Reports the result of a paint check (`difference`: the first
+    /// difference between the display list painted with the kept items of
+    /// stacking contexts and one painted without them, if any).
+    pub(crate) fn report_paint(&self, dom: &Dom, difference: Option<String>) {
+        REGISTRY.with_borrow_mut(|r| {
+            r.paint_checks += 1;
+            let Some(d) = difference else { return };
+            r.paint_mismatches += 1;
+            r.record(format!("paint {}", without_numbers(&d)), |page| {
+                let context = self.context(dom, None);
+                format!("paint mismatch on {page}: {d} | changes: {context}")
+            });
         });
     }
 

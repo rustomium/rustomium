@@ -938,3 +938,35 @@ fn cssom_inline_styles_restyle_like_style_attributes() {
     let (reports, style_mismatches, _) = crate::style_check::reports();
     assert_eq!(style_mismatches, 0, "{reports:#?}");
 }
+
+#[test]
+fn kept_stacking_contexts_paint_as_a_full_paint_does() {
+    let mut p = Page::new(
+        "<style>.t { transform: rotate(5deg); width: 40px; height: 10px; background: red }\
+         .z { position: relative; z-index: 2; opacity: 0.5 }</style>\
+         <div class=t id=a>a</div><div class=z id=b><span>b</span><div class=t>c</div></div>\
+         <p id=c>d</p>",
+    );
+    let (a, b) = (p.id("a"), p.id("b"));
+    for i in 0..8 {
+        set_inline_style(
+            &mut p.dom,
+            a,
+            &[
+                ("transform", &format!("rotate({i}deg)"), false),
+                ("color", if i % 3 == 0 { "red" } else { "blue" }, false),
+            ],
+        );
+        if i == 5 {
+            p.dom.set_attribute(b, "class", "");
+        }
+        p.engine.paint(&p.dom, p.document);
+    }
+    let (checks, mismatches) = crate::style_check::paint_counts();
+    let (reports, ..) = crate::style_check::reports();
+    assert!(checks >= 8, "{checks}");
+    assert_eq!(mismatches, 0, "{reports:#?}");
+    // (`#b` is kept while only `#a` changes.)
+    let stats = p.engine.paint_cache.stats();
+    assert!(stats.hits >= 4, "{stats:?}");
+}

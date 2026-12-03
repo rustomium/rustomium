@@ -1,0 +1,415 @@
+//! Display items of stacking contexts kept between paints (display-list
+//! reuse, stage 1: see `docs/design-motionmark.md`).
+//!
+//! A real stacking context (a transformed, translucent, masked, fixed,
+//! sticky or `z-index` box; not the root, not one with a `filter`) paints
+//! its content — its own background and borders, its descendants, its
+//! child stacking contexts — between the effects its parent emits around
+//! it (clip from above, fixed / sticky groups, transform, `clip`, opacity,
+//! mask). [`PaintCache`] keeps those content items by the context's node,
+//! with what decided them:
+//!
+//! * the context's fragment: its child fragment list by identity (lists
+//!   are copy-on-write and copied on the paths to what a relayout, a style
+//!   patch or a move of fixed boxes changes; the entry holds the list, so
+//!   it is shared and a change below it cannot happen in place: the same
+//!   list means the same subtree, styles included), its size, edges,
+//!   flags, scroll offset and slots, and its style apart from the effects
+//!   painted outside the content (`transform`, `opacity`, `z-index`);
+//! * its absolute position (content is painted in document coordinates)
+//!   and the viewport (fixed backgrounds, sticky and fixed descendants);
+//! * every answer of the image and widget providers the content asked
+//!   for (images by pixel identity, video state, text highlights), asked
+//!   again before reuse. Contexts whose painting asked for something that
+//!   cannot be asked again (form widgets and frames, filters) are not kept.
+//!
+//! A context that painted or reused absolutely positioned boxes of other
+//! contexts (slots of boxes whose fragments are elsewhere) is not kept, nor
+//! is anything while the top layer is in use.
+//!
+//! A reused context's items are copied into the parent's list, so the
+//! list is exactly what painting without the cache gives (the nested
+//! `DisplayItem::List` of the design would change how the encoder bounds
+//! layers and how deep it draws; that comes with keyed lists in the
+//! transfer). A context whose content changes at every paint stops being
+//! kept for a while.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rustomium_dom::NodeId;
+use rustomium_gfx::{DisplayItem, DisplayList, Image};
+use rustomium_layout::{BoxFragment, FragmentList, Rect};
+use rustomium_style::computed::ComputedValues;
+
+use crate::{ImageProvider, TextHighlight, VideoPaint, WidgetPainter};
+
+/// A context's key: its node and pseudo-element.
+pub(crate) type ContextKey = (NodeId, Option<rustomium_layout::PseudoElement>);
+
+/// Consecutive changed paints after which a context is not kept for a
+/// while.
+const MAX_MISSES: u32 = 3;
+/// Paints a context that keeps changing is not kept.
+const BACKOFF: u64 = 16;
+
+/// Display items of stacking contexts kept between paints of one document
+/// (see the module documentation).
+#[derive(Default)]
+pub struct PaintCache {
+    entries: HashMap<ContextKey, Entry>,
+    /// The paint being made (entries not used in it are dropped after it).
+    generation: u64,
+    stats: PaintCacheStats,
+}
+
+impl std::fmt::Debug for PaintCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaintCache")
+            .field("entries", &self.entries.len())
+            .field("stats", &self.stats)
+            .finish()
+    }
+}
+
+/// Counters of a [`PaintCache`] (since it was made).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PaintCacheStats {
+    /// Contexts whose kept items were reused.
+    pub hits: u64,
+    /// Contexts painted (and kept).
+    pub misses: u64,
+    /// Contexts painted and not kept (they asked for what cannot be asked
+    /// again, used other contexts' slots, or keep changing).
+    pub not_kept: u64,
+    /// Display items copied from kept contexts.
+    pub items_reused: u64,
+}
+
+struct Entry {
+    /// The context's fragment when its items were painted.
+    frag: BoxFragment,
+    /// Its absolute border box.
+    abs: Rect,
+    /// The viewport.
+    viewport: Rect,
+    /// What the providers answered.
+    deps: Vec<Dep>,
+    /// The content items (`None`: not kept, see `retry`).
+    items: Option<Arc<[DisplayItem]>>,
+    /// Consecutive paints where it changed.
+    misses: u32,
+    /// Not kept before this paint.
+    retry: u64,
+    /// The last paint that used it.
+    used: u64,
+}
+
+/// One answer of a provider that painting used.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Dep {
+    Image(NodeId, Option<u64>),
+    CssImage(Box<str>, Option<u64>),
+    CssImageSized(Box<str>, u32, u32, Option<u64>),
+    Vector(NodeId, u32, u32, Option<usize>),
+    Video(NodeId, Option<VideoPaint>),
+    Highlights(NodeId, Vec<TextHighlight>),
+    /// Something that cannot be asked again (a widget painted, a filter).
+    Opaque,
+}
+
+fn image_id(i: Option<&Image>) -> Option<u64> {
+    i.map(Image::id)
+}
+
+/// The providers painting uses, recording what they answer.
+pub(crate) struct Recorder<'a> {
+    pub(crate) images: Option<&'a dyn ImageProvider>,
+    pub(crate) widgets: Option<&'a dyn WidgetPainter>,
+    pub(crate) log: RefCell<Vec<Dep>>,
+}
+
+impl Recorder<'_> {
+    fn note(&self, d: Dep) {
+        self.log.borrow_mut().push(d);
+    }
+
+    /// Whether the providers still answer `d` as recorded.
+    fn holds(&self, d: &Dep) -> bool {
+        let images = self.images;
+        match d {
+            Dep::Image(n, id) => images.and_then(|p| p.image(*n)).map(|i| i.id()) == *id,
+            Dep::CssImage(u, id) => images.and_then(|p| p.css_image(u)).map(|i| i.id()) == *id,
+            Dep::CssImageSized(u, w, h, id) => {
+                images
+                    .and_then(|p| p.css_image_sized(u, f32::from_bits(*w), f32::from_bits(*h)))
+                    .map(|i| i.id())
+                    == *id
+            }
+            Dep::Vector(n, w, h, ptr) => {
+                images
+                    .and_then(|p| p.vector_image(*n, f32::from_bits(*w), f32::from_bits(*h)))
+                    .map(|l| Arc::as_ptr(&l) as usize)
+                    == *ptr
+            }
+            Dep::Video(n, v) => images.and_then(|p| p.video(*n)) == *v,
+            Dep::Highlights(n, h) => {
+                self.widgets
+                    .map(|w| w.text_highlights(*n))
+                    .unwrap_or_default()
+                    == *h
+            }
+            Dep::Opaque => false,
+        }
+    }
+}
+
+impl ImageProvider for Recorder<'_> {
+    fn image(&self, node: NodeId) -> Option<Image> {
+        let r = self.images?.image(node);
+        self.note(Dep::Image(node, image_id(r.as_ref())));
+        r
+    }
+
+    fn css_image(&self, url: &str) -> Option<Image> {
+        let r = self.images?.css_image(url);
+        self.note(Dep::CssImage(url.into(), image_id(r.as_ref())));
+        r
+    }
+
+    fn vector_image(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        let r = self.images?.vector_image(node, width, height);
+        self.note(Dep::Vector(
+            node,
+            width.to_bits(),
+            height.to_bits(),
+            r.as_ref().map(|l| Arc::as_ptr(l) as usize),
+        ));
+        r
+    }
+
+    fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {
+        let r = self.images?.css_image_sized(url, width, height);
+        self.note(Dep::CssImageSized(
+            url.into(),
+            width.to_bits(),
+            height.to_bits(),
+            image_id(r.as_ref()),
+        ));
+        r
+    }
+
+    fn video(&self, node: NodeId) -> Option<VideoPaint> {
+        let r = self.images?.video(node);
+        self.note(Dep::Video(node, r));
+        r
+    }
+
+    fn filter(
+        &self,
+        node: NodeId,
+        content: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<DisplayList> {
+        self.note(Dep::Opaque);
+        self.images?
+            .filter(node, content, border_box, transform, viewport)
+    }
+}
+
+impl WidgetPainter for Recorder<'_> {
+    fn paint_widget(
+        &self,
+        node: NodeId,
+        style: &ComputedValues,
+        border_box: rustomium_gfx::Rect,
+        content_box: rustomium_gfx::Rect,
+        list: &mut DisplayList,
+    ) -> bool {
+        let Some(w) = self.widgets else {
+            return false;
+        };
+        let painted = w.paint_widget(node, style, border_box, content_box, list);
+        if painted {
+            self.note(Dep::Opaque);
+        }
+        painted
+    }
+
+    fn text_highlights(&self, node: NodeId) -> Vec<TextHighlight> {
+        let Some(w) = self.widgets else {
+            return Vec::new();
+        };
+        let r = w.text_highlights(node);
+        self.note(Dep::Highlights(node, r.clone()));
+        r
+    }
+}
+
+/// Whether two styles of a context paint the same content: the same, or
+/// different only in what is painted around the content.
+fn same_content_style(old: &Arc<ComputedValues>, new: &Arc<ComputedValues>) -> bool {
+    if Arc::ptr_eq(old, new) {
+        return true;
+    }
+    if old.opacity == new.opacity
+        && Arc::ptr_eq(&old.transforms, &new.transforms)
+        && old.z_index == new.z_index
+    {
+        return **old == **new;
+    }
+    let mut n = (**new).clone();
+    n.opacity = old.opacity;
+    n.transforms = old.transforms.clone();
+    n.z_index = old.z_index;
+    n == **old
+}
+
+/// Whether a context's fragment paints the same content as `old` did
+/// (see the module documentation).
+fn same_content(old: &BoxFragment, new: &BoxFragment) -> bool {
+    FragmentList::ptr_eq(&old.children, &new.children)
+        && old.kind == new.kind
+        && old.rect.width == new.rect.width
+        && old.rect.height == new.rect.height
+        && old.border == new.border
+        && old.padding == new.padding
+        && old.is_float == new.is_float
+        && old.is_abspos == new.is_abspos
+        && old.is_atomic_inline == new.is_atomic_inline
+        && old.background_propagated == new.background_propagated
+        && old.is_flex_item == new.is_flex_item
+        && old.is_grid_item == new.is_grid_item
+        && old.borders_collapsed == new.borders_collapsed
+        && old.collapsed_borders == new.collapsed_borders
+        && old.scroll_offset == new.scroll_offset
+        && old.abspos_slots == new.abspos_slots
+        && old.in_slot == new.in_slot
+        && same_content_style(&old.style, &new.style)
+}
+
+impl PaintCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The counters so far.
+    pub fn stats(&self) -> PaintCacheStats {
+        self.stats
+    }
+
+    /// Number of contexts kept.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether nothing is kept.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Forgets everything kept.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Starts a paint.
+    pub(crate) fn begin(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Ends a paint: drops the contexts it did not paint.
+    pub(crate) fn end(&mut self) {
+        let g = self.generation;
+        self.entries.retain(|_, e| e.used == g);
+    }
+
+    /// The kept items of context `key` if they are what painting `frag` at
+    /// `abs` gives now (the providers are asked again through `rec`).
+    pub(crate) fn lookup(
+        &mut self,
+        key: ContextKey,
+        frag: &BoxFragment,
+        abs: Rect,
+        viewport: Rect,
+        rec: &Recorder<'_>,
+    ) -> Option<Arc<[DisplayItem]>> {
+        let e = self.entries.get_mut(&key)?;
+        e.used = self.generation;
+        let items = e.items.clone()?;
+        if e.abs != abs
+            || e.viewport != viewport
+            || !same_content(&e.frag, frag)
+            || !e.deps.iter().all(|d| rec.holds(d))
+        {
+            return None;
+        }
+        // (Reused: what it depends on counts for the enclosing contexts.)
+        rec.log.borrow_mut().extend(e.deps.iter().cloned());
+        e.misses = 0;
+        self.stats.hits += 1;
+        self.stats.items_reused += items.len() as u64;
+        Some(items)
+    }
+
+    /// Whether context `key`, which keeps changing, is not kept for now.
+    pub(crate) fn resting(&self, key: &ContextKey) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|e| e.retry > self.generation)
+    }
+
+    /// Keeps the content `items` of context `key` painted from `frag` at
+    /// `abs` with the provider answers `deps` (`None`: not to be kept).
+    pub(crate) fn store(
+        &mut self,
+        key: ContextKey,
+        frag: &BoxFragment,
+        abs: Rect,
+        viewport: Rect,
+        deps: Option<Vec<Dep>>,
+        items: &[DisplayItem],
+    ) {
+        let g = self.generation;
+        let misses = self
+            .entries
+            .get(&key)
+            .map_or(0, |e| if e.used == g { e.misses + 1 } else { 0 });
+        let Some(deps) = deps.filter(|d| !d.contains(&Dep::Opaque)) else {
+            self.stats.not_kept += 1;
+            self.entries.remove(&key);
+            return;
+        };
+        let resting = misses >= MAX_MISSES;
+        if resting {
+            self.stats.not_kept += 1;
+        } else {
+            self.stats.misses += 1;
+        }
+        self.entries.insert(
+            key,
+            Entry {
+                frag: frag.clone(),
+                abs,
+                viewport,
+                deps,
+                items: (!resting).then(|| items.into()),
+                misses: if resting { 0 } else { misses },
+                retry: if resting { g + BACKOFF } else { 0 },
+                used: g,
+            },
+        );
+    }
+
+    /// Marks context `key` used by this paint (painted while resting).
+    pub(crate) fn touch(&mut self, key: &ContextKey) {
+        if let Some(e) = self.entries.get_mut(key) {
+            e.used = self.generation;
+        }
+        self.stats.not_kept += 1;
+    }
+}

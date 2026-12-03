@@ -1181,13 +1181,14 @@ impl Ctx {
             fonts: &painter.fonts,
             loader: &svg_loader,
         };
-        let list = rustomium_paint::paint_with_options(
-            &tree,
-            PaintOptions {
-                images: Some(&provider),
-                widgets: Some(&painter),
-            },
-        );
+        let options = PaintOptions {
+            images: Some(&provider),
+            widgets: Some(&painter),
+        };
+        let list = rustomium_paint::paint_with_options(&tree, options);
+        if crate::stylecheck::paint_enabled() {
+            crate::stylecheck::check_paint(url, &tree, options);
+        }
         let bg = tree.canvas_background;
         let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let a = bg.a.clamp(0.0, 1.0);

@@ -88,6 +88,16 @@ fn partial_box_trees() -> bool {
     *ON
 }
 
+/// `RUSTOMIUM_PAINT_CACHE=0`: every paint builds the whole display list
+/// (no display items of stacking contexts kept between paints, see
+/// [`rustomium_paint::PaintCache`]).
+fn paint_cache_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("RUSTOMIUM_PAINT_CACHE").is_none_or(|v| v != "0")
+    });
+    *ON
+}
+
 /// `RUSTOMIUM_VERIFY_LAYOUT=1`: kept and incremental layouts are compared
 /// with full ones, and the box trees of partial builds with full builds.
 fn verify_layouts() -> bool {
@@ -280,6 +290,8 @@ pub(crate) struct Engine {
     computed_cache: ComputedCache,
     /// See [`Engine::hidden_styles`].
     hidden_cache: Option<(LayoutKey, ComputedStyles)>,
+    /// Display items of stacking contexts kept between paints.
+    pub(crate) paint_cache: rustomium_paint::PaintCache,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
     painting: bool,
     /// Restyle / relayout verification bookkeeping (see
@@ -517,6 +529,7 @@ impl Engine {
             partial_box_trees: partial_box_trees(),
             computed_cache: ComputedCache::default(),
             hidden_cache: None,
+            paint_cache: rustomium_paint::PaintCache::new(),
             painting: false,
             check: crate::style_check::Journal::default(),
         }
@@ -1786,13 +1799,21 @@ impl Engine {
             inner: &frame_painter,
             highlights: &highlights,
         };
-        let mut list = rustomium_paint::paint_with_options(
-            tree,
-            PaintOptions {
-                images: Some(&provider),
-                widgets: Some(&highlight_painter),
-            },
-        );
+        let options = PaintOptions {
+            images: Some(&provider),
+            widgets: Some(&highlight_painter),
+        };
+        let mut list = if paint_cache_enabled() {
+            rustomium_paint::paint_cached(tree, options, &mut self.paint_cache)
+        } else {
+            rustomium_paint::paint_with_options(tree, options)
+        };
+        if crate::style_check::paint_enabled() {
+            // (The kept items against a paint without them.)
+            let fresh = rustomium_paint::paint_with_options(tree, options);
+            self.check
+                .report_paint(dom, rustomium_paint::first_difference(&list, &fresh));
+        }
         crate::selection::paint_caret(
             &mut self.selection,
             tree,
