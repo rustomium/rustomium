@@ -1359,6 +1359,15 @@ impl ViewHost for WptView {
         }
     }
 
+    fn image_loading(&self, node: NodeId) -> bool {
+        // (Images load between tasks, see `load_images`: one without a
+        // state yet is still to load. Asked during collections: busy
+        // means unsure.)
+        self.images
+            .try_borrow()
+            .map_or(true, |i| !i.contains_key(&node))
+    }
+
     fn image_data(&self, node: NodeId) -> Option<rustomium_gfx::Image> {
         match self.images.borrow().get(&node)? {
             ImageState::Loaded(i, ..) => Some(i.clone()),
