@@ -742,13 +742,50 @@ impl DeclarationBlock {
     }
 }
 
-/// Most declarations kept by [`parse_plain_declarations`] per thread.
+/// Most declarations in one generation of the cache of
+/// [`parse_plain_declarations`].
 const MAX_CACHED_DECLARATIONS: usize = 4096;
+
+/// Parsed declarations by their text, in two generations: a full current
+/// generation becomes the previous one, and a hit in the previous one
+/// moves to the current one. Declarations a page writes on every frame
+/// stay; one-off values (an animated angle) age out.
+#[derive(Default)]
+struct DeclarationCache {
+    current: std::collections::HashMap<Box<str>, Arc<[Declaration]>>,
+    previous: std::collections::HashMap<Box<str>, Arc<[Declaration]>>,
+}
+
+impl DeclarationCache {
+    fn get(&mut self, text: &str) -> Option<Arc<[Declaration]>> {
+        if let Some(d) = self.current.get(text) {
+            return Some(d.clone());
+        }
+        let (k, d) = self.previous.remove_entry(text)?;
+        self.insert(k, d.clone());
+        Some(d)
+    }
+
+    fn insert(&mut self, text: Box<str>, declarations: Arc<[Declaration]>) {
+        if self.current.len() >= MAX_CACHED_DECLARATIONS {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(text, declarations);
+    }
+}
 
 thread_local! {
     /// Parsed declarations by their text (see [`parse_plain_declarations`]).
-    static DECLARATIONS: std::cell::RefCell<std::collections::HashMap<Box<str>, Arc<[Declaration]>>> =
-        Default::default();
+    static DECLARATIONS: std::cell::RefCell<DeclarationCache> = Default::default();
+}
+
+/// Whether the declaration `text` is in the cache (for tests).
+#[cfg(test)]
+pub(crate) fn declaration_cached(text: &str) -> bool {
+    DECLARATIONS.with(|cache| {
+        let cache = cache.borrow();
+        cache.current.contains_key(text) || cache.previous.contains_key(text)
+    })
 }
 
 /// Keeps `declarations`, parsed from the declaration `text` (one
@@ -758,13 +795,7 @@ pub(crate) fn keep_declarations(text: &str, declarations: Arc<[Declaration]>) {
     if !plain(text) || text.contains(';') {
         return;
     }
-    DECLARATIONS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= MAX_CACHED_DECLARATIONS {
-            cache.clear();
-        }
-        cache.insert(text.into(), declarations);
-    });
+    DECLARATIONS.with(|cache| cache.borrow_mut().insert(text.into(), declarations));
 }
 
 /// Whether a declaration list is plain enough to be split at `;` (see
@@ -799,9 +830,6 @@ fn parse_plain_declarations(text: &str) -> Option<DeclarationBlock> {
             }
             let parsed = DeclarationBlock::parse_declaration_list(chunk).declarations;
             block.declarations.extend(parsed.iter().cloned());
-            if cache.len() >= MAX_CACHED_DECLARATIONS {
-                cache.clear();
-            }
             cache.insert(chunk.into(), parsed.into());
         });
     };

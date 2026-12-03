@@ -3981,3 +3981,18 @@ fn style_attributes_parse_declaration_by_declaration_as_a_whole() {
         }
     }
 }
+
+#[test]
+fn declarations_used_every_frame_stay_cached() {
+    use crate::properties::{DeclarationBlock, declaration_cached};
+    // A script animating one property of many elements: the other
+    // declarations survive the one-off values.
+    for frame in 0..20 {
+        for i in 0..1000 {
+            let text = format!("left: 1px; transform: rotate({frame}.{i}deg)");
+            let _ = DeclarationBlock::parse_style_attribute(&text);
+        }
+        assert!(declaration_cached("left: 1px"), "frame {frame}");
+    }
+    assert!(!declaration_cached("transform: rotate(0.1deg)"));
+}
