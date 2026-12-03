@@ -629,39 +629,46 @@ pub fn supports_property_value(property: &str, value: &str) -> bool {
 }
 
 /// [`supports_property_value`] for a declaration a script is adding to a
-/// `style` attribute (`el.style.transform = …`): when the value is valid,
-/// the parsed declaration is kept for the attribute's next parse, which
-/// finds `property: value` (with ` !important` if `important`) as the
-/// serializer writes it (see [`crate::properties::DeclarationBlock::parse_style_attribute`]).
-/// `property` is lowercase (custom properties as written).
+/// `style` attribute (`el.style.transform = …`). `property` is lowercase
+/// (custom properties as written).
 pub fn supports_inline_declaration(property: &str, value: &str, important: bool) -> bool {
+    parse_inline_declaration(property, value, important).is_some()
+}
+
+/// [`supports_inline_declaration`] with what the declaration parses to
+/// (`None`: invalid): the declarations parsing `property: value` (with
+/// ` !important` if `important`) in a `style` attribute gives, which
+/// [`crate::inline_style::InlineStyle`] keeps.
+pub fn parse_inline_declaration(
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Option<Arc<[crate::properties::Declaration]>> {
     if !is_supported_property(property) {
-        return false;
+        return None;
     }
     let values = parse_component_values(value).output;
     let values = trim_whitespace(&values);
     if !is_declaration_value(values) {
-        return false;
+        return None;
     }
     let decls = crate::properties::parse_property_declaration(property, values);
     if decls.is_empty() {
-        return false;
+        return None;
     }
-    if !property.starts_with("--") {
-        let text = if important {
-            format!("{property}: {value} !important")
-        } else {
-            format!("{property}: {value}")
-        };
-        crate::properties::keep_declarations(
-            &text,
-            decls
-                .into_iter()
-                .map(|decl| crate::properties::Declaration { decl, important })
-                .collect(),
-        );
+    if property.starts_with("--") {
+        // (A custom property's value is kept as written in the
+        // attribute's text: parsed from there.)
+        return Some(crate::inline_style::parse_chunk(
+            &crate::inline_style::chunk(property, value, important),
+        ));
     }
-    true
+    Some(
+        decls
+            .into_iter()
+            .map(|decl| crate::properties::Declaration { decl, important })
+            .collect(),
+    )
 }
 
 /// `CSS.supports(conditionText)`: `conditionText` as a

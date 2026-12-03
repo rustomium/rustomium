@@ -1697,8 +1697,10 @@ pub struct ResolveOptions<'a> {
     /// styles that start transitions on elements the timeline does not
     /// track yet (whose old style had no transition properties).
     pub previous: Option<&'a ComputedStyles>,
-    /// No style sharing cache: every element is matched against the rules
-    /// (a reference resolve for checking that sharing is exact).
+    /// No style sharing cache: every element is matched against the rules,
+    /// and `style` attributes are parsed rather than taken from the CSSOM
+    /// (see [`crate::inline_style`]): a reference resolve for checking that
+    /// those shortcuts are exact.
     pub no_style_sharing: bool,
     /// Also style the `display: none` subtrees that contain this element
     /// (unrendered elements have no styles otherwise), for
@@ -2448,6 +2450,7 @@ impl Stylist {
             custom_readers: Default::default(),
             content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
+            inline_blocks: !options.no_style_sharing,
             share_parent: None,
             known_revalidation: None,
             style_hidden: options.style_hidden,
@@ -4584,6 +4587,7 @@ impl Stylist {
             custom_readers: Default::default(),
             content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
+            inline_blocks: !options.no_style_sharing,
             share_parent: None,
             known_revalidation: None,
             style_hidden: None,
@@ -5168,6 +5172,9 @@ struct Resolver<'a, 'd> {
     content_givers: crate::fxhash::FxHashMap<usize, bool>,
     /// The style sharing cache (`None`: no sharing).
     sharing: Option<StyleSharing>,
+    /// Whether `style` attributes are taken from the CSSOM's parse when it
+    /// is current (see [`crate::inline_style`]).
+    inline_blocks: bool,
     /// The flat tree parent of the element [`Resolver::style_element`]
     /// styles next (set by the traversals; `None`: not shared).
     share_parent: Option<NodeId>,
@@ -6448,6 +6455,12 @@ impl<'a> Resolver<'a, '_> {
                     )
             })
             .map(|text| {
+                // (The CSSOM's parse, when it is that of this text.)
+                if self.inline_blocks
+                    && let Some(b) = crate::inline_style::InlineStyle::block_for(dom, element, text)
+                {
+                    return b.clone();
+                }
                 let cache = &mut self.stylist.attr_cache;
                 match cache.get(text) {
                     Some(b) => b.clone(),

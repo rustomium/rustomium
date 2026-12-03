@@ -139,7 +139,6 @@ fn install_with(
         websockets: std::cell::RefCell::new(Default::default()),
         webrtc: std::cell::RefCell::new(Default::default()),
         webaudio: std::cell::RefCell::new(Default::default()),
-        inline_styles: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));

@@ -868,3 +868,73 @@ fn collapsed_through_block_after_a_removal() {
         p.check(&format!("#{id} inserted again"));
     }
 }
+
+/// Writes `decls` into the `style` attribute of `el` as the CSSOM does
+/// (the parsed declarations kept with the element).
+fn set_inline_style(dom: &mut Dom, el: NodeId, decls: &[(&str, &str, bool)]) {
+    use rustomium_style::inline_style::{InlineDeclaration, InlineStyle};
+    let decls = decls
+        .iter()
+        .map(|&(n, v, i)| {
+            let mut d = InlineDeclaration::new(n.into(), v.into(), i);
+            d.parsed = rustomium_style::stylesheet::parse_inline_declaration(n, v, i);
+            d
+        })
+        .collect();
+    let style = InlineStyle::new(decls);
+    let text = style.text().to_owned();
+    style.store(dom, el);
+    let e = dom.style_attribute_mut(el).expect("element");
+    match e
+        .attributes
+        .iter_mut()
+        .find(|a| a.namespace.is_none() && &*a.local_name == "style")
+    {
+        Some(a) => a.value = text,
+        None => e
+            .attributes
+            .push(rustomium_dom::Attribute::new("style", &text)),
+    }
+}
+
+#[test]
+fn cssom_inline_styles_restyle_like_style_attributes() {
+    let mut p = Page::new(
+        "<style>.a { color: red; --v: 3px } .a > span { margin-left: var(--v) }</style>\
+         <div id=a class=a style='width: 50px'><span id=b>x</span></div><p id=c>y</p>",
+    );
+    let (a, c) = (p.id("a"), p.id("c"));
+    for i in 0..4 {
+        set_inline_style(
+            &mut p.dom,
+            a,
+            &[
+                ("width", "50px", false),
+                ("transform", &format!("rotate({i}deg)"), false),
+                ("color", "blue", i % 2 == 0),
+                ("--v", &format!("{i}px"), false),
+            ],
+        );
+        set_inline_style(&mut p.dom, c, &[("opacity", &format!("0.{i}"), false)]);
+        p.check(&format!("frame {i}"));
+    }
+    // An attribute set otherwise: the kept parse is stale.
+    p.dom.set_attribute(a, "style", "color: green; width: 10px");
+    p.check("setAttribute");
+    set_inline_style(&mut p.dom, a, &[("display", "none", false)]);
+    p.check("display: none");
+    set_inline_style(&mut p.dom, a, &[]);
+    p.check("emptied");
+    // Selectors that read the attribute.
+    let mut p = Page::new(
+        "<style>[style*=red] + p { color: red } div[style] { padding: 3px }</style>\
+         <div id=a>x</div><p id=c>y</p>",
+    );
+    let a = p.id("a");
+    set_inline_style(&mut p.dom, a, &[("color", "red", false)]);
+    p.check("matches");
+    set_inline_style(&mut p.dom, a, &[("color", "blue", false)]);
+    p.check("no longer matches");
+    let (reports, style_mismatches, _) = crate::style_check::reports();
+    assert_eq!(style_mismatches, 0, "{reports:#?}");
+}

@@ -2,7 +2,9 @@
 //!
 //! <https://dom.spec.whatwg.org/#nodes>
 
+use std::any::Any;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// A fast hasher for [`NodeId`] keys (multiply-rotate, as rustc's
@@ -514,6 +516,11 @@ pub struct Dom {
     changes: Vec<(u64, DomChange)>,
     /// The log holds every change made after this version.
     changes_floor: u64,
+    /// The versions of the logged changes made through
+    /// [`Dom::style_attribute_mut`] (ascending).
+    style_changes: Vec<u64>,
+    /// See [`Dom::inline_style`].
+    inline_styles: InlineStyles,
     /// Per-document change counters (see [`Dom::document_version`]).
     doc_versions: DocVersions,
     /// Form control state (see [`crate::forms`]).
@@ -529,6 +536,17 @@ pub struct Dom {
     index_stamp: AtomicU32,
     /// Children visited computing cached indices (see [`Dom::index_work`]).
     index_work: AtomicU64,
+}
+
+/// The parsed `style` attributes left with elements (see
+/// [`Dom::inline_style`]).
+#[derive(Default)]
+struct InlineStyles(NodeMap<Arc<dyn Any + Send + Sync>>);
+
+impl fmt::Debug for InlineStyles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "InlineStyles({})", self.0.len())
+    }
 }
 
 /// Change counters by node document (see [`Dom::document_version`]).
@@ -690,6 +708,7 @@ impl Dom {
 
     fn forget_changes(&mut self) {
         self.changes.clear();
+        self.style_changes.clear();
         self.changes_floor = self.version;
     }
 
@@ -736,6 +755,9 @@ impl Dom {
             let drop = MAX_CHANGES / 2;
             self.changes_floor = self.changes[drop - 1].0;
             self.changes.drain(..drop);
+            let floor = self.changes_floor;
+            let keep = self.style_changes.partition_point(|&v| v <= floor);
+            self.style_changes.drain(..keep);
         }
         self.changes.push((self.version, change));
     }
@@ -782,6 +804,15 @@ impl Dom {
         self.record_change(DomChange::Data(id));
         self.version = self.version.wrapping_sub(1);
         self.node_mut_unrecorded(id)
+    }
+
+    /// The node, mutably, without counting a change (the caller did).
+    fn node_mut_quiet(&mut self, id: NodeId) -> &mut Node {
+        self.slots
+            .get_mut(id.index as usize)
+            .filter(|s| s.generation == id.generation)
+            .and_then(|s| s.node.as_mut())
+            .unwrap_or_else(|| panic!("stale or foreign {id:?}"))
     }
 
     /// [`Dom::node_mut`] for tree links: the caller records the change.
@@ -852,6 +883,9 @@ impl Dom {
                 set_bit(&mut self.reflected, id.index, false);
             }
             slot.generation = slot.generation.wrapping_add(1);
+            if !self.inline_styles.0.is_empty() {
+                self.inline_styles.0.remove(&id);
+            }
             self.forms.remove(id);
             self.shadow.remove(id);
             self.free.push(std::cmp::Reverse(id.index));
@@ -1407,6 +1441,62 @@ impl Dom {
             .iter()
             .position(|a| a.has_qualified_name(name))?;
         Some(e.attributes.remove(i).value)
+    }
+
+    /// Element data, mutably, for a change of its `style` attribute (in no
+    /// namespace: its value, its addition or its removal) and nothing
+    /// else: the change is logged like any other ([`DomChange::Data`]),
+    /// and [`Dom::is_style_attribute_change`] tells it apart, so style
+    /// resolution can restyle the element without matching its selectors
+    /// again when none reads the attribute.
+    pub fn style_attribute_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+        // (`node_mut` logs the change with the version it produces.)
+        self.node_mut(id);
+        let version = self.version;
+        if self.changes.last().is_some_and(|c| c.0 == version) {
+            self.style_changes.push(version);
+        }
+        match &mut self.node_mut_quiet(id).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether the change logged with `version` (see
+    /// [`Dom::changes_since`]) was made through [`Dom::style_attribute_mut`]:
+    /// a change of the element's `style` attribute only.
+    pub fn is_style_attribute_change(&self, version: u64) -> bool {
+        self.style_changes.binary_search(&version).is_ok()
+    }
+
+    /// The parsed form of element `id`'s `style` attribute its users left
+    /// with it (see [`Dom::set_inline_style`]).
+    pub fn inline_style(&self, id: NodeId) -> Option<&Arc<dyn Any + Send + Sync>> {
+        self.inline_styles.0.get(&id)
+    }
+
+    /// Leaves with element `id` a parsed form of its `style` attribute (the
+    /// CSSOM's declaration block, which style resolution reads instead of
+    /// parsing the attribute again), or removes it. The DOM does not look
+    /// at it, and keeping it is not a change of the node: users check that
+    /// it is the parse of the attribute's current value.
+    pub fn set_inline_style(&mut self, id: NodeId, style: Option<Arc<dyn Any + Send + Sync>>) {
+        if !self.contains(id) {
+            return;
+        }
+        match style {
+            Some(s) => {
+                self.inline_styles.0.insert(id, s);
+            }
+            None => {
+                self.inline_styles.0.remove(&id);
+            }
+        }
+    }
+
+    /// [`Dom::set_inline_style`]'s value, taken out.
+    pub fn take_inline_style(&mut self, id: NodeId) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.inline_styles.0.remove(&id)
     }
 
     /// True if the element has an attribute with qualified name `name`.

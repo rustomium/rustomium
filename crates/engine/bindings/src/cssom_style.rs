@@ -2,53 +2,23 @@
 //! script prelude's `CSSStyleDeclaration` sees it (name, value and
 //! priority of each declaration, in order).
 //!
-//! The block is kept parsed per element with the `style` attribute text it
-//! came from: a write (`el.style.color = 'red'`, `setProperty`) changes
-//! the kept block and serializes it into the attribute (with its mutation
-//! records), and the attribute is parsed again only when it changed by
-//! other means (`setAttribute`). Before, the prelude parsed and serialized
-//! the whole attribute in script for every write.
+//! The block is an [`InlineStyle`] kept with the element in the DOM, for
+//! the `style` attribute text it came from: a write (`el.style.color =
+//! 'red'`, `setProperty`) parses only the value written, changes the kept
+//! declarations and serializes them into the attribute (with its mutation
+//! records, logged as a change of the `style` attribute alone); style
+//! resolution takes the kept declaration block instead of parsing the
+//! attribute. The attribute is parsed again only when it changed by other
+//! means (`setAttribute`).
 //!
 //! <https://drafts.csswg.org/cssom/#the-cssstyledeclaration-interface>
 
-use std::collections::HashMap;
-
 use oxide_js::vm::CallCtx;
 use rustomium_dom::NodeId;
+use rustomium_style::inline_style::{InlineDeclaration as Decl, InlineStyle};
 
-use crate::dom::node::with_dom;
+use crate::dom::node::{with_dom, with_dom_mut};
 use crate::rt::{JsResult, Value, Vm};
-use crate::state::env;
-
-/// The parsed inline blocks, by element.
-#[derive(Debug, Default)]
-pub struct InlineStyles {
-    blocks: HashMap<NodeId, Block>,
-    /// Whether a value parses for a property (`CSS.supports`), for the
-    /// last values written.
-    supported: HashMap<(String, String), bool>,
-}
-
-/// Most `supported` answers kept.
-const MAX_SUPPORTED: usize = 1024;
-
-/// Most blocks kept (older ones are parsed again when used).
-const MAX_BLOCKS: usize = 8192;
-
-#[derive(Debug, Clone, Default)]
-struct Block {
-    /// The `style` attribute text the declarations were parsed from (or
-    /// serialized into).
-    text: String,
-    decls: Vec<Decl>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Decl {
-    name: String,
-    value: String,
-    important: bool,
-}
 
 /// Shorthands whose longhands are read from them (`margin-top` of
 /// `margin: 1px 2px`) and removed with them.
@@ -96,63 +66,61 @@ fn canon_numbers(v: &str) -> String {
     if !v.contains('.') {
         return v.to_owned();
     }
-    let chars: Vec<char> = v.chars().collect();
-    let mut out = String::with_capacity(v.len() + 4);
+    // (Bytes: what is inserted and looked at is ASCII; other characters
+    // are copied as they are.)
+    let b = v.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(v.len() + 4);
     let mut i = 0;
-    // The character before the current one in the same unquoted part
-    // (`None` at the start of the value or of a part).
-    let mut prev: Option<char> = None;
-    while i < chars.len() {
-        let c = chars[i];
+    // The byte before the current one in the same unquoted part (`None`
+    // at the start of the value or of a part).
+    let mut prev: Option<u8> = None;
+    while i < b.len() {
+        let c = b[i];
         // Quoted strings (with escapes) and `url(...)` are copied as they are.
-        if c == '"' || c == '\'' {
+        if c == b'"' || c == b'\'' {
             let mut j = i + 1;
             let mut closed = false;
-            while j < chars.len() {
-                if chars[j] == '\\' {
+            while j < b.len() {
+                if b[j] == b'\\' {
                     j += 2;
                     continue;
                 }
-                if chars[j] == c {
+                if b[j] == c {
                     closed = true;
                     break;
                 }
                 j += 1;
             }
             if closed {
-                out.extend(&chars[i..=j]);
+                out.extend_from_slice(&b[i..=j]);
                 i = j + 1;
                 prev = None;
                 continue;
             }
         }
-        if (c == 'u' || c == 'U')
-            && chars.len() >= i + 4
-            && chars[i..i + 4]
-                .iter()
-                .collect::<String>()
-                .eq_ignore_ascii_case("url(")
-            && let Some(close) = chars[i + 4..].iter().position(|&x| x == ')')
+        if (c == b'u' || c == b'U')
+            && b.len() >= i + 4
+            && b[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && let Some(close) = b[i + 4..].iter().position(|&x| x == b')')
         {
-            out.extend(&chars[i..i + 4 + close + 1]);
+            out.extend_from_slice(&b[i..i + 4 + close + 1]);
             i += 4 + close + 1;
             prev = None;
             continue;
         }
-        // `(^|[^\w.#\\-])(-?)\.(\d)` → `$1$20.$3`.
+        // `(^|[^\w.#\-])(-?)\.(\d)` → `$1$20.$3`.
         let boundary = prev.is_none_or(|p| {
-            !(p.is_ascii_alphanumeric() || matches!(p, '_' | '.' | '#' | '\\' | '-'))
+            !(p.is_ascii_alphanumeric() || matches!(p, b'_' | b'.' | b'#' | b'\\' | b'-'))
         });
         if boundary {
-            let (minus, dot) = if c == '-' { (true, i + 1) } else { (false, i) };
-            if chars.get(dot) == Some(&'.') && chars.get(dot + 1).is_some_and(char::is_ascii_digit)
-            {
+            let (minus, dot) = if c == b'-' { (true, i + 1) } else { (false, i) };
+            if b.get(dot) == Some(&b'.') && b.get(dot + 1).is_some_and(u8::is_ascii_digit) {
                 if minus {
-                    out.push('-');
+                    out.push(b'-');
                 }
-                out.push_str("0.");
-                out.push(chars[dot + 1]);
-                prev = Some(chars[dot + 1]);
+                out.extend_from_slice(b"0.");
+                out.push(b[dot + 1]);
+                prev = Some(b[dot + 1]);
                 i = dot + 2;
                 continue;
             }
@@ -161,7 +129,7 @@ fn canon_numbers(v: &str) -> String {
         prev = Some(c);
         i += 1;
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|_| v.to_owned())
 }
 
 /// Splits declarations on `;` outside quotes and parentheses (the last
@@ -187,11 +155,7 @@ fn parse_declarations(text: &str) -> Vec<Decl> {
             value = canon_numbers(&value);
         }
         out.retain(|d| d.name != name);
-        out.push(Decl {
-            name,
-            value,
-            important,
-        });
+        out.push(Decl::new(name, value, important));
     };
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -229,23 +193,6 @@ fn important_suffix(value: &str) -> Option<usize> {
     Some(bang.len())
 }
 
-fn serialize(decls: &[Decl]) -> String {
-    let mut out = String::new();
-    for d in decls {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&d.name);
-        out.push_str(": ");
-        out.push_str(&d.value);
-        if d.important {
-            out.push_str(" !important");
-        }
-        out.push(';');
-    }
-    out
-}
-
 /// Side `index` (top, right, bottom, left) of a box shorthand's value.
 fn box_side(value: &str, index: usize) -> String {
     let parts: Vec<&str> = value.split_whitespace().collect();
@@ -258,61 +205,49 @@ fn box_side(value: &str, index: usize) -> String {
     }
 }
 
-impl InlineStyles {
-    /// The block of `el` for its current `style` attribute `text`.
-    fn block(&mut self, el: NodeId, text: &str) -> &mut Block {
-        if self.blocks.len() >= MAX_BLOCKS && !self.blocks.contains_key(&el) {
-            self.blocks.clear();
-        }
-        let b = self.blocks.entry(el).or_default();
-        if b.text != text {
-            b.text = text.to_owned();
-            b.decls = parse_declarations(text);
-        }
-        b
-    }
-}
-
-/// Runs `f` on the parsed block of `el` (for its current `style`
-/// attribute).
-fn with_block<R>(vm: &Vm, el: NodeId, f: impl FnOnce(&mut Block) -> R) -> R {
-    let env = env(vm);
-    let dom = env.dom.borrow();
+/// The kept inline style of `el` for its current `style` attribute,
+/// parsing the attribute when the kept one is stale.
+fn current(dom: &mut rustomium_dom::Dom, el: NodeId) -> InlineStyle {
+    let kept = InlineStyle::take(dom, el);
     let text = dom
         .element(el)
-        .and_then(|e| e.attribute("style"))
+        .and_then(|e| e.attribute_ns(None, "style"))
         .unwrap_or("");
-    let mut styles = env.inline_styles.borrow_mut();
-    f(styles.block(el, text))
+    match kept {
+        Some(s) if s.text() == text => s,
+        _ => InlineStyle::unparsed(text.to_owned(), parse_declarations(text)),
+    }
 }
 
-/// Whether `value` parses for property `name` (the declaration, with
-/// `important`, is about to be written into a `style` attribute: the
-/// style engine keeps what this parsed for it).
-fn supported(vm: &Vm, name: &str, value: &str, important: bool) -> bool {
-    let env = env(vm);
-    let mut styles = env.inline_styles.borrow_mut();
-    let key = (name.to_owned(), value.to_owned());
-    if let Some(&s) = styles.supported.get(&key) {
-        return s;
-    }
-    let s = rustomium_style::stylesheet::supports_inline_declaration(name, value, important);
-    if styles.supported.len() >= MAX_SUPPORTED {
-        styles.supported.clear();
-    }
-    styles.supported.insert(key, s);
-    s
+/// Runs `f` on the declarations of `el` (for its current `style`
+/// attribute).
+fn with_decls<R>(vm: &Vm, el: NodeId, f: impl FnOnce(&[Decl]) -> R) -> R {
+    with_dom_mut(vm, |dom| {
+        if let Some(s) = InlineStyle::of(dom, el)
+            && dom
+                .element(el)
+                .and_then(|e| e.attribute_ns(None, "style"))
+                .unwrap_or("")
+                == s.text()
+        {
+            return f(&s.decls);
+        }
+        let s = current(dom, el);
+        let r = f(&s.decls);
+        s.store(dom, el);
+        r
+    })
 }
 
 /// The declaration of `name` (normalized), or of the shorthand it is a
 /// side of.
-fn get(b: &Block, name: &str) -> Option<(String, bool)> {
-    if let Some(d) = b.decls.iter().find(|d| d.name == name) {
+fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
+    if let Some(d) = decls.iter().find(|d| d.name == name) {
         return Some((d.value.clone(), d.important));
     }
     for (sh, longhands) in SHORTHANDS {
         if let Some(i) = longhands.iter().position(|l| *l == name)
-            && let Some(d) = b.decls.iter().find(|d| d.name == *sh)
+            && let Some(d) = decls.iter().find(|d| d.name == *sh)
         {
             return Some((box_side(&d.value, i), d.important));
         }
@@ -329,32 +264,19 @@ fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     Ok(vm.to_string(v)?.to_rust_string())
 }
 
-/// Writes the declarations of `el` into its `style` attribute.
-fn write(vm: &mut Vm, el: NodeId, decls: Vec<Decl>) -> JsResult<()> {
-    let text = serialize(&decls);
-    {
-        let env = env(vm);
-        let mut styles = env.inline_styles.borrow_mut();
-        if styles.blocks.len() >= MAX_BLOCKS && !styles.blocks.contains_key(&el) {
-            styles.blocks.clear();
-        }
-        styles.blocks.insert(
-            el,
-            Block {
-                text: text.clone(),
-                decls,
-            },
-        );
-    }
-    set_style_attribute(vm, el, &text)
+/// Keeps `style` with `el` and writes its text into the `style` attribute.
+fn write(vm: &mut Vm, el: NodeId, style: InlineStyle) -> JsResult<()> {
+    let text = style.text().to_owned();
+    with_dom_mut(vm, |dom| style.store(dom, el));
+    set_style_attribute(vm, el, text)
 }
 
 /// Sets the `style` attribute as `[CEReactions]` members of
 /// `CSSStyleDeclaration` do: an `attributeChangedCallback` runs before the
 /// member returns.
-fn set_style_attribute(vm: &mut Vm, el: NodeId, text: &str) -> JsResult<()> {
+fn set_style_attribute(vm: &mut Vm, el: NodeId, text: String) -> JsResult<()> {
     crate::dom::custom_elements::ce_reactions(vm, |vm| {
-        crate::dom::attrs::set_attribute_value(vm, el, "style", text);
+        crate::dom::attrs::set_style_value(vm, el, text);
         Ok(())
     })
 }
@@ -367,7 +289,7 @@ pub(crate) fn n_style_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let name = norm_name(&string(vm, &c.arg(1))?);
     let priority = matches!(c.arg(2), Value::Bool(true));
-    let found = with_block(vm, el, |b| get(b, &name));
+    let found = with_decls(vm, el, |d| get(d, &name));
     Ok(Value::str(&match found {
         Some((_, true)) if priority => "important".to_owned(),
         Some(_) if priority => String::new(),
@@ -407,45 +329,46 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         value = canon_numbers(&value);
     }
     // (A write of the value the declaration has changes nothing.)
-    let same = with_block(vm, el, |b| {
-        b.decls
-            .iter()
+    let same = with_decls(vm, el, |d| {
+        d.iter()
             .any(|d| d.name == name && d.value == value && d.important == important)
     });
-    if same || (!value.is_empty() && !supported(vm, &name, &value, important)) {
+    if same {
         return Ok(Value::Undefined);
     }
-    let text = with_block(vm, el, |b| {
-        let l = &mut b.decls;
-        let i = l.iter().position(|d| d.name == name);
-        let before = l.len();
-        if value.is_empty() {
-            if let Some(i) = i {
-                l.remove(i);
-            }
-            if let Some((_, longhands)) = SHORTHANDS.iter().find(|(s, _)| *s == name) {
-                l.retain(|d| !longhands.contains(&d.name.as_str()));
-            }
-            if l.len() == before {
-                return None;
-            }
-        } else if let Some(i) = i {
-            l[i].value = value;
-            l[i].important = important;
-        } else {
-            l.push(Decl {
-                name,
-                value,
-                important,
-            });
+    let parsed = if value.is_empty() {
+        None
+    } else {
+        match rustomium_style::stylesheet::parse_inline_declaration(&name, &value, important) {
+            Some(p) => Some(p),
+            None => return Ok(Value::Undefined),
         }
-        // (The kept block is that of the text written below.)
-        b.text = serialize(&b.decls);
-        Some(b.text.clone())
-    });
-    if let Some(text) = text {
-        set_style_attribute(vm, el, &text)?;
+    };
+    let mut style = with_dom_mut(vm, |dom| current(dom, el));
+    let l = &mut style.decls;
+    let i = l.iter().position(|d| d.name == name);
+    let before = l.len();
+    if value.is_empty() {
+        if let Some(i) = i {
+            l.remove(i);
+        }
+        if let Some((_, longhands)) = SHORTHANDS.iter().find(|(s, _)| *s == name) {
+            l.retain(|d| !longhands.contains(&d.name.as_str()));
+        }
+        if l.len() == before {
+            with_dom_mut(vm, |dom| style.store(dom, el));
+            return Ok(Value::Undefined);
+        }
+    } else if let Some(i) = i {
+        l[i].value = value;
+        l[i].important = important;
+        l[i].parsed = parsed;
+    } else {
+        let mut d = Decl::new(name, value, important);
+        d.parsed = parsed;
+        l.push(d);
     }
+    write(vm, el, InlineStyle::new(style.decls))?;
     Ok(Value::Undefined)
 }
 
@@ -454,7 +377,7 @@ pub(crate) fn n_style_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(el) = element_arg(vm, c) else {
         return Ok(Value::str(""));
     };
-    let text = with_block(vm, el, |b| serialize(&b.decls));
+    let text = with_decls(vm, el, rustomium_style::inline_style::serialize);
     Ok(Value::str(&text))
 }
 
@@ -464,7 +387,7 @@ pub(crate) fn n_style_set_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> 
         return Ok(Value::Undefined);
     };
     let text = string(vm, &c.arg(1))?;
-    write(vm, el, parse_declarations(&text))?;
+    write(vm, el, InlineStyle::new(parse_declarations(&text)))?;
     Ok(Value::Undefined)
 }
 
@@ -474,8 +397,7 @@ pub(crate) fn n_style_names(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(el) = element_arg(vm, c) else {
         return Ok(Value::Object(vm.new_array(Vec::new())));
     };
-    let names: Vec<String> =
-        with_block(vm, el, |b| b.decls.iter().map(|d| d.name.clone()).collect());
+    let names: Vec<String> = with_decls(vm, el, |d| d.iter().map(|d| d.name.clone()).collect());
     let values = names.iter().map(|n| Value::str(n)).collect();
     Ok(Value::Object(vm.new_array(values)))
 }
@@ -501,7 +423,7 @@ mod tests {
     fn declarations_parse_and_serialize() {
         let d = parse_declarations("color: red; COLOR : blue !important ; width:.5px;;--X: a;b");
         assert_eq!(
-            serialize(&d),
+            rustomium_style::inline_style::serialize(&d),
             "color: blue !important; width: 0.5px; --X: a;"
         );
         let d = parse_declarations("background: url('a;b') ; content: \"x;y\"");

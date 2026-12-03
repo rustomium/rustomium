@@ -611,3 +611,54 @@ fn text_decoder_utf16() {
         ]
     );
 }
+
+#[test]
+fn inline_style_and_style_attribute_stay_in_sync() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<body><p id=x style='color: red; width: .5px'>hi</p><script>
+        const x = document.getElementById('x');
+        const recs = [];
+        new MutationObserver(l => {
+          for (const r of l) recs.push(r.attributeName + '|' + r.oldValue);
+          console.log(recs.join(' / '));
+        }).observe(x, {attributes: true, attributeOldValue: true});
+        x.style.transform = 'rotate(.5deg)';
+        x.style.color = 'nonsense';
+        x.style.width = '0.5px';
+        x.style.setProperty('opacity', '0.25', 'important');
+        console.log(x.getAttribute('style'));
+        x.setAttribute('style', 'margin: 1px 2px; --A: x; opacity: 0.75');
+        console.log(x.style.marginLeft, x.style.getPropertyValue('--A'), x.style.length);
+        x.style.cssText = 'top: 1px; left: 3px !important';
+        console.log(x.style.cssText, x.style.getPropertyPriority('left'));
+        x.style.removeProperty('top');
+        x.style.removeProperty('top');
+        console.log(x.getAttribute('style'));
+        x.removeAttribute('style');
+        console.log(JSON.stringify(x.style.cssText), x.style.length);
+        x.style.setProperty('--b', ' 2px ');
+        x.style.opacity = '0.5';
+        const y = x.cloneNode();
+        y.style.width = '2px';
+        console.log(x.getAttribute('style'), '/', y.getAttribute('style'));
+        </script>",
+        1000.0,
+    );
+    p.run_until_idle();
+    assert_eq!(
+        log(&mut p),
+        [
+            "color: red; width: 0.5px; transform: rotate(0.5deg); opacity: 0.25 !important;",
+            "2px x 3",
+            "top: 1px; left: 3px !important; important",
+            "left: 3px !important;",
+            "\"\" 0",
+            "--b: 2px; opacity: 0.5; / --b: 2px; opacity: 0.5; width: 2px;",
+            "style|color: red; width: .5px / style|color: red; width: 0.5px; transform: rotate(0.5deg); \
+             / style|color: red; width: 0.5px; transform: rotate(0.5deg); opacity: 0.25 !important; \
+             / style|margin: 1px 2px; --A: x; opacity: 0.75 / style|top: 1px; left: 3px !important; \
+             / style|left: 3px !important; / style|null / style|--b: 2px;",
+        ]
+    );
+}

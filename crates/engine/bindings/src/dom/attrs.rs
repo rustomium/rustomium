@@ -120,7 +120,7 @@ pub fn set_value_ns(
 ) {
     let old = with_dom_mut(vm, |dom| {
         let i = find_by_ns(dom, el, &ns, local);
-        let e = dom.element_mut(el)?;
+        let e = element_mut_for(dom, el, &ns, local)?;
         match i {
             Some(i) => Some(Some(std::mem::replace(
                 &mut e.attributes[i].value,
@@ -152,7 +152,16 @@ pub fn set_attribute_value(vm: &mut Vm, el: NodeId, name: &str, value: &str) {
     match idx {
         Some(i) => {
             let (ns, local, old) = with_dom_mut(vm, |dom| {
-                let Some(e) = dom.element_mut(el) else {
+                let style = dom
+                    .element(el)
+                    .and_then(|e| e.attributes.get(i))
+                    .is_some_and(|a| a.namespace.is_none() && &*a.local_name == "style");
+                let e = if style {
+                    dom.style_attribute_mut(el)
+                } else {
+                    dom.element_mut(el)
+                };
+                let Some(e) = e else {
                     return (None, String::new(), None);
                 };
                 let a = &mut e.attributes[i];
@@ -165,10 +174,54 @@ pub fn set_attribute_value(vm: &mut Vm, el: NodeId, name: &str, value: &str) {
     }
 }
 
+/// Sets the `style` attribute (in no namespace) to `value`, as the CSSOM
+/// does: logged as a change of that attribute alone (see
+/// [`Dom::style_attribute_mut`]).
+pub fn set_style_value(vm: &mut Vm, el: NodeId, value: String) {
+    let old = with_dom_mut(vm, |dom| {
+        let i = find_by_ns(dom, el, &None, "style");
+        let e = dom.style_attribute_mut(el)?;
+        Some(match i {
+            Some(i) => Some(std::mem::replace(&mut e.attributes[i].value, value)),
+            None => {
+                e.attributes.push(Attribute {
+                    namespace: None,
+                    prefix: None,
+                    local_name: "style".into(),
+                    value,
+                });
+                None
+            }
+        })
+    });
+    if let Some(old) = old {
+        changed(vm, el, "style", &None, old.as_deref());
+    }
+}
+
+/// Element data of `el`, mutably, for a change of attribute `(ns, local)`
+/// (see [`Dom::style_attribute_mut`]).
+fn element_mut_for<'a>(
+    dom: &'a mut Dom,
+    el: NodeId,
+    ns: &Option<Namespace>,
+    local: &str,
+) -> Option<&'a mut rustomium_dom::ElementData> {
+    if ns.is_none() && local == "style" {
+        dom.style_attribute_mut(el)
+    } else {
+        dom.element_mut(el)
+    }
+}
+
 /// Removes the attribute at `index`.
 fn remove_at(vm: &mut Vm, el: NodeId, index: usize) -> Option<Attribute> {
     let removed = with_dom_mut(vm, |dom| {
-        let a = dom.element_mut(el)?.attributes.remove(index);
+        let a = dom.element(el)?.attributes.get(index)?;
+        let (ns, local) = (a.namespace.clone(), a.local_name.clone());
+        let a = element_mut_for(dom, el, &ns, &local)?
+            .attributes
+            .remove(index);
         detach_attr_node(dom, el, &a.namespace, &a.local_name, &a.value);
         Some(a)
     })?;

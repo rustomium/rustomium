@@ -723,6 +723,47 @@ fn a_full_change_log_forgets_only_its_older_half() {
     );
 }
 
+#[test]
+fn style_attribute_changes_are_told_apart() {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let e = dom.create_element(document, Some(Namespace::Html), None, "div", Vec::new());
+    dom.append_child(document, e).expect("appended");
+    let start = dom.version();
+    dom.style_attribute_mut(e)
+        .expect("element")
+        .attributes
+        .push(crate::Attribute::new("style", "color: red"));
+    dom.set_attribute(e, "class", "a");
+    dom.style_attribute_mut(e).expect("element").attributes[0].value = "color: blue".into();
+    let log: Vec<(u64, bool)> = dom
+        .changes_since(start)
+        .expect("logged")
+        .iter()
+        .map(|&(v, c)| {
+            assert_eq!(c, crate::DomChange::Data(e));
+            (v, dom.is_style_attribute_change(v))
+        })
+        .collect();
+    assert_eq!(
+        log.iter().map(|l| l.1).collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert_eq!(dom.get_attribute(e, "style"), Some("color: blue"));
+    // The parsed style kept with the element goes with it.
+    dom.set_inline_style(e, Some(std::sync::Arc::new(5u32)));
+    assert!(dom.inline_style(e).is_some_and(|s| s.is::<u32>()));
+    assert!(dom.take_inline_style(e).is_some() && dom.inline_style(e).is_none());
+    dom.set_inline_style(e, Some(std::sync::Arc::new(5u32)));
+    dom.remove_child(document, e).expect("removed");
+    dom.free_subtree(e);
+    let f = dom.create_element(document, Some(Namespace::Html), None, "div", Vec::new());
+    assert!(dom.inline_style(f).is_none());
+    // Forgotten with the log.
+    dom.bump_version();
+    assert!(!log.iter().any(|&(v, _)| dom.is_style_attribute_change(v)));
+}
+
 // ----------------------------------------------------------------------
 // Cached sibling indices and tree order
 // ----------------------------------------------------------------------

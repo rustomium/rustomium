@@ -3996,3 +3996,86 @@ fn declarations_used_every_frame_stay_cached() {
     }
     assert!(!declaration_cached("transform: rotate(0.1deg)"));
 }
+
+#[test]
+fn inline_style_blocks_are_the_attribute_parse() {
+    use crate::inline_style::{InlineDeclaration, InlineStyle};
+    use crate::properties::DeclarationBlock;
+    // (Source locations of kept tokens are relative to the declaration.)
+    let unlocated = |b: &DeclarationBlock| {
+        let s = format!("{b:?}");
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find("SourceLocation {") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i..];
+            rest = &rest[rest.find('}').map_or(rest.len(), |j| j + 1)..];
+        }
+        out.push_str(rest);
+        out
+    };
+    let decl = |n: &str, v: &str, i: bool| InlineDeclaration::new(n.into(), v.into(), i);
+    let check = |decls: Vec<InlineDeclaration>| {
+        let s = InlineStyle::new(decls);
+        assert_eq!(
+            unlocated(s.block().expect("built")),
+            unlocated(&DeclarationBlock::parse_style_attribute(s.text())),
+            "{:?}",
+            s.text()
+        );
+        s
+    };
+    let s = check(vec![
+        decl("transform", "rotate(12.5deg)", false),
+        decl("opacity", "0.5", true),
+    ]);
+    assert_eq!(
+        s.text(),
+        "transform: rotate(12.5deg); opacity: 0.5 !important;"
+    );
+    assert_eq!(s.block().unwrap().declarations.len(), 2);
+    check(vec![
+        decl("--X", "a b", false),
+        decl("color", "var(--X)", false),
+    ]);
+    check(vec![
+        decl("color", "bogus", false),
+        decl("width", "calc(1px + 2%)", false),
+    ]);
+    check(vec![
+        decl("margin", "1px 2px", false),
+        decl("margin-top", "3px", true),
+    ]);
+    // Texts that do not split into the declarations: parsed whole.
+    check(vec![
+        decl("content", "\"a;b\"", false),
+        decl("color", "red", false),
+    ]);
+    check(vec![
+        decl("width", "calc(1px", false),
+        decl("height", "2px", false),
+    ]);
+    check(vec![decl("grid-template-columns", "[a] 1fr", false)]);
+    check(vec![]);
+    // With the setter's parse of the declaration it writes.
+    for (n, v, i) in [
+        ("transform", "rotate(1deg) translate(2px, 3px)", false),
+        ("background-color", "hsla(1, 100%, 50%, 0.25)", true),
+        ("--y", "1px  2px", false),
+        ("margin", "1px 2px 3px", false),
+        ("font", "12px/1.5 serif", true),
+    ] {
+        let mut d = decl(n, v, i);
+        d.parsed = crate::stylesheet::parse_inline_declaration(n, v, i);
+        assert!(d.parsed.is_some(), "{n}: {v}");
+        check(vec![
+            decl("left", "1px", false),
+            d,
+            decl("top", "2px", true),
+        ]);
+    }
+    assert!(
+        crate::stylesheet::parse_inline_declaration("color", "red !important", false).is_none()
+    );
+    assert!(crate::stylesheet::parse_inline_declaration("nope", "1px", false).is_none());
+}

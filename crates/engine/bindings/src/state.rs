@@ -386,8 +386,6 @@ pub struct Env {
     pub webrtc: RefCell<crate::webrtc::Peers>,
     /// The audio contexts (see [`crate::webaudio`]).
     pub webaudio: RefCell<crate::webaudio::WebAudio>,
-    /// The parsed inline style blocks (see [`crate::cssom_style`]).
-    pub(crate) inline_styles: RefCell<crate::cssom_style::InlineStyles>,
 }
 
 impl Env {

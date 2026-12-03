@@ -788,19 +788,26 @@ pub(crate) fn declaration_cached(text: &str) -> bool {
     })
 }
 
-/// Keeps `declarations`, parsed from the declaration `text` (one
-/// declaration without `;`), for [`parse_plain_declarations`].
-pub(crate) fn keep_declarations(text: &str, declarations: Arc<[Declaration]>) {
-    let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
-    if !plain(text) || text.contains(';') {
-        return;
-    }
-    DECLARATIONS.with(|cache| cache.borrow_mut().insert(text.into(), declarations));
+/// The declarations of one declaration `chunk` of a plain declaration
+/// list (trimmed, without `;`), through the per-thread cache (see
+/// [`parse_plain_declarations`]).
+pub(crate) fn parse_plain_chunk(chunk: &str) -> Arc<[Declaration]> {
+    DECLARATIONS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(d) = cache.get(chunk) {
+            return d;
+        }
+        let parsed: Arc<[Declaration]> = DeclarationBlock::parse_declaration_list(chunk)
+            .declarations
+            .into();
+        cache.insert(chunk.into(), parsed.clone());
+        parsed
+    })
 }
 
 /// Whether a declaration list is plain enough to be split at `;` (see
 /// [`parse_plain_declarations`]).
-fn plain(text: &str) -> bool {
+pub(crate) fn plain(text: &str) -> bool {
     !text
         .bytes()
         .any(|b| matches!(b, b'"' | b'\'' | b'\\' | b'{' | b'}' | b'@' | b'<' | b'&'))
@@ -817,21 +824,23 @@ fn parse_plain_declarations(text: &str) -> Option<DeclarationBlock> {
         return None;
     }
     let mut block = DeclarationBlock::default();
+    plain_chunks(text, |chunk| {
+        block
+            .declarations
+            .extend(parse_plain_chunk(chunk).iter().cloned());
+    });
+    Some(block)
+}
+
+/// Calls `f` with each declaration of a plain declaration list (see
+/// [`parse_plain_declarations`]), trimmed, empty ones left out: the text
+/// split at `;` outside parentheses and brackets.
+pub(crate) fn plain_chunks(text: &str, mut f: impl FnMut(&str)) {
     let mut add = |chunk: &str| {
         let chunk = chunk.trim_matches(|c: char| c.is_ascii_whitespace());
-        if chunk.is_empty() {
-            return;
+        if !chunk.is_empty() {
+            f(chunk);
         }
-        DECLARATIONS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if let Some(d) = cache.get(chunk) {
-                block.declarations.extend(d.iter().cloned());
-                return;
-            }
-            let parsed = DeclarationBlock::parse_declaration_list(chunk).declarations;
-            block.declarations.extend(parsed.iter().cloned());
-            cache.insert(chunk.into(), parsed.into());
-        });
     };
     // The open blocks (a closer of another kind is an ordinary token).
     let mut open: Vec<u8> = Vec::new();
@@ -853,7 +862,6 @@ fn parse_plain_declarations(text: &str) -> Option<DeclarationBlock> {
         }
     }
     add(&text[start..]);
-    Some(block)
 }
 
 macro_rules! shorthands {

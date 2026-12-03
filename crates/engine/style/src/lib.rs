@@ -27,6 +27,7 @@ mod dependencies;
 pub mod easing;
 pub(crate) mod fxhash;
 pub mod grid;
+pub mod inline_style;
 pub mod input;
 pub mod interpolate;
 mod invalidation;
