@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use encoding_rs::{Encoding, UTF_8};
-use rustomium_dom::{Dom, Namespace, NodeData, NodeId, OwnedDomSink};
+use rustomium_dom::{Dom, DomChange, Namespace, NodeData, NodeId, OwnedDomSink};
 use rustomium_gfx::Image;
 use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
 use rustomium_layout::Size;
@@ -348,6 +348,43 @@ fn collapse_whitespace(s: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether the DOM changes since `since` (DOM version, HTML images in the
+/// arena) touch what [`Document::discover`] reads (see
+/// [`Document::discovery_needed`]).
+fn discovery_changes(dom: &Dom, since: (u64, usize)) -> bool {
+    if dom.html_image_count() != since.1 {
+        return true;
+    }
+    let Some(changes) = dom.changes_since(since.0) else {
+        return true;
+    };
+    if changes.is_empty() {
+        return false;
+    }
+    let read = |n: NodeId| {
+        dom.element(n).is_some_and(|e| {
+            e.namespace == Some(Namespace::Html)
+                && matches!(
+                    &*e.local_name,
+                    "title" | "base" | "link" | "style" | "img" | "picture" | "source" | "video"
+                )
+        })
+    };
+    let in_title = |n: NodeId| {
+        dom.parent(n)
+            .is_some_and(|p| dom.is_html_element(p, "title"))
+    };
+    let subtree_read = |n: NodeId| !dom.contains(n) || read(n) || dom.descendants(n).any(read);
+    changes.iter().any(|&(_, c)| match c {
+        DomChange::Data(n) => !dom.contains(n) || read(n) || in_title(n),
+        DomChange::Inserted(n) => subtree_read(n) || (dom.contains(n) && in_title(n)),
+        DomChange::Removed { node, parent, .. } => {
+            subtree_read(node) || (dom.contains(parent) && dom.is_html_element(parent, "title"))
+        }
+        DomChange::Children(p) => !dom.contains(p) || dom.is_html_element(p, "title"),
+    })
 }
 
 fn is_html(dom: &Dom, n: NodeId, name: &str) -> bool {
@@ -1406,6 +1443,41 @@ impl Document {
         MediaContext::new(device(viewport), matches!(self.tree, Tree::Scripted(_)))
     }
 
+    /// The DOM state [`Document::discover`] last ran with: (DOM version,
+    /// HTML images in the arena), for [`Document::discovery_needed`].
+    pub(crate) fn discovery_state(&self) -> Option<(u64, usize)> {
+        self.dom()
+            .map(|(dom, _)| (dom.version(), dom.html_image_count()))
+    }
+
+    /// Whether [`Document::discover`] may find something new since it ran
+    /// with DOM state `since` (see [`Document::discovery_state`]): an
+    /// element it reads (`title`, `base`, `link`, `style`, `img`,
+    /// `picture`/`source`, `video`) changed, came or went, the text of a
+    /// `title` changed, an `<img>` was created, or the frame documents
+    /// changed. Conservative (`true` when the change log does not reach
+    /// back). Script that only animates other elements discovers nothing.
+    pub(crate) fn discovery_needed(&self, since: (u64, usize)) -> bool {
+        let Some((dom, _)) = self.dom() else {
+            return true;
+        };
+        let dom = &*dom;
+        if discovery_changes(dom, since) {
+            return true;
+        }
+        // Frame documents that came or went.
+        let live: Vec<NodeId> = std::iter::once(self.dom().map(|(_, d)| d))
+            .flatten()
+            .chain(
+                self.frame_docs()
+                    .into_iter()
+                    .map(|(_, d)| d)
+                    .filter(|&d| dom.contains(d)),
+            )
+            .collect();
+        live != self.discovered_docs
+    }
+
     /// Finds new elements (title, `<base>`, stylesheets, images) and returns
     /// the fetches to start.
     pub(crate) fn discover(&mut self, viewport: Viewport) -> Vec<ResourceRequest> {
@@ -1520,7 +1592,8 @@ impl Document {
                             let mut href = href.trim().to_owned();
                             // Frame documents resolve against their own base.
                             if dom.node_document(n) != document
-                                && let Some(u) = self.resolve_in_frame(dom, n, &href, &mut frame_urls)
+                                && let Some(u) =
+                                    self.resolve_in_frame(dom, n, &href, &mut frame_urls)
                             {
                                 href = u;
                             }
@@ -1588,7 +1661,8 @@ impl Document {
                         {
                             let mut url = poster.to_owned();
                             if dom.node_document(n) != document
-                                && let Some(u) = self.resolve_in_frame(dom, n, &url, &mut frame_urls)
+                                && let Some(u) =
+                                    self.resolve_in_frame(dom, n, &url, &mut frame_urls)
                             {
                                 url = u;
                             }
@@ -2802,4 +2876,62 @@ fn select_image(dom: &Dom, img: NodeId, media: &MediaContext) -> Option<srcset::
 struct FrameUrls {
     bases: HashMap<NodeId, Url>,
     resolved: HashMap<NodeId, HashMap<String, Option<String>>>,
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn discovery_runs_only_for_changes_it_reads() {
+        let mut dom = Dom::new();
+        let document = rustomium_dom::parse_document(
+            &mut dom,
+            "<title>t</title><div id=a></div><img id=i src=x.png>",
+            rustomium_dom::ParseOptions::default(),
+        );
+        let find = |dom: &Dom, id: &str| {
+            dom.descendants(document)
+                .find(|&n| {
+                    dom.element(n)
+                        .is_some_and(|e| e.attribute("id") == Some(id))
+                })
+                .expect("element")
+        };
+        let state = |dom: &Dom| (dom.version(), dom.html_image_count());
+        let (a, img) = (find(&dom, "a"), find(&dom, "i"));
+        // Styles and attributes of other elements, other elements inserted.
+        let since = state(&dom);
+        dom.set_attribute(a, "style", "transform: rotate(1deg)");
+        let span = dom.create_html_element(document, "span");
+        dom.append_child(a, span).expect("appended");
+        assert!(!discovery_changes(&dom, since));
+        // An image's source.
+        let since = state(&dom);
+        dom.set_attribute(img, "src", "y.png");
+        assert!(discovery_changes(&dom, since));
+        // An image inside an inserted subtree, or created detached.
+        let since = state(&dom);
+        let div = dom.create_html_element(document, "div");
+        let inner = dom.create_html_element(document, "img");
+        dom.append_child(div, inner).expect("appended");
+        dom.append_child(a, div).expect("appended");
+        assert!(discovery_changes(&dom, since));
+        let since = state(&dom);
+        let _detached = dom.create_html_element(document, "img");
+        assert!(discovery_changes(&dom, since));
+        // The title's text.
+        let since = state(&dom);
+        let title = dom
+            .descendants(document)
+            .find(|&n| dom.is_html_element(n, "title"))
+            .expect("title");
+        let text = dom.first_child(title).expect("text");
+        dom.replace_data(text, 0, 1, "new");
+        assert!(discovery_changes(&dom, since));
+        // An element removed that held nothing discovery reads.
+        let since = state(&dom);
+        dom.remove(span);
+        assert!(!discovery_changes(&dom, since));
+    }
 }

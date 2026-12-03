@@ -428,6 +428,9 @@ struct Renderer {
     /// runs again only after a change (the renderer calls it several times
     /// per update, and while hidden nothing renders to clear `dirty`).
     discovered: Option<(u64, u64, bool)>,
+    /// The DOM state of the last discovery walk (see
+    /// `Document::discovery_state`).
+    discovered_dom: Option<(u64, usize)>,
     /// When to give back memory next (see [`Renderer::trim_memory`]), and
     /// whether that trim is a full one (after loading, when hidden).
     trim_at: Option<Instant>,
@@ -524,6 +527,7 @@ impl Renderer {
             results_seen: 0,
             hidden: false,
             discovered: None,
+            discovered_dom: None,
             trim_at: None,
             trim_full: false,
             trim_epoch: None,
@@ -2292,8 +2296,21 @@ impl Renderer {
         );
         // Lazy images released since the last discovery load now.
         let lazy = std::mem::take(&mut doc.lazy_ready);
-        if self.discovered != Some(seen) || lazy {
+        // Only the DOM changed since, and nothing discovery reads: a frame
+        // of a script animating other elements (the walk over the
+        // documents is skipped).
+        let unchanged = !lazy
+            && self
+                .discovered
+                .is_some_and(|d| d != seen && (d.0, d.2) == (seen.0, seen.2))
+            && self
+                .discovered_dom
+                .is_some_and(|since| !doc.discovery_needed(since));
+        if unchanged {
             self.discovered = Some(seen);
+        } else if self.discovered != Some(seen) || lazy {
+            self.discovered = Some(seen);
+            self.discovered_dom = doc.discovery_state();
             let generation = doc.loads;
             for r in doc.discover(viewport) {
                 self.loader
