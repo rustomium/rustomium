@@ -99,7 +99,9 @@ pub(crate) const SUITES: &[Suite] = &[
         branch: "motionmark-release-1.3.2",
         license: "BSD-2-Clause (see LICENSE in the checkout)",
         path: "MotionMark/index.html",
-        ready: "typeof benchmarkController !== 'undefined' && typeof Suites !== 'undefined' && typeof benchmarkRunnerClient !== 'undefined'",
+        // (Also after the frame-rate detection, which would otherwise
+        // switch the target frame rate while the first test runs.)
+        ready: "typeof benchmarkController !== 'undefined' && typeof Suites !== 'undefined' && typeof benchmarkRunnerClient !== 'undefined' && typeof Strings !== 'undefined' && document.getElementById('start-button')?.textContent === Strings.text.runBenchmark",
         start: r#"(() => { window.__mmDone = false;
             const orig = benchmarkRunnerClient.didFinishLastIteration;
             benchmarkRunnerClient.didFinishLastIteration = function () { window.__mmDone = true;
