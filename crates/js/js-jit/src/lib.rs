@@ -236,6 +236,19 @@ const OPT_POLL: i64 = 200;
 /// Baseline calls plus loop iterations before a function is optimized.
 pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
 
+/// Code blocks of at least this many instructions get a baseline
+/// compilation without optimization passes (`OXJS_JIT_LARGE=<n>`, default
+/// [`LARGE_FUNCTION`]).
+fn large_function() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_JIT_LARGE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(LARGE_FUNCTION)
+    })
+}
+
 /// `OXJS_JIT_STATS=1`: statistics on stderr; `OXJS_JIT_STATS=<file>`:
 /// appended to that file instead, plus one line per compilation as it
 /// finishes (for processes whose stderr is not kept, such as the bench's
@@ -318,15 +331,16 @@ pub struct JitStats {
 }
 
 /// Code blocks with at least this many instructions are compiled without
-/// Cranelift's optimization passes (`opt_level = "none"`). Translation is
-/// about 60 Cranelift instructions per bytecode instruction, and every
-/// instruction is an entry point (the interpreter can resume compiled
-/// code anywhere), so the e-graph pass finds little to improve in a
-/// baseline translation while costing a third of the compile time; on
-/// large functions (Octane regexp's `runBlock*`, 600–1200 instructions,
-/// 50–110 ms each) that only delays the machine code. Small hot functions
-/// (numeric loops) keep the optimizations, which there gain a few percent.
-pub const LARGE_FUNCTION: usize = 256;
+/// Cranelift's optimization passes (`opt_level = "none"`): all of them.
+/// Translation is about 30–60 Cranelift instructions per bytecode
+/// instruction, and every instruction is an entry point (the interpreter
+/// can resume compiled code anywhere), so the e-graph pass finds little
+/// to improve in a baseline translation while costing a sixth of the
+/// compile time (React-Stockcharts-SVG: 2.9 s of compiler-thread time for
+/// 10 iterations, 2.45 s without it). Small numeric loops once gained a
+/// few percent from it; they now reach the optimizing tier. Overridden by
+/// `OXJS_JIT_LARGE=<n>` (e.g. 256 for the earlier behaviour).
+pub const LARGE_FUNCTION: usize = 0;
 
 fn host_isa() -> Option<OwnedTargetIsa> {
     host_isa_with(false)
@@ -648,7 +662,7 @@ impl Inner {
             st.push(FuncStats {
                 name: code.name.to_rust_string(),
                 insns: code.insns.len(),
-                fast: code.insns.len() >= LARGE_FUNCTION,
+                fast: code.insns.len() >= large_function(),
                 time: std::time::Duration::ZERO,
                 bytes: 0,
             });
@@ -658,7 +672,7 @@ impl Inner {
             sig,
             data,
             helpers: self.helpers,
-            fast: code.insns.len() >= LARGE_FUNCTION,
+            fast: code.insns.len() >= large_function(),
             call_conv,
             config,
             index,

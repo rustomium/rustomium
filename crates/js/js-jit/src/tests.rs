@@ -599,8 +599,8 @@ fn background_compilation_installs_code() {
 
 #[test]
 fn large_functions_compile_without_optimizations() {
-    // A function past `LARGE_FUNCTION` instructions is compiled in the
-    // background without Cranelift's optimization passes: same results.
+    // A large function (300+ instructions) is compiled in the background
+    // without Cranelift's optimization passes: same results.
     let mut body = String::new();
     for k in 0..60 {
         body.push_str(&format!(
@@ -617,7 +617,7 @@ fn large_functions_compile_without_optimizations() {
     loop {
         assert_eq!(eval(&mut vm, &src), expected);
         let st = jit.stats();
-        if st.ready == st.functions && st.instructions >= crate::LARGE_FUNCTION {
+        if st.ready == st.functions && st.instructions >= 300 {
             break;
         }
         assert!(
