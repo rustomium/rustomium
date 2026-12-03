@@ -19,7 +19,7 @@
 //! the way that parse splits it, else parsed from the text.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustomium_dom::{Dom, NodeId};
 
@@ -32,9 +32,22 @@ pub struct InlineStyle {
     text: String,
     /// The declarations as the CSSOM sees them, in order.
     pub decls: Vec<InlineDeclaration>,
-    /// The declaration block of `text` for the cascade (`None`: not built,
-    /// the attribute is parsed).
-    block: Option<Arc<DeclarationBlock>>,
+    /// How the cascade gets the declaration block of `text`.
+    source: Source,
+    /// That block, once asked for.
+    block: OnceLock<Arc<DeclarationBlock>>,
+}
+
+/// Where the declaration block of an [`InlineStyle`] comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Source {
+    /// Not known: the cascade parses the attribute.
+    #[default]
+    Attribute,
+    /// The declarations' parses, in order.
+    Parts,
+    /// The text, parsed whole.
+    Text,
 }
 
 /// One declaration of an inline style.
@@ -134,20 +147,27 @@ impl InlineStyle {
         Self {
             text,
             decls,
-            block: None,
+            source: Source::Attribute,
+            block: OnceLock::new(),
         }
     }
 
     /// The inline style of `decls`: the attribute text they serialize to,
-    /// and its declaration block (built from the declarations' own parses,
-    /// parsing those not parsed yet).
+    /// and its declaration block, built when the cascade first asks for it
+    /// from the declarations' own parses (those not parsed yet are parsed
+    /// now).
     pub fn new(mut decls: Vec<InlineDeclaration>) -> Self {
         let text = serialize(&decls);
-        let block = build_block(&text, &mut decls);
+        let source = if split_into(&text, &mut decls) {
+            Source::Parts
+        } else {
+            Source::Text
+        };
         Self {
             text,
             decls,
-            block: Some(block),
+            source,
+            block: OnceLock::new(),
         }
     }
 
@@ -156,9 +176,30 @@ impl InlineStyle {
         &self.text
     }
 
-    /// The declaration block for the cascade, if built.
+    /// The declaration block for the cascade (`None`: the attribute is to
+    /// be parsed).
     pub fn block(&self) -> Option<&Arc<DeclarationBlock>> {
-        self.block.as_ref()
+        match self.source {
+            Source::Attribute => None,
+            Source::Parts => Some(self.block.get_or_init(|| {
+                let n = self
+                    .decls
+                    .iter()
+                    .map(|d| d.parsed.as_ref().map_or(0, |p| p.len()))
+                    .sum();
+                let mut declarations = Vec::with_capacity(n);
+                for d in &self.decls {
+                    if let Some(p) = &d.parsed {
+                        declarations.extend(p.iter().cloned());
+                    }
+                }
+                Arc::new(DeclarationBlock { declarations })
+            })),
+            Source::Text => Some(
+                self.block
+                    .get_or_init(|| Arc::new(DeclarationBlock::parse_style_attribute(&self.text))),
+            ),
+        }
     }
 
     /// The inline style kept with element `id` (whatever its attribute's
@@ -192,43 +233,32 @@ impl InlineStyle {
         if s.text != text {
             return None;
         }
-        s.block.as_ref()
+        s.block()
     }
 }
 
-/// The block parsing attribute value `text` gives, from the parses of
-/// `decls` (which `text` serializes) when the text splits into them as
-/// that parse splits it (see [`DeclarationBlock::parse_style_attribute`]).
-fn build_block(text: &str, decls: &mut [InlineDeclaration]) -> Arc<DeclarationBlock> {
-    if crate::properties::plain(text) {
-        let mut at = 0;
-        let mut same = true;
-        crate::properties::plain_chunks(text, |c| {
-            if same {
-                match decls.get_mut(at) {
-                    Some(d) if d.is_chunk(c) => {
-                        if d.parsed.is_none() {
-                            d.parsed = Some(crate::properties::parse_plain_chunk(c));
-                        }
-                        at += 1;
-                    }
-                    _ => same = false,
-                }
-            }
-        });
-        if same && at == decls.len() {
-            let n = decls
-                .iter()
-                .map(|d| d.parsed.as_ref().map_or(0, |p| p.len()))
-                .sum();
-            let mut declarations = Vec::with_capacity(n);
-            for d in decls.iter() {
-                if let Some(p) = &d.parsed {
-                    declarations.extend(p.iter().cloned());
-                }
-            }
-            return Arc::new(DeclarationBlock { declarations });
-        }
+/// Whether attribute value `text` (which `decls` serialize to) splits
+/// into `decls` as parsing it does (see
+/// [`DeclarationBlock::parse_style_attribute`]), so that its block is the
+/// declarations' parses in order; parses those not parsed yet.
+fn split_into(text: &str, decls: &mut [InlineDeclaration]) -> bool {
+    if !crate::properties::plain(text) {
+        return false;
     }
-    Arc::new(DeclarationBlock::parse_style_attribute(text))
+    let mut at = 0;
+    let mut same = true;
+    crate::properties::plain_chunks(text, |c| {
+        if same {
+            match decls.get_mut(at) {
+                Some(d) if d.is_chunk(c) => {
+                    if d.parsed.is_none() {
+                        d.parsed = Some(crate::properties::parse_plain_chunk(c));
+                    }
+                    at += 1;
+                }
+                _ => same = false,
+            }
+        }
+    });
+    same && at == decls.len()
 }
