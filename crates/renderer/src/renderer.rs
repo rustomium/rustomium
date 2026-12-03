@@ -2320,8 +2320,20 @@ impl Renderer {
                     .fetch_resource(generation, r.key, r.request, r.kind);
             }
         }
-        // The page icon: fetched again when its URL changes (pages that
-        // swap their `<link rel=icon>`).
+        self.update_favicon();
+        let Some(doc) = self.doc.as_mut() else { return };
+        let title = doc.title().to_owned();
+        if self.last_title.as_deref() != Some(title.as_str()) {
+            self.last_title = Some(title.clone());
+            self.send(FromRenderer::Title(title));
+        }
+    }
+
+    /// The page icon: fetched again when its URL changes (pages that swap
+    /// their `<link rel=icon>`), and `/favicon.ico` once the document is
+    /// parsed without one.
+    fn update_favicon(&mut self) {
+        let Some(doc) = self.doc.as_ref() else { return };
         if let Some(url) = doc.favicon_url()
             && self.last_favicon.as_deref() != Some(url.href().as_str())
         {
@@ -2329,11 +2341,6 @@ impl Renderer {
             if let Some(request) = doc.request_for(&url, rustomium_net::Destination::Image) {
                 self.loader.fetch_favicon(doc.loads, request);
             }
-        }
-        let title = doc.title().to_owned();
-        if self.last_title.as_deref() != Some(title.as_str()) {
-            self.last_title = Some(title.clone());
-            self.send(FromRenderer::Title(title));
         }
     }
 
@@ -2519,6 +2526,10 @@ impl Renderer {
 
     /// Sends `Interactive` / `Complete` once the first frame is out.
     fn report_load_state(&mut self) {
+        // Whatever ended the parsing since the last discovery in this turn
+        // (rendering, the outbox), the icon is decided before the load
+        // state that says the document is parsed goes out.
+        self.update_favicon();
         let Some(doc) = self.doc.as_mut() else { return };
         if !doc.complete_sent && doc.parse_done() {
             crate::stats::parse_done();
