@@ -286,15 +286,17 @@ fn with_block<R>(vm: &Vm, el: NodeId, f: impl FnOnce(&mut Block) -> R) -> R {
     f(styles.block(el, text))
 }
 
-/// Whether `value` parses for property `name`.
-fn supported(vm: &Vm, name: &str, value: &str) -> bool {
+/// Whether `value` parses for property `name` (the declaration, with
+/// `important`, is about to be written into a `style` attribute: the
+/// style engine keeps what this parsed for it).
+fn supported(vm: &Vm, name: &str, value: &str, important: bool) -> bool {
     let env = env(vm);
     let mut styles = env.inline_styles.borrow_mut();
     let key = (name.to_owned(), value.to_owned());
     if let Some(&s) = styles.supported.get(&key) {
         return s;
     }
-    let s = rustomium_style::stylesheet::supports_property_value(name, value);
+    let s = rustomium_style::stylesheet::supports_inline_declaration(name, value, important);
     if styles.supported.len() >= MAX_SUPPORTED {
         styles.supported.clear();
     }
@@ -410,7 +412,7 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             .iter()
             .any(|d| d.name == name && d.value == value && d.important == important)
     });
-    if same || (!value.is_empty() && !supported(vm, &name, &value)) {
+    if same || (!value.is_empty() && !supported(vm, &name, &value, important)) {
         return Ok(Value::Undefined);
     }
     let text = with_block(vm, el, |b| {

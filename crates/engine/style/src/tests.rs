@@ -3899,3 +3899,69 @@ fn ancestor_attributes_filter_but_still_match() {
     filter.push(dom2.element(by_id(&dom2, d2, "t")).unwrap());
     assert!(filter.may_contain(attr));
 }
+
+#[test]
+fn style_attributes_parse_declaration_by_declaration_as_a_whole() {
+    use crate::properties::DeclarationBlock;
+    let texts = [
+        "color: red; width: 10px",
+        "  left: 1px ;; top: 2px; transform: rotate(10deg); background-color: hsla(10,100%,50%,0.5);",
+        "color: red !important; color: blue",
+        "background: url(a;b.png) no-repeat; margin: 1px 2px",
+        "width: calc(1px + (2px * 3)); grid-area: 1 / 2 / 3; font: 12px/1.5 serif",
+        "color: f(]; width: 3px); height: 4px",
+        "color: rgb(1 2 3; width: 2px",
+        "color: red) ; width: 2px",
+        "bogus; : x; color: ; width: 5px",
+        "--custom: a;b; color: var(--custom)",
+        "transform: rotate(1deg) translate(2px, 3px)",
+        "",
+        ";;;",
+        // Not split (quotes, comments, escapes, blocks): parsed whole.
+        "content: 'a;b'; color: red",
+        "color: red /* ; */; width: 1px",
+        "color: \\72 ed; width: 1px",
+        "color: red; x { width: 1px }",
+    ];
+    // (Source locations of kept tokens are relative to the declaration.)
+    let unlocated = |b: DeclarationBlock| {
+        let s = format!("{b:?}");
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find("SourceLocation {") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i..];
+            rest = &rest[rest.find('}').map_or(rest.len(), |j| j + 1)..];
+        }
+        out.push_str(rest);
+        out
+    };
+    // Declarations a script validated are kept for the attribute.
+    for (name, value, important) in [
+        ("transform", "rotate(12.5deg)", false),
+        ("background-color", "hsla(1, 100%, 50%, 0.25)", true),
+        ("width", "calc(1px + 2%)", false),
+    ] {
+        assert!(crate::stylesheet::supports_inline_declaration(name, value, important));
+        let bang = if important { " !important" } else { "" };
+        let text = format!("left: 1px; {name}: {value}{bang}; top: 2px");
+        assert_eq!(
+            unlocated(DeclarationBlock::parse_style_attribute(&text)),
+            unlocated(DeclarationBlock::parse_declaration_list(&text)),
+            "{text:?}"
+        );
+    }
+    assert!(!crate::stylesheet::supports_inline_declaration("color", "red !important", false));
+    assert!(!crate::stylesheet::supports_inline_declaration("width", "10px)", false));
+    assert!(!crate::stylesheet::supports_inline_declaration("nope", "1px", false));
+    for t in texts {
+        // Twice: the second parse is served from the cache.
+        for _ in 0..2 {
+            assert_eq!(
+                unlocated(DeclarationBlock::parse_style_attribute(t)),
+                unlocated(DeclarationBlock::parse_declaration_list(t)),
+                "{t:?}"
+            );
+        }
+    }
+}

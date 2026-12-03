@@ -711,7 +711,21 @@ impl DeclarationBlock {
     }
 
     /// Parses a `style` attribute or other declaration-list text.
+    ///
+    /// Plain texts (no strings, comments, escapes, blocks or `@` rules)
+    /// are parsed one declaration at a time, each kept in a per-thread
+    /// cache: a script animating one property (`el.style.transform = …`)
+    /// changes one declaration of the attribute, and the others are not
+    /// parsed again. The result is the same as parsing the whole text.
     pub fn parse_style_attribute(text: &str) -> DeclarationBlock {
+        if let Some(block) = parse_plain_declarations(text) {
+            return block;
+        }
+        Self::parse_declaration_list(text)
+    }
+
+    /// [`DeclarationBlock::parse_style_attribute`] without the cache.
+    pub(crate) fn parse_declaration_list(text: &str) -> DeclarationBlock {
         let items = rustomium_css_parser::parse_block_contents(text).output;
         let mut block = DeclarationBlock::default();
         for item in items {
@@ -726,6 +740,92 @@ impl DeclarationBlock {
     pub fn has_important(&self) -> bool {
         self.declarations.iter().any(|d| d.important)
     }
+}
+
+/// Most declarations kept by [`parse_plain_declarations`] per thread.
+const MAX_CACHED_DECLARATIONS: usize = 4096;
+
+thread_local! {
+    /// Parsed declarations by their text (see [`parse_plain_declarations`]).
+    static DECLARATIONS: std::cell::RefCell<std::collections::HashMap<Box<str>, Arc<[Declaration]>>> =
+        Default::default();
+}
+
+/// Keeps `declarations`, parsed from the declaration `text` (one
+/// declaration without `;`), for [`parse_plain_declarations`].
+pub(crate) fn keep_declarations(text: &str, declarations: Arc<[Declaration]>) {
+    let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    if !plain(text) || text.contains(';') {
+        return;
+    }
+    DECLARATIONS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_CACHED_DECLARATIONS {
+            cache.clear();
+        }
+        cache.insert(text.into(), declarations);
+    });
+}
+
+/// Whether a declaration list is plain enough to be split at `;` (see
+/// [`parse_plain_declarations`]).
+fn plain(text: &str) -> bool {
+    !text
+        .bytes()
+        .any(|b| matches!(b, b'"' | b'\'' | b'\\' | b'{' | b'}' | b'@' | b'<' | b'&'))
+        && !text.contains("/*")
+}
+
+/// Parses a declaration list one declaration at a time (with the
+/// per-thread cache), when the text is plain enough for splitting at
+/// `;` to give the declarations the CSS syntax gives: no quotes, escapes,
+/// comments, `{}` blocks or `@` rules; `;` inside parentheses or brackets
+/// (functions, `url(…)`) does not split. `None` for other texts.
+fn parse_plain_declarations(text: &str) -> Option<DeclarationBlock> {
+    if !plain(text) {
+        return None;
+    }
+    let mut block = DeclarationBlock::default();
+    let mut add = |chunk: &str| {
+        let chunk = chunk.trim_matches(|c: char| c.is_ascii_whitespace());
+        if chunk.is_empty() {
+            return;
+        }
+        DECLARATIONS.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some(d) = cache.get(chunk) {
+                block.declarations.extend(d.iter().cloned());
+                return;
+            }
+            let parsed = DeclarationBlock::parse_declaration_list(chunk).declarations;
+            block.declarations.extend(parsed.iter().cloned());
+            if cache.len() >= MAX_CACHED_DECLARATIONS {
+                cache.clear();
+            }
+            cache.insert(chunk.into(), parsed.into());
+        });
+    };
+    // The open blocks (a closer of another kind is an ordinary token).
+    let mut open: Vec<u8> = Vec::new();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            b'(' | b'[' => open.push(b),
+            b')' if open.last() == Some(&b'(') => {
+                open.pop();
+            }
+            b']' if open.last() == Some(&b'[') => {
+                open.pop();
+            }
+            b';' if open.is_empty() => {
+                add(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    add(&text[start..]);
+    Some(block)
 }
 
 macro_rules! shorthands {

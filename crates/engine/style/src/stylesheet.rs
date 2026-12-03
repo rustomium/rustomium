@@ -628,6 +628,42 @@ pub fn supports_property_value(property: &str, value: &str) -> bool {
     is_supported_declaration(property, values)
 }
 
+/// [`supports_property_value`] for a declaration a script is adding to a
+/// `style` attribute (`el.style.transform = …`): when the value is valid,
+/// the parsed declaration is kept for the attribute's next parse, which
+/// finds `property: value` (with ` !important` if `important`) as the
+/// serializer writes it (see [`crate::properties::DeclarationBlock::parse_style_attribute`]).
+/// `property` is lowercase (custom properties as written).
+pub fn supports_inline_declaration(property: &str, value: &str, important: bool) -> bool {
+    if !is_supported_property(property) {
+        return false;
+    }
+    let values = parse_component_values(value).output;
+    let values = trim_whitespace(&values);
+    if !is_declaration_value(values) {
+        return false;
+    }
+    let decls = crate::properties::parse_property_declaration(property, values);
+    if decls.is_empty() {
+        return false;
+    }
+    if !property.starts_with("--") {
+        let text = if important {
+            format!("{property}: {value} !important")
+        } else {
+            format!("{property}: {value}")
+        };
+        crate::properties::keep_declarations(
+            &text,
+            decls
+                .into_iter()
+                .map(|decl| crate::properties::Declaration { decl, important })
+                .collect(),
+        );
+    }
+    true
+}
+
 /// `CSS.supports(conditionText)`: `conditionText` as a
 /// `<supports-condition>`, or else, wrapped in parentheses, as a
 /// declaration (`CSS.supports("color: red")`).
