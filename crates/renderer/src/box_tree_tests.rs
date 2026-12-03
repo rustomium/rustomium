@@ -482,6 +482,36 @@ fn slots_moved_out_of_their_shadow_tree_show_their_children() {
     assert!(!stats.full_build && stats.box_tree_checked, "{stats:?}");
 }
 
+/// An element whose boxes its parent left out (white space alone in
+/// `display: contents`, in a table row) keeps its memo: a style sheet
+/// change that gives it a box of its own (no DOM change of it) rebuilds
+/// it and the row, which wraps it in an anonymous cell. (Fuzz seed 55: the
+/// row of a light-tree `<slot> </slot>` when a shadow tree's `slot {
+/// display: block }` moved into the light tree.)
+#[test]
+fn elements_without_boxes_follow_their_styles() {
+    let mut p = Page::new(
+        "<!doctype html><style id=s></style><body><table><tr><td>a</td>\
+         <td id=b>b</td></tr></table></body>",
+    );
+    p.engine.partial_box_trees = true;
+    let s = p.id("s");
+    let t = p.dom.create_text(p.document, ".x { display: contents }");
+    p.dom.append_child(s, t).expect("append");
+    // (The parser would move a <span> out of the row.)
+    let span = p.element("span", " ");
+    p.dom.set_attribute(span, "class", "x");
+    let b = p.id("b");
+    let row = p.dom.parent(b).expect("row");
+    p.dom.insert_before(row, span, Some(b)).expect("insert");
+    p.check("contents");
+    p.check("unchanged");
+    p.dom.replace_data(t, 0, 24, ".x { display: block }");
+    p.check("the white space's element becomes a block");
+    let stats = p.engine.layout_stats();
+    assert!(!stats.full_build && stats.box_tree_checked, "{stats:?}");
+}
+
 /// Elements assigned to a slot lose their styles when an ancestor of the
 /// slot in the shadow tree stops being rendered, and get them back.
 #[test]

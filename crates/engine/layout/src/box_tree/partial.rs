@@ -581,7 +581,12 @@ impl BoxTree {
             let Some(memo) = self.memo.get_mut(&node) else {
                 continue;
             };
-            let mut gone = false;
+            // Items the parent left out (white space alone in a table row,
+            // for instance) were released with the orphans: the memo is
+            // kept, never usable (`Memo::reusable` finds them gone), so the
+            // plan still compares the element's styles with the ones it
+            // was built with (other values can give it boxes the parent
+            // keeps).
             for (item, born) in &mut memo.items {
                 let slot = self.slots[item.id().index()];
                 if slot.live {
@@ -590,12 +595,7 @@ impl BoxTree {
                     let by = BoxId(slot.forward);
                     *item = item.with_id(by);
                     *born = self.slots[by.index()].born;
-                } else {
-                    gone = true;
                 }
-            }
-            if gone {
-                self.memo.remove(&node);
             }
             if self.watched(node) {
                 self.watch.insert(node);
