@@ -2044,6 +2044,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("cssSupports", 2, n_css_supports),
     ("cssSupportsCondition", 1, n_css_supports_condition),
     ("cssAttributeNames", 0, n_css_attribute_names),
+    ("lazyGlobal", 3, n_lazy_global),
     ("styleGet", 3, crate::cssom_style::n_style_get),
     ("styleSet", 4, crate::cssom_style::n_style_set),
     ("styleText", 1, crate::cssom_style::n_style_text),
@@ -2208,28 +2209,124 @@ pub(crate) fn string_keys(vm: &Vm, o: ObjRef) -> impl Iterator<Item = PropertyKe
 /// `constructor`, symbols and `_`-prefixed internals stay as they are.
 pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
     let added: Vec<PropertyKey> = string_keys(vm, global).skip(before).collect();
-    let prototype = PropertyKey::from_static("prototype");
     for key in added {
-        let Some(Value::Object(c)) = vm.ordinary_get_own(global, &key).and_then(|d| d.value) else {
-            continue;
-        };
-        if !vm.is_callable(&Value::Object(c)) {
-            continue;
+        // (Globals defined on first use get theirs then: `n_lazy_global`.)
+        if let Some(Value::Object(c)) = vm.ordinary_get_own(global, &key).and_then(|d| d.value) {
+            members_enumerable(vm, c);
         }
-        let Some(d) = vm.ordinary_get_own(c, &prototype) else {
-            continue;
-        };
-        let (Some(Value::Object(p)), Some(false)) = (d.value, d.writable) else {
-            continue;
-        };
-        // In one pass, keeping a shaped prototype shaped.
-        vm.make_enumerable(p, |k, _| match k {
-            PropertyKey::String(name) => {
-                !name.eq_str("constructor") && name.units().first() != Some(&u16::from(b'_'))
-            }
-            _ => false,
-        });
     }
+}
+
+/// The part of [`enumerable_members`] for one global value `c`: if it is
+/// a class (callable, with a non-writable `prototype` object), its
+/// prototype's members become enumerable.
+fn members_enumerable(vm: &mut Vm, c: ObjRef) {
+    if !vm.is_callable(&Value::Object(c)) {
+        return;
+    }
+    let prototype = PropertyKey::from_static("prototype");
+    let Some(d) = vm.ordinary_get_own(c, &prototype) else {
+        return;
+    };
+    let (Some(Value::Object(p)), Some(false)) = (d.value, d.writable) else {
+        return;
+    };
+    // In one pass, keeping a shaped prototype shaped.
+    vm.make_enumerable(p, |k, _| match k {
+        PropertyKey::String(name) => {
+            !name.eq_str("constructor") && name.units().first() != Some(&u16::from(b'_'))
+        }
+        _ => false,
+    });
+}
+
+// Slots of the natives of `N.lazyGlobal`: the global's name, its value,
+// the function that completes it, the global object, and (setter) the
+// getter.
+const LAZY_NAME: usize = 0;
+const LAZY_VALUE: usize = 1;
+const LAZY_INIT: usize = 2;
+const LAZY_GLOBAL: usize = 3;
+const LAZY_GETTER: usize = 4;
+
+/// `N.lazyGlobal(name, value, init)`: global `name` of a prelude whose
+/// setup can wait until it is used. Until then it is an accessor whose
+/// getter is marked as that of a property defined on first use
+/// (`NativeSpecial::LazyProperty`, so its descriptor is already the data
+/// property's); the first get, set, descriptor lookup or redefinition
+/// defines it as `global(name, value)` would have (writable, configurable,
+/// not enumerable, in the same place), calls `init()` and makes the
+/// members of `value` enumerable ([`enumerable_members`]).
+fn n_lazy_global(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = vm.to_string(&c.arg(0))?;
+    let global = vm.current_realm().global;
+    let mut slots = vec![
+        Value::String(name.clone()),
+        c.arg(1),
+        c.arg(2),
+        Value::Object(global),
+    ];
+    let key = PropertyKey::String(name);
+    let get = vm.new_native_with_slots(key.clone(), 0, lazy_global_get, false, slots.clone());
+    vm.set_native_special(get, oxide_js::vm::object::NativeSpecial::LazyProperty);
+    slots.push(Value::Object(get));
+    let set = vm.new_native_with_slots(key.clone(), 1, lazy_global_set, false, slots);
+    vm.define_accessor(global, key, Some(get), Some(set), attrs::CONFIGURABLE);
+    Ok(Value::Undefined)
+}
+
+/// Defines the global of an `N.lazyGlobal` stub (if its getter is still
+/// in place); returns the global object and the key.
+fn lazy_global_define(vm: &mut Vm, callee: ObjRef) -> Option<(ObjRef, PropertyKey)> {
+    let slots = match &vm.obj(callee).kind {
+        oxide_js::vm::object::ObjectKind::Native(n) => n.slots.clone(),
+        _ => return None,
+    };
+    let (Some(Value::String(name)), Some(Value::Object(global))) =
+        (slots.get(LAZY_NAME), slots.get(LAZY_GLOBAL))
+    else {
+        return None;
+    };
+    let key = PropertyKey::String(name.clone());
+    let getter = match slots.get(LAZY_GETTER) {
+        Some(Value::Object(g)) => *g,
+        _ => callee,
+    };
+    let current = vm.ordinary_get_own(*global, &key);
+    if matches!(current.and_then(|d| d.get), Some(Value::Object(g)) if g == getter) {
+        // Once (the definition below must not find a lazy getter).
+        vm.set_native_special(getter, oxide_js::vm::object::NativeSpecial::None);
+        let value = slots.get(LAZY_VALUE).cloned().unwrap_or_default();
+        vm.define_value(*global, key.clone(), value.clone(), attrs::WC);
+        if let Some(init) = slots.get(LAZY_INIT).filter(|f| vm.is_callable(f)) {
+            let init = init.clone();
+            if let Err(t) = vm.call(&init, Value::Undefined, &[]) {
+                let msg = match t {
+                    oxide_js::vm::Throw::Value(v) => crate::dom::events::describe(vm, &v),
+                    oxide_js::vm::Throw::Halt(h) => format!("{h:?}"),
+                };
+                crate::dom::window::console_message(vm, "error", &format!("prelude failed: {msg}"));
+            }
+        }
+        if let Value::Object(c) = value {
+            members_enumerable(vm, c);
+        }
+    }
+    Some((*global, key))
+}
+
+fn lazy_global_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    match lazy_global_define(vm, c.callee) {
+        Some((global, key)) => vm.get_v(&Value::Object(global), &key),
+        None => Ok(Value::Undefined),
+    }
+}
+
+fn lazy_global_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some((global, key)) = lazy_global_define(vm, c.callee) {
+        vm.define_value(global, key, c.arg(0), attrs::WC);
+    }
+    Ok(Value::Undefined)
 }
 
 /// The source attribute an `<img>` element's image is selected from: `src`,

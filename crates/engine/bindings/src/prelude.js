@@ -428,6 +428,7 @@
   class CSSStyleDeclaration {
     constructor(token, backend) {
       if (token !== TOKEN) illegal();
+      if (!styleAttributes) defineStyleAttributes();
       hidden.set(this, backend);
     }
     get cssText() { return hidden.get(this).text(); }
@@ -506,13 +507,19 @@
   // CSSOM: the camel-cased attribute of every supported property
   // (`-moz-x` → `MozX`), the webkit-cased one of `-webkit-x` (`webkitX`),
   // and the dashed one of names with a dash, as [property, attribute]
-  // pairs computed natively (a realm defines about 1 000 of them).
-  const STYLE_ATTRIBUTES = N.cssAttributeNames();
-  for (let i = 0; i + 1 < STYLE_ATTRIBUTES.length; i += 2) {
-    styleAccessor(STYLE_ATTRIBUTES[i], STYLE_ATTRIBUTES[i + 1]);
+  // pairs computed natively. A realm has about 1 000 of them, defined when
+  // the first declaration is made or the interface is first used (its
+  // globals are defined on first use, see view.rs `n_lazy_global`): the
+  // prototype is reachable no other way.
+  let styleAttributes = false;
+  function defineStyleAttributes() {
+    if (styleAttributes) return;
+    styleAttributes = true;
+    const names = N.cssAttributeNames();
+    for (let i = 0; i + 1 < names.length; i += 2) styleAccessor(names[i], names[i + 1]);
   }
-  global('CSSStyleDeclaration', CSSStyleDeclaration);
-  global('CSS2Properties', CSSStyleDeclaration);
+  N.lazyGlobal('CSSStyleDeclaration', CSSStyleDeclaration, defineStyleAttributes);
+  N.lazyGlobal('CSS2Properties', CSSStyleDeclaration, defineStyleAttributes);
 
   const inlineStyles = new WeakMap();
   getter(EP, 'style', function () {
