@@ -502,6 +502,37 @@ fn random_edits_in_batches_with_partial_builds() {
     }
 }
 
+/// Many seeds of the three runs above (ignored: minutes). The seeds come
+/// from `RUSTOMIUM_FUZZ_SEEDS` (`first..last`, default `1..300`); prints
+/// each failing seed with the first lines of its failure.
+#[test]
+#[ignore]
+fn sweep_seeds() {
+    let range = std::env::var("RUSTOMIUM_FUZZ_SEEDS").unwrap_or_else(|_| "1..300".into());
+    let (a, b) = range.split_once("..").expect("first..last");
+    let (a, b): (u64, u64) = (a.parse().expect("first"), b.parse().expect("last"));
+    let mut failed = Vec::new();
+    for (steps, batch, partial) in [(120, 1, true), (60, 4, true), (80, 1, false)] {
+        for seed in a..=b {
+            let r = std::panic::catch_unwind(|| run(seed, steps, batch, partial));
+            if let Err(e) = r {
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                let head: Vec<&str> = msg.lines().take(12).collect();
+                eprintln!(
+                    "FAILED seed {seed} (steps {steps}, batch {batch}, partial {partial}):\n{}\n",
+                    head.join("\n")
+                );
+                failed.push((seed, batch, partial));
+            }
+        }
+    }
+    eprintln!("failed: {} {failed:?}", failed.len());
+}
+
 /// Partial builds off: every pass builds all boxes, and verification runs
 /// the partial build on a copy of the tree.
 #[test]

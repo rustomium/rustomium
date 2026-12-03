@@ -670,6 +670,38 @@ mod tests {
         layout_with_options,
     };
 
+    /// Legend gaps compare within rounding, like the geometry (a gap of
+    /// 7.500001 instead of 7.5 was a layout difference), and a gap that is
+    /// missing or elsewhere is one.
+    #[test]
+    fn legend_gaps_compare_within_rounding() {
+        let html = "<fieldset><legend>Legend</legend>inside</fieldset>";
+        let (dom, doc) = Dom::parse_html(html, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let styles = SimpleStyler::new(
+            &dom,
+            doc,
+            "fieldset, legend { display: block } fieldset { border: 2px solid }",
+        );
+        let a = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+        assert_eq!(a.legend_gaps.len(), 1);
+        let mut b = a.clone();
+        for g in b.legend_gaps.values_mut() {
+            g.border_offset += 1e-6;
+        }
+        assert_eq!(first_difference(&a, &b, &dom), None);
+        for g in b.legend_gaps.values_mut() {
+            g.x1 += 1.0;
+        }
+        assert!(first_difference(&a, &b, &dom).is_some_and(|d| d.starts_with("legend gaps")));
+        b.legend_gaps.clear();
+        assert!(first_difference(&a, &b, &dom).is_some());
+    }
+
     /// The kept tree is updated in place: released slots are reused, and
     /// every box of the arena is in the tree.
     #[test]
