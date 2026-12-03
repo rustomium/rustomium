@@ -403,6 +403,22 @@ fn shadow_dom_slots() {
     p.check("text outside the host");
 }
 
+/// A paint-only change of the shadow tree above a slot (a colour) keeps
+/// the layout; the slotted light text inherits it from the slot, not from
+/// its parent in the DOM (the host): the kept text kept the old colour.
+#[test]
+fn slotted_text_follows_a_paint_only_change_above_its_slot() {
+    let mut p = Page::with_shadow(
+        "<!doctype html><body><div id=host>light text</div></body>",
+        Some("<div id=wrap><slot></slot></div>"),
+    );
+    let wrap = p.id("wrap");
+    p.dom.set_attribute(wrap, "style", "color: green");
+    p.check("colour above the slot");
+    p.dom.set_attribute(wrap, "style", "color: blue");
+    p.check("colour changed again");
+}
+
 #[test]
 fn container_size_changes() {
     let mut p = Page::new(

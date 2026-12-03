@@ -611,7 +611,9 @@ pub fn restyle_fragments_inheriting(
                     let owner = match (t.node, t.pseudo) {
                         (Some(n), Some(_)) => Some(n),
                         (Some(n), None) if dom.element(n).is_some() => Some(n),
-                        (Some(n), None) => dom.parent(n),
+                        // (A text inherits from its parent in the flat
+                        // tree: a slotted text from its slot.)
+                        (Some(n), None) => dom.flat_tree_parent(n).or_else(|| dom.parent(n)),
                         _ => None,
                     };
                     let Some((old, new)) = owner.and_then(|o| changed(o, t.pseudo)) else {
