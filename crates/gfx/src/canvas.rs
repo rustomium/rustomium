@@ -1426,11 +1426,12 @@ impl CanvasSurface {
         {
             return Some(i.clone());
         }
-        let data = self.unpremultiplied();
-        let image = Image::from_rgba(RgbaImage {
+        // The bitmap as the rasterizer left it (premultiplied): a copy, no
+        // conversion per pixel.
+        let image = Image::from_premultiplied_rgba(RgbaImage {
             width: self.width,
             height: self.height,
-            data,
+            data: self.pixmap.data_as_u8_slice().to_vec(),
         });
         self.snapshot = Some((self.version, image.clone()));
         Some(image)
@@ -2827,5 +2828,17 @@ mod tests {
             CompositeOp::Multiply,
         );
         assert!((r[0] - 0.5).abs() < 1e-6 && r[1] == 0.0 && r[3] == 1.0);
+    }
+
+    #[test]
+    fn snapshots_keep_premultiplied_pixels() {
+        let mut s = CanvasSurface::new(2, 1).unwrap();
+        // Half-transparent red and a transparent pixel, premultiplied.
+        s.set_premultiplied(&[128, 0, 0, 128, 0, 0, 0, 0]);
+        let image = s.snapshot().unwrap();
+        assert!(image.is_premultiplied());
+        assert_eq!(image.straight_rgba().unwrap(), s.unpremultiplied());
+        // Cached until the pixels change.
+        assert_eq!(s.snapshot().unwrap(), image);
     }
 }

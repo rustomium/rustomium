@@ -31,6 +31,25 @@ impl Image {
         }
     }
 
+    /// Creates an image from premultiplied RGBA8 pixels (a canvas bitmap
+    /// as the rasterizer leaves it: no conversion per pixel).
+    pub fn from_premultiplied_rgba(image: RgbaImage) -> Self {
+        Self {
+            data: ImageData {
+                data: peniko::Blob::new(Arc::new(image.data)),
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::AlphaPremultiplied,
+                width: image.width,
+                height: image.height,
+            },
+        }
+    }
+
+    /// Whether the pixels are stored premultiplied by their alpha.
+    pub fn is_premultiplied(&self) -> bool {
+        self.data.alpha_type == ImageAlphaType::AlphaPremultiplied
+    }
+
     /// Width in pixels.
     pub fn width(&self) -> u32 {
         self.data.width
@@ -71,11 +90,18 @@ impl Image {
     /// and whose colour is black: a CSS luminance mask as an alpha mask.
     pub fn luminance_to_alpha(&self) -> Image {
         let src = self.data.data.data();
+        // (Premultiplied colours already carry the alpha factor.)
+        let premultiplied = self.is_premultiplied();
         let mut out = Vec::with_capacity(src.len());
         for px in src.as_chunks::<4>().0 {
             let l =
                 0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]);
-            let a = (l / 255.0 * f32::from(px[3])).round().clamp(0.0, 255.0) as u8;
+            let alpha = if premultiplied {
+                255.0
+            } else {
+                f32::from(px[3])
+            };
+            let a = (l / 255.0 * alpha).round().clamp(0.0, 255.0) as u8;
             out.extend_from_slice(&[0, 0, 0, a]);
         }
         Image::from_rgba(RgbaImage {

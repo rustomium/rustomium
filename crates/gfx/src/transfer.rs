@@ -149,8 +149,12 @@ pub struct WireImage {
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
-    /// Non-premultiplied RGBA8, `width * height * 4` bytes.
+    /// RGBA8, `width * height * 4` bytes.
     pub rgba: Vec<u8>,
+    /// Whether `rgba` is premultiplied by alpha (canvas bitmaps), else
+    /// straight.
+    #[serde(default)]
+    pub premultiplied: bool,
 }
 
 impl fmt::Debug for WireImage {
@@ -530,10 +534,9 @@ impl ListEncoder {
     /// budget, or too large to send at all).
     fn image(&mut self, image: &Image, out: &mut WireList) -> Option<ResourceKey> {
         let pixels = image.data.data.data();
-        let key = *self
-            .image_keys
-            .entry(image.id())
-            .or_insert_with(|| hash_bytes(b'i', pixels));
+        let key = *self.image_keys.entry(image.id()).or_insert_with(|| {
+            hash_bytes(if image.is_premultiplied() { b'p' } else { b'i' }, pixels)
+        });
         if self.sent.contains_key(&key) {
             self.touch(key);
             return Some(key);
@@ -556,6 +559,7 @@ impl ListEncoder {
             width: image.width(),
             height: image.height(),
             rgba: pixels.to_vec(),
+            premultiplied: image.is_premultiplied(),
         });
         Some(key)
     }
@@ -788,11 +792,16 @@ impl ListDecoder {
                 return Err(TransferError::new("bad image"));
             }
             let len = img.rgba.len();
-            let image = Image::from_rgba(RgbaImage {
+            let rgba = RgbaImage {
                 width: img.width,
                 height: img.height,
                 data: img.rgba,
-            });
+            };
+            let image = if img.premultiplied {
+                Image::from_premultiplied_rgba(rgba)
+            } else {
+                Image::from_rgba(rgba)
+            };
             let old = self.images.insert(img.key, image);
             self.received(img.key, old.is_some(), len);
         }
@@ -1090,6 +1099,28 @@ mod tests {
     }
 
     #[test]
+    fn premultiplied_images_cross_as_premultiplied() {
+        let rgba = RgbaImage {
+            width: 1,
+            height: 1,
+            data: vec![64, 0, 0, 128],
+        };
+        let premultiplied = Image::from_premultiplied_rgba(rgba.clone());
+        let straight = Image::from_rgba(rgba);
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        for image in [premultiplied, straight] {
+            let wire = round_trip(&enc.encode(&image_list(&image)));
+            let list = dec.decode(wire).unwrap();
+            let Some(DisplayItem::Image { image: got, .. }) = list.items().first() else {
+                panic!("an image item");
+            };
+            assert_eq!(got.is_premultiplied(), image.is_premultiplied());
+            assert_eq!(got.straight_rgba(), image.straight_rgba());
+        }
+    }
+
+    #[test]
     fn identical_frames_introduce_nothing() {
         let (font, image) = (font(), image());
         let list = sample(&font, &image);
@@ -1328,6 +1359,7 @@ mod tests {
                 width: 4,
                 height: 4,
                 rgba: vec![0; 3],
+                premultiplied: false,
             }],
             ..WireList::default()
         };
