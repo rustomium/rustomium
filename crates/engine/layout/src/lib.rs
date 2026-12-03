@@ -501,20 +501,139 @@ pub fn restyle_fragments(tree: &mut FragmentTree, dom: &Dom, lookup: &mut Restyl
                 lookup(owner?, t.pseudo, true, &t.style)
             }
         },
-        &mut |f: &mut Fragment, s: Arc<ComputedValues>| match f {
-            Fragment::Box(b) => {
-                b.style = s;
-                if b.kind != BoxFragmentKind::Inline && b.kind != BoxFragmentKind::Viewport {
-                    let content = b.content_rect().translate(-b.rect.x, -b.rect.y);
-                    b.transform =
-                        transform::box_matrix(&b.style, b.rect.width, b.rect.height, content)
-                            .map(Box::new);
+        &mut set_fragment_style,
+    );
+}
+
+/// Gives fragment `f` the values `s` (and a box its transform matrix).
+fn set_fragment_style(f: &mut Fragment, s: Arc<ComputedValues>) {
+    match f {
+        Fragment::Box(b) => {
+            b.style = s;
+            if b.kind != BoxFragmentKind::Inline && b.kind != BoxFragmentKind::Viewport {
+                let content = b.content_rect().translate(-b.rect.x, -b.rect.y);
+                b.transform = transform::box_matrix(&b.style, b.rect.width, b.rect.height, content)
+                    .map(Box::new);
+            }
+        }
+        Fragment::Text(t) => t.style = s,
+        Fragment::Line(_) => {}
+    }
+}
+
+/// The values of an anonymous box with `display` inheriting from `parent`
+/// (as the box tree makes them).
+fn anonymous_values(
+    parent: &ComputedValues,
+    display: rustomium_style::computed::Display,
+) -> ComputedValues {
+    let mut s = ComputedValues::inherited_from(parent);
+    s.display = display;
+    s
+}
+
+/// The values a box holds after its source values changed from `old` to
+/// `new`, when it holds `held` (`Some(None)`: unchanged; `None`: values
+/// derived in a way that cannot be redone here).
+fn rederive(
+    held: &Arc<ComputedValues>,
+    old: &Arc<ComputedValues>,
+    new: &Arc<ComputedValues>,
+) -> Option<Option<Arc<ComputedValues>>> {
+    if Arc::ptr_eq(held, old) {
+        return Some(Some(new.clone()));
+    }
+    if Arc::ptr_eq(held, new) {
+        return Some(None);
+    }
+    // An anonymous box (or a pseudo-element without rules) inheriting
+    // from the source.
+    let before = anonymous_values(old, held.display);
+    if **held != before {
+        return None;
+    }
+    let after = anonymous_values(new, held.display);
+    Some((after != before).then(|| Arc::new(after)))
+}
+
+/// The value changes of [`restyle_fragments_inheriting`]: `(old, new)` of
+/// an element (or pseudo-element), for its `(node, pseudo)`.
+pub type StyleChange<'a> = dyn Fn(NodeId, Option<PseudoElement>) -> Option<(Arc<ComputedValues>, Arc<ComputedValues>)>
+    + 'a;
+
+/// [`restyle_fragments`] for changes of properties that do not affect
+/// layout, inherited ones included: `changed(node, pseudo)` gives the old
+/// and new values of the elements (and pseudo-elements) that changed.
+/// Fragments holding an element's old values get the new ones, and so do
+/// those whose values the box tree derived from them by inheritance
+/// (anonymous boxes below a changed box, again for their own anonymous
+/// children). Returns `false` and changes nothing when a fragment of a
+/// changed element holds values derived otherwise (a table wrapper's,
+/// for instance), or an anonymous box values that do not inherit from its
+/// parent box: the caller lays out again.
+pub fn restyle_fragments_inheriting(
+    tree: &mut FragmentTree,
+    dom: &Dom,
+    changed: &StyleChange<'_>,
+) -> bool {
+    type Change = Option<(Arc<ComputedValues>, Arc<ComputedValues>)>;
+    let ok = std::cell::Cell::new(true);
+    // The context: how the values of the nearest box above changed.
+    update_fragments_with(
+        &mut tree.root,
+        None,
+        None,
+        &mut |f: &Fragment, above: &Change| -> (Option<Arc<ComputedValues>>, Change) {
+            if !ok.get() {
+                return (None, None);
+            }
+            match f {
+                Fragment::Box(b) => {
+                    let source = match b.node {
+                        Some(n) => changed(n, b.pseudo),
+                        None => above.clone(),
+                    };
+                    let Some((old, new)) = source else {
+                        return (None, None);
+                    };
+                    match rederive(&b.style, &old, &new) {
+                        Some(Some(s)) => (Some(s.clone()), Some((b.style.clone(), s))),
+                        Some(None) => (None, None),
+                        None => {
+                            ok.set(false);
+                            (None, None)
+                        }
+                    }
+                }
+                // (Anonymous boxes inside lines inherit from the box above.)
+                Fragment::Line(_) => (None, above.clone()),
+                Fragment::Text(t) => {
+                    let owner = match (t.node, t.pseudo) {
+                        (Some(n), Some(_)) => Some(n),
+                        (Some(n), None) if dom.element(n).is_some() => Some(n),
+                        (Some(n), None) => dom.parent(n),
+                        _ => None,
+                    };
+                    let Some((old, new)) = owner.and_then(|o| changed(o, t.pseudo)) else {
+                        return (None, None);
+                    };
+                    match rederive(&t.style, &old, &new) {
+                        Some(s) => (s, None),
+                        None => {
+                            ok.set(false);
+                            (None, None)
+                        }
+                    }
                 }
             }
-            Fragment::Text(t) => t.style = s,
-            Fragment::Line(_) => {}
+        },
+        &mut |f, s| {
+            if ok.get() {
+                set_fragment_style(f, s);
+            }
         },
     );
+    ok.get()
 }
 
 /// Updates the fragments below `root` (not `root` itself) for which
@@ -531,6 +650,23 @@ pub(crate) fn update_fragments<T>(
     compute: &mut dyn FnMut(&Fragment) -> Option<T>,
     apply: &mut dyn FnMut(&mut Fragment, T),
 ) {
+    update_fragments_with(root, kinds, (), &mut |f, _| (compute(f), ()), apply);
+}
+
+/// The `compute` of [`update_fragments_with`].
+pub(crate) type ContextCompute<'a, T, C> = dyn FnMut(&Fragment, &C) -> (Option<T>, C) + 'a;
+
+/// [`update_fragments`] where `compute` also sees a context handed down
+/// from the parent fragment's call (`root_context` for the children of
+/// `root`): `compute(fragment, context)` returns the fragment's value and
+/// the context of its children.
+pub(crate) fn update_fragments_with<T, C>(
+    root: &mut BoxFragment,
+    kinds: Option<FragmentKinds>,
+    root_context: C,
+    compute: &mut ContextCompute<'_, T, C>,
+    apply: &mut dyn FnMut(&mut Fragment, T),
+) {
     const LIMIT: usize = box_tree::MAX_DEPTH * 4;
     struct Plan<T> {
         value: Vec<Option<T>>,
@@ -539,22 +675,30 @@ pub(crate) fn update_fragments<T>(
         /// Fragments in the subtree (inclusive), in preorder.
         size: Vec<u32>,
     }
-    fn scan<T>(
+    fn scan<T, C>(
         f: &Fragment,
         depth: usize,
         kinds: Option<FragmentKinds>,
-        compute: &mut dyn FnMut(&Fragment) -> Option<T>,
+        context: &C,
+        compute: &mut ContextCompute<'_, T, C>,
         plan: &mut Plan<T>,
     ) -> bool {
         let i = plan.value.len();
-        let v = if depth > LIMIT { None } else { compute(f) };
+        let (v, inner) = if depth > LIMIT {
+            plan.value.push(None);
+            plan.any.push(false);
+            plan.size.push(1);
+            return false;
+        } else {
+            compute(f, context)
+        };
         let mut any = v.is_some();
         plan.value.push(v);
         plan.any.push(false);
         plan.size.push(1);
-        if depth <= LIMIT && kinds.is_none_or(|k| f.subtree_has(k)) {
+        if kinds.is_none_or(|k| f.subtree_has(k)) {
             for c in f.children() {
-                any |= scan(c, depth + 1, kinds, compute, plan);
+                any |= scan(c, depth + 1, kinds, &inner, compute, plan);
             }
         }
         plan.any[i] = any;
@@ -621,7 +765,7 @@ pub(crate) fn update_fragments<T>(
     let mut at = Vec::with_capacity(root.children.len());
     for c in &root.children {
         at.push(plan.value.len());
-        scan(c, 1, kinds, compute, &mut plan);
+        scan(c, 1, kinds, &root_context, compute, &mut plan);
     }
     update_list(&mut root.children, &at, 1, &mut plan, apply);
 }

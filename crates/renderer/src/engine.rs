@@ -1149,25 +1149,30 @@ impl Engine {
                 (node, p)
             };
             // Every fragment of a changed element must hold its old value
-            // (derived styles, such as table wrappers', are not patched).
-            let mut safe = true;
-            rustomium_layout::restyle_fragments(tree, dom, &mut |node, pseudo, text, current| {
-                if !text
-                    && let Some((old, _)) = changed.get(&key_of(node, pseudo))
-                    && !Arc::ptr_eq(old, current)
-                {
-                    safe = false;
+            // or values inherited from it (anonymous boxes); other derived
+            // values, such as table wrappers', relay out.
+            if !rustomium_layout::restyle_fragments_inheriting(tree, dom, &|node, pseudo| {
+                changed.get(&key_of(node, pseudo)).cloned()
+            }) {
+                if trace_enabled() {
+                    eprintln!("rustomium-renderer: relayout: derived values of a changed element");
                 }
-                None
-            });
-            if !safe {
+                span.arg("relayout", "derived values");
                 return false;
             }
-            rustomium_layout::restyle_fragments(tree, dom, &mut |node, pseudo, _text, current| {
-                let (old, new) = changed.get(&key_of(node, pseudo))?;
-                Arc::ptr_eq(old, current).then(|| new.clone())
-            });
             rustomium_layout::refresh_document_size(tree);
+            // (Only background layers bring other CSS images.)
+            if changed
+                .values()
+                .any(|(a, b)| a.backgrounds != b.backgrounds)
+            {
+                self.wanted_css_images = rustomium_paint::css_image_urls(tree);
+                self.wanted_css_images
+                    .extend(crate::svg::image_hrefs(dom, document));
+            }
+        }
+        if crate::layout_reuse::svg_images_may_change(dom, prev.dom_version) {
+            let tree = self.layout.as_ref().expect("checked");
             self.wanted_css_images = rustomium_paint::css_image_urls(tree);
             self.wanted_css_images
                 .extend(crate::svg::image_hrefs(dom, document));
@@ -3284,15 +3289,15 @@ mod tests {
         dom.set_attribute(a, "class", "wide");
         assert_same_as_fresh(&mut engine, &dom, document);
         assert_eq!(engine.layout_count, 2);
-        // Paint-only style changes relay out too (fragments hold styles).
+        // A paint-only change (`color`) patches the fragments' values.
         dom.set_attribute(a, "class", "wide red");
         assert_same_as_fresh(&mut engine, &dom, document);
-        assert_eq!(engine.layout_count, 3);
+        assert_eq!(engine.layout_count, 2);
         let p = by_id(&dom, document, "p");
         let t = dom.first_child(p).expect("text");
         dom.replace_data(t, 0, 4, "Longer paragraph");
         assert_same_as_fresh(&mut engine, &dom, document);
-        assert_eq!(engine.layout_count, 4);
+        assert_eq!(engine.layout_count, 3);
     }
 
     #[test]
@@ -3328,6 +3333,93 @@ mod tests {
             .expect("a")
             .primary;
         assert!(Arc::ptr_eq(primary, &kept.expect("style")));
+    }
+
+    /// The kept layout equals a fresh one, computed values of every
+    /// fragment included (anonymous boxes too).
+    fn assert_equal_to_fresh(engine: &mut Engine, dom: &Dom, document: NodeId) {
+        let kept = engine.ensure_layout(dom, document).clone();
+        let mut fresh = Engine::new(engine.fonts.clone(), engine.viewport);
+        let full = fresh.ensure_layout(dom, document);
+        assert_eq!(rustomium_layout::first_difference(&kept, full, dom), None);
+    }
+
+    #[test]
+    fn inherited_paint_changes_keep_the_layout() {
+        let page = "<!doctype html><style>.c{color:red} .h{visibility:hidden} \
+            .k{visibility:collapse} .u{text-decoration:underline} .f{font-size:30px} \
+            table{border-collapse:collapse} td{border:1px solid}</style>\
+            <body><div id=a>text <span>inline</span><p>block</p> more</div>\
+            <div id=w><ul><li>item</li></ul></div>\
+            <div id=tw><table><tr><td>cell</td></tr></table></div>\
+            <div id=d>decorated <b>bold</b></div></body>";
+        let (mut engine, mut dom, document) = engine_for(page);
+        engine.ensure_layout(&dom, document);
+        let count = engine.layout_count;
+        // `color` and `visibility` are inherited and paint-only: the
+        // descendants, anonymous blocks and list markers follow.
+        for (id, class) in [("a", "c"), ("a", "c h"), ("w", "c"), ("w", "h"), ("a", "")] {
+            let n = by_id(&dom, document, id);
+            dom.set_attribute(n, "class", class);
+            assert_equal_to_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, count, "kept for #{id}.{class}");
+        }
+        // A collapsed-border table holds resolved border colours.
+        let tw = by_id(&dom, document, "tw");
+        dom.set_attribute(tw, "class", "c");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, count + 1, "collapsed borders relay out");
+        // Text decorations hold the decorating box's colour.
+        let d = by_id(&dom, document, "d");
+        dom.set_attribute(d, "class", "u");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        dom.set_attribute(d, "class", "u c");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, count + 3, "decorations relay out");
+        // Changes that do affect geometry still relay out.
+        dom.set_attribute(d, "class", "");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        for class in ["k", "f"] {
+            let before = engine.layout_count;
+            dom.set_attribute(d, "class", class);
+            assert_equal_to_fresh(&mut engine, &dom, document);
+            assert_eq!(engine.layout_count, before + 1, "{class} relays out");
+        }
+        let a = by_id(&dom, document, "a");
+        let before = engine.layout_count;
+        dom.set_attribute(a, "style", "color: blue; width: 100px");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, before + 1, "width relays out");
+    }
+
+    #[test]
+    fn inline_svg_content_changes_keep_the_layout() {
+        let page = "<!doctype html><body><p>before</p>\
+            <svg id=s width=100 height=50><g id=g><rect id=r width=10 height=10 fill=red/></g></svg>\
+            <p>after</p></body>";
+        let (mut engine, mut dom, document) = engine_for(page);
+        engine.ensure_layout(&dom, document);
+        let count = engine.layout_count;
+        let r = by_id(&dom, document, "r");
+        let g = by_id(&dom, document, "g");
+        dom.set_attribute(r, "transform", "rotate(10)");
+        dom.set_attribute(r, "fill", "blue");
+        dom.set_attribute(g, "style", "opacity: 0.5; display: none");
+        let circle = dom.create_element(
+            document,
+            Some(rustomium_dom::Namespace::Svg),
+            None,
+            "circle",
+            Vec::new(),
+        );
+        dom.append_child(g, circle).expect("appended");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, count, "kept");
+        // The root's own size attributes are layout inputs.
+        let s = by_id(&dom, document, "s");
+        dom.set_attribute(s, "width", "200");
+        assert_equal_to_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, count + 1);
     }
 
     #[test]

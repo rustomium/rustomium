@@ -124,6 +124,21 @@ fn unrendered(dom: &Dom, styles: &ComputedStyles, e: NodeId) -> bool {
     }
 }
 
+/// Whether `n` is an `<svg>` root (an SVG-namespace `svg` element: a
+/// replaced box).
+fn is_svg_root(dom: &Dom, n: NodeId) -> bool {
+    dom.element(n)
+        .is_some_and(|e| e.namespace == Some(Namespace::Svg) && &*e.local_name == "svg")
+}
+
+/// Whether node `n` is inside the content of an `<svg>` root: rendered
+/// into the root's replaced box at paint (from the DOM and the styles),
+/// never laid out as boxes of the document (`<foreignObject>` content
+/// included).
+fn in_svg_content(dom: &Dom, n: NodeId) -> bool {
+    dom.ancestors(n).any(|a| is_svg_root(dom, a))
+}
+
 /// Whether the node `n`, now inserted under `parent`, adds no boxes.
 fn insertion_invisible(dom: &Dom, styles: &ComputedStyles, n: NodeId, parent: NodeId) -> bool {
     if !dom.contains(n) || dom.parent(n) != Some(parent) {
@@ -183,6 +198,10 @@ pub(crate) fn layout_change(
                 if !here(n) {
                     continue;
                 }
+                // Inside an `<svg>` root: painted, not laid out.
+                if in_svg_content(dom, n) {
+                    continue;
+                }
                 match dom.data(n) {
                     NodeData::Element(e) => {
                         if unrendered(dom, styles, n) {
@@ -224,6 +243,11 @@ pub(crate) fn layout_change(
                 if !here(p) {
                     continue;
                 }
+                // Children of an `<svg>` root or inside its content (the
+                // `Inserted` changes that follow are judged on their own).
+                if is_svg_root(dom, p) || in_svg_content(dom, p) {
+                    continue;
+                }
                 if dom.element(p).is_none() || !unrendered(dom, styles, p) {
                     // An insertion is logged as `Children(parent)` and then
                     // `Inserted(node)`; anything else is a removal.
@@ -248,6 +272,9 @@ pub(crate) fn layout_change(
                     continue;
                 }
                 let Some(p) = dom.parent(n) else { continue };
+                if in_svg_content(dom, n) {
+                    continue;
+                }
                 if dom.element(p).is_none() {
                     return Some("a node inserted outside an element".into());
                 }
@@ -260,6 +287,27 @@ pub(crate) fn layout_change(
     None
 }
 
+/// Whether the DOM changes since `since` may change the `<image>` elements
+/// of inline SVG (which load like CSS images): an `image` element changed
+/// or inserted (or inside an inserted subtree), or something removed.
+pub(crate) fn svg_images_may_change(dom: &Dom, since: u64) -> bool {
+    let Some(changes) = dom.changes_since(since) else {
+        return true;
+    };
+    let is_image = |n: NodeId| {
+        dom.element(n)
+            .is_some_and(|e| e.namespace == Some(Namespace::Svg) && &*e.local_name == "image")
+    };
+    changes.iter().any(|&(_, c)| match c {
+        DomChange::Data(n) => dom.contains(n) && is_image(n),
+        DomChange::Inserted(n) => {
+            !dom.contains(n) || is_image(n) || dom.descendants(n).any(is_image)
+        }
+        DomChange::Removed { .. } => true,
+        DomChange::Children(_) => false,
+    })
+}
+
 fn pseudos(s: &ElementStyles) -> [(Option<PseudoElement>, Option<&Arc<ComputedValues>>); 5] {
     [
         (None, Some(&s.primary)),
@@ -270,21 +318,74 @@ fn pseudos(s: &ElementStyles) -> [(Option<PseudoElement>, Option<&Arc<ComputedVa
     ]
 }
 
-/// Whether `a` and `b` differ only in properties that neither layout nor
-/// descendants (through inheritance) depend on: background and border
-/// colours, background layers, masks and shadows, opacity, outlines,
-/// cursor, pointer events, and transforms of boxes that stay transformed.
+/// What a change of an element's computed values needs, by its effect
+/// (as engines classify style changes): nothing, a repaint, or layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleChangeEffect {
+    /// Equal values.
+    None,
+    /// Only painting reads the properties that changed (the fragments get
+    /// the new values; inherited ones reach the descendants through their
+    /// own changes and anonymous boxes through
+    /// `rustomium_layout::restyle_fragments_inheriting`).
+    Paint,
+    /// Boxes or geometry may change.
+    Layout,
+}
+
+/// Classifies the change from `a` to `b` (see [`paint_only_difference`]).
+pub(crate) fn style_change_effect(a: &ComputedValues, b: &ComputedValues) -> StyleChangeEffect {
+    if a == b {
+        StyleChangeEffect::None
+    } else if paint_only_difference(a, b) {
+        StyleChangeEffect::Paint
+    } else {
+        StyleChangeEffect::Layout
+    }
+}
+
+/// Whether `a` and `b` differ only in properties layout does not read:
+/// background and border colours (not in collapsed-border tables, whose
+/// segments hold resolved colours), background layers, masks and shadows,
+/// opacity, outlines, cursor, pointer events, transforms of boxes that
+/// stay transformed (a transformed box contains positioned descendants),
+/// and the inherited `color` (unless the element decorates text: text
+/// decorations hold resolved colours), `visibility` (not `collapse`, which
+/// tables and flex containers lay out), `text-shadow` and `caret-color`.
+/// Descendants inheriting such a value differ the same way and are judged
+/// on their own.
 pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> bool {
+    use rustomium_style::computed::{BorderCollapse, TextDecorationLine, Visibility};
     let mut x = b.clone();
     x.background_color = a.background_color;
     x.opacity = a.opacity;
     x.cursor = a.cursor;
     x.pointer_events = a.pointer_events;
     x.outline = a.outline;
-    x.border.top.color = a.border.top.color;
-    x.border.right.color = a.border.right.color;
-    x.border.bottom.color = a.border.bottom.color;
-    x.border.left.color = a.border.left.color;
+    if a.border_collapse == BorderCollapse::Separate {
+        x.border.top.color = a.border.top.color;
+        x.border.right.color = a.border.right.color;
+        x.border.bottom.color = a.border.bottom.color;
+        x.border.left.color = a.border.left.color;
+    }
+    let no_decorations = TextDecorationLine::default();
+    if a.text_decoration_line == no_decorations && b.text_decoration_line == no_decorations {
+        x.color = a.color;
+        // (`currentcolor` decoration colours follow it, unused here.)
+        x.text_decoration_color = a.text_decoration_color;
+    }
+    if a.visibility != Visibility::Collapse && b.visibility != Visibility::Collapse {
+        x.visibility = a.visibility;
+    }
+    x.text_shadow = a.text_shadow.clone();
+    x.caret_color = a.caret_color;
+    // Which inherited properties the element sets itself (`<use>` and
+    // SVG painting read it; set with `color` or `visibility`).
+    if a.svg.specified != b.svg.specified {
+        let mut svg = (*x.svg).clone();
+        svg.specified = a.svg.specified;
+        x.svg = Arc::new(svg);
+    }
     if a.backgrounds.decoration_break_clone == b.backgrounds.decoration_break_clone {
         x.backgrounds = a.backgrounds.clone();
     }
@@ -323,17 +424,21 @@ pub(crate) struct StyleDiff {
     pub(crate) paint_only: PaintChanges,
 }
 
-/// Values of an element or pseudo-element: (old, new).
+/// Values of an element or pseudo-element: (old, new). (Looked up for
+/// every fragment of the layout: the fast hasher of node ids.)
 pub(crate) type PaintChanges = std::collections::HashMap<
     (NodeId, Option<PseudoElement>),
     (Arc<ComputedValues>, Arc<ComputedValues>),
+    std::hash::BuildHasherDefault<rustomium_dom::NodeIdHasher>,
 >;
 
 /// Compares the styles of every element of `document`: an error (naming the
-/// element, for traces) if some element's boxes may change (a
-/// layout-affecting or inherited property, a pseudo-element or an element
-/// with boxes coming or going), else what differs. Changes of the root and `<body>` count as layout changes (their
-/// backgrounds become the canvas colour at layout).
+/// element, for traces) if some element's boxes may change (a change
+/// classified [`StyleChangeEffect::Layout`], a pseudo-element or an
+/// element with boxes coming or going), else what differs. Changes of the
+/// root and `<body>` count as layout changes (their backgrounds become
+/// the canvas colour at layout). Elements inside `<svg>` roots are not
+/// compared: they have no boxes (their values are read at paint).
 pub(crate) fn compare_styles(
     dom: &Dom,
     document: NodeId,
@@ -359,8 +464,17 @@ pub(crate) fn compare_styles(
             None => format!("<{}>: {why}", e.local_name),
         }
     };
+    // Elements inside `<svg>` roots: no boxes, their values are read at
+    // paint (any change is a repaint).
+    let mut svg_content: rustomium_dom::NodeSet = Default::default();
     for n in nodes {
         if dom.element(n).is_none() {
+            continue;
+        }
+        if let Some(p) = dom.parent(n)
+            && (is_svg_root(dom, p) || svg_content.contains(&p))
+        {
+            svg_content.insert(n);
             continue;
         }
         match (old.element_styles(n), new.element_styles(n)) {
@@ -381,18 +495,19 @@ pub(crate) fn compare_styles(
                             if Arc::ptr_eq(x, y) {
                                 continue;
                             }
-                            if **x == **y {
-                                diff.equal.push((n, pseudo, x.clone()));
-                            } else if Some(n) != root
-                                && Some(n) != body
-                                && paint_only_difference(x, y)
-                            {
-                                diff.paint_only.insert((n, pseudo), (x.clone(), y.clone()));
-                            } else {
-                                return Err(what(
-                                    n,
-                                    &format!("{} changed", first_difference(x, y)),
-                                ));
+                            match style_change_effect(x, y) {
+                                StyleChangeEffect::None => {
+                                    diff.equal.push((n, pseudo, x.clone()));
+                                }
+                                StyleChangeEffect::Paint if Some(n) != root && Some(n) != body => {
+                                    diff.paint_only.insert((n, pseudo), (x.clone(), y.clone()));
+                                }
+                                _ => {
+                                    return Err(what(
+                                        n,
+                                        &format!("{} changed", first_difference(x, y)),
+                                    ));
+                                }
                             }
                         }
                         _ => return Err(what(n, "a pseudo-element comes or goes")),
