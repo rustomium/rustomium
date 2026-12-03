@@ -54,7 +54,9 @@
   const BITMAPS = new WeakMap();  // ImageBitmap -> { h, w, h2, closed }
   const OFFSCREEN = new WeakMap(); // OffscreenCanvas -> record
   const ELEMENTS = new WeakMap(); // HTMLCanvasElement -> record
-  const IMAGEDATA = new WeakMap(); // ImageData -> { w, h, data }
+  // ImageData -> { w, h, data, colorSpace } (set by the class, which keeps
+  // them in private fields: `data` is read in pixel loops).
+  let imageDataRecord;
 
   const rec = (o, iface) => {
     const r = CTX.get(o);
@@ -446,7 +448,13 @@
 
   // ------------------------------------------------------------ ImageData
   class ImageData {
+    #w; #h; #data; #colorSpace;
     constructor(a, b, c, d) {
+      // (From makeImageData: a record already checked.)
+      if (a === KEY) {
+        this.#w = b.w; this.#h = b.h; this.#data = b.data; this.#colorSpace = b.colorSpace;
+        return;
+      }
       need(arguments, 2, 'constructor', 'ImageData');
       let w, h, data, settings;
       if (a instanceof Uint8ClampedArray) {
@@ -483,25 +491,24 @@
           colorSpace = cs;
         }
       }
-      IMAGEDATA.set(this, { w, h, data, colorSpace });
+      this.#w = w; this.#h = h; this.#data = data; this.#colorSpace = colorSpace;
     }
-  }
-  for (const [name, f] of [['width', (r) => r.w], ['height', (r) => r.h], ['data', (r) => r.data],
-    ['colorSpace', (r) => r.colorSpace], ['pixelFormat', () => 'rgba-unorm8']]) {
-    def(ImageData.prototype, name, {
-      get() {
-        const r = IMAGEDATA.get(this);
-        if (!r) throw new TypeError('Illegal invocation');
-        return f(r);
-      },
-    });
+    // (A receiver without the fields throws a TypeError.)
+    get width() { return this.#w; }
+    get height() { return this.#h; }
+    get data() { return this.#data; }
+    get colorSpace() { return this.#colorSpace; }
+    get pixelFormat() { this.#w; return 'rgba-unorm8'; }
+    static {
+      imageDataRecord = (o) => (#w in o)
+        ? { w: o.#w, h: o.#h, data: o.#data, colorSpace: o.#colorSpace }
+        : undefined;
+    }
   }
   finish(ImageData, 'ImageData');
   const makeImageData = (w, h, buffer, colorSpace) => {
     const data = buffer ? new Uint8ClampedArray(buffer) : new Uint8ClampedArray(w * h * 4);
-    const d = Object.create(ImageData.prototype);
-    IMAGEDATA.set(d, { w, h, data, colorSpace: colorSpace || 'srgb' });
-    return d;
+    return new ImageData(KEY, { w, h, data, colorSpace: colorSpace || 'srgb' });
   };
 
   // ------------------------------------------------------------ ImageBitmap
@@ -534,7 +541,7 @@
       }
       let src;
       if (image instanceof ImageData) {
-        const r = IMAGEDATA.get(image);
+        const r = imageDataRecord(image);
         if (r.data.buffer.detached) throw domError('InvalidStateError', 'The ImageData has been detached.');
         src = [N.bitmapFromData(r.data.buffer, r.data.byteOffset, r.w, r.h), r.w, r.h];
       } else if (G.Blob && image instanceof G.Blob) {
@@ -1060,7 +1067,7 @@
       r(this); need(arguments, 1, 'createImageData', iface);
       if (arguments.length === 1) {
         if (!(a instanceof ImageData)) throw new TypeError(`Failed to execute 'createImageData' on '${iface}': parameter 1 is not of type 'ImageData'.`);
-        const d = IMAGEDATA.get(a);
+        const d = imageDataRecord(a);
         return makeImageData(d.w, d.h, null, d.colorSpace);
       }
       const w = Math.abs(enforce(a, 'The source width', false));
@@ -1087,7 +1094,7 @@
       need(arguments, 3, 'putImageData', iface);
       if (n !== 3 && n !== 7) throw new TypeError(`Failed to execute 'putImageData' on '${iface}': Valid arities are: [3, 7], but ${n} arguments provided.`);
       if (!(data instanceof ImageData)) throw new TypeError(`Failed to execute 'putImageData' on '${iface}': parameter 1 is not of type 'ImageData'.`);
-      const d = IMAGEDATA.get(data);
+      const d = imageDataRecord(data);
       if (!finite(+dx, +dy) || (n === 7 && !finite(+dirtyX, +dirtyY, +dirtyW, +dirtyH))) {
         throw new TypeError(`Failed to execute 'putImageData' on '${iface}': The provided double value is non-finite.`);
       }
@@ -1341,7 +1348,7 @@
     // Fields of a serialized canvas object, or null if `v` is none.
     serialize(v, transferred) {
       if (v instanceof ImageData) {
-        const d = IMAGEDATA.get(v);
+        const d = imageDataRecord(v);
         if (d.data.buffer.detached) throw cloneError('An ImageData with a detached buffer could not be cloned.');
         const bytes = d.data.buffer.slice(d.data.byteOffset, d.data.byteOffset + d.data.byteLength);
         return ['imgdata', d.w, d.h, d.colorSpace, bytes];
