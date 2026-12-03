@@ -14,11 +14,16 @@
 //!   allocation);
 //! * a separate buffer of code units (*flat*); or
 //! * for long concatenations, the two halves (*rope*). [`JsStr::concat`]
-//!   builds ropes in O(1) — and merges short appends into leaves of up to
-//!   `MAX_LEAF_LEN` units — so loops that append to a string are linear
+//!   builds ropes in O(1), so loops that append to a string are linear
 //!   instead of quadratic. The first call to [`JsStr::units`] flattens a
 //!   rope once (iteratively, so deep ropes cannot overflow the native
-//!   stack) and caches the result.
+//!   stack) and caches the result;
+//! * for short pieces appended to a long string, the string before them
+//!   and a growable buffer holding them (*tail*): the next append to the
+//!   newest string of a buffer pushes into the buffer and allocates only
+//!   the new string's header, until the buffer holds `MAX_TAIL_LEN`
+//!   units. Strings made from one buffer share it; each sees its own
+//!   prefix of it, which later appends never change.
 //!
 //! * a *slice* of another string: the parent (a flat heap string) and an
 //!   offset. [`JsStr::slice`] makes one for results longer than
@@ -43,8 +48,16 @@ pub const INLINE_LEN: usize = 20;
 /// Concatenations shorter than this are copied instead of building a rope.
 const MIN_ROPE_LEN: usize = 64;
 
-/// Rope leaves grow by merging short appends up to this length.
+/// Pieces shorter than this appended to a rope go into a tail buffer.
 const MAX_LEAF_LEN: usize = 256;
+
+/// Tail buffers grow up to this many units.
+const MAX_TAIL_LEN: usize = 1024;
+
+/// The buffer of a tail string's last pieces (see the module docs). Only
+/// the newest string made from it may push to it; units below a string's
+/// own end never change.
+type TailBuf = RefCell<Vec<u16>>;
 
 /// A slice shares its parent's buffer only if the parent is at most this
 /// many times longer (otherwise the units are copied).
@@ -85,6 +98,13 @@ enum Data {
         flat: OnceCell<Box<[u16]>>,
         thunk: RefCell<Option<Box<dyn LazyText>>>,
     },
+    /// A tail string (see the module docs): the units of the first string
+    /// followed by the first `Inner::len - first.len()` units of the
+    /// buffer (both dropped once flattened).
+    Tail {
+        flat: OnceCell<Box<[u16]>>,
+        rest: RefCell<Option<(JsStr, Rc<TailBuf>)>>,
+    },
 }
 
 struct Inner {
@@ -96,21 +116,25 @@ struct Inner {
 }
 
 impl Inner {
-    /// The halves, if this is an unflattened rope.
-    fn take_halves(&mut self) -> Option<(JsStr, JsStr)> {
+    /// The strings this unflattened rope or tail string holds.
+    fn take_halves(&mut self) -> Option<(JsStr, Option<JsStr>)> {
         match &mut self.data {
-            Data::Heap { rope, .. } => rope.get_mut().take(),
+            Data::Heap { rope, .. } => rope.get_mut().take().map(|(a, b)| (a, Some(b))),
+            Data::Tail { rest, .. } => rest.get_mut().take().map(|(a, _)| (a, None)),
             _ => None,
         }
     }
 
     fn is_rope(&self) -> bool {
         match &self.data {
-            Data::Heap { flat, .. } => flat.get().is_none(),
+            Data::Heap { flat, .. } | Data::Tail { flat, .. } => flat.get().is_none(),
             _ => false,
         }
     }
 }
+
+// A string header stays at 56 bytes (72 with the reference counts).
+const _: () = assert!(std::mem::size_of::<Inner>() == 56);
 
 impl Drop for Inner {
     fn drop(&mut self) {
@@ -122,7 +146,7 @@ impl Drop for Inner {
             return;
         };
         let mut stack: Vec<JsStr> = Vec::new();
-        for s in [a, b] {
+        for s in [Some(a), b].into_iter().flatten() {
             if Rc::strong_count(&s.0) == 1 && s.0.is_rope() {
                 stack.push(s);
             }
@@ -131,7 +155,7 @@ impl Drop for Inner {
             if let Ok(mut inner) = Rc::try_unwrap(s.0)
                 && let Some((a, b)) = inner.take_halves()
             {
-                for s in [a, b] {
+                for s in [Some(a), b].into_iter().flatten() {
                     if Rc::strong_count(&s.0) == 1 && s.0.is_rope() {
                         stack.push(s);
                     }
@@ -203,6 +227,14 @@ impl JsStr {
             Data::Inline(_) | Data::Slice { .. } => header,
             Data::Heap { flat, .. } | Data::Lazy { flat, .. } => {
                 header + flat.get().map_or(0, |f| f.len() * 2)
+            }
+            Data::Tail { flat, rest } => {
+                header
+                    + flat.get().map_or(0, |f| f.len() * 2)
+                    + rest
+                        .borrow()
+                        .as_ref()
+                        .map_or(0, |(_, b)| b.borrow().capacity() * 2)
             }
         }
     }
@@ -286,6 +318,10 @@ impl JsStr {
                 Some(u) => u,
                 None => self.produce_lazy(),
             },
+            Data::Tail { flat, .. } => match flat.get() {
+                Some(u) => u,
+                None => self.flatten(),
+            },
         }
     }
 
@@ -294,7 +330,7 @@ impl JsStr {
     fn flat_units(&self) -> Option<&[u16]> {
         match &self.0.data {
             Data::Inline(a) => Some(&a[..self.0.len.get() as usize]),
-            Data::Heap { flat, .. } => flat.get().map(|u| &u[..]),
+            Data::Heap { flat, .. } | Data::Tail { flat, .. } => flat.get().map(|u| &u[..]),
             Data::Slice { .. } | Data::Lazy { .. } => Some(self.units()),
         }
     }
@@ -317,26 +353,40 @@ impl JsStr {
     #[cold]
     #[inline(never)]
     fn flatten(&self) -> &[u16] {
-        let Data::Heap { flat, rope } = &self.0.data else {
-            return &[];
-        };
         let mut out = Vec::with_capacity(self.0.len.get() as usize);
-        let mut stack = vec![self.clone()];
-        while let Some(s) = stack.pop() {
-            if let Some(u) = s.flat_units() {
-                out.extend_from_slice(u);
-                continue;
+        let flat = match &self.0.data {
+            Data::Heap { flat, rope } => {
+                let halves = rope.borrow_mut().take();
+                if let Some((a, b)) = &halves {
+                    match (a.flat_units(), b.flat_units()) {
+                        // Two flat halves (the usual case): no stack.
+                        (Some(x), Some(y)) => {
+                            out.extend_from_slice(x);
+                            out.extend_from_slice(y);
+                        }
+                        _ => {
+                            flatten_into(&mut out, a);
+                            flatten_into(&mut out, b);
+                        }
+                    }
+                }
+                flat
             }
-            if let Data::Heap { rope, .. } = &s.0.data
-                && let Some((a, b)) = &*rope.borrow()
-            {
-                stack.push(b.clone());
-                stack.push(a.clone());
+            Data::Tail { flat, rest } => {
+                let rest = rest.borrow_mut().take();
+                if let Some((first, buf)) = &rest {
+                    match first.flat_units() {
+                        Some(x) => out.extend_from_slice(x),
+                        None => flatten_into(&mut out, first),
+                    }
+                    let n = self.0.len.get() as usize - first.len();
+                    out.extend_from_slice(&buf.borrow()[..n]);
+                }
+                flat
             }
-        }
+            _ => return &[],
+        };
         let _ = flat.set(out.into_boxed_slice());
-        let halves = rope.borrow_mut().take();
-        drop(halves);
         flat.get().map_or(&[], |u| u)
     }
 
@@ -387,30 +437,80 @@ impl JsStr {
             v.extend_from_slice(other.units());
             return JsStr::heap(v.into_boxed_slice());
         }
-        // Appending a short piece to a rope whose right half is a short flat
-        // string: merge the two pieces into one leaf, so a loop of small
-        // appends builds leaves of up to `MAX_LEAF_LEN` units instead of one
-        // rope node per append.
-        if other.len() < MAX_LEAF_LEN
-            && let Data::Heap { flat, rope } = &self.0.data
-            && flat.get().is_none()
-        {
-            // Flatten `other` before borrowing `self`'s halves: `other` may
-            // be `self` (`s + s`) or share its rope nodes, and flattening
-            // takes the rope cell mutably.
+        // A short piece appended to a rope or tail string: into a tail
+        // buffer (see the module docs), so a loop of small appends
+        // allocates one header per append and a buffer per
+        // `MAX_TAIL_LEN` units, not a node and a leaf each time.
+        if other.len() < MAX_LEAF_LEN && self.0.is_rope() {
+            // Flatten `other` before borrowing `self`'s parts: `other` may
+            // be `self` (`s + s`) or share its parts, and flattening takes
+            // their cells mutably. (`self` is then flat if it was `other`.)
             let ou = other.units();
-            let halves = rope.borrow();
-            if let Some((a, b)) = &*halves
-                && let Some(bu) = b.flat_units()
-                && bu.len() + ou.len() <= MAX_LEAF_LEN
-            {
-                let mut v = Vec::with_capacity(bu.len() + ou.len());
-                v.extend_from_slice(bu);
-                v.extend_from_slice(ou);
-                return JsStr::rope(len, a.clone(), JsStr::heap(v.into_boxed_slice()));
+            if let Some(s) = self.append_to_tail(len, ou) {
+                return s;
             }
         }
         JsStr::rope(len, self.clone(), other.clone())
+    }
+
+    /// `self + ou` (of length `len`) as a tail string, if `self` is an
+    /// unflattened rope or tail string.
+    fn append_to_tail(&self, len: usize, ou: &[u16]) -> Option<JsStr> {
+        match &self.0.data {
+            Data::Heap { flat, rope } if flat.get().is_none() => {
+                // A rope whose right half is short: that half and `ou`
+                // start a tail buffer.
+                let halves = rope.borrow();
+                let (a, b) = halves.as_ref()?;
+                let bu = b.flat_units()?;
+                (bu.len() + ou.len() <= MAX_TAIL_LEN)
+                    .then(|| JsStr::tail(len, a.clone(), JsStr::tail_buf(bu, ou)))
+            }
+            Data::Tail { flat, rest } if flat.get().is_none() => {
+                let rest = rest.borrow();
+                let (first, buf) = rest.as_ref()?;
+                let n = self.0.len.get() as usize - first.len();
+                if n + ou.len() > MAX_TAIL_LEN {
+                    // The buffer is full: a new one after the whole string.
+                    return Some(JsStr::tail(len, self.clone(), JsStr::tail_buf(&[], ou)));
+                }
+                if let Ok(mut b) = buf.try_borrow_mut()
+                    && b.len() == n
+                {
+                    // The newest string of its buffer: append in place.
+                    b.extend_from_slice(ou);
+                    drop(b);
+                    return Some(JsStr::tail(len, first.clone(), buf.clone()));
+                }
+                // An older string of its buffer: copy its part.
+                let b = buf.try_borrow().ok()?;
+                let copy = JsStr::tail_buf(&b[..n], ou);
+                Some(JsStr::tail(len, first.clone(), copy))
+            }
+            _ => None,
+        }
+    }
+
+    /// A tail string: `first` and the first `len - first.len()` units of
+    /// `buf`.
+    fn tail(len: usize, first: JsStr, buf: Rc<TailBuf>) -> JsStr {
+        JsStr(Rc::new(Inner {
+            len: Cell::new(len32(len)),
+            gc: Cell::new(0),
+            data: Data::Tail {
+                flat: OnceCell::new(),
+                rest: RefCell::new(Some((first, buf))),
+            },
+        }))
+    }
+
+    /// A new tail buffer holding `a` then `b`, with room for more.
+    fn tail_buf(a: &[u16], b: &[u16]) -> Rc<TailBuf> {
+        let n = a.len() + b.len();
+        let mut v = Vec::with_capacity((2 * n).clamp(32, MAX_TAIL_LEN));
+        v.extend_from_slice(a);
+        v.extend_from_slice(b);
+        Rc::new(RefCell::new(v))
     }
 
     fn rope(len: usize, a: JsStr, b: JsStr) -> JsStr {
@@ -508,7 +608,9 @@ impl JsStr {
                 Data::Slice { parent, start } => (parent, *start),
                 _ => (self, 0),
             };
-            if matches!(root.0.data, Data::Heap { .. }) && n * MAX_SLICE_RETAIN >= root.len() {
+            if matches!(root.0.data, Data::Heap { .. } | Data::Tail { .. })
+                && n * MAX_SLICE_RETAIN >= root.len()
+            {
                 // Flatten a rope parent once; the slice reads its buffer.
                 root.units();
                 return JsStr(Rc::new(Inner {
@@ -591,6 +693,45 @@ impl fmt::Debug for JsStr {
 impl fmt::Display for JsStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_rust_string())
+    }
+}
+
+/// Appends the units of `s` to `out`, walking ropes and tail strings
+/// without flattening them (iteratively: ropes can be deep).
+fn flatten_into(out: &mut Vec<u16>, s: &JsStr) {
+    enum Piece {
+        Str(JsStr),
+        Tail(Rc<TailBuf>, usize),
+    }
+    let mut stack = vec![Piece::Str(s.clone())];
+    while let Some(p) = stack.pop() {
+        let s = match p {
+            Piece::Tail(buf, n) => {
+                out.extend_from_slice(&buf.borrow()[..n]);
+                continue;
+            }
+            Piece::Str(s) => s,
+        };
+        if let Some(u) = s.flat_units() {
+            out.extend_from_slice(u);
+            continue;
+        }
+        match &s.0.data {
+            Data::Heap { rope, .. } => {
+                if let Some((a, b)) = &*rope.borrow() {
+                    stack.push(Piece::Str(b.clone()));
+                    stack.push(Piece::Str(a.clone()));
+                }
+            }
+            Data::Tail { rest, .. } => {
+                if let Some((first, buf)) = &*rest.borrow() {
+                    let n = s.0.len.get() as usize - first.len();
+                    stack.push(Piece::Tail(buf.clone(), n));
+                    stack.push(Piece::Str(first.clone()));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -691,6 +832,75 @@ mod tests {
         assert_eq!(shared.units().len(), 1800);
         assert_eq!(r.units().len(), 900);
         assert_eq!(r, JsStr::from("x".repeat(900).as_str()));
+    }
+
+    #[test]
+    fn tails_share_a_buffer_and_keep_their_prefix() {
+        let base = JsStr::from("b".repeat(70).as_str());
+        let mut s = base.concat(&JsStr::from("<0>"));
+        let mut expect = format!("{}<0>", "b".repeat(70));
+        let mut versions = Vec::new();
+        for i in 1..400 {
+            let piece = JsStr::from(format!("<{i}>").as_str());
+            s = s.concat(&piece);
+            expect.push_str(&format!("<{i}>"));
+            if i % 37 == 0 {
+                versions.push((s.clone(), expect.clone()));
+            }
+        }
+        assert!(matches!(s.0.data, Data::Tail { .. }));
+        // Appending to an older version copies its part; the newer
+        // strings of the buffer are unchanged.
+        let (old, old_text) = versions[1].clone();
+        let branch = old.concat(&JsStr::from("!branch!"));
+        assert_eq!(branch.to_rust_string(), format!("{old_text}!branch!"));
+        for (v, text) in &versions {
+            assert_eq!(&v.to_rust_string(), text);
+        }
+        assert_eq!(s.len(), expect.encode_utf16().count());
+        assert_eq!(s.to_rust_string(), expect);
+        // Flattened strings append as ropes again.
+        let t = s.concat(&JsStr::from("end"));
+        assert_eq!(t.to_rust_string(), format!("{expect}end"));
+    }
+
+    #[test]
+    fn tails_with_themselves_slices_and_drops() {
+        let long = JsStr::from("x".repeat(100).as_str());
+        let a = long.concat(&JsStr::from("12345"));
+        let b = a.concat(&JsStr::from("678"));
+        assert!(matches!(b.0.data, Data::Tail { .. }));
+        // `b + b`: `other` is the tail string itself.
+        let bb = b.concat(&b);
+        let text = format!("{}12345678", "x".repeat(100));
+        assert_eq!(bb.to_rust_string(), format!("{text}{text}"));
+        // A tail appended to another string of its own buffer.
+        let c = b.concat(&JsStr::from("9"));
+        let d = c.concat(&b);
+        assert_eq!(d.to_rust_string(), format!("{text}9{text}"));
+        // Slices of a tail string share its flat buffer.
+        let e = c.concat(&JsStr::from("abc"));
+        let sl = e.slice(50, e.len());
+        assert!(sl.is_slice());
+        assert_eq!(
+            sl.to_rust_string(),
+            format!("{}12345678", "x".repeat(50)) + "9abc"
+        );
+        // Equality and hashing see the units only.
+        assert_eq!(e, JsStr::from(format!("{text}9abc").as_str()));
+        // A long chain of full buffers drops iteratively.
+        let piece = JsStr::from("y".repeat(MAX_LEAF_LEN - 1).as_str());
+        let mut s = long.concat(&piece);
+        for _ in 0..100_000 {
+            s = s.concat(&piece);
+        }
+        assert_eq!(s.len(), 100 + (MAX_LEAF_LEN - 1) * 100_001);
+        drop(s);
+        let mut s = long.clone();
+        for i in 0..50_000 {
+            s = s.concat(&JsStr::from_unit(u16::from(b'a') + (i % 26) as u16));
+        }
+        assert_eq!(s.units().len(), 50_100);
     }
 
     #[test]
