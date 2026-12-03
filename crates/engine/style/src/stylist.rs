@@ -3197,7 +3197,11 @@ impl Stylist {
         // no selector reads (it changed no feature): restyled from what they
         // matched before (see `Prune::inline`), with how often their own
         // changes restyle them alone; `None`: other changes too.
-        let inline_ok = env.rule_changes.is_none();
+        // (Not when a selector reads the attribute, the subject's own
+        // compound included: its tokens record only what reaches others.)
+        let inline_ok = env.rule_changes.is_none()
+            && !inv.reads_style
+            && !shadow.values().any(|d| d.features.inv.reads_style);
         let mut inline: crate::fxhash::FxHashMap<NodeId, Option<usize>> = Default::default();
         for &(version, change) in changes {
             let style_only = inline_ok
@@ -3451,9 +3455,17 @@ impl Stylist {
                                 }
                                 Some(i) => {
                                     soft.push(n);
+                                    // (Its tokens hold every feature of it
+                                    // that selectors read: the same tokens,
+                                    // the same matches.)
+                                    let same_tokens = style_only
+                                        && i.is_none()
+                                        && dom.element(n).is_some_and(|e| {
+                                            previous.tokens_of(n) == Some(&*inv.tokens(e))
+                                        });
                                     let entry = inline.entry(n).or_insert(Some(0));
-                                    match (&i, &mut *entry) {
-                                        (None, Some(c)) if style_only => *c += 1,
+                                    match &mut *entry {
+                                        Some(c) if same_tokens => *c += 1,
                                         _ => *entry = None,
                                     }
                                     if let Some(i) = i {

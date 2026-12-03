@@ -482,6 +482,9 @@ pub(crate) struct InvalidationMap {
     /// Identifies the attribute features (tokens computed with others do
     /// not compare); 0 until [`InvalidationMap::finish`].
     pub(crate) stamp: u64,
+    /// Some selector reads the `style` attribute (anywhere in it, the
+    /// subject included): a change of it may change what elements match.
+    pub(crate) reads_style: bool,
 }
 
 impl InvalidationMap {
@@ -497,6 +500,7 @@ impl InvalidationMap {
             }
         }
         self.any_attr |= o.any_attr;
+        self.reads_style |= o.reads_style;
         self.attr_keys.extend(o.attr_keys.iter().copied());
         for (k, i) in &o.has {
             match self.has.get_mut(k) {
@@ -573,6 +577,11 @@ impl InvalidationMap {
 
     /// Records the invalidations of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
+        if !self.reads_style {
+            let mut keys = Vec::new();
+            read_features(&selector.components, &mut keys);
+            self.reads_style = keys.contains(&key(b'@', "style"));
+        }
         let right = selector.rightmost_compound();
         // A subject without features of its own, child of a compound with
         // some (`.items > :not(:last-child)`): children of elements with

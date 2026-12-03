@@ -4148,4 +4148,14 @@ fn style_attribute_changes_restyle_without_matching() {
         write_style_attribute(dom, t, "color: blue", true);
     });
     assert!(styled == 2 && reused == 0, "{styled} {reused}");
+    // A selector reading it in the subject's own compound (which tokens
+    // do not record): matched again (cssstyledeclaration-csstext-setter).
+    let page = "<style>[style=\"background: red;\"] { background: white !important }</style>                <p id=t style='background:red'>x</p>";
+    for typed in [false, true] {
+        let (_, reused) = restyled_by_incremental(page, |dom, d| {
+            let t = by_id(dom, d, "t");
+            write_style_attribute(dom, t, "background: red;", typed);
+        });
+        assert_eq!(reused, 0, "typed {typed}");
+    }
 }
