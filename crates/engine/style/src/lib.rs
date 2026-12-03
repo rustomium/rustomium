@@ -25,6 +25,7 @@ pub mod computed;
 pub mod container;
 mod dependencies;
 pub mod easing;
+pub mod fast_value;
 pub(crate) mod fxhash;
 pub mod grid;
 pub mod inline_style;

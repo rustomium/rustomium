@@ -644,6 +644,19 @@ pub fn parse_inline_declaration(
     value: &str,
     important: bool,
 ) -> Option<Arc<[crate::properties::Declaration]>> {
+    // (Common values without the tokenizer: see `crate::fast_value`.)
+    if let Some(d) = crate::fast_value::parse(property, value, important) {
+        return Some(d);
+    }
+    parse_inline_declaration_general(property, value, important)
+}
+
+/// [`parse_inline_declaration`] without its fast path.
+pub(crate) fn parse_inline_declaration_general(
+    property: &str,
+    value: &str,
+    important: bool,
+) -> Option<Arc<[crate::properties::Declaration]>> {
     if !is_supported_property(property) {
         return None;
     }

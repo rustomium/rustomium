@@ -865,7 +865,7 @@ fn parse_named(name: &str) -> Option<SpecifiedColor> {
 
 /// One parsed channel.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Channel {
+pub(crate) enum Channel {
     None,
     Number(f32),
     Percentage(f32),
@@ -963,72 +963,83 @@ fn num_pct(c: Channel, pct_scale: f32) -> Option<Option<f32>> {
     })
 }
 
+/// The colour of `rgb()`/`rgba()`/`hsl()`/`hsla()`/`hwb()` (`name`, in
+/// lowercase) with three `channels` (and `alpha`) as parsed, the
+/// comma-separated syntax when `legacy` (which `hwb()` has not).
+pub(crate) fn rgb_or_hsl(
+    name: &str,
+    legacy: bool,
+    channels: &[Channel],
+    alpha: Option<Channel>,
+) -> Option<SpecifiedColor> {
+    if channels.len() != 3 {
+        return None;
+    }
+    if matches!(name, "rgb" | "rgba") {
+        // Legacy syntax: all numbers or all percentages.
+        if legacy {
+            let all_num = channels.iter().all(|c| matches!(c, Channel::Number(_)));
+            let all_pct = channels.iter().all(|c| matches!(c, Channel::Percentage(_)));
+            if !all_num && !all_pct {
+                return None;
+            }
+        }
+        let mut rgb = [0.0f32; 3];
+        for (out, c) in rgb.iter_mut().zip(channels) {
+            *out = match *c {
+                Channel::None => 0.0,
+                Channel::Number(n) => n / 255.0,
+                Channel::Percentage(p) => p / 100.0,
+                Channel::Angle(_) => return None,
+            }
+            .clamp(0.0, 1.0);
+        }
+        let a = alpha_value(alpha)?.unwrap_or(0.0);
+        return Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
+            rgb[0], rgb[1], rgb[2], a,
+        )));
+    }
+    let is_hwb = name == "hwb";
+    if legacy
+        && (matches!(channels[0], Channel::Percentage(_))
+            || !matches!(channels[1], Channel::Percentage(_))
+            || !matches!(channels[2], Channel::Percentage(_)))
+    {
+        return None;
+    }
+    let h = f64::from(hue(channels[0])?.unwrap_or(0.0));
+    let pct =
+        |c: Channel| -> Option<f64> { Some(f64::from(num_pct(c, 100.0)?.unwrap_or(0.0)) / 100.0) };
+    let (x, y) = (pct(channels[1])?, pct(channels[2])?);
+    let rgb = if is_hwb {
+        hwb_to_rgb(h, x.max(0.0), y.max(0.0))
+    } else {
+        hsl_to_rgb(h, x.max(0.0), y)
+    };
+    let a = alpha_value(alpha)?.unwrap_or(0.0);
+    Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
+        rgb[0] as f32,
+        rgb[1] as f32,
+        rgb[2] as f32,
+        a,
+    )))
+}
+
 fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
     let name = f.name.to_ascii_lowercase();
     let args = &f.arguments;
     let is_legacy = args.iter().any(|v| matches!(v.token(), Some(Token::Comma)));
     match name.as_str() {
-        "rgb" | "rgba" => {
-            let (channels, alpha) = if is_legacy {
+        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" => {
+            let legacy = is_legacy && name != "hwb";
+            let (channels, alpha) = if legacy {
                 let mut v = parse_legacy_args(args, 3)?;
                 let alpha = (v.len() == 4).then(|| v.pop()).flatten();
-                // Legacy syntax: all numbers or all percentages.
-                let all_num = v.iter().all(|c| matches!(c, Channel::Number(_)));
-                let all_pct = v.iter().all(|c| matches!(c, Channel::Percentage(_)));
-                if !all_num && !all_pct {
-                    return None;
-                }
                 (v, alpha)
             } else {
                 parse_modern_args(args, 3)?
             };
-            let mut rgb = [0.0f32; 3];
-            for (out, c) in rgb.iter_mut().zip(&channels) {
-                *out = match *c {
-                    Channel::None => 0.0,
-                    Channel::Number(n) => n / 255.0,
-                    Channel::Percentage(p) => p / 100.0,
-                    Channel::Angle(_) => return None,
-                }
-                .clamp(0.0, 1.0);
-            }
-            let a = alpha_value(alpha)?.unwrap_or(0.0);
-            Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
-                rgb[0], rgb[1], rgb[2], a,
-            )))
-        }
-        "hsl" | "hsla" | "hwb" => {
-            let is_hwb = name == "hwb";
-            let (channels, alpha) = if is_legacy && !is_hwb {
-                let mut v = parse_legacy_args(args, 3)?;
-                let alpha = (v.len() == 4).then(|| v.pop()).flatten();
-                if matches!(v[0], Channel::Percentage(_))
-                    || !matches!(v[1], Channel::Percentage(_))
-                    || !matches!(v[2], Channel::Percentage(_))
-                {
-                    return None;
-                }
-                (v, alpha)
-            } else {
-                parse_modern_args(args, 3)?
-            };
-            let h = f64::from(hue(channels[0])?.unwrap_or(0.0));
-            let pct = |c: Channel| -> Option<f64> {
-                Some(f64::from(num_pct(c, 100.0)?.unwrap_or(0.0)) / 100.0)
-            };
-            let (x, y) = (pct(channels[1])?, pct(channels[2])?);
-            let rgb = if is_hwb {
-                hwb_to_rgb(h, x.max(0.0), y.max(0.0))
-            } else {
-                hsl_to_rgb(h, x.max(0.0), y)
-            };
-            let a = alpha_value(alpha)?.unwrap_or(0.0);
-            Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
-                rgb[0] as f32,
-                rgb[1] as f32,
-                rgb[2] as f32,
-                a,
-            )))
+            rgb_or_hsl(&name, legacy, &channels, alpha)
         }
         "lab" | "oklab" | "lch" | "oklch" => {
             let (channels, alpha) = parse_modern_args(args, 3)?;
