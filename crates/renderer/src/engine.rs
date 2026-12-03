@@ -1403,13 +1403,14 @@ impl Engine {
                     parent_layout_generation: u64::MAX,
                     parent_rules_generation: u64::MAX,
                 });
+            let docs = nested_frame_documents(dom, doc, &self.frame_docs);
             if child.document != doc {
                 child.document = doc;
                 child.engine.scroll = (0.0, 0.0);
                 child.parent_generation = u64::MAX;
                 // The previous document's `<link>` sheets.
                 child.engine.stylist.retain_external_stylesheets(|owner| {
-                    dom.contains(owner) && dom.node_document(owner) == doc
+                    dom.contains(owner) && docs.contains(&dom.node_document(owner))
                 });
             }
             child.content = content;
@@ -1420,20 +1421,15 @@ impl Engine {
                 child.engine.set_element_state(self.element_state);
             }
             let rules_changed = child.parent_rules_generation != self.rules_generation;
+            // `<link>` stylesheets of the frame document, and of the frame
+            // documents nested in it (their engines are the child's
+            // children, which copy from the child's stylist), are loaded by
+            // the page's document into the top engine's stylist.
             if child.parent_generation != self.style_generation {
                 child.parent_generation = self.style_generation;
                 child.parent_layout_generation = self.layout_generation;
                 child.parent_rules_generation = self.rules_generation;
-                // `<link>` stylesheets of the frame document are loaded by
-                // the document into the top engine's stylist.
-                for ds in self.stylist.document_stylesheets(dom, doc) {
-                    if dom.is_html_element(ds.owner, "link") {
-                        child
-                            .engine
-                            .stylist
-                            .set_external_stylesheet_parsed(ds.owner, ds.sheet);
-                    }
-                }
+                copy_link_sheets(&mut self.stylist, &mut child.engine.stylist, dom, &docs);
                 child.engine.images.clone_from(&self.images);
                 child.engine.ratio_only.clone_from(&self.ratio_only);
                 child.engine.css_images.clone_from(&self.css_images);
@@ -1442,14 +1438,7 @@ impl Engine {
                 // A stylesheet of the parent's loads finished (the frame's
                 // own `<link>`s are among them): incremental restyle.
                 child.parent_rules_generation = self.rules_generation;
-                for ds in self.stylist.document_stylesheets(dom, doc) {
-                    if dom.is_html_element(ds.owner, "link") {
-                        child
-                            .engine
-                            .stylist
-                            .set_external_stylesheet_parsed(ds.owner, ds.sheet);
-                    }
-                }
+                copy_link_sheets(&mut self.stylist, &mut child.engine.stylist, dom, &docs);
                 child.engine.invalidate_rules();
             }
             if child.parent_layout_generation != self.layout_generation {
@@ -2463,6 +2452,47 @@ impl Engine {
         let mut out = serialize_computed(&cv, used);
         out.extend(custom);
         out
+    }
+}
+
+/// `doc` and the frame documents nested in it at any depth (of `frames`,
+/// the page's (frame element, document) pairs).
+fn nested_frame_documents(dom: &Dom, doc: NodeId, frames: &[(NodeId, NodeId)]) -> Vec<NodeId> {
+    let mut out = vec![doc];
+    for &(_, d) in frames {
+        // Up the chain of frame elements (bounded: a cycle cannot loop).
+        let mut cur = d;
+        for _ in 0..=frames.len() {
+            if cur == doc {
+                if !out.contains(&d) {
+                    out.push(d);
+                }
+                break;
+            }
+            let Some(&(frame, _)) = frames.iter().find(|&&(_, fd)| fd == cur) else {
+                break;
+            };
+            if !dom.contains(frame) {
+                break;
+            }
+            cur = dom.node_document(frame);
+        }
+    }
+    out
+}
+
+/// Copies the `<link>` stylesheets of `docs` from `from` (the parent
+/// engine's stylist) to `to` (a frame engine's).
+fn copy_link_sheets(from: &mut Stylist, to: &mut Stylist, dom: &Dom, docs: &[NodeId]) {
+    for &d in docs {
+        if !dom.contains(d) {
+            continue;
+        }
+        for ds in from.document_stylesheets(dom, d) {
+            if dom.is_html_element(ds.owner, "link") {
+                to.set_external_stylesheet_parsed(ds.owner, ds.sheet);
+            }
+        }
     }
 }
 

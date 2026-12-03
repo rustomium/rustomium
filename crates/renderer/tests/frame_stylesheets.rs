@@ -80,7 +80,16 @@ fn handle(mut stream: TcpStream) {
              <link rel=stylesheet href=ok.css></head><body style=\"margin:0\">\
              <div id=d style=\"width:100px;height:100px;background:blue\"></div></body></html>",
         ),
-        "/sub/ok.css" => respond(&mut stream, "200 OK", "text/css", css),
+        "/sub/ok.css" | "/ok.css" => respond(&mut stream, "200 OK", "text/css", css),
+        // A frame document that only holds another frame (`/nested`: the
+        // stylesheet is two frames deep).
+        "/frame-nested" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html",
+            "<!doctype html><body style=\"margin:0\">\
+             <iframe src=/frame-ok style=\"border:0;width:100px;height:100px;display:block\"></iframe></body>",
+        ),
         p if p.starts_with("/frame-") => {
             let sheet = &p["/frame-".len()..];
             respond(&mut stream, "200 OK", "text/html", &frame_doc(sheet));
@@ -237,5 +246,11 @@ fn the_page_waits_for_its_own_stylesheet_as_before() {
 #[test]
 fn a_frame_resolves_its_stylesheets_against_its_own_base() {
     let seen = colours("based", Duration::from_millis(10_000), GREEN);
+    assert!(first(&seen, GREEN).is_some(), "not restyled: {seen:?}");
+}
+
+#[test]
+fn the_stylesheets_of_a_frame_two_levels_deep_apply() {
+    let seen = colours("nested", Duration::from_millis(10_000), GREEN);
     assert!(first(&seen, GREEN).is_some(), "not restyled: {seen:?}");
 }
