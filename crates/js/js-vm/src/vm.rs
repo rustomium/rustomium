@@ -300,6 +300,11 @@ pub(crate) struct CommonKeys {
     pub arguments: PropertyKey,
     pub value: PropertyKey,
     pub done: PropertyKey,
+    pub enumerable: PropertyKey,
+    pub configurable: PropertyKey,
+    pub writable: PropertyKey,
+    pub get: PropertyKey,
+    pub set: PropertyKey,
 }
 
 impl Default for CommonKeys {
@@ -313,6 +318,11 @@ impl Default for CommonKeys {
             arguments: PropertyKey::from_static("arguments"),
             value: PropertyKey::from_static("value"),
             done: PropertyKey::from_static("done"),
+            enumerable: PropertyKey::from_static("enumerable"),
+            configurable: PropertyKey::from_static("configurable"),
+            writable: PropertyKey::from_static("writable"),
+            get: PropertyKey::from_static("get"),
+            set: PropertyKey::from_static("set"),
         }
     }
 }

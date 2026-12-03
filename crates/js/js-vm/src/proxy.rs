@@ -3,6 +3,7 @@
 use crate::conv::same_value;
 use crate::object::ObjectKind;
 use crate::props::{PropertyDescriptor, is_compatible};
+use crate::shape::Slot;
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::{JsResult, Vm};
 
@@ -54,33 +55,36 @@ impl Vm {
         };
         let o = *o;
         let mut d = PropertyDescriptor::default();
-        let field = |vm: &mut Vm, name: &str| -> JsResult<Option<Value>> {
-            let k = PropertyKey::from_static(name);
-            if vm.has_property(o, &k)? {
-                Ok(Some(vm.get(o, &k, &Value::Object(o))?))
+        let field = |vm: &mut Vm, key: fn(&Vm) -> &PropertyKey| -> JsResult<Option<Value>> {
+            let key = &key(vm).clone();
+            if let Some(found) = vm.ordinary_chain_get(o, key)? {
+                return Ok(found);
+            }
+            if vm.has_property(o, key)? {
+                Ok(Some(vm.get(o, key, &Value::Object(o))?))
             } else {
                 Ok(None)
             }
         };
-        if let Some(v) = field(self, "enumerable")? {
+        if let Some(v) = field(self, |vm| &vm.keys.enumerable)? {
             d.enumerable = Some(self.truthy(&v));
         }
-        if let Some(v) = field(self, "configurable")? {
+        if let Some(v) = field(self, |vm| &vm.keys.configurable)? {
             d.configurable = Some(self.truthy(&v));
         }
-        if let Some(v) = field(self, "value")? {
+        if let Some(v) = field(self, |vm| &vm.keys.value)? {
             d.value = Some(v);
         }
-        if let Some(v) = field(self, "writable")? {
+        if let Some(v) = field(self, |vm| &vm.keys.writable)? {
             d.writable = Some(self.truthy(&v));
         }
-        if let Some(g) = field(self, "get")? {
+        if let Some(g) = field(self, |vm| &vm.keys.get)? {
             if !g.is_undefined() && !self.is_callable(&g) {
                 return Err(self.type_error("Getter must be a function"));
             }
             d.get = Some(g);
         }
-        if let Some(s) = field(self, "set")? {
+        if let Some(s) = field(self, |vm| &vm.keys.set)? {
             if !s.is_undefined() && !self.is_callable(&s) {
                 return Err(self.type_error("Setter must be a function"));
             }
@@ -92,6 +96,36 @@ impl Vm {
             ));
         }
         Ok(d)
+    }
+
+    /// HasProperty followed by Get of `key` on `o` (with `o` as the
+    /// receiver) in one walk, when `o` and its prototypes are ordinary
+    /// objects: `Some(None)` when no object of the chain has the key,
+    /// `Some(Some(v))` with the value (a getter is called) when one has.
+    /// `None` when the chain holds another kind of object, whose lookups
+    /// take the general path.
+    fn ordinary_chain_get(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Option<Option<Value>>> {
+        let mut cur = o;
+        loop {
+            let ob = self.obj(cur);
+            if !matches!(ob.kind, ObjectKind::Ordinary) {
+                return Ok(None);
+            }
+            match ob.props.get(&self.shapes, key) {
+                Some((_, Slot::Data(v))) => return Ok(Some(Some(v))),
+                Some((_, Slot::Accessor(g, _))) => {
+                    let Some(g) = g else {
+                        return Ok(Some(Some(Value::Undefined)));
+                    };
+                    let v = self.call(&Value::Object(g), Value::Object(o), &[])?;
+                    return Ok(Some(Some(v)));
+                }
+                None => match ob.proto {
+                    Some(p) => cur = p,
+                    None => return Ok(Some(None)),
+                },
+            }
+        }
     }
 
     pub(crate) fn proxy_get_prototype_of(&mut self, p: ObjRef) -> JsResult<Option<ObjRef>> {
