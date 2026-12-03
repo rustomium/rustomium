@@ -3875,7 +3875,13 @@ fn ancestor_attributes_filter_but_still_match() {
     );
     let (dom, d) = doc(&html);
     let styles = Stylist::new().resolve(&dom, d, &DEVICE);
-    let get = |id: &str| styles.element_styles(by_id(&dom, d, id)).unwrap().primary.clone();
+    let get = |id: &str| {
+        styles
+            .element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
     for id in ["a", "b"] {
         assert!(close(get(id).border.top.color, rgb(0, 0, 0)), "#{id}");
     }
@@ -3942,7 +3948,9 @@ fn style_attributes_parse_declaration_by_declaration_as_a_whole() {
         ("background-color", "hsla(1, 100%, 50%, 0.25)", true),
         ("width", "calc(1px + 2%)", false),
     ] {
-        assert!(crate::stylesheet::supports_inline_declaration(name, value, important));
+        assert!(crate::stylesheet::supports_inline_declaration(
+            name, value, important
+        ));
         let bang = if important { " !important" } else { "" };
         let text = format!("left: 1px; {name}: {value}{bang}; top: 2px");
         assert_eq!(
@@ -3951,9 +3959,17 @@ fn style_attributes_parse_declaration_by_declaration_as_a_whole() {
             "{text:?}"
         );
     }
-    assert!(!crate::stylesheet::supports_inline_declaration("color", "red !important", false));
-    assert!(!crate::stylesheet::supports_inline_declaration("width", "10px)", false));
-    assert!(!crate::stylesheet::supports_inline_declaration("nope", "1px", false));
+    assert!(!crate::stylesheet::supports_inline_declaration(
+        "color",
+        "red !important",
+        false
+    ));
+    assert!(!crate::stylesheet::supports_inline_declaration(
+        "width", "10px)", false
+    ));
+    assert!(!crate::stylesheet::supports_inline_declaration(
+        "nope", "1px", false
+    ));
     for t in texts {
         // Twice: the second parse is served from the cache.
         for _ in 0..2 {

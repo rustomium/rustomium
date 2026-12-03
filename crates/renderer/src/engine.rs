@@ -3368,7 +3368,11 @@ mod tests {
         let tw = by_id(&dom, document, "tw");
         dom.set_attribute(tw, "class", "c");
         assert_equal_to_fresh(&mut engine, &dom, document);
-        assert_eq!(engine.layout_count, count + 1, "collapsed borders relay out");
+        assert_eq!(
+            engine.layout_count,
+            count + 1,
+            "collapsed borders relay out"
+        );
         // Text decorations hold the decorating box's colour.
         let d = by_id(&dom, document, "d");
         dom.set_attribute(d, "class", "u");
