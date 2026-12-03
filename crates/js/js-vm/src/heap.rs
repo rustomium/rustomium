@@ -200,9 +200,11 @@ impl Trace for Cell {
                         t.refer(REFER_REALM, f.realm);
                         t.mark(f.env.0);
                         trace_obj(&f.home, t);
-                        trace_obj(&f.fields, t);
-                        for (_, p) in &f.private_methods {
-                            trace_private(p, t);
+                        if let Some(c) = &f.class {
+                            trace_obj(&c.fields, t);
+                            for (_, p) in &c.private_methods {
+                                trace_private(p, t);
+                            }
                         }
                     }
                     ObjectKind::Native(n) => {

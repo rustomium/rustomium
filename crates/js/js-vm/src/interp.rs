@@ -1548,7 +1548,7 @@ impl Vm {
                         fd.home = proto.and_then(|p| p.as_object());
                     }
                     if let ObjectKind::Function(fd) = &mut self.obj_mut(c).kind {
-                        fd.fields = Some(init);
+                        fd.class_mut().fields = Some(init);
                     }
                 }
             }

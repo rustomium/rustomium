@@ -938,55 +938,72 @@ impl<T: Trace> Heap<T> {
     /// Allocates a cell. Never collects (collections only happen when the
     /// owner calls [`Heap::collect`] at a safepoint).
     pub fn alloc(&mut self, value: T) -> Handle {
+        self.alloc_with(|| value)
+    }
+
+    /// Like [`Heap::alloc`], with the value made by `make` once its slot is
+    /// known: inlined, the value can be built in its slot rather than built
+    /// elsewhere and copied (cells are 144 bytes).
+    #[inline]
+    pub fn alloc_with(&mut self, make: impl FnOnce() -> T) -> Handle {
         self.stats.live += 1;
         self.stats.allocated_since_gc += 1;
         self.stats.allocated_since_full += 1;
-        let candidate = self.generational && value.minor_root_candidate();
-        let handle = if !self.stress
+        let (index, generation) = if !self.stress
             && let Some(index) = self.free.pop()
         {
-            let slot = &mut self.slots[index as usize];
-            let generation = match slot {
+            let generation = match &self.slots[index as usize] {
                 Slot::Free { generation } => *generation,
                 Slot::Occupied { .. } => unreachable!("free list holds an occupied slot"),
             };
-            *slot = Slot::Occupied { generation, value };
             // A stale handle may have marked the free slot.
             self.flags[index as usize] = 0;
-            Handle { index, generation }
+            (index, generation)
         } else {
-            let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
-            if self.slots.len() == self.slots.capacity() {
-                // Grow by a quarter rather than doubling: the table is the
-                // largest allocation of a big page's heap (one slot per
-                // cell, live or free) and its spare capacity is committed
-                // memory.
-                let more = (self.slots.len() / 4).max(1024);
-                self.slots.reserve_exact(more);
-                self.flags
-                    .reserve_exact(self.slots.capacity() - self.flags.len());
-            }
-            // A slot released before starts above its old generations.
-            let generation = self
-                .floors
-                .get(index as usize / FLOOR_CHUNK)
-                .copied()
-                .unwrap_or(0);
-            self.slots.push(Slot::Occupied { generation, value });
-            self.flags.push(0);
-            self.base = self.slots.as_ptr() as usize;
-            self.flags_base = self.flags.as_ptr() as usize;
-            self.len = self.slots.len();
-            self.stats.slots_peak = self.stats.slots_peak.max(self.len);
-            Handle { index, generation }
+            self.push_slot()
         };
+        let slot = &mut self.slots[index as usize];
+        *slot = Slot::Occupied {
+            generation,
+            value: make(),
+        };
+        let candidate = self.generational
+            && matches!(slot, Slot::Occupied { value, .. } if value.minor_root_candidate());
         if self.generational {
-            self.young.push(handle.index);
+            self.young.push(index);
             if candidate {
-                self.young_roots.push(handle.index);
+                self.young_roots.push(index);
             }
         }
-        handle
+        Handle { index, generation }
+    }
+
+    /// Appends a free slot to the table for [`Heap::alloc_with`] to fill:
+    /// its index and generation.
+    fn push_slot(&mut self) -> (u32, u32) {
+        let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+        if self.slots.len() == self.slots.capacity() {
+            // Grow by a quarter rather than doubling: the table is the
+            // largest allocation of a big page's heap (one slot per cell,
+            // live or free) and its spare capacity is committed memory.
+            let more = (self.slots.len() / 4).max(1024);
+            self.slots.reserve_exact(more);
+            self.flags
+                .reserve_exact(self.slots.capacity() - self.flags.len());
+        }
+        // A slot released before starts above its old generations.
+        let generation = self
+            .floors
+            .get(index as usize / FLOOR_CHUNK)
+            .copied()
+            .unwrap_or(0);
+        self.slots.push(Slot::Free { generation });
+        self.flags.push(0);
+        self.base = self.slots.as_ptr() as usize;
+        self.flags_base = self.flags.as_ptr() as usize;
+        self.len = self.slots.len();
+        self.stats.slots_peak = self.stats.slots_peak.max(self.len);
+        (index, generation)
     }
 
     /// Like [`Heap::alloc`], but fails when the live cell count would exceed

@@ -888,6 +888,7 @@ impl PropertyMap {
     /// ([`Shapes::nslots`] of them: one per data property, the getter and
     /// the setter of an accessor; valid storage, escaped if they are
     /// primitive table entries).
+    #[inline]
     pub fn from_shape(shapes: &mut Shapes, shape: ShapeId, words: &[RawValue]) -> PropertyMap {
         assert_eq!(
             words.len(),

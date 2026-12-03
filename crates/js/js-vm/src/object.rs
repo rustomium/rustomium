@@ -49,12 +49,33 @@ pub struct FunctionData {
     pub realm: RealmId,
     /// `[[HomeObject]]`.
     pub home: Option<ObjRef>,
-    /// Class constructors: instance field initializer closure.
-    pub fields: Option<ObjRef>,
-    /// Class constructors: instance private methods/accessors.
-    pub private_methods: Vec<(Symbol, PrivateElement)>,
     /// Script or module that defined the function (`[[ScriptOrModule]]`).
     pub script_or_module: Option<u32>,
+    /// What only class constructors with instance fields or private
+    /// methods have (out of line: closures are created often, and a
+    /// smaller `FunctionData` is less to write, copy and drop).
+    pub class: Option<Box<ClassElements>>,
+}
+
+/// The instance elements of a class constructor (see [`FunctionData`]).
+#[derive(Debug, Default)]
+pub struct ClassElements {
+    /// The instance field initializer closure.
+    pub fields: Option<ObjRef>,
+    /// Instance private methods and accessors.
+    pub private_methods: Vec<(Symbol, PrivateElement)>,
+}
+
+impl FunctionData {
+    /// The instance field initializer closure of a class constructor.
+    pub fn fields(&self) -> Option<ObjRef> {
+        self.class.as_ref().and_then(|c| c.fields)
+    }
+
+    /// The class elements, created when first set.
+    pub fn class_mut(&mut self) -> &mut ClassElements {
+        self.class.get_or_insert_with(Box::default)
+    }
 }
 
 /// A built-in function.

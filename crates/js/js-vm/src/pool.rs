@@ -367,8 +367,7 @@ impl Bufs {
             .get_or_insert_with(|| std::rc::Rc::new(empty_code()))
             .clone();
         b.home = None;
-        b.fields = None;
-        b.private_methods = Vec::new();
+        b.class = None;
         self.functions.push(b);
     }
 

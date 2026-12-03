@@ -336,23 +336,29 @@ impl Vm {
             env,
             realm: self.realm,
             home: None,
-            fields: None,
-            private_methods: Vec::new(),
             script_or_module: sm,
+            class: None,
         });
-        let mut obj = JsObject::new(Some(proto), ObjectKind::Function(data));
-        obj.props = PropertyMap::from_shape(
-            &mut self.shapes,
-            if sloppy {
-                self.lazy_sloppy_shape
-            } else if with_proto {
-                self.lazy_proto_shape
-            } else {
-                plain_shape
-            },
-            &slots,
-        );
-        self.alloc(obj)
+        let shape = if sloppy {
+            self.lazy_sloppy_shape
+        } else if with_proto {
+            self.lazy_proto_shape
+        } else {
+            plain_shape
+        };
+        // Built in its cell (not built here, then copied there).
+        let shapes = &mut self.shapes;
+        let h = self.heap.alloc_with(|| {
+            crate::heap::Cell::Object(JsObject {
+                proto: Some(proto),
+                extensible: true,
+                props: PropertyMap::from_shape(shapes, shape, &slots),
+                kind: ObjectKind::Function(data),
+                privates: crate::object::PrivateElements::default(),
+                html_dda: false,
+            })
+        });
+        self.allocated(h)
     }
 
     /// Whether `o` is a closure whose `prototype` property is pending.
@@ -783,9 +789,8 @@ impl Vm {
                 env,
                 realm: self.realm,
                 home: Some(proto),
-                fields: None,
-                private_methods: Vec::new(),
                 script_or_module: sm,
+                class: None,
             })),
         ));
         self.define_value(
@@ -844,7 +849,7 @@ impl Vm {
         if is_static {
             add_private_method(self.obj_mut(c).privates.as_vec_mut(), n.clone(), element);
         } else if let ObjectKind::Function(fd) = &mut self.obj_mut(c).kind {
-            add_private_method(&mut fd.private_methods, n.clone(), element);
+            add_private_method(&mut fd.class_mut().private_methods, n.clone(), element);
         }
         Ok(())
     }
@@ -882,7 +887,10 @@ impl Vm {
     /// InitializeInstanceElements(O, constructor).
     pub(crate) fn initialize_instance_elements(&mut self, o: ObjRef, ctor: ObjRef) -> JsResult<()> {
         let (methods, fields) = match &self.obj(ctor).kind {
-            ObjectKind::Function(fd) => (fd.private_methods.clone(), fd.fields),
+            ObjectKind::Function(fd) => match &fd.class {
+                Some(c) => (c.private_methods.clone(), c.fields),
+                None => return Ok(()),
+            },
             _ => return Ok(()),
         };
         for (name, el) in methods {

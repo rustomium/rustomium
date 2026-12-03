@@ -821,6 +821,13 @@ impl Vm {
     /// the native call returns.
     pub fn alloc(&mut self, obj: JsObject) -> ObjRef {
         let h = self.heap.alloc(Cell::Object(obj));
+        self.allocated(h)
+    }
+
+    /// The bookkeeping of [`Vm::alloc`] for an object cell `h` allocated
+    /// with the heap directly (counters, rooting).
+    #[inline]
+    pub(crate) fn allocated(&mut self, h: oxide_js_gc::Handle) -> ObjRef {
         if self.gc_counters.is_some() {
             self.count_alloc(h);
         }
