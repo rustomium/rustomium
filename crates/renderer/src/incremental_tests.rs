@@ -127,30 +127,45 @@ impl Page {
             );
         }
         // Element boxes hold the engine's shared values (animations and
-        // paint-only changes patch fragments by pointer).
+        // paint-only changes patch fragments by pointer). Except the table
+        // box of a table with captions whose position, `z-index` or
+        // transforms the anonymous wrapper box above it takes: it holds
+        // values derived from the element's.
         let styles = self.engine.styles().expect("styles");
-        let mut stack: Vec<&rustomium_layout::Fragment> =
-            incremental.root.children.iter().collect();
-        while let Some(f) = stack.pop() {
+        let mut stack: Vec<(&rustomium_layout::Fragment, bool)> = incremental
+            .root
+            .children
+            .iter()
+            .map(|f| (f, false))
+            .collect();
+        while let Some((f, in_wrapper)) = stack.pop() {
             if let rustomium_layout::Fragment::Box(b) = f
                 && let Some(n) = b.node
                 && b.pseudo.is_none()
-                && self.dom.element(n).is_some_and(|e| !e.is_html("table"))
+                && self.dom.element(n).is_some()
             {
                 use rustomium_style::computed::StyleLookup;
                 if let Some(s) = styles.element_styles(n) {
+                    let p = &s.primary;
+                    let derived = in_wrapper
+                        && (p.position != rustomium_style::computed::Position::Static
+                            || p.z_index.is_some()
+                            || *p.transforms
+                                != rustomium_style::computed::TransformValues::initial());
                     assert!(
-                        std::sync::Arc::ptr_eq(&s.primary, &b.style),
+                        derived || std::sync::Arc::ptr_eq(p, &b.style),
                         "{what}: the fragment of {n:?} <{}> holds another allocation (equal: {})",
                         self.dom
                             .element(n)
                             .map(|e| e.local_name.to_string())
                             .unwrap_or_default(),
-                        *s.primary == *b.style
+                        **p == *b.style
                     );
                 }
             }
-            stack.extend(f.children());
+            // (The anonymous wrapper box of a table with captions.)
+            let wrapper = matches!(f, rustomium_layout::Fragment::Box(b) if b.node.is_none());
+            stack.extend(f.children().iter().map(|c| (c, wrapper)));
         }
         // Styles too (a fresh engine resolves everything).
         let a = self.engine.styles().expect("styles");
@@ -417,6 +432,36 @@ fn slotted_text_follows_a_paint_only_change_above_its_slot() {
     p.check("colour above the slot");
     p.dom.set_attribute(wrap, "style", "color: blue");
     p.check("colour changed again");
+}
+
+/// The table box of a table with a caption holds the element's shared
+/// values (the wrapper takes position, `z-index` and transforms; with none
+/// of them set there is nothing to derive), also when the table is not a
+/// `<table>`, so paint-only changes patch it by pointer. (Fuzz seed 68: a
+/// caption inserted into an inline-table `<p>`.)
+#[test]
+fn captioned_tables_hold_the_shared_values() {
+    let mut p = Page::new(
+        "<!doctype html><body><p id=p style='display: inline-table'>cell<caption>cap</caption></p>\
+         <table id=t><caption>cap</caption><tr><td>cell</td></tr></table></body>",
+    );
+    let (para, table) = (p.id("p"), p.id("t"));
+    let cap = p.element("caption", "inserted");
+    p.dom.append_child(para, cap).expect("append");
+    p.check("caption inserted");
+    for e in [para, table] {
+        p.dom
+            .set_attribute(e, "style", "display: inline-table; background: green");
+        p.check("paint-only change");
+        p.dom.set_attribute(
+            e,
+            "style",
+            "display: inline-table; background: green; position: relative",
+        );
+        p.check("positioned: the wrapper takes the position");
+        p.dom.set_attribute(e, "style", "display: table; color: blue");
+        p.check("static again");
+    }
 }
 
 #[test]

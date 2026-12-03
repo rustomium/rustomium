@@ -1332,11 +1332,20 @@ pub(crate) fn layout_table(
     wrapper_style.margin = style.margin;
     // Transforms apply to the table wrapper box (CSS Transforms 1 §3).
     wrapper_style.transforms = style.transforms.clone();
-    let mut inner_style = (*style).clone();
-    inner_style.position = Position::Static;
-    inner_style.z_index = None;
-    inner_style.transforms = Arc::new(rustomium_style::computed::TransformValues::initial());
-    table_frag.style = Arc::new(inner_style);
+    // The table box keeps the element's shared values when moving these to
+    // the wrapper changes nothing (paint-only patches and animations find
+    // fragments by the values they hold).
+    let initial_transforms = rustomium_style::computed::TransformValues::initial();
+    if style.position != Position::Static
+        || style.z_index.is_some()
+        || *style.transforms != initial_transforms
+    {
+        let mut inner_style = (*style).clone();
+        inner_style.position = Position::Static;
+        inner_style.z_index = None;
+        inner_style.transforms = Arc::new(initial_transforms);
+        table_frag.style = Arc::new(inner_style);
+    }
     table_frag.margin = Edges::ZERO;
     let cap_cb = Cb {
         width: table_w,
