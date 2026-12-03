@@ -944,7 +944,8 @@ fn kept_stacking_contexts_paint_as_a_full_paint_does() {
     let mut p = Page::new(
         "<style>.t { transform: rotate(5deg); width: 40px; height: 10px; background: red }\
          .z { position: relative; z-index: 2; opacity: 0.5 }</style>\
-         <div class=t id=a>a</div><div class=z id=b><span>b</span><div class=t>c</div></div>\
+         <div class=t id=a>a</div><div class=z id=b><span>b</span><div class=t>c</div>\
+         <p>1<p>2<p>3<p>4<p>5<p>6<p>7<p>8<p>9<p>10<p>11<p>12<p>13<p>14<p>15<p>16<p>17</div>\
          <p id=c>d</p>",
     );
     let (a, b) = (p.id("a"), p.id("b"));

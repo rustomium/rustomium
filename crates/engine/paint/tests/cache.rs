@@ -59,15 +59,21 @@ fn check(tree: &FragmentTree, images: &Images, cache: &mut PaintCache) -> Displa
     cached
 }
 
+/// Stacking contexts with enough items to be kept (see
+/// `rustomium_paint::PaintCache`): each `.c` paints a background and text.
 const PAGE: &str = "<style>
-    .t { transform: rotate(10deg); width: 60px; height: 20px; background: red }
+    .t { transform: rotate(10deg); width: 60px; background: red }
     .z { position: relative; z-index: 1; opacity: 0.5 }
     .r { position: relative }
     .abs { position: absolute; top: 5px; left: 3px; background: blue }
+    .c { background: #eee; margin: 0 }
     img { width: 8px; height: 8px }
   </style>
-  <div class=t id=a>a <span>b</span></div>
-  <div class=z id=z><p>x</p><div class=t id=b>y<img id=i></div></div>
+  <div class=t id=a>a <span>b</span><p class=c>1<p class=c>2<p class=c>3<p class=c>4
+    <p class=c>5<p class=c>6<p class=c>7<p class=c>8<p class=c>9</div>
+  <div class=z id=z><p>x</p><p class=c>1<p class=c>2<p class=c>3<p class=c>4
+    <div class=t id=b>y<img id=i><p class=c>1<p class=c>2<p class=c>3<p class=c>4
+      <p class=c>5<p class=c>6<p class=c>7<p class=c>8<p class=c>9</div></div>
   <div class=r><div class=abs>q</div></div>";
 
 #[test]

@@ -31,8 +31,9 @@
 //! list is exactly what painting without the cache gives (the nested
 //! `DisplayItem::List` of the design would change how the encoder bounds
 //! layers and how deep it draws; that comes with keyed lists in the
-//! transfer). A context whose content changes at every paint stops being
-//! kept for a while.
+//! transfer). A context whose content changes at every paint, or that
+//! paints fewer than 16 items (checking that it paints the same costs
+//! about what painting it does), is not kept for a while.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -51,8 +52,11 @@ pub(crate) type ContextKey = (NodeId, Option<rustomium_layout::PseudoElement>);
 /// Consecutive changed paints after which a context is not kept for a
 /// while.
 const MAX_MISSES: u32 = 3;
-/// Paints a context that keeps changing is not kept.
+/// Paints a context that keeps changing (or is small) is not kept.
 const BACKOFF: u64 = 16;
+/// Fewest content items worth keeping (a MotionMark tile or leaf paints
+/// one or two).
+const MIN_ITEMS: usize = 16;
 
 /// Display items of stacking contexts kept between paints of one document
 /// (see the module documentation).
@@ -384,7 +388,7 @@ impl PaintCache {
             self.entries.remove(&key);
             return;
         };
-        let resting = misses >= MAX_MISSES;
+        let resting = misses >= MAX_MISSES || items.len() < MIN_ITEMS;
         if resting {
             self.stats.not_kept += 1;
         } else {
