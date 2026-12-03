@@ -4159,3 +4159,96 @@ fn style_attribute_changes_restyle_without_matching() {
         assert_eq!(reused, 0, "typed {typed}");
     }
 }
+
+/// Writes the `style` attribute of `#t` as the CSSOM does with each text
+/// of `steps` in turn, restyling incrementally (from the previous
+/// incremental styles) and comparing with a full resolve after each;
+/// returns which steps patched `#t`'s values.
+fn inline_patch_steps(html: &str, steps: &[&str], typed: bool) -> Vec<bool> {
+    let (mut dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let mut styles = stylist.resolve(&dom, d, &DEVICE);
+    let mut out = Vec::new();
+    for step in steps {
+        let since = dom.version();
+        let t = by_id(&dom, d, "t");
+        write_style_attribute(&mut dom, t, step, typed);
+        let patched = crate::stylist::patched_styles();
+        let incremental = stylist
+            .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+            .unwrap_or_else(|| panic!("not incremental: {step}"));
+        out.push(crate::stylist::patched_styles() > patched);
+        let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
+        for n in dom.descendants(d) {
+            if let Some(e) = dom.element(n) {
+                assert!(
+                    incremental.element_styles(n) == full.element_styles(n),
+                    "<{}> {:?} differs after `{step}` (typed {typed})",
+                    e.local_name,
+                    e.attribute("id")
+                );
+            }
+        }
+        styles = incremental;
+    }
+    out
+}
+
+#[test]
+fn style_attribute_changes_patch_the_changed_properties() {
+    let page = "<style>#t { opacity: 0.5 !important; margin-inline-start: 3px; font-size: 20px } \
+                div { left: 1px; background-color: rgb(1, 2, 3) } \
+                .rtl { direction: rtl }</style>\
+                <div class=rtl><div id=t style='left: 2px; transform: rotate(1deg)'>\
+                <span>x</span></div></div>";
+    let steps = [
+        ("left: 3px; transform: rotate(2deg)", true),
+        // (The sheet's important opacity wins.)
+        ("left: 4px; transform: rotate(3deg); opacity: 0.2", true),
+        (
+            "transform: translate(1em, 50%); width: 2em; height: 10vh",
+            true,
+        ),
+        // (`margin-inline-start` of the sheet is `margin-right` here.)
+        ("margin-right: 7px; margin-left: 1px", true),
+        ("margin-right: 8px; left: inherit", true),
+        ("left: initial; top: unset; padding-top: 1rem", true),
+        ("background-color: currentcolor; z-index: 2", true),
+        (
+            "width: calc(10px + 1em); max-width: 50%; min-height: 1px",
+            true,
+        ),
+        (
+            "opacity: 0.3 !important; translate: 1px 2px; rotate: 10deg",
+            true,
+        ),
+        (
+            "opacity: 0.3 !important; scale: 2; transform-origin: 1px 2px",
+            true,
+        ),
+        (
+            "opacity: 0.3 !important; scale: 2; transform-origin: 1px 2px",
+            true,
+        ),
+        ("", true),
+        // Not patched: custom properties, inherited or font properties,
+        // logical ones, `display`.
+        ("--x: 4px; left: var(--x)", false),
+        ("--x: 4px; left: var(--x); top: var(--x)", true),
+        ("--x: 5px; left: var(--x)", false),
+        ("color: red", false),
+        ("color: red; left: 1px", true),
+        ("font-size: 10px", false),
+        ("margin-inline-end: 1px", false),
+        ("display: block", false),
+        ("left: 1px", false),
+        ("left: 2px", true),
+    ];
+    for typed in [false, true] {
+        let texts: Vec<&str> = steps.iter().map(|s| s.0).collect();
+        let patched = inline_patch_steps(page, &texts, typed);
+        for ((text, expected), got) in steps.iter().zip(&patched) {
+            assert_eq!(got, expected, "`{text}` patched (typed {typed})");
+        }
+    }
+}

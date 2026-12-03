@@ -1328,3 +1328,92 @@ fn fixup(cv: &mut ComputedValues, inputs: &ComputeInputs<'_>) {
         split_commas,
     );
 }
+
+/// Whether longhand `id`'s computed value can be recomputed alone by
+/// [`patch`]: a physical, non-inherited property whose value no other
+/// property's computation reads (`font-size`, `color`, `direction`,
+/// `display`, `position`, `float`, `border-*-style` and `overflow` are
+/// read by others or adjusted by [`fixup`]) and that [`fixup`] leaves
+/// alone.
+pub(crate) fn patchable(id: LonghandId) -> bool {
+    use LonghandId as L;
+    matches!(
+        id,
+        L::Top
+            | L::Right
+            | L::Bottom
+            | L::Left
+            | L::Width
+            | L::Height
+            | L::MinWidth
+            | L::MinHeight
+            | L::MaxWidth
+            | L::MaxHeight
+            | L::MarginTop
+            | L::MarginRight
+            | L::MarginBottom
+            | L::MarginLeft
+            | L::PaddingTop
+            | L::PaddingRight
+            | L::PaddingBottom
+            | L::PaddingLeft
+            | L::ZIndex
+            | L::Opacity
+            | L::BackgroundColor
+            | L::Transform
+            | L::Translate
+            | L::Rotate
+            | L::Scale
+            | L::TransformOrigin
+    )
+}
+
+/// What [`compute`] gives for `blocks` and `inputs`, from `base`: what it
+/// gave for blocks that differ from `blocks` only in declarations of the
+/// `changed` longhands (all [`patchable`]), with the same inputs and the
+/// custom properties `custom`. Only the changed longhands' values are
+/// computed again (their winning declarations looked up among `blocks`);
+/// the rest are `base`'s.
+pub(crate) fn patch(
+    blocks: &[ApplicableBlock<'_>],
+    inputs: &ComputeInputs<'_>,
+    base: &ComputedValues,
+    custom: &CustomProperties,
+    changed: &[LonghandId],
+) -> ComputedValues {
+    let mut cv = base.clone();
+    let direction = cv.direction;
+    let mut computer = Computer {
+        inputs,
+        ctx: Context {
+            font_size: cv.font.size,
+            root_font_size: inputs.root_font_size,
+            line_height: cv.line_height_px(cv.font.size * 1.2),
+            root_line_height: inputs.root_line_height,
+            viewport_width: inputs.device.viewport_width,
+            viewport_height: inputs.device.viewport_height,
+            container_width: inputs.container.0,
+            container_height: inputs.container.1,
+        },
+        scheme: cv.color_scheme.used(inputs.device.color_scheme),
+    };
+    for &id in changed {
+        debug_assert!(patchable(id));
+        let mut slot = Slot::Empty;
+        for_each_declaration(blocks, |key, decl| {
+            if let PropertyDeclaration::Longhand(d, v) = decl
+                && d.to_physical(direction) == id
+                && !skip(slot, key)
+            {
+                slot = sweep_one(*d, v, key);
+            }
+        });
+        match resolve_slot(slot, custom) {
+            Some(r) => computer.apply(id, &r, &mut cv),
+            // (Not declared: what `ComputedValues::inherited_from` gives a
+            // non-inherited property.)
+            None => copy_field(id, ComputedValues::initial_ref(), &mut cv),
+        }
+    }
+    cv
+}

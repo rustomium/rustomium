@@ -29,7 +29,7 @@ use crate::dependencies::Dependencies;
 use crate::invalidation::{FeatureSet, Invalidation, InvalidationMap, Tokens};
 use crate::matching::{AncestorFilter, ElementStateProvider, MatchingContext, NoElementState};
 use crate::media::{MediaContext, MediaQueryList};
-use crate::properties::DeclarationBlock;
+use crate::properties::{DeclarationBlock, LonghandId};
 use crate::rule_map::{RuleEntry, RuleMap};
 use crate::selectors::{Combinator, Component, PseudoElement, RelativeSelector, Selector};
 use crate::stylesheet::{
@@ -2451,6 +2451,7 @@ impl Stylist {
             content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             inline_blocks: !options.no_style_sharing,
+            inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
             style_hidden: options.style_hidden,
@@ -2582,6 +2583,16 @@ thread_local! {
     static REUSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Of those, styled from the blocks a similar element matched.
     static SHARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Of those, styled by patching their values after a change of their
+    /// `style` attribute.
+    static PATCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Elements styled by patching their values after a change of their
+/// `style` attribute alone, on this thread.
+#[cfg(test)]
+pub(crate) fn patched_styles() -> u64 {
+    PATCHED.get()
 }
 
 /// Elements styled from the style sharing cache on this thread.
@@ -4647,6 +4658,7 @@ impl Stylist {
             content_givers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             inline_blocks: !options.no_style_sharing,
+            inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
             style_hidden: None,
@@ -5214,6 +5226,194 @@ struct MatchedBlocks {
     /// `::before`, `::after`, `::marker`, `::selection`, `::backdrop`
     /// (`None`: not collected).
     pseudo: [Option<Arc<[OwnedBlock]>>; 5],
+    /// For an element with a `style` attribute: what the cascade gave it,
+    /// for a later change of the attribute alone (see [`InlineBase`]).
+    base: Option<Arc<InlineBase>>,
+}
+
+/// The cascade's values for an element with a `style` attribute (before
+/// animations), and the inputs it computed them with. When the attribute
+/// alone changes later, in declarations of [`crate::cascade::patchable`]
+/// longhands only, and the inputs are the same, only those longhands are
+/// computed again ([`crate::cascade::patch`]).
+#[derive(Debug)]
+struct InlineBase {
+    element: NodeId,
+    values: Arc<ComputedValues>,
+    custom: Arc<CustomProperties>,
+    parent: Arc<ComputedValues>,
+    parent_custom: Arc<CustomProperties>,
+    is_root: bool,
+    parent_display: Option<Display>,
+    root: (f32, f32),
+    device: Device,
+    container: (Option<f32>, Option<f32>),
+}
+
+impl InlineBase {
+    /// Whether these values were computed for `element` with these inputs.
+    fn applies(&self, element: NodeId, inputs: &ComputeInputs<'_>) -> bool {
+        self.element == element
+            && std::ptr::eq(&*self.parent, inputs.parent)
+            && Arc::ptr_eq(&self.parent_custom, inputs.parent_custom)
+            && self.is_root == inputs.is_root
+            && self.parent_display == inputs.parent_display
+            && self.root.0.to_bits() == inputs.root_font_size.to_bits()
+            && self.root.1.to_bits() == inputs.root_line_height.to_bits()
+            && self.device == *inputs.device
+            && self.container == inputs.container
+    }
+}
+
+/// Whether the cascade's values may be patched after changes of `style`
+/// attributes alone (`RUSTOMIUM_INLINE_PATCH=0` turns it off).
+fn inline_patch_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("RUSTOMIUM_INLINE_PATCH").map_or(true, |v| v.trim() != "0")
+    });
+    *ON
+}
+
+/// Whether patched values are checked against the cascade
+/// (`RUSTOMIUM_VERIFY_STYLE`; always in tests).
+fn inline_patch_checked() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some());
+    cfg!(test) || *ON
+}
+
+/// The longhands whose declarations differ between the `style`
+/// attribute blocks `old` and `new` (the last declaration of each
+/// importance counts), when all are [`crate::cascade::patchable`] and no
+/// custom property differs; `None` otherwise.
+fn inline_changes(
+    old: Option<&DeclarationBlock>,
+    new: Option<&DeclarationBlock>,
+) -> Option<Vec<LonghandId>> {
+    use crate::properties::{Declaration, DeclaredValue, PropertyDeclaration};
+    let empty: &[Declaration] = &[];
+    let old = old.map_or(empty, |b| &b.declarations[..]);
+    let new = new.map_or(empty, |b| &b.declarations[..]);
+    // The winning declarations of `id` (normal, important) in a block.
+    fn winners(block: &[Declaration], id: LonghandId) -> [Option<&DeclaredValue>; 2] {
+        let mut out = [None, None];
+        for d in block {
+            if let PropertyDeclaration::Longhand(i, v) = &d.decl
+                && *i == id
+            {
+                out[usize::from(d.important)] = Some(v);
+            }
+        }
+        out
+    }
+    fn custom_winners<'a>(
+        block: &'a [Declaration],
+        name: &str,
+    ) -> [Option<&'a crate::properties::CustomValue>; 2] {
+        let mut out = [None, None];
+        for d in block {
+            if let PropertyDeclaration::Custom(n, v) = &d.decl
+                && &**n == name
+            {
+                out[usize::from(d.important)] = Some(v);
+            }
+        }
+        out
+    }
+    // The same declarations in the same order with other values (a CSSOM
+    // write of properties it has): the differing ones.
+    if old.len() == new.len() {
+        let mut changed = Vec::new();
+        let mut same_shape = true;
+        for (a, b) in old.iter().zip(new) {
+            match (&a.decl, &b.decl) {
+                (PropertyDeclaration::Longhand(i, v), PropertyDeclaration::Longhand(j, w))
+                    if i == j && a.important == b.important =>
+                {
+                    if v != w {
+                        if !crate::cascade::patchable(*i) {
+                            return None;
+                        }
+                        if !changed.contains(i) {
+                            changed.push(*i);
+                        }
+                    }
+                }
+                (PropertyDeclaration::Custom(..), PropertyDeclaration::Custom(..)) if a == b => {}
+                _ => {
+                    same_shape = false;
+                    break;
+                }
+            }
+        }
+        if same_shape {
+            return Some(changed);
+        }
+    }
+    // (A bit per longhand.)
+    let mut seen = [0u64; LonghandId::COUNT.div_ceil(64)];
+    let mut changed = Vec::new();
+    for d in old.iter().chain(new) {
+        match &d.decl {
+            PropertyDeclaration::Longhand(id, _) => {
+                let (word, bit) = (*id as usize / 64, 1u64 << (*id as usize % 64));
+                if seen[word] & bit != 0 {
+                    continue;
+                }
+                seen[word] |= bit;
+                if winners(old, *id) != winners(new, *id) {
+                    if !crate::cascade::patchable(*id) {
+                        return None;
+                    }
+                    changed.push(*id);
+                }
+            }
+            PropertyDeclaration::Custom(name, _) => {
+                if custom_winners(old, name) != custom_winners(new, name) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(changed)
+}
+
+/// Compares values patched by [`crate::cascade::patch`] with what the
+/// cascade gives (a debugging aid: `RUSTOMIUM_VERIFY_STYLE`, tests).
+fn check_patch(
+    dom: &Dom,
+    element: NodeId,
+    patched: &ComputedValues,
+    blocks: &[ApplicableBlock<'_>],
+    inputs: &ComputeInputs<'_>,
+) {
+    let (full, _) = compute(blocks, inputs);
+    if *patched == full {
+        return;
+    }
+    let (diff, more) = crate::verify::value_differences(patched, &full);
+    if diff.is_empty() && more == 0 {
+        // (Equal but for NaN.)
+        return;
+    }
+    let what = diff
+        .iter()
+        .map(|d| {
+            format!(
+                "{}: patched {} vs cascade {}",
+                d.property, d.incremental, d.full
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let line = format!(
+        "{}: inline style patch: {what} (+{more} more)",
+        crate::verify::element_path(dom, element)
+    );
+    if cfg!(test) {
+        panic!("{line}");
+    }
+    eprintln!("rustomium-verify: {line}");
 }
 
 struct Resolver<'a, 'd> {
@@ -5258,6 +5458,9 @@ struct Resolver<'a, 'd> {
     /// Whether `style` attributes are taken from the CSSOM's parse when it
     /// is current (see [`crate::inline_style`]).
     inline_blocks: bool,
+    /// Whether values are patched after changes of `style` attributes
+    /// alone (see [`InlineBase`]).
+    inline_patch: bool,
     /// The flat tree parent of the element [`Resolver::style_element`]
     /// styles next (set by the traversals; `None`: not shared).
     share_parent: Option<NodeId>,
@@ -6573,6 +6776,7 @@ impl<'a> Resolver<'a, '_> {
                 }
             });
         // (What it matched before with the new attribute's blocks.)
+        let mut inline_patch: Option<(Arc<InlineBase>, Vec<LonghandId>)> = None;
         let reuse = match reuse {
             Some(m) if new_attr => {
                 let mut primary: Vec<OwnedBlock> = m
@@ -6596,9 +6800,22 @@ impl<'a> Resolver<'a, '_> {
                     }
                 }
                 primary.sort_by_key(|b| b.key);
+                // (Its values before, to patch.)
+                if self.inline_patch {
+                    let old = m
+                        .primary
+                        .iter()
+                        .find(|b| b.key == STYLE_ATTRIBUTE)
+                        .map(|b| &*b.block);
+                    inline_patch = m
+                        .base
+                        .clone()
+                        .zip(inline_changes(old, attr_block.as_deref()));
+                }
                 Some(Arc::new(MatchedBlocks {
                     primary: primary.into(),
                     pseudo: m.pseudo.clone(),
+                    base: None,
                 }))
             }
             r => r,
@@ -6694,11 +6911,56 @@ impl<'a> Resolver<'a, '_> {
         let (mut primary, mut custom) = if let Some(hit) = self.share.get(&key) {
             hit.clone()
         } else {
-            let (cv, custom) = compute(&blocks, &inputs);
-            let v = (Arc::new(cv), custom);
+            let v = match inline_patch
+                .as_ref()
+                .filter(|(base, _)| base.applies(element, &inputs))
+            {
+                // Only declarations of the `style` attribute changed:
+                // recomputes the longhands they declare.
+                Some((base, changed)) => {
+                    #[cfg(test)]
+                    PATCHED.set(PATCHED.get() + 1);
+                    let v = if changed.is_empty() {
+                        (base.values.clone(), base.custom.clone())
+                    } else {
+                        let cv = crate::cascade::patch(
+                            &blocks,
+                            &inputs,
+                            &base.values,
+                            &base.custom,
+                            changed,
+                        );
+                        (Arc::new(cv), base.custom.clone())
+                    };
+                    if inline_patch_checked() {
+                        check_patch(dom, element, &v.0, &blocks, &inputs);
+                    }
+                    v
+                }
+                None => {
+                    let (cv, custom) = compute(&blocks, &inputs);
+                    (Arc::new(cv), custom)
+                }
+            };
             self.share.insert(key, v.clone());
             v
         };
+        // (Kept for a later change of the `style` attribute alone.)
+        let base =
+            (self.inline_patch && blocks.iter().any(|b| b.key == STYLE_ATTRIBUTE)).then(|| {
+                Arc::new(InlineBase {
+                    element,
+                    values: primary.clone(),
+                    custom: custom.clone(),
+                    parent: parent.clone(),
+                    parent_custom: parent_custom.clone(),
+                    is_root: inputs.is_root,
+                    parent_display: inputs.parent_display,
+                    root: (inputs.root_font_size, inputs.root_line_height),
+                    device: *inputs.device,
+                    container: inputs.container,
+                })
+            });
         if let Some((start, matched)) = matched {
             let mut c = COUNTERS.get();
             c.elements += 1;
@@ -6838,10 +7100,26 @@ impl<'a> Resolver<'a, '_> {
             None
         };
         self.last_matched = match reuse {
-            Some(m) if !fresh => Some(m),
+            Some(m) if !fresh && base.is_none() && m.base.is_none() => Some(m),
+            Some(mut m) if !fresh => {
+                // (In place when not shared: after a change of the `style`
+                // attribute, it was made above.)
+                match Arc::get_mut(&mut m) {
+                    Some(own) => own.base = base,
+                    None => {
+                        m = Arc::new(MatchedBlocks {
+                            primary: primary_matched,
+                            pseudo: m.pseudo.clone(),
+                            base,
+                        });
+                    }
+                }
+                Some(m)
+            }
             _ => Some(Arc::new(MatchedBlocks {
                 primary: primary_matched,
                 pseudo: pseudo_matched,
+                base,
             })),
         };
         self.known_revalidation = None;

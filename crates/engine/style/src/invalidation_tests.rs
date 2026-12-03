@@ -113,7 +113,9 @@ fn selector(r: &mut Rng, depth: u32, max: usize) -> String {
 }
 
 fn declarations(r: &mut Rng, i: usize) -> String {
-    match r.below(12) {
+    match r.below(14) {
+        12 => "opacity: 0.75 !important".to_owned(),
+        13 => format!("margin-inline-start: {i}px; left: {i}em"),
         9 => format!("--w: {i}px"),
         10 => "margin-top: var(--w, 3px)".to_owned(),
         11 => "--u: var(--v, 2)".to_owned(),
@@ -215,7 +217,19 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
                 1 => dom.parent(els[0]).unwrap_or(e),
                 _ => e,
             };
-            let v = r.pick(&["--v: 3", "--w: 7px", "--v: 4; --w: 1px", "", "color: red"]);
+            let v = r.pick(&[
+                "--v: 3",
+                "--w: 7px",
+                "--v: 4; --w: 1px",
+                "",
+                "color: red",
+                // (Values patched after a change of the attribute alone.)
+                "opacity: 0.5; left: 1px",
+                "opacity: 0.25; left: 2em; transform: rotate(3deg)",
+                "margin-left: 3px; width: 50%; background-color: currentcolor",
+                "margin-left: var(--w); top: inherit",
+                "--w: 7px; margin-left: var(--w); padding-top: 2px !important",
+            ]);
             if r.chance(50) {
                 dom.set_attribute(at, "style", v);
             } else {
