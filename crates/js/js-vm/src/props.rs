@@ -297,8 +297,13 @@ impl Vm {
 
     /// Calls the getter `g` of a property defined on first use, which
     /// defines it (`this` undefined; the result and any exception are
-    /// dropped: the property is whatever the getter left).
+    /// dropped: the property is whatever the getter left). The mark is
+    /// cleared first: the getter runs this way once, and its own
+    /// definition of the property does not find a lazy getter again.
     pub(crate) fn define_lazy_property(&mut self, g: ObjRef) {
+        if let ObjectKind::Native(n) = &mut self.obj_mut(g).kind {
+            n.special = crate::object::NativeSpecial::None;
+        }
         let _ = self.call(&Value::Object(g), Value::Undefined, &[]);
     }
 
@@ -1073,9 +1078,9 @@ impl Vm {
 
     /// Makes the own named properties of `o` that `pick` selects (by key
     /// and attributes; only configurable, non-enumerable ones are offered)
-    /// enumerable,
-    /// in place and in order. Unlike redefining them one at a time, a
-    /// shaped object stays shaped (it is rebuilt along shared transitions),
+    /// enumerable, in place and in order. Unlike redefining them one at a
+    /// time, a shaped object stays shaped (it is rebuilt along shared
+    /// transitions),
     /// so embedders can adjust whole prototypes cheaply (WebIDL members of
     /// interfaces written as classes are enumerable). Returns whether a
     /// property changed.
