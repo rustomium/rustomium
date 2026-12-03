@@ -464,6 +464,30 @@ fn captioned_tables_hold_the_shared_values() {
     }
 }
 
+/// A block kept while its formatting context had no floats still notes
+/// its contents' float queries: the list laid out around it records them,
+/// and keeps its layout only while every float ends above them. (Fuzz seed
+/// 115: the first item's outside marker stayed at the start of the line
+/// when a float came to overhang it.)
+#[test]
+fn kept_blocks_pass_their_float_queries_on() {
+    let mut p = Page::new(
+        "<!doctype html><body style='font: 14px sans-serif'><div id=top>lead</div>\
+         <ol id=ol><li></li><li>second <span id=s>x</span></li><li>third</li></ol></body>",
+    );
+    // The list relays out, its first item is kept (no floats).
+    let s = p.text_of("s");
+    p.dom.replace_data(s, 0, 1, "y");
+    p.check("second item changed");
+    // A float overhangs the first item only: the list is not kept.
+    let top = p.id("top");
+    let float = p.element("div", "");
+    p.dom
+        .set_attribute(float, "style", "float: left; width: 60px; height: 20px");
+    p.dom.append_child(top, float).expect("append");
+    p.check("float above the list");
+}
+
 #[test]
 fn container_size_changes() {
     let mut p = Page::new(

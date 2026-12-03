@@ -1021,9 +1021,8 @@ fn place_kept_block(
         }
         flow.note_unresolved_read();
     }
-    if let Some(fb) = bfc.floats.max_bottom() {
-        // Still below every float: the block's own clearance and the
-        // contents' float queries (as when it was laid out) see none.
+    let clears = style.clear != rustomium_style::computed::Clear::None;
+    if clears || e.queries.is_some() {
         let mut s = flow.strut;
         s.push(e.mt);
         let hypothetical = flow.cursor_y + s.resolve();
@@ -1031,12 +1030,17 @@ fn place_kept_block(
             s.merge(e.leading);
         }
         let top = flow.cursor_y + s.resolve();
-        if (style.clear != rustomium_style::computed::Clear::None && hypothetical < fb)
-            || e.queries.is_some_and(|q| top + q < fb)
+        // Still below every float: the block's own clearance and the
+        // contents' float queries (as when it was laid out) see none.
+        if let Some(fb) = bfc.floats.max_bottom()
+            && ((clears && hypothetical < fb) || e.queries.is_some_and(|q| top + q < fb))
         {
             return None;
         }
-        if style.clear != rustomium_style::computed::Clear::None {
+        // The queries are noted with or without floats: a block laid out
+        // around this one keeps them in its entry, which a later pass,
+        // with a float above, checks.
+        if clears {
             bfc.floats.note_query(hypothetical);
         }
         if let Some(q) = e.queries {
