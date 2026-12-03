@@ -400,5 +400,45 @@ pub(crate) fn mutate_and_check(
             let _ = dom.remove_child(n, text);
             step(checker, dom, "text removed");
         }
+        // Its `style` attribute written as the CSSOM writes it (a change
+        // of that attribute alone: values patched from the last cascade),
+        // twice, then restored.
+        let original = dom
+            .element(n)
+            .and_then(|e| e.attribute("style"))
+            .map(str::to_owned);
+        let base = original.clone().unwrap_or_default();
+        for (what, extra) in [
+            (
+                "style written",
+                "opacity: 0.5; left: 3px; transform: rotate(10deg); background-color: currentcolor",
+            ),
+            (
+                "style rewritten",
+                "opacity: 0.25; left: 1em; transform: translate(2px, 10%); width: 50%; margin-left: 2px",
+            ),
+        ] {
+            write_style_attribute(dom, n, Some(&format!("{base}; {extra}")));
+            step(checker, dom, what);
+        }
+        write_style_attribute(dom, n, original.as_deref());
+        step(checker, dom, "style restored");
+    }
+}
+
+/// Sets (or removes) the `style` attribute of `n` as the CSSOM does: a
+/// change of that attribute alone.
+fn write_style_attribute(dom: &mut Dom, n: NodeId, text: Option<&str>) {
+    let Some(e) = dom.style_attribute_mut(n) else {
+        return;
+    };
+    let at = e.attributes.iter().position(|a| &*a.local_name == "style");
+    match (at, text) {
+        (Some(i), Some(t)) => e.attributes[i].value = t.to_owned(),
+        (Some(i), None) => {
+            e.attributes.remove(i);
+        }
+        (None, Some(t)) => e.attributes.push(rustomium_dom::Attribute::new("style", t)),
+        (None, None) => {}
     }
 }
