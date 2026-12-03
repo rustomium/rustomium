@@ -52,6 +52,9 @@ pub(crate) struct CodeCache {
     evals: FastHashMap<(JsStr, usize), EvalEntry>,
     /// Dynamic functions by their synthesized source text.
     functions: FastHashMap<Rc<str>, Rc<CodeBlock>>,
+    /// Scripts decoded from code images, by the image's address (images
+    /// are static; see `Vm::eval_script_image`).
+    images: FastHashMap<usize, Rc<CodeBlock>>,
     bytes: usize,
     /// Disabled (`OXJS_CODE_CACHE=0`).
     off: bool,
@@ -120,6 +123,7 @@ impl CodeCache {
             .map(|(k, c)| (k.len(), c))
             .chain(self.functions.iter().map(|(k, c)| (k.len(), c)))
             .chain(self.evals.iter().map(|((k, _), e)| (k.len() * 2, &e.code)))
+            .chain(self.images.values().map(|c| (c.source.len(), c)))
     }
 
     /// Turns the cache on or off (off also empties it).
@@ -140,6 +144,7 @@ impl CodeCache {
         self.scripts.clear();
         self.evals.clear();
         self.functions.clear();
+        self.images.clear();
         self.bytes = 0;
     }
 
@@ -215,6 +220,23 @@ impl CodeCache {
                     _info: info,
                 },
             );
+        }
+    }
+
+    /// The code decoded from the image at `addr`.
+    pub(crate) fn image(&self, addr: usize) -> Option<Rc<CodeBlock>> {
+        if self.off {
+            return None;
+        }
+        self.hit(self.images.get(&addr).cloned())
+    }
+
+    /// Keeps the code decoded from the image at `addr` (always: decoding
+    /// is cheap, but realms of one agent then share code and its JIT
+    /// state, as for cached scripts).
+    pub(crate) fn insert_image(&mut self, addr: usize, code: &Rc<CodeBlock>) {
+        if !self.off {
+            self.images.insert(addr, code.clone());
         }
     }
 

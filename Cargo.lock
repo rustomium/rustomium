@@ -4732,6 +4732,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ghash",
  "oxide-js",
+ "oxide-js-bytecode",
  "p256",
  "p384",
  "p521",

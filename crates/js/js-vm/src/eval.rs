@@ -69,6 +69,55 @@ impl Vm {
                 code
             }
         };
+        self.run_script_code(code, realm)
+    }
+
+    /// Runs classic script `source` in `realm` from its code image `image`
+    /// (made by [`oxide_js_bytecode::image::encode_script`] when the
+    /// embedder was built), without parsing or compiling it; falls back to
+    /// [`Vm::eval_script_in`] when the image is not for this source text or
+    /// images are turned off (`OXJS_CODE_IMAGES=0`).
+    pub fn eval_script_image(
+        &mut self,
+        source: &str,
+        image: &'static [u8],
+        realm: RealmId,
+    ) -> Result<Value, ScriptError> {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *OFF.get_or_init(|| std::env::var_os("OXJS_CODE_IMAGES").is_some_and(|v| v == "0")) {
+            return self.eval_script_in(source, realm);
+        }
+        // The image's address identifies it (and its decoded code keeps
+        // the source it was checked against).
+        let addr = image.as_ptr() as usize;
+        if let Some(code) = self.code_cache.image(addr)
+            && *code.source == *source
+        {
+            return self.run_script_code(code, realm);
+        }
+        let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
+        let Some(code) = oxide_js_bytecode::image::decode_script(image, source) else {
+            return self.eval_script_in(source, realm);
+        };
+        self.code_cache.insert_image(addr, &code);
+        if let Some((h, start)) = traced {
+            (h.record)(
+                crate::trace::EngineWork::CompileScript,
+                start,
+                std::time::Instant::now(),
+                &self.script_path,
+                source.len(),
+            );
+        }
+        self.run_script_code(code, realm)
+    }
+
+    /// Runs the top-level code of a classic script in `realm`.
+    fn run_script_code(
+        &mut self,
+        code: Rc<oxide_js_bytecode::CodeBlock>,
+        realm: RealmId,
+    ) -> Result<Value, ScriptError> {
         let script_id = self.scripts.len() as u32;
         let path: Rc<str> = match self.scripts.last() {
             Some(last) if *last.path == *self.script_path => last.path.clone(),

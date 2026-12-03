@@ -203,6 +203,11 @@ enum Loc {
 
 static NEXT_SITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// A new template site id (see [`Constant::Template`]).
+pub(crate) fn next_template_site() -> u64 {
+    NEXT_SITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) struct Compiler<'a> {
     ast: &'a Ast,
     atoms: &'a Interner,

@@ -6,6 +6,9 @@
 //! without a hand-written `impl <Name>Methods for Imp` in `src/` get an empty
 //! impl, so every member falls back to its generated default (reflection
 //! for `[Reflect]` attributes, `NotSupportedError` otherwise).
+//!
+//! It also compiles the JavaScript preludes into code images
+//! (`$OUT_DIR/*.oximg`, listed in `$OUT_DIR/images.rs`; see `src/images.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -180,6 +183,65 @@ fn implemented_traits(src: &Path) -> Vec<String> {
     out
 }
 
+/// The preludes run in window or worker realms, compiled into code images
+/// (paths relative to `src`).
+const PRELUDES: &[&str] = &[
+    "prelude.js",
+    "forms.js",
+    "crypto.js",
+    "fonts.js",
+    "frames.js",
+    "editing.js",
+    "compat.js",
+    "media.js",
+    "browser.js",
+    "cookies.js",
+    "streams.js",
+    "storage.js",
+    "workers/workers.js",
+    "canvas.js",
+    "websocket.js",
+    "webaudio.js",
+    "webrtc.js",
+    "webgl.js",
+];
+
+/// Writes the code image of every prelude and the table `images.rs`
+/// (source length, image). A prelude that does not compile gets no image
+/// (it is compiled at run time, which reports the error).
+fn code_images(src: &Path, out_dir: &Path) {
+    let mut table = String::from(
+        "pub(crate) static IMAGES: &[(usize, &[u8])] = &[
+",
+    );
+    for name in PRELUDES {
+        let path = src.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        match oxide_js_bytecode::image::encode_script(&text) {
+            Ok(bytes) => {
+                let file = format!("{}.oximg", name.replace('/', "_"));
+                let out = out_dir.join(&file);
+                std::fs::write(&out, bytes)
+                    .unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
+                table.push_str(&format!(
+                    "    ({}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))),
+",
+                    text.len()
+                ));
+            }
+            Err(e) => println!("cargo:warning=no code image for {name}: {e}"),
+        }
+    }
+    table.push_str(
+        "];
+",
+    );
+    let out = out_dir.join("images.rs");
+    std::fs::write(&out, table).unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let idl_dir = manifest.join("../../../resources/webidl");
@@ -225,6 +287,8 @@ fn main() {
             code.push_str(&format!("impl {t}Methods for crate::Imp {{}}\n"));
         }
     }
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it")).join("bindings.rs");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it"));
+    let out = out_dir.join("bindings.rs");
     std::fs::write(&out, code).unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
+    code_images(&manifest.join("src"), &out_dir);
 }

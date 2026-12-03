@@ -1800,7 +1800,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 ];
 
 /// The editing prelude (`editing.js`).
-const EDITING_PRELUDE: &str = include_str!("editing.js");
+pub(crate) const EDITING_PRELUDE: &str = include_str!("editing.js");
 
 /// The execCommand engine (`editing_spec.js`): the Editing APIs draft's
 /// reference implementation, adapted. `editing.js` evaluates it in a

@@ -2087,7 +2087,7 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
     let before = string_keys(vm, global).count();
-    let f = vm.eval_script_in(PRELUDE, realm);
+    let f = crate::images::eval(vm, PRELUDE, realm);
     vm.script_path = saved_path;
     match f {
         Ok(f) => {
@@ -2133,7 +2133,7 @@ pub(crate) fn run_prelude_module(
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
     let before = string_keys(vm, global).count();
-    let f = vm.eval_script_in(source, realm);
+    let f = crate::images::eval(vm, source, realm);
     vm.script_path = saved_path;
     let failure = match f {
         Ok(f) => match vm.call(&f, Value::Undefined, &[Value::Object(obj)]) {

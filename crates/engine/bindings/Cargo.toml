@@ -59,3 +59,5 @@ rustomium-gfx.workspace = true
 
 [build-dependencies]
 rustomium-webidl-codegen.workspace = true
+# Compiles the JavaScript preludes into code images (build.rs).
+oxide-js-bytecode.workspace = true

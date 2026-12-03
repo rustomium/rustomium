@@ -309,17 +309,34 @@ pub fn release_syntax_trees(only_unused: bool) -> ReleasedTrees {
 /// The not yet compiled body of a stub [`CodeBlock`] (see the module
 /// docs).
 pub struct LazyCode {
-    unit: Rc<Unit>,
-    func: FuncId,
-    name: Option<JsStr>,
-    span: Option<(u32, u32)>,
+    from: Body,
     compiled: OnceCell<Rc<CodeBlock>>,
+}
+
+/// Where a stub's body comes from.
+enum Body {
+    /// Compiled from a function of a unit's syntax tree.
+    Unit {
+        unit: Rc<Unit>,
+        func: FuncId,
+        name: Option<JsStr>,
+        span: Option<(u32, u32)>,
+    },
+    /// Decoded from function `func` of a code image (see [`crate::image`]).
+    Image {
+        image: Rc<crate::image::Image>,
+        func: u32,
+    },
 }
 
 impl std::fmt::Debug for LazyCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let func = match &self.from {
+            Body::Unit { func, .. } => format!("{func:?}"),
+            Body::Image { func, .. } => format!("image function {func}"),
+        };
         f.debug_struct("LazyCode")
-            .field("func", &self.func)
+            .field("func", &func)
             .field("compiled", &self.compiled.get().is_some())
             .finish()
     }
@@ -333,10 +350,20 @@ impl LazyCode {
         span: Option<(u32, u32)>,
     ) -> LazyCode {
         LazyCode {
-            unit,
-            func,
-            name,
-            span,
+            from: Body::Unit {
+                unit,
+                func,
+                name,
+                span,
+            },
+            compiled: OnceCell::new(),
+        }
+    }
+
+    /// A stub decoding function `func` of `image` on first use.
+    pub(crate) fn image(image: Rc<crate::image::Image>, func: u32) -> LazyCode {
+        LazyCode {
+            from: Body::Image { image, func },
             compiled: OnceCell::new(),
         }
     }
@@ -344,11 +371,17 @@ impl LazyCode {
     /// An identity of the shared [`Unit`], its approximate size in bytes
     /// (syntax tree and scope analysis), and the compiled body if any.
     pub(crate) fn unit_info(&self) -> (usize, usize, Option<Rc<CodeBlock>>) {
-        (
-            Rc::as_ptr(&self.unit) as usize,
-            self.unit.tree_bytes(),
-            self.compiled.get().cloned(),
-        )
+        match &self.from {
+            Body::Unit { unit, .. } => (
+                Rc::as_ptr(unit) as usize,
+                unit.tree_bytes(),
+                self.compiled.get().cloned(),
+            ),
+            // The image's bytes are static, not a per-unit tree.
+            Body::Image { image, .. } => {
+                (Rc::as_ptr(image) as usize, 0, self.compiled.get().cloned())
+            }
+        }
     }
 
     /// The compiled code, compiling it on first use.
@@ -356,9 +389,22 @@ impl LazyCode {
         if let Some(c) = self.compiled.get() {
             return Ok(c.clone());
         }
-        let unit = self.unit.clone();
+        let (unit, func, name, span) = match &self.from {
+            Body::Unit {
+                unit,
+                func,
+                name,
+                span,
+            } => (unit.clone(), *func, name.clone(), *span),
+            Body::Image { image, func } => {
+                let code = image
+                    .function(*func)
+                    .ok_or_else(|| err("damaged code image"))?;
+                return Ok(self.compiled.get_or_init(|| code).clone());
+            }
+        };
         let tree = unit.tree()?;
-        tree.resolve_for(self.func);
+        tree.resolve_for(func);
         let res = tree.res.borrow();
         let mut c = Compiler::new(
             &tree.program,
@@ -369,7 +415,7 @@ impl LazyCode {
         );
         c.unit = Some(unit.clone());
         c.eval_ctx = unit.eval_ctx.clone();
-        let code = c.compile_function_now(self.func, self.name.clone(), self.span);
+        let code = c.compile_function_now(func, name, span);
         drop(c);
         drop(res);
         drop(tree);

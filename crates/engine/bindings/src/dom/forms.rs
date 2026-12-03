@@ -2288,7 +2288,7 @@ pub fn install_forms_prelude(vm: &mut Vm) {
     let realm = vm.realm;
     let global = vm.realms[realm as usize].global;
     let before = crate::view::string_keys(vm, global).count();
-    let f = vm.eval_script_in(FORMS_PRELUDE, realm);
+    let f = crate::images::eval(vm, FORMS_PRELUDE, realm);
     vm.script_path = saved_path;
     let failure = match f {
         Ok(f) => match vm.call(&f, Value::Undefined, &[Value::Object(natives)]) {
