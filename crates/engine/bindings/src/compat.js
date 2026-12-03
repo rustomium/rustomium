@@ -913,24 +913,29 @@
         }
       });
     };
+    // The view of `kind` over attribute `attr` of `el`.
+    const make = (kind, el, attr, a, b) => {
+      switch (kind) {
+        case 'string': return new SVGAnimatedString(TA, el, attr);
+        case 'enum': return new SVGAnimatedEnumeration(TA, el, attr, a, b);
+        case 'number': return new SVGAnimatedNumber(TA, el, attr, a, b, false);
+        case 'integer': return new SVGAnimatedInteger(TA, el, attr, a, b, true);
+        case 'boolean': return new SVGAnimatedBoolean(TA, el, attr);
+        case 'length': return new SVGAnimatedLength(TA, el, attr, a);
+        case 'numbers': return new SVGAnimatedNumberList(TA, el, attr);
+        default: return undefined;
+      }
+    };
     // [kind, attribute, extra…] per property name.
     const reflectAll = (iface, props) => {
       const C = G[iface];
       if (!C) return;
       const proto = C.prototype;
-      for (const [name, spec] of Object.entries(props)) {
+      for (const name of Object.keys(props)) {
         if (hasOwn(proto, name)) continue;
-        const [kind, attr, a, b] = spec;
-        const make = {
-          string: (el) => new SVGAnimatedString(TA, el, attr),
-          enum: (el) => new SVGAnimatedEnumeration(TA, el, attr, a, b),
-          number: (el) => new SVGAnimatedNumber(TA, el, attr, a, b, false),
-          integer: (el) => new SVGAnimatedInteger(TA, el, attr, a, b, true),
-          boolean: (el) => new SVGAnimatedBoolean(TA, el, attr),
-          length: (el) => new SVGAnimatedLength(TA, el, attr, a),
-          numbers: (el) => new SVGAnimatedNumberList(TA, el, attr),
-        }[kind];
-        getter(proto, name, function () { return per(this, 'p:' + name, () => make(this)); });
+        const spec = props[name];
+        const kind = spec[0], attr = spec[1], a = spec[2], b = spec[3];
+        getter(proto, name, function () { return per(this, 'p:' + name, () => make(kind, this, attr, a, b)); });
       }
     };
     const UNITS_KEYS = ['userSpaceOnUse', 'objectBoundingBox'];
