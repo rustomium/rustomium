@@ -190,6 +190,46 @@ impl DomGc {
     }
 }
 
+/// Reports the `<img>` elements outside the tree (`new Image()`) of the
+/// page's documents whose image is still loading and that have a wrapper
+/// (where their listeners live): the host fires `load` or `error` at them
+/// later, from a bare node id, and nothing else may refer to them
+/// (`img.onload = …; img.src = …` with the image dropped). Images in the
+/// tree live with their document.
+fn loading_images(env: &Env, roots: &mut Vec<NodeId>) {
+    let Some(host) = env.view.try_borrow().ok().and_then(|v| v.clone()) else {
+        return;
+    };
+    let dom = env.dom.borrow();
+    if dom.html_image_count() == 0 {
+        return;
+    }
+    // The documents whose images the host loads.
+    let docs: Vec<NodeId> = env
+        .document
+        .get()
+        .into_iter()
+        .chain(env.windows.borrow().iter().filter_map(|w| w.document.get()))
+        .collect();
+    for n in dom.all_nodes() {
+        let Some(e) = dom.element(n) else { continue };
+        if e.namespace != Some(rustomium_dom::Namespace::Html)
+            || &*e.local_name != "img"
+            || dom.reflector(n).is_none()
+            || dom.is_connected(n)
+        {
+            continue;
+        }
+        let source = e
+            .attribute("src")
+            .or_else(|| e.attribute("srcset"))
+            .is_some_and(|s| !s.trim().is_empty());
+        if source && docs.contains(&dom.node_document(n)) && host.image_loading(n) {
+            roots.push(n);
+        }
+    }
+}
+
 impl GcHooks for DomGc {
     fn can_collect(&self) -> bool {
         // The roots are read from these cells: a collection while one is
@@ -335,6 +375,20 @@ impl GcHooks for DomGc {
         }
         groups.push(("pinned nodes", roots.len()));
         roots.extend(state.pinned.iter().copied());
+        // Elements the host fires events at later, from a bare node id:
+        // they stay while that can happen (HTML: an element with a pending
+        // load whose events can still be observed is not collected).
+        groups.push((
+            "elements with a pending load (file choosers, loading images)",
+            roots.len(),
+        ));
+        crate::browser::trace_pending_file_inputs(&mut |n| roots.push(n));
+        if !minor {
+            // (Minor collections keep them anyway: a wrapper that got its
+            // listener since the last collection roots its node, an old one
+            // holds it.)
+            loading_images(&env, &mut roots);
+        }
         if minor {
             groups.push((
                 "nodes that just got a listener (minor collections)",

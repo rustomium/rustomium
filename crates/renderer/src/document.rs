@@ -1712,6 +1712,10 @@ impl Document {
                     }
                     sel
                 });
+                if selected.is_none() {
+                    // Nothing to load: no event will fire at it.
+                    self.engine.borrow_mut().unloaded_images.insert(n);
+                }
                 if let Some(sel) = selected
                     && self.seen.get(&n) != Some(&sel.url)
                 {
@@ -1813,7 +1817,10 @@ impl Document {
                     density,
                     cors,
                 } => {
+                    // (Loaded or not, it is no longer given up on.)
+                    self.engine.borrow_mut().unloaded_images.remove(&node);
                     let Ok(url) = self.base.join(&url) else {
+                        self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
                     };
                     let href = url.href();
@@ -1846,9 +1853,11 @@ impl Document {
                         continue;
                     }
                     if self.image_counts.get(&doc).copied().unwrap_or(0) >= MAX_IMAGES {
+                        self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
                     }
                     let Some(request) = self.request_for(&url, Destination::Image) else {
+                        self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
                     };
                     let request = with_cors(request, cors);
@@ -2296,6 +2305,7 @@ impl Document {
             engine.images.remove(n);
             engine.ratio_only.remove(n);
             engine.broken_images.remove(n);
+            engine.unloaded_images.remove(n);
             engine.unclean_images.remove(n);
         }
     }

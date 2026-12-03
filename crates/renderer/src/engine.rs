@@ -166,6 +166,10 @@ pub(crate) struct Engine {
     /// `<img>` elements whose image failed to load or decode (for
     /// `complete` / `error` events; see [`crate::view`]).
     pub(crate) broken_images: std::collections::HashSet<NodeId>,
+    /// `<img>` elements whose image is not loaded at all (over the limit
+    /// of images per document, or no request for its URL): no `load` or
+    /// `error` will fire at them (see [`crate::view`]).
+    pub(crate) unloaded_images: std::collections::HashSet<NodeId>,
     /// `<img>` elements whose image is not CORS-same-origin (they taint
     /// canvases; see [`crate::view`]).
     pub(crate) unclean_images: std::collections::HashSet<NodeId>,
@@ -469,6 +473,7 @@ impl Engine {
             webgl_surfaces: Rc::default(),
             ratio_only: HashMap::new(),
             broken_images: std::collections::HashSet::new(),
+            unloaded_images: std::collections::HashSet::new(),
             unclean_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),

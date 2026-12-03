@@ -200,6 +200,16 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Reports the file inputs whose file chooser is open: the browser's
+/// answer fires `input` and `change` at them (garbage collection roots).
+pub(crate) fn trace_pending_file_inputs(report: &mut dyn FnMut(NodeId)) {
+    PENDING_FILES.with(|p| {
+        if let Ok(p) = p.try_borrow() {
+            p.iter().for_each(|&(_, n)| report(n));
+        }
+    });
+}
+
 fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
     crate::rt::wrap::node_of_value(vm, v)
 }

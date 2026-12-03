@@ -641,6 +641,15 @@ pub trait ViewHost: std::fmt::Debug {
     fn image_status(&self, _node: NodeId) -> Option<(bool, f64, f64)> {
         None
     }
+    /// Whether the host may still load the image of the `<img>` element
+    /// `node` and fire `load` or `error` at it (it has none yet, and was
+    /// not given up on). Asked during garbage collections (the element is
+    /// kept meanwhile): must not fail on state borrowed elsewhere, and
+    /// answers `true` when unsure. The default (a host that loads no
+    /// images) says no.
+    fn image_loading(&self, _node: NodeId) -> bool {
+        false
+    }
     /// The decoded image of the `<img>` element `node` (device pixels),
     /// for drawing it into a canvas (`drawImage()`, patterns,
     /// `createImageBitmap()`).
