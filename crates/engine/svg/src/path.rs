@@ -8,6 +8,42 @@ use crate::parse::Lexer;
 /// Most path segments parsed from one `d` attribute.
 const MAX_SEGMENTS: usize = 1_000_000;
 
+/// Shortest path data worth keeping parsed (shorter ones parse faster
+/// than a lookup costs).
+const MIN_CACHED_PATH_DATA: usize = 24;
+/// Most path data bytes kept parsed per thread.
+const MAX_CACHED_PATH_BYTES: usize = 2 << 20;
+
+/// Parsed path data by its text, and the bytes of text kept.
+type PathCache = (std::collections::HashMap<Box<str>, Path>, usize);
+
+thread_local! {
+    static PATHS: std::cell::RefCell<PathCache> = Default::default();
+}
+
+/// [`parse_path`] keeping the result per thread: inline SVG is rendered
+/// from the DOM on every frame that paints it, and its `d` attributes
+/// rarely change (an attribute that does is a new text, parsed once).
+pub(crate) fn parse_path_cached(d: &str) -> Path {
+    if d.len() < MIN_CACHED_PATH_DATA || d.len() > MAX_CACHED_PATH_BYTES / 16 {
+        return parse_path(d);
+    }
+    PATHS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(p) = cache.0.get(d) {
+            return p.clone();
+        }
+        let p = parse_path(d);
+        if cache.1 + d.len() > MAX_CACHED_PATH_BYTES {
+            cache.0.clear();
+            cache.1 = 0;
+        }
+        cache.1 += d.len();
+        cache.0.insert(d.into(), p.clone());
+        p
+    })
+}
+
 /// Parses SVG path data into a gfx path. On an error, the path up to the
 /// error is returned (SVG 2 §9.5.4 error handling).
 pub fn parse_path(d: &str) -> Path {
@@ -665,6 +701,23 @@ pub(crate) fn vertices(path: &Path) -> Vec<Vertex> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_paths_equal_parsed_ones() {
+        for d in [
+            "M0 0",
+            "M10 10 L 20 20 C 30 30 40 40 50 50 Z m 1 1 h 5 v 5 z",
+            "M10 10 L 20 20 C 30 30 40 40 50 50 Z m 1 1 h 5 v 5 z garbage 1 2",
+            "M1e1-1e1L-.5.5 A 5 5 0 1 0 20 20 Q 1 2 3 4 T 5 6 S 7 8 9 10",
+        ] {
+            for _ in 0..2 {
+                assert_eq!(
+                    format!("{:?}", parse_path_cached(d)),
+                    format!("{:?}", parse_path(d))
+                );
+            }
+        }
+    }
 
     #[test]
     fn path_grammar() {

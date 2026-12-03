@@ -811,8 +811,8 @@ impl<'a> Renderer<'a> {
         Some(match &*e.local_name {
             "path" => {
                 let p = match &s.d {
-                    Some(d) => path::parse_path(d),
-                    None => path::parse_path(e.attribute_ns(None, "d")?),
+                    Some(d) => path::parse_path_cached(d),
+                    None => path::parse_path_cached(e.attribute_ns(None, "d")?),
                 };
                 (p, true)
             }
