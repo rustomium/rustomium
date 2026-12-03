@@ -62,7 +62,7 @@ const MIN_ITEMS: usize = 16;
 /// (see the module documentation).
 #[derive(Default)]
 pub struct PaintCache {
-    entries: HashMap<ContextKey, Entry>,
+    entries: HashMap<ContextKey, Entry, std::hash::BuildHasherDefault<rustomium_dom::NodeIdHasher>>,
     /// The paint being made (entries not used in it are dropped after it).
     generation: u64,
     stats: PaintCacheStats,
@@ -360,11 +360,18 @@ impl PaintCache {
         Some(items)
     }
 
-    /// Whether context `key`, which keeps changing, is not kept for now.
-    pub(crate) fn resting(&self, key: &ContextKey) -> bool {
-        self.entries
-            .get(key)
-            .is_some_and(|e| e.retry > self.generation)
+    /// Whether context `key` (which keeps changing, or is small) is not
+    /// kept for now; it is then marked used by this paint, which paints it.
+    pub(crate) fn resting(&mut self, key: &ContextKey) -> bool {
+        let g = self.generation;
+        match self.entries.get_mut(key) {
+            Some(e) if e.retry > g => {
+                e.used = g;
+                self.stats.not_kept += 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Keeps the content `items` of context `key` painted from `frag` at
@@ -407,13 +414,5 @@ impl PaintCache {
                 used: g,
             },
         );
-    }
-
-    /// Marks context `key` used by this paint (painted while resting).
-    pub(crate) fn touch(&mut self, key: &ContextKey) {
-        if let Some(e) = self.entries.get_mut(key) {
-            e.used = self.generation;
-        }
-        self.stats.not_kept += 1;
     }
 }

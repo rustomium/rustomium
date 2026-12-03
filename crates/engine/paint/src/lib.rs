@@ -806,7 +806,6 @@ impl<'o> Painter<'_, 'o> {
         };
         let rec: &cache::Recorder<'_> = rec;
         if cache.resting(&key) {
-            cache.touch(&key);
             return self.context_content(sc, abs, origin, depth);
         }
         if let Some(items) = cache.lookup(key, sc, abs, viewport, rec) {
