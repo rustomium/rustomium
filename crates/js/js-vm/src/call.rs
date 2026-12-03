@@ -550,6 +550,17 @@ impl Vm {
 
     /// SetFunctionName ([§10.2.9](https://tc39.es/ecma262/#sec-setfunctionname)).
     pub fn set_function_name(&mut self, f: ObjRef, key: &PropertyKey, prefix: Option<&str>) {
+        // A method's closure is created with the name of its code, usually
+        // the key it is defined with (`m() {}`): nothing to change then.
+        if prefix.is_none()
+            && let PropertyKey::String(s) = key
+            && let Some(Value::String(cur)) =
+                self.obj(f).props.get_data(&self.shapes, &self.keys.name)
+            && (cur.ptr_eq(s) || cur == *s)
+            && self.obj(f).props.attrs(&self.shapes, &self.keys.name) == Some(attrs::CONFIGURABLE)
+        {
+            return;
+        }
         let mut name = match key {
             PropertyKey::Symbol(s) => {
                 if s.0.private {
