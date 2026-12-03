@@ -381,8 +381,8 @@
       return w.str(String(v.name));
     }
     // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
-    const cd = Object.getOwnPropertyDescriptor(G, 'ImageData');
-    const canvas = cd && !cd.get ? G.__rustomiumCanvasClone : undefined;
+    // (No ImageData exists before the canvas prelude is loaded.)
+    const canvas = G.__rustomiumCanvasClone;
     const cf = canvas && canvas.serialize(v, false);
     if (cf) {
       remember();

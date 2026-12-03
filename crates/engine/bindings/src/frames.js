@@ -93,8 +93,8 @@
         const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(value);
         if (sealed) return ['cryptokey', id, sealed];
         // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
-        const d = Object.getOwnPropertyDescriptor(G, 'ImageData');
-        const canvas = d && !d.get ? G.__rustomiumCanvasClone : undefined;
+        // (No ImageData exists before the canvas prelude is loaded.)
+        const canvas = G.__rustomiumCanvasClone;
         const f = canvas && canvas.serialize(value, false);
         if (f) return [f[0], id, ...f.slice(1)];
         throw fail(tag.slice(8, -1) + ' object could not be cloned.', 'DataCloneError');

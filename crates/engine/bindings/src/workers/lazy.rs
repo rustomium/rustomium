@@ -6,12 +6,15 @@
 //! properties whose native getter and setter run the prelude in that realm,
 //! remove the stubs and then answer as the prelude would have. The stubs
 //! are native functions (no script is compiled until the prelude is
-//! needed). Used for the workers prelude in window realms (most pages never
+//! needed). The getters are marked as those of properties defined on first
+//! use (`NativeSpecial::LazyProperty`), so property descriptors are the
+//! prelude's: `Object.getOwnPropertyDescriptor` (and redefinitions) load
+//! the prelude first. Used for the workers prelude in window realms (most pages never
 //! create a worker, a message channel or a service worker) and for the
 //! compatibility and storage preludes in worker realms (see
 //! [`super::scope`]).
 
-use oxide_js::vm::object::ObjectKind;
+use oxide_js::vm::object::{NativeSpecial, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, ObjRef, PropertyKey, Value, Vm};
 
 use crate::rt::attrs;
@@ -261,6 +264,14 @@ fn stub(
     vm.new_native_with_slots(PropertyKey::from(name), 0, f, false, slots)
 }
 
+/// [`stub`] for a getter: marked as the getter of a property defined on
+/// first use.
+fn stub_getter(vm: &mut Vm, which: Lazy, name: &str, holder: ObjRef, protos: &[Value]) -> ObjRef {
+    let g = stub(vm, which, name, holder, protos, lazy_get);
+    vm.set_native_special(g, NativeSpecial::LazyProperty);
+    g
+}
+
 /// The object holding `member` in the current realm (found through the
 /// interface's global name).
 fn holder_of(vm: &Vm, global: ObjRef, member: &Member) -> Option<ObjRef> {
@@ -316,7 +327,7 @@ pub(crate) fn install(vm: &mut Vm, which: Lazy) {
             continue;
         };
         protos.push(Value::Object(holder));
-        let get = stub(vm, which, member.name, holder, &[], lazy_get);
+        let get = stub_getter(vm, which, member.name, holder, &[]);
         let enumerable = if member.on == On::Prototype {
             attrs::ENUMERABLE
         } else {
@@ -331,7 +342,7 @@ pub(crate) fn install(vm: &mut Vm, which: Lazy) {
         );
     }
     for name in which.globals() {
-        let get = stub(vm, which, name, global, &protos, lazy_get);
+        let get = stub_getter(vm, which, name, global, &protos);
         let set = stub(vm, which, name, global, &[], lazy_set);
         vm.define_accessor(
             global,
@@ -400,6 +411,9 @@ pub(crate) fn load(vm: &mut Vm, which: Lazy) -> bool {
 
 /// The getter of a stub: loads the prelude, then reads the property.
 fn lazy_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    // Once: a stub left in place (the prelude could not run) is an
+    // ordinary accessor from now on.
+    vm.set_native_special(c.callee, NativeSpecial::None);
     let Some((which, name, holder)) = slots(vm, c.callee) else {
         return Ok(Value::Undefined);
     };

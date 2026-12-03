@@ -90,3 +90,77 @@ fn unchanged_style_writes_do_not_mutate() {
     ));
     assert_eq!(out, ["0 color: red", "1 blue", "1 true"]);
 }
+
+/// What realm setup defines in bulk: the attributes of
+/// `CSSStyleDeclaration` (camel-cased, webkit-cased and dashed names, all
+/// accessors) and the enumerable members of the interfaces the preludes
+/// write as classes (`constructor` stays non-enumerable).
+#[test]
+fn style_attributes_and_enumerable_prelude_members() {
+    let out = run(&format!(
+        "{LOG}
+        const P = CSSStyleDeclaration.prototype;
+        const d = (o, k) => {{
+            const x = Object.getOwnPropertyDescriptor(o, k);
+            return x ? [typeof x.get, typeof x.set, x.enumerable, x.configurable].join(',') : 'none';
+        }};
+        log(d(P, 'backgroundColor'), d(P, 'background-color'), d(P, 'color'));
+        log(d(P, 'WebkitBoxAlign'), d(P, 'webkitBoxAlign'), d(P, '-webkit-box-align'), d(P, 'cssFloat'));
+        const s = document.createElement('div').style;
+        s.backgroundColor = 'red';
+        log(s['background-color'], s.getPropertyValue('background-color'), s.backgroundColor);
+        const e = new MessageEvent('message', {{ data: 1 }});
+        const seen = [];
+        for (const k in e) if (k === 'data' || k === 'origin' || k === 'constructor') seen.push(k);
+        log(seen.sort().join(' '));
+        const M = MessageEvent.prototype;
+        log(d(M, 'data'), Object.getOwnPropertyDescriptor(M, 'constructor').enumerable);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "function,function,true,true function,function,true,true function,function,true,true",
+            "function,function,true,true function,function,true,true function,function,true,true function,function,true,true",
+            "red red red",
+            "data origin",
+            "function,undefined,true,true false",
+        ]
+    );
+}
+
+/// Globals defined on first use (`CSSStyleDeclaration`, the lazily loaded
+/// preludes' interfaces) look like the data properties they stand for:
+/// their descriptors, `in`, own keys, assignment and redefinition.
+#[test]
+fn globals_defined_on_first_use_look_like_data_properties() {
+    let out = run(&format!(
+        "{LOG}
+        const d = (o, k) => {{
+            const x = Object.getOwnPropertyDescriptor(o, k);
+            return x ? ['value' in x, typeof x.value, x.writable, x.enumerable, x.configurable].join(',') : 'none';
+        }};
+        log('CSS2Properties' in window, Object.getOwnPropertyNames(window).includes('CSSStyleDeclaration'));
+        log(d(window, 'CSSStyleDeclaration'), CSSStyleDeclaration === CSS2Properties);
+        log(typeof Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'backgroundColor').get);
+        log(d(window, 'Worker'), d(window, 'MessageChannel'), d(window, 'WebSocket'));
+        log(typeof Object.getOwnPropertyDescriptor(Navigator.prototype, 'serviceWorker').get);
+        CSS2Properties = 5;
+        log(d(window, 'CSS2Properties'), window.CSS2Properties);
+        Object.defineProperty(window, 'AudioContext', {{ value: 1, writable: false }});
+        log(d(window, 'AudioContext'));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true",
+            "true,function,true,false,true true",
+            "function",
+            "true,function,true,false,true true,function,true,false,true true,function,true,false,true",
+            "function",
+            "true,number,true,false,true 5",
+            "true,number,false,false,true",
+        ]
+    );
+}
