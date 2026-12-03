@@ -286,7 +286,107 @@ fn create_element_ns(
     crate::dom::custom_elements::create_element(vm, doc, ns, prefix, &local, is, true)
 }
 
+/// The names an element has on its document (HTML "named properties" of
+/// `Document`): the `name` of `embed`, `form`, `iframe`, `img` and
+/// `object` elements, the `id` of `object` elements, and the `id` of `img`
+/// elements that also have a non-empty `name`. Ids first (the order of
+/// the supported property names).
+pub(crate) fn document_named_keys(e: &rustomium_dom::ElementData) -> [Option<&str>; 2] {
+    if e.namespace != Some(Namespace::Html) {
+        return [None, None];
+    }
+    let name = e.attribute("name");
+    match &*e.local_name {
+        "embed" | "form" | "iframe" => [None, name],
+        "object" => [e.attribute("id"), name],
+        "img" if name.is_some_and(|n| !n.is_empty()) => [e.attribute("id"), name],
+        _ => [None, None],
+    }
+}
+
+/// Whether the element `n` is named `name` on its document (see
+/// [`document_named_keys`]).
+pub(crate) fn document_named(d: &rustomium_dom::Dom, n: NodeId, name: &str) -> bool {
+    !name.is_empty()
+        && d.element(n)
+            .is_some_and(|e| document_named_keys(e).contains(&Some(name)))
+}
+
+thread_local! {
+    /// Name lookups of `Document`'s named getter: every property a script
+    /// reads from `document` that the prototype chain does not have asks
+    /// it (feature tests), each a walk of the whole document without it.
+    static DOCUMENT_NAMED_CACHE: std::cell::RefCell<Option<crate::dom::idmap::IdMap>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `Document`'s named getter: `undefined` (`None`) when no element is
+/// named `name`, the content window of a lone `iframe`, a lone element,
+/// or a live `HTMLCollection` of the elements so named.
+///
+/// <https://html.spec.whatwg.org/multipage/dom.html#dom-document-nameditem>
+fn document_named_item(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Value> {
+    if name.is_empty() {
+        return None;
+    }
+    let all = with_dom(vm, |d| {
+        if !d.contains(doc) {
+            return Vec::new();
+        }
+        // (A fast "no" for the names nothing has.)
+        let first = DOCUMENT_NAMED_CACHE.with_borrow_mut(|cache| {
+            crate::dom::idmap::lookup(cache, d, doc, document_named_keys, name)
+        });
+        if first.is_none() {
+            return Vec::new();
+        }
+        d.descendants(doc)
+            .filter(|&n| document_named(d, n, name))
+            .take(2)
+            .collect()
+    });
+    match all.as_slice() {
+        [] => None,
+        [one] => {
+            let iframe = with_dom(vm, |d| d.is_html_element(*one, "iframe"));
+            if iframe {
+                // (A frame without a browsing context: `null`.)
+                return Some(
+                    crate::frames::frame_content_window(vm, *one)
+                        .map_or(Value::Null, Value::Object),
+                );
+            }
+            Some(Value::Object(rt::wrap_node(vm, *one)))
+        }
+        _ => Some(Value::Object(new_html_collection(
+            vm,
+            CollectionKind::DocumentNamed(doc, name.to_owned()),
+        ))),
+    }
+}
+
 impl DocumentMethods for Imp {
+    fn supported_names(vm: &mut Vm, this: NodeId) -> JsResult<Vec<String>> {
+        Ok(with_dom(vm, |d| {
+            let mut out: Vec<String> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            if !d.contains(this) {
+                return out;
+            }
+            for n in d.descendants(this) {
+                let Some(e) = d.element(n) else { continue };
+                for v in document_named_keys(e).into_iter().flatten() {
+                    if !v.is_empty() && seen.insert(v.to_owned()) {
+                        out.push(v.to_owned());
+                    }
+                }
+            }
+            out
+        }))
+    }
+    fn named_get(vm: &mut Vm, this: NodeId, name: &str) -> JsResult<Option<Value>> {
+        Ok(document_named_item(vm, this, name))
+    }
     fn create_range(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
         Ok(crate::dom::range::new_range(
             vm,

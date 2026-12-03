@@ -42,6 +42,9 @@ pub enum CollectionKind {
     Html(NodeId, &'static [&'static str], Option<&'static str>),
     /// Form collections (`form.elements`, `select.options`, …).
     Forms(crate::dom::forms::FormCollection),
+    /// The elements of a document named by a name (`Document`'s named
+    /// getter with several such elements).
+    DocumentNamed(NodeId, String),
 }
 
 impl CollectionKind {
@@ -51,7 +54,8 @@ impl CollectionKind {
             | CollectionKind::TagName(r, _)
             | CollectionKind::TagNameNs(r, _, _)
             | CollectionKind::ClassName(r, _)
-            | CollectionKind::Html(r, _, _) => *r,
+            | CollectionKind::Html(r, _, _)
+            | CollectionKind::DocumentNamed(r, _) => *r,
             CollectionKind::Forms(f) => f.root(),
         }
     }
@@ -240,6 +244,11 @@ fn collection_items(dom: &Dom, kind: &CollectionKind) -> Vec<NodeId> {
             })
             .collect(),
         CollectionKind::Forms(f) => f.items(dom),
+        CollectionKind::DocumentNamed(r, name) => dom
+            .descendants(*r)
+            .skip(1)
+            .filter(|&n| crate::dom::document::document_named(dom, n, name))
+            .collect(),
     }
 }
 

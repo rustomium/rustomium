@@ -133,3 +133,34 @@ fn console_text_applies_format_specifiers() {
         ]
     );
 }
+
+/// `Document`'s named properties (HTML "dom-document-nameditem"): named
+/// `img`, `form`, `iframe`, `embed` and `object` elements are properties of
+/// the document, without shadowing what the document and its prototypes
+/// have (`<img name=createElement>` left `document.createElement` alone).
+#[test]
+fn document_named_properties() {
+    let mut page = Page::new(PageOptions {
+        url: "https://site.test/".into(),
+        ..PageOptions::default()
+    });
+    page.feed(
+        r#"<!doctype html><body><img name=createElement><img name=title><img name=pic id=picid>
+    <form name=f1></form><img name=two><img name=two><div name=notme id=divid></div><script>
+    const r = [typeof document.createElement, typeof document.title,
+      document.pic instanceof HTMLImageElement, document.picid === document.pic,
+      document.f1 instanceof HTMLFormElement, document.two.length, document.two instanceof HTMLCollection,
+      document.notme, document.divid, 'pic' in document, Object.getOwnPropertyNames(document).includes('f1')];
+    document.body.appendChild(Object.assign(document.createElement('img'), { name: 'two' }));
+    r.push(document.two.length, document.createElement('p').localName);
+    console.log(JSON.stringify(r));
+    </script>"#,
+    );
+    page.finish();
+    page.run_virtual(10.0);
+    let out: Vec<String> = page.take_console().into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        out,
+        [r#"["function","string",true,true,true,2,true,null,null,true,true,3,"p"]"#]
+    );
+}
