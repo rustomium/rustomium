@@ -1459,6 +1459,18 @@ fn n_worker_count(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     ))
 }
 
+/// `N.loadedGlobal(name)`: the value of global `name` if it is a data
+/// property, else undefined, without loading a lazily loaded prelude (a
+/// descriptor lookup of a stub would: see `lazy`).
+fn n_loaded_global(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = vm.to_string(&c.arg(0))?;
+    let global = vm.current_realm().global;
+    Ok(vm
+        .ordinary_get_own(global, &PropertyKey::String(name))
+        .and_then(|d| d.value)
+        .unwrap_or(Value::Undefined))
+}
+
 /// `N.esGlobals()`: the names of the ECMAScript global properties (the
 /// globals a worker keeps besides its Web APIs).
 fn n_es_globals(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -1483,6 +1495,7 @@ fn es_global_names() -> &'static [String] {
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("kind", 0, n_kind),
+    ("loadedGlobal", 1, n_loaded_global),
     ("info", 0, n_info),
     ("setDeliver", 1, n_set_deliver),
     ("origin", 0, n_origin),

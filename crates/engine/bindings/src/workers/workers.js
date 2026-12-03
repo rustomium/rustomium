@@ -93,11 +93,8 @@
   };
   const isDetached = (b) => !!(abDetached && abDetached.call(b));
   // A lazily loaded global (an accessor still) has no instances yet: do not
-  // load it to find out.
-  const loadedGlobal = (name) => {
-    const d = Object.getOwnPropertyDescriptor(G, name);
-    return d && !d.get ? d.value : undefined;
-  };
+  // load it to find out (a descriptor lookup would).
+  const loadedGlobal = (name) => N.loadedGlobal(name);
   const isBlob = (v) => { const B = loadedGlobal('Blob'); return typeof B === 'function' && v instanceof B; };
   const isFile = (v) => { const F = loadedGlobal('File'); return typeof F === 'function' && v instanceof F; };
   const blobBuffer = (b) => {

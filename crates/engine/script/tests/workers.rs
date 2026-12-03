@@ -119,6 +119,27 @@ fn worker_global_scope_has_no_dom() {
     assert!(out.contains(&expected), "{}", lines(&out));
 }
 
+/// Posting a message does not load the worker's lazily loaded preludes
+/// (the serializer asks whether `Blob` or `ImageData` exist without
+/// loading them), so window-only canvas interfaces stay unexposed; their
+/// stubs still read as the data properties they stand for.
+#[test]
+fn posting_messages_loads_no_lazy_prelude() {
+    let (mut page, _env) = page_with(&[(
+        "lazy.js",
+        r#"
+        postMessage({ a: [{ b: 1 }], s: 'x' });
+        const d = Object.getOwnPropertyDescriptor(self, 'WebSocket');
+        postMessage(['CanvasRenderingContext2D' in self, 'ImageData' in self, typeof d.value, d.writable].join('|'));
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('lazy.js'); let n = 0; w.onmessage = (e) => { if (++n === 2) { console.log(e.data); console.log('DONE'); } };</script>",
+    );
+    assert!(out.iter().any(|l| l == "false|true|function|true"), "{}", lines(&out));
+}
+
 #[test]
 fn structured_clone_crosses_threads_with_identity_and_cycles() {
     let (mut page, _env) = page_with(&[(
@@ -592,8 +613,10 @@ fn window_realms_load_the_workers_prelude_on_first_use() {
     let out = run(
         &mut page,
         r#"<script>
+        // A stub until first used, but described as the data property it
+        // stands for (the lookup loads the prelude).
         const d = Object.getOwnPropertyDescriptor(window, 'MessageChannel');
-        const lazy = typeof d.get === 'function';
+        const lazy = typeof d.value === 'function' && d.writable && !d.enumerable;
         const inNav = 'serviceWorker' in navigator;
         const ch = new MessageChannel();
         const after = Object.getOwnPropertyDescriptor(window, 'MessageChannel');
@@ -619,7 +642,7 @@ fn worker_realms_have_the_slim_binding_set() {
         r#"
         const before = Object.getOwnPropertyDescriptor(self, 'Blob');
         postMessage([
-          typeof before.get, typeof Node, typeof HTMLElement, typeof CSSStyleDeclaration,
+          typeof before.value, typeof Node, typeof HTMLElement, typeof CSSStyleDeclaration,
           typeof getComputedStyle, new Blob(['abc']).size, typeof new Blob([]).stream,
           typeof indexedDB.open, typeof caches.open, typeof navigator.storage.estimate,
           typeof performance.mark, typeof FormData, typeof structuredClone, typeof MessageEvent,
