@@ -18,19 +18,26 @@ use rustomium_renderer::{
     spawn_renderer,
 };
 
-const TIMEOUT_MS: u64 = 1500;
+/// (Long enough that a stall of the loopback connections now and then —
+/// a few hundred milliseconds, sometimes over a second, seen on the shared
+/// Windows test machines with main as well — cannot reorder what a test
+/// compares with it.)
+const TIMEOUT_MS: u64 = 4000;
 /// When the late stylesheet answers (after the timeout).
-const LATE_MS: u64 = 2500;
+const LATE_MS: u64 = 5500;
 
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const GREEN: [u8; 4] = [0, 128, 0, 255];
 
+/// Writes the whole response at once (`write!` on the socket would send
+/// each formatted piece as its own small segment, which Nagle's algorithm
+/// and delayed acknowledgements can hold back).
 fn respond(stream: &mut TcpStream, status: &str, ty: &str, body: &str) {
-    let _ = write!(
-        stream,
+    let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
+    let _ = stream.write_all(response.as_bytes());
 }
 
 /// A frame document with a box painted blue by its own `style`, and a
@@ -106,6 +113,7 @@ fn server() -> u16 {
     let port = listener.local_addr().expect("addr").port();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             std::thread::spawn(move || handle(stream));
         }
     });
@@ -140,8 +148,9 @@ fn pixel(frame: &Frame) -> [u8; 4] {
 }
 
 /// Loads `path` and records when each colour first showed at (10, 10),
-/// for `wait`, sending nothing else to the renderer.
-fn colours(path: &str, wait: Duration) -> Vec<([u8; 4], Duration)> {
+/// for `wait` or until `until` shows, sending nothing else to the
+/// renderer.
+fn colours(path: &str, wait: Duration, until: [u8; 4]) -> Vec<([u8; 4], Duration)> {
     // (One at a time: the times are compared with the timeout.)
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE
@@ -169,6 +178,9 @@ fn colours(path: &str, wait: Duration) -> Vec<([u8; 4], Duration)> {
                     if seen.last().is_none_or(|(c, _)| *c != p) {
                         seen.push((p, start.elapsed()));
                     }
+                    if p == until {
+                        break;
+                    }
                 }
             }
             Ok(_) => {}
@@ -185,7 +197,7 @@ fn first(seen: &[([u8; 4], Duration)], colour: [u8; 4]) -> Option<Duration> {
 
 #[test]
 fn a_frame_whose_stylesheet_never_answers_paints_after_the_timeout() {
-    let seen = colours("hang", Duration::from_millis(TIMEOUT_MS + 2000));
+    let seen = colours("hang", Duration::from_millis(TIMEOUT_MS + 6000), BLUE);
     let at = first(&seen, BLUE).unwrap_or_else(|| panic!("frame never painted: {seen:?}"));
     assert!(
         at >= Duration::from_millis(TIMEOUT_MS - 200),
@@ -195,7 +207,7 @@ fn a_frame_whose_stylesheet_never_answers_paints_after_the_timeout() {
 
 #[test]
 fn a_frame_whose_stylesheet_fails_paints_at_once() {
-    let seen = colours("missing", Duration::from_millis(TIMEOUT_MS + 500));
+    let seen = colours("missing", Duration::from_millis(TIMEOUT_MS + 500), BLUE);
     let at = first(&seen, BLUE).unwrap_or_else(|| panic!("frame never painted: {seen:?}"));
     assert!(
         at < Duration::from_millis(TIMEOUT_MS - 300),
@@ -205,7 +217,7 @@ fn a_frame_whose_stylesheet_fails_paints_at_once() {
 
 #[test]
 fn a_stylesheet_arriving_after_the_timeout_restyles_the_frame() {
-    let seen = colours("late", Duration::from_millis(LATE_MS + 2000));
+    let seen = colours("late", Duration::from_millis(LATE_MS + 6000), GREEN);
     let blue = first(&seen, BLUE).unwrap_or_else(|| panic!("frame never painted: {seen:?}"));
     let green = first(&seen, GREEN).unwrap_or_else(|| panic!("never restyled: {seen:?}"));
     assert!(blue < green, "{seen:?}");
@@ -214,7 +226,7 @@ fn a_stylesheet_arriving_after_the_timeout_restyles_the_frame() {
 
 #[test]
 fn the_page_waits_for_its_own_stylesheet_as_before() {
-    let seen = colours("top-hang", Duration::from_millis(TIMEOUT_MS + 2000));
+    let seen = colours("top-hang", Duration::from_millis(TIMEOUT_MS + 6000), BLUE);
     let at = first(&seen, BLUE).unwrap_or_else(|| panic!("page never painted: {seen:?}"));
     assert!(
         at >= Duration::from_millis(TIMEOUT_MS - 200),
@@ -224,6 +236,6 @@ fn the_page_waits_for_its_own_stylesheet_as_before() {
 
 #[test]
 fn a_frame_resolves_its_stylesheets_against_its_own_base() {
-    let seen = colours("based", Duration::from_millis(2000));
+    let seen = colours("based", Duration::from_millis(10_000), GREEN);
     assert!(first(&seen, GREEN).is_some(), "not restyled: {seen:?}");
 }
