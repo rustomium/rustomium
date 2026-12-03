@@ -1942,8 +1942,11 @@ impl Vm {
             && let ObjectKind::Native(n) = &self.obj(o).kind
         {
             let (f, realm, special) = (n.f, n.realm, n.special);
-            if special != crate::object::NativeSpecial::None
-                && self.call_special(rb, special, this, args, argc)?
+            if matches!(
+                special,
+                crate::object::NativeSpecial::FunctionCall
+                    | crate::object::NativeSpecial::FunctionApply
+            ) && self.call_special(rb, special, this, args, argc)?
             {
                 if icstats::on() {
                     icstats::count(C::CallSpecial);
@@ -2081,7 +2084,7 @@ impl Vm {
                 r?;
                 Ok(true)
             }
-            NativeSpecial::None => Ok(false),
+            NativeSpecial::None | NativeSpecial::LazyProperty => Ok(false),
         }
     }
 

@@ -269,7 +269,37 @@ impl Vm {
             }
             _ => {}
         }
-        Ok(self.ordinary_get_own(o, key))
+        let d = self.ordinary_get_own(o, key);
+        if let Some(g) = self.lazy_property_getter(d.as_ref()) {
+            self.define_lazy_property(g);
+            return Ok(self.ordinary_get_own(o, key));
+        }
+        Ok(d)
+    }
+
+    /// The getter of `d` if `d` is a property defined on first use (see
+    /// [`NativeSpecial::LazyProperty`](crate::object::NativeSpecial)).
+    #[inline]
+    pub(crate) fn lazy_property_getter(&self, d: Option<&PropertyDescriptor>) -> Option<ObjRef> {
+        match d {
+            Some(PropertyDescriptor {
+                get: Some(Value::Object(g)),
+                ..
+            }) => match &self.obj(*g).kind {
+                ObjectKind::Native(n) if n.special == crate::object::NativeSpecial::LazyProperty => {
+                    Some(*g)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Calls the getter `g` of a property defined on first use, which
+    /// defines it (`this` undefined; the result and any exception are
+    /// dropped: the property is whatever the getter left).
+    pub(crate) fn define_lazy_property(&mut self, g: ObjRef) {
+        let _ = self.call(&Value::Object(g), Value::Undefined, &[]);
     }
 
     /// OrdinaryGetOwnProperty (with Array `length` and String exotic indices).
@@ -355,7 +385,11 @@ impl Vm {
         if self.proto_pending(o) {
             self.materialize_proto(o);
         }
-        let current = self.ordinary_get_own(o, &key);
+        let mut current = self.ordinary_get_own(o, &key);
+        if let Some(g) = self.lazy_property_getter(current.as_ref()) {
+            self.define_lazy_property(g);
+            current = self.ordinary_get_own(o, &key);
+        }
         let extensible = self.obj(o).extensible;
         match current {
             None => {

@@ -107,6 +107,16 @@ pub enum NativeSpecial {
     FunctionCall,
     /// `Function.prototype.apply`.
     FunctionApply,
+    /// The getter of a property defined on first use: an accessor
+    /// property with such a getter stands for the property the getter
+    /// defines in its place when called (embedders install large, rarely
+    /// used parts of a realm that way). `[[GetOwnProperty]]` and
+    /// `[[DefineOwnProperty]]` call it first (with `this` undefined,
+    /// ignoring its result), so that descriptors are those of the defined
+    /// property; `[[Get]]` and `[[Set]]` call the accessor as usual, and
+    /// `[[HasProperty]]`, `[[Delete]]` and `[[OwnPropertyKeys]]` see the
+    /// property as it stands.
+    LazyProperty,
 }
 
 /// A bound function exotic object.
