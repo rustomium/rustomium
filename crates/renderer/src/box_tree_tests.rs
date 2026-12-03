@@ -447,6 +447,41 @@ fn random_edits_restyle_like_a_full_restyle() {
     run_with(316, 80, 2, true, true);
 }
 
+/// A slot moved out of its shadow tree (below an element that moves with
+/// it: only that element is inserted) shows its fallback content instead
+/// of the host's light children, and the partial build of the box tree
+/// builds it again. (Fuzz seed 141: the shadow root itself was inserted
+/// into a light element, which moves its children.)
+#[test]
+fn slots_moved_out_of_their_shadow_tree_show_their_children() {
+    let mut p = Page::new(
+        "<!doctype html><body><div id=host><span slot=a>slotted a</span>light</div>\
+         <div id=light>group</div></body>",
+    );
+    p.engine.partial_box_trees = true;
+    let host = p.id("host");
+    let root = p.dom.attach_shadow_root(
+        host,
+        rustomium_dom::ShadowRootData::new(host, rustomium_dom::ShadowRootMode::Open),
+    );
+    let frag = rustomium_dom::parse_fragment(
+        &mut p.dom,
+        host,
+        "<p>shadow <span><slot name=a>fallback a</slot></span></p><div><slot>fallback</slot></div>",
+    );
+    let kids: Vec<NodeId> = p.dom.children(frag).collect();
+    for k in kids {
+        p.dom.append_child(root, k).expect("append");
+    }
+    p.check("shadow tree attached");
+    p.check("unchanged");
+    let light = p.id("light");
+    p.dom.insert_before(light, root, None).expect("insert");
+    p.check("the shadow tree's children moved into the light tree");
+    let stats = p.engine.layout_stats();
+    assert!(!stats.full_build && stats.box_tree_checked, "{stats:?}");
+}
+
 /// Elements assigned to a slot lose their styles when an ancestor of the
 /// slot in the shadow tree stops being rendered, and get them back.
 #[test]

@@ -28,7 +28,8 @@
 //! container. A changed counter or decoration therefore rebuilds exactly
 //! the elements it reaches. Slot assignment is not local to a slot: a
 //! change of a shadow host, of its light children or of the child lists of
-//! its shadow tree rebuilds everything below the host.
+//! its shadow tree rebuilds everything below the host, and the slots of a
+//! subtree moved out of a shadow tree are dirty.
 //!
 //! Everything else is a full build: no previous tree or one built without
 //! memos, another document or root element, a DOM change log that does not reach back (the top layer
@@ -363,6 +364,22 @@ impl BoxTree {
         let shadows = dom.has_shadow_roots();
         let mut dirty = Dirty::default();
         for &(_, change) in changes {
+            // A subtree moved out of a shadow tree: its slots now show
+            // their children, or other assigned nodes (their memos and
+            // those of the elements between them and the subtree's root,
+            // which is dirty, do not know).
+            if shadows
+                && let DomChange::Removed { node: moved, parent, .. } = change
+                && dom.contains(moved)
+                && dom.is_connected(moved)
+                && (!dom.contains(parent) || dom.in_shadow_tree(parent))
+            {
+                for d in dom.descendants(moved) {
+                    if dom.is_html_element(d, "slot") {
+                        dirty.touch(dom, d, false, shadows, root);
+                    }
+                }
+            }
             let (node, child_list) = match change {
                 DomChange::Data(n) => (n, false),
                 DomChange::Children(p) => (p, true),
