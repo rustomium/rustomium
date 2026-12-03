@@ -342,6 +342,16 @@ pub struct JitStats {
 /// `OXJS_JIT_LARGE=<n>` (e.g. 256 for the earlier behaviour).
 pub const LARGE_FUNCTION: usize = 0;
 
+/// The register allocator named by `OXJS_JIT_REGALLOC` (`backtracking`,
+/// the default, or `single_pass`), if set to one of them.
+fn regalloc_override() -> Option<&'static str> {
+    match std::env::var("OXJS_JIT_REGALLOC").ok()?.trim() {
+        "single_pass" => Some("single_pass"),
+        "backtracking" => Some("backtracking"),
+        _ => None,
+    }
+}
+
 fn host_isa() -> Option<OwnedTargetIsa> {
     host_isa_with(false)
 }
@@ -358,6 +368,21 @@ fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
         .ok()?;
     flags.set("use_colocated_libcalls", "false").ok()?;
     flags.set("is_pic", "false").ok()?;
+    // Stack probes: a frame larger than a page must touch its pages in
+    // order, or the prologue moves the stack pointer past the guard page
+    // (Windows grows the stack one guard page at a time) and the first
+    // store faults. Inline probes cost nothing in frames of a page or
+    // less. Frames are small with the backtracking allocator today, but
+    // nothing bounds them: regalloc2's single-pass allocator gives a
+    // 1 600-instruction baseline function a frame of many pages
+    // (`docs/design-optjit.md` §20.9).
+    flags.set("enable_probestack", "true").ok()?;
+    flags.set("probestack_strategy", "inline").ok()?;
+    // `OXJS_JIT_REGALLOC=single_pass` (diagnostic): regalloc2's
+    // single-pass allocator instead of the default backtracking one.
+    if let Some(alg) = regalloc_override() {
+        flags.set("regalloc_algorithm", alg).ok()?;
+    }
     flags
         .set(
             "enable_verifier",

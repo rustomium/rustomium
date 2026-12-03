@@ -12,6 +12,7 @@ use oxide_js_vm::{Halt, Throw, Value, Vm};
 
 use crate::{Jit, JitBackend, JitStats};
 
+mod frames;
 mod ic;
 mod slots;
 
