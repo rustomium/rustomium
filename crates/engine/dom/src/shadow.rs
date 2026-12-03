@@ -119,6 +119,11 @@ pub(crate) struct ShadowStates {
     /// CSSOM-modified sheets of `<style>` elements: (text content the
     /// sheet was created from, current sheet text).
     cssom: NodeMap<(String, String)>,
+    /// The text of the loaded stylesheet of `<link>` elements (their
+    /// CSSOM rules), set by the embedder that loads them.
+    link_sheets: NodeMap<String>,
+    /// Changes with every change of `link_sheets` (caches of the CSSOM).
+    link_sheets_epoch: u64,
 }
 
 impl ShadowStates {
@@ -137,6 +142,7 @@ impl ShadowStates {
         }
         take(&mut self.custom, id);
         take(&mut self.cssom, id);
+        take(&mut self.link_sheets, id);
         take(&mut self.manual, id);
         take(&mut self.assigned, id);
         take(&mut self.adopted, id);
@@ -703,6 +709,28 @@ impl Dom {
         // (style resolution then restyles only what its changed rules
         // match) instead of losing the change log.
         self.record_data_change(style);
+    }
+
+    /// The text of the stylesheet loaded for the `<link>` element `link`
+    /// (`None`: none loaded, or it failed).
+    pub fn link_sheet_text(&self, link: NodeId) -> Option<&str> {
+        self.shadow.link_sheets.get(&link).map(String::as_str)
+    }
+
+    /// Records (or clears) the stylesheet text of a `<link>` element (see
+    /// [`Dom::link_sheet_text`]). Its rules reach the style system through
+    /// the embedder, not through the DOM: this is what the CSSOM shows.
+    pub fn set_link_sheet_text(&mut self, link: NodeId, text: Option<String>) {
+        match text {
+            Some(t) => self.shadow.link_sheets.insert(link, t),
+            None => self.shadow.link_sheets.remove(&link),
+        };
+        self.shadow.link_sheets_epoch += 1;
+    }
+
+    /// Changes with every [`Dom::set_link_sheet_text`].
+    pub fn link_sheets_epoch(&self) -> u64 {
+        self.shadow.link_sheets_epoch
     }
 
     /// Sets the `adoptedStyleSheets` texts of a document or shadow root.

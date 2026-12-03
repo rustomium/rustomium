@@ -2027,6 +2027,11 @@ impl Document {
                 self.sheets_loaded += 1;
                 let (root, depth, owner, doc) = (entry.root, entry.depth, entry.owner, entry.doc);
                 let sheet = Stylesheet::parse(&text, Origin::Author, Some(&url));
+                if key == root {
+                    // What the `<link>`'s CSSOM shows (its own rules; the
+                    // imports are rules of it).
+                    self.with_page(|p| p.set_link_sheet_text(owner, Some(text.clone())));
+                }
                 let base = Url::parse(&url).unwrap_or_else(|_| self.url.clone());
                 let mut children = Vec::new();
                 if depth < MAX_IMPORT_DEPTH {
@@ -2130,8 +2135,14 @@ impl Document {
                 if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
                     eprintln!("rustomium-renderer: subresource {key} failed: {reason}");
                 }
-                if sheet_root.is_some() {
+                if let Some(root) = sheet_root {
                     self.failed_sheets.insert(key);
+                    if root == key
+                        && let Some(Resource::Sheet(e)) = self.resources.get(&key)
+                    {
+                        let owner = e.owner;
+                        self.with_page(|p| p.set_link_sheet_text(owner, None));
+                    }
                 }
                 // Missing stylesheets are ignored; missing images keep
                 // their placeholder (and fire `error`).

@@ -53,6 +53,27 @@ fn n_set_cssom(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.linkSheetEpoch()`: changes whenever the embedder records the
+/// stylesheet text of a `<link>` (see [`n_link_sheet_text`]).
+fn n_link_sheet_epoch(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let v = crate::state::env(vm).dom.borrow().link_sheets_epoch();
+    Ok(Value::Number((v % (1 << 52)) as f64))
+}
+
+/// `N.linkSheetText(link)`: the text of the stylesheet loaded for a
+/// `<link>` element, `null` while none is (its CSSOM rules).
+fn n_link_sheet_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = crate::rt::wrap::node_of_value(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let text = crate::state::env(vm)
+        .dom
+        .borrow()
+        .link_sheet_text(node)
+        .map(str::to_owned);
+    Ok(text.map_or(Value::Null, |t| Value::str(&t)))
+}
+
 /// `N.domVersion()`: the DOM version (changes with every mutation), for
 /// caches in the compat layer.
 fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -241,6 +262,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
     ("domVersion", 0, n_dom_version),
+    ("linkSheetEpoch", 0, n_link_sheet_epoch),
+    ("linkSheetText", 1, n_link_sheet_text),
     ("setAnimation", 8, n_set_animation),
     ("removeAnimation", 1, n_remove_animation),
     ("setHook", 2, crate::view::n_set_hook),

@@ -1946,6 +1946,19 @@
           // (The CSSRuleList object stays the same: it is live.)
           if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
         }
+      } else if (s.owner.localName === 'link') {
+        // A `<link>`'s rules: the text of the sheet the embedder loaded
+        // for it (looked up again when any link's sheet changed).
+        const e = N.linkSheetEpoch();
+        if (s.checked !== e) {
+          s.checked = e;
+          const text = N.linkSheetText(s.owner) || '';
+          if (text !== s.base) {
+            s.base = text;
+            s.rules = splitRules(text);
+            if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
+          }
+        }
       }
       return s;
     };

@@ -647,6 +647,16 @@ impl Page {
         f(&dom, self.shared.document)
     }
 
+    /// Records the text of the stylesheet loaded for the `<link>` element
+    /// `link` (`None`: it failed), which its CSSOM (`link.sheet.cssRules`)
+    /// shows.
+    pub fn set_link_sheet_text(&mut self, link: NodeId, text: Option<String>) {
+        let mut dom = self.env.dom.borrow_mut();
+        if dom.contains(link) {
+            dom.set_link_sheet_text(link, text);
+        }
+    }
+
     /// Whether the DOM changed since the last call (for re-rendering).
     pub fn dom_version_changed(&mut self) -> bool {
         let v = self.env.dom.borrow().version();

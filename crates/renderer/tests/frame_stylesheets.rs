@@ -81,6 +81,18 @@ fn handle(mut stream: TcpStream) {
              <div id=d style=\"width:100px;height:100px;background:blue\"></div></body></html>",
         ),
         "/sub/ok.css" | "/ok.css" => respond(&mut stream, "200 OK", "text/css", css),
+        // A frame document that reads its stylesheet's rules once loaded:
+        // green with the one rule, red without.
+        "/frame-cssom" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html",
+            "<!doctype html><html><head><link rel=stylesheet href=/rules.css></head>\
+             <body style=\"margin:0\"><div id=d style=\"width:100px;height:100px;background:blue\"></div>\
+             <script>onload = () => { const l = document.styleSheets[0].cssRules.length; \
+             d.style.background = l === 1 ? 'green' : 'red'; }</script></body></html>",
+        ),
+        "/rules.css" => respond(&mut stream, "200 OK", "text/css", "p { color: red }"),
         // A frame document that only holds another frame (`/nested`: the
         // stylesheet is two frames deep).
         "/frame-nested" => respond(
@@ -247,6 +259,12 @@ fn the_page_waits_for_its_own_stylesheet_as_before() {
 fn a_frame_resolves_its_stylesheets_against_its_own_base() {
     let seen = colours("based", Duration::from_millis(10_000), GREEN);
     assert!(first(&seen, GREEN).is_some(), "not restyled: {seen:?}");
+}
+
+#[test]
+fn a_frame_sees_the_rules_of_its_linked_stylesheet() {
+    let seen = colours("cssom", Duration::from_millis(10_000), GREEN);
+    assert!(first(&seen, GREEN).is_some(), "no rules: {seen:?}");
 }
 
 #[test]
