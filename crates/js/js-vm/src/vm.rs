@@ -1393,7 +1393,7 @@ impl Vm {
             bufs.flush();
         } else {
             // Young cells are still in the caches.
-            collection.finish_with(|cell| bufs.reclaim(cell));
+            collection.finish_in_place(|cell| bufs.reclaim_in_place(cell));
         }
         let t2 = std::time::Instant::now();
         let sweep = (t2 - t1).saturating_sub(census);

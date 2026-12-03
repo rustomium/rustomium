@@ -1488,7 +1488,32 @@ impl<T: Trace> Collection<'_, T> {
     /// keep its out-of-line buffers for later allocations (freeing them
     /// one allocation at a time is a large part of the cost of a sweep).
     /// `reclaim` must not panic.
-    pub fn finish_with(mut self, reclaim: impl FnMut(T)) -> usize {
+    pub fn finish_with(self, mut reclaim: impl FnMut(T)) -> usize {
+        self.finish_by(move |slot: &mut Slot<T>, next| {
+            if let Slot::Occupied { value, .. } = std::mem::replace(slot, Slot::Free { generation: next })
+            {
+                reclaim(value);
+            }
+        })
+    }
+
+    /// Like [`Collection::finish_with`], but `reclaim` gets each freed
+    /// cell's value in its slot, before the slot drops what is left of it:
+    /// nothing is moved out of the table (a cell is 144 bytes, and moving
+    /// it out was a large part of a minor collection's sweep). `reclaim`
+    /// must not panic.
+    pub fn finish_in_place(self, mut reclaim: impl FnMut(&mut T)) -> usize {
+        self.finish_by(move |slot: &mut Slot<T>, next| {
+            if let Slot::Occupied { value, .. } = slot {
+                reclaim(value);
+            }
+            *slot = Slot::Free { generation: next };
+        })
+    }
+
+    /// The sweep of [`Collection::finish_with`]: `free` empties a slot,
+    /// giving it the generation it gets.
+    fn finish_by(mut self, free: impl FnMut(&mut Slot<T>, u32)) -> usize {
         if self.verify {
             self.restore(true);
             return 0;
@@ -1516,7 +1541,7 @@ impl<T: Trace> Collection<'_, T> {
                 stress: heap.stress,
                 log,
                 freed: 0,
-                reclaim,
+                reclaim: free,
             };
             match kind {
                 CollectionKind::Minor => {
@@ -1677,7 +1702,8 @@ struct Sweep<'a, R> {
     stress: bool,
     log: Option<&'a mut Vec<Handle>>,
     freed: usize,
-    /// Receives the values of freed cells.
+    /// Empties the slots of freed cells (giving them the new generation),
+    /// handing their values to the owner.
     reclaim: R,
 }
 
@@ -1685,14 +1711,10 @@ impl<R> Sweep<'_, R> {
     /// Frees slot `i`, which holds a cell of generation `generation`.
     fn free<T>(&mut self, slot: &mut Slot<T>, i: usize, generation: u32)
     where
-        R: FnMut(T),
+        R: FnMut(&mut Slot<T>, u32),
     {
         let next = generation + 1;
-        if let Slot::Occupied { value, .. } =
-            std::mem::replace(slot, Slot::Free { generation: next })
-        {
-            (self.reclaim)(value);
-        }
+        (self.reclaim)(slot, next);
         self.flags[i] = 0;
         // A slot past the last generation is retired: reusing it would
         // wrap the generation around (see `MAX_GENERATION`).

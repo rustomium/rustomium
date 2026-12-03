@@ -429,10 +429,17 @@ impl Bufs {
     }
 
     /// Takes the buffers of a freed cell; drops the rest of it.
-    pub(crate) fn reclaim(&mut self, cell: crate::heap::Cell) {
+    pub(crate) fn reclaim(&mut self, mut cell: crate::heap::Cell) {
+        self.reclaim_in_place(&mut cell);
+    }
+
+    /// Like [`Bufs::reclaim`], for a cell in its slot (the slot drops what
+    /// is left of it).
+    #[inline]
+    pub(crate) fn reclaim_in_place(&mut self, cell: &mut crate::heap::Cell) {
         use crate::heap::{Cell, EnvKind};
         match cell {
-            Cell::Object(mut o) => {
+            Cell::Object(o) => {
                 o.props.recycle_buffers(self);
                 match &mut o.kind {
                     crate::object::ObjectKind::Arguments(a @ Some(_)) => {
@@ -454,8 +461,8 @@ impl Bufs {
                 }
             }
             Cell::Env(e) => {
-                if let EnvKind::Decl(d) = e.kind {
-                    self.raws.give(d.slots);
+                if let EnvKind::Decl(d) = &mut e.kind {
+                    self.raws.give(std::mem::take(&mut d.slots));
                 }
             }
         }
