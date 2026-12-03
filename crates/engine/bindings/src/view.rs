@@ -1280,13 +1280,45 @@ fn n_css_supports_condition(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     ))
 }
 
-/// `N.cssProperties()`: every property name the style crate parses.
-fn n_css_properties(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
-    let names: Vec<Value> = rustomium_style::properties::property_names()
-        .into_iter()
-        .map(Value::str)
-        .collect();
-    Ok(Value::Object(vm.new_array(names)))
+/// `N.cssAttributeNames()`: the attributes of `CSSStyleDeclaration` as a
+/// flat array of `[property, attribute]` pairs, in definition order: for
+/// every property the style crate parses, its camel-cased name (`-moz-x` →
+/// `MozX`), for `-webkit-x` also `webkitX`, and for a name with a dash the
+/// name itself.
+fn n_css_attribute_names(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let mut out = Vec::new();
+    for prop in rustomium_style::properties::property_names() {
+        let p = Value::str(prop);
+        out.push(p.clone());
+        out.push(Value::str(&css_camel(prop)));
+        if let Some(rest) = prop.strip_prefix('-')
+            && rest.starts_with("webkit-")
+        {
+            out.push(p.clone());
+            out.push(Value::str(&css_camel(rest)));
+        }
+        if prop.contains('-') {
+            out.push(p.clone());
+            out.push(p);
+        }
+    }
+    Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())`.
+fn css_camel(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(&n) if c == '-' && n.is_ascii_lowercase() => {
+                out.push(n.to_ascii_uppercase());
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn n_resolve(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -2011,7 +2043,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("media", 1, n_media),
     ("cssSupports", 2, n_css_supports),
     ("cssSupportsCondition", 1, n_css_supports_condition),
-    ("cssProperties", 0, n_css_properties),
+    ("cssAttributeNames", 0, n_css_attribute_names),
     ("styleGet", 3, crate::cssom_style::n_style_get),
     ("styleSet", 4, crate::cssom_style::n_style_set),
     ("styleText", 1, crate::cssom_style::n_style_text),
@@ -2175,7 +2207,6 @@ pub(crate) fn string_keys(vm: &Vm, o: ObjRef) -> impl Iterator<Item = PropertyKe
 /// `data` its SSO replies were dropped: "SSO Communication Timeout").
 /// `constructor`, symbols and `_`-prefixed internals stay as they are.
 pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
-    use oxide_js::vm::props::PropertyDescriptor;
     let added: Vec<PropertyKey> = string_keys(vm, global).skip(before).collect();
     let prototype = PropertyKey::from_static("prototype");
     for key in added {

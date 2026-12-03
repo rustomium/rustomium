@@ -362,8 +362,6 @@
 
   // The properties the style crate parses (longhands, shorthands, legacy
   // aliases): `CSS.supports()` and the attributes of CSSStyleDeclaration.
-  const CSS_PROPERTIES = N.cssProperties();
-  const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const UNITLESS = new Set(
     'opacity z-index line-height flex flex-grow flex-shrink order font-weight zoom orphans widows column-count fill-opacity'.split(' '),
   );
@@ -485,27 +483,33 @@
       return hidden.get(this).list().map((p) => p[0])[Symbol.iterator]();
     }
   }
+  const SDP = CSSStyleDeclaration.prototype;
   function styleAccessor(prop, name) {
-    getter(CSSStyleDeclaration.prototype, name, function () {
-      const b = hidden.get(this);
-      return b && b.el ? N.styleGet(b.el, prop, false) : this.getPropertyValue(prop);
-    }, function (v) {
-      const b = hidden.get(this);
-      if (typeof v === 'number' && v !== 0 && !UNITLESS.has(prop) && !(b && b.readonly)) return;
-      if (b && b.el) {
-        N.styleSet(b.el, prop, v === null || v === undefined ? '' : String(v), '');
-        return;
-      }
-      this.setProperty(prop, v);
+    Object.defineProperty(SDP, name, {
+      get() {
+        const b = hidden.get(this);
+        return b && b.el ? N.styleGet(b.el, prop, false) : this.getPropertyValue(prop);
+      },
+      set(v) {
+        const b = hidden.get(this);
+        if (typeof v === 'number' && v !== 0 && !UNITLESS.has(prop) && !(b && b.readonly)) return;
+        if (b && b.el) {
+          N.styleSet(b.el, prop, v === null || v === undefined ? '' : String(v), '');
+          return;
+        }
+        this.setProperty(prop, v);
+      },
+      configurable: true,
+      enumerable: true,
     });
   }
   // CSSOM: the camel-cased attribute of every supported property
   // (`-moz-x` → `MozX`), the webkit-cased one of `-webkit-x` (`webkitX`),
-  // and the dashed one of names with a dash.
-  for (const prop of CSS_PROPERTIES) {
-    styleAccessor(prop, camel(prop));
-    if (prop.startsWith('-webkit-')) styleAccessor(prop, camel(prop.slice(1)));
-    if (prop.includes('-')) styleAccessor(prop, prop);
+  // and the dashed one of names with a dash, as [property, attribute]
+  // pairs computed natively (a realm defines about 1 000 of them).
+  const STYLE_ATTRIBUTES = N.cssAttributeNames();
+  for (let i = 0; i + 1 < STYLE_ATTRIBUTES.length; i += 2) {
+    styleAccessor(STYLE_ATTRIBUTES[i], STYLE_ATTRIBUTES[i + 1]);
   }
   global('CSSStyleDeclaration', CSSStyleDeclaration);
   global('CSS2Properties', CSSStyleDeclaration);
