@@ -741,6 +741,25 @@ impl<T: Trace> Heap<T> {
         self.slots.len()
     }
 
+    /// Makes room for `slots` slots in the table at once, so that the next
+    /// allocations up to that count do not grow it step by step (the table
+    /// grows by a quarter, at least 1 Ki slots, each step a reallocation
+    /// and a copy of the whole table). Embedders call it before work known
+    /// to allocate that many cells, such as setting up a realm. Nothing
+    /// changes when the table already has the room; the capacity reserved
+    /// is memory the table keeps, like the capacity of any growth step.
+    pub fn reserve(&mut self, slots: usize) {
+        let more = slots.saturating_sub(self.slots.len());
+        if self.slots.capacity() - self.slots.len() >= more {
+            return;
+        }
+        self.slots.reserve_exact(more);
+        self.flags
+            .reserve_exact(self.slots.capacity() - self.flags.len());
+        self.base = self.slots.as_ptr() as usize;
+        self.flags_base = self.flags.as_ptr() as usize;
+    }
+
     /// One past the highest slot the table cannot release: the last live
     /// cell or retired slot (0 for an empty heap). The table may be cut
     /// back to it ([`Heap::shrink_table`]).

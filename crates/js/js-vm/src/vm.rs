@@ -819,6 +819,15 @@ impl Vm {
         r
     }
 
+    /// Makes room for `cells` cells in the heap's slot table at once (see
+    /// [`oxide_js_gc::Heap::reserve`]): for embedders about to allocate
+    /// many cells, such as the setup of a window realm (about 12 000
+    /// cells), whose table would otherwise be reallocated and copied a
+    /// dozen times on the way.
+    pub fn reserve_cells(&mut self, cells: usize) {
+        self.heap.reserve(cells);
+    }
+
     pub(crate) fn alloc_env(&mut self, env: Env) -> EnvRef {
         let h = self.heap.alloc(Cell::Env(env));
         if self.gc_counters.is_some() {

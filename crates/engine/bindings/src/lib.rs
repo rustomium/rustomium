@@ -102,6 +102,11 @@ pub fn install_worker(vm: &mut Vm, dom: Dom, url: &str) -> Rc<Env> {
     install_with(vm, dom, url, workers::scope::setup_worker_realm)
 }
 
+/// Cells reserved in a new runtime's heap before its first realm is set up
+/// (see [`Vm::reserve_cells`]); the heap never cuts its table below 16 Ki
+/// slots either.
+const REALM_CELLS: usize = 16 * 1024;
+
 fn install_with(
     vm: &mut Vm,
     dom: Dom,
@@ -113,6 +118,9 @@ fn install_with(
     // bindings do in Chrome (pages and bot-protection scripts check
     // `Function.prototype.toString` of platform functions).
     vm.builtin_script_prefix = Some(Rc::from("rustomium:"));
+    // A window realm takes about 14 000 cells (live and garbage) to set up:
+    // a table of that size at once, not grown a quarter at a time.
+    vm.reserve_cells(REALM_CELLS);
     let env = Rc::new(Env {
         dom: std::cell::RefCell::new(dom),
         document: std::cell::Cell::new(None),
