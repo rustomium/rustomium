@@ -5600,6 +5600,14 @@ impl Kids {
             }
         }
     }
+
+    /// Whether there is no child left.
+    fn is_empty(&self) -> bool {
+        match self {
+            Kids::Siblings(next) => next.is_none(),
+            Kids::List(list, i) => *i >= list.len(),
+        }
+    }
 }
 
 impl<'a> Resolver<'a, '_> {
@@ -5752,6 +5760,9 @@ impl<'a> Resolver<'a, '_> {
             ),
         };
         let mut ctx_root = ctx_root;
+        // (Every push below is popped: checked at the end.)
+        #[cfg(debug_assertions)]
+        let filter_before = self.filter.counts().to_vec();
         // Displays of the ancestors, outermost first (blockification looks
         // through `display: contents`).
         let mut displays: Vec<Display> = ancestors
@@ -5814,7 +5825,10 @@ impl<'a> Resolver<'a, '_> {
                     let Some(c) = kids.next(dom) else {
                         let (element, ..) = stack.pop().expect("non-empty");
                         displays.pop();
-                        if let Some(e) = dom.element(element) {
+                        // (Pushed when it had children: see below.)
+                        if let Some(e) = dom.element(element)
+                            && !Kids::of(dom, element).is_empty()
+                        {
                             self.filter.pop(e);
                         }
                         if self.containers.last().is_some_and(|c| c.element == element) {
@@ -5846,12 +5860,17 @@ impl<'a> Resolver<'a, '_> {
                     };
                     let (style, custom) = (s.primary.clone(), c.clone());
                     if descends(child, &style) {
-                        if let Some(e) = dom.element(child) {
+                        let kids = Kids::of(dom, child);
+                        // (The filter holds the ancestors of the elements
+                        // matched: one without children is not pushed.)
+                        if let Some(e) = dom.element(child)
+                            && !kids.is_empty()
+                        {
                             self.filter.push(e);
                         }
                         displays.push(style.display);
                         self.enter_container(child, &style);
-                        stack.push((child, style, custom, Kids::of(dom, child), Visit::Through));
+                        stack.push((child, style, custom, kids, Visit::Through));
                     }
                     continue;
                 } else {
@@ -6002,7 +6021,10 @@ impl<'a> Resolver<'a, '_> {
                 }
             }
             if descends(child, &styles.primary) {
-                if let Some(e) = dom.element(child) {
+                let children = Kids::of(dom, child);
+                if let Some(e) = dom.element(child)
+                    && !children.is_empty()
+                {
                     self.filter.push(e);
                 }
                 displays.push(styles.primary.display);
@@ -6043,7 +6065,7 @@ impl<'a> Resolver<'a, '_> {
                     child,
                     styles.primary.clone(),
                     custom.clone(),
-                    Kids::of(dom, child),
+                    children,
                     kids,
                 ));
                 self.enter_container(child, &styles.primary);
@@ -6061,6 +6083,11 @@ impl<'a> Resolver<'a, '_> {
                 self.filter.pop(e);
             }
         }
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            self.filter.counts().contains(&u8::MAX) || self.filter.counts() == filter_before,
+            "the ancestor filter's pushes and pops do not balance"
+        );
     }
 
     /// Whether block `b` declares `content`, or animations or transitions

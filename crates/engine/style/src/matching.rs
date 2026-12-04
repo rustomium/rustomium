@@ -1240,47 +1240,51 @@ impl AncestorFilter {
         ]
     }
 
-    fn element_hashes(e: &ElementData, out: &mut Vec<u32>) {
-        out.push(filter_hash(b't', &e.local_name));
+    fn element_hashes(e: &ElementData, mut out: impl FnMut(u32)) {
+        out(filter_hash(b't', &e.local_name));
         if let Some(id) = e.attribute_ns(None, "id") {
-            out.push(filter_hash(b'#', id));
+            out(filter_hash(b'#', id));
         }
         if let Some(class) = e.attribute_ns(None, "class") {
             for c in class.split(is_ascii_ws).filter(|c| !c.is_empty()) {
-                out.push(filter_hash(b'.', c));
+                out(filter_hash(b'.', c));
             }
         }
         // Attribute names: ancestor compounds such as UA's
         // `table[rules=none i] > tbody > tr > td` are rejected without
         // walking up when no ancestor has the attribute.
         for a in &e.attributes {
-            out.push(filter_hash(b'[', &a.local_name));
+            out(filter_hash(b'[', &a.local_name));
         }
     }
 
     /// Adds an element (when descending into its children).
     pub fn push(&mut self, e: &ElementData) {
-        let mut hs = Vec::new();
-        Self::element_hashes(e, &mut hs);
-        for h in hs {
+        let counts = &mut self.counts;
+        Self::element_hashes(e, |h| {
             for s in Self::slots(h) {
-                self.counts[s] = self.counts[s].saturating_add(1);
+                counts[s] = counts[s].saturating_add(1);
             }
-        }
+        });
     }
 
     /// Removes an element previously pushed.
     pub fn pop(&mut self, e: &ElementData) {
-        let mut hs = Vec::new();
-        Self::element_hashes(e, &mut hs);
-        for h in hs {
+        let counts = &mut self.counts;
+        Self::element_hashes(e, |h| {
             for s in Self::slots(h) {
                 // Saturated counters stay (never cause false negatives).
-                if self.counts[s] != u8::MAX {
-                    self.counts[s] = self.counts[s].saturating_sub(1);
+                if counts[s] != u8::MAX {
+                    counts[s] = counts[s].saturating_sub(1);
                 }
             }
-        }
+        });
+    }
+
+    /// The counters (for checks that pushes and pops balance).
+    #[cfg(debug_assertions)]
+    pub(crate) fn counts(&self) -> &[u8] {
+        &self.counts
     }
 
     /// Whether `h` may be present.
