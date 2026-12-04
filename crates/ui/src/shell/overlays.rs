@@ -1225,6 +1225,7 @@ impl BrowserShell {
             self.overlays.password_bubble,
             self.overlays.prompt.bubble(),
             self.field_menu.menu.surface(),
+            self.autocomplete.bubble(),
         ];
         if let Some(open) = self.overlays.open {
             bubbles.push(self.overlays.bubble_of(open));

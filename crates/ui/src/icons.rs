@@ -59,6 +59,8 @@ pub enum Icon {
     Camera,
     /// A microphone (the tab uses the microphone).
     Microphone,
+    /// A clock (history suggestions).
+    History,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -392,6 +394,17 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
             line(&mut path, rect, &[(10.0, 13.5), (10.0, 17.0)]);
             list.stroke(Shape::Path(path), red, StrokeStyle::round(1.4 * s));
             let _ = color;
+        }
+        Icon::History => {
+            let (cx, cy) = p(rect, 10.0, 10.0);
+            let w = StrokeStyle::round(1.5 * s);
+            list.stroke(
+                Shape::Path(Path::circle(Point::new(cx, cy), 7.0 * s)),
+                color,
+                w.clone(),
+            );
+            line(&mut path, rect, &[(10.0, 5.8), (10.0, 10.0), (13.0, 12.0)]);
+            list.stroke(Shape::Path(path), color, w);
         }
         Icon::Lock => {
             line(

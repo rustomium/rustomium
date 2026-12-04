@@ -36,10 +36,10 @@ pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{
     AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
-    Favicon, FieldMenuAction, MenuCommand, PagePromptView, PasswordPromptCommand,
-    PasswordPromptView, PromptAnswer, PromptButton, PromptField, ResizeEdge, ScreenshotOptions,
-    ShellAccessTree, ShellCommand, ShellOptions, TabAudio, TabInfo, WindowRegion,
-    render_screenshot, render_shell,
+    Favicon, FieldMenuAction, MAX_SUGGESTIONS, MenuCommand, OMNIBOX_DEBOUNCE, OmniboxQuery,
+    OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
+    PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellAccessTree, ShellCommand,
+    ShellOptions, SuggestionKind, TabAudio, TabInfo, WindowRegion, render_screenshot, render_shell,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;

@@ -19,6 +19,7 @@ mod headless;
 mod history;
 mod media;
 mod native_crash;
+mod omnibox;
 mod page_requests;
 mod passwords;
 mod process;

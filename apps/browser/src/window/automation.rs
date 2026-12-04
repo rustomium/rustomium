@@ -13,7 +13,8 @@
 //! - `state`: windows, tabs (title, URL, loading, renderer pid, crashes,
 //!   rectangle, hovered link, audio indicator and its speaker button),
 //!   frames presented, scale, sizes, the audio service's counters (JSON)
-//! - `move <x> <y>`, `click <x> <y>`, `wheel <x> <y> <dy>`
+//! - `move <x> <y>`, `click <x> <y>`, `rclick <x> <y>` (right button),
+//!   `wheel <x> <y> <dy>`
 //! - `key <spec>`: e.g. `ctrl+t`, `ctrl+shift+tab`, `alt+arrowleft`, `enter`
 //! - `type <text>`: one key press per character
 //! - `prompt`: the page request prompt shown in the first window (title,
@@ -56,6 +57,7 @@ enum Command {
     State,
     Move(f32, f32),
     Click(f32, f32),
+    RightClick(f32, f32),
     Wheel(f32, f32, f32),
     Key(KeyEvent),
     Type(String),
@@ -199,23 +201,16 @@ impl App {
             Command::Move(x, y) => {
                 self.input(event_loop, InputEvent::PointerMove(pt(x, y)));
             }
-            Command::Click(x, y) => {
+            Command::Click(x, y) | Command::RightClick(x, y) => {
                 let pos = pt(x, y);
+                let button = if matches!(command, Command::RightClick(..)) {
+                    PointerButton::Secondary
+                } else {
+                    primary
+                };
                 self.input(event_loop, InputEvent::PointerMove(pos));
-                self.input(
-                    event_loop,
-                    InputEvent::PointerDown {
-                        pos,
-                        button: primary,
-                    },
-                );
-                self.input(
-                    event_loop,
-                    InputEvent::PointerUp {
-                        pos,
-                        button: primary,
-                    },
-                );
+                self.input(event_loop, InputEvent::PointerDown { pos, button });
+                self.input(event_loop, InputEvent::PointerUp { pos, button });
             }
             Command::Wheel(x, y, dy) => {
                 let pos = pt(x, y);
@@ -456,6 +451,10 @@ fn parse(line: &str) -> Result<Command, String> {
             let v = nums(2)?;
             Command::Click(v[0], v[1])
         }
+        "rclick" => {
+            let v = nums(2)?;
+            Command::RightClick(v[0], v[1])
+        }
         "wheel" => {
             let v = nums(3)?;
             Command::Wheel(v[0], v[1], v[2])
@@ -524,6 +523,8 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
         "f3" => Some(NamedKey::F3),
         "f5" => Some(NamedKey::F5),
         "f6" => Some(NamedKey::F6),
+        "f10" => Some(NamedKey::F10),
+        "contextmenu" => Some(NamedKey::ContextMenu),
         "f11" => Some(NamedKey::F11),
         "f12" => Some(NamedKey::F12),
         _ => None,
@@ -544,6 +545,7 @@ mod tests {
     fn parses_commands() {
         assert_eq!(parse("state"), Ok(Command::State));
         assert_eq!(parse("click 10 20.5"), Ok(Command::Click(10.0, 20.5)));
+        assert_eq!(parse("rclick 1 2"), Ok(Command::RightClick(1.0, 2.0)));
         assert_eq!(
             parse("wheel 1 2 -300"),
             Ok(Command::Wheel(1.0, 2.0, -300.0))

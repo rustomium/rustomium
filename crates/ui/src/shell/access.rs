@@ -81,14 +81,17 @@ impl BrowserShell {
             .ui
             .widget::<TextField>(self.omnibox)
             .is_some_and(|f| f.trailing_active);
+        let dropdown = self.omnibox_dropdown_open();
+        let suggestions = self.autocomplete.bubble();
         let ui = &mut self.ui;
         ui.set_semantics(self.omnibox, {
             let mut s = Semantics::new(Role::EditableComboBox).label("Address and search bar");
-            s.expanded = Some(false);
+            s.expanded = Some(dropdown);
             s.shortcut = Some("Ctrl+L".into());
             s.description = bookmarked.then(|| "Bookmarked".to_owned());
             Some(s)
         });
+        ui.set_semantics(suggestions, named(Role::ListBox, "Suggestions"));
         if let Some(profile) = self.profile {
             ui.set_semantics(profile, named(Role::Button, "Profile"));
         }
@@ -150,7 +153,17 @@ impl BrowserShell {
     /// The shell's accessibility nodes (bounds in logical px).
     pub fn accessibility_tree(&mut self) -> ShellAccessTree {
         self.refresh_semantics();
-        let (top, nodes) = self.ui.accessibility_nodes();
+        let (top, mut nodes) = self.ui.accessibility_nodes();
+        // The omnibox points at its selected suggestion.
+        if let Some(row) = self.dropdown_active_row() {
+            let omnibox = self.ui.access_id(self.omnibox);
+            let row = self.ui.access_id(row);
+            let list = self.ui.access_id(self.autocomplete.bubble());
+            if let Some((_, n)) = nodes.iter_mut().find(|(id, _)| *id == omnibox) {
+                n.set_active_descendant(row);
+                n.set_controls(vec![list]);
+            }
+        }
         // An open menu's highlighted entry has the focus for assistive
         // technologies (the keyboard focus stays in the field).
         let focus = self

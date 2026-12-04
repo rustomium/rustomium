@@ -993,6 +993,7 @@ impl App {
             // The tab's camera/microphone indicator: stop its capture (the
             // tracks end at the next poll).
             ShellCommand::StopTabCapture { tab } => crate::capture::stop_tab(tab),
+            ShellCommand::DeleteHistoryUrl(url) => crate::profile::delete_history_url(&url),
         }
     }
 
@@ -1493,6 +1494,8 @@ impl ApplicationHandler<WakeUp> for App {
         }
         for state in &mut self.windows {
             state.shell.set_time(now);
+            // Omnibox suggestions, once the user paused typing.
+            crate::omnibox::answer(&mut state.shell, &self.options.search_template);
             if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }

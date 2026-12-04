@@ -287,3 +287,65 @@ fn shell_field_menu_light() {
 fn shell_field_menu_dark() {
     field_menu_golden(Theme::dark(), "shell-field-menu-dark");
 }
+
+fn dropdown_golden(theme: Theme, name: &str) {
+    use rustomium_ui::{OMNIBOX_DEBOUNCE, OmniboxSuggestion, SuggestionKind};
+    // The omnibox dropdown: "ex" completed inline to example.com, the
+    // search row and history rows, matches in bold.
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme,
+        custom_frame: true,
+        fonts: FontContext::bundled_only(),
+    });
+    shell.set_size(rustomium_gfx::Size::new(900.0, 360.0));
+    shell.paint();
+    shell.focus_omnibox();
+    for c in "ex".chars() {
+        shell.handle_input(&InputEvent::Key(KeyEvent::character(
+            &c.to_string(),
+            Modifiers::default(),
+        )));
+    }
+    shell.set_time(1.0 + OMNIBOX_DEBOUNCE);
+    let q = shell.take_omnibox_query().expect("query");
+    let history = |title: &str, shown: &str| OmniboxSuggestion {
+        kind: SuggestionKind::History,
+        title: title.into(),
+        detail: shown.into(),
+        url: format!("https://{shown}"),
+        fill: shown.into(),
+    };
+    shell.set_omnibox_suggestions(
+        q.id,
+        vec![
+            history("Example Domain", "example.com"),
+            OmniboxSuggestion {
+                kind: SuggestionKind::Search,
+                title: "ex".into(),
+                detail: "Search with DuckDuckGo".into(),
+                url: "https://duckduckgo.com/?q=ex".into(),
+                fill: "ex".into(),
+            },
+            history("Expressions guide", "docs.example.org/guide/expressions"),
+            history("Next steps", "blog.rust.example/next"),
+        ],
+        Some("ample.com".into()),
+    );
+    assert!(shell.omnibox_dropdown_open());
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 360,
+        ..ScreenshotOptions::default()
+    };
+    check(name, &render_shell(&mut shell, &options));
+}
+
+#[test]
+fn shell_omnibox_dropdown_light() {
+    dropdown_golden(Theme::light(), "shell-omnibox-dropdown-light");
+}
+
+#[test]
+fn shell_omnibox_dropdown_dark() {
+    dropdown_golden(Theme::dark(), "shell-omnibox-dropdown-dark");
+}

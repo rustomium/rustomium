@@ -23,12 +23,16 @@ use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 mod access;
 mod drag;
 mod edit_menu;
+mod omnibox;
 mod overlays;
 mod prompt;
 
 pub use access::ShellAccessTree;
 pub use drag::DetachedTab;
 pub use edit_menu::FieldMenuAction;
+pub use omnibox::{
+    MAX_SUGGESTIONS, OMNIBOX_DEBOUNCE, OmniboxQuery, OmniboxSuggestion, SuggestionKind,
+};
 pub use overlays::{
     AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
     MenuCommand, PasswordPromptCommand, PasswordPromptView, TextButton,
@@ -203,6 +207,9 @@ pub enum ShellCommand {
         /// The tab.
         tab: u64,
     },
+    /// Shift+Delete on a history row of the omnibox dropdown: remove the
+    /// URL from the history.
+    DeleteHistoryUrl(String),
 }
 
 /// What a tab's speaker shows (UI-002).
@@ -527,6 +534,8 @@ pub struct BrowserShell {
     overlays: overlays::Overlays,
     /// The context menu of the text fields.
     field_menu: edit_menu::FieldMenu,
+    /// The omnibox dropdown and inline completion.
+    autocomplete: omnibox::Autocomplete,
 }
 
 /// Widgets and state of the find bar (UI-046).
@@ -700,6 +709,7 @@ impl BrowserShell {
         let content = ui.add(root, ContentView::default(), Style::column());
         let drag = drag::DragState::new(&mut ui, strip);
         let overlays = overlays::Overlays::new(&mut ui, toolbar, content, m.button_size);
+        let autocomplete = omnibox::Autocomplete::new(&mut ui, content);
         let field_menu =
             edit_menu::FieldMenu::new(crate::widgets::ContextMenu::new(&mut ui, content, "Edit"));
 
@@ -749,6 +759,7 @@ impl BrowserShell {
             drag,
             overlays,
             field_menu,
+            autocomplete,
         };
         shell.rebuild_tabs();
         shell.sync_omnibox();
@@ -867,6 +878,9 @@ impl BrowserShell {
         if self.drag_animating(now) {
             want(now + 1.0 / 120.0);
         }
+        if let Some(due) = self.omnibox_due() {
+            want(due);
+        }
         next
     }
 
@@ -879,6 +893,7 @@ impl BrowserShell {
     pub fn paint(&mut self) -> DisplayList {
         self.apply_drag_offsets();
         self.position_overlays();
+        self.position_dropdown();
         self.field_menu.menu.position(&mut self.ui);
         self.ui.paint()
     }
@@ -946,8 +961,18 @@ impl BrowserShell {
             self.ui.request_redraw();
             return;
         }
+        let dropdown = match event {
+            InputEvent::Key(key) => self.omnibox_key(key),
+            _ => self.omnibox_pointer(event),
+        };
+        if dropdown {
+            self.ui.request_redraw();
+            self.sync_dropdown();
+            return;
+        }
         self.dispatch_input(event);
         self.sync_field_menu();
+        self.sync_dropdown();
     }
 
     fn dispatch_input(&mut self, event: &InputEvent) {
@@ -1714,6 +1739,7 @@ impl BrowserShell {
                     self.find_query_changed(text);
                 }
                 ActionKind::TextChanged(text) if source == self.omnibox => {
+                    self.omnibox_edited(&text);
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.omnibox = text;
                     }
@@ -1942,6 +1968,7 @@ impl BrowserShell {
 
     fn sync_omnibox(&mut self) {
         self.close_field_menu();
+        self.close_omnibox_dropdown();
         let Some(text) = self.tabs.get(self.active).map(|t| t.omnibox.clone()) else {
             return;
         };

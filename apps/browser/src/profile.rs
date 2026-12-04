@@ -401,6 +401,27 @@ pub(crate) fn record_visit(url: &str, title: &str) {
     }
 }
 
+/// The omnibox's history matches for `input` (none in private sessions).
+pub(crate) fn omnibox_matches(
+    input: &str,
+    limit: usize,
+) -> rustomium_features::history::OmniboxMatches {
+    data()
+        .and_then(|d| {
+            lock(&d.history)
+                .omnibox_matches(input, d.profile.is_private(), now(), limit)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+/// Removes `url` from the history (Shift+Delete in the omnibox dropdown).
+pub(crate) fn delete_history_url(url: &str) {
+    if let Some(d) = data() {
+        let _ = lock(&d.history).delete_url(url);
+    }
+}
+
 /// Updates a page title in the history.
 pub(crate) fn set_title(url: &str, title: &str) {
     if let Some(d) = data() {
