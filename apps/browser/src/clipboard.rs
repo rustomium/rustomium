@@ -1,7 +1,7 @@
-//! The system clipboard (through `arboard`), for page copy / cut / paste
-//! and `navigator.clipboard`. Renderers never touch the clipboard: they
-//! ask the browser process, which validates sizes and only lets the
-//! focused, active tab read.
+//! The system clipboard (through `arboard`), for page copy / cut / paste,
+//! `navigator.clipboard` and the browser's own text fields. Renderers
+//! never touch the clipboard: they ask the browser process, which
+//! validates sizes and only lets the focused, active tab read.
 //!
 //! The clipboard is opened lazily on first use; failures (no display,
 //! another process holding the clipboard) are logged and ignored.
@@ -63,5 +63,17 @@ impl SystemClipboard {
     pub(crate) fn read_html(&mut self) -> Option<String> {
         let html = self.get()?.get().html().ok()?;
         (html.len() <= MAX_CLIPBOARD_LEN).then_some(html)
+    }
+}
+
+/// Browser text fields (the omnibox, the find bar) copy and paste through
+/// the system clipboard.
+impl rustomium_ui::Clipboard for SystemClipboard {
+    fn read_text(&mut self) -> Option<String> {
+        SystemClipboard::read_text(self)
+    }
+
+    fn write_text(&mut self, text: &str) {
+        self.write(text, None);
     }
 }

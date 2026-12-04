@@ -2,7 +2,7 @@
 
 mod text_field;
 
-pub use text_field::TextField;
+pub use text_field::{EditCommand, TextField};
 
 use rustomium_gfx::{Color, CornerRadii, Point, Rect, Shape, Size};
 use rustomium_text::{FontWeight, ShapedText};

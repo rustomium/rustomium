@@ -270,6 +270,8 @@ pub enum WidgetEvent {
     },
     /// The widget lost focus.
     FocusLost,
+    /// An editing command for a text field (context menu).
+    Edit(crate::widgets::EditCommand),
 }
 
 /// What a widget reports to the application.
@@ -443,6 +445,8 @@ pub struct EventCx<'a> {
     pub time: f64,
     pub(crate) id: WidgetId,
     pub(crate) actions: &'a mut Vec<Action>,
+    /// The clipboard (copy, cut, paste).
+    pub clipboard: &'a mut dyn crate::clipboard::Clipboard,
     pub(crate) redraw: bool,
 }
 

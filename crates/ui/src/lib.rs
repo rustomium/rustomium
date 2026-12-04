@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod access;
+pub mod clipboard;
 mod content;
 mod event;
 pub mod icons;
@@ -30,6 +31,7 @@ pub mod widgets;
 
 pub use access::UI_NODE_BASE;
 pub use accesskit;
+pub use clipboard::{Clipboard, MemoryClipboard};
 pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{

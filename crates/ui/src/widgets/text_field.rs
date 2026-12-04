@@ -1,8 +1,11 @@
-//! Single-line editable text field (used for the omnibox).
+//! Single-line editable text field (used for the omnibox): caret,
+//! selection, keyboard editing, clipboard (Ctrl+C/X/V, Ctrl+A) and undo
+//! (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z).
 
 use rustomium_gfx::{CornerRadii, Point, Rect, Shape, Size};
 use rustomium_text::{FontWeight, ShapedText, segment};
 
+use crate::clipboard::{Clipboard, sanitize_single_line};
 use crate::event::{CursorKind, Key, NamedKey, PointerButton};
 use crate::icons::{Icon, draw_icon};
 use crate::impl_as_any;
@@ -12,6 +15,43 @@ use crate::widgets::baseline_in;
 const BLINK_HALF_PERIOD: f64 = 0.53;
 /// What a password field shows for each character.
 const BULLET: char = '\u{2022}';
+/// Most undo steps kept.
+const UNDO_LIMIT: usize = 100;
+
+/// An editing command (keyboard shortcuts, context menus).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditCommand {
+    /// Undo the last edit.
+    Undo,
+    /// Redo the last undone edit.
+    Redo,
+    /// Copy the selection and delete it.
+    Cut,
+    /// Copy the selection.
+    Copy,
+    /// Replace the selection with the clipboard text (cleaned for one line).
+    Paste,
+    /// Delete the selection.
+    Delete,
+    /// Select the whole text.
+    SelectAll,
+}
+
+/// The state an undo step restores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Snapshot {
+    text: String,
+    caret: usize,
+    anchor: usize,
+}
+
+/// Kinds of edits; consecutive typing (or deleting) is one undo step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Typing,
+    Deleting,
+    Other,
+}
 
 /// A single-line text field with caret, selection and keyboard editing.
 #[derive(Debug, Clone)]
@@ -38,6 +78,11 @@ pub struct TextField {
     dragging: bool,
     focus_click: bool,
     activity: f64,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The kind of the last edit, while further edits of that kind join
+    /// its undo step.
+    coalesce: Option<EditKind>,
 }
 
 impl TextField {
@@ -59,6 +104,9 @@ impl TextField {
             dragging: false,
             focus_click: false,
             activity: 0.0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            coalesce: None,
         }
     }
 
@@ -123,13 +171,166 @@ impl TextField {
     }
 
     /// Replaces the text (caret to the end, no selection) and makes it the
-    /// value restored by Escape.
+    /// value restored by Escape; forgets the undo history.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
         self.committed = self.text.clone();
         self.caret = self.text.len();
         self.anchor = self.caret;
         self.scroll = 0.0;
+        self.undo.clear();
+        self.redo.clear();
+        self.coalesce = None;
+    }
+
+    /// Shows `text` with the selection `anchor..caret` (clamped) without
+    /// making it an edit: the undo history and the value restored by
+    /// Escape stay (the omnibox's inline completion and suggestion
+    /// previews).
+    pub fn set_edit_text(&mut self, text: impl Into<String>, anchor: usize, caret: usize) {
+        self.text = text.into();
+        self.anchor = self.clamp(anchor);
+        self.caret = self.clamp(caret);
+        self.coalesce = None;
+    }
+
+    /// The value Escape restores (the last submitted or set text).
+    pub fn committed(&self) -> &str {
+        &self.committed
+    }
+
+    /// Whether some text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+
+    /// The selected text, if any.
+    pub fn selected_text(&self) -> Option<&str> {
+        let sel = self.selection();
+        (!sel.is_empty()).then(|| &self.text[sel])
+    }
+
+    /// Whether there is an edit to undo.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is an undone edit to redo.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Whether `command` would do something now (`clipboard_has_text`:
+    /// the clipboard holds text, for Paste). Copy and Cut are never
+    /// available in a password field.
+    pub fn can(&self, command: EditCommand, clipboard_has_text: bool) -> bool {
+        match command {
+            EditCommand::Undo => self.can_undo(),
+            EditCommand::Redo => self.can_redo(),
+            EditCommand::Cut | EditCommand::Copy => self.has_selection() && !self.secret,
+            EditCommand::Delete => self.has_selection(),
+            EditCommand::Paste => clipboard_has_text,
+            EditCommand::SelectAll => {
+                !self.text.is_empty() && self.selection() != (0..self.text.len())
+            }
+        }
+    }
+
+    /// Performs `command`; returns whether the text changed.
+    pub fn apply(&mut self, command: EditCommand, clipboard: &mut dyn Clipboard) -> bool {
+        let before = self.text.clone();
+        match command {
+            EditCommand::Undo => {
+                self.undo_step();
+            }
+            EditCommand::Redo => {
+                self.redo_step();
+            }
+            EditCommand::Copy => {
+                if let Some(t) = self.selected_text().filter(|_| !self.secret) {
+                    clipboard.write_text(t);
+                }
+            }
+            EditCommand::Cut => {
+                if let Some(t) = self.selected_text().filter(|_| !self.secret) {
+                    clipboard.write_text(t);
+                    self.edit(EditKind::Other, "");
+                }
+            }
+            EditCommand::Paste => {
+                if let Some(text) = clipboard.read_text() {
+                    self.paste(&text);
+                }
+            }
+            EditCommand::Delete => {
+                if self.has_selection() {
+                    self.edit(EditKind::Other, "");
+                }
+            }
+            EditCommand::SelectAll => self.select_all(),
+        }
+        self.text != before
+    }
+
+    /// Pastes `text` (cleaned for one line: see
+    /// [`sanitize_single_line`]) over the selection, as one undo step.
+    pub fn paste(&mut self, text: &str) {
+        let clean = sanitize_single_line(text);
+        if clean.is_empty() && !self.has_selection() {
+            return;
+        }
+        self.edit(EditKind::Other, &clean);
+    }
+
+    /// Replaces the selection with `with`, recording an undo step (joined
+    /// to the previous one for consecutive typing or deleting).
+    fn edit(&mut self, kind: EditKind, with: &str) {
+        if kind == EditKind::Other || self.coalesce != Some(kind) {
+            self.undo.push(Snapshot {
+                text: self.text.clone(),
+                caret: self.caret,
+                anchor: self.anchor,
+            });
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.replace_selection(with);
+        self.coalesce = (kind != EditKind::Other).then_some(kind);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            caret: self.caret,
+            anchor: self.anchor,
+        }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.text = s.text;
+        self.anchor = self.clamp(s.anchor);
+        self.caret = self.clamp(s.caret);
+        self.coalesce = None;
+    }
+
+    fn undo_step(&mut self) -> bool {
+        let Some(s) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(self.snapshot());
+        self.restore(s);
+        true
+    }
+
+    fn redo_step(&mut self) -> bool {
+        let Some(s) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(self.snapshot());
+        self.restore(s);
+        true
     }
 
     /// Selected byte range (may be empty).
@@ -198,6 +399,7 @@ impl TextField {
     }
 
     fn move_caret(&mut self, to: usize, extend: bool) {
+        self.coalesce = None;
         self.caret = self.clamp(to);
         if !extend {
             self.anchor = self.caret;
@@ -255,7 +457,9 @@ impl TextField {
                     };
                     self.anchor = from;
                 }
-                self.replace_selection("");
+                if self.has_selection() {
+                    self.edit(EditKind::Deleting, "");
+                }
             }
             Key::Named(NamedKey::Delete) => {
                 if sel.is_empty() {
@@ -266,7 +470,9 @@ impl TextField {
                     };
                     self.anchor = to;
                 }
-                self.replace_selection("");
+                if self.has_selection() {
+                    self.edit(EditKind::Deleting, "");
+                }
             }
             Key::Named(NamedKey::Enter) => {
                 self.committed = self.text.clone();
@@ -276,12 +482,33 @@ impl TextField {
                 if self.text == self.committed {
                     return false;
                 }
+                let before = self.snapshot();
+                self.undo.push(before);
+                self.redo.clear();
+                self.coalesce = None;
                 self.text = self.committed.clone();
                 self.select_all();
                 cx.emit(ActionKind::Cancel);
                 cx.emit(ActionKind::TextChanged(self.text.clone()));
             }
-            Key::Character(_) if mods.command() && key.is_char('a') => self.select_all(),
+            Key::Character(_) if mods.command() && !mods.alt => {
+                let command = if key.is_char('a') && !mods.shift {
+                    EditCommand::SelectAll
+                } else if key.is_char('c') && !mods.shift {
+                    EditCommand::Copy
+                } else if key.is_char('x') && !mods.shift {
+                    EditCommand::Cut
+                } else if key.is_char('v') && !mods.shift {
+                    EditCommand::Paste
+                } else if key.is_char('z') && !mods.shift {
+                    EditCommand::Undo
+                } else if key.is_char('z') || key.is_char('y') && !mods.shift {
+                    EditCommand::Redo
+                } else {
+                    return false;
+                };
+                self.apply(command, cx.clipboard);
+            }
             Key::Character(_) | Key::Named(NamedKey::Space) => {
                 if mods.ctrl || mods.meta || mods.alt && cfg!(not(target_os = "macos")) {
                     return false;
@@ -296,7 +523,7 @@ impl TextField {
                 if text.is_empty() {
                     return false;
                 }
-                self.replace_selection(&text);
+                self.edit(EditKind::Typing, &text);
             }
             _ => return false,
         }
@@ -480,8 +707,17 @@ impl Widget for TextField {
                 true
             }
             WidgetEvent::Key(key) => self.handle_key(cx, key),
+            WidgetEvent::Edit(command) => {
+                let changed = self.apply(*command, cx.clipboard);
+                self.activity = cx.time;
+                if changed {
+                    cx.emit(ActionKind::TextChanged(self.text.clone()));
+                }
+                cx.request_redraw();
+                true
+            }
             WidgetEvent::Text(text) => {
-                self.replace_selection(text);
+                self.edit(EditKind::Typing, text);
                 self.activity = cx.time;
                 cx.emit(ActionKind::TextChanged(self.text.clone()));
                 true

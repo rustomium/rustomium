@@ -286,6 +286,10 @@ impl App {
             custom_frame: self.options.custom_frame,
             fonts: FontContext::with_system_fonts(),
         });
+        // The omnibox and the other browser fields use the system clipboard.
+        shell
+            .ui()
+            .set_clipboard(Box::new(SystemClipboard::default()));
         let scale = window.scale_factor();
         shell.set_size(Size::new(
             (f64::from(size.width) / scale) as f32,

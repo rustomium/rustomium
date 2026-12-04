@@ -6,6 +6,7 @@ use std::fmt;
 use rustomium_gfx::{DisplayList, Point, Rect, Shape, Size};
 use rustomium_text::FontContext;
 
+use crate::clipboard::{Clipboard, MemoryClipboard};
 use crate::event::{CursorKind, InputEvent, Key, Modifiers, NamedKey, PointerButton};
 use crate::theme::Theme;
 use crate::widget::{
@@ -52,6 +53,8 @@ pub struct Ui {
     needs_layout: bool,
     needs_redraw: bool,
     time: f64,
+    /// Where text fields copy to and paste from.
+    clipboard: Box<dyn Clipboard>,
 }
 
 impl fmt::Debug for Ui {
@@ -90,6 +93,7 @@ impl Ui {
             needs_layout: true,
             needs_redraw: true,
             time: 0.0,
+            clipboard: Box::new(MemoryClipboard::default()),
         };
         ui.root = ui.alloc(Node {
             widget: Box::new(Panel::new()),
@@ -701,6 +705,24 @@ impl Ui {
 
     // ----------------------------------------------------------------- focus
 
+    /// Installs the clipboard text fields use (the system clipboard).
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.clipboard = clipboard;
+    }
+
+    /// The clipboard.
+    pub fn clipboard(&mut self) -> &mut dyn Clipboard {
+        &mut *self.clipboard
+    }
+
+    /// Delivers `event` to widget `id` (as if it had happened to it, e.g.
+    /// a key routed by the application); returns whether it was handled.
+    pub fn send_event(&mut self, id: WidgetId, event: &WidgetEvent) -> bool {
+        let handled = self.dispatch(id, event);
+        self.needs_redraw = true;
+        handled
+    }
+
     /// Moves keyboard focus to `id` (if focusable).
     pub fn focus(&mut self, id: WidgetId) {
         self.set_focus(Some(id), false);
@@ -793,6 +815,7 @@ impl Ui {
         let state = self.state_of(id);
         let theme = &self.theme;
         let fonts = &mut self.fonts;
+        let clipboard = &mut *self.clipboard;
         let Some(node) = self
             .slots
             .get_mut(id.index as usize)
@@ -809,6 +832,7 @@ impl Ui {
             time: self.time,
             id,
             actions: &mut self.actions,
+            clipboard,
             redraw: false,
         };
         let handled = node.widget.event(&mut cx, event);
