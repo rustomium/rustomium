@@ -900,9 +900,10 @@ extern "C" fn h_tier_up(ctx: *mut Ctx, slot: *const OptSlot, pc: u32) -> i64 {
 /// records it and invalidates the optimized code (it is recompiled later
 /// with less speculation, or never after `opt::MAX_RECOMPILES`). The
 /// compiled code then returns the pc to the interpreter.
-extern "C" fn h_deopt(_ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
+extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
     // SAFETY: only called by optimized code with its function's slot.
     let slot = unsafe { &*slot };
+    let had_code = !slot.entry.get().is_null();
     crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
     if crate::stats_enabled() {
         crate::stats_line(&format!(
@@ -926,6 +927,17 @@ extern "C" fn h_deopt(_ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
             slot.state.set(OPT_IDLE);
             slot.counter.set(slot.retry);
         }
+    }
+    if crate::jitmap::enabled() {
+        // SAFETY: compiled code passes its context block, whose JIT
+        // outlives the code; the JIT is only read (its id).
+        let jit = unsafe { (*(*ctx).jit).id };
+        crate::jitmap::line(format_args!(
+            "deopt\t{jit}\t{}\t{reason:#x}\t{}\t{}",
+            slot.func,
+            slot.invalidations.get(),
+            u8::from(had_code && slot.state.get() == OPT_DISABLED)
+        ));
     }
 }
 

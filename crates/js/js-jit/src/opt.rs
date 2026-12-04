@@ -1472,16 +1472,31 @@ fn acc_out(
 
 /// Whether the optimizing tier compiles `code` at all.
 pub(crate) fn eligible(code: &oxide_js_bytecode::code::CodeBlock) -> bool {
+    ineligible_reason(code).is_none()
+}
+
+/// Why the optimizing tier does not compile `code` (`None`: it may).
+pub(crate) fn ineligible_reason(code: &oxide_js_bytecode::code::CodeBlock) -> Option<&'static str> {
     let (lo, hi) = size_window();
-    (lo..=hi).contains(&code.insns.len())
-        && !code.is_generator
-        && !code.is_async
-        && code.insns.len() <= OPT_MAX_INSNS
-        && code.num_regs <= OPT_MAX_REGS
-        && !code
-            .consts
-            .iter()
-            .any(|c| matches!(c, Constant::EvalInfo(_)))
+    if code.is_generator {
+        Some("generator")
+    } else if code.is_async {
+        Some("async")
+    } else if code.insns.len() > OPT_MAX_INSNS {
+        Some("size")
+    } else if code.num_regs > OPT_MAX_REGS {
+        Some("regs")
+    } else if code
+        .consts
+        .iter()
+        .any(|c| matches!(c, Constant::EvalInfo(_)))
+    {
+        Some("eval")
+    } else if !(lo..=hi).contains(&code.insns.len()) {
+        Some("window")
+    } else {
+        None
+    }
 }
 
 /// `OXJS_OPT_INSNS=<min>-<max>`: only code blocks of that size are

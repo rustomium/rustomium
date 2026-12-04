@@ -1850,3 +1850,85 @@ fn int32_json_and_to_string() {
         "string {\"a\":1,\"b\":0,\"c\":[0,-2147483648,2]},1,0,0,101,-80000000,1.00,0.00,5.0e+0,1/-0/1,1,1x,1/0"
     );
 }
+
+// ------------------------------------------------- OXJS_JIT_MAP
+
+/// `OXJS_JIT_MAP` is read once per process: the test runs itself again in
+/// a child process with the variable set, then reads the child's map.
+#[test]
+fn jit_map_records_code_regions_and_reasons() {
+    const CHILD: &str = "OXJS_JIT_MAP_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let (mut vm, jit) = opt_vm(0, 0);
+        let r = eval(
+            &mut vm,
+            "function sum(n) { var s = 0; for (var i = 0; i < n; i++) s = s + i * 0.5; return s; } \
+             function grow(n) { var x = 2147483600; for (var i = 0; i < n; i++) x = x + 1; return x; } \
+             function* gen() { yield 1; yield 2; } \
+             var t = 0; for (const v of gen()) t += v; \
+             [sum(100), grow(10), grow(100), t].join()",
+        );
+        assert_eq!(r, "string 2475,2147483610,2147483700,3");
+        drop(vm);
+        drop(jit);
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("oxjs-jit-map-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefix = dir.join("m");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::jit_map_records_code_regions_and_reasons",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env("OXJS_JIT_MAP", &prefix)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "child failed: {out:?}");
+    let maps: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(maps.len(), 1, "{maps:?}");
+    let text = std::fs::read_to_string(&maps[0]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    let index_of = |name: &str| {
+        lines
+            .iter()
+            .find(|f| f[0] == "func" && f[4] == name)
+            .map(|f| (f[1], f[2]))
+            .unwrap_or_else(|| panic!("no func line for {name}:\n{text}"))
+    };
+    let has = |kind: &str, (jit, index): (&str, &str), rest: &[&str]| {
+        lines
+            .iter()
+            .any(|f| f[0] == kind && f[1] == jit && f[2] == index && f[3..].starts_with(rest))
+    };
+    let sum = index_of("sum");
+    let grow = index_of("grow");
+    let generator = index_of("gen");
+    assert!(has("code", sum, &["base"]), "{text}");
+    assert!(has("code", sum, &["opt"]), "{text}");
+    assert!(has("noopt", generator, &["generator"]), "{text}");
+    assert!(has("deopt", grow, &[]), "{text}");
+    assert!(
+        lines.iter().any(|f| f[0] == "free" && f[1] == sum.0),
+        "{text}"
+    );
+    // Regions are non-empty and disjoint.
+    let mut regions: Vec<(u64, u64)> = lines
+        .iter()
+        .filter(|f| f[0] == "code")
+        .map(|f| {
+            let start = u64::from_str_radix(f[4], 16).unwrap();
+            let len: u64 = f[5].parse().unwrap();
+            assert!(start != 0 && len > 0, "{text}");
+            (start, start + len)
+        })
+        .collect();
+    regions.sort_unstable();
+    assert!(regions.windows(2).all(|w| w[0].1 <= w[1].0), "{text}");
+}

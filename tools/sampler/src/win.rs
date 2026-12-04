@@ -47,9 +47,11 @@ struct Opts {
     command: Vec<String>,
     /// Report only threads whose name contains one of these.
     threads: Vec<String>,
+    /// `OXJS_JIT_MAP` prefix: names compiled code by tier and function.
+    jit_map: Option<String>,
 }
 
-const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--thread NAME]... [--out PREFIX] (--pid PID | -- COMMAND ARGS...)";
+const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
@@ -61,6 +63,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         pid: None,
         command: Vec::new(),
         threads: Vec::new(),
+        jit_map: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -82,6 +85,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--tree" => o.tree = true,
             "--thread" => o.threads.push(value()?),
             "--out" => o.out = value()?,
+            "--jit-map" => o.jit_map = Some(value()?),
             "--pid" => o.pid = Some(value()?.parse().map_err(|_| "bad --pid")?),
             "--" => {
                 o.command = args[i + 1..].to_vec();
@@ -726,6 +730,9 @@ pub(crate) fn main() -> ExitCode {
 
 /// The crate a symbol belongs to (`core`, `oxide_js_vm`, `ntdll.dll`...).
 fn crate_of(name: &str) -> &str {
+    if name.starts_with("[jit ") {
+        return "[jit code]";
+    }
     if let Some((m, _)) = name.split_once('!') {
         return m;
     }
@@ -754,7 +761,7 @@ fn module_of(name: &str) -> String {
 
 /// Library code that is attributed to its caller in the "owner" view.
 fn is_library(name: &str) -> bool {
-    if name == "[jit code]" {
+    if name.starts_with("[jit ") {
         return false;
     }
     let c = crate_of(name);
@@ -780,7 +787,7 @@ fn is_library(name: &str) -> bool {
 /// identifies one.
 fn subsystem(frames: &[String]) -> &'static str {
     let leaf = frames.first().map(String::as_str).unwrap_or("");
-    if leaf == "[jit code]" {
+    if leaf.starts_with("[jit ") {
         return "JS: JIT-compiled code";
     }
     // GC and compilation are recognised anywhere on the stack: their
@@ -902,6 +909,20 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
     let mut modules: HashMap<String, u64> = HashMap::new();
     let mut subsystems: HashMap<String, u64> = HashMap::new();
     let mut folded: HashMap<String, u64> = HashMap::new();
+    let mut maps: HashMap<u32, JitMap> = HashMap::new();
+    if let Some(prefix) = &opts.jit_map {
+        for &pid in procs.keys() {
+            if let Ok(text) = std::fs::read_to_string(format!("{prefix}.{pid}.map")) {
+                let m = JitMap::parse(&text);
+                eprintln!(
+                    "rustomium-sampler: {} code regions for pid {pid} ({} overlapping)",
+                    m.regions.len(),
+                    m.overlaps
+                );
+                maps.insert(pid, m);
+            }
+        }
+    }
     for ((pid, label, addrs), &n) in &stats.stacks {
         let Some(p) = procs.get(pid) else { continue };
         if !opts.threads.is_empty()
@@ -918,7 +939,13 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
             .map(|(i, &a)| {
                 // Return addresses point after the call.
                 let a = if i == 0 { a } else { a - 1 };
-                p.symbol(a, &mut cache)
+                let s = p.symbol(a, &mut cache);
+                if s == "[jit code]"
+                    && let Some(m) = maps.get(pid)
+                {
+                    return m.name(a).unwrap_or(s);
+                }
+                s
             })
             .collect();
         let leaf = &names[0];
@@ -1002,6 +1029,67 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
     std::fs::write(format!("{}.folded", opts.out), f)?;
     eprintln!("rustomium-sampler: wrote {0}.txt and {0}.folded", opts.out);
     Ok(())
+}
+
+/// Compiled code regions of one process, from an `OXJS_JIT_MAP` file (see
+/// `oxide_js_jit`'s `jitmap` module): `code` lines give the address
+/// ranges, `func` lines the names and sizes. A region freed with its JIT
+/// (`free`) may be reused by a later one; the later region wins.
+#[derive(Default)]
+struct JitMap {
+    /// (start, end, name), sorted by start.
+    regions: Vec<(u64, u64, String)>,
+    /// Regions that overlapped an earlier one.
+    overlaps: usize,
+}
+
+impl JitMap {
+    fn parse(text: &str) -> JitMap {
+        let mut funcs: HashMap<(&str, &str), (&str, &str)> = HashMap::new();
+        let mut raw: Vec<(u64, u64, String)> = Vec::new();
+        for l in text.lines() {
+            let f: Vec<&str> = l.split('\t').collect();
+            match f.as_slice() {
+                ["func", jit, index, insns, name] => {
+                    funcs.insert((jit, index), (insns, name));
+                }
+                ["code", jit, index, tier, start, bytes] => {
+                    let (Ok(start), Ok(bytes)) =
+                        (u64::from_str_radix(start, 16), bytes.parse::<u64>())
+                    else {
+                        continue;
+                    };
+                    let (insns, name) = funcs.get(&(jit, index)).copied().unwrap_or(("?", "?"));
+                    let name = if name.is_empty() { "(anonymous)" } else { name };
+                    raw.push((
+                        start,
+                        start + bytes.max(1),
+                        format!("[jit {tier}] {name} #{jit}.{index} {insns}i"),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        // Later regions replace earlier ones they overlap.
+        let mut regions: Vec<(u64, u64, String)> = Vec::new();
+        let mut overlaps = 0;
+        for r in raw {
+            let before = regions.len();
+            regions.retain(|(s, e, _)| *e <= r.0 || *s >= r.1);
+            if regions.len() != before {
+                overlaps += 1;
+            }
+            regions.push(r);
+        }
+        regions.sort_by_key(|r| r.0);
+        JitMap { regions, overlaps }
+    }
+
+    fn name(&self, addr: u64) -> Option<String> {
+        let i = self.regions.partition_point(|r| r.0 <= addr);
+        let r = self.regions.get(i.checked_sub(1)?)?;
+        (addr < r.1).then(|| r.2.clone())
+    }
 }
 
 /// `SAMPLER_DEBUG=1`: prints each module's symbol state (dbghelp).
@@ -1122,4 +1210,38 @@ fn is_wait(leaf: &str) -> bool {
             || leaf.contains("RemoveIoCompletion")
             || leaf.contains("DelayExecution")
             || leaf.contains("ReplyWaitReceive"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jit_map_names_regions_and_later_regions_win() {
+        let m = JitMap::parse(
+            "func\t1\t0\t12\tf\n\
+             func\t1\t1\t700\t\n\
+             noopt\t1\t1\tsize\n\
+             code\t1\t0\tbase\t1000\t256\n\
+             code\t1\t1\tbase\t2000\t100\n\
+             code\t1\t0\topt\t3000\t50\n\
+             free\t1\n\
+             func\t2\t0\t5\tg\n\
+             code\t2\t0\tbase\t2040\t16\n",
+        );
+        assert_eq!(m.regions.len(), 3);
+        assert_eq!(m.overlaps, 1);
+        assert_eq!(m.name(0x1000).as_deref(), Some("[jit base] f #1.0 12i"));
+        assert_eq!(m.name(0x10ff).as_deref(), Some("[jit base] f #1.0 12i"));
+        assert_eq!(m.name(0x1100), None);
+        assert_eq!(m.name(0x3010).as_deref(), Some("[jit opt] f #1.0 12i"));
+        assert_eq!(m.name(0x2045).as_deref(), Some("[jit base] g #2.0 5i"));
+        assert_eq!(m.name(0x2000), None);
+        assert_eq!(m.name(0x999), None);
+        assert_eq!(
+            subsystem(&["[jit base] f #1.0 12i".into()]),
+            "JS: JIT-compiled code"
+        );
+        assert!(!is_library("[jit opt] f #1.0 12i"));
+    }
 }

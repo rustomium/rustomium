@@ -11,12 +11,14 @@
 //!
 //! ```text
 //! rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--thread NAME]... [--out PREFIX]
-//!                   (--pid PID | -- COMMAND ARGS...)
+//!                   [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)
 //! ```
 //!
 //! Writes `PREFIX.txt` (summary: busy threads, top self and inclusive
 //! functions, self time by crate and by subsystem) and `PREFIX.folded`
-//! (folded stacks, root first, for flame graph tools).
+//! (folded stacks, root first, for flame graph tools). With `--jit-map`,
+//! addresses in compiled code are named from oxide-js's `OXJS_JIT_MAP`
+//! files (`PREFIX.<pid>.map`): `[jit base] name #jit.index Ni`.
 //!
 //! Inlined functions are attributed to the function they were inlined
 //! into. Threads are sampled only when their cycle counter advanced since

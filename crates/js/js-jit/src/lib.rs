@@ -70,6 +70,7 @@
 
 mod codegen;
 mod inline;
+mod jitmap;
 mod opt;
 mod rt;
 #[cfg(feature = "wasm")]
@@ -109,6 +110,8 @@ pub struct Jit {
 }
 
 struct Inner {
+    /// The JIT's id (`OXJS_JIT_MAP` lines).
+    jit_id: u32,
     /// The code generator and executable memory, created by the first
     /// compilation (most runtimes never compile anything); `Err` if that
     /// failed (the process may not run generated code).
@@ -458,9 +461,11 @@ impl Jit {
             return None;
         }
         let (done_tx, done_rx) = mpsc::channel();
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Some(Jit {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id,
             inner: RefCell::new(Some(Inner {
+                jit_id: id,
                 module: None,
                 ctx: cranelift_codegen::Context::new(),
                 fctx: FunctionBuilderContext::new(),
@@ -671,6 +676,22 @@ impl Inner {
         }
         let slot = &mut self.slots[index as usize];
         let opt = self.opt_threshold.is_some() && opt::eligible(code);
+        if jitmap::enabled() {
+            jitmap::line(format_args!(
+                "func\t{}\t{index}\t{}\t{}",
+                self.jit_id,
+                code.insns.len(),
+                jitmap::clean(&code.name.to_rust_string())
+            ));
+            let reason = if self.opt_threshold.is_none() {
+                Some("tier-off")
+            } else {
+                opt::ineligible_reason(code)
+            };
+            if let Some(r) = reason {
+                jitmap::line(format_args!("noopt\t{}\t{index}\t{r}", self.jit_id));
+            }
+        }
         if opt {
             // Larger functions need more heat (compile time grows faster
             // than linearly with the size), like the baseline's tier-up.
@@ -779,7 +800,9 @@ impl Inner {
             let tier = if f.fast { "base-fast" } else { "base" };
             stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
         }
-        self.funcs.push(m.module.get_finalized_function(id));
+        let entry = m.module.get_finalized_function(id);
+        jitmap::code(self.jit_id, index, "base", entry, bytes);
+        self.funcs.push(entry);
         self.ids.push(id);
         self.failed.push(false);
         self.pools.push(pool);
@@ -823,7 +846,11 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let plan = opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)?;
+        let Some(plan) = opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)
+        else {
+            jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
+            return None;
+        };
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
@@ -832,6 +859,7 @@ impl Inner {
         } else {
             plan.useful(&src)
         }) {
+            jitmap::line(format_args!("useless\t{}\t{i}", self.jit_id));
             if stats_enabled() {
                 stats_line(&format!(
                     "oxjs-jit-stats: not optimized {} ({} insns, weights {:?}, {} calls inline of {})",
@@ -900,6 +928,7 @@ impl Inner {
                 ));
             }
             if worker::submit(job).is_ok() {
+                jitmap::line(format_args!("queued\t{}\t{i}", self.jit_id));
                 let info = stats_enabled().then(|| (name.clone(), code.insns.len()));
                 self.opt_pending.insert(slot.func, (id, entries, info));
                 self.pending += 1;
@@ -937,12 +966,18 @@ impl Inner {
             }
             self.ctx.set_disasm(false);
         }
+        let bytes = self
+            .ctx
+            .compiled_code()
+            .map_or(0, |c| c.code_buffer().len());
         m.module.clear_context(&mut self.ctx);
         if !ok {
+            jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
             return None;
         }
         m.module.finalize_definitions().ok()?;
         let entry = m.module.get_finalized_function(id);
+        jitmap::code(self.jit_id, slot.func, "opt", entry, bytes);
         slot.entries.replace(plan.entry.clone());
         slot.entry.set(entry);
         self.opt_compiles += 1;
@@ -1039,13 +1074,14 @@ impl Inner {
                     let bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
                     stats_compiled("opt", *insns, done.time, bytes, done.clif, name);
                 }
+                let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
                 let ok = done.code.is_some_and(|(bytes, align)| {
                     m.module
                         .define_function_bytes(id, align, &bytes, &[])
                         .is_ok()
                 });
                 match self.slots.get(i) {
-                    Some(_) if ok => optimized.push((i, id, entries)),
+                    Some(_) if ok => optimized.push((i, id, entries, len)),
                     Some(s) => s.state.set(rt::OPT_DISABLED),
                     None => {}
                 }
@@ -1058,13 +1094,14 @@ impl Inner {
                 let tier = if f.fast { "base-fast" } else { "base" };
                 stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
             }
+            let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
                     .define_function_bytes(self.ids[i], align, &bytes, &[])
                     .is_ok()
             });
             if ok {
-                defined.push(i);
+                defined.push((i, len));
             } else {
                 self.failed[i] = true;
             }
@@ -1073,18 +1110,19 @@ impl Inner {
             return;
         }
         if m.module.finalize_definitions().is_err() {
-            for i in defined {
+            for (i, _) in defined {
                 self.failed[i] = true;
             }
-            for (i, _, _) in optimized {
+            for (i, _, _, _) in optimized {
                 self.slots[i].state.set(rt::OPT_DISABLED);
             }
             return;
         }
-        for i in defined {
+        for (i, len) in defined {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
+            jitmap::code(self.jit_id, i as u32, "base", self.funcs[i], len);
         }
-        for (i, id, entries) in optimized {
+        for (i, id, entries, len) in optimized {
             let s = &self.slots[i];
             // Invalidated meanwhile (a deopt of older code) or disabled:
             // the new code still has the speculation; drop it.
@@ -1093,6 +1131,7 @@ impl Inner {
             }
             s.entries.replace(entries);
             s.entry.set(m.module.get_finalized_function(id));
+            jitmap::code(self.jit_id, i as u32, "opt", s.entry.get(), len);
             s.state.set(rt::OPT_INSTALLED);
             s.counter.set(1);
             self.opt_compiles += 1;
@@ -1143,6 +1182,7 @@ impl Drop for Jit {
         let Some(inner) = self.inner.get_mut().take() else {
             return;
         };
+        jitmap::line(format_args!("free\t{}", self.id));
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);
         }
