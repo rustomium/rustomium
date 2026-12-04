@@ -1058,3 +1058,31 @@ for (var i = 0; i < 150; i++) {
 }
 "#);
 }
+
+#[test]
+fn missing_properties_answered_by_the_fast_helper() {
+    // Loads of absent properties (`o.ref === undefined`) in compiled code
+    // answer from the site's chain guards without entering the VM: the
+    // property appearing on the receiver or any prototype, prototypes
+    // replaced or set to null, receivers of other kinds, getters and
+    // proxies further up must all be seen.
+    ok(r#"
+function ref(o) { return o.ref; }
+function P() {} var p = new P(); var q = Object.create(null); q.a = 1;
+for (var i = 0; i < 300; i++) { eq("missing", ref(p), undefined); eq("null proto missing", ref(q), undefined); }
+P.prototype.ref = "proto"; eq("added to prototype", ref(p), "proto"); delete P.prototype.ref;
+eq("removed again", ref(p), undefined);
+Object.prototype.ref = "op"; eq("added to Object.prototype", ref(p), "op"); eq("not on null chain", ref(q), undefined); delete Object.prototype.ref;
+p.ref = "own"; eq("own", ref(p), "own"); delete p.ref; eq("own removed", ref(p), undefined);
+Object.setPrototypeOf(q, { ref: "new proto" }); eq("prototype set", ref(q), "new proto");
+Object.setPrototypeOf(q, null); eq("prototype cleared", ref(q), undefined);
+Object.defineProperty(P.prototype, "ref", { get() { return "getter"; }, configurable: true }); eq("getter", ref(p), "getter");
+delete P.prototype.ref;
+Object.setPrototypeOf(P.prototype, new Proxy({}, { get(t, k) { return k === "ref" ? "trap" : undefined; } }));
+eq("proxy in chain", ref(p), "trap");
+for (var i = 0; i < 50; i++) { eq("array", ref([1]), undefined); eq("function", ref(function () {}), undefined); eq("string", ref("s"), undefined); eq("number", ref(1), undefined); }
+eq("nullish", thrown(function () { ref(null); }), "TypeError");
+var d = dict(70); for (var i = 0; i < 50; i++) eq("dictionary", ref(d), undefined);
+d.ref = "d"; eq("dictionary added", ref(d), "d");
+"#);
+}

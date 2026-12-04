@@ -1742,8 +1742,9 @@ fn index_of(v: &RawValue) -> Option<usize> {
 
 /// `GetNamed` fast path through the instruction's site (own data
 /// properties, including the polymorphic entries, prototype data
-/// properties, Array `length`, primitive receivers): returns 1 with the value
-/// in the accumulator, or 0 (the VM helper then runs the instruction).
+/// properties, missing properties, Array `length`, primitive receivers):
+/// returns 1 with the value in the accumulator, or 0 (the VM helper then
+/// runs the instruction).
 extern "C" fn h_get_named_fast(
     ctx: *mut Ctx,
     obj: *const RawValue,
@@ -1785,6 +1786,23 @@ extern "C" fn h_get_named_fast(
             }
             let holder = match ic::head_kind(h) {
                 ic::kind::OWN_DATA => ob,
+                ic::kind::MISSING => {
+                    // Not on the receiver nor on its `depth` prototypes, the
+                    // last of which has no prototype (guards as for
+                    // `PROTO_DATA`).
+                    let mut cur = ob;
+                    for i in 0..ic::head_depth(h) {
+                        match raw.proto_step(cur, w, i) {
+                            Some(p) => cur = p,
+                            None => return 0,
+                        }
+                    }
+                    if !raw.proto_is_none(cur) {
+                        return 0;
+                    }
+                    (*ctx).acc.write(RawValue::Undefined);
+                    return 1;
+                }
                 ic::kind::PROTO_DATA => {
                     let mut cur = ob;
                     for i in 0..ic::head_depth(h) {

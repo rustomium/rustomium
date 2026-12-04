@@ -412,19 +412,19 @@ impl Tx<'_, '_> {
     /// cached while the code was interpreted (the interpreter has run it
     /// hundreds of times by then): the inline path only for own data
     /// properties (or a site not reached yet), the fast helper unless the
-    /// site resolves to an accessor or a missing property (the VM handles
-    /// those either way, so the other tiers would only cost time and code
-    /// size). The site may change later; every tier stays correct, only
+    /// site resolves to an accessor or (for stores) a missing property
+    /// (the VM handles those either way, so the other tiers would only
+    /// cost time and code size); loads of a missing property are answered
+    /// by the fast helper. The site may change later; every tier stays correct, only
     /// slower than it could be.
     fn named_tiers(&mut self, pc: usize, obj: u32, name: u32, ic: u32, store: bool) -> bool {
         let (Some(o), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
             return false;
         };
         let k = self.code.ic_kind(ic);
-        if matches!(
-            k,
-            kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::MISSING | kind::SETTER
-        ) || k & kind::X != 0
+        if matches!(k, kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::SETTER)
+            || (store && k == kind::MISSING)
+            || k & kind::X != 0
         {
             // Accessors, missing properties and the extended kinds
             // (dictionary-mode or deep chains) are answered by the VM.
