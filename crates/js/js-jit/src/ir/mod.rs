@@ -99,6 +99,17 @@ pub(crate) fn translate(
         verify::verify(&g).map_err(|e| format!("verifier: {e}"))?;
     }
     lower::lower(&g, func, fctx, code, data, helpers, cc, config);
+    if verify_enabled() {
+        // Cranelift's own verifier (on in debug builds' compilations, off in
+        // release ones): invalid CLIF is a refusal here rather than a panic
+        // in register allocation.
+        let flags = cranelift_codegen::settings::Flags::new(cranelift_codegen::settings::builder());
+        if let Err(e) = cranelift_codegen::verify_function(func, &flags) {
+            let mut m = format!("cranelift verifier: {e}");
+            m.truncate(400);
+            return Err(m);
+        }
+    }
     Ok(g.size())
 }
 

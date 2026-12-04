@@ -217,10 +217,27 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         }
     }
     let first = b.block_at[0].ok_or("pc 0 unreachable")?;
-    b.g.block_mut(entry).term = Term::Jump(Edge {
-        to: first,
-        args: Vec::new(),
-    });
+    // Registers live at pc 0 (read before written: `undefined`) are the
+    // entry's arguments, loaded from the frame (unboxed ones are never
+    // defined there).
+    b.cur = entry;
+    b.done = false;
+    let mut args = Vec::new();
+    for r in b.param_regs[0].clone() {
+        let rep = b.reg_rep(r);
+        let v = if rep == Rep::Tagged {
+            b.push(
+                Op::FrameLoad(Slot::Reg(r)),
+                Vec::new(),
+                Rep::Tagged,
+                Type::ANY,
+            )
+        } else {
+            b.dummy(rep)
+        };
+        args.push(v);
+    }
+    b.terminate(Term::Jump(Edge { to: first, args }));
     b.g.entries.push((0, entry));
 
     // ----------------------------------------------------------- body

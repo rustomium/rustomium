@@ -174,3 +174,13 @@ fn numeric_named_stores_with_misses() {
          var s = Object.freeze(new P()); out.push(step(s, 2)); out.join()",
     );
 }
+
+#[test]
+fn registers_live_at_the_entry() {
+    // `t` and `u` are read before they are written: live at pc 0, so the
+    // entry passes their (undefined) values to the first block.
+    check_jsir(
+        "function f(n) { var t, u; for (var i = 0; i < n; i++) { if (t === undefined) t = 0; t += i; u = u || 'x'; } return t + u; } \
+         var out = []; for (var k = 0; k < 20; k++) out.push(f(k)); out.join()",
+    );
+}
