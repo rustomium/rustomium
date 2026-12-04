@@ -106,6 +106,15 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::FRAME,
             flags: flag::DEOPT | flag::ALLOC,
         },
+        Op::StoreNamedOwnNum { .. } | Op::StoreDenseElement { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            writes: loc::HEAP,
+            flags: 0,
+        },
+        Op::LoadDenseElement { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            ..Effects::PURE
+        },
         Op::TypedStore { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             writes: loc::HEAP,

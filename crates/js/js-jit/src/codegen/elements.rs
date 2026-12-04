@@ -272,7 +272,7 @@ impl Tx<'_, '_> {
 
     /// The address of dense element `i` (present) of object `ob`, or a
     /// jump to `miss`.
-    pub(super) fn dense_element(&mut self, o: &ObjLayout, ob: V, i: V, miss: Block) -> V {
+    pub(crate) fn dense_element(&mut self, o: &ObjLayout, ob: V, i: V, miss: Block) -> V {
         let e = self.b.ins().iadd_imm_s(ob, o.l.elements as i64);
         let t = self.b.ins().uload8(types::I32, mem(), e, 0);
         let is_dense = self

@@ -149,3 +149,28 @@ fn typed_arrays_and_lengths_through_bridges() {
          r.push(h(u32, 16), h(new Float64Array(16), 16), h([1, 2, 3], 3), h(i32, 20)); r.join()",
     );
 }
+
+#[test]
+fn dense_elements_inline_with_the_bridge_on_misses() {
+    check_jsir(
+        "function sum(a, n) { var s = 0; for (var i = 0; i < n; i++) { var x = a[i]; s += (x === undefined ? 100 : x); } return s; } \
+         function fill(a, n, v) { for (var i = 0; i < n; i++) a[i] = v + i; return a; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8]; var out = []; for (var k = 0; k < 20; k++) out.push(sum(a, 8)); \
+         out.push(sum([1, , 3], 3), sum(a, 12), sum({0: 5, 1: 6, length: 2}, 2), sum('abc', 3)); \
+         var b = fill([0, 0, 0, 0], 4, 10); out.push(b.join(':')); fill(b, 6, 1); out.push(b.join(':')); \
+         var f = Object.freeze([1, 2, 3]); try { fill(f, 3, 7); } catch (e) { out.push('frozen'); } out.push(f.join(':')); \
+         var o = [{}, {}]; fill(o, 2, 'x'); out.push(o.join(':')); out.join()",
+    );
+}
+
+#[test]
+fn numeric_named_stores_with_misses() {
+    check_jsir(
+        "function P() { this.x = 0; this.y = 0; } \
+         function step(p, n) { for (var i = 0; i < n; i++) { p.x = p.x + 1.5; p.y = i * 2; } return p.x + p.y; } \
+         var p = new P(), out = []; for (var k = 0; k < 20; k++) out.push(step(p, 10)); \
+         var q = {y: 1, x: 2}; out.push(step(q, 3)); \
+         var r = {get x() { return 7; }, set x(v) { out.push('set ' + v); }, y: 0}; out.push(step(r, 2)); \
+         var s = Object.freeze(new P()); out.push(step(s, 2)); out.join()",
+    );
+}

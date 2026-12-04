@@ -47,6 +47,12 @@ struct Env {
     acc: Val,
 }
 
+/// An inline fast path split from its bridge (see [`Builder::split`]).
+struct Split {
+    cont: BlockId,
+    env: Env,
+}
+
 /// A number during the build: an `Int32` (`int`) or a `Float64` value.
 #[derive(Clone, Copy)]
 struct Num {
@@ -89,10 +95,12 @@ struct Builder<'a> {
     done: bool,
     /// States made so far, by content.
     states: HashMap<FrameState, super::graph::StateId>,
+    /// Whether compiled code reads objects in place (the object layout).
+    objects: bool,
 }
 
 /// Builds the graph of `src` with opt1's `plan`.
-pub(crate) fn build(src: &Source, plan: &Plan) -> Result<Graph, Refusal> {
+pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, Refusal> {
     let n = src.insns.len();
     if n == 0 || plan.entry.len() != n {
         return Err("empty".into());
@@ -172,6 +180,7 @@ pub(crate) fn build(src: &Source, plan: &Plan) -> Result<Graph, Refusal> {
         pc: 0,
         done: true,
         states: HashMap::new(),
+        objects,
     };
     let entry = b.g.add_block(BlockKind::Entry, 0);
     for pc in 0..=n {
@@ -871,6 +880,68 @@ impl Builder<'_> {
                 let op = Op::TypedStore { reg: obj };
                 self.push_state(op, vec![k.v, f], Rep::Tagged, st);
             }
+            // opt1's dense element load: a present element inline, the
+            // bridge on a miss.
+            Insn::GetKeyed { obj, .. }
+                if self.objects
+                    && !self.plan.failed[pc]
+                    && self.plan.acc_in[pc].is_num()
+                    && !self.unboxed(obj) =>
+            {
+                let key = self.acc_num();
+                let w = self.push(
+                    Op::LoadDenseElement { reg: obj },
+                    vec![key.v],
+                    Rep::Tagged,
+                    Type::ANY,
+                );
+                let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
+                let s = self.split(ok, pc);
+                self.set_acc_word(w);
+                self.join(s, true);
+            }
+            // opt1's dense element store: an existing element of an
+            // extensible Array inline, the bridge on a miss.
+            Insn::SetKeyed { obj, key }
+                if self.objects
+                    && !self.plan.failed[pc]
+                    && self.plan.reg_ty(key).is_num()
+                    && !self.unboxed(obj) =>
+            {
+                let k = self.reg_num(key);
+                let v = if self.acc_unboxed_num() {
+                    self.acc_num().v
+                } else {
+                    self.tagged_acc()
+                };
+                let ok = self.push(
+                    Op::StoreDenseElement { reg: obj },
+                    vec![k.v, v],
+                    Rep::Bool,
+                    Type::BOOL,
+                );
+                let s = self.split(ok, pc);
+                self.join(s, false);
+            }
+            // opt1's numeric `SetNamed`: an own data property through the
+            // site, the bridge on a miss; the accumulator stays unboxed.
+            Insn::SetNamed { obj, ic, .. }
+                if self.objects
+                    && !self.unboxed(obj)
+                    && self.acc_unboxed_num()
+                    && self.src.ic_addr(ic).is_some()
+                    && self.src.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA =>
+            {
+                let x = self.acc_num();
+                let ok = self.push(
+                    Op::StoreNamedOwnNum { reg: obj, ic },
+                    vec![x.v],
+                    Rep::Bool,
+                    Type::BOOL,
+                );
+                let s = self.split(ok, pc);
+                self.join(s, false);
+            }
             Insn::GetNamed { obj, .. } if self.plan.str_length[pc] && !self.unboxed(obj) => {
                 let st = self.deopt_state();
                 let v = self.push_state(Op::StrLength(obj), Vec::new(), Rep::Int32, st);
@@ -903,6 +974,95 @@ impl Builder<'_> {
             _ => self.bridge(pc)?,
         }
         Ok(())
+    }
+
+    /// Branches on `ok` (an inline fast path hit): the builder continues in
+    /// the hit block; the miss block, built here, runs instruction `pc`'s
+    /// bridge (the accumulator and the operands go to the frame first).
+    /// [`Builder::join`] ends the hit block; both continue in one block
+    /// with the environment from before the split.
+    fn split(&mut self, ok: ValueId, pc: usize) -> Split {
+        let pcu = pc as u32;
+        let hit = self.g.add_block(BlockKind::Normal, pcu);
+        let miss = self.g.add_block(BlockKind::Normal, pcu);
+        let cont = self.g.add_block(BlockKind::Normal, pcu);
+        let edge = |to| Edge {
+            to,
+            args: Vec::new(),
+        };
+        self.terminate(Term::Branch {
+            cond: ok,
+            then: edge(hit),
+            else_: edge(miss),
+        });
+        let env = self.env.clone();
+        self.cur = miss;
+        self.done = false;
+        self.bridge_insn(pc);
+        self.terminate(Term::Jump(edge(cont)));
+        self.env = env.clone();
+        self.cur = hit;
+        self.done = false;
+        Split { cont, env }
+    }
+
+    /// Ends the hit block of `s`: both paths continue in its continuation,
+    /// with the environment from before the split (`acc_mem`: the
+    /// accumulator is in `Vm::acc` instead, written by both paths).
+    fn join(&mut self, s: Split, acc_mem: bool) {
+        self.terminate(Term::Jump(Edge {
+            to: s.cont,
+            args: Vec::new(),
+        }));
+        self.cur = s.cont;
+        self.done = false;
+        self.env = s.env;
+        if acc_mem {
+            self.env.acc = Val::Mem;
+        }
+    }
+
+    /// The `Insn` bridge of the non-branching instruction `pc` in the
+    /// current block (see [`Builder::bridge`]); the environment is updated
+    /// for its results.
+    fn bridge_insn(&mut self, pc: usize) -> super::graph::StateId {
+        let insn = self.src.insns[pc];
+        self.materialize_acc();
+        let regs = if self.plan.covered[pc] {
+            self.plan.exit_regs(pc)
+        } else {
+            self.plan.reads[pc].clone()
+        };
+        for r in regs {
+            if let Val::V(v) = self.env.regs[r as usize] {
+                let b = self.boxed(v);
+                self.store(Slot::Reg(r), b);
+            }
+        }
+        let st = self.state(Mode::After, pc as u32, false);
+        self.env.acc = Val::Mem;
+        let mut wr = Vec::new();
+        opt::writes(&insn, &mut wr);
+        for w in wr {
+            if let Some(v) = self.env.regs.get_mut(w as usize) {
+                *v = Val::Mem;
+            }
+        }
+        self.g.push(
+            self.cur,
+            Op::Insn(pc as u32),
+            Vec::new(),
+            Rep::Tagged,
+            Type::BOT,
+            Some(st),
+            pc as u32,
+        );
+        st
+    }
+
+    /// Whether the accumulator is an unboxed Number.
+    fn acc_unboxed_num(&self) -> bool {
+        matches!(self.env.acc, Val::V(v) if matches!(self.rep(v), Rep::Int32 | Rep::Float64))
     }
 
     /// Whether the `Call` at `pc` runs a `Math` built-in inline (opt1's

@@ -85,8 +85,9 @@ pub(crate) fn lower(
     lo.tx.b.switch_to_block(exit);
     let r = lo.tx.b.block_params(exit)[0];
     lo.tx.b.ins().return_(&[r]);
-    for b in 0..g.blocks.len() {
-        lo.block(BlockId(b as u32));
+    // Reverse post-order from the entries: definitions before uses.
+    for b in g.rpo() {
+        lo.block(b);
     }
     lo.fill_exits();
     lo.tx.b.seal_all_blocks();
@@ -597,6 +598,21 @@ impl Lower<'_, '_, '_> {
                 self.typed_store(reg, idx, x, fail);
                 None
             }
+            Op::IsNotHole => {
+                let x = a(self, 0);
+                Some(
+                    self.tx
+                        .b
+                        .ins()
+                        .icmp_imm_s(IntCC::NotEqual, x, L::EMPTY as i64),
+                )
+            }
+            Op::StoreNamedOwnNum { reg, ic } => {
+                let x = d.args[0];
+                Some(self.store_named_own_num(reg, ic, x))
+            }
+            Op::LoadDenseElement { reg } => Some(self.load_dense(reg, d.args[0])),
+            Op::StoreDenseElement { reg } => Some(self.store_dense(reg, d.args[0], d.args[1])),
             Op::Charge(n) => {
                 self.tx.charge(n);
                 None
@@ -753,6 +769,128 @@ impl Lower<'_, '_, '_> {
             self.tx.b.ins().jump(cont, &[]);
         }
         self.tx.b.switch_to_block(cont);
+    }
+
+    /// A block taking the result of a hit-or-miss fast path: `(hit
+    /// continuation's join block, miss block)`; the join's parameter is the
+    /// result (`ty`).
+    fn hit_miss(&mut self, ty: cranelift_codegen::ir::Type) -> (Block, Block, V) {
+        let done = self.tx.b.create_block();
+        let r = self.tx.b.append_block_param(done, ty);
+        let miss = self.tx.cold_block();
+        (done, miss, r)
+    }
+
+    /// opt1's numeric `SetNamed` (an own data property through the site,
+    /// read at run time): 1 if it stored, 0 on a miss.
+    fn store_named_own_num(&mut self, reg: u32, ic: u32, x: ValueId) -> V {
+        let o = self.tx.obj_layout().expect("field stores need the layout");
+        let site = self.tx.code.ic_addr(ic).expect("checked by the builder");
+        let xv = self.val(x);
+        let bx = boxing(self.g.inst(x).rep).expect("a Number");
+        let (done, miss, r) = self.hit_miss(types::I8);
+        let site = self.tx.b.ins().iconst(types::I64, site);
+        let ra = self.tx.reg_addr(reg);
+        let va = self.tx.own_data_slot(&o, ra, site, miss, None);
+        self.tx.store_boxed(va, xv, bx);
+        let one = self.tx.b.ins().iconst(types::I8, 1);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(one)]);
+        self.tx.b.switch_to_block(miss);
+        let zero = self.tx.b.ins().iconst(types::I8, 0);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(zero)]);
+        self.tx.b.switch_to_block(done);
+        r
+    }
+
+    /// opt1's dense element load: the present element at `idx` of the
+    /// ordinary object or Array in register `reg`, or the hole word.
+    fn load_dense(&mut self, reg: u32, idx: ValueId) -> V {
+        let o = self.tx.obj_layout().expect("elements need the layout");
+        let (done, miss, r) = self.hit_miss(types::I64);
+        let i = self.index_i64(idx, miss);
+        let ra = self.tx.reg_addr(reg);
+        let ob = self.tx.value_object(&o, ra, miss, None);
+        let k = self
+            .tx
+            .b
+            .ins()
+            .uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let ord = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ORDINARY));
+        let arr = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        let plain = self.tx.b.ins().bor(ord, arr);
+        self.tx.guard(plain, miss);
+        let e = self.tx.dense_element(&o, ob, i, miss);
+        let w = self.tx.load_word(e);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(w)]);
+        self.tx.b.switch_to_block(miss);
+        let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
+        self.tx.b.switch_to_block(done);
+        r
+    }
+
+    /// opt1's dense element store into an existing element below an
+    /// extensible Array's length: 1 if it stored, 0 on a miss. A tagged
+    /// value is the accumulator in `Vm::acc` (the write barrier is checked
+    /// against it).
+    fn store_dense(&mut self, reg: u32, idx: ValueId, x: ValueId) -> V {
+        let o = self.tx.obj_layout().expect("elements need the layout");
+        let (done, miss, r) = self.hit_miss(types::I8);
+        let i = self.index_i64(idx, miss);
+        let bx = boxing(self.g.inst(x).rep);
+        let acc = self.tx.acc_addr();
+        let stored = bx.is_none().then_some(acc);
+        let ra = self.tx.reg_addr(reg);
+        let ob = self.tx.value_object(&o, ra, miss, stored);
+        let k = self
+            .tx
+            .b
+            .ins()
+            .uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let arr = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        self.tx.guard(arr, miss);
+        let ext = self
+            .tx
+            .b
+            .ins()
+            .uload8(types::I32, mem(), ob, o.l.extensible as i32);
+        let ext = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+        let len = self
+            .tx
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, (o.l.kind + o.l.array_length) as i32);
+        let len = self.tx.b.ins().uextend(types::I64, len);
+        let below = self.tx.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        let ok = self.tx.b.ins().band(ext, below);
+        self.tx.guard(ok, miss);
+        let e = self.tx.dense_element(&o, ob, i, miss);
+        match bx {
+            Some(bx) => {
+                let v = self.val(x);
+                self.tx.store_boxed(e, v, bx);
+            }
+            None => self.tx.copy_raw_out(e, acc),
+        }
+        let one = self.tx.b.ins().iconst(types::I8, 1);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(one)]);
+        self.tx.b.switch_to_block(miss);
+        let zero = self.tx.b.ins().iconst(types::I8, 0);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(zero)]);
+        self.tx.b.switch_to_block(done);
+        r
     }
 
     /// The budget check of a back-edge to the header at `target`: the

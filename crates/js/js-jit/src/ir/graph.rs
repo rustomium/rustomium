@@ -203,6 +203,29 @@ pub(crate) enum Op {
     TypedStore {
         reg: u32,
     },
+    /// Stores the Number operand (`Int32` or `Float64`) into the own data
+    /// property inline-cache site `ic` holds for the object in register
+    /// `reg` (the site read at run time: opt1's numeric `SetNamed`).
+    /// Result: whether it stored (on a miss the caller runs the bridge).
+    StoreNamedOwnNum {
+        reg: u32,
+        ic: u32,
+    },
+    /// The present dense element at the index operand (`Int32` or
+    /// `Float64`) of the ordinary object or Array in register `reg`, or the
+    /// hole word for any miss (the caller then runs the bridge).
+    LoadDenseElement {
+        reg: u32,
+    },
+    /// Stores into an existing element below an extensible Array's length
+    /// in register `reg`. Operands: the index, and the value, an unboxed
+    /// Number or the tagged accumulator (which is in `Vm::acc`; the store
+    /// takes the write barrier check). Result: whether it stored.
+    StoreDenseElement {
+        reg: u32,
+    },
+    /// Whether a word is not the hole.
+    IsNotHole,
     /// Charges `n` instructions to the step budget.
     Charge(u32),
     /// The budget check of a loop back-edge to the header at `pc`
@@ -285,9 +308,11 @@ impl Op {
             | Op::CharCodeAt { .. }
             | Op::FromCharCode { .. } => Rep::Float64,
             Op::BoxBool | Op::BoolNot => Rep::Bool,
-            Op::UnboxInt32 | Op::UnboxNumber | Op::CheckedUnboxNumber | Op::BoolWordTruth => {
-                Rep::Tagged
-            }
+            Op::UnboxInt32
+            | Op::UnboxNumber
+            | Op::CheckedUnboxNumber
+            | Op::BoolWordTruth
+            | Op::IsNotHole => Rep::Tagged,
             _ => return None,
         })
     }
@@ -316,7 +341,8 @@ impl Op {
             | Op::Float64Arith(_)
             | Op::Int32Compare(_)
             | Op::Float64Compare(_)
-            | Op::TypedStore { .. } => 2,
+            | Op::TypedStore { .. }
+            | Op::StoreDenseElement { .. } => 2,
             _ => 1,
         })
     }
@@ -507,5 +533,38 @@ impl Graph {
     /// The instruction count (statistics).
     pub(crate) fn size(&self) -> usize {
         self.blocks.iter().map(|b| b.insts.len() + 1).sum()
+    }
+}
+
+impl Graph {
+    /// The blocks reachable from the entries in reverse post-order (each
+    /// entry's blocks after those of the entries before it).
+    pub(crate) fn rpo(&self) -> Vec<BlockId> {
+        let n = self.blocks.len();
+        let mut seen = vec![false; n];
+        let mut post = Vec::with_capacity(n);
+        for &(_, e) in self.entries.iter().rev() {
+            if seen[e.index()] {
+                continue;
+            }
+            // Iterative DFS: (block, next successor to visit).
+            seen[e.index()] = true;
+            let mut stack = vec![(e, 0usize)];
+            while let Some(&mut (b, ref mut i)) = stack.last_mut() {
+                let succs = self.succs(b);
+                if let Some(&s) = succs.get(*i) {
+                    *i += 1;
+                    if !seen[s.index()] {
+                        seen[s.index()] = true;
+                        stack.push((s, 0));
+                    }
+                } else {
+                    post.push(b);
+                    stack.pop();
+                }
+            }
+        }
+        post.reverse();
+        post
     }
 }

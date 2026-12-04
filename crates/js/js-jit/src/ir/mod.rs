@@ -90,7 +90,7 @@ pub(crate) fn translate(
     if !code.compilable() {
         return Err("not compilable".into());
     }
-    let g = build::build(code, plan)?;
+    let g = build::build(code, plan, data.obj.is_some())?;
     if let Some(name) = dump {
         eprintln!("; oxide-js-jsir: {name} (graph)\n{}", text::write(&g, code));
     }
