@@ -362,6 +362,10 @@ pub(crate) struct Tx<'a, 'b> {
     pub(crate) drv: Driver,
     /// A scratch stack slot of two words (see [`Tx::spill`]).
     scratch: Option<cranelift_codegen::ir::StackSlot>,
+    /// Signatures imported on first use (JSIR only): `h_push_virtual`,
+    /// `h_check_root`.
+    sig_push_virtual: Option<SigRef>,
+    sig_check_root: Option<SigRef>,
 }
 
 pub(crate) fn mem() -> MemFlagsData {
@@ -819,6 +823,8 @@ impl<'a, 'b> Tx<'a, 'b> {
             merged: false,
             drv: Driver::Pc,
         scratch: None,
+        sig_push_virtual: None,
+        sig_check_root: None,
         };
         (tx, entry_pc)
     }
@@ -2802,9 +2808,16 @@ impl Tx<'_, '_> {
     /// exit code.
     pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32) -> V {
         let cc = self.b.func.signature.call_conv;
-        let sg = self
-            .b
-            .import_signature(sig(cc, &[PTR, PTR, PTR, types::I32], Some(types::I64)));
+        let sg = match self.sig_push_virtual {
+            Some(s) => s,
+            None => {
+                let s = self
+                    .b
+                    .import_signature(sig(cc, &[PTR, PTR, PTR, types::I32], Some(types::I64)));
+                self.sig_push_virtual = Some(s);
+                s
+            }
+        };
         let s = self.b.ins().iconst(PTR, site);
         let slot = self.b.ins().iconst(PTR, self.slot);
         let r = self.iconst32(i64::from(reason));
@@ -2821,5 +2834,47 @@ impl Tx<'_, '_> {
         let ctx = self.ctx();
         self.call(self.sig_finish, self.helpers.finish, &[ctx, s, depth, p])
             .expect("finish returns a value")
+    }
+}
+
+/// The test modes of JSIR (design-jsir.md §9.4, §9.5).
+impl Tx<'_, '_> {
+    /// `h_check_root` of word `w` held after the safepoint at `pc`.
+    pub(crate) fn call_check_root(&mut self, w: V, pc: u32) {
+        let cc = self.b.func.signature.call_conv;
+        let sg = match self.sig_check_root {
+            Some(s) => s,
+            None => {
+                let s = self
+                    .b
+                    .import_signature(sig(cc, &[PTR, types::I64, types::I32], None));
+                self.sig_check_root = Some(s);
+                s
+            }
+        };
+        let p = self.iconst32(i64::from(pc));
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.check_root, &[ctx, w, p]);
+    }
+
+    /// Counts down `rt::DEOPT_TICK`: jumps to `forced` (setting it back to
+    /// `n`) when it reaches 0, else continues in a new block.
+    pub(crate) fn deopt_tick(&mut self, n: i64, forced: Block) {
+        let at = self.b.ins().iconst(PTR, rt::deopt_tick_addr());
+        let c = self.b.ins().load(types::I64, mem(), at, 0);
+        let c = self.b.ins().iadd_imm_s(c, -1);
+        self.b.ins().store(mem(), c, at, 0);
+        let due = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThanOrEqual, c, 0);
+        let reset = self.cold_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(due, reset, &[], cont, &[]);
+        self.b.switch_to_block(reset);
+        let nv = self.b.ins().iconst(types::I64, n);
+        self.b.ins().store(mem(), nv, at, 0);
+        self.b.ins().jump(forced, &[]);
+        self.b.switch_to_block(cont);
     }
 }

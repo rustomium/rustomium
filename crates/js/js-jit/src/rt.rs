@@ -161,6 +161,8 @@ pub(crate) struct Helpers {
     /// [`h_push_virtual`]: `(ctx, site, slot, reason) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
+    /// [`h_check_root`]: `(ctx, word, pc)`.
+    pub(crate) check_root: i64,
     /// [`h_array_push`]: `(ctx, this, value) -> length or -1`.
     pub(crate) array_push: i64,
 }
@@ -203,6 +205,7 @@ impl Helpers {
             str_length: h_str_length as *const () as i64,
             inline_bail: h_inline_bail as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
+            check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
         }
     }
@@ -609,9 +612,43 @@ extern "C" fn h_push_virtual(
     // SAFETY: only called by JSIR code, with its context block, one of its
     // call sites and its function's slot.
     unsafe {
-        h_deopt(ctx, slot, reason);
+        // A forced exit (`OXJS_IR_DEOPT`) records nothing.
+        if reason != FORCED_EXIT {
+            h_deopt(ctx, slot, reason);
+        }
         let op = &(*site).op;
         with_vm(ctx, |vm| vm.jit_push_inlined(op, &[]))
+    }
+}
+
+/// The reason of a forced exit of the deopt-everywhere test mode
+/// (`OXJS_IR_DEOPT`, design-jsir.md §9.5): nothing is recorded.
+pub(crate) const FORCED_EXIT: u32 = u32::MAX;
+
+/// The countdown of the deopt-everywhere test mode: compiled code
+/// decrements it at every check and takes the exit when it reaches 0
+/// (then sets it back). Shared by all threads; races only shift the count.
+pub(crate) static DEOPT_TICK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The address of [`DEOPT_TICK`] for compiled code.
+pub(crate) fn deopt_tick_addr() -> i64 {
+    std::ptr::from_ref(&DEOPT_TICK) as i64
+}
+
+/// The root check of `OXJS_IR_ROOT_CHECK` (design-jsir.md §9.4): `word`, a
+/// tagged value JSIR code holds in a machine register after a safepoint
+/// (at bytecode instruction `pc`), must still be valid. With the VM in GC
+/// stress mode a value nothing kept alive was freed by that safepoint;
+/// the process aborts with a message.
+extern "C" fn h_check_root(ctx: *mut Ctx, word: u64, pc: u32) {
+    // SAFETY: only called by JSIR code, with its context block; the VM is
+    // only read.
+    let ok = unsafe { (*(*ctx).vm).jit_check_root(word) };
+    if !ok {
+        eprintln!(
+            "oxide-js: JSIR root check failed: stale value {word:#x} live after the safepoint at pc {pc}"
+        );
+        std::process::abort();
     }
 }
 

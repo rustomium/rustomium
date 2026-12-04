@@ -135,3 +135,41 @@ pub(crate) fn phi_reps() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("OXJS_IR_PHI_REPS").unwrap_or(true))
 }
+
+/// `OXJS_IR_ROOT_CHECK=1` (design-jsir.md §9.4): the VM runs in GC stress
+/// mode (a collection at every safepoint) and JSIR code checks, after every
+/// safepoint (back-edge budget checks and bridges), every tagged value it
+/// still holds in a machine register (`rt::h_check_root`).
+pub(crate) fn root_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_IR_ROOT_CHECK").unwrap_or(false))
+}
+
+/// The deopt-everywhere test mode (design-jsir.md §9.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeoptMode {
+    /// Every check takes its exit at every `n`-th check executed.
+    All,
+    /// Every bridge (a call into the VM) leaves after its instruction at
+    /// every `n`-th bridge executed.
+    AfterCalls,
+}
+
+/// `OXJS_IR_DEOPT=all|after-calls` with `OXJS_IR_DEOPT_AT=<n>` (default
+/// 97): forced exits, which record no deopt reason and keep the code.
+pub(crate) fn deopt_mode() -> Option<(DeoptMode, i64)> {
+    static MODE: std::sync::OnceLock<Option<(DeoptMode, i64)>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let m = match std::env::var("OXJS_IR_DEOPT").ok()?.trim() {
+            "all" => DeoptMode::All,
+            "after-calls" => DeoptMode::AfterCalls,
+            _ => return None,
+        };
+        let n = std::env::var("OXJS_IR_DEOPT_AT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&n: &i64| n > 0)
+            .unwrap_or(97);
+        Some((m, n))
+    })
+}

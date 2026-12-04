@@ -43,6 +43,13 @@ struct Lower<'g, 'a, 'b> {
     /// The frame count at the entry (for exits after helpers pushed
     /// frames, see [`Tx::frame_depth`]).
     depth: V,
+    /// The forced exit of each state (`OXJS_IR_DEOPT`): no reason recorded.
+    forced: HashMap<StateId, Block>,
+    /// The deopt-everywhere mode, if on.
+    deopt: Option<(super::DeoptMode, i64)>,
+    /// For the root check (`OXJS_IR_ROOT_CHECK`): the tagged values live
+    /// after each safepoint and bridge.
+    roots: Option<HashMap<ValueId, Vec<ValueId>>>,
 }
 
 /// Lowers `g` (built from `code`) into `func` (whose signature is set).
@@ -78,6 +85,9 @@ pub(crate) fn lower(
         vals: vec![None; g.insts.len()],
         blocks,
         exits: HashMap::new(),
+        forced: HashMap::new(),
+        deopt: super::deopt_mode(),
+        roots: super::root_check().then(|| live_after_safepoints(g)),
         depth,
     };
     lo.dispatch();
@@ -268,6 +278,11 @@ impl Lower<'_, '_, '_> {
         let g = self.g;
         let d = g.inst(v);
         self.tx.b.set_srcloc(SourceLoc::new(d.pc));
+        if let (Some((super::DeoptMode::All, _)), true, Some(s)) =
+            (self.deopt, d.op.deopts(), d.state)
+        {
+            self.tick(s);
+        }
         let a = |lo: &Self, i: usize| lo.val(d.args[i]);
         let r: Option<V> = match d.op {
             Op::Param(_) => return,
@@ -691,6 +706,7 @@ impl Lower<'_, '_, '_> {
             Op::Safepoint(target) => {
                 let st = d.state.expect("safepoints have a state");
                 self.safepoint(target, st);
+                self.check_roots(v, d.pc);
                 None
             }
             Op::Insn(pc) => {
@@ -699,6 +715,10 @@ impl Lower<'_, '_, '_> {
                 self.bridge(pc, next, None, st);
                 self.tx.drv = Driver::Pc;
                 self.tx.b.switch_to_block(next);
+                self.check_roots(v, pc);
+                if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
+                    self.tick(st);
+                }
                 None
             }
         };
@@ -1046,11 +1066,11 @@ impl Lower<'_, '_, '_> {
     /// records the reason), its registers and accumulator written, and the
     /// call finished from the callee's pc (`h_finish`); the exit code is
     /// the call's.
-    fn inlined_exit(&mut self, s: StateId, f: &super::state::InlinedFrame) {
+    fn inlined_exit(&mut self, s: StateId, f: &super::state::InlinedFrame, reason: u32) {
         let st = self.g.state(s).clone();
         self.write_state(s);
         let site = self.tx.call_site_addr(st.pc as usize);
-        let depth = self.tx.call_push_virtual(site, st.reason);
+        let depth = self.tx.call_push_virtual(site, reason);
         let failed = self.tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
         let out = self.tx.cold_block();
         let pushed = self.tx.cold_block();
@@ -1073,25 +1093,146 @@ impl Lower<'_, '_, '_> {
         let mut exits: Vec<(StateId, Block)> = self.exits.iter().map(|(&s, &b)| (s, b)).collect();
         exits.sort_by_key(|&(s, _)| s);
         for (s, blk) in exits {
-            self.tx.b.switch_to_block(blk);
-            let st = self.g.state(s);
-            self.tx.b.set_srcloc(SourceLoc::new(st.pc));
-            // `Before`: the interpreter runs the instruction again; `After`
-            // (a check of a bridge's result): it continues after it.
-            let resume = if st.mode == Mode::Before {
-                st.pc
-            } else {
-                st.pc + 1
-            };
-            let reason = st.reason;
-            if let Some(f) = st.inlined.clone() {
-                self.inlined_exit(s, &f);
-                continue;
-            }
-            self.write_state(s);
-            self.tx.call_deopt(reason);
-            let p = self.tx.b.ins().iconst(types::I64, i64::from(resume));
-            self.tx.b.ins().return_(&[p]);
+            self.fill_exit(s, blk, false);
+        }
+        let mut forced: Vec<(StateId, Block)> = self.forced.iter().map(|(&s, &b)| (s, b)).collect();
+        forced.sort_by_key(|&(s, _)| s);
+        for (s, blk) in forced {
+            self.fill_exit(s, blk, true);
         }
     }
+
+    /// The exit of state `s` in block `blk`; `forced` (`OXJS_IR_DEOPT`):
+    /// no reason is recorded and the code stays installed.
+    fn fill_exit(&mut self, s: StateId, blk: Block, forced: bool) {
+        self.tx.b.switch_to_block(blk);
+        let st = self.g.state(s);
+        self.tx.b.set_srcloc(SourceLoc::new(st.pc));
+        // `Before`: the interpreter runs the instruction again; `After` (a
+        // check of a bridge's result, the exit after a bridge): it continues
+        // after it.
+        let resume = if st.mode == Mode::Before {
+            st.pc
+        } else {
+            st.pc + 1
+        };
+        let reason = if forced {
+            crate::rt::FORCED_EXIT
+        } else {
+            st.reason
+        };
+        if let Some(f) = st.inlined.clone() {
+            self.inlined_exit(s, &f, reason);
+            return;
+        }
+        self.write_state(s);
+        if !forced {
+            self.tx.call_deopt(reason);
+        }
+        let p = self.tx.b.ins().iconst(types::I64, i64::from(resume));
+        self.tx.b.ins().return_(&[p]);
+    }
+
+    /// The forced exit of state `s` (`OXJS_IR_DEOPT`).
+    fn forced_exit(&mut self, s: StateId) -> Block {
+        if let Some(&b) = self.forced.get(&s) {
+            return b;
+        }
+        let b = self.tx.cold_block();
+        self.forced.insert(s, b);
+        b
+    }
+
+    /// The deopt-everywhere test before an operation with state `s`.
+    fn tick(&mut self, s: StateId) {
+        if let Some((_, n)) = self.deopt {
+            let f = self.forced_exit(s);
+            self.tx.deopt_tick(n, f);
+        }
+    }
+
+    /// The root check after the safepoint or bridge `v` at `pc`.
+    fn check_roots(&mut self, v: ValueId, pc: u32) {
+        let Some(live) = self.roots.as_ref().and_then(|r| r.get(&v)).cloned() else {
+            return;
+        };
+        for x in live {
+            let w = self.val(x);
+            self.tx.call_check_root(w, pc);
+        }
+    }
+}
+
+/// The tagged values live after each safepoint and bridge of `g` (for the
+/// root check): used later as operands, by terminators or by frame states.
+fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
+    use std::collections::HashSet;
+    let n = g.blocks.len();
+    let term_uses = |b: &super::graph::BlockData| -> Vec<ValueId> {
+        let mut u = Vec::new();
+        match &b.term {
+            Term::Branch { cond, .. } => u.push(*cond),
+            Term::Bridge { state, .. } => u.extend(g.state(*state).values()),
+            _ => {}
+        }
+        for e in b.term.edges() {
+            u.extend(e.args.iter().copied());
+        }
+        u
+    };
+    let inst_uses = |v: ValueId| -> Vec<ValueId> {
+        let d = g.inst(v);
+        let mut u = d.args.clone();
+        if let Some(s) = d.state {
+            u.extend(g.state(s).values());
+        }
+        u
+    };
+    let mut live_in: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    let order = g.rpo();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in order.iter().rev() {
+            let bd = g.block(b);
+            let mut live: HashSet<ValueId> = HashSet::new();
+            for s in g.succs(b) {
+                let params: HashSet<ValueId> = g.block(s).params.iter().copied().collect();
+                live.extend(live_in[s.index()].iter().filter(|v| !params.contains(v)));
+            }
+            live.extend(term_uses(bd));
+            for &v in bd.insts.iter().rev() {
+                live.remove(&v);
+                live.extend(inst_uses(v));
+            }
+            if live != live_in[b.index()] {
+                live_in[b.index()] = live;
+                changed = true;
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for &b in &order {
+        let bd = g.block(b);
+        let mut live: HashSet<ValueId> = HashSet::new();
+        for s in g.succs(b) {
+            let params: HashSet<ValueId> = g.block(s).params.iter().copied().collect();
+            live.extend(live_in[s.index()].iter().filter(|v| !params.contains(v)));
+        }
+        live.extend(term_uses(bd));
+        for &v in bd.insts.iter().rev() {
+            if matches!(g.inst(v).op, Op::Safepoint(_) | Op::Insn(_)) {
+                let mut l: Vec<ValueId> = live
+                    .iter()
+                    .copied()
+                    .filter(|&x| g.inst(x).op.has_result() && g.inst(x).rep == Rep::Tagged)
+                    .collect();
+                l.sort();
+                out.insert(v, l);
+            }
+            live.remove(&v);
+            live.extend(inst_uses(v));
+        }
+    }
+    out
 }

@@ -1384,6 +1384,10 @@ pub fn install(vm: &mut Vm, threshold: u32) -> bool {
             if std::env::var_os("OXJS_JIT_NO_INLINE_OBJECTS").is_none() {
                 jit.enable_inline_objects(vm);
             }
+            // JSIR's root check needs a collection at every safepoint.
+            if ir::root_check() {
+                vm.set_gc_stress(true);
+            }
             jit.set_background(threshold > 0 && std::env::var_os("OXJS_JIT_SYNC").is_none());
             jit.set_opt(opt_threshold_from_env());
             vm.set_jit(Some(Rc::new(jit)), threshold);

@@ -335,6 +335,18 @@ impl Prims {
         }
     }
 
+    /// Whether `r` (a string, symbol or BigInt reference) refers to an
+    /// occupied entry of its kind (`Vm::jit_check_root`).
+    pub(crate) fn is_live(&self, r: &RawValue) -> bool {
+        let entry = |p: PrimRef| self.entries.get(p.0 as usize);
+        match r.unpack() {
+            Raw::String(p) => matches!(entry(p), Some(Entry::Str(_))),
+            Raw::Symbol(p) => matches!(entry(p), Some(Entry::Sym(_))),
+            Raw::BigInt(p) => matches!(entry(p), Some(Entry::Big(_))),
+            _ => true,
+        }
+    }
+
     /// The value `r` stands for.
     #[inline(always)]
     pub(crate) fn val(&self, r: &RawValue) -> Value {

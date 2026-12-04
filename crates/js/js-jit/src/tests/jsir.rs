@@ -137,7 +137,11 @@ fn field_loads_speculated_by_shape() {
          ps[3] = {y: 4, x: 3}; out.push(sum(ps)); ps[4] = {x: 'a', y: 1}; out.push(sum(ps)); out.join()",
     );
     assert!(r.contains("NaN"), "{r}");
-    assert!(deopts > 0, "no deopt on the new shape");
+    // Forced exits (`OXJS_IR_DEOPT`) may leave before the shape miss.
+    assert!(
+        deopts > 0 || crate::ir::deopt_mode().is_some(),
+        "no deopt on the new shape"
+    );
 }
 
 #[test]

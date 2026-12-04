@@ -641,6 +641,23 @@ impl Vm {
         std::mem::offset_of!(Vm, html_dda_used)
     }
 
+    /// Whether the raw value word `bits` is valid now: an object reference
+    /// to a live object cell of its generation, a string, symbol or BigInt
+    /// reference to an occupied primitive-table entry of its kind, or a
+    /// value that refers to nothing. For the JIT's root check under GC
+    /// stress (`docs/design-jsir.md` §9.4): a reference compiled code held
+    /// across a safepoint must have been kept alive.
+    pub fn jit_check_root(&self, bits: u64) -> bool {
+        use crate::value::Raw;
+        match RawValue::from_word(bits).unpack() {
+            Raw::Object(o) => self.is_live_object(o),
+            Raw::String(_) | Raw::Symbol(_) | Raw::BigInt(_) => {
+                self.shapes.prims.is_live(&RawValue::from_word(bits))
+            }
+            _ => true,
+        }
+    }
+
     /// Pointers into the VM for the top frame (for compiled code).
     pub fn jit_frame(&mut self) -> JitFrame {
         let p = self.stack.as_mut_ptr();

@@ -372,6 +372,12 @@ impl RawValue {
 
     /// The bits.
     #[inline]
+    /// The raw value of word `bits`, for checking a word compiled code
+    /// holds (`Vm::jit_check_root`); it may be stale.
+    pub(crate) const fn from_word(bits: u64) -> RawValue {
+        RawValue(bits)
+    }
+
     pub const fn bits(self) -> u64 {
         self.0
     }
