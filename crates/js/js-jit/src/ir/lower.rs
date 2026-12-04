@@ -603,6 +603,72 @@ impl Lower<'_, '_, '_> {
                 self.typed_store(reg, idx, x, fail);
                 None
             }
+            Op::InlineGuard {
+                callee,
+                this,
+                code_word,
+                this_object,
+            } => {
+                let o = self.tx.obj_layout().expect("inlining needs the layout");
+                Some(
+                    self.tx
+                        .inline_guard(&o, callee, this, code_word, this_object),
+                )
+            }
+            Op::PoolWord(at) => {
+                let a = self.tx.b.ins().iconst(types::I64, at);
+                Some(self.tx.load_word(a))
+            }
+            Op::LoadNamedSite { site, depth } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("field loads need the layout");
+                let w = a(self, 0);
+                let ra = self.tx.spill(w, 0);
+                let sv = self.tx.b.ins().iconst(types::I64, site);
+                let va = if depth > 0 {
+                    self.tx.proto_data_slot(&o, ra, sv, depth as usize, fail)
+                } else {
+                    self.tx.own_data_slot(&o, ra, sv, fail, None)
+                };
+                Some(self.tx.load_word(va))
+            }
+            Op::StoreNamedSite { site } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("field stores need the layout");
+                let (w, x) = (a(self, 0), a(self, 1));
+                let ra = self.tx.spill(w, 0);
+                let xa = self.tx.spill(x, 1);
+                let sv = self.tx.b.ins().iconst(types::I64, site);
+                let slot = self.tx.own_data_slot(&o, ra, sv, fail, Some(xa));
+                self.tx.copy_raw_out(slot, xa);
+                None
+            }
+            Op::LoadGlobalSite { site, kind } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("globals need the layout");
+                let icl = o.ic.expect("globals need the inline-cache layout");
+                let sv = self.tx.b.ins().iconst(types::I64, site);
+                let va = self.tx.global_slot(&o, &icl, sv, kind, false, fail);
+                Some(self.tx.load_word(va))
+            }
+            Op::CheckedTruthy => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let w = a(self, 0);
+                Some(self.tx.word_truth(w, fail))
+            }
+            Op::IsNullish => {
+                let w = a(self, 0);
+                Some(self.tx.word_is_nullish(w))
+            }
+            Op::IsUndefined => {
+                let w = a(self, 0);
+                Some(
+                    self.tx
+                        .b
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, w, L::UNDEFINED as i64),
+                )
+            }
             Op::IsNotHole => {
                 let x = a(self, 0);
                 Some(
@@ -974,6 +1040,33 @@ impl Lower<'_, '_, '_> {
         self.tx.drv = Driver::Pc;
     }
 
+    /// The exit of state `s`, whose callee frame `f` was inlined at the call
+    /// at `s`'s pc (design-jsir.md §7.1 steps 1, 3–5): the caller's values
+    /// to its frame, the callee's frame pushed (`h_push_virtual`, which
+    /// records the reason), its registers and accumulator written, and the
+    /// call finished from the callee's pc (`h_finish`); the exit code is
+    /// the call's.
+    fn inlined_exit(&mut self, s: StateId, f: &super::state::InlinedFrame) {
+        let st = self.g.state(s).clone();
+        self.write_state(s);
+        let site = self.tx.call_site_addr(st.pc as usize);
+        let depth = self.tx.call_push_virtual(site, st.reason);
+        let failed = self.tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
+        let out = self.tx.cold_block();
+        let pushed = self.tx.cold_block();
+        self.tx.b.ins().brif(failed, out, &[], pushed, &[]);
+        self.tx.b.switch_to_block(out);
+        self.tx.b.ins().return_(&[depth]);
+        self.tx.b.switch_to_block(pushed);
+        // The context block points at the callee's frame now.
+        for (r, &v) in f.regs.iter().enumerate() {
+            self.store_slot(Slot::Reg(r as u32), v);
+        }
+        self.store_slot(Slot::Acc, f.acc);
+        let r = self.tx.call_finish(site, depth, f.pc);
+        self.tx.b.ins().return_(&[r]);
+    }
+
     /// Fills the deopt exits: the state's values to the frame, the reason,
     /// the pc (the interpreter runs the instruction again).
     fn fill_exits(&mut self) {
@@ -991,6 +1084,10 @@ impl Lower<'_, '_, '_> {
                 st.pc + 1
             };
             let reason = st.reason;
+            if let Some(f) = st.inlined.clone() {
+                self.inlined_exit(s, &f);
+                continue;
+            }
             self.write_state(s);
             self.tx.call_deopt(reason);
             let p = self.tx.b.ins().iconst(types::I64, i64::from(resume));

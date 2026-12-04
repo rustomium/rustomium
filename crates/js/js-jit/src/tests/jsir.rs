@@ -184,3 +184,23 @@ fn registers_live_at_the_entry() {
          var out = []; for (var k = 0; k < 20; k++) out.push(f(k)); out.join()",
     );
 }
+
+#[test]
+fn inlined_calls_bail_out_through_their_frame() {
+    // `get` is inlined into the loop; when `p` changes shape the inlined
+    // load fails and the callee's frame is rebuilt (a deopt only an
+    // inlined call can make: a generic call takes the slow path).
+    let src = "function get(p, k) { var t = p.x; if (k > 2) t = t + k; return t * 2; } \
+         function sum(p, n) { var s = 0; for (var i = 0; i < n; i++) s += get(p, i); return s; } \
+         var p = {x: 1}, out = []; for (var j = 0; j < 30; j++) out.push(sum(p, 10)); \
+         var q = {y: 0, x: 5}; out.push(sum(q, 10)); \
+         function thrower(o) { return o.x.y; } function call(o) { try { return thrower(o); } catch (e) { return String(e.stack).indexOf('thrower') >= 0; } } \
+         for (var j = 0; j < 30; j++) call({x: {y: j}}); out.push(call({x: null})); out.join()";
+    let (r, _) = check_jsir(src);
+    assert!(r.ends_with("true"), "{r}");
+    // Warm (synchronous): the call sites have their templates, so the
+    // calls are inlined.
+    let (mut vm, jit) = vm(3, 20, true);
+    assert_eq!(eval(&mut vm, src), r);
+    assert!(jit.opt_stats().1 > 0, "no bail-out");
+}

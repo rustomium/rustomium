@@ -111,6 +111,20 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::HEAP,
             flags: 0,
         },
+        Op::StoreNamedSite { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::DEOPT,
+        },
+        Op::LoadNamedSite { .. } | Op::LoadGlobalSite { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            flags: flag::DEOPT,
+            ..Effects::PURE
+        },
+        Op::InlineGuard { .. } | Op::PoolWord(_) => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            ..Effects::PURE
+        },
         Op::LoadDenseElement { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE

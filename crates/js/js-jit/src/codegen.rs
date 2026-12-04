@@ -360,6 +360,8 @@ pub(crate) struct Tx<'a, 'b> {
     merged: bool,
     /// Where the instruction being emitted continues (see [`Driver`]).
     pub(crate) drv: Driver,
+    /// A scratch stack slot of two words (see [`Tx::spill`]).
+    scratch: Option<cranelift_codegen::ir::StackSlot>,
 }
 
 pub(crate) fn mem() -> MemFlagsData {
@@ -816,6 +818,7 @@ impl<'a, 'b> Tx<'a, 'b> {
             acc_track: false,
             merged: false,
             drv: Driver::Pc,
+        scratch: None,
         };
         (tx, entry_pc)
     }
@@ -2626,5 +2629,197 @@ impl Tx<'_, '_> {
         let ctx = self.ctx();
         self.call(self.sig_str_len, self.helpers.str_length, &[ctx, ra])
             .expect("str_length returns a value")
+    }
+}
+
+/// Calls run inline by JSIR (`ir::lower`, design-jsir.md §5.3 stage (a)):
+/// the guards on the callee, the inlined body's value operations, and the
+/// frame materialization of an inlined frame state.
+impl Tx<'_, '_> {
+    /// The address of the call site of the `Call` at `pc`.
+    pub(crate) fn call_site_addr(&self, pc: usize) -> i64 {
+        self.calls + i64::from(self.call_index[pc]) * std::mem::size_of::<rt::CallSite>() as i64
+    }
+
+    /// 1 if the `Call` operands in registers `callee` and `this` may run
+    /// inline (opt1's guards: a function with code `code_word` of the
+    /// running frame's realm, native stack and frame vector room, an object
+    /// `this` if `this_object`), else 0.
+    pub(crate) fn inline_guard(
+        &mut self,
+        o: &ObjLayout,
+        callee: u32,
+        this: u32,
+        code_word: u64,
+        this_object: bool,
+    ) -> V {
+        let (l, f) = (o.l, o.f);
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I8);
+        let no = self.cold_block();
+        let ca = self.reg_addr(callee);
+        let ob = self.value_object(o, ca, no, None);
+        let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
+        let is_fn = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(oxide_js_vm::object::kind_tags::FUNCTION));
+        self.guard(is_fn, no);
+        let fd = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, (l.kind + f.kind_box) as i32);
+        let code = self.b.ins().load(types::I64, mem(), fd, f.fn_code as i32);
+        let same = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, code, code_word as i64);
+        let realm = self.b.ins().load(types::I32, mem(), fd, f.fn_realm as i32);
+        let fr = self.frame_field(o, f.frame_realm);
+        let crealm = self.b.ins().load(types::I32, mem(), fr, 0);
+        let same_realm = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+        let sp = self.b.ins().get_stack_pointer(PTR);
+        let floor = self.ctx_load(PTR, rt::OFF_STACK_FLOOR);
+        let room = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, floor);
+        let vm = self.vm_addr();
+        let flen = self
+            .b
+            .ins()
+            .load(types::I64, mem(), vm, (f.frames + o.vec_len as usize) as i32);
+        let maxf = self
+            .b
+            .ins()
+            .load(types::I64, mem(), vm, f.max_frames as i32);
+        let frames = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, maxf);
+        let a = self.b.ins().band(same, same_realm);
+        let b2 = self.b.ins().band(room, frames);
+        let ok = self.b.ins().band(a, b2);
+        self.guard(ok, no);
+        if this_object {
+            let ta = self.reg_addr(this);
+            let is_obj = self.has_tag(ta, L::TAG_OBJECT);
+            self.guard(is_obj, no);
+        }
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().jump(done, &[BlockArg::Value(one)]);
+        self.b.switch_to_block(no);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(zero)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
+    /// The truth of word `w` (an `i8`), or a jump to `fail` for strings,
+    /// BigInts, symbols and (when `document.all` exists) objects: opt1's
+    /// inlined truthiness.
+    pub(crate) fn word_truth(&mut self, w: V, fail: Block) -> V {
+        let done = self.b.create_block();
+        let res = self.b.append_block_param(done, types::I8);
+        let not_num = self.b.create_block();
+        let not_special = self.b.create_block();
+        let num_blk = self.b.create_block();
+        let special_blk = self.b.create_block();
+        let is_num = self.w_is_double(w);
+        self.b.ins().brif(is_num, num_blk, &[], not_num, &[]);
+        self.b.switch_to_block(num_blk);
+        let x = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
+        let z = self.b.ins().f64const(0.0);
+        let c = self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(not_num);
+        let is_special = self.w_has_tag(w, L::TAG_SPECIAL);
+        self.b
+            .ins()
+            .brif(is_special, special_blk, &[], not_special, &[]);
+        // undefined, null, false, true, empty: only `true` is truthy.
+        self.b.switch_to_block(special_blk);
+        let c = self.w_is(w, L::TRUE);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(not_special);
+        let is_obj = self.w_has_tag(w, L::TAG_OBJECT);
+        let dda = self.html_dda_used();
+        let no_dda = self.b.ins().icmp_imm_s(IntCC::Equal, dda, 0);
+        let ok = self.b.ins().band(is_obj, no_dda);
+        let t1 = self.b.ins().iconst(types::I8, 1);
+        let not_obj = self.b.create_block();
+        self.b
+            .ins()
+            .brif(ok, done, &[BlockArg::Value(t1)], not_obj, &[]);
+        // A string: truthy unless it is the empty string's entry.
+        self.b.switch_to_block(not_obj);
+        let is_str = self.w_has_tag(w, L::TAG_STRING);
+        let str_blk = self.b.create_block();
+        let not_str = self.b.create_block();
+        self.b.ins().brif(is_str, str_blk, &[], not_str, &[]);
+        // An int32 word: truthy unless 0.
+        self.b.switch_to_block(not_str);
+        let is_int = self.w_is_int32(w);
+        let int_blk = self.b.create_block();
+        self.b.ins().brif(is_int, int_blk, &[], fail, &[]);
+        self.b.switch_to_block(int_blk);
+        let low = self.b.ins().ireduce(types::I32, w);
+        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(str_blk);
+        let c = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, w, L::EMPTY_STRING as i64);
+        self.b.ins().jump(done, &[BlockArg::Value(c)]);
+        self.b.switch_to_block(done);
+        res
+    }
+
+    /// Whether word `w` is `undefined` or `null` (an `i8`).
+    pub(crate) fn word_is_nullish(&mut self, w: V) -> V {
+        self.w_is_nullish(w)
+    }
+
+    /// The address of a scratch word of the machine frame holding `w`
+    /// (`k`: 0 or 1), for emitters that read a value at an address.
+    pub(crate) fn spill(&mut self, w: V, k: usize) -> V {
+        let ss = match self.scratch {
+            Some(s) => s,
+            None => {
+                let s = self.b.create_sized_stack_slot(
+                    cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        2 * L::SIZE as u32,
+                        3,
+                    ),
+                );
+                self.scratch = Some(s);
+                s
+            }
+        };
+        let a = self.b.ins().stack_addr(PTR, ss, (k * L::SIZE) as i32);
+        self.b.ins().store(mem(), w, a, 0);
+        a
+    }
+
+    /// `h_push_virtual` for the call at site `site` with deopt `reason`:
+    /// the frame count after pushing the callee's frame, or a negative
+    /// exit code.
+    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, PTR, PTR, types::I32], Some(types::I64)));
+        let s = self.b.ins().iconst(PTR, site);
+        let slot = self.b.ins().iconst(PTR, self.slot);
+        let r = self.iconst32(i64::from(reason));
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r])
+            .expect("push_virtual returns a value")
+    }
+
+    /// `h_finish` of the call at site `site` whose callee's frame (frame
+    /// count `depth`) continues at callee pc `pc`: the exit code.
+    pub(crate) fn call_finish(&mut self, site: i64, depth: V, pc: u32) -> V {
+        let s = self.b.ins().iconst(PTR, site);
+        let p = self.b.ins().iconst(types::I64, i64::from(pc));
+        let ctx = self.ctx();
+        self.call(self.sig_finish, self.helpers.finish, &[ctx, s, depth, p])
+            .expect("finish returns a value")
     }
 }

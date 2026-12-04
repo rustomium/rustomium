@@ -228,6 +228,44 @@ pub(crate) enum Op {
     },
     /// Whether a word is not the hole.
     IsNotHole,
+    /// opt1's inlining guards for the `Call` whose callee and `this` are in
+    /// registers `callee` and `this`: the callee is the function with code
+    /// `code_word` of the running frame's realm, the native stack and the
+    /// frame vector have room (a bail-out pushes the callee's frame), and
+    /// `this` is an object if `this_object`. Result: whether they hold.
+    InlineGuard {
+        callee: u32,
+        this: u32,
+        code_word: u64,
+        this_object: bool,
+    },
+    /// The word at a fixed address (an inlined callee's constant pool).
+    PoolWord(i64),
+    /// A named load through the inline-cache site at address `site`, read
+    /// at run time: an own data property (`depth` 0) or a prototype data
+    /// property `depth` levels up. Operand: the object word. Deopts.
+    LoadNamedSite {
+        site: i64,
+        depth: u8,
+    },
+    /// A store into the own data property the site at `site` holds.
+    /// Operands: the object word and the value word. Deopts; no result.
+    StoreNamedSite {
+        site: i64,
+    },
+    /// A global variable through the site at `site` of kind `kind`
+    /// (`oxide_js_vm::ic::kind::GLOBAL_*`). Deopts.
+    LoadGlobalSite {
+        site: i64,
+        kind: u8,
+    },
+    /// The truth of a word, or a deopt for strings, BigInts, symbols and
+    /// (when `document.all` exists) objects.
+    CheckedTruthy,
+    /// Whether a word is `undefined` or `null`.
+    IsNullish,
+    /// Whether a word is `undefined`.
+    IsUndefined,
     /// Charges `n` instructions to the step budget.
     Charge(u32),
     /// The budget check of a loop back-edge to the header at `pc`
@@ -252,6 +290,7 @@ impl Op {
                 | Op::Insn(_)
                 | Op::FromCharCode { .. }
                 | Op::TypedStore { .. }
+                | Op::StoreNamedSite { .. }
         )
     }
 
@@ -275,6 +314,10 @@ impl Op {
                 | Op::LoadNamedOwn { .. }
                 | Op::TypedLoad { .. }
                 | Op::TypedStore { .. }
+                | Op::LoadNamedSite { .. }
+                | Op::StoreNamedSite { .. }
+                | Op::LoadGlobalSite { .. }
+                | Op::CheckedTruthy
         )
     }
 
@@ -314,7 +357,12 @@ impl Op {
             | Op::UnboxNumber
             | Op::CheckedUnboxNumber
             | Op::BoolWordTruth
-            | Op::IsNotHole => Rep::Tagged,
+            | Op::IsNotHole
+            | Op::CheckedTruthy
+            | Op::IsNullish
+            | Op::IsUndefined
+            | Op::LoadNamedSite { .. }
+            | Op::StoreNamedSite { .. } => Rep::Tagged,
             _ => return None,
         })
     }
@@ -335,7 +383,10 @@ impl Op {
             | Op::ArrayPush { .. }
             | Op::ArrayLength(_)
             | Op::StrLength(_)
-            | Op::LoadNamedOwn { .. } => 0,
+            | Op::LoadNamedOwn { .. }
+            | Op::InlineGuard { .. }
+            | Op::PoolWord(_)
+            | Op::LoadGlobalSite { .. } => 0,
             Op::MathCall { .. } => return None,
             Op::CheckedInt32Arith(_)
             | Op::CheckedInt32Rem
@@ -344,7 +395,8 @@ impl Op {
             | Op::Int32Compare(_)
             | Op::Float64Compare(_)
             | Op::TypedStore { .. }
-            | Op::StoreDenseElement { .. } => 2,
+            | Op::StoreDenseElement { .. }
+            | Op::StoreNamedSite { .. } => 2,
             _ => 1,
         })
     }

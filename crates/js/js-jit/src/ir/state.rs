@@ -1,9 +1,9 @@
 //! Frame states (design-jsir.md §3.6): how to rebuild the interpreter's
 //! frame where compiled code leaves.
 //!
-//! Stage (a) form. There are no inlined frames (no `parent`) and no sunk
-//! allocations. A state lists only the values that are *not* already in
-//! their frame slot: with stage (a)'s rooting every tagged value assigned
+//! Stage (a) form. Inlined frames are one level deep (a leaf callee, see
+//! [`InlinedFrame`]) and there are no sunk allocations. A state lists only
+//! the caller's values that are *not* already in their frame slot: with stage (a)'s rooting every tagged value assigned
 //! to a register or the accumulator is stored there when it is defined
 //! (design-jsir.md §6.2, "stage (a) simplification"), so the values listed
 //! are the unboxed ones (opt1's unboxed registers and an unboxed
@@ -33,14 +33,36 @@ pub(crate) struct FrameState {
     pub(crate) acc: Option<ValueId>,
     /// Registers that are not in their frame slot, with their values.
     pub(crate) regs: Vec<(u32, ValueId)>,
+    /// The frame of a call run inline at `pc` (stage (a): one level, a
+    /// leaf callee): leaving compiled code pushes it (`h_push_virtual`),
+    /// writes its registers and accumulator, and runs it from its pc.
+    pub(crate) inlined: Option<Box<InlinedFrame>>,
+}
+
+/// An inlined callee's frame in a [`FrameState`] (design-jsir.md §3.6's
+/// `parent` chain, one level): the caller's part is the state itself, at
+/// the call (its pc names the call site).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct InlinedFrame {
+    /// The callee instruction the interpreter runs again.
+    pub(crate) pc: u32,
+    /// The callee's accumulator (tagged).
+    pub(crate) acc: ValueId,
+    /// Every callee register (tagged).
+    pub(crate) regs: Vec<ValueId>,
 }
 
 impl FrameState {
     /// The values the state refers to.
     pub(crate) fn values(&self) -> impl Iterator<Item = ValueId> + '_ {
+        let inl = self
+            .inlined
+            .iter()
+            .flat_map(|f| std::iter::once(f.acc).chain(f.regs.iter().copied()));
         self.acc
             .iter()
             .copied()
             .chain(self.regs.iter().map(|&(_, v)| v))
+            .chain(inl)
     }
 }

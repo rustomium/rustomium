@@ -84,7 +84,7 @@ impl Tx<'_, '_> {
 
     /// The address of the value of the global the site (of kind `k`)
     /// caches, or a jump to `miss`.
-    pub(super) fn global_slot(
+    pub(crate) fn global_slot(
         &mut self,
         o: &ObjLayout,
         icl: &IcLayout,

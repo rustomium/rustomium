@@ -158,6 +158,9 @@ pub(crate) struct Helpers {
     /// [`h_inline_bail`]: `(ctx, site, aliases, n, slot) -> frames or exit
     /// code`.
     pub(crate) inline_bail: i64,
+    /// [`h_push_virtual`]: `(ctx, site, slot, reason) -> frames or exit
+    /// code`.
+    pub(crate) push_virtual: i64,
     /// [`h_array_push`]: `(ctx, this, value) -> length or -1`.
     pub(crate) array_push: i64,
 }
@@ -199,6 +202,7 @@ impl Helpers {
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
             inline_bail: h_inline_bail as *const () as i64,
+            push_virtual: h_push_virtual as *const () as i64,
             array_push: h_array_push as *const () as i64,
         }
     }
@@ -584,6 +588,30 @@ extern "C" fn h_inline_bail(
             std::slice::from_raw_parts(aliases, n as usize)
         };
         with_vm(ctx, |vm| vm.jit_push_inlined(op, aliases))
+    }
+}
+
+/// Materializes the frame of a call that JSIR code ran inline
+/// (`docs/design-jsir.md` §7.1, an inlined frame state): records the deopt
+/// `reason` (`h_deopt`), sets the caller's pc after the call and pushes the
+/// callee's frame as the call at `site` would have
+/// ([`Vm::jit_push_inlined`], every register `undefined`). Returns the
+/// number of frames or a negative exit code; compiled code then writes the
+/// callee's registers and accumulator into the new frame and finishes the
+/// call with [`h_finish`] from the callee's pc. It generalizes
+/// [`h_inline_bail`] (opt1's, with its alias table) for any reason.
+extern "C" fn h_push_virtual(
+    ctx: *mut Ctx,
+    site: *const CallSite,
+    slot: *const OptSlot,
+    reason: u32,
+) -> i64 {
+    // SAFETY: only called by JSIR code, with its context block, one of its
+    // call sites and its function's slot.
+    unsafe {
+        h_deopt(ctx, slot, reason);
+        let op = &(*site).op;
+        with_vm(ctx, |vm| vm.jit_push_inlined(op, &[]))
     }
 }
 

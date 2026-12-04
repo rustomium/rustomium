@@ -305,6 +305,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
                     reason: REASON_ENTRY | r,
                     acc: None,
                     regs: Vec::new(),
+                    inlined: None,
                 });
                 let w = b.push(
                     Op::FrameLoad(Slot::Reg(r)),
@@ -539,6 +540,7 @@ impl Builder<'_> {
             reason,
             acc,
             regs,
+            inlined: None,
         };
         if let Some(&id) = self.states.get(&s) {
             return id;
@@ -832,6 +834,18 @@ impl Builder<'_> {
             Insn::Return => {
                 self.materialize_acc();
                 self.terminate(Term::Return { pc: pc as u32 });
+            }
+            Insn::Call {
+                callee,
+                this,
+                args,
+                argc,
+            } if self.objects
+                && !self.unboxed(callee)
+                && self.plan.inline.get(pc).is_some_and(Option::is_some) =>
+            {
+                let c = self.plan.inline[pc].clone().expect("checked above");
+                self.inline_call(pc, &c, callee, this, args, argc)?;
             }
             Insn::Call {
                 callee, args, argc, ..
@@ -1128,6 +1142,377 @@ impl Builder<'_> {
         }
         self.env.shapes.push((v, shape));
         false
+    }
+
+    /// The word of register `r` in the frame (an unboxed register must have
+    /// been written back; its value in the environment stays unboxed).
+    fn slot_word(&mut self, r: u32) -> ValueId {
+        if self.unboxed(r) {
+            self.push(
+                Op::FrameLoad(Slot::Reg(r)),
+                Vec::new(),
+                Rep::Tagged,
+                Type::NUMBER,
+            )
+        } else {
+            self.tagged_reg(r)
+        }
+    }
+
+    /// The `Call` at `pc` run inline (opt1's leaf inlining, design-jsir.md
+    /// §5.3 in stage (a) form): the operands go to the frame as for a call;
+    /// the inlining guards branch to the callee's body or to the call's
+    /// bridge; both continue with the result in the accumulator. A check
+    /// in the body that fails leaves through an inlined frame state: the
+    /// callee's frame is pushed and the interpreter runs it from there.
+    fn inline_call(
+        &mut self,
+        pc: usize,
+        c: &crate::inline::InlineCall,
+        callee: u32,
+        this: u32,
+        args: u32,
+        argc: u32,
+    ) -> Result<(), Refusal> {
+        let pcu = pc as u32;
+        self.materialize_acc();
+        let regs = if self.plan.covered[pc] {
+            self.plan.exit_regs(pc)
+        } else {
+            self.plan.reads[pc].clone()
+        };
+        for r in regs {
+            if let Val::V(v) = self.env.regs[r as usize] {
+                let b = self.boxed(v);
+                self.store(Slot::Reg(r), b);
+            }
+        }
+        self.env.shapes.clear();
+        let ok = self.push(
+            Op::InlineGuard {
+                callee,
+                this,
+                code_word: c.code_word,
+                this_object: c.this_object,
+            },
+            Vec::new(),
+            Rep::Bool,
+            Type::BOOL,
+        );
+        let body = self.g.add_block(BlockKind::Normal, pcu);
+        let generic = self.g.add_block(BlockKind::Normal, pcu);
+        let cont = self.g.add_block(BlockKind::Normal, pcu);
+        let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
+        let edge = |to, args| Edge { to, args };
+        self.terminate(Term::Branch {
+            cond: ok,
+            then: edge(body, Vec::new()),
+            else_: edge(generic, Vec::new()),
+        });
+        let env = self.env.clone();
+        // The call, as a call.
+        self.cur = generic;
+        self.done = false;
+        self.bridge_insn(pc);
+        let w = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
+        self.terminate(Term::Jump(edge(cont, vec![w])));
+        // The callee's body.
+        self.env = env.clone();
+        self.cur = body;
+        self.done = false;
+        let callee_v = self.tagged_reg(callee);
+        let this_v = self.slot_word(this);
+        let args_v: Vec<ValueId> = (args..args + argc).map(|r| self.slot_word(r)).collect();
+        self.inline_body(pc, c, callee_v, this_v, &args_v, cont)?;
+        // After the call.
+        self.cur = cont;
+        self.done = false;
+        self.env = env;
+        self.env.shapes.clear();
+        self.set_acc_word(result);
+        Ok(())
+    }
+
+    /// Builds the body of inlined callee `c` (called at `call`) ending in
+    /// jumps to `cont` with the result. Callee registers and the callee's
+    /// accumulator are tagged SSA values; joins (forward jump targets) take
+    /// them all as parameters.
+    #[allow(clippy::too_many_arguments)]
+    fn inline_body(
+        &mut self,
+        call: usize,
+        c: &crate::inline::InlineCall,
+        callee_v: ValueId,
+        this_v: ValueId,
+        args_v: &[ValueId],
+        cont: BlockId,
+    ) -> Result<(), Refusal> {
+        use oxide_js_vm::ic::kind;
+        let s = &c.src;
+        let n = s.insns.len();
+        let nr = s.num_regs as usize;
+        let mut target = vec![false; n + 1];
+        for (p, insn) in s.insns.iter().enumerate() {
+            if let Some(t) = crate::codegen::target(insn) {
+                target[t as usize] = true;
+                target[p + 1] = true;
+            }
+        }
+        // Join blocks: every callee register and the accumulator.
+        let mut joins: Vec<Option<BlockId>> = vec![None; n + 1];
+        for (p, &t) in target.iter().enumerate() {
+            if t {
+                let b = self.g.add_block(BlockKind::Normal, call as u32);
+                for _ in 0..=nr {
+                    self.g.add_param(b, Rep::Tagged, Type::ANY);
+                }
+                joins[p] = Some(b);
+            }
+        }
+        let undef = self.word(L::UNDEFINED);
+        let mut regs = vec![undef; nr];
+        let mut acc = undef;
+        let caller_regs: Vec<(u32, ValueId)> = self
+            .plan
+            .exit_regs(call)
+            .into_iter()
+            .map(|r| (r, self.reg_value(r)))
+            .collect();
+        let call_u = call as u32;
+        let jump_args = |regs: &[ValueId], acc: ValueId| {
+            let mut a = regs.to_vec();
+            a.push(acc);
+            a
+        };
+        for p in 0..=n {
+            if let Some(j) = joins[p] {
+                if !self.done {
+                    let a = jump_args(&regs, acc);
+                    self.terminate(Term::Jump(Edge { to: j, args: a }));
+                }
+                self.cur = j;
+                self.done = false;
+                let ps = self.g.block(j).params.clone();
+                regs.copy_from_slice(&ps[..nr]);
+                acc = ps[nr];
+            } else if self.done {
+                continue;
+            }
+            if p == n {
+                self.terminate(Term::Jump(Edge {
+                    to: cont,
+                    args: vec![undef],
+                }));
+                break;
+            }
+            // The state of a check at callee pc `p`.
+            let st = |b: &mut Self, regs: &[ValueId], acc: ValueId| {
+                let s = FrameState {
+                    pc: call_u,
+                    mode: Mode::Before,
+                    reason: opt::REASON_INLINE | call_u,
+                    acc: None,
+                    regs: caller_regs.clone(),
+                    inlined: Some(Box::new(super::state::InlinedFrame {
+                        pc: p as u32,
+                        acc,
+                        regs: regs.to_vec(),
+                    })),
+                };
+                b.g.add_state(s)
+            };
+            let num = |b: &mut Self, w: ValueId, st: super::graph::StateId| {
+                b.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st)
+            };
+            let insn = s.insns[p];
+            match insn {
+                Insn::LdaUndefined => acc = self.word(L::UNDEFINED),
+                Insn::LdaNull => acc = self.word(L::NULL),
+                Insn::LdaTrue => acc = self.word(RawValue::Bool(true).bits()),
+                Insn::LdaFalse => acc = self.word(RawValue::Bool(false).bits()),
+                Insn::LdaInt(i) => {
+                    let v = self.c_i32(i);
+                    acc = self.boxed(v);
+                }
+                Insn::LdaConst(k) => match s.consts.get(k as usize) {
+                    Some(&ConstKind::Number(x)) => {
+                        let v = self.c_f64(x);
+                        acc = self.boxed(v);
+                    }
+                    _ => {
+                        let at = c.pool + i64::from(k) * L::SIZE as i64;
+                        acc = self.push(Op::PoolWord(at), Vec::new(), Rep::Tagged, Type::ANY);
+                    }
+                },
+                Insn::LdaThisArg => acc = this_v,
+                Insn::LdaFunc => acc = callee_v,
+                Insn::LdaArg(i) => acc = args_v.get(i as usize).copied().unwrap_or(undef),
+                Insn::Ldar(r) => acc = regs[r as usize],
+                Insn::Star(r) => regs[r as usize] = acc,
+                Insn::Mov { src, dst } => regs[dst as usize] = regs[src as usize],
+                Insn::GetNamed { obj, ic, .. } => {
+                    let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
+                    let depth = if s.ic_kind(ic) == kind::PROTO_DATA {
+                        oxide_js_vm::ic::head_depth(s.ic_head(ic)) as u8
+                    } else {
+                        0
+                    };
+                    let stv = st(self, &regs, acc);
+                    acc = self.push_state(
+                        Op::LoadNamedSite {
+                            site: site_addr,
+                            depth,
+                        },
+                        vec![regs[obj as usize]],
+                        Rep::Tagged,
+                        stv,
+                    );
+                }
+                Insn::SetNamed { obj, ic, .. } => {
+                    let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
+                    let stv = st(self, &regs, acc);
+                    self.push_state(
+                        Op::StoreNamedSite { site: site_addr },
+                        vec![regs[obj as usize], acc],
+                        Rep::Tagged,
+                        stv,
+                    );
+                }
+                Insn::LdaGlobal { ic, .. } => {
+                    let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
+                    let stv = st(self, &regs, acc);
+                    let k = s.ic_kind(ic);
+                    acc = self.push_state(
+                        Op::LoadGlobalSite {
+                            site: site_addr,
+                            kind: k,
+                        },
+                        Vec::new(),
+                        Rep::Tagged,
+                        stv,
+                    );
+                }
+                Insn::Binary { op, .. }
+                | Insn::BinaryReg { op, .. }
+                | Insn::BinaryInt { op, .. } => {
+                    let stv = st(self, &regs, acc);
+                    let (l, r) = match insn {
+                        Insn::Binary { lhs, .. } => (regs[lhs as usize], Ok(acc)),
+                        Insn::BinaryReg { lhs, rhs, .. } => {
+                            (regs[lhs as usize], Ok(regs[rhs as usize]))
+                        }
+                        Insn::BinaryInt { lhs, imm, .. } => (regs[lhs as usize], Err(imm)),
+                        _ => unreachable!("a binary instruction"),
+                    };
+                    let x = num(self, l, stv);
+                    let y = match r {
+                        Ok(w) => num(self, w, stv),
+                        Err(i) => self.c_f64(f64::from(i)),
+                    };
+                    acc = self.inline_binary(op, x, y)?;
+                }
+                Insn::Unary(UnOp::Not) => {
+                    let stv = st(self, &regs, acc);
+                    let t = self.push_state(Op::CheckedTruthy, vec![acc], Rep::Bool, stv);
+                    let n = self.push(Op::BoolNot, vec![t], Rep::Bool, Type::BOOL);
+                    acc = self.boxed(n);
+                }
+                Insn::Unary(op @ (UnOp::Inc | UnOp::Dec | UnOp::Neg)) => {
+                    let stv = st(self, &regs, acc);
+                    let x = num(self, acc, stv);
+                    let r = if op == UnOp::Neg {
+                        self.push(Op::Float64Neg, vec![x], Rep::Float64, Type::NUMBER)
+                    } else {
+                        let one = self.c_f64(if op == UnOp::Inc { 1.0 } else { -1.0 });
+                        self.push(
+                            Op::Float64Arith(Arith::Add),
+                            vec![x, one],
+                            Rep::Float64,
+                            Type::NUMBER,
+                        )
+                    };
+                    acc = self.boxed(r);
+                }
+                Insn::Jump(t) => {
+                    let j = joins[t as usize].ok_or("inlined jump without a block")?;
+                    let a = jump_args(&regs, acc);
+                    self.terminate(Term::Jump(Edge { to: j, args: a }));
+                }
+                Insn::JumpIfTrue(t)
+                | Insn::JumpIfFalse(t)
+                | Insn::JumpIfNullish(t)
+                | Insn::JumpIfNotNullish(t)
+                | Insn::JumpIfUndefined(t)
+                | Insn::JumpIfNotUndefined(t) => {
+                    let c = match insn {
+                        Insn::JumpIfTrue(_) | Insn::JumpIfFalse(_) => {
+                            let stv = st(self, &regs, acc);
+                            self.push_state(Op::CheckedTruthy, vec![acc], Rep::Bool, stv)
+                        }
+                        Insn::JumpIfNullish(_) | Insn::JumpIfNotNullish(_) => {
+                            self.push(Op::IsNullish, vec![acc], Rep::Bool, Type::BOOL)
+                        }
+                        _ => self.push(Op::IsUndefined, vec![acc], Rep::Bool, Type::BOOL),
+                    };
+                    let taken = matches!(
+                        insn,
+                        Insn::JumpIfTrue(_) | Insn::JumpIfNullish(_) | Insn::JumpIfUndefined(_)
+                    );
+                    let j = joins[t as usize].ok_or("inlined jump without a block")?;
+                    let next = joins[p + 1].ok_or("inlined branch without a next block")?;
+                    let a = jump_args(&regs, acc);
+                    let (yes, no) = if taken { (j, next) } else { (next, j) };
+                    self.terminate(Term::Branch {
+                        cond: c,
+                        then: Edge {
+                            to: yes,
+                            args: a.clone(),
+                        },
+                        else_: Edge { to: no, args: a },
+                    });
+                }
+                Insn::Return => {
+                    self.terminate(Term::Jump(Edge {
+                        to: cont,
+                        args: vec![acc],
+                    }));
+                }
+                _ => return Err(format!("not inlinable: {insn:?}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Binary operator `op` of an inlined body on `f64` operands: a boxed
+    /// Number or Boolean.
+    fn inline_binary(&mut self, op: BinOp, x: ValueId, y: ValueId) -> Result<ValueId, Refusal> {
+        if let Some(c) = Cmp::of(op) {
+            let b = self.push(Op::Float64Compare(c), vec![x, y], Rep::Bool, Type::BOOL);
+            return Ok(self.boxed(b));
+        }
+        let arith = match op {
+            BinOp::Add => Some(Arith::Add),
+            BinOp::Sub => Some(Arith::Sub),
+            BinOp::Mul => Some(Arith::Mul),
+            BinOp::Div => Some(Arith::Div),
+            _ => None,
+        };
+        if let Some(k) = arith {
+            let r = self.push(Op::Float64Arith(k), vec![x, y], Rep::Float64, Type::NUMBER);
+            return Ok(self.boxed(r));
+        }
+        let bits = match op {
+            BinOp::BitAnd => Bits::And,
+            BinOp::BitOr => Bits::Or,
+            BinOp::BitXor => Bits::Xor,
+            BinOp::Shl => Bits::Shl,
+            BinOp::Shr => Bits::Sar,
+            _ => return Err(format!("not an inlinable operator: {op:?}")),
+        };
+        let a = self.num_int32(Num { v: x, int: false });
+        let b = self.num_int32(Num { v: y, int: false });
+        let r = self.push(Op::Int32Bits(bits), vec![a, b], Rep::Int32, Type::INT32);
+        Ok(self.boxed(r))
     }
 
     /// Whether the accumulator is an unboxed Number.
