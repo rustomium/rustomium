@@ -188,6 +188,20 @@ const LOOKUP_CACHE: usize = 4096;
 /// and slot (`u32::MAX` = absent).
 type LookupEntry = Option<(ShapeId, crate::value::JsStr, u32)>;
 
+/// Entries of the transition cache (a power of two).
+const TRANSITION_CACHE: usize = 1024;
+
+/// A transition cache entry: from, key (kept alive, compared by
+/// identity), attributes, to.
+type TransitionEntry = Option<(ShapeId, crate::value::JsStr, u8, ShapeId)>;
+
+/// The transition cache entry of (`from`, `key`, `a`).
+#[inline]
+fn transition_hash(from: ShapeId, key: &crate::value::JsStr, a: u8) -> usize {
+    ((from as usize).wrapping_mul(0x9E37_79B9) ^ (key.addr() >> 4) ^ (usize::from(a) << 7))
+        & (TRANSITION_CACHE - 1)
+}
+
 /// Shapes of at most this many properties are searched by a scan; longer
 /// chains keep a key index.
 const SMALL_SHAPE: usize = 8;
@@ -284,6 +298,9 @@ pub struct Shapes {
     shapes: Vec<Shape>,
     chains: Vec<Chain>,
     cache: std::cell::RefCell<Box<[LookupEntry]>>,
+    /// Transitions of shapes with more than one, by key identity (see
+    /// [`Shapes::cached_transition`]).
+    tcache: std::cell::RefCell<Box<[TransitionEntry]>>,
     /// Set while the interpreter performs a store of a property named in
     /// the source (raises the shaped-mode limit to `MAX_SHAPED_NAMED`).
     pub named_store: std::cell::Cell<bool>,
@@ -327,6 +344,7 @@ impl Default for Shapes {
             }],
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
+            tcache: std::cell::RefCell::new(vec![None; TRANSITION_CACHE].into_boxed_slice()),
             named_store: std::cell::Cell::new(false),
             bufs: crate::pool::Bufs::default(),
             prims: Default::default(),
@@ -374,24 +392,29 @@ impl Shapes {
         let len = sh.len;
         let chain = &self.chains[sh.chain as usize];
         if len as usize <= SMALL_SHAPE {
-            // Small shapes: a scan beats hashing the key. Names from the
-            // same script are the same string (interned per compilation
-            // unit), so a scan by identity, which reads no string, finds
-            // most keys; then one by content.
-            let props = &chain.props[..len as usize];
-            if let PropertyKey::String(s) = key
-                && let Some(i) = props
-                    .iter()
-                    .position(|(k, _)| matches!(k, PropertyKey::String(t) if t.ptr_eq(s)))
-            {
-                return Some(i as u32);
-            }
+            // Small shapes: a scan beats hashing the key. One pass over the
+            // per-chain lengths (no key is read unless its length matches),
+            // comparing a candidate by identity first (names from the same
+            // script are one string, interned per compilation unit), then by
+            // content. A key that is absent, the case of every property add,
+            // costs one pass instead of two.
+            let len = len as usize;
             let n = key_len(key);
-            return props
-                .iter()
-                .zip(&chain.lens)
-                .position(|((k, _), &l)| l == n && k == key)
-                .map(|i| i as u32);
+            let props = &chain.props[..len];
+            return match key {
+                PropertyKey::String(s) => chain.lens[..len]
+                    .iter()
+                    .zip(props)
+                    .position(|(&l, (k, _))| {
+                        l == n
+                            && match k {
+                                PropertyKey::String(t) => t.ptr_eq(s) || t.units() == s.units(),
+                                _ => false,
+                            }
+                    })
+                    .map(|i| i as u32),
+                _ => props.iter().position(|(k, _)| k == key).map(|i| i as u32),
+            };
         }
         let PropertyKey::String(s) = key else {
             return chain.index.get(key).copied().filter(|&i| i < len);
@@ -430,7 +453,27 @@ impl Shapes {
         if sh.transitions.is_empty() {
             return None;
         }
-        sh.transitions.get(&(key.clone(), a)).copied()
+        let PropertyKey::String(s) = key else {
+            return sh.transitions.get(&(key.clone(), a)).copied();
+        };
+        // Shapes with several transitions (the root shape, shapes of
+        // records built in different orders): a direct-mapped cache by
+        // (shape, key identity, attributes) saves hashing the key's code
+        // units. Transitions never change, so an entry never goes stale.
+        let h = transition_hash(from, s, a);
+        if let Ok(c) = self.tcache.try_borrow()
+            && let Some((cf, ck, ca, to)) = &c[h]
+            && *cf == from
+            && *ca == a
+            && ck.ptr_eq(s)
+        {
+            return Some(*to);
+        }
+        let to = sh.transitions.get(&(key.clone(), a)).copied()?;
+        if let Ok(mut c) = self.tcache.try_borrow_mut() {
+            c[h] = Some((from, s.clone(), a, to));
+        }
+        Some(to)
     }
 
     fn transition(&mut self, from: ShapeId, key: &PropertyKey, a: u8) -> ShapeId {
@@ -513,6 +556,7 @@ impl Shapes {
         let mut bytes = self.shapes.capacity() * size_of::<Shape>()
             + self.chains.capacity() * size_of::<Chain>()
             + LOOKUP_CACHE * size_of::<LookupEntry>()
+            + TRANSITION_CACHE * size_of::<TransitionEntry>()
             + self.bufs.held_bytes();
         for sh in &self.shapes {
             bytes += hash_bytes(
@@ -1958,6 +2002,75 @@ mod tests {
         let c = build(&mut shapes, 0..5);
         assert!(!c.contains(&shapes, &key(5)));
         assert_eq!(shapes.chains.len(), 1);
+    }
+
+    #[test]
+    fn small_shapes_find_keys_by_identity_and_content() {
+        let mut shapes = Shapes::default();
+        let sym = PropertyKey::Symbol(crate::value::Symbol::new(None));
+        let mut m = PropertyMap::default();
+        // Keys of one length ("ab", "cd") around a symbol and a longer key.
+        for k in ["ab", "cd", "abc"] {
+            m.set(
+                &mut shapes,
+                PropertyKey::from(k),
+                attrs::WEC,
+                Slot::Data(Value::Number(1.0)),
+            );
+        }
+        m.set(
+            &mut shapes,
+            sym.clone(),
+            attrs::WEC,
+            Slot::Data(Value::Number(2.0)),
+        );
+        let shape = m.shape().expect("shaped");
+        // Fresh strings: equal content, other identity.
+        for (k, pos) in [("ab", 0), ("cd", 1), ("abc", 2)] {
+            let fresh = PropertyKey::String(JsStr::from(k.to_owned().as_str()));
+            assert_eq!(shapes.find(shape, &fresh), Some(pos), "{k}");
+        }
+        assert_eq!(shapes.find(shape, &sym), Some(3));
+        let other = PropertyKey::Symbol(crate::value::Symbol::new(None));
+        assert_eq!(shapes.find(shape, &other), None);
+        for k in ["ba", "a", "abcd", ""] {
+            assert_eq!(shapes.find(shape, &PropertyKey::from(k)), None, "{k}");
+        }
+    }
+
+    #[test]
+    fn transitions_by_identity_and_content() {
+        let mut shapes = Shapes::default();
+        // The root shape gets many transitions (the hashed and cached path).
+        let to: Vec<ShapeId> = (0..50)
+            .map(|i| shapes.transition_to(0, &key(i), attrs::WEC))
+            .collect();
+        for round in 0..2 {
+            for (i, &t) in to.iter().enumerate() {
+                // The same key by content in a fresh string, then the key
+                // the cache now holds.
+                let k = key(i);
+                assert_eq!(
+                    shapes.lookup_transition(0, &k, attrs::WEC),
+                    Some(t),
+                    "{round} {i}"
+                );
+                assert_eq!(shapes.transition_to(0, &k, attrs::WEC), t);
+                // Other attributes are another transition.
+                assert_eq!(shapes.lookup_transition(0, &k, attrs::WC), None);
+            }
+        }
+        let wc = shapes.transition_to(0, &key(3), attrs::WC);
+        assert_ne!(wc, to[3]);
+        assert_eq!(shapes.lookup_transition(0, &key(3), attrs::WC), Some(wc));
+        assert_eq!(
+            shapes.lookup_transition(0, &key(3), attrs::WEC),
+            Some(to[3])
+        );
+        assert_eq!(shapes.lookup_transition(0, &key(99), attrs::WEC), None);
+        let sym = PropertyKey::Symbol(crate::value::Symbol::new(None));
+        let s = shapes.transition_to(0, &sym, attrs::WEC);
+        assert_eq!(shapes.lookup_transition(0, &sym, attrs::WEC), Some(s));
     }
 
     #[test]
