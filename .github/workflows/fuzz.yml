@@ -57,7 +57,7 @@ jobs:
             -- -max_total_time=${SECONDS_PER_TARGET} -max_len=65536 -timeout=10
       - name: Upload crashing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/
