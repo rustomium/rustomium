@@ -929,7 +929,14 @@ impl Vm {
                         }
                     }
                     Insn::GetKeyed { obj, ic } => {
-                        code.jit.note(pc - 1, JitInfo::SEEN);
+                        code.jit.note(
+                            pc - 1,
+                            if self.acc.is_number() {
+                                JitInfo::SEEN | JitInfo::SEEN_ELEMENT
+                            } else {
+                                JitInfo::SEEN
+                            },
+                        );
                         if let (Some(o), Some(n)) = (
                             self.stack[rb + obj as usize].as_object(),
                             self.acc.as_number(),
@@ -984,7 +991,14 @@ impl Vm {
                         }
                     }
                     Insn::SetKeyed { obj, key } => {
-                        code.jit.note(pc - 1, JitInfo::SEEN);
+                        code.jit.note(
+                            pc - 1,
+                            if self.stack[rb + key as usize].is_number() {
+                                JitInfo::SEEN | JitInfo::SEEN_ELEMENT
+                            } else {
+                                JitInfo::SEEN
+                            },
+                        );
                         if let (Some(o), Some(n)) = (
                             self.stack[rb + obj as usize].as_object(),
                             self.stack[rb + key as usize].as_number(),

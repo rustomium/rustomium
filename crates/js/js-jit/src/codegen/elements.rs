@@ -72,6 +72,10 @@ impl Tx<'_, '_> {
         let Some(o) = self.obj else {
             return;
         };
+        if !self.code.may_see(pc, JitInfo::SEEN_ELEMENT) {
+            // Only string (or symbol) keys while interpreted: the VM.
+            return;
+        }
         let miss = self.cold_block();
         let ra = self.reg_addr(obj);
         let ob = self.value_object(&o, ra, miss, None);
@@ -159,6 +163,9 @@ impl Tx<'_, '_> {
         let Some(o) = self.obj else {
             return;
         };
+        if !self.code.may_see(pc, JitInfo::SEEN_ELEMENT) {
+            return;
+        }
         let miss = self.cold_block();
         let ra = self.reg_addr(obj);
         let acc = self.acc_addr();

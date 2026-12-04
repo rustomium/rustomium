@@ -788,6 +788,10 @@ impl JitInfo {
     /// Feedback bit: this `GetKeyed` read a typed array whose elements are
     /// not all int32s (`Uint32`, floats, BigInts).
     pub const SEEN_WIDE_ELEMENT: u8 = 16;
+    /// Feedback bit: this `GetKeyed` / `SetKeyed` had a Number key (the
+    /// baseline translation leaves the inline element paths out of sites
+    /// that never had one).
+    pub const SEEN_ELEMENT: u8 = 32;
 
     /// Starts recording feedback for a code block of `len` instructions
     /// (the VM does this once the code is warm): from then on, an

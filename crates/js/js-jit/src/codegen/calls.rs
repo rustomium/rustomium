@@ -281,6 +281,7 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .call_indirect(self.sig_entry, entry, &[ctx, zero]);
+        self.forget_frame();
         let r = self.b.inst_results(call)[0];
 
         // ------------------------------------------------------------- pop

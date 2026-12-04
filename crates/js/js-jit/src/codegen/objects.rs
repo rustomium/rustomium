@@ -390,6 +390,7 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .call_indirect(self.sig_fast, callee, &[ctx, obj, arg, layout]);
+        self.forget_frame();
         let done = self.b.inst_results(inst)[0];
         let next = self.blocks[pc + 1];
         self.b.ins().brif(done, next, &[], miss, &[]);
@@ -505,7 +506,11 @@ impl Tx<'_, '_> {
 
     /// `SetKeyed`: the fast helper (dense Array elements), then the VM.
     pub(super) fn set_keyed_inline(&mut self, pc: usize, obj: u32, key: u32) -> bool {
-        if self.obj.is_none() {
+        if self.obj.is_none()
+            || !self
+                .code
+                .may_see(pc, oxide_js_bytecode::code::JitInfo::SEEN_ELEMENT)
+        {
             return false;
         }
         let vm_path = self.cold_block();

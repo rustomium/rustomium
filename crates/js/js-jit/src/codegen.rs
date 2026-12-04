@@ -286,6 +286,20 @@ struct Tx<'a, 'b> {
     /// Optimizing mode: the analysis and the lowering state (see the `opt`
     /// module); `None` for the baseline translation.
     opt: Option<opt::OptTx<'a>>,
+    /// Baseline translation: the register file's address loaded in a
+    /// block, reused by later register accesses in that block until a call
+    /// (helpers may move the value stack) or a frame switch.
+    regs_known: Option<(Block, V)>,
+    /// Baseline translation, within a sequence of [`simple`] instructions
+    /// sharing one block: the accumulator's word as last stored or loaded
+    /// there (no load after a store of a known word).
+    acc_known: Option<(Block, V)>,
+    /// Whether the instruction being translated is [`simple`] (only then
+    /// is `acc_known` read or written).
+    acc_track: bool,
+    /// Set by [`Tx::next`] when the next instruction continues in the
+    /// current block instead of a block of its own.
+    merged: bool,
 }
 
 fn mem() -> MemFlagsData {
@@ -361,6 +375,31 @@ fn straight(insn: &Insn) -> bool {
             | Insn::Unary(_)
             | Insn::ThrowIfHole(_)
     )
+}
+
+/// Instructions whose baseline translation is one straight path that
+/// ends in a single jump to the next instruction, stores the accumulator
+/// only through the tracked stores, and never refers to the next
+/// instruction's block otherwise: the next instruction, if it is not a
+/// leader, is translated into the same block (see [`Tx::next`]).
+fn simple(insn: &Insn, consts: &[ConstKind]) -> bool {
+    match insn {
+        Insn::LdaConst(c) => matches!(
+            consts.get(*c as usize),
+            Some(ConstKind::Number(_) | ConstKind::String)
+        ),
+        Insn::LdaUndefined
+        | Insn::LdaNull
+        | Insn::LdaHole
+        | Insn::LdaTrue
+        | Insn::LdaFalse
+        | Insn::LdaInt(_)
+        | Insn::Ldar(_)
+        | Insn::Star(_)
+        | Insn::Mov { .. }
+        | Insn::LdaThisArg => true,
+        _ => false,
+    }
 }
 
 /// Step accounting: compiled code charges the step budget once per *run*
@@ -645,6 +684,10 @@ pub(crate) fn translate(
         sig_inline_bail,
         sig_push,
         opt: None,
+        regs_known: None,
+        acc_known: None,
+        acc_track: false,
+        merged: false,
     };
     if let Some(plan) = plan {
         tx.opt = Some(opt::OptTx::new(&mut tx.b, plan));
@@ -659,8 +702,11 @@ pub(crate) fn translate(
     let r = tx.b.block_params(exit)[0];
     tx.b.ins().return_(&[r]);
     for pc in 0..n {
-        let block = tx.blocks[pc];
-        tx.b.switch_to_block(block);
+        if !std::mem::take(&mut tx.merged) {
+            let block = tx.blocks[pc];
+            tx.b.switch_to_block(block);
+        }
+        tx.acc_track = tx.opt.is_none() && simple(&tx.code.insns[pc], &tx.code.consts);
         // The bytecode pc, shown as `@xxxx` in dumps (`OXJS_JIT_DUMP`).
         tx.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         if tx.runs[pc] > 0 {
@@ -725,7 +771,15 @@ impl Tx<'_, '_> {
     fn call(&mut self, sig: SigRef, addr: i64, args: &[V]) -> Option<V> {
         let callee = self.b.ins().iconst(PTR, addr);
         let inst = self.b.ins().call_indirect(sig, callee, args);
+        self.forget_frame();
         self.b.inst_results(inst).first().copied()
+    }
+
+    /// After a call: the value stack may have moved and the accumulator
+    /// may have changed.
+    pub(crate) fn forget_frame(&mut self) {
+        self.regs_known = None;
+        self.acc_known = None;
     }
 
     /// The context block pointer.
@@ -741,17 +795,78 @@ impl Tx<'_, '_> {
 
     /// Stores field `off` of the context block.
     fn ctx_store(&mut self, v: V, off: i32) {
+        if off == rt::OFF_REGS {
+            self.regs_known = None;
+        }
         let c = self.ctx();
         self.b.ins().store(self.ctx_mem, v, c, off);
     }
 
+    /// The block being filled, in the baseline translation (the caches
+    /// `regs_known` and `acc_known` are only kept there).
+    fn base_block(&self) -> Option<Block> {
+        if self.opt.is_some() {
+            return None;
+        }
+        self.b.current_block()
+    }
+
     fn regs(&mut self) -> V {
-        self.ctx_load(PTR, rt::OFF_REGS)
+        let cur = self.base_block();
+        if let (Some(c), Some((b, v))) = (cur, self.regs_known)
+            && b == c
+        {
+            return v;
+        }
+        let v = self.ctx_load(PTR, rt::OFF_REGS);
+        self.regs_known = cur.map(|c| (c, v));
+        v
     }
 
     fn reg_addr(&mut self, r: u32) -> V {
         let regs = self.regs();
+        if r == 0 {
+            return regs;
+        }
         self.b.ins().iadd_imm_s(regs, i64::from(r) * L::SIZE as i64)
+    }
+
+    /// The word of register `r` (one load at an offset from the register
+    /// file, no address computation).
+    fn reg_word(&mut self, r: u32) -> V {
+        let regs = self.regs();
+        let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
+        self.b.ins().load(types::I64, mem(), regs, off)
+    }
+
+    /// Stores word `w` into register `r`.
+    fn store_reg_word(&mut self, r: u32, w: V) {
+        let regs = self.regs();
+        let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
+        self.b.ins().store(mem(), w, regs, off);
+    }
+
+    /// The accumulator's word if a [`simple`] instruction stored or loaded
+    /// it earlier in the current block.
+    fn acc_word_known(&self, a: V) -> Option<V> {
+        if !self.acc_track || a != self.acc_ptr {
+            return None;
+        }
+        match (self.base_block(), self.acc_known) {
+            (Some(c), Some((b, w))) if b == c => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Records the word just stored to or loaded from `a` (if it is the
+    /// accumulator, in a [`simple`] instruction).
+    fn note_word(&mut self, a: V, w: Option<V>) {
+        if a == self.acc_ptr {
+            self.acc_known = match (self.acc_track, w, self.base_block()) {
+                (true, Some(w), Some(c)) => Some((c, w)),
+                _ => None,
+            };
+        }
     }
 
     fn acc_addr(&mut self) -> V {
@@ -766,7 +881,12 @@ impl Tx<'_, '_> {
     /// The word (all 64 bits) of the raw value at `a` (see
     /// `oxide_js_vm::value::raw_layout`).
     fn word(&mut self, a: V) -> V {
-        self.b.ins().load(types::I64, mem(), a, 0)
+        if let Some(w) = self.acc_word_known(a) {
+            return w;
+        }
+        let w = self.b.ins().load(types::I64, mem(), a, 0);
+        self.note_word(a, Some(w));
+        w
     }
 
     /// The tag of word `w` (its top 16 bits; doubles have smaller ones).
@@ -1004,6 +1124,7 @@ impl Tx<'_, '_> {
     /// store-to-load forwarding.
     fn store_word0(&mut self, a: V, word: V) {
         self.b.ins().store(mem(), word, a, 0);
+        self.note_word(a, Some(word));
     }
 
     /// Stores a constant word (`undefined`, `null`, the empty marker, ...)
@@ -1024,6 +1145,7 @@ impl Tx<'_, '_> {
     /// loads) go through [`Tx::canonical_nan`] first.
     fn store_number_raw(&mut self, a: V, f: V) {
         self.b.ins().store(mem(), f, a, 0);
+        self.note_word(a, None);
     }
 
     /// `f`, or the canonical NaN if `f` is a NaN (whose payload could look
@@ -1044,8 +1166,8 @@ impl Tx<'_, '_> {
     /// Copies the raw value at `src` to the raw storage at `dst` (one
     /// word: raw values own nothing).
     fn copy(&mut self, dst: V, src: V) {
-        let w = self.b.ins().load(types::I64, mem(), src, 0);
-        self.b.ins().store(mem(), w, dst, 0);
+        let w = self.word(src);
+        self.store_word0(dst, w);
     }
 
     /// Copies the accumulator to the raw storage at `dst`.
@@ -1100,7 +1222,16 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(cont);
     }
 
+    /// Continues with instruction `pc + 1`: a jump to its block, or, after
+    /// a [`simple`] instruction of the baseline translation when `pc + 1`
+    /// is not a leader (so this is its only predecessor), in the current
+    /// block (fewer blocks and jumps, and the register file's address and
+    /// the accumulator's word stay known).
     fn next(&mut self, pc: usize) {
+        if self.acc_track && pc + 1 < self.code.insns.len() && self.runs[pc + 1] == 0 {
+            self.merged = true;
+            return;
+        }
         let blk = self.blocks[pc + 1];
         self.b.ins().jump(blk, &[]);
     }
@@ -1535,20 +1666,20 @@ impl Tx<'_, '_> {
                 self.exec(pc);
             }
             Insn::Ldar(r) => {
-                let src = self.reg_addr(r);
+                let w = self.reg_word(r);
                 let dst = self.acc_addr();
-                self.copy(dst, src);
+                self.store_word0(dst, w);
                 self.next(pc);
             }
             Insn::Star(r) => {
-                let dst = self.reg_addr(r);
-                self.star(dst);
+                let a = self.acc_addr();
+                let w = self.word(a);
+                self.store_reg_word(r, w);
                 self.next(pc);
             }
             Insn::Mov { src, dst } => {
-                let s = self.reg_addr(src);
-                let d = self.reg_addr(dst);
-                self.copy(d, s);
+                let w = self.reg_word(src);
+                self.store_reg_word(dst, w);
                 self.next(pc);
             }
             Insn::LdaArg(i) => {
