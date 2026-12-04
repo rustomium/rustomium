@@ -85,10 +85,14 @@ pub enum NamedKey {
     F5,
     /// F6
     F6,
+    /// F10 (Shift+F10 opens a context menu)
+    F10,
     /// F11
     F11,
     /// F12
     F12,
+    /// The context menu key.
+    ContextMenu,
     /// Any other named key.
     Other,
 }

@@ -151,7 +151,14 @@ impl BrowserShell {
     pub fn accessibility_tree(&mut self) -> ShellAccessTree {
         self.refresh_semantics();
         let (top, nodes) = self.ui.accessibility_nodes();
-        let focus = self.ui.focused().map(|f| self.ui.access_id(f));
+        // An open menu's highlighted entry has the focus for assistive
+        // technologies (the keyboard focus stays in the field).
+        let focus = self
+            .field_menu
+            .menu
+            .highlighted_row()
+            .or(self.ui.focused())
+            .map(|f| self.ui.access_id(f));
         ShellAccessTree {
             top,
             nodes,

@@ -244,3 +244,46 @@ fn shell_password_bubble() {
     };
     check("shell-password-bubble", &render_shell(&mut shell, &options));
 }
+
+fn field_menu_golden(theme: Theme, name: &str) {
+    // The omnibox's context menu: some entries disabled, one highlighted.
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme,
+        custom_frame: true,
+        fonts: FontContext::bundled_only(),
+    });
+    shell.set_size(rustomium_gfx::Size::new(900.0, 360.0));
+    shell.paint();
+    shell.ui().clipboard().write_text("https://example.org/");
+    let omnibox = shell.omnibox();
+    let r = shell.ui().rect(omnibox);
+    let at = Point::new(r.x0 + 140.0, r.center().y);
+    shell.handle_input(&InputEvent::PointerMove(at));
+    shell.handle_input(&InputEvent::PointerDown {
+        pos: at,
+        button: rustomium_ui::PointerButton::Secondary,
+    });
+    for _ in 0..3 {
+        shell.handle_input(&InputEvent::Key(KeyEvent::named(
+            rustomium_ui::NamedKey::ArrowDown,
+            Modifiers::default(),
+        )));
+    }
+    assert!(shell.field_menu().is_open());
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 360,
+        ..ScreenshotOptions::default()
+    };
+    check(name, &render_shell(&mut shell, &options));
+}
+
+#[test]
+fn shell_field_menu_light() {
+    field_menu_golden(Theme::light(), "shell-field-menu-light");
+}
+
+#[test]
+fn shell_field_menu_dark() {
+    field_menu_golden(Theme::dark(), "shell-field-menu-dark");
+}

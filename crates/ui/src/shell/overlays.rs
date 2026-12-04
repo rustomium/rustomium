@@ -1221,7 +1221,11 @@ impl BrowserShell {
         let Some(hit) = self.ui.hit_test(pos) else {
             return false;
         };
-        let mut bubbles = vec![self.overlays.password_bubble, self.overlays.prompt.bubble()];
+        let mut bubbles = vec![
+            self.overlays.password_bubble,
+            self.overlays.prompt.bubble(),
+            self.field_menu.menu.surface(),
+        ];
         if let Some(open) = self.overlays.open {
             bubbles.push(self.overlays.bubble_of(open));
         }

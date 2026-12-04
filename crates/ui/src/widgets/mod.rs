@@ -1,7 +1,9 @@
 //! Basic widgets: panels, labels, icons, buttons and the text field.
 
+mod menu;
 mod text_field;
 
+pub use menu::{ContextMenu, MENU_ROW_HEIGHT, MenuItem, MenuResponse};
 pub use text_field::{EditCommand, TextField};
 
 use rustomium_gfx::{Color, CornerRadii, Point, Rect, Shape, Size};

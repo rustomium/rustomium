@@ -22,11 +22,13 @@ use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 
 mod access;
 mod drag;
+mod edit_menu;
 mod overlays;
 mod prompt;
 
 pub use access::ShellAccessTree;
 pub use drag::DetachedTab;
+pub use edit_menu::FieldMenuAction;
 pub use overlays::{
     AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
     MenuCommand, PasswordPromptCommand, PasswordPromptView, TextButton,
@@ -523,6 +525,8 @@ pub struct BrowserShell {
     /// Downloads button and bubble, password bubble, sign-in dropdown,
     /// app menu.
     overlays: overlays::Overlays,
+    /// The context menu of the text fields.
+    field_menu: edit_menu::FieldMenu,
 }
 
 /// Widgets and state of the find bar (UI-046).
@@ -696,6 +700,8 @@ impl BrowserShell {
         let content = ui.add(root, ContentView::default(), Style::column());
         let drag = drag::DragState::new(&mut ui, strip);
         let overlays = overlays::Overlays::new(&mut ui, toolbar, content, m.button_size);
+        let field_menu =
+            edit_menu::FieldMenu::new(crate::widgets::ContextMenu::new(&mut ui, content, "Edit"));
 
         let mut shell = Self {
             ui,
@@ -742,6 +748,7 @@ impl BrowserShell {
             },
             drag,
             overlays,
+            field_menu,
         };
         shell.rebuild_tabs();
         shell.sync_omnibox();
@@ -872,6 +879,7 @@ impl BrowserShell {
     pub fn paint(&mut self) -> DisplayList {
         self.apply_drag_offsets();
         self.position_overlays();
+        self.field_menu.menu.position(&mut self.ui);
         self.ui.paint()
     }
 
@@ -934,6 +942,15 @@ impl BrowserShell {
             self.ui.request_redraw();
             return;
         }
+        if self.field_menu_input(event) {
+            self.ui.request_redraw();
+            return;
+        }
+        self.dispatch_input(event);
+        self.sync_field_menu();
+    }
+
+    fn dispatch_input(&mut self, event: &InputEvent) {
         match event {
             InputEvent::PointerDown {
                 pos,
@@ -1630,6 +1647,7 @@ impl BrowserShell {
         for action in self.ui.take_actions() {
             let source = action.source;
             match action.kind {
+                ActionKind::Click if self.field_menu_click(source) => {}
                 ActionKind::Click if self.overlay_click(source) => {}
                 ActionKind::Submit(_) if self.prompt_submit(source) => {}
                 ActionKind::Click => {
@@ -1700,22 +1718,29 @@ impl BrowserShell {
                         tab.omnibox = text;
                     }
                 }
-                ActionKind::Submit(text) if source == self.omnibox => {
-                    let url = text.trim().to_owned();
-                    if !url.is_empty() {
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            tab.url = url.clone();
-                            tab.omnibox = url.clone();
-                            tab.title = url.clone();
-                        }
-                        self.rebuild_tabs();
-                        self.commands.push(ShellCommand::Navigate(url));
-                        self.ui.blur();
-                    }
-                }
+                ActionKind::Submit(text) if source == self.omnibox => self.submit_omnibox(text),
                 _ => {}
             }
         }
+    }
+
+    /// Navigates the active tab to the omnibox text (a URL or a search).
+    fn submit_omnibox(&mut self, text: String) {
+        let url = text.trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.url = url.clone();
+            tab.omnibox = url.clone();
+            tab.title = url.clone();
+        }
+        if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox) {
+            field.set_text(url.clone());
+        }
+        self.rebuild_tabs();
+        self.commands.push(ShellCommand::Navigate(url));
+        self.ui.blur();
     }
 
     /// Whether the find bar is open.
@@ -1916,6 +1941,7 @@ impl BrowserShell {
     }
 
     fn sync_omnibox(&mut self) {
+        self.close_field_menu();
         let Some(text) = self.tabs.get(self.active).map(|t| t.omnibox.clone()) else {
             return;
         };
