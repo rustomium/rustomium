@@ -1882,6 +1882,25 @@ impl Vm {
 
     /// Dense element storage holding `values` (in order; `Value::Empty`
     /// for holes), for a new object.
+    /// A new Array of the values of `values` (as [`Vm::new_array`],
+    /// without a vector of them).
+    pub fn new_array_from_slice(&mut self, values: &[Value]) -> ObjRef {
+        let p = self.intrinsics().array_prototype;
+        let mut o = JsObject::new(
+            Some(p),
+            ObjectKind::Array {
+                length: values.len() as u32,
+                length_writable: true,
+            },
+        );
+        let mut raws = self.shapes.bufs.raws.take(values.len());
+        for v in values {
+            raws.push(self.shapes.prims.raw_heap(v));
+        }
+        o.props.elements = crate::shape::Elements::Dense(raws);
+        self.alloc(o)
+    }
+
     pub fn dense_elements(&mut self, values: Vec<Value>) -> crate::shape::Elements {
         let mut raws = self.shapes.bufs.raws.take(values.len());
         for v in &values {

@@ -2609,18 +2609,20 @@ impl Vm {
     /// object or of its prototype chain of ordinary objects, by plain
     /// lookups: no key conversion, no descriptor, no dispatch on exotic
     /// kinds. `None` (nothing done) when the generic `[[Get]]` is needed:
-    /// an array index or other canonical numeric string, or an object on
-    /// the way whose named properties are not ordinary (functions, whose
+    /// an array index, or an object on the way whose named properties are not ordinary (functions, whose
     /// `prototype`, `caller` and `arguments` are made on demand, proxies,
     /// exotic host objects, ...).
     fn get_keyed_string(&mut self, obj: ObjRef, s: &JsStr) -> Option<JsResult<Value>> {
         if !icstats::knobs().keyed {
             return None;
         }
-        let key = PropertyKey::String(s.clone());
-        if key.canonical_numeric_index().is_some() || s.as_array_index().is_some() {
+        // An array index is an element. (Other canonical numeric strings,
+        // `-0`, `1.5`, are special only to typed arrays, which take the
+        // generic path below wherever they are on the chain.)
+        if s.as_array_index().is_some() {
             return None;
         }
+        let key = PropertyKey::String(s.clone());
         let mut cur = obj;
         // (A longer chain is the generic path's to report.)
         for _ in 0..64 {

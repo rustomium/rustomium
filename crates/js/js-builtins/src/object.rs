@@ -232,6 +232,14 @@ fn define_properties(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// kind: 0 keys, 1 values, 2 entries.
 fn enum_own(vm: &mut Vm, c: &CallCtx<'_>, kind: u8) -> JsResult<Value> {
     let o = vm.to_object(&c.arg(0))?;
+    if kind == 0
+        && let Some(shape) = plain_shape(vm, o)
+    {
+        // `Object.keys` of a plain object: an Array of its shape's enum
+        // cache.
+        let keys = vm.shapes.enum_keys(shape);
+        return Ok(Value::Object(vm.new_array_from_slice(&keys)));
+    }
     let list = enumerable_own_properties(vm, o, kind)?;
     Ok(Value::Object(vm.new_array(list)))
 }

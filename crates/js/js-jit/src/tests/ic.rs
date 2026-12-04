@@ -825,3 +825,33 @@ for (var i = 0; i < 200; i++) {
 }
 "#);
 }
+
+#[test]
+fn keyed_loads_of_numeric_strings_and_fresh_key_arrays() {
+    // Keyed loads of canonical numeric strings that are not array indices
+    // are plain named lookups on ordinary objects, but typed arrays on the
+    // prototype chain answer them; Object.keys returns a new Array every
+    // time (the shape's cache stays as it was).
+    ok(r#"
+function get(o, k) { return o[k]; }
+for (var i = 0; i < 200; i++) {
+  var o = { "1.5": "a", "-0": "b", "NaN": "c", "Infinity": "d", "01": "e", "4294967295": "f" };
+  eq("1.5", get(o, "1.5"), "a"); eq("-0", get(o, "-0"), "b"); eq("NaN", get(o, "NaN"), "c");
+  eq("Infinity", get(o, "Infinity"), "d"); eq("01", get(o, "01"), "e"); eq("2^32-1", get(o, "4294967295"), "f");
+  var ta = new Uint8Array(4); ta[1] = 7;
+  var onTa = Object.create(ta);
+  eq("index via proto typed array", get(onTa, "1"), 7);
+  eq("1.5 via proto typed array", get(onTa, "1.5"), undefined);
+  eq("-0 via proto typed array", get(onTa, "-0"), undefined);
+  Object.getPrototypeOf(ta).foo = 1;
+  eq("name via proto typed array", get(onTa, "foo"), 1);
+  delete Object.getPrototypeOf(ta).foo;
+  var withNum = Object.create({ "1.5": "proto" }); eq("1.5 on proto", get(withNum, "1.5"), "proto");
+  var arr = [1, 2]; arr["1.5"] = "x"; eq("array named", get(arr, "1.5"), "x"); eq("array index", get(arr, "1"), 2);
+  var k = { p: 1, q: 2 }; var a1 = Object.keys(k); a1.push("z"); a1[0] = "w";
+  eq("keys fresh", Object.keys(k).join(), "p,q");
+  eq("keys distinct", Object.keys(k) !== Object.keys(k), true);
+  var ks = Object.keys(k); ks.length = 0; eq("keys after truncation", Object.keys(k).length, 2);
+}
+"#);
+}
