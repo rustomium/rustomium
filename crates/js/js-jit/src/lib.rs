@@ -181,6 +181,8 @@ struct FuncStats {
     time: std::time::Duration,
     /// Machine code bytes.
     bytes: usize,
+    /// Cranelift IR instructions of the translation.
+    clif: usize,
 }
 
 /// Whether to print the IR and machine code of a function compiled under
@@ -297,11 +299,19 @@ pub(crate) fn stats_line(line: &str) {
 /// Logs one finished compilation to a statistics file (not to stderr:
 /// one line per function would drown it): tier (`base`, `base-fast`,
 /// `opt`), bytecode instructions, microseconds, machine code bytes (0:
-/// failed) and the function's name, tab-separated.
-fn stats_compiled(tier: &str, insns: usize, time: std::time::Duration, bytes: usize, name: &str) {
+/// failed), Cranelift IR instructions of the translation (0: not
+/// recorded) and the function's name, tab-separated.
+fn stats_compiled(
+    tier: &str,
+    insns: usize,
+    time: std::time::Duration,
+    bytes: usize,
+    clif: usize,
+    name: &str,
+) {
     if matches!(stats_target(), Some(Some(_))) {
         stats_line(&format!(
-            "oxjs-jit-compile\t{tier}\t{insns}\t{}\t{bytes}\t{name}",
+            "oxjs-jit-compile\t{tier}\t{insns}\t{}\t{bytes}\t{clif}\t{name}",
             time.as_micros()
         ));
     }
@@ -690,6 +700,7 @@ impl Inner {
                 fast: code.insns.len() >= large_function(),
                 time: std::time::Duration::ZERO,
                 bytes: 0,
+                clif: 0,
             });
         }
         let mut job = Box::new(worker::Job {
@@ -727,6 +738,7 @@ impl Inner {
         }
         let start = std::time::Instant::now();
         let func = job.translate(&mut self.fctx)?;
+        let clif = worker::ir_size(&func);
         self.ctx.func = func;
         let dump = dump_requested(&code.name.to_rust_string());
         if dump {
@@ -763,8 +775,9 @@ impl Inner {
         if let Some(f) = self.stats.as_mut().and_then(|s| s.last_mut()) {
             f.time = start.elapsed();
             f.bytes = bytes;
+            f.clif = clif;
             let tier = if f.fast { "base-fast" } else { "base" };
-            stats_compiled(tier, f.insns, f.time, f.bytes, &f.name);
+            stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
         }
         self.funcs.push(m.module.get_finalized_function(id));
         self.ids.push(id);
@@ -939,7 +952,7 @@ impl Inner {
                 code.insns.len(),
                 start.elapsed().as_secs_f64() * 1e3
             ));
-            stats_compiled("opt", code.insns.len(), start.elapsed(), 1, &name);
+            stats_compiled("opt", code.insns.len(), start.elapsed(), 1, 0, &name);
         }
         Some(())
     }
@@ -1024,7 +1037,7 @@ impl Inner {
                 };
                 if let Some((name, insns)) = &info {
                     let bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
-                    stats_compiled("opt", *insns, done.time, bytes, name);
+                    stats_compiled("opt", *insns, done.time, bytes, done.clif, name);
                 }
                 let ok = done.code.is_some_and(|(bytes, align)| {
                     m.module
@@ -1041,8 +1054,9 @@ impl Inner {
             if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
                 f.time = done.time;
                 f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
+                f.clif = done.clif;
                 let tier = if f.fast { "base-fast" } else { "base" };
-                stats_compiled(tier, f.insns, f.time, f.bytes, &f.name);
+                stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
             }
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
@@ -1145,10 +1159,12 @@ fn print_stats(st: &[FuncStats], failed: &[bool]) {
     let total: std::time::Duration = st.iter().map(|f| f.time).sum();
     let insns: usize = st.iter().map(|f| f.insns).sum();
     let bytes: usize = st.iter().map(|f| f.bytes).sum();
+    let clif: usize = st.iter().map(|f| f.clif).sum();
     stats_line(&format!(
-        "oxjs-jit-stats: {} functions, {} instructions, {} bytes of code, {} failed, {:.1} ms compiling",
+        "oxjs-jit-stats: {} functions, {} instructions, {} IR instructions, {} bytes of code, {} failed, {:.1} ms compiling",
         st.len(),
         insns,
+        clif,
         bytes,
         failed.iter().filter(|&&f| f).count(),
         total.as_secs_f64() * 1e3

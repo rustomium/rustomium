@@ -75,6 +75,8 @@ pub(crate) struct Done {
     pub(crate) code: Option<(Vec<u8>, u64)>,
     /// Time spent translating and compiling it.
     pub(crate) time: std::time::Duration,
+    /// Cranelift IR instructions the translation produced.
+    pub(crate) clif: usize,
 }
 
 /// The pending jobs: baseline compilations go before optimized ones (an
@@ -140,6 +142,14 @@ fn start() -> Option<Arc<Queue>> {
     (started > 0).then_some(queue)
 }
 
+/// The number of instructions in `func`'s layout (for the statistics).
+pub(crate) fn ir_size(func: &cranelift_codegen::ir::Function) -> usize {
+    func.layout
+        .blocks()
+        .map(|b| func.layout.block_insts(b).count())
+        .sum()
+}
+
 /// A worker thread: compiles jobs (for the life of the process).
 fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
     let mut ctx = Context::new();
@@ -161,8 +171,10 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
         };
         ctx.clear();
         let start = std::time::Instant::now();
+        let mut clif = 0;
         let code = catch_unwind(AssertUnwindSafe(|| {
             ctx.func = job.translate(&mut fctx)?;
+            clif = ir_size(&ctx.func);
             let isa = if job.fast { fast } else { isa };
             match ctx.compile(&**isa, &mut ControlPlane::default()) {
                 Ok(cc) if cc.buffer.relocs().is_empty() => Some((
@@ -184,6 +196,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
             opt: job.plan.is_some(),
             code,
             time: start.elapsed(),
+            clif,
         });
     }
 }
