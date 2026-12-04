@@ -392,7 +392,7 @@ impl Tx<'_, '_> {
             .call_indirect(self.sig_fast, callee, &[ctx, obj, arg, layout]);
         self.forget_frame();
         let done = self.b.inst_results(inst)[0];
-        let next = self.blocks[pc + 1];
+        let next = self.next_block(pc);
         self.b.ins().brif(done, next, &[], miss, &[]);
     }
 

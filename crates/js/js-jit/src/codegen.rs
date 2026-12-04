@@ -222,8 +222,66 @@ impl Source {
     }
 }
 
-struct Tx<'a, 'b> {
-    b: FunctionBuilder<'b>,
+/// Who decides where the code of one bytecode instruction continues and
+/// what runs before it leaves compiled code (design-jsir.md §13.2 item 1).
+/// The per-instruction emitters ([`Tx::emit`] and what it calls) never
+/// name a continuation block themselves: they ask [`Tx::next_block`],
+/// [`Tx::next`], [`Tx::edge`], [`Tx::fuse_jump`] and [`Tx::ret`], which
+/// answer from the driver.
+pub(crate) enum Driver {
+    /// [`translate`]'s loop over the instructions (the baseline and opt1):
+    /// the next instruction's block, [`Tx::edge`]'s blocks for jump
+    /// targets (back-edges through [`Tx::backedge`]), opt1's write-back
+    /// of its unboxed registers at exits ([`Tx::opt_flush_exit`]).
+    Pc,
+    /// An external driver (`ir::lower`) that emits one instruction at a
+    /// time with an explicit continuation.
+    Ext(Cont),
+}
+
+/// The continuation of one instruction emitted for an external driver
+/// (see [`Driver::Ext`]).
+pub(crate) struct Cont {
+    /// The block that continues with the next instruction.
+    pub(crate) next: Block,
+    /// The block that continues at the instruction's jump target in
+    /// compiled code; `None`: a helper that returns the target leaves
+    /// compiled code there (after [`Cont::exit_stores`]).
+    pub(crate) target: Option<Block>,
+    /// Stores into this frame's registers before any exit: the driver's
+    /// register values that are not in the frame (an exit after a helper
+    /// pushed frames finds this frame's registers through `depth`).
+    pub(crate) exit_stores: Vec<ExitStore>,
+    /// The number of frames when the code was entered (see
+    /// [`Tx::frame_depth`]); needed if `exit_stores` is not empty.
+    pub(crate) depth: Option<V>,
+    /// Exits to the interpreter at a jump target without a `target`
+    /// block, filled by [`Tx::fill_cont_exits`]: `(block, pc)`.
+    pub(crate) pending_exits: Vec<(Block, usize)>,
+}
+
+/// A value an external driver writes back to register `reg` before an exit
+/// (see [`Cont::exit_stores`]).
+#[derive(Clone, Copy)]
+pub(crate) struct ExitStore {
+    pub(crate) reg: u32,
+    pub(crate) value: V,
+    pub(crate) boxing: Boxing,
+}
+
+/// How a value held in a machine register is written to the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Boxing {
+    /// An `i32` Number.
+    Int32,
+    /// An `f64` Number.
+    Float64,
+    /// An `i8` Boolean.
+    Bool,
+}
+
+pub(crate) struct Tx<'a, 'b> {
+    pub(crate) b: FunctionBuilder<'b>,
     code: &'a Source,
     helpers: &'a Helpers,
     /// The context block pointer (the function's first parameter).
@@ -300,6 +358,8 @@ struct Tx<'a, 'b> {
     /// Set by [`Tx::next`] when the next instruction continues in the
     /// current block instead of a block of its own.
     merged: bool,
+    /// Where the instruction being emitted continues (see [`Driver`]).
+    pub(crate) drv: Driver,
 }
 
 fn mem() -> MemFlagsData {
@@ -573,122 +633,9 @@ pub(crate) fn translate(
     if !code.compilable() {
         return None;
     }
-    let mut b = FunctionBuilder::new(func, fctx);
-    let sig_exec = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
-    let sig_safepoint = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
-    let sig_truthy = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
-    let sig_assign = b.import_signature(sig(cc, &[PTR, PTR, PTR], None));
-    let sig_prop = b.import_signature(sig(
-        cc,
-        &[PTR, types::I32, types::I32, PTR, types::I32],
-        Some(types::I64),
-    ));
-    let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
-    let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
-    let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
-    let sig_entry = b.import_signature(entry_signature(cc));
-    let sig_finish = b.import_signature(sig(
-        cc,
-        &[PTR, PTR, types::I64, types::I64],
-        Some(types::I64),
-    ));
-    let sig_tier = b.import_signature(sig(cc, &[PTR, PTR, types::I32], Some(types::I64)));
-    let sig_deopt = b.import_signature(sig(cc, &[PTR, PTR, types::I32], None));
-    let sig_f2i = b.import_signature(sig(cc, &[types::F64], Some(types::I32)));
-    let sig_fmod = b.import_signature(sig(cc, &[types::F64, types::F64], Some(types::F64)));
-    let sig_frame_regs = b.import_signature(sig(cc, &[PTR, types::I64], Some(PTR)));
-    let sig_depth = b.import_signature(sig(cc, &[PTR], Some(types::I64)));
-    let sig_math = b.import_signature(sig(
-        cc,
-        &[types::I32, types::F64, types::F64],
-        Some(types::F64),
-    ));
-    let sig_str_unit = b.import_signature(sig(cc, &[PTR, PTR, types::F64], Some(types::I32)));
-    let sig_str_store = b.import_signature(sig(cc, &[PTR, PTR, types::F64], None));
-    let sig_str_len = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
-    let sig_push = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
-    let sig_inline_bail =
-        b.import_signature(sig(cc, &[PTR, PTR, PTR, types::I32, PTR], Some(types::I64)));
-    let mut ncalls = 0u32;
-    let call_index = code
-        .insns
-        .iter()
-        .map(|i| {
-            let k = ncalls;
-            if matches!(i, Insn::Call { .. }) {
-                ncalls += 1;
-            }
-            k
-        })
-        .collect();
-
-    let ctx_region = b.func.dfg.alias_regions.insert(AliasRegionData {
-        user_id: 1,
-        description: "ctx".into(),
-    });
-    let ctx_mem = MemFlagsData::trusted().with_alias_region(Some(ctx_region));
-    let entry = b.create_block();
-    b.append_block_params_for_function_params(entry);
-    let dispatch = b.create_block();
-    b.append_block_param(dispatch, types::I32);
-    let exit = b.create_block();
-    b.append_block_param(exit, types::I64);
-    let blocks: Vec<Block> = (0..=n).map(|_| b.create_block()).collect();
-
-    b.switch_to_block(entry);
-    let ctx = b.block_params(entry)[0];
-    let pc = b.block_params(entry)[1];
-    let acc_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_ACC);
-    let vm_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_VM);
-    let entry_pc = pc;
-
-    let mut tx = Tx {
-        b,
-        code,
-        helpers,
-        ctx,
-        blocks,
-        dispatch,
-        exit,
-        sig_exec,
-        sig_safepoint,
-        sig_truthy,
-        sig_assign,
-        sig_prop,
-        sig_strict_eq,
-        runs: run_lengths(code),
-        pool: data.pool as i64,
-        obj: data.obj.map(|(o, _)| o),
-        obj_addr: data.obj.map_or(0, |(_, a)| a as i64),
-        sig_fast,
-        sig_call,
-        sig_entry,
-        sig_finish,
-        calls: data.calls as i64,
-        call_index,
-        pending_edges: Vec::new(),
-        ctx_mem,
-        acc_ptr,
-        vm_ptr,
-        slot: data.slot as i64,
-        sig_tier,
-        sig_deopt,
-        sig_f2i,
-        sig_fmod,
-        sig_frame_regs,
-        sig_depth,
-        sig_math,
-        sig_str_unit,
-        sig_str_store,
-        sig_str_len,
-        sig_inline_bail,
-        sig_push,
-        opt: None,
-        regs_known: None,
-        acc_known: None,
-        acc_track: false,
-        merged: false,
-    };
+    let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
+    let dispatch = tx.dispatch;
+    let exit = tx.exit;
     if let Some(plan) = plan {
         tx.opt = Some(opt::OptTx::new(&mut tx.b, plan));
         tx.opt_prologue();
@@ -714,6 +661,8 @@ pub(crate) fn translate(
         }
         if tx.opt.is_some() {
             tx.opt_emit(pc);
+        } else if ext_driver_check() {
+            tx.emit_ext_check(pc);
         } else {
             tx.emit(pc);
         }
@@ -733,7 +682,174 @@ pub(crate) fn translate(
     Some(())
 }
 
+impl<'a, 'b> Tx<'a, 'b> {
+    /// The translation state for `code` in `func` (whose signature is
+    /// already set): helper signatures imported, the entry block filled up
+    /// to the loads of the accumulator's and the VM's addresses (the
+    /// builder is left in it), a block per instruction (and the implicit
+    /// return), the dispatch block (parameter: the entry pc) and the exit
+    /// block (parameter: the exit code) created but empty. Returns the
+    /// entry pc (the function's second parameter) too. The driver is
+    /// [`Driver::Pc`].
+    pub(crate) fn new(
+        func: &'b mut Function,
+        fctx: &'b mut FunctionBuilderContext,
+        code: &'a Source,
+        data: Data,
+        helpers: &'a Helpers,
+        cc: CallConv,
+    ) -> (Tx<'a, 'b>, V) {
+        let n = code.insns.len();
+        let mut b = FunctionBuilder::new(func, fctx);
+        let sig_exec = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
+        let sig_safepoint = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
+        let sig_truthy = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
+        let sig_assign = b.import_signature(sig(cc, &[PTR, PTR, PTR], None));
+        let sig_prop = b.import_signature(sig(
+            cc,
+            &[PTR, types::I32, types::I32, PTR, types::I32],
+            Some(types::I64),
+        ));
+        let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
+        let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
+        let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+        let sig_entry = b.import_signature(entry_signature(cc));
+        let sig_finish = b.import_signature(sig(
+            cc,
+            &[PTR, PTR, types::I64, types::I64],
+            Some(types::I64),
+        ));
+        let sig_tier = b.import_signature(sig(cc, &[PTR, PTR, types::I32], Some(types::I64)));
+        let sig_deopt = b.import_signature(sig(cc, &[PTR, PTR, types::I32], None));
+        let sig_f2i = b.import_signature(sig(cc, &[types::F64], Some(types::I32)));
+        let sig_fmod = b.import_signature(sig(cc, &[types::F64, types::F64], Some(types::F64)));
+        let sig_frame_regs = b.import_signature(sig(cc, &[PTR, types::I64], Some(PTR)));
+        let sig_depth = b.import_signature(sig(cc, &[PTR], Some(types::I64)));
+        let sig_math = b.import_signature(sig(
+            cc,
+            &[types::I32, types::F64, types::F64],
+            Some(types::F64),
+        ));
+        let sig_str_unit = b.import_signature(sig(cc, &[PTR, PTR, types::F64], Some(types::I32)));
+        let sig_str_store = b.import_signature(sig(cc, &[PTR, PTR, types::F64], None));
+        let sig_str_len = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
+        let sig_push = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
+        let sig_inline_bail =
+            b.import_signature(sig(cc, &[PTR, PTR, PTR, types::I32, PTR], Some(types::I64)));
+        let mut ncalls = 0u32;
+        let call_index = code
+            .insns
+            .iter()
+            .map(|i| {
+                let k = ncalls;
+                if matches!(i, Insn::Call { .. }) {
+                    ncalls += 1;
+                }
+                k
+            })
+            .collect();
+
+        let ctx_region = b.func.dfg.alias_regions.insert(AliasRegionData {
+            user_id: 1,
+            description: "ctx".into(),
+        });
+        let ctx_mem = MemFlagsData::trusted().with_alias_region(Some(ctx_region));
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        let dispatch = b.create_block();
+        b.append_block_param(dispatch, types::I32);
+        let exit = b.create_block();
+        b.append_block_param(exit, types::I64);
+        let blocks: Vec<Block> = (0..=n).map(|_| b.create_block()).collect();
+
+        b.switch_to_block(entry);
+        let ctx = b.block_params(entry)[0];
+        let pc = b.block_params(entry)[1];
+        let acc_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_ACC);
+        let vm_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_VM);
+        let entry_pc = pc;
+
+        let tx = Tx {
+            b,
+            code,
+            helpers,
+            ctx,
+            blocks,
+            dispatch,
+            exit,
+            sig_exec,
+            sig_safepoint,
+            sig_truthy,
+            sig_assign,
+            sig_prop,
+            sig_strict_eq,
+            runs: run_lengths(code),
+            pool: data.pool as i64,
+            obj: data.obj.map(|(o, _)| o),
+            obj_addr: data.obj.map_or(0, |(_, a)| a as i64),
+            sig_fast,
+            sig_call,
+            sig_entry,
+            sig_finish,
+            calls: data.calls as i64,
+            call_index,
+            pending_edges: Vec::new(),
+            ctx_mem,
+            acc_ptr,
+            vm_ptr,
+            slot: data.slot as i64,
+            sig_tier,
+            sig_deopt,
+            sig_f2i,
+            sig_fmod,
+            sig_frame_regs,
+            sig_depth,
+            sig_math,
+            sig_str_unit,
+            sig_str_store,
+            sig_str_len,
+            sig_inline_bail,
+            sig_push,
+            opt: None,
+            regs_known: None,
+            acc_known: None,
+            acc_track: false,
+            merged: false,
+            drv: Driver::Pc,
+        };
+        (tx, entry_pc)
+    }
+}
+
+/// `OXJS_JIT_EXT_DRIVER=1` (a check of [`Driver::Ext`]): the baseline
+/// translation emits every instruction through an external driver's
+/// continuation, as `ir::lower` does, with no block for back-edge targets
+/// (the code leaves for the interpreter at loop headers).
+fn ext_driver_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_EXT_DRIVER").is_some_and(|v| v == "1"))
+}
+
 impl Tx<'_, '_> {
+    /// Emits instruction `pc` through [`Driver::Ext`] (see
+    /// [`ext_driver_check`]).
+    fn emit_ext_check(&mut self, pc: usize) {
+        let target = target(&self.code.insns[pc])
+            .map(|t| t as usize)
+            .filter(|&t| t > pc && t < self.blocks.len())
+            .map(|t| self.blocks[t]);
+        self.drv = Driver::Ext(Cont {
+            next: self.blocks[pc + 1],
+            target,
+            exit_stores: Vec::new(),
+            depth: None,
+            pending_exits: Vec::new(),
+        });
+        self.emit(pc);
+        self.fill_cont_exits();
+        self.drv = Driver::Pc;
+    }
+
     fn emit_dispatch(&mut self, n: usize) {
         self.b.switch_to_block(self.dispatch);
         let pc = self.b.block_params(self.dispatch)[0];
@@ -805,7 +921,7 @@ impl Tx<'_, '_> {
     /// The block being filled, in the baseline translation (the caches
     /// `regs_known` and `acc_known` are only kept there).
     fn base_block(&self) -> Option<Block> {
-        if self.opt.is_some() {
+        if self.opt.is_some() || !matches!(self.drv, Driver::Pc) {
             return None;
         }
         self.b.current_block()
@@ -1228,6 +1344,11 @@ impl Tx<'_, '_> {
     /// block (fewer blocks and jumps, and the register file's address and
     /// the accumulator's word stay known).
     fn next(&mut self, pc: usize) {
+        if let Driver::Ext(c) = &self.drv {
+            let blk = c.next;
+            self.b.ins().jump(blk, &[]);
+            return;
+        }
         if self.acc_track && pc + 1 < self.code.insns.len() && self.runs[pc + 1] == 0 {
             self.merged = true;
             return;
@@ -1236,16 +1357,103 @@ impl Tx<'_, '_> {
         self.b.ins().jump(blk, &[]);
     }
 
+    /// The block that continues with the instruction after `pc` (for a
+    /// branch to it; [`Tx::next`] jumps there).
+    pub(crate) fn next_block(&self, pc: usize) -> Block {
+        match &self.drv {
+            Driver::Pc => self.blocks[pc + 1],
+            Driver::Ext(c) => c.next,
+        }
+    }
+
+    /// Whether a comparison at `pc` may lower the conditional jump at
+    /// `pc + 1` with it (only [`translate`]'s driver: the jump is then
+    /// not emitted on its own).
+    fn fuse_jump(&self) -> bool {
+        matches!(self.drv, Driver::Pc)
+    }
+
     fn exit_at(&mut self, pc: usize) {
         let v = self.b.ins().iconst(types::I64, pc as i64);
         self.ret(v);
     }
 
-    /// Returns exit code `r` from compiled code (in optimizing mode after
-    /// writing the unboxed registers back to the frame).
+    /// Returns exit code `r` from compiled code (after the driver's
+    /// write-back: opt1's unboxed registers, an external driver's
+    /// [`Cont::exit_stores`]).
     fn ret(&mut self, r: V) {
-        self.opt_flush_exit();
+        self.before_exit();
         self.b.ins().return_(&[r]);
+    }
+
+    /// What runs before compiled code is left (see [`Tx::ret`]).
+    fn before_exit(&mut self) {
+        let Driver::Ext(c) = &self.drv else {
+            self.opt_flush_exit();
+            return;
+        };
+        if c.exit_stores.is_empty() {
+            return;
+        }
+        let stores = c.exit_stores.clone();
+        let depth = c.depth.expect("exit stores need the entry frame depth");
+        // A helper may have pushed frames: find this frame's registers.
+        let ctx = self.ctx();
+        let base = self
+            .call(self.sig_frame_regs, self.helpers.frame_regs, &[ctx, depth])
+            .expect("frame_regs returns a value");
+        for s in stores {
+            let a = self
+                .b
+                .ins()
+                .iadd_imm_s(base, i64::from(s.reg) * L::SIZE as i64);
+            self.store_boxed(a, s.value, s.boxing);
+        }
+    }
+
+    /// Stores `v`, held as `boxing` says, as a raw value at `a`.
+    pub(crate) fn store_boxed(&mut self, a: V, v: V, boxing: Boxing) {
+        match boxing {
+            Boxing::Int32 => self.store_int(a, v),
+            Boxing::Float64 => self.store_number(a, v),
+            Boxing::Bool => self.store_bool(a, v, false),
+        }
+    }
+
+    /// The number of frames now (at the entry: of the frames below and
+    /// including this one), for finding this frame's registers after
+    /// helpers pushed frames (see `rt::h_frame_regs`).
+    pub(crate) fn frame_depth(&mut self) -> V {
+        match self.obj {
+            Some(o) => {
+                let vm = self.vm_addr();
+                self.b.ins().load(
+                    types::I64,
+                    mem(),
+                    vm,
+                    (o.f.frames + o.vec_len as usize) as i32,
+                )
+            }
+            None => {
+                let ctx = self.ctx();
+                self.call(self.sig_depth, self.helpers.depth, &[ctx])
+                    .expect("depth returns a value")
+            }
+        }
+    }
+
+    /// Fills the exits an external driver's instruction made to jump
+    /// targets it has no block for (see [`Cont::pending_exits`]): the
+    /// write-back, then the target pc for the interpreter.
+    pub(crate) fn fill_cont_exits(&mut self) {
+        let pending = match &mut self.drv {
+            Driver::Ext(c) => std::mem::take(&mut c.pending_exits),
+            Driver::Pc => return,
+        };
+        for (blk, pc) in pending {
+            self.b.switch_to_block(blk);
+            self.exit_at(pc);
+        }
     }
 
     /// Returns from the frame (the result is in the accumulator): the
@@ -1261,7 +1469,20 @@ impl Tx<'_, '_> {
     /// The block a branch from instruction `from` to `target` goes to: the
     /// target itself, or for a back-edge a block that first charges the
     /// safepoint budget.
+    /// For an external driver: the block of the instruction's jump target
+    /// if the driver gave one, else an exit to the interpreter at `target`.
     fn edge(&mut self, from: usize, target: usize) -> Block {
+        if let Driver::Ext(c) = &mut self.drv {
+            if let Some(t) = c.target {
+                return t;
+            }
+            let blk = self.b.create_block();
+            self.b.set_cold_block(blk);
+            if let Driver::Ext(c) = &mut self.drv {
+                c.pending_exits.push((blk, target));
+            }
+            return blk;
+        }
         if target > from {
             return self.blocks[target];
         }
@@ -1354,11 +1575,11 @@ impl Tx<'_, '_> {
     fn resume(&mut self, pc: usize, r: V) {
         let is_next = self.b.ins().icmp_imm_s(IntCC::Equal, r, (pc + 1) as i64);
         let other = self.cold_block();
-        let next = self.blocks[pc + 1];
+        let next = self.next_block(pc);
         self.b.ins().brif(is_next, next, &[], other, &[]);
         self.b.switch_to_block(other);
         match target(&self.code.insns[pc]) {
-            Some(t) if (t as usize) < self.blocks.len() => {
+            Some(t) if (t as usize) <= self.code.insns.len() => {
                 let is_target = self.b.ins().icmp_imm_s(IntCC::Equal, r, i64::from(t));
                 let dest = self.edge(pc, t as usize);
                 let out = self.cold_block();
@@ -1376,7 +1597,7 @@ impl Tx<'_, '_> {
     /// through to `pc + 1`.
     fn branch(&mut self, pc: usize, cond: V, target: usize) {
         let t = self.edge(pc, target);
-        let f = self.blocks[pc + 1];
+        let f = self.next_block(pc);
         self.b.ins().brif(cond, t, &[], f, &[]);
     }
 
@@ -1660,7 +1881,7 @@ impl Tx<'_, '_> {
                 let a = self.acc_addr();
                 let hole = self.is_bits(a, L::EMPTY);
                 let slow = self.cold_block();
-                let next = self.blocks[pc + 1];
+                let next = self.next_block(pc);
                 self.b.ins().brif(hole, slow, &[], next, &[]);
                 self.b.switch_to_block(slow);
                 self.exec(pc);
@@ -1704,7 +1925,10 @@ impl Tx<'_, '_> {
             }
             Insn::Jump(t) => {
                 let t = t as usize;
-                if t <= pc {
+                if !matches!(self.drv, Driver::Pc) {
+                    let blk = self.edge(pc, t);
+                    self.b.ins().jump(blk, &[]);
+                } else if t <= pc {
                     self.backedge(pc, t);
                 } else {
                     let blk = self.blocks[t];
@@ -1751,7 +1975,7 @@ impl Tx<'_, '_> {
             }
             Insn::JumpIfIntEq { reg, value, target } => {
                 let a = self.reg_addr(reg);
-                let next = self.blocks[pc + 1];
+                let next = self.next_block(pc);
                 let f = self.checked_number(a, next);
                 let k = self.b.ins().f64const(f64::from(value));
                 let c = self.b.ins().fcmp(FloatCC::Equal, f, k);
@@ -2003,7 +2227,12 @@ impl Tx<'_, '_> {
             let acc = self.acc_addr();
             self.store_bool(acc, c, acc_plain && !is_eq);
             // Fuse the conditional jump that usually follows.
-            match self.code.insns.get(pc + 1) {
+            let following = if self.fuse_jump() {
+                self.code.insns.get(pc + 1)
+            } else {
+                None
+            };
+            match following {
                 Some(&Insn::JumpIfFalse(t)) => {
                     let t = self.edge(pc + 1, t as usize);
                     let f = self.blocks[pc + 2];

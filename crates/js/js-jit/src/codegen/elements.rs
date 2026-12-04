@@ -213,7 +213,7 @@ impl Tx<'_, '_> {
                 let (tk, addr) = self.typed_element(&o, &icl, ob, i, miss);
                 let blocks: Vec<Block> = KINDS.iter().map(|_| self.b.create_block()).collect();
                 self.kind_switch(tk, &blocks, miss);
-                let next = self.blocks[pc + 1];
+                let next = self.next_block(pc);
                 for (n, kind) in KINDS.iter().enumerate() {
                     self.b.switch_to_block(blocks[n]);
                     let Some((ty, _)) = *kind else {

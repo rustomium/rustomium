@@ -27,7 +27,7 @@ use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::value::raw_layout as L;
 
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
-use super::{ConstKind, PTR, Rhs, Tx, mem};
+use super::{Boxing, ConstKind, PTR, Rhs, Tx, mem};
 use crate::opt::{
     MathOp, OpKind, Plan, REASON_ENTRY, REASON_KEEP, Rep, StrOp, Ty, binary_kind, number_ty,
     unary_kind,
@@ -308,22 +308,7 @@ impl<'a> Tx<'a, '_> {
 
     /// Records the frame depth at the entry (see [`OptTx`]).
     pub(super) fn opt_prologue(&mut self) {
-        let d = match self.obj {
-            Some(o) => {
-                let vm = self.vm_addr();
-                self.b.ins().load(
-                    types::I64,
-                    mem(),
-                    vm,
-                    (o.f.frames + o.vec_len as usize) as i32,
-                )
-            }
-            None => {
-                let ctx = self.ctx();
-                self.call(self.sig_depth, self.helpers.depth, &[ctx])
-                    .expect("depth returns a value")
-            }
-        };
+        let d = self.frame_depth();
         self.o_mut().depth = Some(d);
     }
 
@@ -338,11 +323,12 @@ impl<'a> Tx<'a, '_> {
             Some(b) => self.b.ins().iadd_imm_s(b, i64::from(r) * L::SIZE as i64),
             None => self.reg_addr(r),
         };
-        if self.plan().rep[r as usize] == Rep::I32 {
-            self.store_int(a, v);
+        let boxing = if self.plan().rep[r as usize] == Rep::I32 {
+            Boxing::Int32
         } else {
-            self.store_number(a, v);
-        }
+            Boxing::Float64
+        };
+        self.store_boxed(a, v, boxing);
     }
 
     /// Writes unboxed register `r` back to the frame.
@@ -374,21 +360,14 @@ impl<'a> Tx<'a, '_> {
     /// Stores an accumulator held as `acc` into the VM's accumulator.
     fn box_acc(&mut self, acc: Acc) {
         let a = self.acc_addr();
-        match acc {
-            Acc::Mem => {}
-            Acc::I32 => {
-                let v = self.b.use_var(self.o().acc_i32);
-                self.store_int(a, v);
-            }
-            Acc::F64 => {
-                let v = self.b.use_var(self.o().acc_f64);
-                self.store_number(a, v);
-            }
-            Acc::Bool => {
-                let v = self.b.use_var(self.o().acc_b);
-                self.store_bool(a, v, false);
-            }
-        }
+        let (var, boxing) = match acc {
+            Acc::Mem => return,
+            Acc::I32 => (self.o().acc_i32, Boxing::Int32),
+            Acc::F64 => (self.o().acc_f64, Boxing::Float64),
+            Acc::Bool => (self.o().acc_b, Boxing::Bool),
+        };
+        let v = self.b.use_var(var);
+        self.store_boxed(a, v, boxing);
     }
 
     /// Moves the accumulator to memory.
