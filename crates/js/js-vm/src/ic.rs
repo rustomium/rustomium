@@ -90,6 +90,24 @@
 //! site's words instead of baking shapes into the code. Shapes are never
 //! freed, so a shape id stays meaningful for the VM's lifetime.
 //!
+//! # Keyed sites (`GetKeyed`)
+//!
+//! A `GetKeyed` instruction owns a [`KeyedCache`]: up to
+//! `KEYED_ENTRIES` head words of own-property resolutions (the kinds
+//! `OWN_DATA`, `OWN_ACCESSOR` and their extended forms, which use no other
+//! word), each with the identity of its key string (the site keeps the
+//! string alive, so the address cannot be reused while the entry names it).
+//! A load `o[s]` with a string key that is not an array index hits an
+//! entry whose key is `s` (by identity) and whose guard is `o`'s; no key is
+//! hashed and no shape is searched. Every cacheable resolution (also from
+//! the prototype chain) is recorded in a second VM-wide direct-mapped
+//! megamorphic table of `KEYED_MEGA_SIZE` entries (two-way set
+//! associative) with the layout of the named one, probed after the site: a site whose loop runs over many keys
+//! (`for (k in props) ... props[k]`) keeps hitting there. Keys are the
+//! property's own strings in the common cases (the enum cache of a shape,
+//! `Object.keys`, string constants), so identity is enough; another string
+//! with the same contents only misses and is resolved by the lookup.
+//!
 //! # Global sites (`LdaGlobal`, `StaGlobal`)
 //!
 //! ```text
@@ -105,7 +123,7 @@
 //! (`PropertyMap::dict_epoch`) or its shape did not change.
 
 use crate::value::Raw;
-use oxide_js_bytecode::code::InlineCache;
+use oxide_js_bytecode::code::{InlineCache, KEYED_ENTRIES, KeyedCache};
 
 use crate::icstats::C;
 use crate::object::{HostNamed, JsObject, ObjectKind};
@@ -263,6 +281,30 @@ fn mega_index(shape: u32, proto: Option<ObjRef>, name: &crate::value::JsStr, sto
         ^ p.wrapping_mul(0x85eb_ca6b)
         ^ (usize::from(store) * 0x5bd1))
         & (MEGA_SIZE - 1)
+}
+
+/// Entries of the keyed megamorphic cache (a power of two).
+pub(crate) const KEYED_MEGA_SIZE: usize = 2048;
+
+/// The keyed megamorphic cache entry for (receiver guard, prototype, key
+/// identity): the top bits of a multiplicative hash (shape ids are small
+/// consecutive numbers and key addresses share their low and high bits).
+#[inline(always)]
+fn keyed_index(shape: u32, proto: Option<ObjRef>, key: &crate::value::JsStr) -> usize {
+    let p = proto.map_or(0, ObjRef::to_bits);
+    let h = u64::from(shape).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (key.addr() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ p.wrapping_mul(0x1656_67B1_9E37_79F9);
+    (h >> (64 - KEYED_MEGA_SIZE.trailing_zeros())) as usize
+}
+
+/// Whether head `h` is an own-property resolution a keyed site keeps.
+#[inline(always)]
+fn keyed_own_kind(h: u64) -> bool {
+    matches!(
+        head_kind(h),
+        kind::OWN_DATA | kind::OWN_ACCESSOR | kind::X_OWN_DATA | kind::X_OWN_ACCESSOR
+    )
 }
 
 /// Polymorphic own-data entries a site keeps besides its head (`w1..=3`,
@@ -1015,6 +1057,115 @@ impl Vm {
         e.name = Some(name.clone());
         e.store = store;
         copy_ic(&e.ic, src);
+    }
+
+    /// `o[s]` (a string key that is not an array index) through keyed
+    /// site `site`, then the keyed megamorphic cache (see the module
+    /// docs). `None`: a miss (nothing done). Only receivers whose named
+    /// properties are ordinary are answered.
+    #[inline]
+    pub(crate) fn keyed_site_load(
+        &self,
+        site: &KeyedCache,
+        o: ObjRef,
+        s: &crate::value::JsStr,
+    ) -> Option<LoadHit> {
+        let ob = self.obj(o);
+        if recv_class(&ob.kind) != Recv::Plain {
+            return None;
+        }
+        let guard = ob.props.ic_guard();
+        let addr = s.addr();
+        for i in 0..KEYED_ENTRIES {
+            if site.keys[i].get() != addr {
+                continue;
+            }
+            let h = site.heads[i].get();
+            if head_shape(h) != guard || !load_ok(h, ob, false) {
+                continue;
+            }
+            let hit = match head_kind(h) {
+                kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
+                kind::OWN_ACCESSOR => ob
+                    .props
+                    .slot_pair(head_slot(h))
+                    .map(|p| LoadHit::Getter(p.getter())),
+                kind::X_OWN_DATA => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
+                kind::X_OWN_ACCESSOR => ob
+                    .props
+                    .ic_slot_pair(head_slot(h))
+                    .map(|p| LoadHit::Getter(p.getter())),
+                _ => None,
+            };
+            if hit.is_some() {
+                if crate::icstats::on() {
+                    crate::icstats::count(C::KeyedGetSite);
+                }
+                return hit;
+            }
+        }
+        if guard == DICT_GUARD {
+            return None;
+        }
+        let i = keyed_index(guard, ob.proto, s);
+        let e = [i, i ^ 1].into_iter().find_map(|i| {
+            let e = self.keyed_mega.get(i)?;
+            let h = e.ic.0[0].get();
+            (e.name.as_ref().is_some_and(|n| n.ptr_eq(s)) && head_shape(h) == guard).then_some(e)
+        })?;
+        let h = e.ic.0[0].get();
+        if !load_ok(h, ob, false) {
+            return None;
+        }
+        let hit = self.ic_load_hit(&e.ic, ob, h)?;
+        // Only into free entries: a site cycling over more keys than it
+        // holds would otherwise shift its entries at every load.
+        if keyed_own_kind(h) && site.has_room() {
+            site.insert(s, h);
+        }
+        if crate::icstats::on() {
+            crate::icstats::count(C::KeyedGetMega);
+        }
+        Some(hit)
+    }
+
+    /// Records how `o[s]` resolves (a string key that is not an array
+    /// index) in keyed site `site` and the keyed megamorphic cache, if it
+    /// is cacheable.
+    pub(crate) fn keyed_fill(&mut self, site: &KeyedCache, o: ObjRef, s: &crate::value::JsStr) {
+        let tmp = InlineCache::default();
+        let key = PropertyKey::String(s.clone());
+        if self.ic_fill_load(&tmp, o, &key).is_err() {
+            return;
+        }
+        let h = tmp.0[0].get();
+        if !matches!(
+            head_kind(h) & !kind::X,
+            kind::OWN_DATA
+                | kind::OWN_ACCESSOR
+                | kind::PROTO_DATA
+                | kind::PROTO_ACCESSOR
+                | kind::MISSING
+        ) {
+            return;
+        }
+        if keyed_own_kind(h) {
+            site.insert(s, h);
+        }
+        if self.keyed_mega.is_empty() {
+            self.keyed_mega
+                .resize_with(KEYED_MEGA_SIZE, MegaEntry::default);
+        }
+        let proto = self.obj(o).proto;
+        // Two-way: the new entry goes first, the one it displaces second.
+        let i = keyed_index(head_shape(h), proto, s);
+        if self.keyed_mega[i].name.is_some() {
+            self.keyed_mega.swap(i, i ^ 1);
+        }
+        let e = &mut self.keyed_mega[i];
+        e.name = Some(s.clone());
+        e.store = false;
+        copy_ic(&e.ic, &tmp);
     }
 
     /// Walks the prototype chain of `ob` for an inline cache: the levels

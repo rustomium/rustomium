@@ -928,7 +928,7 @@ impl Vm {
                             Err(e) => break e,
                         }
                     }
-                    Insn::GetKeyed { obj } => {
+                    Insn::GetKeyed { obj, ic } => {
                         code.jit.note(pc - 1, JitInfo::SEEN);
                         if let (Some(o), Some(n)) = (
                             self.stack[rb + obj as usize].as_object(),
@@ -978,7 +978,7 @@ impl Vm {
                         self.frames[fi].pc = pc;
                         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
                         let k = self.acc_val();
-                        match self.get_keyed(&o, &k) {
+                        match self.get_keyed(&o, &k, &code.keyed[ic as usize]) {
                             Ok(v) => self.set_acc(&v),
                             Err(e) => break e,
                         }
@@ -2553,7 +2553,12 @@ impl Vm {
         Ok(())
     }
 
-    fn get_keyed(&mut self, o: &Value, k: &Value) -> JsResult<Value> {
+    fn get_keyed(
+        &mut self,
+        o: &Value,
+        k: &Value,
+        site: &oxide_js_bytecode::code::KeyedCache,
+    ) -> JsResult<Value> {
         if let (Value::Object(obj), Value::Number(n)) = (o, k)
             && *n >= 0.0
             && n.fract() == 0.0
@@ -2584,7 +2589,7 @@ impl Vm {
             )));
         }
         if let (Value::Object(obj), Value::String(s)) = (o, k)
-            && let Some(r) = self.get_keyed_string(*obj, s)
+            && let Some(r) = self.get_keyed_string(*obj, s, site)
         {
             return r;
         }
@@ -2612,7 +2617,12 @@ impl Vm {
     /// an array index, or an object on the way whose named properties are not ordinary (functions, whose
     /// `prototype`, `caller` and `arguments` are made on demand, proxies,
     /// exotic host objects, ...).
-    fn get_keyed_string(&mut self, obj: ObjRef, s: &JsStr) -> Option<JsResult<Value>> {
+    fn get_keyed_string(
+        &mut self,
+        obj: ObjRef,
+        s: &JsStr,
+        site: &oxide_js_bytecode::code::KeyedCache,
+    ) -> Option<JsResult<Value>> {
         if !icstats::knobs().keyed {
             return None;
         }
@@ -2621,6 +2631,20 @@ impl Vm {
         // generic path below wherever they are on the chain.)
         if s.as_array_index().is_some() {
             return None;
+        }
+        // The site's own-property entries and the keyed megamorphic cache
+        // (`ic`): no key lookup.
+        if !(s.eq_str("length") && matches!(self.obj(obj).kind, ObjectKind::Array { .. }))
+            && let Some(hit) = self.keyed_site_load(site, obj, s)
+        {
+            if icstats::verify() {
+                self.ic_verify_load(obj, &PropertyKey::String(s.clone()), &hit);
+            }
+            return Some(match hit {
+                LoadHit::Raw(v) => Ok(self.shapes.prims.val(&v)),
+                LoadHit::Getter(Some(g)) => self.call(&Value::Object(g), Value::Object(obj), &[]),
+                LoadHit::Getter(None) => Ok(Value::Undefined),
+            });
         }
         let key = PropertyKey::String(s.clone());
         let mut cur = obj;
@@ -2637,6 +2661,8 @@ impl Vm {
                 if icstats::on() {
                     icstats::count(C::KeyedGetStringFast);
                 }
+                // Cache the resolution before a getter can change anything.
+                self.keyed_fill(site, obj, s);
                 return Some(match slot {
                     crate::shape::RawSlot::Data(v) => Ok(self.shapes.prims.val(&v)),
                     crate::shape::RawSlot::Accessor(p) => match p.getter() {
@@ -2651,6 +2677,7 @@ impl Vm {
                     if icstats::on() {
                         icstats::count(C::KeyedGetStringFast);
                     }
+                    self.keyed_fill(site, obj, s);
                     return Some(Ok(Value::Undefined));
                 }
             }

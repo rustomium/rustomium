@@ -855,3 +855,79 @@ for (var i = 0; i < 200; i++) {
 }
 "#);
 }
+
+#[test]
+fn keyed_sites_cache_by_shape_and_key_identity() {
+    // `GetKeyed` sites keep own-property resolutions per (receiver guard,
+    // key string identity) and a VM-wide table keeps every resolution:
+    // many keys and many shapes at one site, keys with equal text but
+    // another identity, shapes that change under the site (adds, deletes,
+    // redefinitions as accessors, getters that delete or add properties),
+    // dictionary-mode receivers, prototype changes, receivers the caches
+    // must not answer (proxies, Arrays' `length`, functions), and the
+    // table's turnover.
+    ok(r#"
+function get(o, k) { return o[k]; }
+function copy(src) { var r = {}; for (var k in src) if (Object.prototype.hasOwnProperty.call(src, k)) r[k] = src[k]; return r; }
+var shapes = [];
+for (var s = 0; s < 9; s++) { var o = {}; for (var j = 0; j <= s; j++) o["p" + j] = s * 10 + j; shapes.push(o); }
+for (var n = 0; n < 60; n++) {
+  for (var s = 0; s < shapes.length; s++) {
+    eq("poly p0 " + s, get(shapes[s], "p0"), s * 10);
+    eq("poly last " + s, get(shapes[s], "p" + s), s * 10 + s);
+    eq("poly missing " + s, get(shapes[s], "p" + (s + 1)), undefined);
+  }
+  var c = copy(shapes[8]);
+  eq("copy", JSON.stringify(c), JSON.stringify(shapes[8]));
+}
+// Same text, other identity.
+var o = { alpha: 1, beta: 2 };
+for (var i = 0; i < 50; i++) { eq("built key", get(o, "al" + "pha".slice(0)), 1); eq("const key", get(o, "beta"), 2); }
+// Shape changes under a warm site.
+var w = { a: 1, b: 2, c: 3 };
+for (var i = 0; i < 50; i++) eq("warm a", get(w, "a"), 1);
+w.a = 10; eq("written", get(w, "a"), 10);
+delete w.a; eq("deleted", get(w, "a"), undefined);
+w.a = 11; eq("re-added", get(w, "a"), 11);
+var calls = 0;
+Object.defineProperty(w, "b", { get() { calls++; delete this.c; return "got"; }, configurable: true });
+for (var i = 0; i < 5; i++) eq("own getter", get(w, "b"), "got");
+eq("getter ran each time", calls, 5); eq("getter's delete seen", get(w, "c"), undefined);
+Object.defineProperty(w, "b", { value: "data", writable: true, configurable: true });
+for (var i = 0; i < 5; i++) eq("accessor back to data", get(w, "b"), "data");
+var adder = { get g() { this["n" + calls++] = 1; return calls; } };
+for (var i = 0; i < 20; i++) eq("getter adds", get(adder, "g"), calls);
+// Dictionary-mode receivers (layout versions).
+var d = dict(80); d.q = "q";
+for (var i = 0; i < 50; i++) { eq("dict own", get(d, "q"), "q"); eq("dict k5", get(d, "k5"), 5); }
+delete d.k5; eq("dict deleted", get(d, "k5"), undefined);
+d.k5 = "back"; eq("dict re-added", get(d, "k5"), "back");
+Object.defineProperty(d, "q", { get() { return "dq"; }, configurable: true }); eq("dict accessor", get(d, "q"), "dq");
+// Prototype chain resolutions (the VM-wide table) and their changes.
+var proto = { inh: "p" }; var ch = Object.create(proto); ch.own = 1;
+for (var i = 0; i < 50; i++) { eq("inherited", get(ch, "inh"), "p"); eq("method", get(ch, "hasOwnProperty"), Object.prototype.hasOwnProperty); }
+proto.inh = "p2"; eq("inherited written", get(ch, "inh"), "p2");
+ch.inh = "own"; eq("now own", get(ch, "inh"), "own"); delete ch.inh;
+Object.setPrototypeOf(ch, { inh: "other" }); eq("proto replaced", get(ch, "inh"), "other");
+// Receivers the caches must leave alone.
+var arrLike = { length: 7 }; var arr = [1, 2];
+for (var i = 0; i < 50; i++) { eq("ordinary length", get(arrLike, "length"), 7); eq("array length", get(arr, "length"), 2); }
+arr.push(3); eq("array length grows", get(arr, "length"), 3);
+var tgt = { own: "t" }; var px = new Proxy(tgt, { get(t, k) { return k === "own" ? "trap" : t[k]; } });
+for (var i = 0; i < 50; i++) { eq("target", get(tgt, "own"), "t"); eq("proxy", get(px, "own"), "trap"); }
+function F() {} F.x = 1;
+for (var i = 0; i < 50; i++) { eq("function x", get(F, "x"), 1); eq("function prototype", typeof get(F, "prototype"), "object"); }
+// Symbols and `with` are not string keyed loads but share the site.
+var sym = Symbol("s"); var sy = { [sym]: "sym", s: "str" };
+for (var i = 0; i < 30; i++) { eq("symbol", get(sy, sym), "sym"); eq("string", get(sy, "s"), "str"); }
+var scope = { v: "with", [Symbol.unscopables]: { hidden: true }, hidden: "h" }; var hidden = "outer";
+with (scope) { for (var i = 0; i < 30; i++) { eq("with keyed", get(scope, "v"), "with"); eq("unscopable name", hidden, "outer"); eq("unscopable keyed", get(scope, "hidden"), "h"); } }
+// Turnover of the VM-wide table: thousands of (shape, key) pairs.
+var many = [];
+for (var i = 0; i < 300; i++) { var m = {}; m["u" + i] = i; m["v" + (i % 7)] = -i; many.push(m); }
+for (var r = 0; r < 3; r++) for (var i = 0; i < many.length; i++) {
+  eq("many u", get(many[i], "u" + i), i); eq("many v", get(many[i], "v" + (i % 7)), -i);
+  eq("many miss", get(many[i], "u" + (i + 1)), undefined);
+}
+"#);
+}

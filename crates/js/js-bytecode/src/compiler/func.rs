@@ -94,6 +94,7 @@ impl Compiler<'_> {
             handlers: Vec::new(),
             num_regs: 0,
             ics: Box::default(),
+            keyed: Box::default(),
             source: self.source.clone(),
             span: span_override.unwrap_or((f.span.start, f.span.end)),
             positions: Box::default(),

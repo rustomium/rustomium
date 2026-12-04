@@ -926,7 +926,7 @@ impl<'a> Tx<'a, '_> {
                 self.opt_branch(pc, c, target as usize, pc + 1);
                 true
             }
-            Insn::GetKeyed { obj } => self.opt_get_keyed(pc, obj),
+            Insn::GetKeyed { obj, .. } => self.opt_get_keyed(pc, obj),
             Insn::Call {
                 callee, args, argc, ..
             } if self.plan().math[pc].is_some() => self.opt_math(pc, callee, args, argc),

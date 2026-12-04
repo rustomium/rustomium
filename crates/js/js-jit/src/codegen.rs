@@ -89,6 +89,9 @@ pub(crate) struct Source {
     /// Short string constants (property names), for the optimizing tier.
     pub(crate) strs: Vec<Option<String>>,
     ics: usize,
+    /// Address of the keyed-load cache sites and their number.
+    keyed: usize,
+    keyed_len: usize,
     /// Each inline-cache site's head word (see `oxide_js_vm::ic`) when the
     /// code was submitted for compilation.
     ic_heads: Vec<u64>,
@@ -134,6 +137,8 @@ impl Source {
                 })
                 .collect(),
             ics: code.ics.as_ptr() as usize,
+            keyed: code.keyed.as_ptr() as usize,
+            keyed_len: code.keyed.len(),
             ic_heads: code.ics.iter().map(|s| s.0[0].get()).collect(),
             ic_pics: code
                 .ics
@@ -194,6 +199,14 @@ impl Source {
         let i = i as usize;
         (i < self.ic_heads.len())
             .then(|| (self.ics + i * std::mem::size_of::<InlineCache>()) as i64)
+    }
+
+    /// The address of keyed-load cache site `i`.
+    pub(crate) fn keyed_addr(&self, i: u32) -> Option<i64> {
+        let i = i as usize;
+        (i < self.keyed_len).then(|| {
+            (self.keyed + i * std::mem::size_of::<oxide_js_bytecode::code::KeyedCache>()) as i64
+        })
     }
 
     /// Whether the code can be compiled at all (see [`dynamic_scope`]).
@@ -1646,11 +1659,14 @@ impl Tx<'_, '_> {
                     + i64::from(self.call_index[pc]) * std::mem::size_of::<rt::CallSite>() as i64;
                 self.call_insn(pc, site);
             }
-            Insn::GetKeyed { obj } => {
+            Insn::GetKeyed { obj, ic } => {
                 // A miss of the inline paths (dense elements, typed
-                // arrays) goes to the VM.
+                // arrays) goes to the VM, with the keyed site.
                 self.get_keyed_paths(pc, obj);
-                self.operand_call(pc, self.helpers.get_keyed, obj, 0, 0);
+                match self.code.keyed_addr(ic) {
+                    Some(site) => self.operand_call(pc, self.helpers.get_keyed, obj, ic, site),
+                    None => self.exec(pc),
+                }
             }
             Insn::SetKeyed { obj, key } => {
                 self.set_keyed_paths(pc, obj, key);

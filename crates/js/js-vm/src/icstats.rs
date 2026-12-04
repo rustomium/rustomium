@@ -145,6 +145,8 @@ counters! {
     KeyedGetIndexHost => "keyed_get_index_host",
     KeyedGetIndexString => "keyed_get_index_string",
     KeyedGetStringFast => "keyed_get_string_fast",
+    KeyedGetSite => "keyed_get_site",
+    KeyedGetMega => "keyed_get_mega",
     KeyedGetString => "keyed_get_string",
     KeyedGetOther => "keyed_get_other",
     KeyedSetIndex => "keyed_set_index_slow",

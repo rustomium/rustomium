@@ -174,7 +174,7 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
         | Insn::DefineNamed { obj: r, .. }
         | Insn::SetProtoLiteral { obj: r }
         | Insn::GetNamed { obj: r, .. }
-        | Insn::GetKeyed { obj: r }
+        | Insn::GetKeyed { obj: r, .. }
         | Insn::SetNamed { obj: r, .. }
         | Insn::DeleteKeyed { obj: r }
         | Insn::GetMethod { obj: r, .. }
@@ -1030,7 +1030,7 @@ pub(crate) fn analyze(
     for insn in insns.iter() {
         let r = match *insn {
             Insn::GetNamed { obj, .. }
-            | Insn::GetKeyed { obj }
+            | Insn::GetKeyed { obj, .. }
             | Insn::SetNamed { obj, .. }
             | Insn::SetKeyed { obj, .. }
             | Insn::DeleteKeyed { obj }

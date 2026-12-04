@@ -39,12 +39,12 @@ use std::rc::Rc;
 
 use crate::code::{
     BinOp, BindKind, CodeBlock, CodeKind, Constant, ErrorKind, EvalInfo, GlobalDecls, Handler,
-    InlineCache, Insn, JitInfo, MethodKind, ScopeInfo, UnOp,
+    InlineCache, Insn, JitInfo, KeyedCache, MethodKind, ScopeInfo, UnOp,
 };
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
 
-const MAGIC: &[u8; 8] = b"OXJSIMG1";
+const MAGIC: &[u8; 8] = b"OXJSIMG2";
 
 /// A deterministic hash of a source text (FNV-style over 8-byte words;
 /// not the per-thread seeded [`crate::hash::FastHasher`]).
@@ -228,6 +228,7 @@ impl Encoder {
         w.u32(c.span.1);
         w.u32(c.num_regs);
         w.len(c.ics.len());
+        w.len(c.keyed.len());
         w.len(c.insns.len());
         for insn in &c.insns {
             encode_insn(w, insn);
@@ -537,6 +538,7 @@ impl Image {
             handlers: Vec::new(),
             num_regs: 0,
             ics: Box::default(),
+            keyed: Box::default(),
             source: self.source.clone(),
             span,
             positions: Box::default(),
@@ -570,6 +572,11 @@ impl Image {
             return None;
         }
         c.ics = (0..ics).map(|_| InlineCache::default()).collect();
+        let keyed = r.u32()? as usize;
+        if keyed > 16 * self.bytes.len() {
+            return None;
+        }
+        c.keyed = (0..keyed).map(|_| KeyedCache::default()).collect();
         let n = r.len()?;
         let mut insns = Vec::with_capacity(n);
         for _ in 0..n {
@@ -795,7 +802,7 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::GetTemplateObject(a0) => { w.byte(57); w.u32(*a0); }
         Insn::CreateRegExp(a0) => { w.byte(58); w.u32(*a0); }
         Insn::GetNamed { obj, name, ic } => { w.byte(59); w.u32(*obj); w.u32(*name); w.u32(*ic); }
-        Insn::GetKeyed { obj } => { w.byte(60); w.u32(*obj); }
+        Insn::GetKeyed { obj, ic } => { w.byte(60); w.u32(*obj); w.u32(*ic); }
         Insn::SetNamed { obj, name, ic } => { w.byte(61); w.u32(*obj); w.u32(*name); w.u32(*ic); }
         Insn::SetKeyed { obj, key } => { w.byte(62); w.u32(*obj); w.u32(*key); }
         Insn::DeleteKeyed { obj } => { w.byte(63); w.u32(*obj); }
@@ -922,7 +929,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         57 => Insn::GetTemplateObject(r.u32()?),
         58 => Insn::CreateRegExp(r.u32()?),
         59 => Insn::GetNamed { obj: r.u32()?, name: r.u32()?, ic: r.u32()? },
-        60 => Insn::GetKeyed { obj: r.u32()? },
+        60 => Insn::GetKeyed { obj: r.u32()?, ic: r.u32()? },
         61 => Insn::SetNamed { obj: r.u32()?, name: r.u32()?, ic: r.u32()? },
         62 => Insn::SetKeyed { obj: r.u32()?, key: r.u32()? },
         63 => Insn::DeleteKeyed { obj: r.u32()? },
@@ -1139,6 +1146,7 @@ mod tests {
         );
         assert_eq!(a.insns, b.insns, "{}", a.name);
         assert_eq!(a.ics.len(), b.ics.len());
+        assert_eq!(a.keyed.len(), b.keyed.len());
         assert_eq!(a.handlers, b.handlers);
         assert_eq!(a.positions, b.positions);
         assert_eq!(&*a.source, &*b.source);

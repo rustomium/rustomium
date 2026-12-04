@@ -89,7 +89,8 @@ impl Compiler<'_> {
             }
             Source::Keyed { obj, key } => {
                 self.emit(Insn::Ldar(key));
-                self.emit(Insn::GetKeyed { obj });
+                let ic = self.new_keyed_ic();
+                self.emit(Insn::GetKeyed { obj, ic });
             }
         }
         Ok(())

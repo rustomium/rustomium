@@ -280,9 +280,11 @@ pub enum Insn {
         name: u32,
         ic: u32,
     },
-    /// `acc = obj[acc]`
+    /// `acc = obj[acc]`, through keyed-load cache site `ic` (an index into
+    /// [`CodeBlock::keyed`]).
     GetKeyed {
         obj: Reg,
+        ic: u32,
     },
     SetNamed {
         obj: Reg,
@@ -695,6 +697,61 @@ pub enum Constant {
 #[derive(Debug, Default)]
 pub struct InlineCache(pub [Cell<u64>; 8]);
 
+/// Entries of a [`KeyedCache`].
+pub const KEYED_ENTRIES: usize = 4;
+
+/// Storage of one keyed-load cache site (`GetKeyed` with a string key):
+/// up to [`KEYED_ENTRIES`] resolutions of (receiver guard, key identity),
+/// most recent first. `heads` holds inline-cache head words (layout defined
+/// by the VM, `oxide_js_vm::ic`; 0 = empty), `keys` the address of each
+/// entry's key string, compared by identity, and `hold` the key strings
+/// themselves, which keeps the addresses from being reused while an entry
+/// names them.
+#[derive(Default)]
+pub struct KeyedCache {
+    /// Head words.
+    pub heads: [Cell<u64>; KEYED_ENTRIES],
+    /// Key addresses ([`JsStr::addr`]).
+    pub keys: [Cell<usize>; KEYED_ENTRIES],
+    /// The keys (only kept alive, never read).
+    pub hold: [Cell<Option<JsStr>>; KEYED_ENTRIES],
+}
+
+impl std::fmt::Debug for KeyedCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyedCache")
+            .field("heads", &self.heads)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeyedCache {
+    /// Whether an entry is still empty.
+    #[inline]
+    pub fn has_room(&self) -> bool {
+        self.heads[KEYED_ENTRIES - 1].get() == 0
+    }
+
+    /// Records `head` for `key` as the most recent entry, dropping the
+    /// oldest, or a previous entry for the same key and receiver guard
+    /// (the head's low 32 bits).
+    pub fn insert(&self, key: &JsStr, head: u64) {
+        let addr = key.addr();
+        let at = (0..KEYED_ENTRIES)
+            .find(|&i| self.keys[i].get() == addr && self.heads[i].get() as u32 == head as u32)
+            .unwrap_or(KEYED_ENTRIES - 1);
+        for i in (1..=at).rev() {
+            self.heads[i].set(self.heads[i - 1].get());
+            self.keys[i].set(self.keys[i - 1].get());
+            self.hold[i].set(self.hold[i - 1].take());
+        }
+        self.heads[0].set(head);
+        self.keys[0].set(addr);
+        self.hold[0].set(Some(key.clone()));
+    }
+}
+
 /// Baseline-JIT bookkeeping of a [`CodeBlock`], owned by the VM (all
 /// fields start at 0). The VM counts calls and loop back-edges in
 /// `hotness` and records the compiled function in `state`:
@@ -778,6 +835,8 @@ pub struct CodeBlock {
     /// Inline cache sites, one per `ic` operand (opaque to the compiler;
     /// the VM defines their layout).
     pub ics: Box<[InlineCache]>,
+    /// Keyed-load cache sites, one per `GetKeyed` (see [`KeyedCache`]).
+    pub keyed: Box<[KeyedCache]>,
     /// Source text of the whole program this code came from.
     pub source: Rc<str>,
     /// Byte range of this function in `source` (for `toString`).
@@ -810,6 +869,7 @@ impl CodeBlock {
             + self.consts.capacity() * size_of::<Constant>()
             + self.handlers.capacity() * size_of::<Handler>()
             + self.ics.len() * size_of::<InlineCache>()
+            + self.keyed.len() * size_of::<KeyedCache>()
             + self.positions.len() * size_of::<(u32, u32)>()
             + self.lazy.as_ref().map_or(0, |_| 64)
     }

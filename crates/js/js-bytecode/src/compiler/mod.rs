@@ -132,6 +132,7 @@ struct FuncState {
     next_reg: Reg,
     max_reg: Reg,
     ics: u32,
+    keyed: u32,
     /// Current resolver scope.
     scope: u32,
     /// Registers of non-captured bindings: (scope, binding index) → register.
@@ -173,6 +174,7 @@ impl FuncState {
             next_reg: 0,
             max_reg: 0,
             ics: 0,
+            keyed: 0,
             scope,
             binding_regs: HashMap::default(),
             env_depth: 0,
@@ -524,6 +526,12 @@ impl<'a> Compiler<'a> {
         self.fs.ics - 1
     }
 
+    /// A new keyed-load cache site (`GetKeyed`).
+    fn new_keyed_ic(&mut self) -> u32 {
+        self.fs.keyed += 1;
+        self.fs.keyed - 1
+    }
+
     fn add_const(&mut self, c: Constant) -> u32 {
         self.fs.consts.push(c);
         self.fs.consts.len() as u32 - 1
@@ -619,6 +627,9 @@ impl<'a> Compiler<'a> {
             handlers: std::mem::take(&mut fs.handlers),
             num_regs: fs.max_reg,
             ics,
+            keyed: (0..fs.keyed)
+                .map(|_| crate::code::KeyedCache::default())
+                .collect(),
             source: self.source.clone(),
             span,
             positions: std::mem::take(&mut fs.positions).into_boxed_slice(),

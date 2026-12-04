@@ -6,7 +6,7 @@
 //! loop.
 
 use crate::value::Raw;
-use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo, UnOp};
+use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo, KeyedCache, UnOp};
 
 use super::{Flow, Outcome, number_binary};
 use crate::ic;
@@ -203,7 +203,10 @@ impl Vm {
                 }
                 return self.step(fi, rb, insn);
             }
-            Insn::GetKeyed { obj } => return self.jit_get_keyed_in(rb, obj),
+            Insn::GetKeyed { obj, ic } => {
+                let code = self.frames[fi].code.clone();
+                return self.jit_get_keyed_in(rb, obj, &code.keyed[ic as usize]);
+            }
             Insn::SetKeyed { obj, key } => return self.jit_set_keyed_in(fi, rb, obj, key),
             Insn::Call {
                 callee,
@@ -665,13 +668,13 @@ impl Vm {
         self.jit_flow(pc, r)
     }
 
-    /// `GetKeyed { obj }` at `pc` of the top frame (see
-    /// [`Vm::jit_get_named`]).
-    pub fn jit_get_keyed(&mut self, pc: u32, obj: u32) -> i64 {
+    /// `GetKeyed { obj, .. }` at `pc` of the top frame, with its keyed
+    /// site (see [`Vm::jit_get_named`]).
+    pub fn jit_get_keyed(&mut self, pc: u32, obj: u32, site: &KeyedCache) -> i64 {
         let fi = self.frames.len() - 1;
         let rb = self.frames[fi].regs;
         self.frames[fi].pc = pc as usize + 1;
-        let r = self.jit_get_keyed_in(rb, obj);
+        let r = self.jit_get_keyed_in(rb, obj, site);
         self.jit_flow(pc, r)
     }
 
@@ -796,7 +799,7 @@ impl Vm {
         self.env_slot_set_raw(e, slot, r);
     }
 
-    fn jit_get_keyed_in(&mut self, rb: usize, obj: u32) -> JsResult<Flow> {
+    fn jit_get_keyed_in(&mut self, rb: usize, obj: u32, site: &KeyedCache) -> JsResult<Flow> {
         if let (Some(o), Some(n)) = (
             self.stack[rb + obj as usize].as_object(),
             self.acc.as_number(),
@@ -820,7 +823,7 @@ impl Vm {
         }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.acc_val();
-        let v = self.get_keyed(&o, &k)?;
+        let v = self.get_keyed(&o, &k, site)?;
         self.set_acc(&v);
         Ok(Flow::Next)
     }

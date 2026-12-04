@@ -561,6 +561,7 @@ fn empty_code() -> oxide_js_bytecode::CodeBlock {
         handlers: Vec::new(),
         num_regs: 0,
         ics: Box::new([]),
+        keyed: Box::new([]),
         source: std::rc::Rc::from(""),
         span: (0, 0),
         positions: Box::new([]),

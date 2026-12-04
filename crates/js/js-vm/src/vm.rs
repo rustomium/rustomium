@@ -446,6 +446,9 @@ pub struct Vm {
     pub(crate) iter_result_shape: Option<ShapeId>,
     /// The megamorphic property cache (see `ic`; allocated on first use).
     pub(crate) mega: Vec<crate::ic::MegaEntry>,
+    /// The megamorphic cache of keyed loads with string keys (see
+    /// `Vm::keyed_site_load`; allocated on first use).
+    pub(crate) keyed_mega: Vec<crate::ic::MegaEntry>,
     /// The prototype chains extended inline-cache sites guard on (see
     /// `ic`).
     pub(crate) ic_chains: crate::ic::IcChains,
@@ -613,6 +616,7 @@ impl Vm {
             has_instance_default: None,
             iter_result_shape: None,
             mega: Vec::new(),
+            keyed_mega: Vec::new(),
             ic_chains: crate::ic::IcChains::default(),
             symbol_registry: HashMap::new(),
             printed: Vec::new(),

@@ -711,16 +711,22 @@ extern "C" fn h_sta_global(
     }
 }
 
-/// `GetKeyed` ([`Vm::jit_get_keyed`]).
+/// `GetKeyed` ([`Vm::jit_get_keyed`]); `site` is the instruction's
+/// keyed-load cache site (passed in the inline-cache pointer argument).
 extern "C" fn h_get_keyed(
     ctx: *mut Ctx,
     obj: u32,
-    _key: u32,
-    _ic: *const InlineCache,
+    _ic: u32,
+    site: *const InlineCache,
     pc: u32,
 ) -> i64 {
-    // SAFETY: only called by compiled code, with its context block.
-    unsafe { vm_call(ctx, pc, |vm| vm.jit_get_keyed(pc, obj)) }
+    // SAFETY: only called by compiled code, with its context block and the
+    // address of a keyed site of its code block (see `Source::keyed_addr`),
+    // which outlives the compiled code.
+    unsafe {
+        let site = &*site.cast::<oxide_js_bytecode::code::KeyedCache>();
+        vm_call(ctx, pc, |vm| vm.jit_get_keyed(pc, obj, site))
+    }
 }
 
 /// `SetKeyed` ([`Vm::jit_set_keyed`]).

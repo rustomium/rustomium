@@ -450,7 +450,8 @@ impl Compiler<'_> {
             }
             MemberProp::Computed(k) => {
                 self.expr(*k)?;
-                self.emit(Insn::GetKeyed { obj: o });
+                let ic = self.new_keyed_ic();
+                self.emit(Insn::GetKeyed { obj: o, ic });
             }
             MemberProp::Private(n) => {
                 self.load_binding(BindName::Private(n.name));
@@ -1089,7 +1090,8 @@ impl Compiler<'_> {
                 self.emit(Insn::Ldar(key));
                 self.emit(Insn::Unary(UnOp::ToPropertyKey));
                 self.emit(Insn::Star(key));
-                self.emit(Insn::GetKeyed { obj });
+                let ic = self.new_keyed_ic();
+                self.emit(Insn::GetKeyed { obj, ic });
             }
             Ref::Private { obj, name } => {
                 self.emit(Insn::Ldar(name));
