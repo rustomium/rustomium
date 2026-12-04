@@ -165,12 +165,44 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-pub(crate) fn run(args: &[String]) -> ExitCode {
-    if args.first().map(String::as_str) == Some("__js") {
-        return webview::run_js_child(&args[1..]);
+/// Whether this xtask runs on rustOmium's own allocator (feature
+/// `custom-alloc`, on by default), as the browser does.
+pub(crate) const OWN_ALLOCATOR: bool = cfg!(feature = "custom-alloc");
+
+/// The bench web view runs the engine in this process: without our
+/// allocator every Rust allocation goes to the Windows heap, and timings
+/// and profiles say little about the browser (~25 % of the renderer
+/// thread in ntdll's heap). Refuses, with a loud message, unless
+/// `RUSTOMIUM_BENCH_SYSTEM_ALLOC=1` asks for the system heap on purpose.
+fn check_allocator(what: &str) -> Result<(), ExitCode> {
+    if OWN_ALLOCATOR {
+        return Ok(());
     }
-    if args.first().map(String::as_str) == Some("__jspage") {
-        return webview::run_jspage_child(&args[1..]);
+    let allowed = std::env::var("RUSTOMIUM_BENCH_SYSTEM_ALLOC").is_ok_and(|v| v == "1");
+    eprintln!(
+        "\n*** xtask bench {what}: this xtask was built WITHOUT rustOmium's allocator \
+         (feature `custom-alloc`): the web view would run on the system heap, unlike the \
+         browser. Rebuild with `cargo build --release -p xtask` (the feature is on by \
+         default; do not pass --no-default-features).{} ***\n",
+        if allowed {
+            " Going on: RUSTOMIUM_BENCH_SYSTEM_ALLOC=1."
+        } else {
+            " Set RUSTOMIUM_BENCH_SYSTEM_ALLOC=1 to measure the system heap on purpose."
+        }
+    );
+    if allowed { Ok(()) } else { Err(ExitCode::FAILURE) }
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    if let Some(child @ ("__js" | "__jspage")) = args.first().map(String::as_str) {
+        if let Err(code) = check_allocator(child) {
+            return code;
+        }
+        return if child == "__js" {
+            webview::run_js_child(&args[1..])
+        } else {
+            webview::run_jspage_child(&args[1..])
+        };
     }
     if args.first().map(String::as_str) == Some("jitspeed") {
         return jitspeed::run(&args[1..]);
@@ -196,6 +228,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     if !opts.no_build
         && let Some(code) = build_and_reexec(args)
+    {
+        return code;
+    }
+    if ["js", "jsspeed", "all"].contains(&opts.command.as_str())
+        && let Err(code) = check_allocator(&opts.command)
     {
         return code;
     }
@@ -429,6 +466,8 @@ impl Bench {
             "build": "release (lto = \"thin\", codegen-units = 1)",
             "rustc": rustc,
             "binary": self.rustomium.display().to_string(),
+            // The web view of the JS benches runs in this xtask's children.
+            "web_view_allocator": if OWN_ALLOCATOR { "rustomium-alloc" } else { "system" },
         });
         env["chrome"] = match &self.chrome {
             Some(c) => {
@@ -1223,7 +1262,7 @@ impl Bench {
         let fetched = js::fetch_suites(&suites_dir);
         let timeout = Duration::from_secs(self.opts.js_timeout);
         let mut out = json!({
-            "method": format!("Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build, {alloc}) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine (oxide-js) runs an interpreter, a Cranelift baseline JIT and an optimizing tier for hot code; large gaps are still expected. `--js-query` (recorded per suite as `query`) appends the same URL query in both browsers, e.g. fewer Speedometer iterations. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.", alloc = if cfg!(feature = "custom-alloc") { "rustOmium's own allocator" } else { "system allocator" }),
+            "method": format!("Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build, {alloc}) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine (oxide-js) runs an interpreter, a Cranelift baseline JIT and an optimizing tier for hot code; large gaps are still expected. `--js-query` (recorded per suite as `query`) appends the same URL query in both browsers, e.g. fewer Speedometer iterations. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.", alloc = if OWN_ALLOCATOR { "rustOmium's own allocator" } else { "system allocator" }),
             "timeout_s": self.opts.js_timeout,
         });
         // With --suite, keep the earlier results of the other suites (the

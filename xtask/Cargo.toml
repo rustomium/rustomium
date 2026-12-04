@@ -52,6 +52,13 @@ wast = { version = "263.0.0", default-features = false, features = ["wasm-module
 rustomium-alloc = { workspace = true, optional = true }
 
 [features]
+# On by default, as in `rustomium` and `oxjs`: the bench web view
+# (`xtask bench __js` / `__jspage`) must measure the allocator the browser
+# ships. A plain `cargo build --release -p xtask` once produced a bench
+# child on the Windows heap, and its profiles showed ~25 % of the renderer
+# thread in ntdll's heap (docs/design-motionmark.md, "The Windows heap").
+default = ["custom-alloc"]
 # rustOmium's own global allocator (crates/alloc) for the in-process
-# runners (test262, mjsunit, wpt, the bench web view).
+# runners (test262, mjsunit, wpt, the bench web view). Without it the
+# bench refuses to run unless RUSTOMIUM_BENCH_SYSTEM_ALLOC=1.
 custom-alloc = ["dep:rustomium-alloc"]
