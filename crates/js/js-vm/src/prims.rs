@@ -98,6 +98,10 @@ pub(crate) struct Prims {
     stress: bool,
     /// Counters for `OXJS_GC_STATS=2` (`None`: off).
     stats: Option<Box<PrimStats>>,
+    /// Times a sweep cut the table and rebuilt the free list (read by the
+    /// tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    rebuilds: u64,
 }
 
 /// What entered and left the primitive table since its counters were
@@ -609,12 +613,18 @@ impl Prims {
         }
         // After a peak, shrink the table (dense again: the free slots
         // are rebuilt in order; the common case reuses the free list as a
-        // stack, recently freed slots first).
-        if self.live < self.entries.len() / 4 && self.entries.len() > MIN_DUE_ENTRIES {
-            let mut last = self.entries.len();
+        // stack, recently freed slots first). Only when there is something
+        // to cut: with a live entry at the end (a string kept from the
+        // peak) every sweep would otherwise rebuild the free list from the
+        // whole table, which made each sweep cost the peak's size.
+        let mut last = self.entries.len();
+        if self.live < last / 4 && last > MIN_DUE_ENTRIES {
             while last > 0 && matches!(self.entries[last - 1], Entry::Free) {
                 last -= 1;
             }
+        }
+        if last < self.entries.len() {
+            self.rebuilds += 1;
             self.entries.truncate(last);
             self.sizes.truncate(last);
             self.entries.shrink_to(last.max(MIN_DUE_ENTRIES));
@@ -661,5 +671,45 @@ impl Prims {
             + self.marks.capacity() * 8
             + self.pins.capacity() * 8
             + (self.escaped.capacity() + self.old.capacity() + self.occupied.capacity()) * 8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweeps_rebuild_the_free_list_only_when_they_cut_the_table() {
+        let mut p = Prims::default();
+        // A peak of strings, of which only the newest stays referenced.
+        let refs: Vec<PrimRef> = (0..20_000)
+            .map(|i| p.string_owned(JsStr::from(format!("peak-{i}").as_str())))
+            .collect();
+        let last = RawValue::String(*refs.last().unwrap());
+        let sweep = |p: &mut Prims| {
+            p.begin_mark();
+            p.mark(&last);
+            p.sweep();
+        };
+        sweep(&mut p);
+        assert_eq!(p.counts().0, 2, "the empty string and the newest");
+        // Nothing past the live entry can be cut: the table stays long, and
+        // later sweeps (short-lived strings come and go) leave the free
+        // list alone instead of rebuilding it from the whole table.
+        let before = p.rebuilds;
+        for round in 0..100 {
+            for i in 0..50 {
+                p.string_owned(JsStr::from(format!("tmp-{round}-{i}").as_str()));
+            }
+            sweep(&mut p);
+        }
+        assert_eq!(p.rebuilds, before);
+        assert_eq!(p.counts().0, 2);
+        assert_eq!(p.str(refs[refs.len() - 1]).to_rust_string(), "peak-19999");
+        // Once the newest dies the table is cut back (one rebuild).
+        p.begin_mark();
+        p.sweep();
+        assert_eq!(p.rebuilds, before + 1);
+        assert!(p.entries.len() <= 1);
     }
 }
