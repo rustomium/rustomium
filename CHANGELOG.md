@@ -29,6 +29,11 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- `xtask`'s `custom-alloc` feature (our allocator) is on by default, and the
+  bench web view (`cargo xtask bench js`/`jsspeed`, the `__js`/`__jspage`
+  children) refuses to run without it unless `RUSTOMIUM_BENCH_SYSTEM_ALLOC=1`:
+  a plain release build of xtask had put the bench child on the Windows heap,
+  and its profiles showed ~25 % of the renderer thread there (0 % with ours).
 - Faster restyles: the style sharing cache and the interned match lists
   hash with a fast hasher instead of SipHash (a fifth of incremental restyle
   time on Speedometer's Complex-DOM suites), as do the DOM's shadow-root,
