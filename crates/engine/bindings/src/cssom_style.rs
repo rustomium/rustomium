@@ -62,21 +62,21 @@ fn js_trim(s: &str) -> &str {
 /// a CSS component value"); strings and `url()` are left alone. Libraries
 /// feature-test with it (jQuery's `support.opacity` checks `/^0.55/`
 /// against `style="opacity:.55"`).
-fn canon_numbers(v: &str) -> String {
+fn canon_numbers(v: String) -> String {
     if !v.contains('.') {
-        return v.to_owned();
+        return v;
     }
-    // (Bytes: what is inserted and looked at is ASCII; other characters
-    // are copied as they are.)
+    // (Bytes: what is looked at is ASCII; other characters are passed
+    // over.) The places of the `.`s that get a `0` before them.
     let b = v.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(v.len() + 4);
+    let mut zeros: Vec<usize> = Vec::new();
     let mut i = 0;
     // The byte before the current one in the same unquoted part (`None`
     // at the start of the value or of a part).
     let mut prev: Option<u8> = None;
     while i < b.len() {
         let c = b[i];
-        // Quoted strings (with escapes) and `url(...)` are copied as they are.
+        // Quoted strings (with escapes) and `url(...)` are left as they are.
         if c == b'"' || c == b'\'' {
             let mut j = i + 1;
             let mut closed = false;
@@ -92,7 +92,6 @@ fn canon_numbers(v: &str) -> String {
                 j += 1;
             }
             if closed {
-                out.extend_from_slice(&b[i..=j]);
                 i = j + 1;
                 prev = None;
                 continue;
@@ -103,7 +102,6 @@ fn canon_numbers(v: &str) -> String {
             && b[i..i + 4].eq_ignore_ascii_case(b"url(")
             && let Some(close) = b[i + 4..].iter().position(|&x| x == b')')
         {
-            out.extend_from_slice(&b[i..i + 4 + close + 1]);
             i += 4 + close + 1;
             prev = None;
             continue;
@@ -113,23 +111,29 @@ fn canon_numbers(v: &str) -> String {
             !(p.is_ascii_alphanumeric() || matches!(p, b'_' | b'.' | b'#' | b'\\' | b'-'))
         });
         if boundary {
-            let (minus, dot) = if c == b'-' { (true, i + 1) } else { (false, i) };
+            let dot = if c == b'-' { i + 1 } else { i };
             if b.get(dot) == Some(&b'.') && b.get(dot + 1).is_some_and(u8::is_ascii_digit) {
-                if minus {
-                    out.push(b'-');
-                }
-                out.extend_from_slice(b"0.");
-                out.push(b[dot + 1]);
+                zeros.push(dot);
                 prev = Some(b[dot + 1]);
                 i = dot + 2;
                 continue;
             }
         }
-        out.push(c);
         prev = Some(c);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| v.to_owned())
+    if zeros.is_empty() {
+        return v;
+    }
+    let mut out = String::with_capacity(v.len() + zeros.len());
+    let mut from = 0;
+    for at in zeros {
+        out.push_str(&v[from..at]);
+        out.push('0');
+        from = at;
+    }
+    out.push_str(&v[from..]);
+    out
 }
 
 /// Splits declarations on `;` outside quotes and parentheses (the last
@@ -152,7 +156,7 @@ fn parse_declarations(text: &str) -> Vec<Decl> {
             return;
         }
         if !name.starts_with("--") {
-            value = canon_numbers(&value);
+            value = canon_numbers(value);
         }
         out.retain(|d| d.name != name);
         out.push(Decl::new(name, value, important));
@@ -326,7 +330,7 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Undefined);
     }
     if !name.starts_with("--") {
-        value = canon_numbers(&value);
+        value = canon_numbers(value);
     }
     // (A write of the value the declaration has changes nothing.)
     let same = with_decls(vm, el, |d| {
@@ -408,15 +412,130 @@ mod tests {
 
     #[test]
     fn numbers_get_a_leading_zero() {
-        assert_eq!(canon_numbers(".5"), "0.5");
-        assert_eq!(canon_numbers("-.5em"), "-0.5em");
-        assert_eq!(canon_numbers("1.5 .25"), "1.5 0.25");
-        assert_eq!(canon_numbers("a.5"), "a.5");
-        assert_eq!(canon_numbers("#.5"), "#.5");
-        assert_eq!(canon_numbers("'.5' .5"), "'.5' 0.5");
-        assert_eq!(canon_numbers("url(a.5) .5"), "url(a.5) 0.5");
-        assert_eq!(canon_numbers("calc(.5px + -.5px)"), "calc(0.5px + -0.5px)");
-        assert_eq!(canon_numbers("x-.5"), "x-.5");
+        assert_eq!(canon_numbers(".5".into()), "0.5");
+        assert_eq!(canon_numbers("-.5em".into()), "-0.5em");
+        assert_eq!(canon_numbers("1.5 .25".into()), "1.5 0.25");
+        assert_eq!(canon_numbers("a.5".into()), "a.5");
+        assert_eq!(canon_numbers("#.5".into()), "#.5");
+        assert_eq!(canon_numbers("'.5' .5".into()), "'.5' 0.5");
+        assert_eq!(canon_numbers("url(a.5) .5".into()), "url(a.5) 0.5");
+        assert_eq!(
+            canon_numbers("calc(.5px + -.5px)".into()),
+            "calc(0.5px + -0.5px)"
+        );
+        assert_eq!(canon_numbers("x-.5".into()), "x-.5");
+    }
+
+    /// The values are those of the first version (which copied every
+    /// value), and a value that needs no change is not copied.
+    #[test]
+    fn numbers_are_canonical_as_before() {
+        fn reference(v: &str) -> String {
+            if !v.contains('.') {
+                return v.to_owned();
+            }
+            // (Bytes: what is inserted and looked at is ASCII; other characters
+            // are copied as they are.)
+            let b = v.as_bytes();
+            let mut out: Vec<u8> = Vec::with_capacity(v.len() + 4);
+            let mut i = 0;
+            // The byte before the current one in the same unquoted part (`None`
+            // at the start of the value or of a part).
+            let mut prev: Option<u8> = None;
+            while i < b.len() {
+                let c = b[i];
+                // Quoted strings (with escapes) and `url(...)` are copied as they are.
+                if c == b'"' || c == b'\'' {
+                    let mut j = i + 1;
+                    let mut closed = false;
+                    while j < b.len() {
+                        if b[j] == b'\\' {
+                            j += 2;
+                            continue;
+                        }
+                        if b[j] == c {
+                            closed = true;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if closed {
+                        out.extend_from_slice(&b[i..=j]);
+                        i = j + 1;
+                        prev = None;
+                        continue;
+                    }
+                }
+                if (c == b'u' || c == b'U')
+                    && b.len() >= i + 4
+                    && b[i..i + 4].eq_ignore_ascii_case(b"url(")
+                    && let Some(close) = b[i + 4..].iter().position(|&x| x == b')')
+                {
+                    out.extend_from_slice(&b[i..i + 4 + close + 1]);
+                    i += 4 + close + 1;
+                    prev = None;
+                    continue;
+                }
+                // `(^|[^\w.#\-])(-?)\.(\d)` → `$1$20.$3`.
+                let boundary = prev.is_none_or(|p| {
+                    !(p.is_ascii_alphanumeric() || matches!(p, b'_' | b'.' | b'#' | b'\\' | b'-'))
+                });
+                if boundary {
+                    let (minus, dot) = if c == b'-' { (true, i + 1) } else { (false, i) };
+                    if b.get(dot) == Some(&b'.') && b.get(dot + 1).is_some_and(u8::is_ascii_digit) {
+                        if minus {
+                            out.push(b'-');
+                        }
+                        out.extend_from_slice(b"0.");
+                        out.push(b[dot + 1]);
+                        prev = Some(b[dot + 1]);
+                        i = dot + 2;
+                        continue;
+                    }
+                }
+                out.push(c);
+                prev = Some(c);
+                i += 1;
+            }
+            String::from_utf8(out).unwrap_or_else(|_| v.to_owned())
+        }
+
+        let parts = [
+            ".5",
+            "-.5",
+            "a.5",
+            "#.5",
+            "'.5'",
+            "'.5",
+            "\".5\\\".5\"",
+            "url(.5)",
+            "URL(.5",
+            "x-.5",
+            "_.5",
+            "..5",
+            "1.5",
+            " .5",
+            "(.5",
+            "\\.5",
+            "é.5",
+            "-",
+            ".",
+            ".x",
+            "rotate(12.5deg)",
+            "hsl(1, 2%, .3%)",
+        ];
+        for a in parts {
+            for b in parts {
+                for sep in ["", " ", ","] {
+                    let v = format!("{a}{sep}{b}");
+                    assert_eq!(canon_numbers(v.clone()), reference(&v), "{v:?}");
+                }
+            }
+        }
+        let v = String::from("rotate(12.5deg) translate(1.25px, -3.5px)");
+        let at = v.as_ptr();
+        let out = canon_numbers(v);
+        assert_eq!(out.as_ptr(), at);
     }
 
     #[test]
