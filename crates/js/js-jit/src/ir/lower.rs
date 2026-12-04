@@ -28,6 +28,7 @@ use oxide_js_vm::value::raw_layout as L;
 use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, Op, Slot, StateId, Term, ValueId};
 use super::state::Mode;
 use super::types::Rep;
+use crate::codegen::elements::{KINDS, UINT8_CLAMPED, raw};
 use crate::codegen::{Boxing, Cont, Data, Driver, ExitStore, Source, Tx, mem};
 use crate::opt::MathOp;
 use crate::rt::{self, Helpers};
@@ -585,6 +586,17 @@ impl Lower<'_, '_, '_> {
                 };
                 Some(self.tx.load_word(va))
             }
+            Op::TypedLoad { reg, int } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let idx = d.args[0];
+                Some(self.typed_load(reg, int, idx, fail))
+            }
+            Op::TypedStore { reg } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (idx, x) = (d.args[0], d.args[1]);
+                self.typed_store(reg, idx, x, fail);
+                None
+            }
             Op::Charge(n) => {
                 self.tx.charge(n);
                 None
@@ -606,6 +618,141 @@ impl Lower<'_, '_, '_> {
         if let Some(r) = r {
             self.vals[v.index()] = Some(r);
         }
+    }
+
+    /// The array index `idx` (an `Int32` or `Float64` value) as an `i64`,
+    /// or a jump to `fail` (negative, not integral).
+    fn index_i64(&mut self, idx: ValueId, fail: Block) -> V {
+        let v = self.val(idx);
+        let b = &mut self.tx;
+        if self.g.inst(idx).rep == Rep::Int32 {
+            let i = b.b.ins().sextend(types::I64, v);
+            let ok = b.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
+            b.guard(ok, fail);
+            return i;
+        }
+        let i = b.b.ins().fcvt_to_sint_sat(types::I64, v);
+        let back = b.b.ins().fcvt_from_sint(types::F64, i);
+        let exact = b.b.ins().fcmp(FloatCC::Equal, back, v);
+        let nonneg = b.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
+        let ok = b.b.ins().band(exact, nonneg);
+        b.guard(ok, fail);
+        i
+    }
+
+    /// The typed array in register `reg` and the address and element kind
+    /// of element `idx` of it, or a jump to `fail`.
+    fn typed_element(&mut self, reg: u32, idx: ValueId, fail: Block) -> (V, V) {
+        let o = self.tx.obj_layout().expect("typed arrays need the layout");
+        let icl = o.ic.expect("typed arrays need the inline-cache layout");
+        let i = self.index_i64(idx, fail);
+        let ra = self.tx.reg_addr(reg);
+        let ob = self.tx.value_object(&o, ra, fail, None);
+        let k = self
+            .tx
+            .b
+            .ins()
+            .uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let ta = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
+        self.tx.guard(ta, fail);
+        self.tx.typed_element(&o, &icl, ob, i, fail)
+    }
+
+    /// opt1's typed-array load: an `i32` (`int`: the int32 element kinds;
+    /// others jump to `fail`) or an `f64` (NaNs canonicalized).
+    fn typed_load(&mut self, reg: u32, int: bool, idx: ValueId, fail: Block) -> V {
+        let (tk, addr) = self.typed_element(reg, idx, fail);
+        let tx = &mut self.tx;
+        let done = tx.b.create_block();
+        let r =
+            tx.b.append_block_param(done, if int { types::I32 } else { types::F64 });
+        let blocks: Vec<Block> = KINDS.iter().map(|_| tx.b.create_block()).collect();
+        tx.kind_switch(tk, &blocks, fail);
+        for (n, kind) in KINDS.iter().enumerate() {
+            tx.b.switch_to_block(blocks[n]);
+            let Some((ty, signed)) = *kind else {
+                tx.b.ins().jump(fail, &[]);
+                continue;
+            };
+            if int && (ty.is_float() || (ty.bits() == 32 && !signed)) {
+                // Uint32 and floats are not int32s.
+                tx.b.ins().jump(fail, &[]);
+                continue;
+            }
+            let x = if ty == types::F64 {
+                // A NaN's payload could look like a tagged word.
+                let x = tx.b.ins().load(types::F64, raw(), addr, 0);
+                tx.canonical_nan(x)
+            } else if ty == types::F32 {
+                let x = tx.b.ins().load(types::F32, raw(), addr, 0);
+                let x = tx.b.ins().fpromote(types::F64, x);
+                tx.canonical_nan(x)
+            } else {
+                let x = match (ty.bits(), signed) {
+                    (8, true) => tx.b.ins().sload8(types::I32, raw(), addr, 0),
+                    (8, false) => tx.b.ins().uload8(types::I32, raw(), addr, 0),
+                    (16, true) => tx.b.ins().sload16(types::I32, raw(), addr, 0),
+                    (16, false) => tx.b.ins().uload16(types::I32, raw(), addr, 0),
+                    _ => tx.b.ins().load(types::I32, raw(), addr, 0),
+                };
+                match (int, signed) {
+                    (true, _) => x,
+                    (false, true) => tx.b.ins().fcvt_from_sint(types::F64, x),
+                    (false, false) => tx.b.ins().fcvt_from_uint(types::F64, x),
+                }
+            };
+            tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+        }
+        tx.b.switch_to_block(done);
+        r
+    }
+
+    /// opt1's typed-array store of the Number `x` (an `f64`).
+    fn typed_store(&mut self, reg: u32, idx: ValueId, x: ValueId, fail: Block) {
+        let f = self.val(x);
+        let (tk, addr) = self.typed_element(reg, idx, fail);
+        let blocks: Vec<Block> = KINDS.iter().map(|_| self.tx.b.create_block()).collect();
+        self.tx.kind_switch(tk, &blocks, fail);
+        let cont = self.tx.b.create_block();
+        for (n, kind) in KINDS.iter().enumerate() {
+            self.tx.b.switch_to_block(blocks[n]);
+            let Some((ty, _)) = *kind else {
+                self.tx.b.ins().jump(fail, &[]);
+                continue;
+            };
+            if ty == types::F64 {
+                self.tx.b.ins().store(raw(), f, addr, 0);
+            } else if ty == types::F32 {
+                let y = self.tx.b.ins().fdemote(types::F32, f);
+                self.tx.b.ins().store(raw(), y, addr, 0);
+            } else if n == UINT8_CLAMPED {
+                let i = self.tx.b.ins();
+                let zero = i.f64const(0.0);
+                let pos = self.tx.b.ins().fcmp(FloatCC::GreaterThan, f, zero);
+                let max = self.tx.b.ins().f64const(255.0);
+                let c = self.tx.b.ins().fmin(f, max);
+                let c = self.tx.b.ins().nearest(c);
+                let c = self.tx.b.ins().select(pos, c, zero);
+                let y = self.tx.b.ins().fcvt_to_uint_sat(types::I32, c);
+                let y = self.tx.b.ins().ireduce(types::I8, y);
+                self.tx.b.ins().store(raw(), y, addr, 0);
+            } else {
+                // ToInt32 modulo 2^n.
+                let y = self.tx.float_to_int32(f);
+                let y = if ty == types::I32 {
+                    y
+                } else {
+                    self.tx.b.ins().ireduce(ty, y)
+                };
+                self.tx.b.ins().store(raw(), y, addr, 0);
+            }
+            self.tx.b.ins().jump(cont, &[]);
+        }
+        self.tx.b.switch_to_block(cont);
     }
 
     /// The budget check of a back-edge to the header at `target`: the

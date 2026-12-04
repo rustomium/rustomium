@@ -189,6 +189,20 @@ pub(crate) enum Op {
         reg: u32,
         ic: u32,
     },
+    /// An element of the typed array in register `reg` (opt1's typed-array
+    /// loads): an int32 (`int`: int32 element kinds only) or a double, or a
+    /// deopt (another receiver or kind, out of bounds, detached). Operand:
+    /// the index (`Int32` or `Float64`).
+    TypedLoad {
+        reg: u32,
+        int: bool,
+    },
+    /// Stores a Number into an element of the typed array in register
+    /// `reg`, converted as the element kind says, or a deopt. Operands: the
+    /// index (`Int32` or `Float64`) and the value (`Float64`). No result.
+    TypedStore {
+        reg: u32,
+    },
     /// Charges `n` instructions to the step budget.
     Charge(u32),
     /// The budget check of a loop back-edge to the header at `pc`
@@ -212,6 +226,7 @@ impl Op {
                 | Op::Safepoint(_)
                 | Op::Insn(_)
                 | Op::FromCharCode { .. }
+                | Op::TypedStore { .. }
         )
     }
 
@@ -233,6 +248,8 @@ impl Op {
                 | Op::ArrayLength(_)
                 | Op::StrLength(_)
                 | Op::LoadNamedOwn { .. }
+                | Op::TypedLoad { .. }
+                | Op::TypedStore { .. }
         )
     }
 
@@ -298,7 +315,8 @@ impl Op {
             | Op::Int32Bits(_)
             | Op::Float64Arith(_)
             | Op::Int32Compare(_)
-            | Op::Float64Compare(_) => 2,
+            | Op::Float64Compare(_)
+            | Op::TypedStore { .. } => 2,
             _ => 1,
         })
     }

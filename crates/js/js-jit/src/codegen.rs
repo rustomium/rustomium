@@ -39,7 +39,7 @@ use oxide_js_vm::value::{RawValue, Value, raw_layout as L};
 use crate::rt::{self, Helpers, ObjLayout};
 
 mod calls;
-mod elements;
+pub(crate) mod elements;
 mod globals;
 mod inline;
 mod objects;

@@ -106,7 +106,13 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::FRAME,
             flags: flag::DEOPT | flag::ALLOC,
         },
+        Op::TypedStore { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            writes: loc::HEAP,
+            flags: flag::DEOPT,
+        },
         Op::MathCall { .. }
+        | Op::TypedLoad { .. }
         | Op::CharCodeAt { .. }
         | Op::ArrayLength(_)
         | Op::StrLength(_)

@@ -843,6 +843,34 @@ impl Builder<'_> {
                     }
                 }
             }
+            Insn::GetKeyed { obj, .. }
+                if self.plan.typed[pc]
+                    && !self.plan.failed[pc]
+                    && self.plan.acc_in[pc].is_num()
+                    && !self.unboxed(obj) =>
+            {
+                let st = self.deopt_state();
+                let key = self.acc_num();
+                let int = self.plan.typed_int[pc];
+                let rep = if int { Rep::Int32 } else { Rep::Float64 };
+                let op = Op::TypedLoad { reg: obj, int };
+                let v = self.push_state(op, vec![key.v], rep, st);
+                self.set_acc(v);
+            }
+            Insn::SetKeyed { obj, key }
+                if self.plan.typed[pc]
+                    && !self.plan.failed[pc]
+                    && self.plan.acc_in[pc].is_num()
+                    && self.plan.reg_ty(key).is_num()
+                    && !self.unboxed(obj) =>
+            {
+                let st = self.deopt_state();
+                let k = self.reg_num(key);
+                let x = self.acc_num();
+                let f = self.num_f64(x);
+                let op = Op::TypedStore { reg: obj };
+                self.push_state(op, vec![k.v, f], Rep::Tagged, st);
+            }
             Insn::GetNamed { obj, .. } if self.plan.str_length[pc] && !self.unboxed(obj) => {
                 let st = self.deopt_state();
                 let v = self.push_state(Op::StrLength(obj), Vec::new(), Rep::Int32, st);

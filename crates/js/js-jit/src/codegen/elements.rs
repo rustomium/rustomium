@@ -30,13 +30,13 @@ fn off(x: usize) -> i32 {
 }
 
 /// Typed array element bytes may be unaligned in principle.
-pub(super) fn raw() -> MemFlagsData {
+pub(crate) fn raw() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
 /// The element kinds compiled inline, by `TypedKind` discriminant: the
 /// element type and whether it is signed (`None`: not inline).
-pub(super) const KINDS: [Option<(Type, bool)>; 10] = [
+pub(crate) const KINDS: [Option<(Type, bool)>; 10] = [
     Some((types::I8, true)),
     Some((types::I8, false)),
     Some((types::I8, false)),
@@ -48,7 +48,7 @@ pub(super) const KINDS: [Option<(Type, bool)>; 10] = [
     Some((types::F32, true)),
     Some((types::F64, true)),
 ];
-pub(super) const UINT8_CLAMPED: usize = 2;
+pub(crate) const UINT8_CLAMPED: usize = 2;
 
 impl Tx<'_, '_> {
     /// The array index held by the Number at `a` (an `i64`), or a jump to
@@ -258,7 +258,7 @@ impl Tx<'_, '_> {
     }
 
     /// Jumps to `blocks[tk]` (`tk`: an `i32` element kind), or to `miss`.
-    pub(super) fn kind_switch(&mut self, tk: V, blocks: &[Block], miss: Block) {
+    pub(crate) fn kind_switch(&mut self, tk: V, blocks: &[Block], miss: Block) {
         let default = self.b.func.dfg.block_call(miss, &[]);
         let table: Vec<_> = blocks
             .iter()
@@ -297,7 +297,7 @@ impl Tx<'_, '_> {
     /// the address of element `i`, or a jump to `miss` (length-tracking
     /// view, detached buffer, view out of its buffer's bounds, index out of
     /// bounds). The element size is taken from the kind.
-    pub(super) fn typed_element(
+    pub(crate) fn typed_element(
         &mut self,
         o: &ObjLayout,
         icl: &IcLayout,
