@@ -839,9 +839,8 @@ impl Compiler<'_> {
             self.bind_pattern(d.declarations[0].target, false)?;
         }
         self.for_rhs(s, right)?;
-        self.emit(Insn::ForInPrepare);
-        let it = self.alloc_reg()?;
-        self.emit(Insn::Star(it));
+        let it = self.alloc_regs(2)?;
+        self.emit(Insn::ForInPrepare { dst: it });
         let idx = self.push_breakable(labels, true, true);
         let (brk, cont) = self.breakable_labels(idx);
         self.bind(cont);

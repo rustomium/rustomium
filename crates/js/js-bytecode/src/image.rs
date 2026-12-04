@@ -854,7 +854,7 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::IterNext { iter } => { w.byte(109); w.u32(*iter); }
         Insn::IterClose { iter } => { w.byte(110); w.u32(*iter); }
         Insn::IterCloseQuiet { iter } => { w.byte(111); w.u32(*iter); }
-        Insn::ForInPrepare => w.byte(112),
+        Insn::ForInPrepare { dst } => { w.byte(112); w.u32(*dst); }
         Insn::ForInNext { iter, done } => { w.byte(113); w.u32(*iter); w.u32(*done); }
         Insn::GeneratorStart => w.byte(114),
         Insn::Yield => w.byte(115),
@@ -981,7 +981,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         109 => Insn::IterNext { iter: r.u32()? },
         110 => Insn::IterClose { iter: r.u32()? },
         111 => Insn::IterCloseQuiet { iter: r.u32()? },
-        112 => Insn::ForInPrepare,
+        112 => Insn::ForInPrepare { dst: r.u32()? },
         113 => Insn::ForInNext { iter: r.u32()?, done: r.u32()? },
         114 => Insn::GeneratorStart,
         115 => Insn::Yield,

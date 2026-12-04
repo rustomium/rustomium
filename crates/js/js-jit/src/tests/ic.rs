@@ -1008,3 +1008,53 @@ for (var i = 0; i < 40; i++) {
 eq("getter calls", calls >= 60, true);
 "#);
 }
+
+#[test]
+fn for_in_without_iterator_objects() {
+    // for-in over a shaped ordinary object whose prototypes have nothing
+    // enumerable keeps the object and a position in two registers: the
+    // walk must see deletions, hidden and redefined keys, additions (not
+    // visited), shape changes to dictionary mode, prototypes that gain
+    // enumerable keys, nested and exited loops, generators suspended
+    // inside the loop, and objects that take the general path.
+    ok(r#"
+function keysOf(o) { var r = []; for (var k in o) r.push(k); return r.join(); }
+function* gen(o) { for (var k in o) yield k; }
+for (var i = 0; i < 150; i++) {
+  eq("plain", keysOf({ a: 1, b: 2, c: 3 }), "a,b,c");
+  eq("empty", keysOf({}), ""); eq("null", keysOf(null), ""); eq("undefined", keysOf(undefined), "");
+  eq("string", keysOf("ab"), "0,1"); eq("number", keysOf(5), "");
+  eq("array", keysOf([7, 8]), "0,1"); eq("elements", keysOf({ 1: 0, x: 0 }), "1,x");
+  var o = { a: 1, b: 2, c: 3, d: 4 }, seen = [];
+  for (var k in o) { seen.push(k); if (k === "a") { delete o.c; o.e = 5; } }
+  eq("delete and add", seen.join(), "a,b,d");
+  var h = { a: 1, b: 2, c: 3 }; seen = [];
+  for (var k in h) { seen.push(k); if (k === "a") Object.defineProperty(h, "b", { enumerable: false }); }
+  eq("hidden", seen.join(), "a,c");
+  var g = { a: 1, b: 2, c: 3 }; seen = [];
+  for (var k in g) { seen.push(k); if (k === "a") { for (var j = 0; j < 80; j++) g["z" + j] = j; delete g.z0; } }
+  eq("to dictionary", seen.join(), "a,b,c");
+  var r = { a: 1, b: 2 }; seen = [];
+  for (var k in r) { seen.push(k); if (k === "a") { delete r.b; r.b = 9; } }
+  eq("deleted and re-added (present when reached)", seen.join(), "a,b");
+  var P = {}; var c = Object.create(P); c.x = 1; c.y = 2; seen = [];
+  for (var k in c) { seen.push(k); P.late = 1; } delete P.late;
+  eq("prototype gains", seen.join().slice(0, 3), "x,y");
+  var nest = []; for (var k1 in { p: 1, q: 2 }) for (var k2 in { r: 1, s: 2 }) nest.push(k1 + k2);
+  eq("nested", nest.join(), "pr,ps,qr,qs");
+  var first; for (var k in { m: 1, n: 2 }) { first = k; break; } eq("break", first, "m");
+  var it = gen({ u: 1, v: 2, w: 3 }); eq("gen 1", it.next().value, "u"); var mid = it.next().value;
+  eq("gen 2", mid, "v"); eq("gen 3", it.next().value, "w"); eq("gen done", it.next().done, true);
+  var px = new Proxy({ a: 1 }, { ownKeys() { return ["a", "b"]; }, getOwnPropertyDescriptor(t, k) { return { value: 1, enumerable: true, configurable: true }; } });
+  eq("proxy", keysOf(px), "a,b");
+  var withProto = Object.create({ inh: 1 }); withProto.own = 1; eq("enumerable proto", keysOf(withProto), "own,inh");
+  var sym = { a: 1, [Symbol("s")]: 2 }; eq("symbol skipped", keysOf(sym), "a");
+  var acc = { get a() { delete this.b; return 1; }, b: 2, c: 3 }; seen = [];
+  for (var k in acc) { seen.push(k); acc[k]; } eq("getter deletes", seen.join(), "a,c");
+  var thrower = { a: 1, b: 2 }; var caught = "";
+  try { for (var k in thrower) { if (k === "b") throw new Error("x"); } } catch (e) { caught = e.message; }
+  eq("throw in loop", caught, "x");
+  var frozen = Object.freeze({ f: 1, g: 2 }); eq("frozen", keysOf(frozen), "f,g");
+}
+"#);
+}

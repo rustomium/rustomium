@@ -487,9 +487,14 @@ pub enum Insn {
     IterCloseQuiet {
         iter: Reg,
     },
-    /// acc = for-in iterator over acc.
-    ForInPrepare,
-    /// Next for-in key in acc, or jump to `done`.
+    /// Starts a for-in loop over acc: writes the loop's state to `dst` and
+    /// `dst + 1` (an object to enumerate and a Number position, or a
+    /// for-in iterator object and `undefined`; see the VM).
+    ForInPrepare {
+        dst: Reg,
+    },
+    /// Next for-in key in acc (advancing the state in `iter`, `iter + 1`),
+    /// or jump to `done`.
     ForInNext {
         iter: Reg,
         done: u32,

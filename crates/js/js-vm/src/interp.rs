@@ -1748,14 +1748,33 @@ impl Vm {
                 let _ = self.iterator_close_quiet(&it);
                 self.set_acc(&acc);
             }
-            Insn::ForInPrepare => {
+            Insn::ForInPrepare { dst } => {
                 let v = self.acc_val();
-                let it = self.for_in_iterator(&v)?;
-                self.set_acc(&it);
+                let at = rb + dst as usize;
+                match self.for_in_fast_start(&v) {
+                    Some(pos) => {
+                        self.stack[at] = self.acc;
+                        self.stack[at + 1] = RawValue::Number(pos);
+                    }
+                    None => {
+                        let it = self.for_in_iterator(&v)?;
+                        self.set_reg(rb, dst, &it);
+                        self.stack[at + 1] = RawValue::Undefined;
+                    }
+                }
             }
             Insn::ForInNext { iter, done } => {
-                let it = self.reg(rb, iter);
-                match self.for_in_next(&it)? {
+                let at = rb + iter as usize;
+                let next = if let Some(pos) = self.stack[at + 1].as_number() {
+                    let o = self.stack[at].as_object().expect("for-in object");
+                    let (k, pos) = self.for_in_fast_next(o, pos)?;
+                    self.stack[at + 1] = RawValue::Number(pos);
+                    k
+                } else {
+                    let it = self.reg(rb, iter);
+                    self.for_in_next(&it)?
+                };
+                match next {
                     Some(k) => self.set_acc(&k),
                     None => self.frames[fi].pc = done as usize,
                 }

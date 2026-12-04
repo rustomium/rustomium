@@ -187,7 +187,6 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
         | Insn::Binary { lhs: r, .. }
         | Insn::BinaryInt { lhs: r, .. }
         | Insn::JumpIfIntEq { reg: r, .. }
-        | Insn::ForInNext { iter: r, .. }
         | Insn::LdaNameRef { base: r, .. }
         | Insn::StaNameRef { base: r, .. }
         | Insn::DynamicImport { options: r } => out.push(r),
@@ -248,6 +247,7 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
         Insn::SuperCallForward { ctor, new_target } => out.extend([ctor, new_target]),
         Insn::BinaryReg { lhs, rhs, .. } => out.extend([lhs, rhs]),
         Insn::IterStep { iter, .. }
+        | Insn::ForInNext { iter, .. }
         | Insn::IterNext { iter }
         | Insn::IterClose { iter }
         | Insn::IterCloseQuiet { iter } => out.extend([iter, iter.wrapping_add(1)]),
@@ -264,7 +264,10 @@ pub(crate) fn writes(insn: &Insn, out: &mut Vec<u32>) {
         Insn::LdaNameThis { this, .. } => out.push(this),
         Insn::ResolveName { dst, .. } => out.push(dst),
         Insn::CreateClass { proto_dst, .. } => out.push(proto_dst),
-        Insn::GetIterator { dst, .. } => out.extend([dst, dst.wrapping_add(1)]),
+        Insn::GetIterator { dst, .. } | Insn::ForInPrepare { dst } => {
+            out.extend([dst, dst.wrapping_add(1)]);
+        }
+        Insn::ForInNext { iter, .. } => out.push(iter.wrapping_add(1)),
         _ => {}
     }
 }

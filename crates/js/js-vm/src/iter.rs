@@ -5,6 +5,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::object::{ForInData, JsObject, MapKey, ObjectKind, tags};
+
+/// Bits of a fast for-in position (see `Vm::for_in_fast_start`) that hold
+/// the index of the next key; the shape id is above them.
+pub(crate) const FOR_IN_POS: u32 = 24;
 use crate::shape::{ShapeId, attrs};
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::{Halt, JsResult, Throw, Vm};
@@ -207,6 +211,69 @@ impl Vm {
             p = ob.proto;
         }
         true
+    }
+
+    /// For-in over `v` without an iterator object (see
+    /// [`Vm::for_in_fast_next`]): when `v` is an ordinary object in shaped
+    /// mode without elements and nothing in its prototype chain is
+    /// enumerable, its keys are its shape's enum cache. Returns the
+    /// starting position (a Number that encodes the shape and the index of
+    /// the next key, see [`FOR_IN_POS`]); the loop keeps the object and the
+    /// position in two registers.
+    pub(crate) fn for_in_fast_start(&self, v: &Value) -> Option<f64> {
+        let Value::Object(o) = v else {
+            return None;
+        };
+        let ob = self.obj(*o);
+        if !matches!(ob.kind, ObjectKind::Ordinary) || !ob.props.dense().is_some_and(Vec::is_empty)
+        {
+            return None;
+        }
+        let shape = ob.props.shape()?;
+        if u64::from(shape) >= 1 << (52 - FOR_IN_POS)
+            || self.shapes.enum_cache(shape).0.len() as u64 >= 1 << FOR_IN_POS
+            || !self.no_enumerable_in_chain(ob.proto)
+        {
+            return None;
+        }
+        Some((u64::from(shape) << FOR_IN_POS) as f64)
+    }
+
+    /// The next key of a for-in loop started by [`Vm::for_in_fast_start`]
+    /// over `o` at position `pos`, and the position after it. The keys are
+    /// those of the shape the loop started with: while `o` keeps that
+    /// shape each one is still an enumerable own property; otherwise each
+    /// is checked (deleted or hidden keys are skipped, added ones are not
+    /// visited, as for-in allows).
+    pub(crate) fn for_in_fast_next(
+        &mut self,
+        o: ObjRef,
+        pos: f64,
+    ) -> JsResult<(Option<Value>, f64)> {
+        let bits = pos as u64;
+        let shape = (bits >> FOR_IN_POS) as crate::shape::ShapeId;
+        let mut i = (bits & ((1 << FOR_IN_POS) - 1)) as usize;
+        loop {
+            let keys = &self.shapes.enum_cache(shape).0;
+            let Some(k) = keys.get(i).cloned() else {
+                return Ok((None, pos));
+            };
+            i += 1;
+            let next = ((u64::from(shape) << FOR_IN_POS) | i as u64) as f64;
+            if self.obj(o).props.shape() == Some(shape) {
+                return Ok((Some(k), next));
+            }
+            let pk = self.to_property_key(&k)?;
+            let visible = match self.ordinary_own_enumerable(o, &pk) {
+                Some(e) => e,
+                None => self
+                    .get_own_property(o, &pk)?
+                    .is_some_and(|d| d.enumerable == Some(true)),
+            };
+            if visible {
+                return Ok((Some(k), next));
+            }
+        }
     }
 
     pub(crate) fn for_in_iterator(&mut self, v: &Value) -> JsResult<Value> {
