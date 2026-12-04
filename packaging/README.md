@@ -67,9 +67,13 @@ The Windows packages must run on a clean Windows 10 22H2 / 11 without anything i
   `RUSTOMIUM_LOG_DIR` overrides). A panic of the main thread or a fatal startup error shows
   a message box with the error and the log path (`RUSTOMIUM_TEST_CRASH=panic` triggers one
   for testing). Crashed renderers still show a sad tab. A start that dies inside the GPU
-  driver (which cannot be caught) is detected at the next start through
-  `%LOCALAPPDATA%\rustOmium\gpu-status.txt`, which then uses the CPU until the next version
-  (or until a start with `RUSTOMIUM_GPU=gpu` succeeds).
+  driver (which cannot be caught) within its first seconds of GPU rendering is detected at
+  the next start through `%LOCALAPPDATA%\rustOmium\gpu-status.txt`. Two such starts in a
+  row move Windows from Vulkan (wgpu's first choice) to D3D12 only, two more (or two on
+  other systems) to the CPU, until the next build — a new version, or another executable
+  (the status names the version plus a build id from the executable's size and time) —
+  or until a start with `RUSTOMIUM_GPU=gpu` succeeds. A single killed or crashed start
+  changes nothing.
 
 ### Testing on a clean Windows (Windows Sandbox)
 

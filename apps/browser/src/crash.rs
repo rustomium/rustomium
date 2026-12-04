@@ -166,8 +166,7 @@ pub(crate) fn window_renderer(path: RenderPath) -> WindowRenderer {
     let renderer = WindowRenderer::new(path);
     match local_data_dir() {
         Some(dir) if matches!(path, RenderPath::Auto | RenderPath::Hardware) => {
-            let renderer =
-                renderer.with_crash_guard(dir.join("gpu-status.txt"), env!("CARGO_PKG_VERSION"));
+            let renderer = renderer.with_crash_guard(dir.join("gpu-status.txt"), &guard_build());
             GPU_FALLBACK.store(
                 renderer.crash_guard_fallback(),
                 std::sync::atomic::Ordering::Release,
@@ -191,9 +190,41 @@ pub(crate) fn gpu_fallback() -> bool {
 /// Lets the next start use the GPU again.
 pub(crate) fn retry_gpu() -> bool {
     local_data_dir().is_some_and(|dir| {
-        rustomium_gfx::reset_crash_guard(&dir.join("gpu-status.txt"), env!("CARGO_PKG_VERSION"))
-            .is_ok()
+        rustomium_gfx::reset_crash_guard(&dir.join("gpu-status.txt"), &guard_build()).is_ok()
     })
+}
+
+/// This build for the GPU crash guard: the version and a build id made of
+/// the executable's size and modification time (kept by copies). Every
+/// build starts afresh: an update, or a rebuild, tries the GPU again, and
+/// development builds sharing the local data directory do not disable the
+/// GPU of the installed browser (or the reverse).
+fn guard_build() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let Some(meta) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| fs::metadata(exe).ok())
+    else {
+        return version.to_owned();
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    build_id(version, meta.len(), modified)
+}
+
+/// `<version>+<hex>` for an executable of `len` bytes modified at
+/// `modified` (Unix seconds).
+fn build_id(version: &str, len: u64, modified: u64) -> String {
+    // FNV-1a: stable across runs and Rust versions (unlike `DefaultHasher`).
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in len.to_le_bytes().into_iter().chain(modified.to_le_bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{version}+{:08x}", hash >> 32)
 }
 
 /// `%LOCALAPPDATA%\rustOmium` on Windows, `$XDG_STATE_HOME/rustomium` (or
@@ -289,6 +320,17 @@ fn timestamp(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_builds_differ_by_executable() {
+        let a = build_id("1.0", 82_145_792, 1_796_000_000);
+        assert!(a.starts_with("1.0+") && a.len() == "1.0+".len() + 8, "{a}");
+        assert_eq!(a, build_id("1.0", 82_145_792, 1_796_000_000));
+        assert_ne!(a, build_id("1.0", 82_145_792, 1_796_000_001));
+        assert_ne!(a, build_id("1.0", 83_244_032, 1_796_000_000));
+        assert!(!a.contains(char::is_whitespace));
+        assert!(guard_build().starts_with(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn timestamps() {

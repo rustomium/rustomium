@@ -21,8 +21,10 @@
 //! repeated errors) is recreated once, then the windows fall back to the
 //! CPU. [`WindowRenderer::with_crash_guard`] also handles crashes that
 //! cannot be caught (a driver faulting inside the process): a status file
-//! marks GPU rendering as "pending" until it has worked for a while, and a
-//! start that finds it still pending uses the CPU (until the next version).
+//! marks GPU rendering as "pending" until it has worked for a few seconds,
+//! and starts that find it still pending step down — on Windows from any
+//! backend (Vulkan first) to D3D12 only, then to the CPU (until the next
+//! build).
 //!
 //! On D3D12 the FXC shader compiler (`d3dcompiler_47.dll`, part of
 //! Windows) is used unless `WGPU_DX12_COMPILER=dxc` is set: DXC
@@ -49,8 +51,12 @@ use crate::gpu::{new_vello_renderer, write_rgba};
 use crate::gpu_video::{Gpu, GpuVideos, SceneCache, finish_render, prepare_scene};
 use crate::video::{NoVideo, VideoFrames};
 
-/// GPU frames after which a start counts as successful for the crash guard.
-const GUARD_FRAMES: u64 = 300;
+/// GPU frames, and time since GPU rendering began, after which a start
+/// counts as successful for the crash guard: device creation, shader
+/// compilation and the first presents are behind it. A crash after that
+/// (or a process killed later) is not held against the GPU.
+const GUARD_FRAMES: u64 = 5;
+const GUARD_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A window that can be rendered to: anything with raw window and display
 /// handles that can be shared across threads (e.g. `Arc<winit::window::Window>`).
@@ -117,6 +123,9 @@ pub struct WindowRenderer {
     guard: Option<CrashGuard>,
     /// The crash guard chose the CPU for this start.
     guard_fallback: bool,
+    /// Backends the GPU device may use (`None`: wgpu's defaults or
+    /// `WGPU_BACKEND`); the crash guard narrows it to D3D12 after crashes.
+    backends: Option<wgpu::Backends>,
 }
 
 impl fmt::Debug for WindowRenderer {
@@ -269,59 +278,63 @@ impl WindowRenderer {
                 .and_then(|v| v.trim().parse().ok()),
             guard: None,
             guard_fallback: false,
+            backends: None,
         }
     }
 
     /// Enables the crash guard with the status file `file` (created as
-    /// needed) for app version `version`: with [`RenderPath::Auto`], if the
-    /// last [`CRASH_GUARD_STARTS`] starts in a row began GPU rendering and
-    /// never confirmed it (the process died, e.g. in a GPU driver), the CPU
-    /// is used — until the version changes, [`CRASH_GUARD_RETRY_SECS`]
-    /// pass (then one more unconfirmed start disables it again), the GPU
-    /// is asked for explicitly ([`RenderPath::Hardware`]) or
-    /// [`reset_crash_guard`] is called. One unconfirmed start alone (a
-    /// process killed while starting) does not disable the GPU.
+    /// needed) for the build `version` (a version, ideally with a build id:
+    /// another build starts afresh). A start that began GPU rendering and
+    /// never confirmed it (the process died, e.g. in a GPU driver, within
+    /// the first seconds) counts as a failure; [`CRASH_GUARD_STARTS`] in a
+    /// row step down, with [`RenderPath::Auto`]:
+    ///
+    /// 1. on Windows, from any backend (wgpu takes Vulkan first) to D3D12
+    ///    only: a crash in a Vulkan driver keeps the GPU (elsewhere this
+    ///    step is skipped);
+    /// 2. to the CPU — until the build changes, [`CRASH_GUARD_RETRY_SECS`]
+    ///    pass (then one more unconfirmed start disables it again), the GPU
+    ///    is asked for explicitly ([`RenderPath::Hardware`]: it uses D3D12
+    ///    then) or [`reset_crash_guard`] is called.
+    ///
+    /// One unconfirmed start alone (a process killed while starting) does
+    /// not change anything.
     pub fn with_crash_guard(mut self, file: PathBuf, version: &str) -> Self {
         let status = std::fs::read_to_string(&file).unwrap_or_default();
         let now = unix_secs();
-        let mut guard = CrashGuard {
-            file,
-            version: version.to_owned(),
-            pending: false,
-            failures: 0,
-        };
-        let disable = match GuardState::parse(&status) {
-            // The last start died before confirming: one more failure.
-            GuardState::Pending {
-                version: v,
-                failures,
-            } if v == version => {
-                guard.failures = failures.saturating_add(1);
-                guard.failures >= CRASH_GUARD_STARTS
-            }
-            GuardState::Disabled { version: v, since } if v == version => {
-                if now.saturating_sub(since) < CRASH_GUARD_RETRY_SECS {
-                    true
-                } else {
-                    // Retry after a while; a failure disables it again.
-                    guard.failures = CRASH_GUARD_STARTS - 1;
-                    false
-                }
-            }
-            // `ok`, no file, or another version: GPU allowed.
-            _ => false,
-        };
-        if self.path == RenderPath::Auto && disable {
-            eprintln!(
-                "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using the CPU (Settings → Graphics, or RUSTOMIUM_GPU=gpu, tries the GPU again)",
+        let (guard, decision) = CrashGuard::load(file, version, &status, now, cfg!(windows));
+        if guard.level == GuardLevel::D3d12 && std::env::var_os("WGPU_BACKEND").is_none() {
+            self.backends = Some(wgpu::Backends::DX12);
+        }
+        match decision {
+            GuardDecision::Gpu => {}
+            GuardDecision::NewlyD3d12 => eprintln!(
+                "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using D3D12 only",
                 guard.file.display()
-            );
-            guard.write(&format!("disabled {} {now}", guard.version));
-            self.path = RenderPath::Cpu;
-            self.guard_fallback = true;
+            ),
+            GuardDecision::Disabled { newly } if self.path == RenderPath::Auto => {
+                eprintln!(
+                    "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using the CPU (Settings → Graphics, or RUSTOMIUM_GPU=gpu, tries the GPU again)",
+                    guard.file.display()
+                );
+                // The time of the first decision is kept: rewriting it at
+                // every start would postpone the retry forever.
+                if newly {
+                    guard.write(&format!("disabled {} {now}", guard.version));
+                }
+                self.path = RenderPath::Cpu;
+                self.guard_fallback = true;
+            }
+            GuardDecision::Disabled { .. } => {}
         }
         self.guard = Some(guard);
         self
+    }
+
+    /// Backends a GPU device may use, if the crash guard narrowed them.
+    #[doc(hidden)]
+    pub fn guard_backends(&self) -> Option<wgpu::Backends> {
+        self.backends
     }
 
     /// Whether the crash guard chose the CPU for this start (GPU rendering
@@ -406,8 +419,18 @@ impl WindowRenderer {
             if let Some(guard) = &mut self.guard {
                 guard.begin();
             }
+            let backends = self.backends;
+            let guard = &mut self.guard;
             let attempt = catch_unwind(AssertUnwindSafe(|| {
-                let (dev, surface) = GpuDevice::new(window, software, generation)?;
+                // Recorded before the device and pipelines are created: a
+                // crash in a Vulkan driver then moves the next starts to D3D12.
+                let mut on_adapter = |backend: wgpu::Backend| {
+                    if let Some(guard) = guard.as_mut() {
+                        guard.using(backend);
+                    }
+                };
+                let (dev, surface) =
+                    GpuDevice::new(window, software, generation, backends, &mut on_adapter)?;
                 let s = GpuSurface::new(&dev, surface, width, height)?;
                 Ok::<_, GfxError>((dev, s))
             }));
@@ -522,8 +545,8 @@ impl WindowRenderer {
                             Ok(()) => {
                                 g.failures = 0;
                                 self.gpu_frames += 1;
-                                if self.gpu_frames == GUARD_FRAMES
-                                    && let Some(guard) = &mut self.guard
+                                if let Some(guard) = &mut self.guard
+                                    && guard.due(self.gpu_frames)
                                 {
                                     guard.confirm();
                                 }
@@ -589,17 +612,25 @@ impl WindowRenderer {
 }
 
 impl GpuDevice {
-    /// Creates an instance, a surface for `window`, an adapter that can
-    /// present to it, a device and Vello's pipelines.
+    /// Creates an instance (on `backends` if given), a surface for
+    /// `window`, an adapter that can present to it, a device and Vello's
+    /// pipelines. `on_adapter` learns the adapter's backend before the
+    /// device is created.
     fn new(
         window: &SharedWindow,
         software: bool,
         generation: u64,
+        backends: Option<wgpu::Backends>,
+        on_adapter: &mut dyn FnMut(wgpu::Backend),
     ) -> Result<(GpuDevice, wgpu::Surface<'static>), GfxError> {
         let gpu = |e: &dyn fmt::Display| GfxError::Gpu(e.to_string());
         // WARP is a D3D12 adapter; elsewhere the fallback adapter of the
-        // default backends (e.g. lavapipe on Vulkan).
-        let mut backends = wgpu::Backends::from_env().unwrap_or_default();
+        // default backends (e.g. lavapipe on Vulkan). Only the backends
+        // asked for are initialized: creating a Vulkan instance alone loads
+        // and initializes the Vulkan driver.
+        let mut backends = backends
+            .or_else(wgpu::Backends::from_env)
+            .unwrap_or_default();
         if software && cfg!(windows) {
             backends = wgpu::Backends::DX12;
         }
@@ -629,6 +660,7 @@ impl GpuDevice {
                 info.name
             )));
         }
+        on_adapter(info.backend);
         let info = format!(
             "{}: {} ({:?}, {:?})",
             if software { "software adapter" } else { "GPU" },
@@ -1018,15 +1050,43 @@ fn unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// A parsed crash guard status file.
+/// The backends the crash guard lets the GPU device use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardLevel {
+    /// wgpu's defaults (Vulkan before D3D12 on Windows).
+    Any,
+    /// D3D12 only (Windows), after crashes with any backend.
+    D3d12,
+}
+
+impl GuardLevel {
+    fn name(self) -> &'static str {
+        match self {
+            GuardLevel::Any => "any",
+            GuardLevel::D3d12 => "d3d12",
+        }
+    }
+}
+
+/// A parsed crash guard status file. Extra words are `key=value`
+/// (`level=d3d12`, `backend=vulkan`); files without them still parse.
 #[derive(Debug, PartialEq)]
 enum GuardState<'a> {
-    /// `pending <version> <failures>`: GPU rendering started and is not
-    /// confirmed yet; `failures` unconfirmed starts came before it.
-    Pending { version: &'a str, failures: u32 },
+    /// `pending <version> <failures> level=<level> [backend=<backend>]`:
+    /// GPU rendering started and is not confirmed yet; `failures`
+    /// unconfirmed starts came before it; `backend` is the adapter's, once
+    /// one was chosen.
+    Pending {
+        version: &'a str,
+        failures: u32,
+        level: GuardLevel,
+        backend: Option<&'a str>,
+    },
+    /// `ok <version> [level=<level>]`: GPU rendering worked.
+    Ok { version: &'a str, level: GuardLevel },
     /// `disabled <version> <unix secs>`: the CPU is used since then.
     Disabled { version: &'a str, since: u64 },
-    /// `ok <version>`, an empty or unknown file.
+    /// An empty or unknown file.
     Other,
 }
 
@@ -1035,12 +1095,24 @@ impl GuardState<'_> {
         let mut words = status.split_whitespace();
         let state = words.next().unwrap_or("");
         let version = words.next().unwrap_or("");
-        let number = words.next().and_then(|n| n.parse::<u64>().ok());
+        let rest: Vec<&str> = words.collect();
+        let number = rest.iter().find_map(|w| w.parse::<u64>().ok());
+        let value = |key: &str| {
+            rest.iter()
+                .find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
+        };
+        let level = match value("level") {
+            Some("d3d12") => GuardLevel::D3d12,
+            _ => GuardLevel::Any,
+        };
         match state {
             "pending" => GuardState::Pending {
                 version,
                 failures: number.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                level,
+                backend: value("backend"),
             },
+            "ok" => GuardState::Ok { version, level },
             // An older file without a time: treat it as just disabled.
             "disabled" => GuardState::Disabled {
                 version,
@@ -1051,21 +1123,102 @@ impl GuardState<'_> {
     }
 }
 
-/// The crash guard's status file: `pending <version> <failures>` while
-/// GPU rendering is unconfirmed, `ok <version>` once it worked,
-/// `disabled <version> <unix secs>` after [`CRASH_GUARD_STARTS`]
-/// unconfirmed starts in a row.
+/// What the crash guard decided for this start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardDecision {
+    /// The GPU may be used (at the guard's level).
+    Gpu,
+    /// The GPU may be used, with D3D12 only from now on.
+    NewlyD3d12,
+    /// The CPU should be used (`newly`: decided by this start).
+    Disabled { newly: bool },
+}
+
+/// The crash guard's status file (see [`GuardState`]): `pending` while GPU
+/// rendering is unconfirmed, `ok` once it worked, `disabled` after
+/// [`CRASH_GUARD_STARTS`] unconfirmed starts in a row at the last level.
 #[derive(Debug)]
 struct CrashGuard {
     file: PathBuf,
     version: String,
     /// `pending` was written by this process.
     pending: bool,
-    /// Unconfirmed starts in a row before this one.
+    /// Unconfirmed starts in a row before this one (at this level).
     failures: u32,
+    level: GuardLevel,
+    /// The backend of the adapter this process chose (while pending).
+    backend: Option<wgpu::Backend>,
+    /// When `pending` was written.
+    begun: Option<std::time::Instant>,
 }
 
 impl CrashGuard {
+    /// The guard for build `version` given the status file's contents at
+    /// `now`; `windows`: the D3D12-only level exists.
+    fn load(
+        file: PathBuf,
+        version: &str,
+        status: &str,
+        now: u64,
+        windows: bool,
+    ) -> (CrashGuard, GuardDecision) {
+        let mut guard = CrashGuard {
+            file,
+            version: version.to_owned(),
+            pending: false,
+            failures: 0,
+            level: GuardLevel::Any,
+            backend: None,
+            begun: None,
+        };
+        let decision = match GuardState::parse(status) {
+            // The last start died before confirming: one more failure.
+            GuardState::Pending {
+                version: v,
+                failures,
+                level,
+                backend,
+            } if v == version => {
+                guard.level = level;
+                guard.failures = failures.saturating_add(1);
+                if guard.failures < CRASH_GUARD_STARTS {
+                    GuardDecision::Gpu
+                } else if level == GuardLevel::Any
+                    && windows
+                    // Unknown: it died before an adapter was chosen (e.g.
+                    // while the Vulkan driver initialized).
+                    && backend.is_none_or(|b| b == "vulkan")
+                {
+                    guard.level = GuardLevel::D3d12;
+                    guard.failures = 0;
+                    GuardDecision::NewlyD3d12
+                } else {
+                    GuardDecision::Disabled { newly: true }
+                }
+            }
+            GuardState::Ok { version: v, level } if v == version => {
+                guard.level = level;
+                GuardDecision::Gpu
+            }
+            GuardState::Disabled { version: v, since } if v == version => {
+                // An explicit or later retry uses what failed last.
+                if windows {
+                    guard.level = GuardLevel::D3d12;
+                }
+                if now.saturating_sub(since) < CRASH_GUARD_RETRY_SECS {
+                    GuardDecision::Disabled { newly: false }
+                } else {
+                    // Retry after a while; a failure disables it again.
+                    guard.failures = CRASH_GUARD_STARTS - 1;
+                    GuardDecision::Gpu
+                }
+            }
+            // No file, or another build: GPU allowed.
+            _ => GuardDecision::Gpu,
+        };
+        (guard, decision)
+    }
+
     fn write(&self, line: &str) {
         if let Some(dir) = self.file.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -1073,18 +1226,51 @@ impl CrashGuard {
         let _ = std::fs::write(&self.file, format!("{line}\n"));
     }
 
+    fn write_pending(&self) {
+        let backend = self
+            .backend
+            .map(|b| format!(" backend={}", format!("{b:?}").to_ascii_lowercase()))
+            .unwrap_or_default();
+        self.write(&format!(
+            "pending {} {} level={}{backend}",
+            self.version,
+            self.failures,
+            self.level.name()
+        ));
+    }
+
     /// GPU rendering is starting.
     fn begin(&mut self) {
         if !self.pending {
-            self.write(&format!("pending {} {}", self.version, self.failures));
+            self.backend = None;
             self.pending = true;
+            self.begun = Some(std::time::Instant::now());
+            self.write_pending();
         }
+    }
+
+    /// The adapter chosen while starting uses `backend`.
+    fn using(&mut self, backend: wgpu::Backend) {
+        if self.pending && self.backend != Some(backend) {
+            self.backend = Some(backend);
+            self.write_pending();
+        }
+    }
+
+    /// Whether `frames` GPU frames since the start confirm GPU rendering.
+    fn due(&self, frames: u64) -> bool {
+        self.pending
+            && frames >= GUARD_FRAMES
+            && self.begun.is_some_and(|t| t.elapsed() >= GUARD_TIME)
     }
 
     /// GPU rendering worked (or failed recoverably).
     fn confirm(&mut self) {
         if self.pending {
-            self.write(&format!("ok {}", self.version));
+            match self.level {
+                GuardLevel::Any => self.write(&format!("ok {}", self.version)),
+                level => self.write(&format!("ok {} level={}", self.version, level.name())),
+            }
             self.pending = false;
             self.failures = 0;
         }
@@ -1121,10 +1307,14 @@ mod tests {
     }
 
     #[test]
-    fn crash_guard_disables_the_gpu_after_an_unconfirmed_start() {
+    fn crash_guard_steps_down_after_unconfirmed_starts() {
         let dir = std::env::temp_dir().join(format!("rustomium-guard-{}", std::process::id()));
         let file = dir.join("gpu-status.txt");
         let _ = std::fs::remove_dir_all(&dir);
+        let start = |path: RenderPath, version: &str| {
+            WindowRenderer::new(path).with_crash_guard(file.clone(), version)
+        };
+        let read = || std::fs::read_to_string(&file).unwrap();
         // A start that begins GPU rendering, then "dies" (no confirm).
         let die = |r: &mut WindowRenderer| {
             if let Some(g) = r.guard.as_mut() {
@@ -1132,73 +1322,149 @@ mod tests {
                 g.pending = false;
             }
         };
-        // No status yet: GPU allowed.
-        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
+        // `WGPU_BACKEND` takes precedence over the guard's level.
+        let env_backend = std::env::var_os("WGPU_BACKEND").is_some();
+        let d3d12 =
+            |r: &WindowRenderer| env_backend || r.guard_backends() == Some(wgpu::Backends::DX12);
+        // No status yet: GPU allowed, any backend.
+        let mut r = start(RenderPath::Auto, "1.0");
         assert_eq!(r.path(), RenderPath::Auto);
+        assert_eq!(r.guard_backends(), None);
         die(&mut r);
         drop(r);
-        assert!(
-            std::fs::read_to_string(&file)
-                .unwrap()
-                .starts_with("pending")
-        );
-        // One unconfirmed start (e.g. a killed process) is not enough.
-        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
+        assert_eq!(read(), "pending 1.0 0 level=any\n");
+        // One unconfirmed start (e.g. a killed process) changes nothing.
+        let mut r = start(RenderPath::Auto, "1.0");
         assert_eq!(r.path(), RenderPath::Auto);
+        assert_eq!(r.guard_backends(), None);
         assert!(!r.crash_guard_fallback());
         die(&mut r);
         drop(r);
-        // The second one in a row disables the GPU.
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
+        if cfg!(windows) {
+            // The second one in a row: D3D12 only (Vulkan crashed, or the
+            // process died before an adapter was chosen).
+            let mut r = start(RenderPath::Auto, "1.0");
+            assert_eq!(r.path(), RenderPath::Auto);
+            assert!(d3d12(&r));
+            die(&mut r);
+            drop(r);
+            assert_eq!(read(), "pending 1.0 0 level=d3d12\n");
+            let mut r = start(RenderPath::Auto, "1.0");
+            assert!(d3d12(&r) && r.path() == RenderPath::Auto);
+            die(&mut r);
+            drop(r);
+        }
+        // Then the CPU.
+        let r = start(RenderPath::Auto, "1.0");
         assert_eq!(r.path(), RenderPath::Cpu);
         assert!(r.crash_guard_fallback());
         drop(r);
-        // Still disabled for this version, unless asked for explicitly.
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
+        let disabled = read();
+        assert!(disabled.starts_with("disabled 1.0 "), "{disabled}");
+        // Still disabled for this build; the time of the decision is kept
+        // (rewriting it at every start would postpone the retry forever).
+        let r = start(RenderPath::Auto, "1.0");
         assert_eq!(r.path(), RenderPath::Cpu);
-        let r2 = WindowRenderer::new(RenderPath::Hardware).with_crash_guard(file.clone(), "1.0");
-        assert_eq!(r2.path(), RenderPath::Hardware);
-        drop((r, r2));
-        // A new version tries the GPU again; a confirmed start stays allowed.
-        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        drop(r);
+        assert_eq!(read(), disabled);
+        // Asked for explicitly: the GPU, on the last level tried.
+        let r = start(RenderPath::Hardware, "1.0");
+        assert_eq!(r.path(), RenderPath::Hardware);
+        assert!(!cfg!(windows) || d3d12(&r));
+        drop(r);
+        // Another build (a new version or build id) starts afresh; a
+        // confirmed start stays allowed.
+        let mut r = start(RenderPath::Auto, "1.0+b2");
         assert_eq!(r.path(), RenderPath::Auto);
+        assert_eq!(r.guard_backends(), None);
         if let Some(g) = r.guard.as_mut() {
             g.begin();
         }
         drop(r);
-        assert!(std::fs::read_to_string(&file).unwrap().starts_with("ok"));
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
-        assert_eq!(r.path(), RenderPath::Auto);
-        drop(r);
+        assert_eq!(read(), "ok 1.0+b2\n");
         // A confirmed start resets the count: one more failure is fine.
-        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        let mut r = start(RenderPath::Auto, "1.0+b2");
         die(&mut r);
         drop(r);
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        let r = start(RenderPath::Auto, "1.0+b2");
         assert_eq!(r.path(), RenderPath::Auto);
-        drop(r);
-        // Disabled long ago: one retry; failing it disables again at once.
-        std::fs::write(&file, "disabled 1.1 1000\n").unwrap();
-        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
-        assert_eq!(r.path(), RenderPath::Auto);
-        die(&mut r);
-        drop(r);
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
-        assert_eq!(r.path(), RenderPath::Cpu);
+        assert_eq!(r.guard_backends(), None);
         drop(r);
         // "Try the GPU again".
-        reset_crash_guard(&file, "1.1").unwrap();
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        std::fs::write(&file, "disabled 1.0+b2 1000\n").unwrap();
+        reset_crash_guard(&file, "1.0+b2").unwrap();
+        let r = start(RenderPath::Auto, "1.0+b2");
         assert_eq!(r.path(), RenderPath::Auto);
+        assert_eq!(r.guard_backends(), None);
         drop(r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_guard_levels() {
+        let load = |status: &str, now: u64, windows: bool| {
+            let (g, d) = CrashGuard::load(PathBuf::from("unused"), "1.0", status, now, windows);
+            (d, g.level, g.failures)
+        };
+        use GuardDecision::*;
+        use GuardLevel::*;
+        let now = 10 * CRASH_GUARD_RETRY_SECS;
+        // A Vulkan crash, or a death before an adapter was chosen, moves
+        // Windows to D3D12; elsewhere (no D3D12) to the CPU.
+        let vulkan = "pending 1.0 1 level=any backend=vulkan";
+        assert_eq!(load(vulkan, now, true), (NewlyD3d12, D3d12, 0));
+        assert_eq!(
+            load("pending 1.0 1 level=any", now, true),
+            (NewlyD3d12, D3d12, 0)
+        );
+        assert_eq!(load(vulkan, now, false), (Disabled { newly: true }, Any, 2));
+        // A crash on D3D12 itself skips that step.
+        let dx12 = "pending 1.0 1 level=any backend=dx12";
+        assert_eq!(load(dx12, now, true), (Disabled { newly: true }, Any, 2));
+        let d3d12 = "pending 1.0 1 level=d3d12 backend=dx12";
+        assert_eq!(load(d3d12, now, true), (Disabled { newly: true }, D3d12, 2));
+        // The level is kept by confirmed starts.
+        assert_eq!(load("ok 1.0 level=d3d12", now, true), (Gpu, D3d12, 0));
+        // Disabled: kept for a week, then one retry (on D3D12 on Windows).
+        let recent = format!("disabled 1.0 {}", now - 60);
+        assert_eq!(
+            load(&recent, now, true),
+            (Disabled { newly: false }, D3d12, 0)
+        );
+        assert_eq!(load("disabled 1.0 1000", now, true), (Gpu, D3d12, 1));
+        assert_eq!(load("disabled 1.0 1000", now, false), (Gpu, Any, 1));
+        // Another build's status does not count.
+        assert_eq!(load("pending 0.9 1 level=d3d12", now, true), (Gpu, Any, 0));
+        assert_eq!(load("disabled 1.0+old 1000", now, true), (Gpu, Any, 0));
         // Files written by older versions still parse.
         assert_eq!(
             GuardState::parse("pending 1.0\n"),
             GuardState::Pending {
                 version: "1.0",
-                failures: 0
+                failures: 0,
+                level: Any,
+                backend: None,
             }
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load("pending 1.0 1", now, true), (NewlyD3d12, D3d12, 0));
+        assert_eq!(
+            GuardState::parse("ok 1.0"),
+            GuardState::Ok {
+                version: "1.0",
+                level: Any
+            }
+        );
+    }
+
+    #[test]
+    fn crash_guard_confirms_after_a_few_frames_and_seconds() {
+        let (mut g, _) = CrashGuard::load(PathBuf::from("unused"), "1.0", "", 0, true);
+        assert!(!g.due(1000), "not pending");
+        g.pending = true;
+        g.begun = Some(std::time::Instant::now());
+        assert!(!g.due(1000), "too early");
+        g.begun = std::time::Instant::now().checked_sub(GUARD_TIME);
+        assert!(!g.due(GUARD_FRAMES - 1), "too few frames");
+        assert!(g.due(GUARD_FRAMES));
     }
 }
