@@ -72,7 +72,8 @@ mod codegen;
 mod inline;
 mod ir;
 mod jitmap;
-mod opt;
+// opt1 reads its analysis from JSIR's module (`ir::analysis`) until it is deleted.
+use ir::analysis as opt;
 mod rt;
 #[cfg(feature = "wasm")]
 pub mod wasm;

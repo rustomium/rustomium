@@ -25,12 +25,12 @@ use oxide_js_bytecode::code::BinOp;
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
+use super::analysis::MathOp;
 use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, Op, Slot, StateId, Term, ValueId};
 use super::state::Mode;
 use super::types::Rep;
 use crate::codegen::elements::{KINDS, UINT8_CLAMPED, raw};
 use crate::codegen::{Boxing, Cont, Data, Driver, ExitStore, Source, Tx, mem};
-use crate::opt::MathOp;
 use crate::rt::{self, Helpers};
 
 struct Lower<'g, 'a, 'b> {

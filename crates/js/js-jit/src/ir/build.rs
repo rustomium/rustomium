@@ -1,7 +1,7 @@
 //! Building JSIR from bytecode (design-jsir.md §4.2), stage (a).
 //!
 //! One forward pass over the bytecode. The speculation decisions are opt1's
-//! (the [`Plan`] of `crate::opt::analyze`, with the same transfer
+//! (the [`Plan`] of `super::analysis::analyze`, with the same transfer
 //! functions), so stage (a) runs the same operations unboxed as opt1 does:
 //!
 //! * registers the plan unboxes are SSA values of representation `Int32` or
@@ -22,13 +22,13 @@ use std::collections::HashMap;
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::value::{RawValue, raw_layout as L};
 
+use super::analysis::{
+    self as opt, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
+};
 use super::graph::{Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, Op, Slot, Term, ValueId};
 use super::state::{FrameState, Mode};
 use super::types::{Rep, Type};
 use crate::codegen::{ConstKind, Source};
-use crate::opt::{
-    self, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
-};
 
 /// A slot's value in the builder's environment.
 #[derive(Debug, Clone, Copy, PartialEq)]

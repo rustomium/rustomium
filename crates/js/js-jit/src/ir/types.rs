@@ -52,9 +52,9 @@ impl Type {
         self.0 & !o.0 == 0
     }
 
-    /// The type of opt1's abstract type `t` (see `crate::opt::Ty`).
-    pub(crate) fn from_opt(t: crate::opt::Ty) -> Type {
-        use crate::opt::Ty;
+    /// The type of opt1's abstract type `t` (see `super::analysis::Ty`).
+    pub(crate) fn from_opt(t: super::analysis::Ty) -> Type {
+        use super::analysis::Ty;
         match t {
             Ty::Bot => Type::BOT,
             Ty::I32 => Type::INT32,

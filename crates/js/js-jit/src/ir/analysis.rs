@@ -1,5 +1,7 @@
-//! The optimizing tier's analysis of a code block (see
-//! `docs/design-optjit.md`): which registers hold Numbers unboxed, the type
+//! The optimizing tier's analysis of a code block (opt1's, see
+//! `docs/design-optjit.md`; moved here from `opt.rs` because JSIR stage (a)
+//! builds from it and keeps it when opt1's lowering goes, design-jsir.md
+//! §14): which registers hold Numbers unboxed, the type
 //! of the accumulator at each instruction, entry points, must-defined and
 //! live registers. The lowering (`codegen::opt`) follows its decisions; both
 //! use the same transfer functions ([`binary_kind`], [`unary_kind`]) so

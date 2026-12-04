@@ -19,6 +19,7 @@
 //!   functions of that name (`#<insns>` selects by size), compiled
 //!   synchronously.
 
+pub(crate) mod analysis;
 pub(crate) mod build;
 pub(crate) mod effects;
 pub(crate) mod graph;
@@ -32,8 +33,8 @@ use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::FunctionBuilderContext;
 
+use self::analysis::Plan;
 use crate::codegen::{Data, Source};
-use crate::opt::Plan;
 use crate::rt::Helpers;
 
 fn env_flag(name: &str) -> Option<bool> {

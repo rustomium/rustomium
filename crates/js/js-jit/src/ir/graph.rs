@@ -147,7 +147,7 @@ pub(crate) enum Op {
     /// behaviour is `f` (at offset `off` of its native data), else a deopt.
     /// Operands: the arguments as `f64`s (one or two).
     MathCall {
-        op: crate::opt::MathOp,
+        op: super::analysis::MathOp,
         callee: u32,
         f: usize,
         off: usize,
