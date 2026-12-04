@@ -377,9 +377,12 @@ fn discovery_changes(dom: &Dom, since: (u64, usize)) -> bool {
             .is_some_and(|p| dom.is_html_element(p, "title"))
     };
     let subtree_read = |n: NodeId| !dom.contains(n) || read(n) || dom.descendants(n).any(read);
-    changes.iter().any(|&(_, c)| match c {
+    changes.iter().any(|&(v, c)| match c {
+        // (Discovery does not read `style` attributes: a script animating
+        // images' styles discovers nothing.)
         DomChange::Data(n) => {
-            !dom.contains(n) || read(n) || (dom.element(n).is_none() && in_title(n))
+            !dom.is_style_attribute_change(v)
+                && (!dom.contains(n) || read(n) || (dom.element(n).is_none() && in_title(n)))
         }
         DomChange::Inserted(n) => subtree_read(n) || (dom.contains(n) && in_title(n)),
         DomChange::Removed { node, parent, .. } => {
@@ -2929,9 +2932,25 @@ mod discovery_tests {
         let span = dom.create_html_element(document, "span");
         dom.append_child(a, span).expect("appended");
         assert!(!discovery_changes(&dom, since));
+        // An image's style attribute alone (as the CSSOM writes it), or
+        // set otherwise.
+        let since = state(&dom);
+        let e = dom.style_attribute_mut(img).expect("element");
+        e.attributes
+            .push(rustomium_dom::Attribute::new("style", "opacity: 0.5"));
+        assert!(!discovery_changes(&dom, since));
+        dom.set_attribute(img, "style", "opacity: 0.6");
+        assert!(discovery_changes(&dom, since));
         // An image's source.
         let since = state(&dom);
         dom.set_attribute(img, "src", "y.png");
+        assert!(discovery_changes(&dom, since));
+        let since = state(&dom);
+        let e = dom.style_attribute_mut(img).expect("element");
+        if let Some(a) = e.attributes.iter_mut().find(|a| &*a.local_name == "style") {
+            a.value = "opacity: 0.7".into();
+        }
+        dom.set_attribute(img, "src", "z.png");
         assert!(discovery_changes(&dom, since));
         // An image inside an inserted subtree, or created detached.
         let since = state(&dom);
