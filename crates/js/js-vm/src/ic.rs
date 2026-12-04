@@ -1129,6 +1129,32 @@ impl Vm {
         Some(hit)
     }
 
+    /// Whether ordinary object `ob` has own property `s`, if the keyed
+    /// megamorphic cache knows how `ob[s]` resolves for `ob`'s guard: an
+    /// own property (true), or one found on the prototype chain or nowhere
+    /// (false). `None`: not cached. (`hasOwnProperty` tests precede keyed
+    /// loads of the same keys in for-in copy loops.)
+    #[inline]
+    pub(crate) fn keyed_has_own(&self, ob: &JsObject, s: &crate::value::JsStr) -> Option<bool> {
+        let guard = ob.props.ic_guard();
+        if guard == DICT_GUARD || self.keyed_mega.is_empty() {
+            return None;
+        }
+        let i = keyed_index(guard, ob.proto, s);
+        [i, i ^ 1].into_iter().find_map(|i| {
+            let e = &self.keyed_mega[i];
+            let h = e.ic.0[0].get();
+            if !e.name.as_ref().is_some_and(|n| n.ptr_eq(s)) || head_shape(h) != guard {
+                return None;
+            }
+            match head_kind(h) & !kind::X {
+                kind::OWN_DATA | kind::OWN_ACCESSOR => Some(true),
+                kind::PROTO_DATA | kind::PROTO_ACCESSOR | kind::MISSING => Some(false),
+                _ => None,
+            }
+        })
+    }
+
     /// Records how `o[s]` resolves (a string key that is not an array
     /// index) in keyed site `site` and the keyed megamorphic cache, if it
     /// is cacheable.

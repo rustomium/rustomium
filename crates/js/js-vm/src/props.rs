@@ -230,6 +230,11 @@ impl Vm {
             (ObjectKind::Array { .. }, _) => {}
             _ => return None,
         }
+        if let (ObjectKind::Ordinary, PropertyKey::String(s)) = (&ob.kind, key)
+            && let Some(b) = self.keyed_has_own(ob, s)
+        {
+            return Some(b);
+        }
         Some(ob.props.attrs(&self.shapes, key).is_some())
     }
 

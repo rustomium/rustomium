@@ -1946,12 +1946,12 @@ impl Vm {
                 special,
                 crate::object::NativeSpecial::FunctionCall
                     | crate::object::NativeSpecial::FunctionApply
-            ) && self.call_special(rb, special, this, args, argc)?
+            ) && let Some(pushed) = self.call_special(rb, special, this, args, argc)?
             {
                 if icstats::on() {
                     icstats::count(C::CallSpecial);
                 }
-                return Ok(true);
+                return Ok(pushed);
             }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
@@ -1996,13 +1996,15 @@ impl Vm {
         Ok(false)
     }
 
-    /// `Function.prototype.call` / `apply` called by `Call` with a
-    /// bytecode function as their `this`: pushes the target's frame
-    /// directly (true), as the built-in would call it, instead of running
-    /// it in a nested activation. Returns false (nothing done) when the
-    /// built-in must run: another target, or an `apply` argument list that
-    /// is not a dense Array or arguments object (reading it could run
-    /// code).
+    /// `Function.prototype.call` / `apply` called by `Call`, as the
+    /// built-in would call its target, without running the built-in in a
+    /// nested activation: a bytecode target's frame is pushed directly
+    /// (`Some(true)`); an ordinary built-in target (`hasOwnProperty`,
+    /// `Array.prototype.slice`, ...) is called directly with the arguments
+    /// read from this frame's registers, its result in acc (`Some(false)`).
+    /// Returns `None` (nothing done) when the built-in must run: another
+    /// target, or an `apply` argument list that is not a dense Array or
+    /// arguments object (reading it could run code).
     fn call_special(
         &mut self,
         rb: usize,
@@ -2010,13 +2012,18 @@ impl Vm {
         this: u32,
         args: u32,
         argc: u32,
-    ) -> JsResult<bool> {
+    ) -> JsResult<Option<bool>> {
         use crate::object::NativeSpecial;
         let Some(target) = self.stack[rb + this as usize].as_object() else {
-            return Ok(false);
+            return Ok(None);
         };
-        let ObjectKind::Function(fd) = &self.obj(target).kind else {
-            return Ok(false);
+        let fd = match &self.obj(target).kind {
+            ObjectKind::Function(fd) => fd,
+            ObjectKind::Native(n) if n.special == NativeSpecial::None => {
+                let (f, realm) = (n.f, n.realm);
+                return self.call_special_native(rb, special, target, f, realm, args, argc);
+            }
+            _ => return Ok(None),
         };
         if !runs_inline(&fd.code)
             || matches!(
@@ -2024,7 +2031,7 @@ impl Vm {
                 CodeKind::ClassConstructor | CodeKind::DerivedConstructor
             )
         {
-            return Ok(false);
+            return Ok(None);
         }
         let start = rb + args as usize;
         let argc = argc as usize;
@@ -2047,32 +2054,12 @@ impl Vm {
                     Value::Undefined,
                     false,
                 )?;
-                Ok(true)
+                Ok(Some(true))
             }
             NativeSpecial::FunctionApply => {
-                let list = if argc > 1 {
-                    self.shapes.prims.val(&self.stack[start + 1])
-                } else {
-                    Value::Undefined
+                let Some(vals) = self.apply_list(start, argc)? else {
+                    return Ok(None);
                 };
-                let mut vals = self.take_values(0);
-                match list {
-                    Value::Undefined | Value::Null => {}
-                    Value::Object(l) => {
-                        let Some(len) = self.unobservable_length(l) else {
-                            self.recycle_values(vals);
-                            return Ok(false);
-                        };
-                        if !self.dense_values_into(l, len, &mut vals) {
-                            self.recycle_values(vals);
-                            return Ok(false);
-                        }
-                    }
-                    _ => {
-                        self.recycle_values(vals);
-                        return Ok(false);
-                    }
-                }
                 let r = self.push_function_frame(
                     target,
                     new_this,
@@ -2082,10 +2069,106 @@ impl Vm {
                 );
                 self.recycle_values(vals);
                 r?;
-                Ok(true)
+                Ok(Some(true))
             }
-            NativeSpecial::None | NativeSpecial::LazyProperty => Ok(false),
+            NativeSpecial::None | NativeSpecial::LazyProperty => Ok(None),
         }
+    }
+
+    /// The arguments `Function.prototype.apply` passes (its second argument,
+    /// at `start + 1` of the stack when `argc > 1`) when reading them runs
+    /// no code: none for `undefined` or `null`, the elements of a dense
+    /// Array or arguments object; `None` otherwise.
+    fn apply_list(&mut self, start: usize, argc: usize) -> JsResult<Option<Vec<Value>>> {
+        let list = if argc > 1 {
+            self.shapes.prims.val(&self.stack[start + 1])
+        } else {
+            Value::Undefined
+        };
+        let mut vals = self.take_values(0);
+        match list {
+            Value::Undefined | Value::Null => {}
+            Value::Object(l) => {
+                let ok = self
+                    .unobservable_length(l)
+                    .is_some_and(|len| self.dense_values_into(l, len, &mut vals));
+                if !ok {
+                    self.recycle_values(vals);
+                    return Ok(None);
+                }
+            }
+            _ => {
+                self.recycle_values(vals);
+                return Ok(None);
+            }
+        }
+        Ok(Some(vals))
+    }
+
+    /// [`Vm::call_special`] with an ordinary built-in target (`target`,
+    /// whose function is `f`): calls it with `this` and the arguments
+    /// `call` or `apply` give it, from this frame's registers, the result
+    /// in acc (`Some(false)`). `Function.prototype.call`'s arguments stay
+    /// in the registers (rooted) and few of them are copied into a buffer
+    /// (no argument vector).
+    #[allow(clippy::too_many_arguments)]
+    fn call_special_native(
+        &mut self,
+        rb: usize,
+        special: crate::object::NativeSpecial,
+        target: ObjRef,
+        f: crate::object::NativeFn,
+        realm: RealmId,
+        args: u32,
+        argc: u32,
+    ) -> JsResult<Option<bool>> {
+        use crate::object::NativeSpecial;
+        let start = rb + args as usize;
+        let argc = argc as usize;
+        let new_this = if argc > 0 {
+            self.shapes.prims.val(&self.stack[start])
+        } else {
+            Value::Undefined
+        };
+        let r = match special {
+            NativeSpecial::FunctionCall => {
+                let (from, n) = if argc > 0 {
+                    (start + 1, argc - 1)
+                } else {
+                    (start, 0)
+                };
+                if n <= NATIVE_INLINE_ARGS {
+                    let mut buf: [Value; NATIVE_INLINE_ARGS] = Default::default();
+                    for (b, r) in buf.iter_mut().zip(&self.stack[from..from + n]) {
+                        *b = self.shapes.prims.val(r);
+                    }
+                    self.call_native_rooted(target, f, realm, new_this, &buf[..n])
+                } else {
+                    let a = self.regs_to_vec(from, n);
+                    let r = self.call_native_rooted(target, f, realm, new_this, &a);
+                    self.give_arg_vec(a);
+                    r
+                }
+            }
+            NativeSpecial::FunctionApply => {
+                let Some(vals) = self.apply_list(start, argc)? else {
+                    return Ok(None);
+                };
+                // The elements are no longer reachable from the registers
+                // once the built-in runs (it may change the list).
+                let mark = self.roots.mark();
+                for v in &vals {
+                    self.root(v);
+                }
+                let r = self.call_native_rooted(target, f, realm, new_this, &vals);
+                self.roots.truncate(mark);
+                self.recycle_values(vals);
+                r
+            }
+            NativeSpecial::None | NativeSpecial::LazyProperty => return Ok(None),
+        };
+        self.set_acc(&(r?));
+        Ok(Some(false))
     }
 
     /// The `length` of an Array, or of an arguments object whose `length`

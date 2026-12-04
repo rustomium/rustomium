@@ -931,3 +931,80 @@ for (var r = 0; r < 3; r++) for (var i = 0; i < many.length; i++) {
 }
 "#);
 }
+
+#[test]
+fn call_and_apply_with_native_targets() {
+    // `f.call(...)` / `f.apply(...)` with a built-in `f` call it directly
+    // from the caller's registers; `hasOwnProperty` answers from the keyed
+    // loads' cache when it knows the receiver's shape and key. Replaced
+    // built-ins, throwing ones, ones that call back into JavaScript, many
+    // arguments, array-likes that need the generic path, and bound,
+    // proxied or `call`-of-`call` targets must behave as before.
+    ok(r#"
+var hasOwn = Object.prototype.hasOwnProperty, toStr = Object.prototype.toString;
+function has(o, k) { return hasOwn.call(o, k); }
+function hasVia(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+function get(o, k) { return o[k]; }
+var P = { inh: 1 };
+var objs = [];
+for (var s = 0; s < 6; s++) { var o = Object.create(P); for (var j = 0; j <= s; j++) o["q" + j] = j; objs.push(o); }
+for (var n = 0; n < 40; n++) for (var s = 0; s < objs.length; s++) {
+  var o = objs[s];
+  for (var k in o) { eq("own " + k, has(o, k), k !== "inh"); eq("value " + k, get(o, k), k === "inh" ? 1 : +k.slice(1)); }
+  eq("missing", has(o, "nope"), false); eq("missing again", hasVia(o, "nope"), false);
+  eq("inherited", hasVia(o, "inh"), false); eq("toString", has(o, "toString"), false);
+}
+// Shape changes after warming.
+var w = objs[3]; delete w.q1; eq("deleted", has(w, "q1"), false); w.q1 = 5; eq("re-added", has(w, "q1"), true);
+w.inh = 2; eq("shadowing", has(w, "inh"), true); delete w.inh; eq("unshadowed", has(w, "inh"), false);
+Object.defineProperty(w, "acc", { get() { return 1; }, configurable: true }); eq("accessor", has(w, "acc"), true);
+var d = dict(70); d.dk = 1; for (var i = 0; i < 30; i++) { eq("dict own", has(d, "dk"), true); eq("dict missing", has(d, "zz"), false); get(d, "dk"); }
+// Receivers that are not ordinary objects.
+var arr = [1, 2]; var fn = function () {}; var px = new Proxy({ a: 1 }, { getOwnPropertyDescriptor(t, k) { return k === "b" ? { value: 2, configurable: true } : undefined; } });
+for (var i = 0; i < 30; i++) {
+  eq("array index", has(arr, 1), true); eq("array length", has(arr, "length"), true); eq("array hole", has(arr, 5), false);
+  eq("function prototype", has(fn, "prototype"), true); eq("function name", has(fn, "name"), true);
+  eq("proxy trap", has(px, "b"), true); eq("proxy target hidden", has(px, "a"), false);
+  eq("string", has("abc", "length"), true); eq("string index", has("abc", 1), true);
+  eq("symbol key", has({ [Symbol.iterator]: 1 }, Symbol.iterator), true);
+  eq("null receiver", thrown(function () { has(null, "x"); }), "TypeError");
+}
+// A replaced hasOwnProperty is called, also by sites that cached the old one.
+var calls = 0;
+Object.prototype.hasOwnProperty = function (k) { calls++; return k === "fake"; };
+for (var i = 0; i < 10; i++) { eq("replaced", hasVia(objs[0], "fake"), true); eq("replaced own", hasVia(objs[0], "q0"), false); }
+eq("replacement ran", calls, 20);
+Object.prototype.hasOwnProperty = hasOwn;
+eq("restored", hasVia(objs[0], "q0"), true);
+// Other built-ins through call and apply.
+function slice1() { return Array.prototype.slice.call(arguments, 1); }
+function pushAll(a, list) { return Array.prototype.push.apply(a, list); }
+function tag(x) { return toStr.call(x); }
+function max(list) { return Math.max.apply(null, list); }
+function max9(a) { return Math.max.call(null, a, 2, 3, 4, 5, 6, 7, 8, 9, 10); }
+function chars(list) { return String.fromCharCode.apply(String, list); }
+var tagged = { get [Symbol.toStringTag]() { calls++; return "T"; } };
+for (var i = 0; i < 40; i++) {
+  eq("slice", slice1(1, 2, 3).join(), "2,3");
+  var a = [0]; eq("push", pushAll(a, [1, 2, 3]), 4); eq("pushed", a.join(), "0,1,2,3");
+  eq("push self", pushAll(a, a), 8);
+  eq("push array-like", pushAll([], { length: 2, 0: "x", 1: "y" }), 2);
+  eq("push no list", pushAll([5]), 1); eq("push null", pushAll([5], null), 1);
+  eq("push primitive list", thrown(function () { pushAll([], 3); }), "TypeError");
+  eq("toString array", tag([]), "[object Array]"); eq("toString null", tag(null), "[object Null]");
+  eq("toString getter", tag(tagged), "[object T]");
+  eq("max", max([3, 9, 2]), 9); eq("max empty", max([]), -Infinity); eq("max nine", max9(1), 10);
+  eq("max arguments", (function () { return Math.max.apply(null, arguments); })(4, 8), 8);
+  eq("fromCharCode", chars([104, 105]), "hi");
+  eq("forEach callback", (function () { var t = 0; Array.prototype.forEach.call([1, 2, 3], function (v) { t += v; }); return t; })(), 6);
+  eq("map with this", Array.prototype.map.call("ab", function (c) { return c + this.s; }, { s: "!" }).join(), "a!,b!");
+  eq("constructor without new", thrown(function () { Map.call({}); }), "TypeError");
+  eq("bound target", Math.max.bind(null, 50).call(null, 1), 50);
+  eq("call of call", Function.prototype.call.call(hasOwn, objs[1], "q1"), true);
+  eq("apply of call", Function.prototype.call.apply(toStr, [7]), "[object Number]");
+  eq("proxied native", new Proxy(Math.min, {}).call(null, 3, 1), 1);
+  eq("throwing native", thrown(function () { Array.prototype.reduce.call([], function () {}); }), "TypeError");
+}
+eq("getter calls", calls >= 60, true);
+"#);
+}
