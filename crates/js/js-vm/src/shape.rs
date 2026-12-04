@@ -575,6 +575,20 @@ impl Shapes {
         bytes
     }
 
+    /// The keys and attributes of the properties of shape `shape`, in
+    /// order (an accessor's attributes have [`attrs::ACCESSOR`]).
+    #[inline]
+    pub fn shape_props(&self, shape: ShapeId) -> &[(PropertyKey, u8)] {
+        self.props(shape)
+    }
+
+    /// The first slot word of the property at position `pos` of shape
+    /// `shape` (see [`PropertyMap::slot_raw`]).
+    #[inline]
+    pub fn shape_slot(&self, shape: ShapeId, pos: u32) -> u32 {
+        self.slot_at(shape, pos).0
+    }
+
     /// The enumerable string keys of shape `shape`, in property order:
     /// what for-in visits of an object with this shape and no elements
     /// (the enum cache; shapes are immutable, so it never goes stale).

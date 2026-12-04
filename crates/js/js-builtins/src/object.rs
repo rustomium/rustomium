@@ -138,19 +138,33 @@ fn assign(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             continue;
         }
         let from = vm.to_object(src)?;
+        // Into an empty object (`Object.assign({}, o)`, `_extends({}, o)`)
+        // from a plain record: the target takes the source's shape and a
+        // copy of its slots.
+        if vm.clone_plain_into_empty(to, from, false, true) {
+            continue;
+        }
         if let Some((keys, shape)) = assign_fast_keys(vm, from) {
             // An ordinary object in shaped mode without elements whose own
             // keys are all enumerable strings: they are its shape's enum
-            // cache. While the source keeps that shape (a setter on the
-            // target may change it), each key is still there and
-            // enumerable.
-            for k in keys.iter() {
+            // cache, in the shape's order. While the source keeps that
+            // shape (a setter on the target may change it), each key is
+            // still there and enumerable, and a data property's value is in
+            // the slot the shape gives its position.
+            for (pos, k) in keys.iter().enumerate() {
                 let Value::String(s) = k else { continue };
                 let k = PropertyKey::String(s.clone());
-                if vm.obj(from).props.shape() != Some(shape) && !own_enumerable(vm, from, &k)? {
-                    continue;
-                }
-                let v = vm.get(from, &k, &Value::Object(from))?;
+                let v = if vm.obj(from).props.shape() == Some(shape) {
+                    match shaped_data_at(vm, from, shape, pos) {
+                        Some(v) => v,
+                        None => vm.get(from, &k, &Value::Object(from))?,
+                    }
+                } else {
+                    if !own_enumerable(vm, from, &k)? {
+                        continue;
+                    }
+                    vm.get(from, &k, &Value::Object(from))?
+                };
                 vm.set_prop(to, k, v, true)?;
             }
             continue;
@@ -430,6 +444,23 @@ fn assign_fast_keys(
     let shape = plain_shape(vm, o)?;
     let (keys, partial) = vm.shapes.enum_cache(shape);
     (!partial).then(|| (keys.clone(), shape))
+}
+
+/// The value of the data property at position `pos` of `shape`, which
+/// `o` has (`None` for an accessor).
+fn shaped_data_at(
+    vm: &Vm,
+    o: ObjRef,
+    shape: oxide_js_vm::shape::ShapeId,
+    pos: usize,
+) -> Option<Value> {
+    let (_, a) = vm.shapes.shape_props(shape).get(pos)?;
+    if a & oxide_js_vm::shape::attrs::ACCESSOR != 0 {
+        return None;
+    }
+    let slot = vm.shapes.shape_slot(shape, pos as u32);
+    let raw = vm.obj(o).props.slot_raw(slot)?;
+    Some(vm.val(&raw))
 }
 
 /// Whether own property `k` exists and is enumerable, without building a

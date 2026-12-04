@@ -761,3 +761,67 @@ for (var i = 0; i < 200; i++) {
 }
 "#);
 }
+
+#[test]
+fn spread_rest_and_assign_copy_plain_objects() {
+    // Object spread, rest and `Object.assign` copy a plain record at once
+    // (the target shares the source's shape, or keys are added directly):
+    // the result must be what copying key by key gives, in key order
+    // (indices, strings, symbols), with getters, non-enumerable and
+    // read-only properties, setters on the target's chain, excluded keys,
+    // and copies that are changed afterwards.
+    ok(r#"
+function keys(o) { return Reflect.ownKeys(o).map(String).join(); }
+function desc(o, k) { var d = Object.getOwnPropertyDescriptor(o, k); return d ? [d.writable, d.enumerable, d.configurable].join("") : "none"; }
+var sym = Symbol("s");
+for (var i = 0; i < 200; i++) {
+  var src = { a: 1, b: "x" + i, c: null };
+  var cp = { ...src };
+  eq("spread", JSON.stringify(cp), JSON.stringify(src));
+  cp.a = 2; cp.d = 4; eq("copy independent", src.a + "," + keys(src) + "|" + keys(cp), "1,a,b,c|a,b,c,d");
+  src.e = 5; eq("source independent", keys(cp), "a,b,c,d");
+  var ov = { a: 0, ...src, c: 9 }; eq("override", JSON.stringify(ov), '{"a":1,"b":"x' + i + '","c":9,"e":5}');
+  var mixed = { z: 1, [sym]: 2, 2: "two", y: 3, 0: "zero" };
+  var mc = { ...mixed }; eq("order", keys(mc), "0,2,z,y,Symbol(s)"); eq("symbol copied", mc[sym], 2);
+  var ma = Object.assign({}, mixed); eq("assign order", keys(ma), "0,2,z,y,Symbol(s)");
+  var holes = [1, , 3]; var hc = { ...holes }; eq("holes", keys(hc), "0,2");
+  var g = 0; var gs = { p: 1, get q() { g++; return this.p + 1; }, r: 3 };
+  var gc = { ...gs }; eq("getter spread", JSON.stringify(gc) + g + desc(gc, "q"), '{"p":1,"q":2,"r":3}1truetruetrue');
+  var ga = Object.assign({}, gs); eq("getter assign", JSON.stringify(ga) + g, '{"p":1,"q":2,"r":3}2');
+  var hid = Object.defineProperty({ v: 1 }, "h", { value: 2, enumerable: false });
+  eq("hidden spread", keys({ ...hid }), "v"); eq("hidden assign", keys(Object.assign({}, hid)), "v");
+  var fr = Object.freeze({ f: 1, g: 2 });
+  var fc = { ...fr }; eq("frozen source spread", desc(fc, "f") + Object.isFrozen(fc), "truetruetruefalse");
+  var fa = Object.assign({}, fr); eq("frozen source assign", desc(fa, "g"), "truetruetrue");
+  var ro = Object.defineProperty({ w: 1 }, "x", { value: 2, enumerable: true, writable: false });
+  eq("read-only spread", desc({ ...ro }, "x"), "truetruetrue");
+  var { a, ...rest } = { a: 1, b: 2, [sym]: 3, 1: 4 };
+  eq("rest", a + "|" + keys(rest) + "|" + rest[sym], "1|1,b,Symbol(s)|3");
+  var { 1: one, ...rest2 } = [5, 6, 7]; eq("rest of array", one + "|" + keys(rest2), "6|0,2,length".replace(",length", ""));
+  var setp = Object.create({ set a(v) { this.seen = v; } });
+  Object.assign(setp, { a: 7 }); eq("assign setter on chain", keys(setp) + setp.seen, "seen7");
+  var rop = Object.create(Object.freeze({ a: 1 }));
+  eq("assign read-only on chain", thrown(function () { Object.assign(rop, { a: 2 }); }), "TypeError");
+  var spp = Object.create({ set a(v) { throw new Error("no"); } }); var sp2 = Object.assign(spp, {});
+  eq("assign empty source", keys(sp2), "");
+  var pj = JSON.parse('{"__proto__": {"q": 1}, "k": 2}');
+  var ps = { ...pj }; eq("spread __proto__", keys(ps) + "|" + ps.q, "__proto__,k|undefined");
+  var pa = Object.assign({}, pj); eq("assign __proto__", keys(pa) + "|" + pa.q, "k|1");
+  var big = {}; for (var j = 0; j < 70; j++) big["k" + j] = j;
+  var bc = { ...big }; eq("big spread", Object.keys(bc).length + "," + bc.k69 + "," + bc.k5, "70,69,5");
+  var ba = Object.assign({}, big); ba.k0 = -1; eq("big assign", Object.keys(ba).length + "," + ba.k0 + "," + big.k0, "70,-1,0");
+  var ne = Object.preventExtensions({});
+  eq("assign non-extensible", thrown(function () { Object.assign(ne, { a: 1 }); }), "TypeError");
+  var nc = Object.defineProperty({}, "a", { value: 1, configurable: false, enumerable: true });
+  eq("assign non-configurable target", thrown(function () { Object.assign(nc, { a: 2 }); }), "TypeError");
+  var acc = { get x() { return 1; } };
+  eq("assign to getter", thrown(function () { Object.assign(acc, { x: 5 }); }) + acc.x, "TypeError1");
+  var nul = Object.create(null); var nn = Object.assign(nul, { a: 1 }); eq("null proto", keys(nn) + nn.a, "a1");
+  var arr = Object.assign([], { 0: "a", 1: "b" }); eq("assign into array", arr.length + arr.join(), "2a,b");
+  var prox = new Proxy({}, {}); Object.assign(prox, src); eq("assign into proxy", keys(prox), "a,b,c,e");
+  var ps2 = { ...new Proxy({ m: 1 }, {}) }; eq("spread proxy", keys(ps2), "m");
+  var str = { ..."hi" }; eq("spread string", keys(str), "0,1");
+  var e1 = { ...null, ...undefined, ...1 }; eq("spread nullish", keys(e1), "");
+}
+"#);
+}

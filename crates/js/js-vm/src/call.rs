@@ -711,6 +711,12 @@ impl Vm {
             return Ok(());
         }
         let from = self.to_object(src)?;
+        if excluded.is_empty() && self.clone_plain_into_empty(target, from, true, false) {
+            return Ok(());
+        }
+        if self.copy_plain_data_properties(target, from, excluded)? {
+            return Ok(());
+        }
         let keys = self.own_property_keys(from)?;
         for k in keys {
             if excluded.contains(&k) {
@@ -728,6 +734,134 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// Gives the empty object `to` the own properties of `from` at once:
+    /// `from`'s shape (shapes are shared by every object with the same
+    /// keys added in the same order) and a copy of its slot words, and,
+    /// with `elements`, of its dense elements (else `from` must have
+    /// none). What adding each property in order (CopyDataProperties, or
+    /// `[[Set]]` for `Object.assign` with `assign`) would give, under these
+    /// conditions: `from` is an ordinary object in shaped mode whose
+    /// properties are all writable, enumerable, configurable data
+    /// properties (reading them runs no code, and the copies have the same
+    /// attributes); `to` is another extensible ordinary object without
+    /// properties; with `assign`, the prototype chain of `to` lets
+    /// `[[Set]]` add each key (no setter, no read-only property on the
+    /// way). Returns false (nothing done) otherwise.
+    pub fn clone_plain_into_empty(
+        &mut self,
+        to: ObjRef,
+        from: ObjRef,
+        elements: bool,
+        assign: bool,
+    ) -> bool {
+        if to == from {
+            return false;
+        }
+        let t = self.obj(to);
+        if !matches!(t.kind, ObjectKind::Ordinary)
+            || !t.extensible
+            || t.props.shape() != Some(0)
+            || !t.props.dense().is_some_and(Vec::is_empty)
+        {
+            return false;
+        }
+        let proto = t.proto;
+        let f = self.obj(from);
+        if !matches!(f.kind, ObjectKind::Ordinary) {
+            return false;
+        }
+        let (Some(shape), Some(dense)) = (f.props.shape(), f.props.dense()) else {
+            return false;
+        };
+        if !elements && !dense.is_empty() {
+            return false;
+        }
+        let props = self.shapes.shape_props(shape);
+        if props.is_empty() && dense.is_empty() {
+            return true;
+        }
+        if props.iter().any(|(_, a)| *a != attrs::WEC)
+            || (assign && props.iter().any(|(k, _)| !self.chain_allows_add(proto, k)))
+        {
+            return false;
+        }
+        let n = self.shapes.nslots(shape);
+        let words: Vec<RawValue> = (0..n)
+            .map(|i| f.props.slot_raw(i).unwrap_or(RawValue::Undefined))
+            .collect();
+        let elems = dense.clone();
+        let Vm { heap, shapes, .. } = self;
+        let mut map = PropertyMap::from_shape(shapes, shape, &words);
+        if !elems.is_empty()
+            && let Some(d) = map.dense_mut()
+        {
+            *d = elems;
+        }
+        if let crate::heap::Cell::Object(t) = heap.get_mut(to.0) {
+            t.props = map;
+        }
+        true
+    }
+
+    /// CopyDataProperties from an ordinary object in shaped mode without
+    /// accessors (reading its properties runs no code, so its keys and
+    /// values are taken at once) to an extensible ordinary object: keys
+    /// the target lacks are added directly, others defined as usual.
+    /// Returns false (nothing done) for other objects.
+    fn copy_plain_data_properties(
+        &mut self,
+        target: ObjRef,
+        from: ObjRef,
+        excluded: &[PropertyKey],
+    ) -> JsResult<bool> {
+        let t = self.obj(target);
+        if target == from || !matches!(t.kind, ObjectKind::Ordinary) || !t.extensible {
+            return Ok(false);
+        }
+        let f = self.obj(from);
+        if !matches!(f.kind, ObjectKind::Ordinary) {
+            return Ok(false);
+        }
+        let (Some(shape), Some(dense)) = (f.props.shape(), f.props.dense()) else {
+            return Ok(false);
+        };
+        let props = self.shapes.shape_props(shape);
+        if props.iter().any(|(_, a)| a & attrs::ACCESSOR != 0) {
+            return Ok(false);
+        }
+        // [[OwnPropertyKeys]] order: indices, strings, symbols.
+        let mut list: Vec<(PropertyKey, Value)> = Vec::new();
+        for (i, v) in dense.iter().enumerate() {
+            if !v.is_empty() {
+                let k = PropertyKey::Index(i as u32);
+                if !excluded.contains(&k) {
+                    list.push((k, self.shapes.prims.val(v)));
+                }
+            }
+        }
+        for symbols in [false, true] {
+            for (pos, (k, a)) in props.iter().enumerate() {
+                if k.is_symbol() != symbols || a & attrs::ENUMERABLE == 0 || excluded.contains(k) {
+                    continue;
+                }
+                let i = self.shapes.shape_slot(shape, pos as u32);
+                let v = f.props.slot_raw(i).unwrap_or(RawValue::Undefined);
+                list.push((k.clone(), self.shapes.prims.val(&v)));
+            }
+        }
+        for (k, v) in list {
+            if self.obj(target).props.contains(&self.shapes, &k) {
+                self.create_data_property_or_throw(target, k, v)?;
+            } else {
+                let Vm { heap, shapes, .. } = self;
+                if let crate::heap::Cell::Object(t) = heap.get_mut(target.0) {
+                    t.props.add_absent(shapes, k, attrs::WEC, Slot::Data(v));
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// `[[HomeObject]].[[GetPrototypeOf]]()` for a super reference.
