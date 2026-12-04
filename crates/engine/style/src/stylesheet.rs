@@ -824,7 +824,7 @@ fn convert_block(
     let mut current: Option<DeclarationBlock> = None;
     let flush = |current: &mut Option<DeclarationBlock>, children: &mut Vec<CssRule>| {
         if let Some(b) = current.take()
-            && !b.declarations.is_empty()
+            && !b.is_empty()
         {
             children.push(CssRule::Style(StyleRule {
                 selectors: selectors.clone(),
@@ -883,7 +883,7 @@ fn convert_group_body(
         Some(selectors) => {
             // Nested group rule: declarations apply to the parent selector.
             let (own, children) = convert_block(block, state, selectors, SourceLocation::default());
-            if !own.declarations.is_empty() {
+            if !own.is_empty() {
                 out.push(CssRule::Style(StyleRule {
                     selectors: selectors.clone(),
                     block: Arc::new(own),

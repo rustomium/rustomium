@@ -111,7 +111,7 @@ pub(crate) fn parse_chunk(chunk: &str) -> Arc<[Declaration]> {
         crate::properties::parse_plain_chunk(chunk)
     } else {
         DeclarationBlock::parse_declaration_list(chunk)
-            .declarations
+            .into_declarations()
             .into()
     }
 }
@@ -181,19 +181,15 @@ impl InlineStyle {
     pub fn block(&self) -> Option<&Arc<DeclarationBlock>> {
         match self.source {
             Source::Attribute => None,
+            // (The parses themselves, shared: no declaration is copied.)
             Source::Parts => Some(self.block.get_or_init(|| {
-                let n = self
-                    .decls
-                    .iter()
-                    .map(|d| d.parsed.as_ref().map_or(0, |p| p.len()))
-                    .sum();
-                let mut declarations = Vec::with_capacity(n);
-                for d in &self.decls {
-                    if let Some(p) = &d.parsed {
-                        declarations.extend(p.iter().cloned());
-                    }
-                }
-                Arc::new(DeclarationBlock { declarations })
+                Arc::new(DeclarationBlock::from_parts(
+                    self.decls
+                        .iter()
+                        .filter_map(|d| d.parsed.clone())
+                        .filter(|p| !p.is_empty())
+                        .collect(),
+                ))
             })),
             Source::Text => Some(
                 self.block

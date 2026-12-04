@@ -1579,7 +1579,7 @@ mod tests {
             let block = crate::properties::DeclarationBlock::parse_style_attribute(&format!(
                 "{name}: {value}"
             ));
-            !block.declarations.is_empty()
+            !block.is_empty()
         };
         assert!(ok("stroke-width", "2"));
         assert!(ok("stroke-width", "10%"));

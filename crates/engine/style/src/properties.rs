@@ -689,20 +689,121 @@ pub struct Declaration {
     pub important: bool,
 }
 
-/// A parsed declaration block (in source order).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// A parsed declaration block (in source order, shorthands expanded).
+///
+/// The declarations are those the block owns followed by those of its
+/// shared parts: a `style` attribute's block is made of the parses of its
+/// declarations one by one ([`DeclarationBlock::from_parts`]), shared with
+/// the per-thread parse cache and the CSSOM's kept declarations, so that
+/// building it after a change of one declaration copies no declaration.
+/// Equality, `Debug` and iteration see the sequence, whatever its storage.
+#[derive(Clone, Default)]
 pub struct DeclarationBlock {
-    /// The declarations, shorthands expanded.
-    pub declarations: Vec<Declaration>,
+    /// Declarations of the block's own.
+    own: Vec<Declaration>,
+    /// Shared declaration lists, after `own`.
+    parts: Vec<Arc<[Declaration]>>,
+}
+
+impl PartialEq for DeclarationBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl std::fmt::Debug for DeclarationBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct List<'a>(&'a DeclarationBlock);
+        impl std::fmt::Debug for List<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_list().entries(self.0.iter()).finish()
+            }
+        }
+        f.debug_struct("DeclarationBlock")
+            .field("declarations", &List(self))
+            .finish()
+    }
 }
 
 impl DeclarationBlock {
+    /// The block of `declarations`.
+    pub fn new(declarations: Vec<Declaration>) -> Self {
+        Self {
+            own: declarations,
+            parts: Vec::new(),
+        }
+    }
+
+    /// The block of the declarations of `parts`, in order (shared, not
+    /// copied).
+    pub fn from_parts(parts: Vec<Arc<[Declaration]>>) -> Self {
+        Self {
+            own: Vec::new(),
+            parts,
+        }
+    }
+
+    /// The declarations, in order.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Declaration> + Clone + '_ {
+        self.own
+            .iter()
+            .chain(self.parts.iter().flat_map(|p| p.iter()))
+    }
+
+    /// Calls `f` with each declaration from the last to the first (the
+    /// cascade's order; a plain loop over each list).
+    #[inline]
+    pub(crate) fn for_each_rev<'a>(&'a self, mut f: impl FnMut(&'a Declaration)) {
+        for p in self.parts.iter().rev() {
+            for d in p.iter().rev() {
+                f(d);
+            }
+        }
+        for d in self.own.iter().rev() {
+            f(d);
+        }
+    }
+
+    /// How many declarations.
+    pub fn len(&self) -> usize {
+        self.own.len() + self.parts.iter().map(|p| p.len()).sum::<usize>()
+    }
+
+    /// Whether there is no declaration.
+    pub fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.parts.iter().all(|p| p.is_empty())
+    }
+
+    /// The shared lists the block is made of, when it owns no declaration
+    /// (`None` otherwise).
+    pub(crate) fn parts(&self) -> Option<&[Arc<[Declaration]>]> {
+        self.own.is_empty().then_some(&self.parts[..])
+    }
+
+    /// The declarations, owned (shared parts are copied into the block).
+    pub fn declarations_mut(&mut self) -> &mut Vec<Declaration> {
+        if !self.parts.is_empty() {
+            let n = self.len();
+            self.own.reserve_exact(n - self.own.len());
+            for p in std::mem::take(&mut self.parts) {
+                self.own.extend(p.iter().cloned());
+            }
+        }
+        &mut self.own
+    }
+
+    /// The declarations, as a list of their own.
+    pub fn into_declarations(mut self) -> Vec<Declaration> {
+        self.declarations_mut();
+        self.own
+    }
+
     /// Parses `name: value` and appends the result (nothing if invalid).
     /// Returns whether the declaration was valid.
     pub fn push_parsed(&mut self, name: &str, value: &[ComponentValue], important: bool) -> bool {
         let decls = parse_property_declaration(name, value);
         let ok = !decls.is_empty();
-        self.declarations.extend(
+        self.declarations_mut().extend(
             decls
                 .into_iter()
                 .map(|decl| Declaration { decl, important }),
@@ -738,7 +839,7 @@ impl DeclarationBlock {
 
     /// Whether the block has any important declaration.
     pub fn has_important(&self) -> bool {
-        self.declarations.iter().any(|d| d.important)
+        self.iter().any(|d| d.important)
     }
 }
 
@@ -798,7 +899,7 @@ pub(crate) fn parse_plain_chunk(chunk: &str) -> Arc<[Declaration]> {
             return d;
         }
         let parsed: Arc<[Declaration]> = DeclarationBlock::parse_declaration_list(chunk)
-            .declarations
+            .into_declarations()
             .into();
         cache.insert(chunk.into(), parsed.clone());
         parsed
@@ -823,13 +924,14 @@ fn parse_plain_declarations(text: &str) -> Option<DeclarationBlock> {
     if !plain(text) {
         return None;
     }
-    let mut block = DeclarationBlock::default();
+    let mut parts = Vec::new();
     plain_chunks(text, |chunk| {
-        block
-            .declarations
-            .extend(parse_plain_chunk(chunk).iter().cloned());
+        let p = parse_plain_chunk(chunk);
+        if !p.is_empty() {
+            parts.push(p);
+        }
     });
-    Some(block)
+    Some(DeclarationBlock::from_parts(parts))
 }
 
 /// Calls `f` with each declaration of a plain declaration list (see

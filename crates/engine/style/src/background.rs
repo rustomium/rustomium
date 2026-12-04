@@ -1452,7 +1452,7 @@ fn resolve_image(img: &mut SpecifiedImage, base: &Url) {
 /// Returns whether anything changed.
 pub fn resolve_urls(block: &mut DeclarationBlock, base: &Url) -> bool {
     let mut changed = false;
-    for d in &mut block.declarations {
+    for d in block.declarations_mut() {
         if let PropertyDeclaration::Longhand(_, DeclaredValue::Value(SpecifiedValue::Background(b))) =
             &mut d.decl
             && let Some(images) = b.images_mut()
@@ -1468,7 +1468,7 @@ pub fn resolve_urls(block: &mut DeclarationBlock, base: &Url) -> bool {
 
 /// Whether a declaration block contains a URL that [`resolve_urls`] would touch.
 pub fn has_urls(block: &DeclarationBlock) -> bool {
-    block.declarations.iter().any(|d| {
+    block.iter().any(|d| {
         matches!(
             &d.decl,
             PropertyDeclaration::Longhand(_, DeclaredValue::Value(SpecifiedValue::Background(b)))

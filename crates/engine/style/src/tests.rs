@@ -1726,7 +1726,7 @@ fn keyframes_rules_are_parsed() {
     assert_eq!(k[0].keyframes.len(), 2);
     assert_eq!(k[0].keyframes[0].offsets, vec![0.0, 0.5]);
     // `!important` is ignored inside keyframes.
-    assert_eq!(k[0].keyframes[1].block.declarations.len(), 1);
+    assert_eq!(k[0].keyframes[1].block.len(), 1);
 }
 
 #[test]
@@ -4033,7 +4033,7 @@ fn inline_style_blocks_are_the_attribute_parse() {
         s.text(),
         "transform: rotate(12.5deg); opacity: 0.5 !important;"
     );
-    assert_eq!(s.block().unwrap().declarations.len(), 2);
+    assert_eq!(s.block().unwrap().len(), 2);
     check(vec![
         decl("--X", "a b", false),
         decl("color", "var(--X)", false),
@@ -4078,6 +4078,134 @@ fn inline_style_blocks_are_the_attribute_parse() {
         crate::stylesheet::parse_inline_declaration("color", "red !important", false).is_none()
     );
     assert!(crate::stylesheet::parse_inline_declaration("nope", "1px", false).is_none());
+}
+
+#[test]
+fn declaration_blocks_of_parts_are_their_declarations() {
+    use crate::properties::DeclarationBlock;
+    let whole = DeclarationBlock::parse_declaration_list(
+        "left: 1px; margin: 1px 2px; opacity: 0.5 !important; --x: a",
+    );
+    let decls: Vec<_> = whole.iter().cloned().collect();
+    assert_eq!(decls.len(), 7);
+    // The same declarations as owned, as parts, and as both.
+    let parts = DeclarationBlock::from_parts(vec![
+        decls[..1].into(),
+        decls[1..5].into(),
+        Vec::new().into(),
+        decls[5..].into(),
+    ]);
+    assert_eq!(parts, whole);
+    assert_eq!(format!("{parts:?}"), format!("{whole:?}"));
+    assert_eq!(parts.len(), 7);
+    assert!(!parts.is_empty() && parts.has_important());
+    assert!(DeclarationBlock::from_parts(vec![Vec::new().into()]).is_empty());
+    let mut rev = Vec::new();
+    parts.for_each_rev(|d| rev.push(d.clone()));
+    rev.reverse();
+    assert_eq!(rev, decls);
+    assert!(parts.iter().rev().eq(decls.iter().rev()));
+    assert_ne!(parts, DeclarationBlock::new(decls[..6].to_vec()));
+    // Owned for a change: the declarations are copied in.
+    let mut owned = parts.clone();
+    owned.declarations_mut().pop();
+    assert_eq!(owned, DeclarationBlock::new(decls[..6].to_vec()));
+    assert!(owned.parts().is_none() || owned.parts() == Some(&[][..]));
+    assert_eq!(parts.into_declarations(), decls);
+    // A plain style attribute is its declarations' cached parses, shared.
+    let a = DeclarationBlock::parse_style_attribute("left: 1px; top: 2px");
+    let b = DeclarationBlock::parse_style_attribute("left: 1px;top: 3px");
+    let (pa, pb) = (a.parts().expect("parts"), b.parts().expect("parts"));
+    assert!(std::sync::Arc::ptr_eq(&pa[0], &pb[0]));
+    assert!(!std::sync::Arc::ptr_eq(&pa[1], &pb[1]));
+}
+
+#[test]
+fn inline_changes_compare_the_declarations_that_differ() {
+    use crate::inline_style::{InlineDeclaration, InlineStyle};
+    use crate::properties::{DeclarationBlock, LonghandId as L};
+    use crate::stylist::inline_changes;
+    let block = |decls: &[(&str, &str)]| {
+        let s = InlineStyle::new(
+            decls
+                .iter()
+                .map(|(n, v)| {
+                    let mut d = InlineDeclaration::new((*n).into(), (*v).into(), false);
+                    d.parsed = crate::stylesheet::parse_inline_declaration(n, v, false);
+                    d
+                })
+                .collect(),
+        );
+        s.block().expect("block").clone()
+    };
+    let base = block(&[
+        ("left", "1px"),
+        ("transform", "rotate(1deg)"),
+        ("color", "red"),
+        ("margin", "1px"),
+    ]);
+    let changes = |other: &DeclarationBlock| inline_changes(Some(&base), Some(other));
+    // One declaration's value: its longhand (the others' parses shared).
+    let b = block(&[
+        ("left", "1px"),
+        ("transform", "rotate(2deg)"),
+        ("color", "red"),
+        ("margin", "1px"),
+    ]);
+    assert!(b.parts().is_some_and(|p| p.len() == 4));
+    assert_eq!(changes(&b), Some(vec![L::Transform]));
+    // Nothing.
+    assert_eq!(changes(&base), Some(vec![]));
+    // A shorthand: its longhands.
+    let b = block(&[
+        ("left", "1px"),
+        ("transform", "rotate(1deg)"),
+        ("color", "red"),
+        ("margin", "1px 2px"),
+    ]);
+    assert_eq!(changes(&b), Some(vec![L::MarginRight, L::MarginLeft]));
+    // A property no patch handles.
+    let b = block(&[
+        ("left", "1px"),
+        ("transform", "rotate(1deg)"),
+        ("color", "blue"),
+        ("margin", "1px"),
+    ]);
+    assert_eq!(changes(&b), None);
+    // Other declarations: compared by their winners.
+    let b = block(&[
+        ("left", "1px"),
+        ("transform", "rotate(1deg)"),
+        ("color", "red"),
+        ("margin", "1px"),
+        ("opacity", "0.5"),
+    ]);
+    assert_eq!(changes(&b), Some(vec![L::Opacity]));
+    let b = block(&[
+        ("transform", "rotate(1deg)"),
+        ("color", "red"),
+        ("margin", "1px"),
+        ("left", "1px"),
+    ]);
+    assert_eq!(changes(&b), Some(vec![]));
+    let b = block(&[("transform", "none"), ("color", "red"), ("margin", "1px")]);
+    assert_eq!(changes(&b), Some(vec![L::Left, L::Transform]));
+    // Against a block parsed whole, or none.
+    let whole = DeclarationBlock::parse_declaration_list(
+        "left: 1px; transform: rotate(3deg); color: red; margin: 1px",
+    );
+    assert_eq!(changes(&whole), Some(vec![L::Transform]));
+    assert_eq!(
+        inline_changes(None, Some(&block(&[("top", "1px")]))),
+        Some(vec![L::Top])
+    );
+    assert_eq!(inline_changes(Some(&base), None), None);
+    // Custom properties: never patched when they differ.
+    let a = block(&[("--x", "1"), ("left", "1px")]);
+    let b = block(&[("--x", "2"), ("left", "1px")]);
+    assert_eq!(inline_changes(Some(&a), Some(&b)), None);
+    let b = block(&[("--x", "1"), ("left", "2px")]);
+    assert_eq!(inline_changes(Some(&a), Some(&b)), Some(vec![L::Left]));
 }
 
 /// Sets the `style` attribute of `el` as the CSSOM does (a change of that

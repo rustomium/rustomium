@@ -417,7 +417,7 @@ pub struct Timeline {
 /// The longhands a keyframe block declares (physical, animatable).
 fn declared(block: &DeclarationBlock, base: &ComputedValues) -> Vec<LonghandId> {
     let mut out = Vec::new();
-    for d in &block.declarations {
+    for d in block.iter() {
         if let PropertyDeclaration::Longhand(id, _) = &d.decl {
             let id = interpolate::physical(*id, base);
             if interpolate::is_animatable(id) && !out.contains(&id) {
@@ -1308,7 +1308,7 @@ fn build_css_keyframes(
                     props.push(p);
                 }
             }
-            easing_declared |= b.declarations.iter().any(|d| {
+            easing_declared |= b.iter().any(|d| {
                 matches!(
                     &d.decl,
                     PropertyDeclaration::Longhand(LonghandId::AnimationTimingFunction, _)

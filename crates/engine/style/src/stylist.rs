@@ -1590,7 +1590,7 @@ impl Collector<'_> {
             match rule {
                 CssRule::Style(sr) => {
                     self.out.rules += 1;
-                    if !sr.block.declarations.is_empty() {
+                    if !sr.block.is_empty() {
                         for (index, sel) in sr.selectors.iter().enumerate() {
                             let slot = match sel.pseudo_element {
                                 None if sel.is_slotted() => MAP_SLOTTED,
@@ -5286,46 +5286,23 @@ fn inline_patch_checked() -> bool {
 /// attribute blocks `old` and `new` (the last declaration of each
 /// importance counts), when all are [`crate::cascade::patchable`] and no
 /// custom property differs; `None` otherwise.
-fn inline_changes(
+pub(crate) fn inline_changes(
     old: Option<&DeclarationBlock>,
     new: Option<&DeclarationBlock>,
 ) -> Option<Vec<LonghandId>> {
     use crate::properties::{Declaration, DeclaredValue, PropertyDeclaration};
-    let empty: &[Declaration] = &[];
-    let old = old.map_or(empty, |b| &b.declarations[..]);
-    let new = new.map_or(empty, |b| &b.declarations[..]);
-    // The winning declarations of `id` (normal, important) in a block.
-    fn winners(block: &[Declaration], id: LonghandId) -> [Option<&DeclaredValue>; 2] {
-        let mut out = [None, None];
-        for d in block {
-            if let PropertyDeclaration::Longhand(i, v) = &d.decl
-                && *i == id
-            {
-                out[usize::from(d.important)] = Some(v);
-            }
-        }
-        out
-    }
-    fn custom_winners<'a>(
-        block: &'a [Declaration],
-        name: &str,
-    ) -> [Option<&'a crate::properties::CustomValue>; 2] {
-        let mut out = [None, None];
-        for d in block {
-            if let PropertyDeclaration::Custom(n, v) = &d.decl
-                && &**n == name
-            {
-                out[usize::from(d.important)] = Some(v);
-            }
-        }
-        out
-    }
+    let empty = DeclarationBlock::default();
+    let old = old.unwrap_or(&empty);
+    let new = new.unwrap_or(&empty);
     // The same declarations in the same order with other values (a CSSOM
-    // write of properties it has): the differing ones.
-    if old.len() == new.len() {
-        let mut changed = Vec::new();
-        let mut same_shape = true;
-        for (a, b) in old.iter().zip(new) {
+    // write of properties it has): adds the differing longhands to
+    // `changed`. `Some(false)`: not the same declarations.
+    fn same_shape<'a>(
+        old: impl Iterator<Item = &'a Declaration>,
+        new: impl Iterator<Item = &'a Declaration>,
+        changed: &mut Vec<LonghandId>,
+    ) -> Option<bool> {
+        for (a, b) in old.zip(new) {
             match (&a.decl, &b.decl) {
                 (PropertyDeclaration::Longhand(i, v), PropertyDeclaration::Longhand(j, w))
                     if i == j && a.important == b.important =>
@@ -5340,20 +5317,67 @@ fn inline_changes(
                     }
                 }
                 (PropertyDeclaration::Custom(..), PropertyDeclaration::Custom(..)) if a == b => {}
-                _ => {
-                    same_shape = false;
-                    break;
-                }
+                _ => return Some(false),
             }
         }
-        if same_shape {
+        Some(true)
+    }
+    // Blocks of the declarations' own parses (the CSSOM's): a list both
+    // share changed nothing.
+    if let (Some(a), Some(b)) = (old.parts(), new.parts())
+        && a.len() == b.len()
+    {
+        let mut changed = Vec::new();
+        let mut same = true;
+        for (p, q) in a.iter().zip(b) {
+            if Arc::ptr_eq(p, q) {
+                continue;
+            }
+            if p.len() != q.len() || !same_shape(p.iter(), q.iter(), &mut changed)? {
+                same = false;
+                break;
+            }
+        }
+        if same {
             return Some(changed);
         }
+    }
+    if old.len() == new.len() {
+        let mut changed = Vec::new();
+        if same_shape(old.iter(), new.iter(), &mut changed)? {
+            return Some(changed);
+        }
+    }
+    // The winning declarations of `id` (normal, important) in a block.
+    fn winners(block: &DeclarationBlock, id: LonghandId) -> [Option<&DeclaredValue>; 2] {
+        let mut out = [None, None];
+        for d in block.iter() {
+            if let PropertyDeclaration::Longhand(i, v) = &d.decl
+                && *i == id
+            {
+                out[usize::from(d.important)] = Some(v);
+            }
+        }
+        out
+    }
+    fn custom_winners<'a>(
+        block: &'a DeclarationBlock,
+        name: &str,
+    ) -> [Option<&'a crate::properties::CustomValue>; 2] {
+        let mut out = [None, None];
+        for d in block.iter() {
+            if let PropertyDeclaration::Custom(n, v) = &d.decl
+                && &**n == name
+            {
+                out[usize::from(d.important)] = Some(v);
+            }
+        }
+        out
     }
     // (A bit per longhand.)
     let mut seen = [0u64; LonghandId::COUNT.div_ceil(64)];
     let mut changed = Vec::new();
-    for d in old.iter().chain(new) {
+    for d in old.iter().chain(new.iter()) {
         match &d.decl {
             PropertyDeclaration::Longhand(id, _) => {
                 let (word, bit) = (*id as usize / 64, 1u64 << (*id as usize % 64));
@@ -6048,7 +6072,7 @@ impl<'a> Resolver<'a, '_> {
             .content_givers
             .entry(Arc::as_ptr(b) as usize)
             .or_insert_with(|| {
-                b.declarations.iter().any(|d| {
+                b.iter().any(|d| {
                     matches!(
                         d.decl,
                         P::Longhand(
@@ -6072,7 +6096,7 @@ impl<'a> Resolver<'a, '_> {
             *cache
                 .entry(Arc::as_ptr(&b.block) as usize)
                 .or_insert_with(|| {
-                    b.block.declarations.iter().any(|d| {
+                    b.block.iter().any(|d| {
                         matches!(
                             d.decl,
                             crate::properties::PropertyDeclaration::Custom(..)

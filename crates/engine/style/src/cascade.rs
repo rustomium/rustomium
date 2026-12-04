@@ -255,11 +255,11 @@ fn for_each_declaration<'a>(
     mut f: impl FnMut(CascadeKey, &'a PropertyDeclaration),
 ) {
     for b in blocks.iter().rev() {
-        for d in b.block.declarations.iter().rev() {
+        b.block.for_each_rev(|d| {
             if d.important == b.important {
                 f(b.key, &d.decl);
             }
-        }
+        });
     }
 }
 
