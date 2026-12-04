@@ -75,6 +75,54 @@ impl InlineDeclaration {
         }
     }
 
+    /// Whether this declaration's text as [`serialize`] writes it (see
+    /// [`chunk`]) is plain (see [`crate::properties::plain`]), has no `;`
+    /// outside parentheses and brackets, closes those it opens, and starts
+    /// and ends with no white space. When every declaration of a list
+    /// does, their serialization splits into exactly them as
+    /// [`crate::properties::plain_chunks`] splits it (each chunk is
+    /// scanned from no open block and leaves none open, the `; `
+    /// separators add no forbidden byte nor `/*`, and each trimmed chunk
+    /// is the declaration's text): what [`split_into`] checks, in one pass
+    /// over the declaration and without allocating.
+    pub(crate) fn splits_alone(&self) -> bool {
+        let important: &[u8] = if self.important { b" !important" } else { b"" };
+        let parts: [&[u8]; 4] = [
+            self.name.as_bytes(),
+            b": ",
+            self.value.as_bytes(),
+            important,
+        ];
+        let first = parts.iter().find_map(|p| p.first());
+        let last = parts.iter().rev().find_map(|p| p.last());
+        if first.is_none_or(u8::is_ascii_whitespace) || last.is_none_or(u8::is_ascii_whitespace) {
+            return false;
+        }
+        // The open blocks (deeper ones are left to `split_into`).
+        let mut open = [0u8; 16];
+        let mut depth = 0;
+        let mut prev = 0u8;
+        for b in parts.into_iter().flatten().copied() {
+            match b {
+                b'"' | b'\'' | b'\\' | b'{' | b'}' | b'@' | b'<' | b'&' => return false,
+                b'*' if prev == b'/' => return false,
+                b'(' | b'[' => {
+                    if depth == open.len() {
+                        return false;
+                    }
+                    open[depth] = b;
+                    depth += 1;
+                }
+                b')' if depth > 0 && open[depth - 1] == b'(' => depth -= 1,
+                b']' if depth > 0 && open[depth - 1] == b'[' => depth -= 1,
+                b';' if depth == 0 => return false,
+                _ => {}
+            }
+            prev = b;
+        }
+        depth == 0
+    }
+
     /// Whether `c` (a trimmed declaration of a plain list) is this
     /// declaration as [`serialize`] writes it.
     fn is_chunk(&self, c: &str) -> bool {
@@ -158,7 +206,20 @@ impl InlineStyle {
     /// now).
     pub fn new(mut decls: Vec<InlineDeclaration>) -> Self {
         let text = serialize(&decls);
-        let source = if split_into(&text, &mut decls) {
+        // (Each declaration alone, without scanning the text again: see
+        // `InlineDeclaration::splits_alone`.)
+        let source = if decls.iter().all(InlineDeclaration::splits_alone) {
+            for d in &mut decls {
+                if d.parsed.is_none() {
+                    d.parsed = Some(crate::properties::parse_plain_chunk(&chunk(
+                        &d.name,
+                        &d.value,
+                        d.important,
+                    )));
+                }
+            }
+            Source::Parts
+        } else if split_into(&text, &mut decls) {
             Source::Parts
         } else {
             Source::Text
@@ -257,4 +318,104 @@ fn split_into(text: &str, decls: &mut [InlineDeclaration]) -> bool {
         }
     });
     same && at == decls.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whenever each declaration splits alone, the serialization splits
+    /// into the declarations ([`split_into`]) and the block is the
+    /// attribute's parse.
+    /// `Debug` of a block without source locations (those of kept tokens
+    /// are relative to the declaration).
+    fn unlocated(b: &DeclarationBlock) -> String {
+        let s = format!("{b:?}");
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find("SourceLocation {") {
+            out.push_str(&rest[..i]);
+            rest = &rest[i..];
+            rest = &rest[rest.find('}').map_or(rest.len(), |j| j + 1)..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn declarations_that_split_alone_split_the_text() {
+        let names = ["left", "transform", "--x", "margin", " top", "a/", "--y "];
+        let values = [
+            "1px",
+            "rotate(1deg) translate(1px, 2px)",
+            "calc(1px",
+            "a)b",
+            "[a",
+            "x]",
+            "x;y",
+            "url(a;b)",
+            "a/*b",
+            "a/ *b",
+            "\"q\"",
+            "a ",
+            " a",
+            "",
+            "f(a[b)c]",
+            "((((((((((((((((((x))))))))))))))))))",
+            "((((((((x))))))))",
+            "@x",
+            "a\\b",
+            "1px 2px",
+            "*/",
+            "/",
+            "é(1)",
+        ];
+        let mut alone = 0;
+        for n1 in names {
+            for v1 in values {
+                for (n2, v2) in [("left", "1px"), ("--x", "a(b"), ("top", "/")] {
+                    for (i1, i2) in [(false, false), (true, false), (false, true)] {
+                        let decls = vec![
+                            InlineDeclaration::new(n1.into(), v1.into(), i1),
+                            InlineDeclaration::new(n2.into(), v2.into(), i2),
+                        ];
+                        if !decls.iter().all(InlineDeclaration::splits_alone) {
+                            continue;
+                        }
+                        alone += 1;
+                        let text = serialize(&decls);
+                        let mut copy = decls.clone();
+                        assert!(split_into(&text, &mut copy), "{text:?}");
+                        let s = InlineStyle::new(decls);
+                        assert_eq!(s.source, Source::Parts, "{text:?}");
+                        let whole = DeclarationBlock::parse_declaration_list(&text);
+                        let block = s.block().expect("block");
+                        assert_eq!(unlocated(block), unlocated(&whole), "{text:?}");
+                    }
+                }
+            }
+        }
+        assert!(alone > 100, "{alone}");
+        // Those that do not: the text decides.
+        for (n, v) in [
+            ("left", "calc(1px"),
+            ("left", "x;y"),
+            ("left", "a "),
+            (" left", "1px"),
+            ("left", "a/*b"),
+            ("left", "((((((((((((((((((x))))))))))))))))))"),
+        ] {
+            assert!(
+                !InlineDeclaration::new(n.into(), v.into(), false).splits_alone(),
+                "{n}: {v}"
+            );
+        }
+        // (Deep but balanced: split by the text, as before.)
+        let s = InlineStyle::new(vec![InlineDeclaration::new(
+            "width".into(),
+            "calc((((((((((((((((((1px))))))))))))))))))".into(),
+            false,
+        )]);
+        assert_eq!(s.source, Source::Parts);
+    }
 }
