@@ -1,0 +1,493 @@
+//! The JSIR graph (design-jsir.md §3.1): basic blocks with parameters,
+//! instructions in order inside a block, one terminator per block, SSA
+//! values. Everything lives in flat vectors indexed by `u32` newtypes; the
+//! graph holds no pointer into the VM, so it is `Send`.
+
+use oxide_js_bytecode::code::BinOp;
+
+use super::state::FrameState;
+use super::types::{Rep, Type};
+
+macro_rules! id {
+    ($name:ident, $prefix:literal) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub(crate) struct $name(pub(crate) u32);
+
+        impl $name {
+            pub(crate) fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, concat!($prefix, "{}"), self.0)
+            }
+        }
+    };
+}
+
+id!(ValueId, "v");
+id!(BlockId, "b");
+id!(StateId, "s");
+
+/// A slot of the interpreter frame: a register or the accumulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Slot {
+    Reg(u32),
+    Acc,
+}
+
+/// Integer and floating-point arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+/// Int32 bitwise operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Bits {
+    And,
+    Or,
+    Xor,
+    Shl,
+    /// `>>`.
+    Sar,
+    /// `>>>` (the result's bits; its value is unsigned).
+    Shr,
+}
+
+/// A comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Cmp {
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl Cmp {
+    /// The comparison a relational or equality operator makes on Numbers.
+    pub(crate) fn of(op: BinOp) -> Option<Cmp> {
+        Some(match op {
+            BinOp::Lt => Cmp::Lt,
+            BinOp::Gt => Cmp::Gt,
+            BinOp::LtEq => Cmp::Le,
+            BinOp::GtEq => Cmp::Ge,
+            BinOp::Eq | BinOp::StrictEq => Cmp::Eq,
+            BinOp::NotEq | BinOp::StrictNotEq => Cmp::Ne,
+            _ => return None,
+        })
+    }
+}
+
+/// An operation (design-jsir.md §3.7; stage (a) has the operations opt1
+/// lowers natively, everything else is an [`Op::Insn`] bridge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Op {
+    /// Parameter `i` of the instruction's block.
+    Param(u32),
+    ConstInt32(i32),
+    /// A double, by its bits.
+    ConstFloat64(u64),
+    ConstBool(bool),
+    /// A raw value word (`undefined`, `null`, Booleans, the hole).
+    ConstWord(u64),
+    /// The word in a frame slot (tagged).
+    FrameLoad(Slot),
+    /// Stores its operand (any representation, boxed as it is stored)
+    /// into a frame slot. No result.
+    FrameStore(Slot),
+    BoxInt32,
+    BoxFloat64,
+    BoxBool,
+    /// A word known to be a Number with an int32 value (opt1's `I32`
+    /// type): its int32.
+    UnboxInt32,
+    /// A word known to be a Number: its `f64`.
+    UnboxNumber,
+    /// A word that may be anything: its `f64`, or a deopt.
+    CheckedUnboxNumber,
+    /// An `f64` that must be an int32 other than -0, or a deopt.
+    CheckedFloat64ToInt32,
+    Int32ToFloat64,
+    /// An `i32` read as unsigned.
+    Uint32ToFloat64,
+    /// ToInt32 of an `f64`.
+    TruncateFloat64ToInt32,
+    /// `Add`, `Sub`, `Mul` on int32s; a deopt on overflow and -0.
+    CheckedInt32Arith(Arith),
+    /// `%` on int32s; a deopt for a non-positive divisor or a -0 result.
+    CheckedInt32Rem,
+    Int32Bits(Bits),
+    Int32Not,
+    /// `x + delta` (`++` / `--`); a deopt on overflow.
+    CheckedInt32Step(i32),
+    /// `-x`; a deopt for 0 and the minimum.
+    CheckedInt32Neg,
+    Float64Arith(Arith),
+    Float64Neg,
+    Int32Compare(Cmp),
+    Float64Compare(Cmp),
+    BoolNot,
+    /// ToBoolean of the accumulator in the frame (`Tx::truthy_acc`).
+    TruthyAcc,
+    /// The truth of a Boolean word.
+    BoolWordTruth,
+    Int32Truth,
+    Float64Truth,
+    /// `Math.<op>` with the built-in proven by identity (opt1's inline
+    /// `Math` calls): register `callee` must hold the native function whose
+    /// behaviour is `f` (at offset `off` of its native data), else a deopt.
+    /// Operands: the arguments as `f64`s (one or two).
+    MathCall {
+        op: crate::opt::MathOp,
+        callee: u32,
+        f: usize,
+        off: usize,
+    },
+    /// `s.charCodeAt(i)` (`h_char_code_at`), `s` in register `this`:
+    /// the code unit, or a deopt (another callee, not a string, not an
+    /// index of it). Operand: the index as an `f64`.
+    CharCodeAt {
+        callee: u32,
+        this: u32,
+        f: usize,
+        off: usize,
+    },
+    /// `String.fromCharCode(c)` into `Vm::acc` (`h_from_char_code`), or a
+    /// deopt for another callee. Operand: the code as an `f64`. No result.
+    FromCharCode {
+        callee: u32,
+        f: usize,
+        off: usize,
+    },
+    /// `a.push(v)` (`h_array_push`), `a` and `v` in registers `this` and
+    /// `arg`: the new length, or a deopt (another callee, not a dense
+    /// Array append).
+    ArrayPush {
+        callee: u32,
+        this: u32,
+        arg: u32,
+        f: usize,
+        off: usize,
+    },
+    /// The `length` of the Array in register `.0` (an int32), or a deopt.
+    ArrayLength(u32),
+    /// The `length` of the primitive string in register `.0`, or a deopt.
+    StrLength(u32),
+    /// The own data property inline-cache site `ic` saw on the object in
+    /// register `reg` (its 1-4 shapes and slots as immediates), or a
+    /// deopt.
+    LoadNamedOwn {
+        reg: u32,
+        ic: u32,
+    },
+    /// Charges `n` instructions to the step budget.
+    Charge(u32),
+    /// The budget check of a loop back-edge to the header at `pc`
+    /// (`h_safepoint` when the budget is used up). Its state says what to
+    /// write back if the safepoint leaves compiled code.
+    Safepoint(u32),
+    /// The bridge: bytecode instruction `pc` run by the baseline's emitter,
+    /// its operands in the frame, its results read back with
+    /// [`Op::FrameLoad`]. Its state says what to write back if the
+    /// instruction leaves compiled code.
+    Insn(u32),
+}
+
+impl Op {
+    /// Whether the operation defines a value.
+    pub(crate) fn has_result(self) -> bool {
+        !matches!(
+            self,
+            Op::FrameStore(_)
+                | Op::Charge(_)
+                | Op::Safepoint(_)
+                | Op::Insn(_)
+                | Op::FromCharCode { .. }
+        )
+    }
+
+    /// Whether the operation may deoptimize (needs a [`FrameState`] whose
+    /// exit is a deopt).
+    pub(crate) fn deopts(self) -> bool {
+        matches!(
+            self,
+            Op::CheckedUnboxNumber
+                | Op::CheckedFloat64ToInt32
+                | Op::CheckedInt32Arith(_)
+                | Op::CheckedInt32Rem
+                | Op::CheckedInt32Step(_)
+                | Op::CheckedInt32Neg
+                | Op::MathCall { .. }
+                | Op::CharCodeAt { .. }
+                | Op::FromCharCode { .. }
+                | Op::ArrayPush { .. }
+                | Op::ArrayLength(_)
+                | Op::StrLength(_)
+                | Op::LoadNamedOwn { .. }
+        )
+    }
+
+    /// Whether the operation needs a state (a deopt, or an exit that
+    /// writes the frame back).
+    pub(crate) fn needs_state(self) -> bool {
+        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_))
+    }
+
+    /// The representations of the operands, if fixed (`None`: any, as for
+    /// [`Op::FrameStore`]).
+    pub(crate) fn operand_rep(self) -> Option<Rep> {
+        Some(match self {
+            Op::BoxInt32
+            | Op::Int32ToFloat64
+            | Op::Uint32ToFloat64
+            | Op::CheckedInt32Arith(_)
+            | Op::CheckedInt32Rem
+            | Op::Int32Bits(_)
+            | Op::Int32Not
+            | Op::CheckedInt32Step(_)
+            | Op::CheckedInt32Neg
+            | Op::Int32Compare(_)
+            | Op::Int32Truth => Rep::Int32,
+            Op::BoxFloat64
+            | Op::CheckedFloat64ToInt32
+            | Op::TruncateFloat64ToInt32
+            | Op::Float64Arith(_)
+            | Op::Float64Neg
+            | Op::Float64Compare(_)
+            | Op::Float64Truth
+            | Op::MathCall { .. }
+            | Op::CharCodeAt { .. }
+            | Op::FromCharCode { .. } => Rep::Float64,
+            Op::BoxBool | Op::BoolNot => Rep::Bool,
+            Op::UnboxInt32 | Op::UnboxNumber | Op::CheckedUnboxNumber | Op::BoolWordTruth => {
+                Rep::Tagged
+            }
+            _ => return None,
+        })
+    }
+
+    /// The number of operands (`None`: variable).
+    pub(crate) fn arity(self) -> Option<usize> {
+        Some(match self {
+            Op::Param(_)
+            | Op::ConstInt32(_)
+            | Op::ConstFloat64(_)
+            | Op::ConstBool(_)
+            | Op::ConstWord(_)
+            | Op::FrameLoad(_)
+            | Op::TruthyAcc
+            | Op::Charge(_)
+            | Op::Safepoint(_)
+            | Op::Insn(_)
+            | Op::ArrayPush { .. }
+            | Op::ArrayLength(_)
+            | Op::StrLength(_)
+            | Op::LoadNamedOwn { .. } => 0,
+            Op::MathCall { .. } => return None,
+            Op::CheckedInt32Arith(_)
+            | Op::CheckedInt32Rem
+            | Op::Int32Bits(_)
+            | Op::Float64Arith(_)
+            | Op::Int32Compare(_)
+            | Op::Float64Compare(_) => 2,
+            _ => 1,
+        })
+    }
+}
+
+/// One instruction; its id is the id of the value it defines.
+#[derive(Debug, Clone)]
+pub(crate) struct InstData {
+    pub(crate) op: Op,
+    pub(crate) args: Vec<ValueId>,
+    pub(crate) ty: Type,
+    pub(crate) rep: Rep,
+    pub(crate) state: Option<StateId>,
+    pub(crate) block: BlockId,
+    /// The bytecode instruction it belongs to.
+    pub(crate) pc: u32,
+}
+
+/// A control-flow edge with the arguments of the target's parameters.
+#[derive(Debug, Clone)]
+pub(crate) struct Edge {
+    pub(crate) to: BlockId,
+    pub(crate) args: Vec<ValueId>,
+}
+
+/// How a block ends.
+#[derive(Debug, Clone)]
+pub(crate) enum Term {
+    /// Not built yet (the verifier rejects it).
+    Unset,
+    Jump(Edge),
+    Branch {
+        cond: ValueId,
+        then: Edge,
+        else_: Edge,
+    },
+    /// The bridge for bytecode instruction `pc`, which has a jump target
+    /// or does not fall through: the baseline's emitter continues at
+    /// `next` (`None`: leaves compiled code at `pc + 1`) or at `target`
+    /// (`None`: leaves compiled code at the target). `state`: what to write
+    /// back when it leaves.
+    Bridge {
+        pc: u32,
+        next: Option<Edge>,
+        target: Option<Edge>,
+        state: StateId,
+    },
+    /// Returns from the frame (the result is in the accumulator).
+    Return {
+        pc: u32,
+    },
+}
+
+impl Term {
+    /// The edges of the terminator.
+    pub(crate) fn edges(&self) -> Vec<&Edge> {
+        match self {
+            Term::Unset | Term::Return { .. } => Vec::new(),
+            Term::Jump(e) => vec![e],
+            Term::Branch { then, else_, .. } => vec![then, else_],
+            Term::Bridge { next, target, .. } => next.iter().chain(target.iter()).collect(),
+        }
+    }
+}
+
+/// What a block is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockKind {
+    Normal,
+    /// Entered from the dispatch at pc 0.
+    Entry,
+    /// Entered from the dispatch at a loop header or handler target `pc`
+    /// (OSR and catch entries): loads and checks the registers the target
+    /// block takes as parameters.
+    PcEntry(u32),
+    /// A loop back-edge: the step budget check, then the jump to the
+    /// header.
+    BackEdge,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlockData {
+    pub(crate) kind: BlockKind,
+    /// The bytecode instruction it starts at.
+    pub(crate) pc: u32,
+    pub(crate) params: Vec<ValueId>,
+    pub(crate) insts: Vec<ValueId>,
+    pub(crate) term: Term,
+}
+
+/// A function in JSIR.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Graph {
+    pub(crate) blocks: Vec<BlockData>,
+    pub(crate) insts: Vec<InstData>,
+    pub(crate) states: Vec<FrameState>,
+    /// The entry blocks: pc 0 first, then the loop headers and handler
+    /// targets, by pc.
+    pub(crate) entries: Vec<(u32, BlockId)>,
+    /// The bytecode instruction count of the function.
+    pub(crate) num_insns: u32,
+}
+
+impl Graph {
+    pub(crate) fn add_block(&mut self, kind: BlockKind, pc: u32) -> BlockId {
+        let id = BlockId(self.blocks.len() as u32);
+        self.blocks.push(BlockData {
+            kind,
+            pc,
+            params: Vec::new(),
+            insts: Vec::new(),
+            term: Term::Unset,
+        });
+        id
+    }
+
+    pub(crate) fn block(&self, b: BlockId) -> &BlockData {
+        &self.blocks[b.index()]
+    }
+
+    pub(crate) fn block_mut(&mut self, b: BlockId) -> &mut BlockData {
+        &mut self.blocks[b.index()]
+    }
+
+    pub(crate) fn inst(&self, v: ValueId) -> &InstData {
+        &self.insts[v.index()]
+    }
+
+    /// Adds a parameter of representation `rep` and type `ty` to `b`.
+    pub(crate) fn add_param(&mut self, b: BlockId, rep: Rep, ty: Type) -> ValueId {
+        let i = self.block(b).params.len() as u32;
+        let pc = self.block(b).pc;
+        let v = ValueId(self.insts.len() as u32);
+        self.insts.push(InstData {
+            op: Op::Param(i),
+            args: Vec::new(),
+            ty,
+            rep,
+            state: None,
+            block: b,
+            pc,
+        });
+        self.block_mut(b).params.push(v);
+        v
+    }
+
+    /// Appends an instruction to `b`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push(
+        &mut self,
+        b: BlockId,
+        op: Op,
+        args: Vec<ValueId>,
+        rep: Rep,
+        ty: Type,
+        state: Option<StateId>,
+        pc: u32,
+    ) -> ValueId {
+        let v = ValueId(self.insts.len() as u32);
+        self.insts.push(InstData {
+            op,
+            args,
+            ty,
+            rep,
+            state,
+            block: b,
+            pc,
+        });
+        self.block_mut(b).insts.push(v);
+        v
+    }
+
+    pub(crate) fn add_state(&mut self, s: FrameState) -> StateId {
+        let id = StateId(self.states.len() as u32);
+        self.states.push(s);
+        id
+    }
+
+    pub(crate) fn state(&self, s: StateId) -> &FrameState {
+        &self.states[s.index()]
+    }
+
+    /// The successors of `b`.
+    pub(crate) fn succs(&self, b: BlockId) -> Vec<BlockId> {
+        self.block(b).term.edges().iter().map(|e| e.to).collect()
+    }
+
+    /// The instruction count (statistics).
+    pub(crate) fn size(&self) -> usize {
+        self.blocks.iter().map(|b| b.insts.len() + 1).sum()
+    }
+}

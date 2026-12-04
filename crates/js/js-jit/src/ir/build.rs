@@ -1,0 +1,1178 @@
+//! Building JSIR from bytecode (design-jsir.md §4.2), stage (a).
+//!
+//! One forward pass over the bytecode. The speculation decisions are opt1's
+//! (the [`Plan`] of `crate::opt::analyze`, with the same transfer
+//! functions), so stage (a) runs the same operations unboxed as opt1 does:
+//!
+//! * registers the plan unboxes are SSA values of representation `Int32` or
+//!   `Float64`; they are block parameters at joins and are written to the
+//!   frame only where compiled code may leave (frame states) or where an
+//!   instruction reads them from the frame (bridges);
+//! * every other register lives in its frame slot (its home slot, design
+//!   §6.2's stage (a) form): a write stores the word, a read loads it once
+//!   per block;
+//! * the accumulator is an SSA value of any representation within a block
+//!   and is in `Vm::acc` at joins when it is live there; a tagged
+//!   accumulator is always in `Vm::acc` too;
+//! * every instruction without a rule here becomes an [`Op::Insn`] bridge,
+//!   as opt1's generic instructions do.
+
+use std::collections::HashMap;
+
+use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
+use oxide_js_vm::value::{RawValue, raw_layout as L};
+
+use super::graph::{Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, Op, Slot, Term, ValueId};
+use super::state::{FrameState, Mode};
+use super::types::{Rep, Type};
+use crate::codegen::{ConstKind, Source};
+use crate::opt::{
+    self, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
+};
+
+/// A slot's value in the builder's environment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Val {
+    /// In the frame, not loaded in this block yet (tagged slots only).
+    Mem,
+    /// Not defined yet (unboxed registers before their first write).
+    Undef,
+    /// This SSA value; a tagged value is also in the frame slot.
+    V(ValueId),
+}
+
+#[derive(Debug, Clone)]
+struct Env {
+    regs: Vec<Val>,
+    acc: Val,
+}
+
+/// A number during the build: an `Int32` (`int`) or a `Float64` value.
+#[derive(Clone, Copy)]
+struct Num {
+    v: ValueId,
+    int: bool,
+}
+
+/// The right operand of a binary operator.
+#[derive(Clone, Copy)]
+enum Rhs {
+    Acc,
+    Reg(u32),
+    Imm(i32),
+}
+
+/// Why a function is not built (it is then compiled by opt1, see
+/// `ir::translate`).
+pub(crate) type Refusal = String;
+
+struct Builder<'a> {
+    src: &'a Source,
+    plan: &'a Plan,
+    g: Graph,
+    /// The block starting at each pc (and at the end), if reachable.
+    block_at: Vec<Option<BlockId>>,
+    /// Blocks with parameters: entry points and blocks with several
+    /// predecessors (their environment is rebuilt from the parameters).
+    joins: Vec<bool>,
+    /// The registers each join takes as parameters.
+    param_regs: Vec<Vec<u32>>,
+    /// The environment of the single predecessor of a non-join block.
+    incoming: Vec<Option<Env>>,
+    /// The step-budget charge at each leader (`codegen::run_lengths`).
+    runs: Vec<u32>,
+    cur: BlockId,
+    env: Env,
+    /// The instruction being built.
+    pc: usize,
+    /// Whether the current block has its terminator.
+    done: bool,
+    /// States made so far, by content.
+    states: HashMap<FrameState, super::graph::StateId>,
+}
+
+/// Builds the graph of `src` with opt1's `plan`.
+pub(crate) fn build(src: &Source, plan: &Plan) -> Result<Graph, Refusal> {
+    let n = src.insns.len();
+    if n == 0 || plan.entry.len() != n {
+        return Err("empty".into());
+    }
+    let insns = &src.insns;
+    // ------------------------------------------------- blocks, reachability
+    let mut start = vec![false; n + 1];
+    start[0] = true;
+    start[n] = true;
+    for (pc, insn) in insns.iter().enumerate() {
+        if plan.entry[pc] {
+            start[pc] = true;
+        }
+        if let Some(t) = crate::codegen::target(insn) {
+            if t as usize > n {
+                return Err("jump out of range".into());
+            }
+            start[t as usize] = true;
+            start[pc + 1] = true;
+        }
+        if !opt::falls_through(insn) {
+            start[pc + 1] = true;
+        }
+    }
+    let succs = |pc: usize| -> Vec<usize> {
+        let insn = &insns[pc];
+        let mut v = Vec::new();
+        if opt::falls_through(insn) {
+            v.push(pc + 1);
+        }
+        if let Some(t) = crate::codegen::target(insn) {
+            v.push(t as usize);
+        }
+        v
+    };
+    let mut reach = vec![false; n + 1];
+    let mut work: Vec<usize> = (0..n).filter(|&pc| plan.entry[pc]).collect();
+    for &pc in &work {
+        reach[pc] = true;
+    }
+    while let Some(pc) = work.pop() {
+        if pc >= n {
+            continue;
+        }
+        for s in succs(pc) {
+            if !reach[s] {
+                reach[s] = true;
+                work.push(s);
+            }
+        }
+    }
+    let mut preds = vec![0u32; n + 1];
+    for pc in (0..n).filter(|&pc| reach[pc]) {
+        for s in succs(pc) {
+            if start[s] {
+                preds[s] += 1;
+            }
+        }
+    }
+    let mut b = Builder {
+        src,
+        plan,
+        g: Graph {
+            num_insns: n as u32,
+            ..Graph::default()
+        },
+        block_at: vec![None; n + 1],
+        joins: vec![false; n + 1],
+        param_regs: vec![Vec::new(); n + 1],
+        incoming: vec![None; n + 1],
+        runs: crate::codegen::run_lengths(src),
+        cur: BlockId(0),
+        env: Env {
+            regs: Vec::new(),
+            acc: Val::Mem,
+        },
+        pc: 0,
+        done: true,
+        states: HashMap::new(),
+    };
+    let entry = b.g.add_block(BlockKind::Entry, 0);
+    for pc in 0..=n {
+        if !(start[pc] && reach[pc]) {
+            continue;
+        }
+        let blk = b.g.add_block(BlockKind::Normal, pc as u32);
+        b.block_at[pc] = Some(blk);
+        let join = plan.entry.get(pc).copied().unwrap_or(false) || preds[pc] != 1;
+        b.joins[pc] = join;
+        if join && pc < n {
+            let regs: Vec<u32> = (0..plan.rep.len() as u32)
+                .filter(|&r| plan.unboxed(r) && plan.mustdef[pc].has(r))
+                .collect();
+            for &r in &regs {
+                let rep = b.reg_rep(r);
+                b.g.add_param(blk, rep, rep_type(rep));
+            }
+            b.param_regs[pc] = regs;
+        }
+    }
+    let first = b.block_at[0].ok_or("pc 0 unreachable")?;
+    b.g.block_mut(entry).term = Term::Jump(Edge {
+        to: first,
+        args: Vec::new(),
+    });
+    b.g.entries.push((0, entry));
+
+    // ----------------------------------------------------------- body
+    for pc in 0..=n {
+        if let Some(blk) = b.block_at[pc] {
+            if !b.done {
+                // Fall through into the block.
+                b.pc = pc.saturating_sub(1);
+                let e = b.edge(pc)?;
+                b.terminate(Term::Jump(e));
+            }
+            b.enter(blk, pc)?;
+        } else if b.done {
+            // Unreachable instructions.
+            continue;
+        }
+        b.pc = pc;
+        if pc == n {
+            // Past the last instruction: `return undefined`.
+            let u = b.word(L::UNDEFINED);
+            b.store(Slot::Acc, u);
+            b.terminate(Term::Return { pc: n as u32 });
+            continue;
+        }
+        if b.runs[pc] > 0 {
+            b.push(Op::Charge(b.runs[pc]), Vec::new(), Rep::Tagged, Type::BOT);
+        }
+        b.insn(pc)?;
+        if !b.done && b.block_at[pc + 1].is_none() && start[pc + 1] {
+            return Err(format!(
+                "fall-through into an unreachable block at {}",
+                pc + 1
+            ));
+        }
+    }
+
+    // ------------------------------------------- loop and handler entries
+    for pc in 1..n {
+        if !plan.entry[pc] {
+            continue;
+        }
+        let Some(target) = b.block_at[pc] else {
+            continue;
+        };
+        let blk = b.g.add_block(BlockKind::PcEntry(pc as u32), pc as u32);
+        b.cur = blk;
+        b.pc = pc;
+        b.done = false;
+        let mut args = Vec::new();
+        for r in b.param_regs[pc].clone() {
+            let rep = b.reg_rep(r);
+            let v = if plan.entry_loads[pc].contains(&r) {
+                // A failed check leaves the frame as it is: the
+                // interpreter runs from the entry pc.
+                let st = b.g.add_state(FrameState {
+                    pc: pc as u32,
+                    mode: Mode::Before,
+                    reason: REASON_ENTRY | r,
+                    acc: None,
+                    regs: Vec::new(),
+                });
+                let w = b.push(
+                    Op::FrameLoad(Slot::Reg(r)),
+                    Vec::new(),
+                    Rep::Tagged,
+                    Type::ANY,
+                );
+                let f = b.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st);
+                if rep == Rep::Int32 {
+                    b.push_state(Op::CheckedFloat64ToInt32, vec![f], Rep::Int32, st)
+                } else {
+                    f
+                }
+            } else {
+                // Not live here: any value of the representation.
+                b.dummy(rep)
+            };
+            args.push(v);
+        }
+        b.terminate(Term::Jump(Edge { to: target, args }));
+        b.g.entries.push((pc as u32, blk));
+    }
+    Ok(b.g)
+}
+
+fn rep_type(rep: Rep) -> Type {
+    match rep {
+        Rep::Int32 => Type::INT32,
+        Rep::Float64 => Type::NUMBER,
+        Rep::Bool => Type::BOOL,
+        Rep::Tagged => Type::ANY,
+    }
+}
+
+impl Builder<'_> {
+    fn reg_rep(&self, r: u32) -> Rep {
+        match self.plan.rep[r as usize] {
+            PRep::I32 => Rep::Int32,
+            PRep::F64 => Rep::Float64,
+            PRep::Boxed => Rep::Tagged,
+        }
+    }
+
+    fn unboxed(&self, r: u32) -> bool {
+        self.plan.unboxed(r)
+    }
+
+    /// Starts building block `blk` at `pc`.
+    fn enter(&mut self, blk: BlockId, pc: usize) -> Result<(), Refusal> {
+        self.cur = blk;
+        self.done = false;
+        let nr = self.plan.rep.len();
+        if self.joins[pc] {
+            let mut regs: Vec<Val> = (0..nr as u32)
+                .map(|r| {
+                    if self.unboxed(r) {
+                        Val::Undef
+                    } else {
+                        Val::Mem
+                    }
+                })
+                .collect();
+            let params = self.g.block(blk).params.clone();
+            for (&r, v) in self.param_regs[pc].iter().zip(params) {
+                regs[r as usize] = Val::V(v);
+            }
+            self.env = Env {
+                regs,
+                acc: Val::Mem,
+            };
+        } else {
+            self.env = self.incoming[pc]
+                .take()
+                .ok_or_else(|| format!("no predecessor environment at {pc}"))?;
+        }
+        Ok(())
+    }
+
+    fn rep(&self, v: ValueId) -> Rep {
+        self.g.inst(v).rep
+    }
+
+    fn push(&mut self, op: Op, args: Vec<ValueId>, rep: Rep, ty: Type) -> ValueId {
+        debug_assert!(!self.done, "instruction after the terminator");
+        self.g
+            .push(self.cur, op, args, rep, ty, None, self.pc as u32)
+    }
+
+    fn push_state(
+        &mut self,
+        op: Op,
+        args: Vec<ValueId>,
+        rep: Rep,
+        st: super::graph::StateId,
+    ) -> ValueId {
+        self.g.push(
+            self.cur,
+            op,
+            args,
+            rep,
+            rep_type(rep),
+            Some(st),
+            self.pc as u32,
+        )
+    }
+
+    fn terminate(&mut self, t: Term) {
+        self.g.block_mut(self.cur).term = t;
+        self.done = true;
+    }
+
+    fn word(&mut self, w: u64) -> ValueId {
+        let ty = match w {
+            L::UNDEFINED => Type::UNDEFINED,
+            L::NULL => Type::NULL,
+            L::EMPTY => Type::HOLE,
+            L::TRUE | L::FALSE => Type::BOOL,
+            _ => Type::ANY,
+        };
+        self.push(Op::ConstWord(w), Vec::new(), Rep::Tagged, ty)
+    }
+
+    fn c_i32(&mut self, i: i32) -> ValueId {
+        self.push(Op::ConstInt32(i), Vec::new(), Rep::Int32, Type::INT32)
+    }
+
+    fn c_f64(&mut self, x: f64) -> ValueId {
+        self.push(
+            Op::ConstFloat64(x.to_bits()),
+            Vec::new(),
+            Rep::Float64,
+            Type::NUMBER,
+        )
+    }
+
+    /// Some value of representation `rep` (for registers that are not live).
+    fn dummy(&mut self, rep: Rep) -> ValueId {
+        match rep {
+            Rep::Int32 => self.c_i32(0),
+            Rep::Float64 => self.c_f64(0.0),
+            Rep::Bool => self.push(Op::ConstBool(false), Vec::new(), Rep::Bool, Type::BOOL),
+            Rep::Tagged => self.word(L::UNDEFINED),
+        }
+    }
+
+    fn store(&mut self, slot: Slot, v: ValueId) {
+        self.push(Op::FrameStore(slot), vec![v], Rep::Tagged, Type::BOT);
+    }
+
+    /// The tagged value of `v` (boxed if it is not tagged).
+    fn boxed(&mut self, v: ValueId) -> ValueId {
+        let (op, ty) = match self.rep(v) {
+            Rep::Tagged => return v,
+            Rep::Int32 => (Op::BoxInt32, Type::INT32),
+            Rep::Float64 => (Op::BoxFloat64, Type::NUMBER),
+            Rep::Bool => (Op::BoxBool, Type::BOOL),
+        };
+        self.push(op, vec![v], Rep::Tagged, ty)
+    }
+
+    /// The value of unboxed register `r` (a placeholder before it is
+    /// defined: it is then neither live nor read).
+    fn reg_value(&mut self, r: u32) -> ValueId {
+        match self.env.regs[r as usize] {
+            Val::V(v) => v,
+            _ => {
+                let rep = self.reg_rep(r);
+                self.dummy(rep)
+            }
+        }
+    }
+
+    /// The word of tagged register `r`.
+    fn tagged_reg(&mut self, r: u32) -> ValueId {
+        match self.env.regs[r as usize] {
+            Val::V(v) if self.rep(v) == Rep::Tagged => v,
+            _ => {
+                let ty = Type::from_opt(self.plan.reg_ty(r));
+                let v = self.push(Op::FrameLoad(Slot::Reg(r)), Vec::new(), Rep::Tagged, ty);
+                self.env.regs[r as usize] = Val::V(v);
+                v
+            }
+        }
+    }
+
+    /// The accumulator's word (moved to `Vm::acc` if it is unboxed).
+    fn tagged_acc(&mut self) -> ValueId {
+        self.materialize_acc();
+        match self.env.acc {
+            Val::V(v) => v,
+            _ => {
+                let ty = Type::from_opt(self.plan.acc_in[self.pc]);
+                let v = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, ty);
+                self.env.acc = Val::V(v);
+                v
+            }
+        }
+    }
+
+    /// Moves an unboxed accumulator to `Vm::acc`.
+    fn materialize_acc(&mut self) {
+        if let Val::V(v) = self.env.acc
+            && self.rep(v) != Rep::Tagged
+        {
+            let b = self.boxed(v);
+            self.store(Slot::Acc, b);
+            self.env.acc = Val::V(b);
+        }
+    }
+
+    /// Sets the accumulator to a tagged value that is not in `Vm::acc`.
+    fn set_acc_word(&mut self, v: ValueId) {
+        self.store(Slot::Acc, v);
+        self.env.acc = Val::V(v);
+    }
+
+    /// The state for leaving compiled code at the current instruction:
+    /// the unboxed registers defined there and an unboxed accumulator
+    /// (`acc`: whether to include it).
+    fn state(&mut self, mode: Mode, reason: u32, acc: bool) -> super::graph::StateId {
+        let pc = self.pc;
+        let regs: Vec<u32> = self.plan.exit_regs(pc);
+        let regs = regs.into_iter().map(|r| (r, self.reg_value(r))).collect();
+        let acc = match self.env.acc {
+            Val::V(v) if acc && self.rep(v) != Rep::Tagged => Some(v),
+            _ => None,
+        };
+        let s = FrameState {
+            pc: pc as u32,
+            mode,
+            reason,
+            acc,
+            regs,
+        };
+        if let Some(&id) = self.states.get(&s) {
+            return id;
+        }
+        let id = self.g.add_state(s.clone());
+        self.states.insert(s, id);
+        id
+    }
+
+    /// The deopt state of the current instruction (it runs again).
+    fn deopt_state(&mut self) -> super::graph::StateId {
+        let pc = self.pc as u32;
+        self.state(Mode::Before, pc, true)
+    }
+
+    // ------------------------------------------------------------ edges
+
+    /// The edge from the current block to the block at `t` (`self.pc`
+    /// branches there): the accumulator goes to `Vm::acc` for a join where
+    /// it is live; a join takes the unboxed registers as arguments; a
+    /// back-edge goes through a block with the budget check.
+    fn edge(&mut self, t: usize) -> Result<Edge, Refusal> {
+        let to = self.block_at[t].ok_or_else(|| format!("edge to unreachable {t}"))?;
+        if !self.joins[t] {
+            if self.incoming[t].is_some() {
+                return Err(format!("second edge into {t}"));
+            }
+            self.incoming[t] = Some(self.env.clone());
+            return Ok(Edge {
+                to,
+                args: Vec::new(),
+            });
+        }
+        if self.plan.acc_live.get(t).copied().unwrap_or(false) {
+            self.materialize_acc();
+        }
+        let args: Vec<ValueId> = self.param_regs[t]
+            .clone()
+            .into_iter()
+            .map(|r| self.reg_value(r))
+            .collect();
+        if t > self.pc {
+            return Ok(Edge { to, args });
+        }
+        // A back-edge: the safepoint check in a block of its own (it
+        // writes the unboxed registers back if it leaves).
+        let st = self.state(Mode::After, self.pc as u32, false);
+        let from = self.cur;
+        let done = self.done;
+        let blk = self.g.add_block(BlockKind::BackEdge, self.pc as u32);
+        self.cur = blk;
+        self.done = false;
+        self.push_state(Op::Safepoint(t as u32), Vec::new(), Rep::Tagged, st);
+        self.terminate(Term::Jump(Edge { to, args }));
+        self.cur = from;
+        self.done = done;
+        Ok(Edge {
+            to: blk,
+            args: Vec::new(),
+        })
+    }
+
+    fn branch(&mut self, cond: ValueId, yes: usize, no: usize) -> Result<(), Refusal> {
+        let then = self.edge(yes)?;
+        let else_ = self.edge(no)?;
+        self.terminate(Term::Branch { cond, then, else_ });
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- numbers
+
+    /// The word `v` (of opt1 type `ty`) as a number; a deopt unless `ty`
+    /// is a number type.
+    fn word_num(&mut self, v: ValueId, ty: Ty) -> Num {
+        if ty == Ty::I32 {
+            let i = self.push(Op::UnboxInt32, vec![v], Rep::Int32, Type::INT32);
+            return Num { v: i, int: true };
+        }
+        let f = if ty.is_num() {
+            self.push(Op::UnboxNumber, vec![v], Rep::Float64, Type::NUMBER)
+        } else {
+            let st = self.deopt_state();
+            self.push_state(Op::CheckedUnboxNumber, vec![v], Rep::Float64, st)
+        };
+        Num { v: f, int: false }
+    }
+
+    /// The accumulator as a number (before the current instruction).
+    fn acc_num(&mut self) -> Num {
+        if let Val::V(v) = self.env.acc {
+            match self.rep(v) {
+                Rep::Int32 => return Num { v, int: true },
+                Rep::Float64 => return Num { v, int: false },
+                _ => {}
+            }
+        }
+        let w = self.tagged_acc();
+        let ty = self.plan.acc_in[self.pc];
+        self.word_num(w, ty)
+    }
+
+    /// Register `r` as a number.
+    fn reg_num(&mut self, r: u32) -> Num {
+        if self.unboxed(r) {
+            let v = self.reg_value(r);
+            return Num {
+                v,
+                int: self.rep(v) == Rep::Int32,
+            };
+        }
+        let w = self.tagged_reg(r);
+        let ty = self.plan.reg_ty(r);
+        self.word_num(w, ty)
+    }
+
+    fn num_f64(&mut self, n: Num) -> ValueId {
+        if n.int {
+            self.push(Op::Int32ToFloat64, vec![n.v], Rep::Float64, Type::NUMBER)
+        } else {
+            n.v
+        }
+    }
+
+    /// ToInt32.
+    fn num_int32(&mut self, n: Num) -> ValueId {
+        if n.int {
+            n.v
+        } else {
+            self.push(
+                Op::TruncateFloat64ToInt32,
+                vec![n.v],
+                Rep::Int32,
+                Type::INT32,
+            )
+        }
+    }
+
+    /// Number `n` in unboxed register `r`'s representation.
+    fn num_rep(&mut self, n: Num, r: u32) -> Result<ValueId, Refusal> {
+        match self.reg_rep(r) {
+            Rep::Int32 if n.int => Ok(n.v),
+            Rep::Int32 => Err(format!("an f64 for i32 register r{r} at {}", self.pc)),
+            _ => Ok(self.num_f64(n)),
+        }
+    }
+
+    fn set_acc(&mut self, v: ValueId) {
+        self.env.acc = Val::V(v);
+    }
+
+    /// The accumulator's truth if it is known to be a Boolean or a Number
+    /// (else ToBoolean of `Vm::acc`).
+    fn acc_truth(&mut self) -> ValueId {
+        if let Val::V(v) = self.env.acc {
+            match self.rep(v) {
+                Rep::Bool => return v,
+                Rep::Int32 => return self.push(Op::Int32Truth, vec![v], Rep::Bool, Type::BOOL),
+                Rep::Float64 => {
+                    return self.push(Op::Float64Truth, vec![v], Rep::Bool, Type::BOOL);
+                }
+                Rep::Tagged => {}
+            }
+        }
+        match self.plan.acc_in[self.pc] {
+            Ty::Bool => {
+                let w = self.tagged_acc();
+                self.push(Op::BoolWordTruth, vec![w], Rep::Bool, Type::BOOL)
+            }
+            Ty::I32 | Ty::F64 => {
+                let w = self.tagged_acc();
+                let f = self.push(Op::UnboxNumber, vec![w], Rep::Float64, Type::NUMBER);
+                self.push(Op::Float64Truth, vec![f], Rep::Bool, Type::BOOL)
+            }
+            _ => self.push(Op::TruthyAcc, Vec::new(), Rep::Bool, Type::BOOL),
+        }
+    }
+
+    // ------------------------------------------------------ instructions
+
+    fn insn(&mut self, pc: usize) -> Result<(), Refusal> {
+        let insn = self.src.insns[pc];
+        match insn {
+            Insn::LdaInt(i) => {
+                let v = self.c_i32(i);
+                self.set_acc(v);
+            }
+            Insn::LdaConst(c) => match self.src.consts.get(c as usize) {
+                Some(&ConstKind::Number(x)) => {
+                    let v = if number_ty(x) == Ty::I32 {
+                        self.c_i32(x as i32)
+                    } else {
+                        self.c_f64(x)
+                    };
+                    self.set_acc(v);
+                }
+                _ => self.bridge(pc)?,
+            },
+            Insn::LdaUndefined | Insn::LdaNull | Insn::LdaHole | Insn::LdaTrue | Insn::LdaFalse => {
+                let w = match insn {
+                    Insn::LdaUndefined => L::UNDEFINED,
+                    Insn::LdaNull => L::NULL,
+                    Insn::LdaHole => L::EMPTY,
+                    Insn::LdaTrue => RawValue::Bool(true).bits(),
+                    _ => RawValue::Bool(false).bits(),
+                };
+                let v = self.word(w);
+                self.set_acc_word(v);
+            }
+            Insn::Ldar(r) => {
+                if self.unboxed(r) {
+                    let v = self.reg_value(r);
+                    self.set_acc(v);
+                } else {
+                    let v = self.tagged_reg(r);
+                    self.set_acc_word(v);
+                }
+            }
+            Insn::Star(r) => {
+                if self.unboxed(r) {
+                    let n = self.acc_num();
+                    let v = self.num_rep(n, r)?;
+                    self.env.regs[r as usize] = Val::V(v);
+                } else {
+                    let v = match self.env.acc {
+                        Val::V(v) if self.rep(v) != Rep::Tagged => self.boxed(v),
+                        _ => self.tagged_acc(),
+                    };
+                    self.store(Slot::Reg(r), v);
+                    self.env.regs[r as usize] = Val::V(v);
+                }
+            }
+            Insn::Mov { src, dst } => {
+                if self.unboxed(dst) {
+                    let n = self.reg_num(src);
+                    let v = self.num_rep(n, dst)?;
+                    self.env.regs[dst as usize] = Val::V(v);
+                } else {
+                    let v = if self.unboxed(src) {
+                        let v = self.reg_value(src);
+                        self.boxed(v)
+                    } else {
+                        self.tagged_reg(src)
+                    };
+                    self.store(Slot::Reg(dst), v);
+                    self.env.regs[dst as usize] = Val::V(v);
+                }
+            }
+            Insn::Binary { op, lhs } => self.binary(pc, op, lhs, Rhs::Acc)?,
+            Insn::BinaryReg { op, lhs, rhs } => self.binary(pc, op, lhs, Rhs::Reg(rhs))?,
+            Insn::BinaryInt { op, lhs, imm } => self.binary(pc, op, lhs, Rhs::Imm(imm))?,
+            Insn::Unary(op) => self.unary(pc, op)?,
+            Insn::Jump(t) => {
+                let e = self.edge(t as usize)?;
+                self.terminate(Term::Jump(e));
+            }
+            Insn::JumpIfTrue(t) | Insn::JumpIfFalse(t) => {
+                let c = self.acc_truth();
+                if matches!(insn, Insn::JumpIfTrue(_)) {
+                    self.branch(c, t as usize, pc + 1)?;
+                } else {
+                    self.branch(c, pc + 1, t as usize)?;
+                }
+            }
+            Insn::JumpIfIntEq { reg, value, target } if self.unboxed(reg) => {
+                let n = self.reg_num(reg);
+                let c = if n.int {
+                    let k = self.c_i32(value);
+                    self.push(
+                        Op::Int32Compare(Cmp::Eq),
+                        vec![n.v, k],
+                        Rep::Bool,
+                        Type::BOOL,
+                    )
+                } else {
+                    let k = self.c_f64(f64::from(value));
+                    self.push(
+                        Op::Float64Compare(Cmp::Eq),
+                        vec![n.v, k],
+                        Rep::Bool,
+                        Type::BOOL,
+                    )
+                };
+                self.branch(c, target as usize, pc + 1)?;
+            }
+            Insn::Return => {
+                self.materialize_acc();
+                self.terminate(Term::Return { pc: pc as u32 });
+            }
+            Insn::Call {
+                callee, args, argc, ..
+            } if self.math_ok(pc, callee, args, argc) => {
+                let Some((op, f, off)) = self.plan.math[pc] else {
+                    unreachable!("checked by math_ok")
+                };
+                let st = self.deopt_state();
+                let mut xs = Vec::new();
+                for a in args..args + argc {
+                    let n = self.reg_num(a);
+                    xs.push(self.num_f64(n));
+                }
+                let op = Op::MathCall { op, callee, f, off };
+                let v = self.push_state(op, xs, Rep::Float64, st);
+                self.set_acc(v);
+            }
+            Insn::Call {
+                callee, this, args, ..
+            } if self.strcall_ok(pc, callee, this, args) => {
+                let Some((op, f, off)) = self.plan.strcall[pc] else {
+                    unreachable!("checked by strcall_ok")
+                };
+                let st = self.deopt_state();
+                match op {
+                    opt::StrOp::ArrayPush => {
+                        // The value is stored boxed: from the frame.
+                        if let Val::V(v) = self.env.regs[args as usize]
+                            && self.unboxed(args)
+                        {
+                            let b = self.boxed(v);
+                            self.store(Slot::Reg(args), b);
+                        }
+                        let op = Op::ArrayPush {
+                            callee,
+                            this,
+                            arg: args,
+                            f,
+                            off,
+                        };
+                        let v = self.push_state(op, Vec::new(), Rep::Int32, st);
+                        self.set_acc(v);
+                    }
+                    opt::StrOp::CharCodeAt => {
+                        let n = self.reg_num(args);
+                        let x = self.num_f64(n);
+                        let op = Op::CharCodeAt {
+                            callee,
+                            this,
+                            f,
+                            off,
+                        };
+                        let v = self.push_state(op, vec![x], Rep::Int32, st);
+                        self.set_acc(v);
+                    }
+                    opt::StrOp::FromCharCode => {
+                        let n = self.reg_num(args);
+                        let x = self.num_f64(n);
+                        let op = Op::FromCharCode { callee, f, off };
+                        self.push_state(op, vec![x], Rep::Tagged, st);
+                        // The accumulator is overwritten in `Vm::acc`.
+                        self.env.acc = Val::Mem;
+                    }
+                }
+            }
+            Insn::GetNamed { obj, .. } if self.plan.str_length[pc] && !self.unboxed(obj) => {
+                let st = self.deopt_state();
+                let v = self.push_state(Op::StrLength(obj), Vec::new(), Rep::Int32, st);
+                self.set_acc(v);
+            }
+            Insn::GetNamed { obj, .. } if self.plan.array_length[pc] && !self.unboxed(obj) => {
+                let st = self.deopt_state();
+                let v = self.push_state(Op::ArrayLength(obj), Vec::new(), Rep::Int32, st);
+                self.set_acc(v);
+            }
+            Insn::GetNamed { obj, ic, .. }
+                if (self.plan.named_num[pc] || self.plan.named_obj[pc])
+                    && !self.unboxed(obj)
+                    && self.src.ic_addr(ic).is_some() =>
+            {
+                let st = self.deopt_state();
+                let w = self.push_state(
+                    Op::LoadNamedOwn { reg: obj, ic },
+                    Vec::new(),
+                    Rep::Tagged,
+                    st,
+                );
+                if self.plan.named_num[pc] {
+                    let f = self.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st);
+                    self.set_acc(f);
+                } else {
+                    self.set_acc_word(w);
+                }
+            }
+            _ => self.bridge(pc)?,
+        }
+        Ok(())
+    }
+
+    /// Whether the `Call` at `pc` runs a `Math` built-in inline (opt1's
+    /// rule: the plan found the built-in, the arguments are Numbers or may
+    /// be speculated to be).
+    fn math_ok(&self, pc: usize, callee: u32, args: u32, argc: u32) -> bool {
+        let p = self.plan;
+        p.math[pc].is_some()
+            && !self.unboxed(callee)
+            && (args..args + argc)
+                .all(|r| p.reg_ty(r).is_num() || (p.spec[pc] && p.reg_ty(r) == Ty::Any))
+    }
+
+    /// Whether the `Call` at `pc` runs a string built-in (or `push`)
+    /// through its direct helper (opt1's rule).
+    fn strcall_ok(&self, pc: usize, callee: u32, this: u32, arg: u32) -> bool {
+        let p = self.plan;
+        let Some((op, ..)) = p.strcall[pc] else {
+            return false;
+        };
+        let t = p.reg_ty(arg);
+        !self.unboxed(callee)
+            && !self.unboxed(this)
+            && (op == opt::StrOp::ArrayPush || t.is_num() || (p.spec[pc] && t == Ty::Any))
+    }
+
+    /// The bridge for instruction `pc` (opt1's generic instruction): the
+    /// accumulator and the unboxed registers it reads go to the frame
+    /// (every unboxed register in a handler's range), the baseline's
+    /// emitter runs, its results are read back from the frame.
+    fn bridge(&mut self, pc: usize) -> Result<(), Refusal> {
+        let insn = self.src.insns[pc];
+        self.materialize_acc();
+        let regs = if self.plan.covered[pc] {
+            self.plan.exit_regs(pc)
+        } else {
+            self.plan.reads[pc].clone()
+        };
+        for r in regs {
+            if let Val::V(v) = self.env.regs[r as usize] {
+                let b = self.boxed(v);
+                self.store(Slot::Reg(r), b);
+            }
+        }
+        let st = self.state(Mode::After, pc as u32, false);
+        // The instruction's results are in the frame.
+        self.env.acc = Val::Mem;
+        let mut wr = Vec::new();
+        opt::writes(&insn, &mut wr);
+        for w in wr {
+            if let Some(v) = self.env.regs.get_mut(w as usize) {
+                *v = Val::Mem;
+            }
+        }
+        let target = crate::codegen::target(&insn);
+        if target.is_none() && opt::falls_through(&insn) {
+            self.g.push(
+                self.cur,
+                Op::Insn(pc as u32),
+                Vec::new(),
+                Rep::Tagged,
+                Type::BOT,
+                Some(st),
+                pc as u32,
+            );
+            if let Some(ty) = self.native_result(pc) {
+                // The plan's type of the result holds only where opt1's
+                // own lowering guards it: check it (a failure leaves after
+                // the instruction, and the next compilation does not
+                // speculate there).
+                let st = self.state(Mode::After, pc as u32, false);
+                let w = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
+                let f = self.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st);
+                let v = if ty == Ty::I32 {
+                    self.push_state(Op::CheckedFloat64ToInt32, vec![f], Rep::Int32, st)
+                } else {
+                    f
+                };
+                self.set_acc(v);
+            }
+            return Ok(());
+        }
+        let next = if opt::falls_through(&insn) {
+            Some(self.edge(pc + 1)?)
+        } else {
+            None
+        };
+        let target = match target {
+            Some(t) => Some(self.edge(t as usize)?),
+            None => None,
+        };
+        self.terminate(Term::Bridge {
+            pc: pc as u32,
+            next,
+            target,
+            state: st,
+        });
+        Ok(())
+    }
+
+    /// The result type opt1's plan gives instruction `pc` because opt1
+    /// lowers it natively with guards (typed-array loads, `Array.length`,
+    /// `Math` calls, string built-ins, string `length`, field loads
+    /// speculated to be Numbers); the same cases as the plan's accumulator
+    /// transfer (`opt::analyze`, `acc_out`). A bridge of the instruction
+    /// must establish the type.
+    fn native_result(&self, pc: usize) -> Option<Ty> {
+        let p = self.plan;
+        let ok = |r: u32| p.reg_ty(r).is_num() || (p.spec[pc] && p.reg_ty(r) == Ty::Any);
+        match self.src.insns[pc] {
+            Insn::GetNamed { .. } if p.named_num[pc] => Some(Ty::F64),
+            Insn::GetNamed { .. } if p.str_length[pc] || p.array_length[pc] => Some(Ty::I32),
+            Insn::GetKeyed { .. } if p.typed[pc] && p.acc_in[pc].is_num() => {
+                Some(if p.typed_int[pc] { Ty::I32 } else { Ty::F64 })
+            }
+            Insn::Call { args, argc, .. }
+                if p.math[pc].is_some() && (args..args + argc).all(ok) =>
+            {
+                Some(Ty::F64)
+            }
+            Insn::Call { args, .. } => match p.strcall[pc] {
+                Some((opt::StrOp::ArrayPush, ..)) => Some(Ty::I32),
+                Some((opt::StrOp::CharCodeAt, ..)) if ok(args) => Some(Ty::I32),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) -> Result<(), Refusal> {
+        let plan = self.plan;
+        let tl = plan.reg_ty(lhs);
+        let tr = match rhs {
+            Rhs::Acc => plan.acc_in[pc],
+            Rhs::Reg(r) => plan.reg_ty(r),
+            Rhs::Imm(_) => Ty::I32,
+        };
+        let OpKind::Native(res) = binary_kind(op, tl, tr, plan.spec[pc], plan.failed[pc]) else {
+            return self.bridge(pc);
+        };
+        // Operands first: their checks deoptimize before the instruction.
+        let x = self.reg_num(lhs);
+        let y = match rhs {
+            Rhs::Acc => self.acc_num(),
+            Rhs::Reg(r) => self.reg_num(r),
+            Rhs::Imm(i) => Num {
+                v: self.c_i32(i),
+                int: true,
+            },
+        };
+        if let Some(cmp) = Cmp::of(op) {
+            let c = if x.int && y.int {
+                self.push(Op::Int32Compare(cmp), vec![x.v, y.v], Rep::Bool, Type::BOOL)
+            } else {
+                let a = self.num_f64(x);
+                let b = self.num_f64(y);
+                self.push(Op::Float64Compare(cmp), vec![a, b], Rep::Bool, Type::BOOL)
+            };
+            self.set_acc(c);
+            return Ok(());
+        }
+        let r = match (op, res) {
+            (BinOp::Add | BinOp::Sub | BinOp::Mul, Ty::I32) => {
+                if !(x.int && y.int) {
+                    return Err(format!("int32 {op:?} on a double at {pc}"));
+                }
+                let a = match op {
+                    BinOp::Add => Arith::Add,
+                    BinOp::Sub => Arith::Sub,
+                    _ => Arith::Mul,
+                };
+                let st = self.deopt_state();
+                self.push_state(Op::CheckedInt32Arith(a), vec![x.v, y.v], Rep::Int32, st)
+            }
+            (BinOp::Rem, Ty::I32) => {
+                if !(x.int && y.int) {
+                    return Err(format!("int32 % on a double at {pc}"));
+                }
+                let st = self.deopt_state();
+                self.push_state(Op::CheckedInt32Rem, vec![x.v, y.v], Rep::Int32, st)
+            }
+            (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, _) => {
+                let a = self.num_f64(x);
+                let b = self.num_f64(y);
+                let k = match op {
+                    BinOp::Add => Arith::Add,
+                    BinOp::Sub => Arith::Sub,
+                    BinOp::Mul => Arith::Mul,
+                    BinOp::Div => Arith::Div,
+                    _ => Arith::Rem,
+                };
+                self.push(Op::Float64Arith(k), vec![a, b], Rep::Float64, Type::NUMBER)
+            }
+            _ => {
+                let a = self.num_int32(x);
+                let b = self.num_int32(y);
+                let k = match op {
+                    BinOp::BitAnd => Bits::And,
+                    BinOp::BitOr => Bits::Or,
+                    BinOp::BitXor => Bits::Xor,
+                    BinOp::Shl => Bits::Shl,
+                    BinOp::Shr => Bits::Sar,
+                    BinOp::UShr => Bits::Shr,
+                    _ => return Err(format!("not a native operator {op:?} at {pc}")),
+                };
+                let i = self.push(Op::Int32Bits(k), vec![a, b], Rep::Int32, Type::INT32);
+                if k == Bits::Shr {
+                    self.push(Op::Uint32ToFloat64, vec![i], Rep::Float64, Type::NUMBER)
+                } else {
+                    i
+                }
+            }
+        };
+        if (self.rep(r) == Rep::Int32) != (res == Ty::I32) {
+            return Err(format!(
+                "{op:?} at {pc}: representation differs from the plan"
+            ));
+        }
+        self.set_acc(r);
+        Ok(())
+    }
+
+    fn unary(&mut self, pc: usize, op: UnOp) -> Result<(), Refusal> {
+        let plan = self.plan;
+        let a = plan.acc_in[pc];
+        if op == UnOp::Not {
+            let unboxed = matches!(self.env.acc, Val::V(v) if self.rep(v) != Rep::Tagged);
+            if unboxed || a == Ty::Bool || a.is_num() {
+                let c = self.acc_truth();
+                let r = self.push(Op::BoolNot, vec![c], Rep::Bool, Type::BOOL);
+                self.set_acc(r);
+                return Ok(());
+            }
+            return self.bridge(pc);
+        }
+        let OpKind::Native(res) = unary_kind(op, a, plan.spec[pc], plan.failed[pc]) else {
+            return self.bridge(pc);
+        };
+        if !matches!(
+            op,
+            UnOp::Inc
+                | UnOp::Dec
+                | UnOp::Neg
+                | UnOp::Plus
+                | UnOp::ToNumeric
+                | UnOp::ToPropertyKey
+                | UnOp::BitNot
+        ) {
+            return self.bridge(pc);
+        }
+        let x = self.acc_num();
+        let r = match op {
+            UnOp::Inc | UnOp::Dec if res == Ty::I32 => {
+                if !x.int {
+                    return Err(format!("int32 {op:?} on a double at {pc}"));
+                }
+                let st = self.deopt_state();
+                let d = if op == UnOp::Inc { 1 } else { -1 };
+                self.push_state(Op::CheckedInt32Step(d), vec![x.v], Rep::Int32, st)
+            }
+            UnOp::Inc | UnOp::Dec => {
+                let f = self.num_f64(x);
+                let one = self.c_f64(if op == UnOp::Inc { 1.0 } else { -1.0 });
+                self.push(
+                    Op::Float64Arith(Arith::Add),
+                    vec![f, one],
+                    Rep::Float64,
+                    Type::NUMBER,
+                )
+            }
+            UnOp::Neg if res == Ty::I32 => {
+                if !x.int {
+                    return Err(format!("int32 negation of a double at {pc}"));
+                }
+                let st = self.deopt_state();
+                self.push_state(Op::CheckedInt32Neg, vec![x.v], Rep::Int32, st)
+            }
+            UnOp::Neg => {
+                let f = self.num_f64(x);
+                self.push(Op::Float64Neg, vec![f], Rep::Float64, Type::NUMBER)
+            }
+            UnOp::Plus | UnOp::ToNumeric => {
+                if res == Ty::I32 {
+                    if !x.int {
+                        return Err(format!("int32 {op:?} of a double at {pc}"));
+                    }
+                    x.v
+                } else {
+                    self.num_f64(x)
+                }
+            }
+            UnOp::ToPropertyKey => x.v,
+            _ => {
+                let i = self.num_int32(x);
+                self.push(Op::Int32Not, vec![i], Rep::Int32, Type::INT32)
+            }
+        };
+        self.set_acc(r);
+        Ok(())
+    }
+}

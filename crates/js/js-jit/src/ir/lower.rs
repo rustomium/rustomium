@@ -1,0 +1,710 @@
+//! Lowering JSIR to Cranelift IR (design-jsir.md §6), stage (a).
+//!
+//! The function keeps the baseline's contract (§2.2): the entry signature,
+//! the dispatch on the entry pc (pc 0, loop headers and handler targets;
+//! any other pc returns to the interpreter), the exit codes, the frame
+//! layout. JSIR values map one to one to Cranelift values and block
+//! parameters. Memory layout, inline caches and calls are the baseline's
+//! emitters ([`Tx`]): a bridge runs [`Tx::emit`] with an explicit
+//! continuation ([`Driver::Ext`]).
+//!
+//! Deopt exits are cold blocks, one per frame state: they write the
+//! state's values to the frame, record the reason (`rt::h_deopt`) and
+//! return the pc to the interpreter (§7.1).
+
+use std::collections::HashMap;
+
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    Block, BlockArg, Function, InstBuilder, JumpTableData, MemFlagsData, SourceLoc, Value as V,
+    types,
+};
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
+use cranelift_frontend::FunctionBuilderContext;
+use oxide_js_bytecode::code::BinOp;
+use oxide_js_vm::object::kind_tags;
+use oxide_js_vm::value::raw_layout as L;
+
+use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, Op, Slot, StateId, Term, ValueId};
+use super::state::Mode;
+use super::types::Rep;
+use crate::codegen::{Boxing, Cont, Data, Driver, ExitStore, Source, Tx, mem};
+use crate::opt::MathOp;
+use crate::rt::{self, Helpers};
+
+struct Lower<'g, 'a, 'b> {
+    g: &'g Graph,
+    tx: Tx<'a, 'b>,
+    vals: Vec<Option<V>>,
+    blocks: Vec<Block>,
+    /// The deopt exit of each state used by a check, filled at the end.
+    exits: HashMap<StateId, Block>,
+    /// The frame count at the entry (for exits after helpers pushed
+    /// frames, see [`Tx::frame_depth`]).
+    depth: V,
+}
+
+/// Lowers `g` (built from `code`) into `func` (whose signature is set).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower(
+    g: &Graph,
+    func: &mut Function,
+    fctx: &mut FunctionBuilderContext,
+    code: &Source,
+    data: Data,
+    helpers: &Helpers,
+    cc: CallConv,
+    config: TargetFrontendConfig,
+) {
+    let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
+    let depth = tx.frame_depth();
+    let dispatch = tx.dispatch;
+    tx.b.ins().jump(dispatch, &[BlockArg::Value(entry_pc)]);
+    let blocks = g
+        .blocks
+        .iter()
+        .map(|bd| {
+            let blk = tx.b.create_block();
+            for &p in &bd.params {
+                tx.b.append_block_param(blk, g.inst(p).rep.clif());
+            }
+            blk
+        })
+        .collect();
+    let mut lo = Lower {
+        g,
+        tx,
+        vals: vec![None; g.insts.len()],
+        blocks,
+        exits: HashMap::new(),
+        depth,
+    };
+    lo.dispatch();
+    let exit = lo.tx.exit;
+    lo.tx.b.switch_to_block(exit);
+    let r = lo.tx.b.block_params(exit)[0];
+    lo.tx.b.ins().return_(&[r]);
+    for b in 0..g.blocks.len() {
+        lo.block(BlockId(b as u32));
+    }
+    lo.fill_exits();
+    lo.tx.b.seal_all_blocks();
+    lo.tx.b.finalize(config);
+}
+
+fn boxing(rep: Rep) -> Option<Boxing> {
+    match rep {
+        Rep::Int32 => Some(Boxing::Int32),
+        Rep::Float64 => Some(Boxing::Float64),
+        Rep::Bool => Some(Boxing::Bool),
+        Rep::Tagged => None,
+    }
+}
+
+fn int_cc(c: Cmp) -> IntCC {
+    match c {
+        Cmp::Lt => IntCC::SignedLessThan,
+        Cmp::Gt => IntCC::SignedGreaterThan,
+        Cmp::Le => IntCC::SignedLessThanOrEqual,
+        Cmp::Ge => IntCC::SignedGreaterThanOrEqual,
+        Cmp::Eq => IntCC::Equal,
+        Cmp::Ne => IntCC::NotEqual,
+    }
+}
+
+fn float_cc(c: Cmp) -> FloatCC {
+    match c {
+        Cmp::Lt => FloatCC::LessThan,
+        Cmp::Gt => FloatCC::GreaterThan,
+        Cmp::Le => FloatCC::LessThanOrEqual,
+        Cmp::Ge => FloatCC::GreaterThanOrEqual,
+        Cmp::Eq => FloatCC::Equal,
+        Cmp::Ne => FloatCC::NotEqual,
+    }
+}
+
+impl Lower<'_, '_, '_> {
+    fn val(&self, v: ValueId) -> V {
+        self.vals[v.index()].unwrap_or_else(|| panic!("{v:?} used before it is lowered"))
+    }
+
+    /// The entry dispatch: the entry blocks by pc, any other pc returns.
+    fn dispatch(&mut self) {
+        let tx = &mut self.tx;
+        tx.b.switch_to_block(tx.dispatch);
+        let pc = tx.b.block_params(tx.dispatch)[0];
+        let pc64 = tx.b.ins().uextend(types::I64, pc);
+        let default = tx.b.func.dfg.block_call(tx.exit, &[BlockArg::Value(pc64)]);
+        let n = self.g.num_insns as usize;
+        let mut table = vec![default; n + 1];
+        for &(epc, blk) in &self.g.entries {
+            table[epc as usize] = tx.b.func.dfg.block_call(self.blocks[blk.index()], &[]);
+        }
+        let jt = tx.b.create_jump_table(JumpTableData::new(default, &table));
+        tx.b.ins().br_table(pc, jt);
+    }
+
+    fn block(&mut self, b: BlockId) {
+        let bd = self.g.block(b);
+        let blk = self.blocks[b.index()];
+        self.tx.b.switch_to_block(blk);
+        self.tx.b.set_srcloc(SourceLoc::new(bd.pc));
+        for (i, &p) in bd.params.iter().enumerate() {
+            self.vals[p.index()] = Some(self.tx.b.block_params(blk)[i]);
+        }
+        for &v in &bd.insts {
+            self.inst(v);
+        }
+        self.term(b);
+    }
+
+    fn args(&self, e: &Edge) -> Vec<BlockArg> {
+        e.args
+            .iter()
+            .map(|&a| BlockArg::Value(self.val(a)))
+            .collect()
+    }
+
+    fn jump(&mut self, e: &Edge) {
+        let args = self.args(e);
+        let to = self.blocks[e.to.index()];
+        self.tx.b.ins().jump(to, &args);
+    }
+
+    /// The deopt exit of state `s`.
+    fn exit(&mut self, s: StateId) -> Block {
+        if let Some(&b) = self.exits.get(&s) {
+            return b;
+        }
+        let b = self.tx.cold_block();
+        self.exits.insert(s, b);
+        b
+    }
+
+    /// The frame slot address of `slot`.
+    fn slot_addr(&mut self, slot: Slot) -> V {
+        match slot {
+            Slot::Reg(r) => self.tx.reg_addr(r),
+            Slot::Acc => self.tx.acc_addr(),
+        }
+    }
+
+    /// Stores `v` (any representation) at frame slot `slot`.
+    fn store_slot(&mut self, slot: Slot, v: ValueId) {
+        // Boxes are stored unboxed (as opt1 does: no move of a double to an
+        // integer register).
+        let d = self.g.inst(v);
+        let (x, boxing) = match d.op {
+            Op::BoxInt32 => (d.args[0], Some(Boxing::Int32)),
+            Op::BoxFloat64 => (d.args[0], Some(Boxing::Float64)),
+            Op::BoxBool => (d.args[0], Some(Boxing::Bool)),
+            _ => (v, boxing(d.rep)),
+        };
+        let xv = self.val(x);
+        match (slot, boxing) {
+            (Slot::Reg(r), None) => self.tx.store_reg_word(r, xv),
+            (_, None) => {
+                let a = self.slot_addr(slot);
+                self.tx.store_word(a, xv);
+            }
+            (_, Some(bx)) => {
+                let a = self.slot_addr(slot);
+                self.tx.store_boxed(a, xv, bx);
+            }
+        }
+    }
+
+    /// The exit stores of state `s` (values not in their frame slots).
+    fn exit_stores(&self, s: StateId) -> Vec<ExitStore> {
+        let st = self.g.state(s);
+        st.regs
+            .iter()
+            .filter_map(|&(reg, v)| {
+                let boxing = boxing(self.g.inst(v).rep)?;
+                Some(ExitStore {
+                    reg,
+                    value: self.val(v),
+                    boxing,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes state `s`'s values to the frame (no frames were pushed).
+    fn write_state(&mut self, s: StateId) {
+        let st = self.g.state(s).clone();
+        if let Some(a) = st.acc {
+            self.store_slot(Slot::Acc, a);
+        }
+        for (r, v) in st.regs {
+            self.store_slot(Slot::Reg(r), v);
+        }
+    }
+
+    /// The word-typed operand `w`'s frame slot, if it was loaded from one
+    /// in the same block (the number paths then read the slot as opt1
+    /// does).
+    fn loaded_from(&self, w: ValueId, user: ValueId) -> Option<Slot> {
+        let d = self.g.inst(w);
+        match d.op {
+            Op::FrameLoad(s) if d.block == self.g.inst(user).block => {
+                // No store to the slot in between.
+                let insts = &self.g.block(d.block).insts;
+                let from = insts.iter().position(|&i| i == w)?;
+                let to = insts.iter().position(|&i| i == user)?;
+                let stored = insts[from..to].iter().any(|&i| {
+                    let o = self.g.inst(i).op;
+                    o == Op::FrameStore(s) || matches!(o, Op::Insn(_))
+                });
+                (!stored).then_some(s)
+            }
+            _ => None,
+        }
+    }
+
+    fn inst(&mut self, v: ValueId) {
+        let g = self.g;
+        let d = g.inst(v);
+        self.tx.b.set_srcloc(SourceLoc::new(d.pc));
+        let a = |lo: &Self, i: usize| lo.val(d.args[i]);
+        let r: Option<V> = match d.op {
+            Op::Param(_) => return,
+            Op::ConstInt32(i) => Some(self.tx.b.ins().iconst(types::I32, i64::from(i))),
+            Op::ConstFloat64(bits) => Some(self.tx.b.ins().f64const(f64::from_bits(bits))),
+            Op::ConstBool(c) => Some(self.tx.b.ins().iconst(types::I8, i64::from(c))),
+            Op::ConstWord(w) => Some(self.tx.b.ins().iconst(types::I64, w as i64)),
+            Op::FrameLoad(Slot::Reg(r)) => Some(self.tx.reg_word(r)),
+            Op::FrameLoad(Slot::Acc) => {
+                let acc = self.tx.acc_addr();
+                Some(self.tx.load_word(acc))
+            }
+            Op::FrameStore(slot) => {
+                self.store_slot(slot, d.args[0]);
+                None
+            }
+            Op::BoxInt32 => {
+                let x = a(self, 0);
+                Some(self.tx.box_int32(x))
+            }
+            Op::BoxFloat64 => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().bitcast(types::I64, MemFlagsData::new(), x))
+            }
+            Op::BoxBool => {
+                let x = a(self, 0);
+                let w = self.tx.b.ins().uextend(types::I64, x);
+                Some(self.tx.b.ins().bor_imm_s(w, L::FALSE as i64))
+            }
+            Op::UnboxInt32 => {
+                let x = a(self, 0);
+                Some(self.tx.word_int32(x))
+            }
+            Op::UnboxNumber | Op::CheckedUnboxNumber => {
+                let fail = d.state.filter(|_| d.op.deopts()).map(|s| self.exit(s));
+                Some(match self.loaded_from(d.args[0], v) {
+                    Some(slot) => {
+                        let addr = self.slot_addr(slot);
+                        self.tx.number_at(addr, fail)
+                    }
+                    None => {
+                        let x = a(self, 0);
+                        self.tx.word_to_number(x, fail)
+                    }
+                })
+            }
+            Op::CheckedFloat64ToInt32 => {
+                let x = a(self, 0);
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (ok, i) = self.tx.f64_to_i32_exact(x);
+                self.tx.guard(ok, fail);
+                Some(i)
+            }
+            Op::Int32ToFloat64 => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().fcvt_from_sint(types::F64, x))
+            }
+            Op::Uint32ToFloat64 => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().fcvt_from_uint(types::F64, x))
+            }
+            Op::TruncateFloat64ToInt32 => {
+                let x = a(self, 0);
+                Some(self.tx.float_to_int32(x))
+            }
+            Op::CheckedInt32Arith(k) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                let op = match k {
+                    Arith::Add => BinOp::Add,
+                    Arith::Sub => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (n, ok) = self.tx.int_arith(op, x, y);
+                self.tx.guard(ok, fail);
+                Some(n)
+            }
+            Op::CheckedInt32Rem => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let b = &mut self.tx;
+                let pos = b.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y, 0);
+                b.guard(pos, fail);
+                let n = b.b.ins().srem(x, y);
+                // A negative dividend with a zero result gives -0.
+                let zero = b.b.ins().icmp_imm_s(IntCC::Equal, n, 0);
+                let neg = b.b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);
+                let bad = b.b.ins().band(zero, neg);
+                let good = b.b.ins().bxor_imm_s(bad, 1);
+                b.guard(good, fail);
+                Some(n)
+            }
+            Op::Int32Bits(k) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                // Cranelift masks shift amounts by the type width, as JS does.
+                let i = self.tx.b.ins();
+                Some(match k {
+                    Bits::And => i.band(x, y),
+                    Bits::Or => i.bor(x, y),
+                    Bits::Xor => i.bxor(x, y),
+                    Bits::Shl => i.ishl(x, y),
+                    Bits::Sar => i.sshr(x, y),
+                    Bits::Shr => i.ushr(x, y),
+                })
+            }
+            Op::Int32Not => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().bnot(x))
+            }
+            Op::CheckedInt32Step(delta) => {
+                let x = a(self, 0);
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let lim = if delta > 0 { i32::MAX } else { i32::MIN };
+                let ok = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, x, i64::from(lim));
+                self.tx.guard(ok, fail);
+                Some(self.tx.b.ins().iadd_imm_s(x, i64::from(delta)))
+            }
+            Op::CheckedInt32Neg => {
+                let x = a(self, 0);
+                let fail = self.exit(d.state.expect("checks have a state"));
+                // -0 and -MIN are not int32s.
+                let i = self.tx.b.ins();
+                let nz = i.icmp_imm_s(IntCC::NotEqual, x, 0);
+                let nm = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, x, i64::from(i32::MIN));
+                let ok = self.tx.b.ins().band(nz, nm);
+                self.tx.guard(ok, fail);
+                Some(self.tx.b.ins().ineg(x))
+            }
+            Op::Float64Arith(k) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                Some(match k {
+                    Arith::Add => self.tx.b.ins().fadd(x, y),
+                    Arith::Sub => self.tx.b.ins().fsub(x, y),
+                    Arith::Mul => self.tx.b.ins().fmul(x, y),
+                    Arith::Div => self.tx.b.ins().fdiv(x, y),
+                    Arith::Rem => self.tx.fmod(x, y),
+                })
+            }
+            Op::Float64Neg => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().fneg(x))
+            }
+            Op::Int32Compare(c) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                Some(self.tx.b.ins().icmp(int_cc(c), x, y))
+            }
+            Op::Float64Compare(c) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                Some(self.tx.b.ins().fcmp(float_cc(c), x, y))
+            }
+            Op::BoolNot => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().bxor_imm_s(x, 1))
+            }
+            Op::TruthyAcc => {
+                let t = self.tx.truthy_acc();
+                Some(self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, t, 0))
+            }
+            Op::BoolWordTruth => {
+                // A Boolean's value is bit 0 of its word.
+                let x = a(self, 0);
+                let bit = self.tx.b.ins().band_imm_s(x, 1);
+                Some(self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0))
+            }
+            Op::Int32Truth => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, x, 0))
+            }
+            Op::Float64Truth => {
+                let x = a(self, 0);
+                let z = self.tx.b.ins().f64const(0.0);
+                Some(self.tx.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z))
+            }
+            Op::MathCall { op, callee, f, off } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self
+                    .tx
+                    .obj_layout()
+                    .expect("Math calls need the object layout");
+                self.tx.guard_builtin(&o, callee, f, off, fail);
+                let x = a(self, 0);
+                let y = if d.args.len() > 1 { a(self, 1) } else { x };
+                let i = self.tx.b.ins();
+                Some(match op {
+                    MathOp::Sqrt => i.sqrt(x),
+                    MathOp::Abs => i.fabs(x),
+                    MathOp::Floor => i.floor(x),
+                    MathOp::Ceil => i.ceil(x),
+                    MathOp::Trunc => i.trunc(x),
+                    // A NaN from `fmin` / `fmax` may combine the operands' bits.
+                    MathOp::Min => {
+                        let r = i.fmin(x, y);
+                        self.tx.canonical_nan(r)
+                    }
+                    MathOp::Max => {
+                        let r = i.fmax(x, y);
+                        self.tx.canonical_nan(r)
+                    }
+                    _ => self.tx.call_math(op, x, y),
+                })
+            }
+            Op::CharCodeAt {
+                callee,
+                this,
+                f,
+                off,
+            } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self
+                    .tx
+                    .obj_layout()
+                    .expect("built-in calls need the layout");
+                self.tx.guard_builtin(&o, callee, f, off, fail);
+                let x = a(self, 0);
+                let sa = self.tx.reg_addr(this);
+                let u = self.tx.call_char_code_at(sa, x);
+                let ok = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, u, 0);
+                self.tx.guard(ok, fail);
+                Some(u)
+            }
+            Op::FromCharCode { callee, f, off } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self
+                    .tx
+                    .obj_layout()
+                    .expect("built-in calls need the layout");
+                self.tx.guard_builtin(&o, callee, f, off, fail);
+                let x = a(self, 0);
+                self.tx.call_from_char_code(x);
+                None
+            }
+            Op::ArrayPush {
+                callee,
+                this,
+                arg,
+                f,
+                off,
+            } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self
+                    .tx
+                    .obj_layout()
+                    .expect("built-in calls need the layout");
+                self.tx.guard_builtin(&o, callee, f, off, fail);
+                let ta = self.tx.reg_addr(this);
+                let va = self.tx.reg_addr(arg);
+                let n = self.tx.call_array_push(ta, va);
+                let ok = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
+                self.tx.guard(ok, fail);
+                Some(n)
+            }
+            Op::ArrayLength(reg) => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("Array length needs the layout");
+                let ra = self.tx.reg_addr(reg);
+                let ob = self.tx.value_object(&o, ra, fail, None);
+                let i = self.tx.b.ins();
+                let k = i.uload8(types::I32, mem(), ob, o.l.kind as i32);
+                let arr = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+                self.tx.guard(arr, fail);
+                let len = self.tx.b.ins().load(
+                    types::I32,
+                    mem(),
+                    ob,
+                    (o.l.kind + o.l.array_length) as i32,
+                );
+                let small = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, len, 0);
+                self.tx.guard(small, fail);
+                Some(len)
+            }
+            Op::StrLength(reg) => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let ra = self.tx.reg_addr(reg);
+                let n = self.tx.call_str_length(ra);
+                let ok = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
+                self.tx.guard(ok, fail);
+                Some(n)
+            }
+            Op::LoadNamedOwn { reg, ic } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("field loads need the layout");
+                let cases = self.tx.code.own_data_cases(ic);
+                let va = if cases.len() > 1 {
+                    self.tx.named_slot_poly(&o, reg, &cases, fail)
+                } else {
+                    let head = self.tx.code.ic_head(ic);
+                    let ob = self.tx.checked_shape(&o, reg, head as u32, fail);
+                    self.tx.data_slot_addr_const(&o, ob, head >> 48, fail)
+                };
+                Some(self.tx.load_word(va))
+            }
+            Op::Charge(n) => {
+                self.tx.charge(n);
+                None
+            }
+            Op::Safepoint(target) => {
+                let st = d.state.expect("safepoints have a state");
+                self.safepoint(target, st);
+                None
+            }
+            Op::Insn(pc) => {
+                let st = d.state.expect("bridges have a state");
+                let next = self.tx.b.create_block();
+                self.bridge(pc, next, None, st);
+                self.tx.drv = Driver::Pc;
+                self.tx.b.switch_to_block(next);
+                None
+            }
+        };
+        if let Some(r) = r {
+            self.vals[v.index()] = Some(r);
+        }
+    }
+
+    /// The budget check of a back-edge to the header at `target`: the
+    /// safepoint when the budget is used up; if it leaves compiled code
+    /// (an interrupt, an exception), the state's values are written back.
+    fn safepoint(&mut self, target: u32, st: StateId) {
+        let tx = &mut self.tx;
+        let left = tx.ctx_load(types::I64, rt::OFF_BUDGET);
+        let out = tx.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, left, 0);
+        let sp = tx.cold_block();
+        let cont = tx.b.create_block();
+        tx.b.ins().brif(out, sp, &[], cont, &[]);
+        tx.b.switch_to_block(sp);
+        let r = tx.call_safepoint(target);
+        let failed = tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+        let leave = tx.cold_block();
+        tx.b.ins().brif(failed, leave, &[], cont, &[]);
+        tx.b.switch_to_block(leave);
+        self.write_state(st);
+        self.tx.b.ins().return_(&[r]);
+        self.tx.b.switch_to_block(cont);
+    }
+
+    /// The bridge for instruction `pc`: the baseline's emitter with an
+    /// explicit continuation. `next` continues with the next instruction
+    /// (the caller fills it), `target` (if any) at the jump target.
+    fn bridge(&mut self, pc: u32, next: Block, target: Option<Block>, st: StateId) {
+        let exit_stores = self.exit_stores(st);
+        self.tx.drv = Driver::Ext(Cont {
+            next,
+            target,
+            exit_stores,
+            depth: Some(self.depth),
+            pending_exits: Vec::new(),
+        });
+        self.tx.emit(pc as usize);
+        self.tx.fill_cont_exits();
+    }
+
+    fn term(&mut self, b: BlockId) {
+        let g = self.g;
+        match &g.block(b).term {
+            Term::Unset => panic!("block {b:?} has no terminator"),
+            Term::Jump(e) => self.jump(e),
+            Term::Branch { cond, then, else_ } => {
+                let c = self.val(*cond);
+                let ta = self.args(then);
+                let ea = self.args(else_);
+                let (tb, eb) = (self.blocks[then.to.index()], self.blocks[else_.to.index()]);
+                self.tx.b.ins().brif(c, tb, &ta, eb, &ea);
+            }
+            Term::Return { pc } => self.tx.exit_return(*pc as usize),
+            Term::Bridge {
+                pc,
+                next,
+                target,
+                state,
+            } => {
+                let nb = self.tx.b.create_block();
+                let tb = target.as_ref().map(|_| self.tx.b.create_block());
+                self.bridge(*pc, nb, tb, *state);
+                self.tx.b.switch_to_block(nb);
+                match next {
+                    Some(e) => self.jump(e),
+                    // The instruction does not fall through: if a helper
+                    // says otherwise, the interpreter continues.
+                    None => self.tx.exit_at(*pc as usize + 1),
+                }
+                self.tx.drv = Driver::Pc;
+                if let (Some(tb), Some(e)) = (tb, target) {
+                    self.tx.b.switch_to_block(tb);
+                    self.jump(e);
+                }
+            }
+        }
+        self.tx.drv = Driver::Pc;
+    }
+
+    /// Fills the deopt exits: the state's values to the frame, the reason,
+    /// the pc (the interpreter runs the instruction again).
+    fn fill_exits(&mut self) {
+        let mut exits: Vec<(StateId, Block)> = self.exits.iter().map(|(&s, &b)| (s, b)).collect();
+        exits.sort_by_key(|&(s, _)| s);
+        for (s, blk) in exits {
+            self.tx.b.switch_to_block(blk);
+            let st = self.g.state(s);
+            self.tx.b.set_srcloc(SourceLoc::new(st.pc));
+            // `Before`: the interpreter runs the instruction again; `After`
+            // (a check of a bridge's result): it continues after it.
+            let resume = if st.mode == Mode::Before {
+                st.pc
+            } else {
+                st.pc + 1
+            };
+            let reason = st.reason;
+            self.write_state(s);
+            self.tx.call_deopt(reason);
+            let p = self.tx.b.ins().iconst(types::I64, i64::from(resume));
+            self.tx.b.ins().return_(&[p]);
+        }
+    }
+}

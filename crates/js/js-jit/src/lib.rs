@@ -70,6 +70,7 @@
 
 mod codegen;
 mod inline;
+mod ir;
 mod jitmap;
 mod opt;
 mod rt;
@@ -165,6 +166,66 @@ struct Inner {
     inlined: Vec<Rc<CodeBlock>>,
     #[allow(clippy::vec_box)] // stable addresses: compiled code embeds them
     alias_tables: Vec<Box<[u32]>>,
+    /// JSIR compilations (`OXJS_JSIR=1`): compiled, and refused with their
+    /// reasons (statistics).
+    jsir: JsirStats,
+    /// Whether the optimizing tier compiles with JSIR (`OXJS_JSIR`,
+    /// [`Jit::set_jsir`]).
+    jsir_on: bool,
+}
+
+/// What JSIR did so far (`OXJS_JIT_STATS`).
+#[derive(Default)]
+struct JsirStats {
+    compiled: usize,
+    /// IR instructions of the compiled functions.
+    ir: usize,
+    /// Bytecode instructions of the compiled functions.
+    insns: usize,
+    refused: usize,
+    /// Refusal reasons (truncated) and how often.
+    reasons: std::collections::HashMap<String, usize>,
+}
+
+impl JsirStats {
+    /// Records the outcome of compiling `name` (`insns` instructions).
+    fn record(&mut self, outcome: &worker::JsirOutcome, name: &str, insns: usize) {
+        match outcome {
+            Ok(n) => {
+                self.compiled += 1;
+                self.ir += n;
+                self.insns += insns;
+            }
+            Err(e) => {
+                self.refused += 1;
+                let mut key: String = e.chars().take(80).collect();
+                if let Some(i) = key.find(" at ") {
+                    key.truncate(i);
+                }
+                *self.reasons.entry(key).or_default() += 1;
+                if stats_enabled() {
+                    stats_line(&format!(
+                        "oxjs-jit-stats: jsir refused {name} ({insns} insns): {e}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn print(&self) {
+        if self.compiled + self.refused == 0 {
+            return;
+        }
+        stats_line(&format!(
+            "oxjs-jit-stats: jsir {} compiled ({} insns, {} IR instructions), {} refused",
+            self.compiled, self.insns, self.ir, self.refused
+        ));
+        let mut r: Vec<_> = self.reasons.iter().collect();
+        r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        for (k, n) in r.iter().take(10) {
+            stats_line(&format!("oxjs-jit-stats:   jsir refused {n}x: {k}"));
+        }
+    }
 }
 
 thread_local! {
@@ -489,6 +550,8 @@ impl Jit {
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
                 alias_tables: Vec::new(),
+                jsir: JsirStats::default(),
+                jsir_on: ir::enabled(),
             })),
         })
     }
@@ -538,6 +601,23 @@ impl Jit {
     /// Calls the optimized compilations inlined so far.
     pub fn opt_inlined(&self) -> usize {
         self.inner.borrow().as_ref().map_or(0, |i| i.opt_inlined)
+    }
+
+    /// Whether the optimizing tier compiles through JSIR, the new IR
+    /// (`docs/design-jsir.md`; default: the `OXJS_JSIR` environment
+    /// variable, else off). Applies to compilations from now on.
+    pub fn set_jsir(&self, on: bool) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.jsir_on = on;
+        }
+    }
+
+    /// Functions JSIR compiled and refused so far.
+    pub fn jsir_stats(&self) -> (usize, usize) {
+        self.inner
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |i| (i.jsir.compiled, i.jsir.refused))
     }
 
     /// See `rt::h_tier_up`: whether the baseline code of `slot`'s function
@@ -735,6 +815,7 @@ impl Inner {
             index,
             reply: self.done_tx.clone(),
             plan: None,
+            jsir: false,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
@@ -758,7 +839,7 @@ impl Inner {
             }
         }
         let start = std::time::Instant::now();
-        let func = job.translate(&mut self.fctx)?;
+        let func = job.translate(&mut self.fctx).0?;
         let clif = worker::ir_size(&func);
         self.ctx.func = func;
         let dump = dump_requested(&code.name.to_rust_string());
@@ -903,7 +984,9 @@ impl Inner {
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
             slot: std::ptr::from_ref(slot) as usize,
         };
-        if self.background && !dump {
+        let jsir = self.jsir_on;
+        let ir_dump = jsir && ir::dump_requested(&name, code.insns.len());
+        if self.background && !dump && !ir_dump {
             let entries = plan.entry.clone();
             let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
             let job = Box::new(worker::Job {
@@ -917,6 +1000,7 @@ impl Inner {
                 index: slot.func,
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
+                jsir,
             });
             if stats_enabled() {
                 stats_line(&format!(
@@ -937,57 +1021,94 @@ impl Inner {
             }
             return None;
         }
-        let mut func = cranelift_codegen::ir::Function::with_name_signature(
-            cranelift_codegen::ir::UserFuncName::default(),
-            sig,
-        );
-        codegen::translate(
-            &mut func,
-            &mut self.fctx,
-            &src,
-            data,
-            &self.helpers,
-            call_conv,
-            config,
-            Some(&plan),
-        )?;
+        let new_func = || {
+            cranelift_codegen::ir::Function::with_name_signature(
+                cranelift_codegen::ir::UserFuncName::default(),
+                sig.clone(),
+            )
+        };
+        let mut func = new_func();
+        let mut tier = "opt";
+        if jsir {
+            let title = ir_dump.then_some(name.as_str());
+            let r = worker::jsir_translate(&mut func, &mut self.fctx, |func, fctx| {
+                ir::translate(
+                    func,
+                    fctx,
+                    &src,
+                    data,
+                    &self.helpers,
+                    call_conv,
+                    config,
+                    &plan,
+                    title,
+                )
+            });
+            self.jsir.record(&r, &name, code.insns.len());
+            match r {
+                Ok(_) => tier = "jsir",
+                Err(_) if !ir::fallback() => return None,
+                Err(_) => func = new_func(),
+            }
+        }
+        if tier == "opt" {
+            codegen::translate(
+                &mut func,
+                &mut self.fctx,
+                &src,
+                data,
+                &self.helpers,
+                call_conv,
+                config,
+                Some(&plan),
+            )?;
+        }
+        let clif = worker::ir_size(&func);
         self.ctx.func = func;
-        if dump {
-            eprintln!("; oxide-js-opt: {name} (CLIF)\n{}", self.ctx.func.display());
+        if dump || ir_dump {
+            eprintln!(
+                "; oxide-js-{tier}: {name} (CLIF)\n{}",
+                self.ctx.func.display()
+            );
             self.ctx.set_disasm(true);
         }
         let Some(Ok(m)) = self.module.as_mut() else {
             return None;
         };
-        let ok = m.module.define_function(id, &mut self.ctx).is_ok();
-        if dump {
-            if let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
-                eprintln!("; oxide-js-opt: {name} (machine code)\n{v}");
-            }
-            self.ctx.set_disasm(false);
+        let defined = m.module.define_function(id, &mut self.ctx);
+        if (dump || ir_dump)
+            && let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref())
+        {
+            eprintln!("; oxide-js-{tier}: {name} (machine code)\n{v}");
         }
+        self.ctx.set_disasm(false);
         let bytes = self
             .ctx
             .compiled_code()
             .map_or(0, |c| c.code_buffer().len());
         m.module.clear_context(&mut self.ctx);
-        if !ok {
+        if let Err(e) = defined {
+            if tier == "jsir" && stats_enabled() {
+                let mut m = format!("{e:?}");
+                m.truncate(400);
+                stats_line(&format!("oxjs-jit-stats: jsir code of {name} failed: {m}"));
+            }
             jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
             return None;
         }
         m.module.finalize_definitions().ok()?;
         let entry = m.module.get_finalized_function(id);
-        jitmap::code(self.jit_id, slot.func, "opt", entry, bytes);
+        jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
         slot.entries.replace(plan.entry.clone());
         slot.entry.set(entry);
         self.opt_compiles += 1;
         if stats_enabled() {
             stats_line(&format!(
-                "oxjs-jit-stats: optimized {name} ({} insns, {:.2} ms, deopts {failed:?})",
+                "oxjs-jit-stats: optimized {name} ({} insns, {:.2} ms, deopts {failed:?}, {tier})",
                 code.insns.len(),
                 start.elapsed().as_secs_f64() * 1e3
             ));
-            stats_compiled("opt", code.insns.len(), start.elapsed(), 1, 0, &name);
+            stats_compiled(tier, code.insns.len(), start.elapsed(), bytes, clif, &name);
         }
         Some(())
     }
@@ -1070,9 +1191,18 @@ impl Inner {
                 let Some((id, entries, info)) = self.opt_pending.remove(&done.index) else {
                     continue;
                 };
+                let tier = if matches!(done.jsir, Some(Ok(_))) {
+                    "jsir"
+                } else {
+                    "opt"
+                };
+                if let Some(j) = &done.jsir {
+                    let (name, insns) = info.as_ref().map_or(("?", 0), |(n, k)| (n.as_str(), *k));
+                    self.jsir.record(j, name, insns);
+                }
                 if let Some((name, insns)) = &info {
                     let bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
-                    stats_compiled("opt", *insns, done.time, bytes, done.clif, name);
+                    stats_compiled(tier, *insns, done.time, bytes, done.clif, name);
                 }
                 let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
                 let ok = done.code.is_some_and(|(bytes, align)| {
@@ -1081,7 +1211,7 @@ impl Inner {
                         .is_ok()
                 });
                 match self.slots.get(i) {
-                    Some(_) if ok => optimized.push((i, id, entries, len)),
+                    Some(_) if ok => optimized.push((i, id, entries, len, tier)),
                     Some(s) => s.state.set(rt::OPT_DISABLED),
                     None => {}
                 }
@@ -1113,7 +1243,7 @@ impl Inner {
             for (i, _) in defined {
                 self.failed[i] = true;
             }
-            for (i, _, _, _) in optimized {
+            for (i, _, _, _, _) in optimized {
                 self.slots[i].state.set(rt::OPT_DISABLED);
             }
             return;
@@ -1122,7 +1252,7 @@ impl Inner {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
             jitmap::code(self.jit_id, i as u32, "base", self.funcs[i], len);
         }
-        for (i, id, entries, len) in optimized {
+        for (i, id, entries, len, tier) in optimized {
             let s = &self.slots[i];
             // Invalidated meanwhile (a deopt of older code) or disabled:
             // the new code still has the speculation; drop it.
@@ -1131,7 +1261,7 @@ impl Inner {
             }
             s.entries.replace(entries);
             s.entry.set(m.module.get_finalized_function(id));
-            jitmap::code(self.jit_id, i as u32, "opt", s.entry.get(), len);
+            jitmap::code(self.jit_id, i as u32, tier, s.entry.get(), len);
             s.state.set(rt::OPT_INSTALLED);
             s.counter.set(1);
             self.opt_compiles += 1;
@@ -1185,6 +1315,7 @@ impl Drop for Jit {
         jitmap::line(format_args!("free\t{}", self.id));
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);
+            inner.jsir.print();
         }
         if let Some(Ok(m)) = inner.module {
             rt::free(m.module);

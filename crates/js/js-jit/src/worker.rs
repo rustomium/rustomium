@@ -45,14 +45,48 @@ pub(crate) struct Job {
     /// The optimizing tier's plan (an optimized compilation of baseline
     /// function `index`), or `None` for a baseline compilation.
     pub(crate) plan: Option<Box<crate::opt::Plan>>,
+    /// An optimized compilation through JSIR (`crate::ir`) rather than
+    /// opt1's lowering.
+    pub(crate) jsir: bool,
 }
+
+/// What became of a JSIR compilation: `Ok(IR instructions)`, or why it was
+/// refused (the function then got opt1's code, or none with
+/// `OXJS_IR_FALLBACK=0`).
+pub(crate) type JsirOutcome = Result<usize, String>;
 
 impl Job {
     /// Translates the bytecode to Cranelift IR (`None` if it cannot be
-    /// compiled).
-    pub(crate) fn translate(&self, fctx: &mut FunctionBuilderContext) -> Option<Function> {
-        let mut func = Function::with_name_signature(UserFuncName::default(), self.sig.clone());
-        codegen::translate(
+    /// compiled), with what became of JSIR if the job asked for it.
+    pub(crate) fn translate(
+        &self,
+        fctx: &mut FunctionBuilderContext,
+    ) -> (Option<Function>, Option<JsirOutcome>) {
+        let new_func = || Function::with_name_signature(UserFuncName::default(), self.sig.clone());
+        let mut jsir = None;
+        if let (true, Some(plan)) = (self.jsir, self.plan.as_deref()) {
+            let mut func = new_func();
+            let r = jsir_translate(&mut func, fctx, |func, fctx| {
+                crate::ir::translate(
+                    func,
+                    fctx,
+                    &self.src,
+                    self.data,
+                    &self.helpers,
+                    self.call_conv,
+                    self.config,
+                    plan,
+                    None,
+                )
+            });
+            match r {
+                Ok(n) => return (Some(func), Some(Ok(n))),
+                Err(e) if !crate::ir::fallback() => return (None, Some(Err(e))),
+                Err(e) => jsir = Some(Err(e)),
+            }
+        }
+        let mut func = new_func();
+        let ok = codegen::translate(
             &mut func,
             fctx,
             &self.src,
@@ -61,8 +95,29 @@ impl Job {
             self.call_conv,
             self.config,
             self.plan.as_deref(),
-        )?;
-        Some(func)
+        );
+        (ok.map(|()| func), jsir)
+    }
+}
+
+/// Runs a JSIR translation into `func`; a panic is a refusal (the contexts
+/// are reset, so opt1 can translate afresh).
+pub(crate) fn jsir_translate(
+    func: &mut Function,
+    fctx: &mut FunctionBuilderContext,
+    f: impl FnOnce(&mut Function, &mut FunctionBuilderContext) -> JsirOutcome,
+) -> JsirOutcome {
+    match catch_unwind(AssertUnwindSafe(|| f(func, fctx))) {
+        Ok(r) => r,
+        Err(p) => {
+            *fctx = FunctionBuilderContext::new();
+            let msg = p
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| p.downcast_ref::<&str>().copied())
+                .unwrap_or("?");
+            Err(format!("panic: {msg}"))
+        }
     }
 }
 
@@ -77,6 +132,8 @@ pub(crate) struct Done {
     pub(crate) time: std::time::Duration,
     /// Cranelift IR instructions the translation produced.
     pub(crate) clif: usize,
+    /// What became of JSIR, for a JSIR job.
+    pub(crate) jsir: Option<JsirOutcome>,
 }
 
 /// The pending jobs: baseline compilations go before optimized ones (an
@@ -172,8 +229,11 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
         ctx.clear();
         let start = std::time::Instant::now();
         let mut clif = 0;
+        let mut jsir = None;
         let code = catch_unwind(AssertUnwindSafe(|| {
-            ctx.func = job.translate(&mut fctx)?;
+            let (func, j) = job.translate(&mut fctx);
+            jsir = j;
+            ctx.func = func?;
             clif = ir_size(&ctx.func);
             let isa = if job.fast { fast } else { isa };
             match ctx.compile(&**isa, &mut ControlPlane::default()) {
@@ -181,7 +241,15 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
                     cc.code_buffer().to_vec(),
                     u64::from(cc.buffer.min_alignment),
                 )),
-                _ => None,
+                Ok(_) => None,
+                Err(e) => {
+                    if matches!(jsir, Some(Ok(_))) {
+                        let mut m = format!("cranelift: {:?}", e.inner);
+                        m.truncate(400);
+                        jsir = Some(Err(m));
+                    }
+                    None
+                }
             }
         }))
         .unwrap_or(None);
@@ -194,6 +262,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
         let _ = job.reply.send(Done {
             index: job.index,
             opt: job.plan.is_some(),
+            jsir,
             code,
             time: start.elapsed(),
             clif,

@@ -292,7 +292,7 @@ impl<'a> Tx<'a, '_> {
     }
 
     /// `(f is an int32 other than -0, its value)`.
-    fn f64_to_i32_exact(&mut self, f: V) -> (V, V) {
+    pub(crate) fn f64_to_i32_exact(&mut self, f: V) -> (V, V) {
         let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
         let back = self.b.ins().fcvt_from_sint(types::F64, i);
         let same = self.b.ins().fcmp(FloatCC::Equal, back, f);
@@ -752,7 +752,7 @@ impl<'a> Tx<'a, '_> {
     /// The payload address of the object in register `r` after checking
     /// its handle, that it has `shape` and is an ordinary object or a
     /// function, or a jump to `d`.
-    fn checked_shape(&mut self, o: &ObjLayout, r: u32, shape: u32, d: Block) -> V {
+    pub(crate) fn checked_shape(&mut self, o: &ObjLayout, r: u32, shape: u32, d: Block) -> V {
         let l = &o.l;
         let ra = self.reg_addr(r);
         let ob = self.value_object(o, ra, d, None);
@@ -988,7 +988,14 @@ impl<'a> Tx<'a, '_> {
     /// Continues if register `callee` holds the native function whose
     /// behaviour is `f` (at offset `off` of its native data), else jumps to
     /// `d`.
-    fn guard_builtin(&mut self, o: &ObjLayout, callee: u32, f: usize, off: usize, d: Block) {
+    pub(crate) fn guard_builtin(
+        &mut self,
+        o: &ObjLayout,
+        callee: u32,
+        f: usize,
+        off: usize,
+        d: Block,
+    ) {
         let ca = self.reg_addr(callee);
         let ob = self.value_object(o, ca, d, None);
         let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
@@ -1131,7 +1138,9 @@ impl<'a> Tx<'a, '_> {
         let _ = (pc, site_addr);
         let cases = self.code.own_data_cases(ic);
         if cases.len() > 1 {
-            return Some(self.named_slot_poly(o, obj, &cases, d));
+            let a = self.named_slot_poly(o, obj, &cases, d);
+            self.o_mut().known = None;
+            return Some(a);
         }
         let head = self.code.ic_head(ic);
         let shape = head as u32;
@@ -1152,7 +1161,13 @@ impl<'a> Tx<'a, '_> {
     /// [`Tx::named_slot`] for a site that saw 2-4 shapes when the code was
     /// compiled: the receiver's shape is compared with each, and selects
     /// the slot; any other shape jumps to `d`.
-    fn named_slot_poly(&mut self, o: &ObjLayout, obj: u32, cases: &[(u32, u64)], d: Block) -> V {
+    pub(crate) fn named_slot_poly(
+        &mut self,
+        o: &ObjLayout,
+        obj: u32,
+        cases: &[(u32, u64)],
+        d: Block,
+    ) -> V {
         let l = &o.l;
         let ra = self.reg_addr(obj);
         let ob = self.value_object(o, ra, d, None);
@@ -1189,7 +1204,6 @@ impl<'a> Tx<'a, '_> {
             let kv = self.b.ins().iconst(types::I64, k as i64);
             slot = self.b.ins().select(hit, kv, slot);
         }
-        self.o_mut().known = None;
         self.data_slot_addr(o, ob, slot, d)
     }
 

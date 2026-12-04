@@ -1,0 +1,151 @@
+//! JSIR (`docs/design-jsir.md`, stage (a)): each script runs in the
+//! interpreter, then with the optimizing tier compiling through JSIR, cold
+//! (on the first baseline entry, no feedback) and warm (after feedback and
+//! in the background), and with opt1; the results must agree, and JSIR
+//! must have compiled something without refusing anything.
+
+use std::rc::Rc;
+
+use super::{eval, new_vm};
+use crate::{Jit, JitBackend};
+
+/// A VM whose optimizing tier compiles with JSIR (`jsir`) or opt1.
+fn vm(threshold: u32, opt: u32, jsir: bool) -> (oxide_js_vm::Vm, Rc<Jit>) {
+    let mut vm = new_vm();
+    let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+    assert!(jit.enable_inline_objects(&vm));
+    jit.set_opt(Some(opt));
+    jit.set_jsir(jsir);
+    jit.set_background(opt % 2 == 1 && threshold > 0);
+    vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    (vm, jit)
+}
+
+/// Runs `src` everywhere; returns the result and the deopts of the cold
+/// JSIR run.
+fn check_jsir(src: &str) -> (String, u64) {
+    let expected = eval(&mut new_vm(), src);
+    let mut deopts = 0;
+    for (threshold, opt, jsir) in [(0, 0, true), (3, 21, true), (3, 20, true), (0, 0, false)] {
+        let (mut vm, jit) = vm(threshold, opt, jsir);
+        let before = jit.opt_stats().1;
+        let got = eval(&mut vm, src);
+        assert_eq!(
+            got, expected,
+            "threshold {threshold}, opt {opt}, jsir {jsir}:\n{src}"
+        );
+        if jsir {
+            let (compiled, refused) = jit.jsir_stats();
+            assert_eq!(refused, 0, "JSIR refused a function:\n{src}");
+            if threshold == 0 {
+                assert!(compiled > 0, "JSIR compiled nothing:\n{src}");
+                deopts = jit.opt_stats().1 - before;
+            }
+        }
+    }
+    (expected, deopts)
+}
+
+#[test]
+fn numbers_in_loops() {
+    let (r, _) = check_jsir(
+        "function f(n) { var s = 0, t = 0.5; for (var i = 0; i < n; i++) { s = (s + i * 3) | 0; t = t * 1.5 - i; } return s + ':' + t; } \
+         var out = []; for (var k = 0; k < 30; k++) out.push(f(k)); out.join()",
+    );
+    assert!(r.starts_with("string 0:0.5"), "{r}");
+}
+
+#[test]
+fn int32_overflow_and_negative_zero_deopt() {
+    let (r, deopts) = check_jsir(
+        "function f(a, b) { var x = a | 0, y = b | 0; for (var i = 0; i < 3; i++) x = x * y; return x; } \
+         var out = []; for (var k = 0; k < 20; k++) out.push(f(k, 2)); \
+         out.push(f(1e5, 1e5), f(0, -1), 1 / f(0, -1), f(-7, 0)); out.join()",
+    );
+    assert!(r.contains("100000000000000000000,0,-Infinity"), "{r}");
+    assert!(deopts > 0, "no deopt");
+}
+
+#[test]
+fn remainders_shifts_and_bit_operators() {
+    check_jsir(
+        "function f(x, y) { return [x % y, x >> 2, x >>> 1, x << 3, x & y, x | y, x ^ y, ~x, -x, +x]; } \
+         var out = []; for (var k = -5; k < 20; k++) out.push(f(k, 3).join(':')); \
+         out.push(f(-7, 2).join(':'), f(-0, 5).join(':'), f(2147483647, 1).join(':')); out.join()",
+    );
+}
+
+#[test]
+fn comparisons_and_branches() {
+    check_jsir(
+        "function f(a, b) { var n = 0; if (a < b) n += 1; if (a >= b) n += 2; if (a == b) n += 4; \
+           if (a != b) n += 8; if (!(a > b)) n += 16; return n; } \
+         var out = []; for (var k = 0; k < 40; k++) out.push(f(k % 7, 3), f(k * 0.5, 2.5)); \
+         out.push(f(NaN, 1), f('a', 'b')); out.join()",
+    );
+}
+
+#[test]
+fn generic_instructions_through_the_bridge() {
+    check_jsir(
+        "function f(o, n) { var s = ''; for (var i = 0; i < n; i++) { s += o.name + i; o.count = (o.count | 0) + 1; \
+           if (typeof o.k === 'undefined') o.k = [i]; else o.k.push(i); } return s + o.count + o.k.length; } \
+         var out = []; for (var k = 0; k < 10; k++) out.push(f({name: 'x'}, k)); out.join('|')",
+    );
+}
+
+#[test]
+fn exceptions_with_unboxed_registers() {
+    check_jsir(
+        "function g(i) { if (i % 5 == 4) throw new Error('e' + i); return i; } \
+         function f(n) { var s = 0, c = 0; for (var i = 0; i < n; i++) { try { s += g(i) * 2; } catch (e) { c += i; } } return s + ':' + c; } \
+         var out = []; for (var k = 0; k < 25; k++) out.push(f(k)); out.join()",
+    );
+}
+
+#[test]
+fn osr_entry_with_unboxed_registers() {
+    // One call: the loop runs in the baseline, then enters JSIR code at its
+    // header with the registers checked and unboxed.
+    let (mut vm, jit) = vm(3, 50, true);
+    let src = "function k(n) { var s = 0, t = 1.5; for (var i = 0; i < n; i++) { s = (s + i * 7) % 1000003; t = t * 1.0000001; } return s + ':' + t.toFixed(3); } \
+               k(20000)";
+    assert_eq!(eval(&mut vm, src), "string 925803:1.503");
+    assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing");
+}
+
+#[test]
+fn math_and_string_built_ins() {
+    check_jsir(
+        "function f(s, n) { var h = 0, out = ''; for (var i = 0; i < n; i++) { \
+             h = (h * 31 + s.charCodeAt(i % s.length)) | 0; out += String.fromCharCode(65 + i % 26); \
+             h += Math.floor(Math.sqrt(i)) + Math.max(i, 3) - Math.abs(-i); } return h + out.length + out; } \
+         var a = []; function p(n) { for (var i = 0; i < n; i++) a.push(i * 2); return a.length; } \
+         var out = []; for (var k = 0; k < 20; k++) out.push(f('hello', k), p(k)); \
+         Math.sqrt = function (x) { return -x; }; out.push(f('ab', 4)); out.join()",
+    );
+}
+
+#[test]
+fn field_loads_speculated_by_shape() {
+    let (r, deopts) = check_jsir(
+        "function P(x, y) { this.x = x; this.y = y; } \
+         function len(p) { return Math.sqrt(p.x * p.x + p.y * p.y); } \
+         function sum(ps) { var s = 0; for (var i = 0; i < ps.length; i++) s += len(ps[i]); return s; } \
+         var ps = []; for (var i = 0; i < 50; i++) ps.push(new P(i, i + 1)); \
+         var out = [sum(ps)]; for (var k = 0; k < 10; k++) out.push(sum(ps)); \
+         ps[3] = {y: 4, x: 3}; out.push(sum(ps)); ps[4] = {x: 'a', y: 1}; out.push(sum(ps)); out.join()",
+    );
+    assert!(r.contains("NaN"), "{r}");
+    assert!(deopts > 0, "no deopt on the new shape");
+}
+
+#[test]
+fn typed_arrays_and_lengths_through_bridges() {
+    check_jsir(
+        "function h(a, n) { var x = 0; for (var i = 0; i < n; i++) x = (x * 31 + (a[i] ^ (a[(i + 1) & 15] >>> 2))) | 0; return x + a.length; } \
+         var i32 = new Int32Array(16), u32 = new Uint32Array(16); for (var i = 0; i < 16; i++) i32[i] = i * 123457 - 99999; \
+         u32[2] = 4000000000; var r = []; for (var k = 0; k < 30; k++) r[0] = h(i32, 16); \
+         r.push(h(u32, 16), h(new Float64Array(16), 16), h([1, 2, 3], 3), h(i32, 20)); r.join()",
+    );
+}

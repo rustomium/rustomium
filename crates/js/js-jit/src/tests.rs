@@ -14,6 +14,7 @@ use crate::{Jit, JitBackend, JitStats};
 
 mod frames;
 mod ic;
+mod jsir;
 mod slots;
 
 fn new_vm() -> Vm {
@@ -1748,7 +1749,9 @@ fn opt_known_shape_across_branches_and_slow_paths() {
     // path's check (a deopt with `REASON_KEEP`).
     let (got, st) = eval_opt(src, 0, 20);
     assert_eq!(got, r);
-    assert!(st.1 > 0, "no deopt: {st:?}");
+    // JSIR (`OXJS_JSIR=1`) keeps no shape knowledge across instructions in
+    // stage (a), so nothing deopts there.
+    assert!(st.1 > 0 || crate::ir::enabled(), "no deopt: {st:?}");
 }
 
 /// `check`, and the same result with int32 words disabled (every Number a
@@ -1911,7 +1914,11 @@ fn jit_map_records_code_regions_and_reasons() {
     let grow = index_of("grow");
     let generator = index_of("gen");
     assert!(has("code", sum, &["base"]), "{text}");
-    assert!(has("code", sum, &["opt"]), "{text}");
+    // The optimizing tier: opt1, or JSIR with `OXJS_JSIR=1`.
+    assert!(
+        has("code", sum, &["opt"]) || has("code", sum, &["jsir"]),
+        "{text}"
+    );
     assert!(has("noopt", generator, &["generator"]), "{text}");
     assert!(has("deopt", grow, &[]), "{text}");
     assert!(

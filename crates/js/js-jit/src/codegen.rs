@@ -45,7 +45,7 @@ mod inline;
 mod objects;
 mod opt;
 
-const PTR: Type = types::I64;
+pub(crate) const PTR: Type = types::I64;
 
 /// 2^63: doubles with a smaller magnitude convert to i64 exactly
 /// (truncated), which gives ToInt32 by keeping the low 32 bits.
@@ -282,15 +282,15 @@ pub(crate) enum Boxing {
 
 pub(crate) struct Tx<'a, 'b> {
     pub(crate) b: FunctionBuilder<'b>,
-    code: &'a Source,
+    pub(crate) code: &'a Source,
     helpers: &'a Helpers,
     /// The context block pointer (the function's first parameter).
     ctx: V,
     blocks: Vec<Block>,
-    dispatch: Block,
+    pub(crate) dispatch: Block,
     /// Exit for entries at instructions that are not leaders (from the
     /// dispatch only; other exits return directly, see [`Tx::resume`]).
-    exit: Block,
+    pub(crate) exit: Block,
     sig_exec: SigRef,
     sig_safepoint: SigRef,
     sig_truthy: SigRef,
@@ -362,7 +362,7 @@ pub(crate) struct Tx<'a, 'b> {
     pub(crate) drv: Driver,
 }
 
-fn mem() -> MemFlagsData {
+pub(crate) fn mem() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
@@ -470,7 +470,7 @@ fn simple(insn: &Insn, consts: &[ConstKind]) -> bool {
 /// call or an exit. Returns the run's cost at each leader (its length,
 /// less the instructions the interpreter fuses with the previous one), 0
 /// elsewhere.
-fn run_lengths(code: &Source) -> Vec<u32> {
+pub(crate) fn run_lengths(code: &Source) -> Vec<u32> {
     let n = code.insns.len();
     let mut lead = vec![false; n + 1];
     lead[0] = true;
@@ -527,7 +527,7 @@ fn run_lengths(code: &Source) -> Vec<u32> {
 /// Whether the VM executes `insn` without calling into JavaScript,
 /// pushing a frame or resizing its stacks (it may allocate and throw), so
 /// its helper need not refresh the frame pointers or the step budget.
-fn light(insn: &Insn) -> bool {
+pub(crate) fn light(insn: &Insn) -> bool {
     matches!(
         insn,
         Insn::CreateObject
@@ -904,7 +904,7 @@ impl Tx<'_, '_> {
     }
 
     /// Loads field `off` of the context block.
-    fn ctx_load(&mut self, ty: Type, off: i32) -> V {
+    pub(crate) fn ctx_load(&mut self, ty: Type, off: i32) -> V {
         let c = self.ctx();
         self.b.ins().load(ty, self.ctx_mem, c, off)
     }
@@ -939,7 +939,7 @@ impl Tx<'_, '_> {
         v
     }
 
-    fn reg_addr(&mut self, r: u32) -> V {
+    pub(crate) fn reg_addr(&mut self, r: u32) -> V {
         let regs = self.regs();
         if r == 0 {
             return regs;
@@ -949,14 +949,14 @@ impl Tx<'_, '_> {
 
     /// The word of register `r` (one load at an offset from the register
     /// file, no address computation).
-    fn reg_word(&mut self, r: u32) -> V {
+    pub(crate) fn reg_word(&mut self, r: u32) -> V {
         let regs = self.regs();
         let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
         self.b.ins().load(types::I64, mem(), regs, off)
     }
 
     /// Stores word `w` into register `r`.
-    fn store_reg_word(&mut self, r: u32, w: V) {
+    pub(crate) fn store_reg_word(&mut self, r: u32, w: V) {
         let regs = self.regs();
         let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
         self.b.ins().store(mem(), w, regs, off);
@@ -985,7 +985,7 @@ impl Tx<'_, '_> {
         }
     }
 
-    fn acc_addr(&mut self) -> V {
+    pub(crate) fn acc_addr(&mut self) -> V {
         self.acc_ptr
     }
 
@@ -1229,7 +1229,7 @@ impl Tx<'_, '_> {
     }
 
     /// Continues in a new block after `cond ? then : else`.
-    fn cold_block(&mut self) -> Block {
+    pub(crate) fn cold_block(&mut self) -> Block {
         let blk = self.b.create_block();
         self.b.set_cold_block(blk);
         blk
@@ -1373,7 +1373,7 @@ impl Tx<'_, '_> {
         matches!(self.drv, Driver::Pc)
     }
 
-    fn exit_at(&mut self, pc: usize) {
+    pub(crate) fn exit_at(&mut self, pc: usize) {
         let v = self.b.ins().iconst(types::I64, pc as i64);
         self.ret(v);
     }
@@ -1458,7 +1458,7 @@ impl Tx<'_, '_> {
 
     /// Returns from the frame (the result is in the accumulator): the
     /// caller pops it (see `oxide_js_vm::jit::RETURN_BIT`).
-    fn exit_return(&mut self, pc: usize) {
+    pub(crate) fn exit_return(&mut self, pc: usize) {
         let v = self
             .b
             .ins()
@@ -1493,7 +1493,7 @@ impl Tx<'_, '_> {
 
     /// Charges a run of `n` instructions against the step budget (see
     /// [`run_lengths`]).
-    fn charge(&mut self, n: u32) {
+    pub(crate) fn charge(&mut self, n: u32) {
         let budget = self.ctx_load(types::I64, rt::OFF_BUDGET);
         let left = self.b.ins().iadd_imm_s(budget, -i64::from(n));
         self.ctx_store(left, rt::OFF_BUDGET);
@@ -1609,7 +1609,7 @@ impl Tx<'_, '_> {
     }
 
     /// ToBoolean of the accumulator as an `i32` 0 / 1.
-    fn truthy_acc(&mut self) -> V {
+    pub(crate) fn truthy_acc(&mut self) -> V {
         let a = self.acc_addr();
         let w = self.word(a);
         let done = self.b.create_block();
@@ -1842,7 +1842,7 @@ impl Tx<'_, '_> {
 
     // ------------------------------------------------------- instructions
 
-    fn emit(&mut self, pc: usize) {
+    pub(crate) fn emit(&mut self, pc: usize) {
         let insn = self.code.insns[pc];
         match insn {
             Insn::LdaUndefined => self.load_tag(pc, L::UNDEFINED),
@@ -2461,5 +2461,170 @@ impl Tx<'_, '_> {
             }
             _ => self.exec(pc),
         }
+    }
+}
+
+/// Value-level operations for `ir::lower`: the baseline's encodings and
+/// helper calls on values in machine registers rather than frame slots.
+impl Tx<'_, '_> {
+    /// Stores word `w` at `a`.
+    pub(crate) fn store_word(&mut self, a: V, w: V) {
+        self.store_word0(a, w);
+    }
+
+    /// The word at `a`.
+    pub(crate) fn load_word(&mut self, a: V) -> V {
+        self.word(a)
+    }
+
+    /// The raw value word of the int32 `i` (see [`Tx::store_int`]).
+    pub(crate) fn box_int32(&mut self, i: V) -> V {
+        if oxide_js_vm::value::int32_words() {
+            self.int32_word(i)
+        } else {
+            let f = self.b.ins().fcvt_from_sint(types::F64, i);
+            self.b.ins().bitcast(types::I64, MemFlagsData::new(), f)
+        }
+    }
+
+    /// The int32 of word `w`, a Number known to hold an int32 (opt1's
+    /// `I32` type): the low word of an int32 word, else the double
+    /// converted.
+    pub(crate) fn word_int32(&mut self, w: V) -> V {
+        let int = self.w_is_int32(w);
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I32);
+        let ib = self.b.create_block();
+        let db = self.b.create_block();
+        self.b.ins().brif(int, ib, &[], db, &[]);
+        self.b.switch_to_block(ib);
+        let i = self.b.ins().ireduce(types::I32, w);
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(db);
+        let f = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
+        let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
+    /// The Number at `a` as an `f64`, or a jump to `fail` (`None`: it is
+    /// known to be a Number). See [`Tx::checked_number`].
+    pub(crate) fn number_at(&mut self, a: V, fail: Option<Block>) -> V {
+        self.number_or(a, fail)
+    }
+
+    /// [`Tx::number_at`] of a word in a machine register.
+    pub(crate) fn word_to_number(&mut self, w: V, fail: Option<Block>) -> V {
+        let x = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, x);
+        let cont = self.b.create_block();
+        let r = self.b.append_block_param(cont, types::F64);
+        let nan = self.cold_block();
+        self.b
+            .ins()
+            .brif(ord, cont, &[BlockArg::Value(x)], nan, &[]);
+        self.b.switch_to_block(nan);
+        self.word_number(w, x, fail, cont);
+        self.b.switch_to_block(cont);
+        r
+    }
+
+    /// ToInt32 of `f` (inline below 2^63 in magnitude, else `h_to_int32`).
+    pub(crate) fn float_to_int32(&mut self, f: V) -> V {
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I32);
+        let fast = self.b.create_block();
+        let slow = self.cold_block();
+        let ok = self.int_convertible(f);
+        self.b.ins().brif(ok, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let i = self.emit_to_int32(f);
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(slow);
+        let i = self
+            .call(self.sig_f2i, self.helpers.to_int32, &[f])
+            .expect("to_int32 returns a value");
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
+    /// `x % y` on doubles (`h_fmod`).
+    pub(crate) fn fmod(&mut self, x: V, y: V) -> V {
+        self.call(self.sig_fmod, self.helpers.fmod, &[x, y])
+            .expect("fmod returns a value")
+    }
+
+    /// Calls `h_safepoint` for a back-edge to `target`; returns its result
+    /// (negative: leave compiled code with it).
+    pub(crate) fn call_safepoint(&mut self, target: u32) -> V {
+        let pc = self.iconst32(i64::from(target));
+        let (sig, addr) = (self.sig_safepoint, self.helpers.safepoint);
+        let ctx = self.ctx();
+        self.call(sig, addr, &[ctx, pc])
+            .expect("safepoint returns a value")
+    }
+
+    /// Calls `h_deopt` with `reason` for the function's slot.
+    pub(crate) fn call_deopt(&mut self, reason: u32) {
+        let s = self.b.ins().iconst(PTR, self.slot);
+        let reason = self.iconst32(i64::from(reason));
+        let ctx = self.ctx();
+        self.call(self.sig_deopt, self.helpers.deopt, &[ctx, s, reason]);
+    }
+}
+
+/// Direct helper calls of the built-ins opt1 runs without a call (for
+/// `ir::lower`).
+impl Tx<'_, '_> {
+    /// The object layout, if compiled code reads objects in place.
+    pub(crate) fn obj_layout(&self) -> Option<ObjLayout> {
+        self.obj
+    }
+
+    /// `Math` function `op` of `x` (and `y`) through `h_math`, NaN
+    /// canonicalized.
+    pub(crate) fn call_math(&mut self, op: crate::opt::MathOp, x: V, y: V) -> V {
+        let opc = self.iconst32(op as i64);
+        let r = self
+            .call(self.sig_math, self.helpers.math, &[opc, x, y])
+            .expect("math returns a value");
+        self.canonical_nan(r)
+    }
+
+    /// `h_char_code_at` of the string at `sa` and index `x`: the code
+    /// unit, or a negative number.
+    pub(crate) fn call_char_code_at(&mut self, sa: V, x: V) -> V {
+        let ctx = self.ctx();
+        self.call(self.sig_str_unit, self.helpers.char_code_at, &[ctx, sa, x])
+            .expect("char_code_at returns a value")
+    }
+
+    /// `h_from_char_code` of `x` into the accumulator.
+    pub(crate) fn call_from_char_code(&mut self, x: V) {
+        let a = self.acc_addr();
+        let ctx = self.ctx();
+        self.call(
+            self.sig_str_store,
+            self.helpers.from_char_code,
+            &[ctx, a, x],
+        );
+    }
+
+    /// `h_array_push` of the value at `va` onto the Array at `ta`: the new
+    /// length, or a negative number.
+    pub(crate) fn call_array_push(&mut self, ta: V, va: V) -> V {
+        let ctx = self.ctx();
+        self.call(self.sig_push, self.helpers.array_push, &[ctx, ta, va])
+            .expect("array_push returns a value")
+    }
+
+    /// `h_str_length` of the value at `ra`: the length, or a negative
+    /// number.
+    pub(crate) fn call_str_length(&mut self, ra: V) -> V {
+        let ctx = self.ctx();
+        self.call(self.sig_str_len, self.helpers.str_length, &[ctx, ra])
+            .expect("str_length returns a value")
     }
 }

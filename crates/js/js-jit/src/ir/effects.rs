@@ -1,0 +1,142 @@
+//! Static effect summaries of operations (design-jsir.md §3.2).
+//!
+//! Instructions in a block run in order; there are no effect edges. Each
+//! operation has a summary: the abstract locations it reads and writes and
+//! a few flags. Stage (a) runs no pass that moves instructions, so the
+//! summaries are read by the verifier and the dump only; stage (b)'s facts
+//! pass and LICM read them to decide what survives what.
+
+use oxide_js_bytecode::code::Insn;
+
+use super::graph::Op;
+
+/// Abstract heap locations (a subset of §3.2's table: the ones stage (a)'s
+/// operations touch).
+pub(crate) mod loc {
+    /// The frame's register slots, `Vm::acc`, the frame's environment.
+    pub(crate) const FRAME: u16 = 1;
+    /// Any object field, shape, elements, environment or global binding.
+    pub(crate) const HEAP: u16 = 1 << 1;
+    /// The VM's step budget (the context block).
+    pub(crate) const BUDGET: u16 = 1 << 2;
+}
+
+/// Flags (design-jsir.md §3.2).
+pub(crate) mod flag {
+    /// May deoptimize eagerly.
+    pub(crate) const DEOPT: u8 = 1;
+    /// May throw (compiled code is left with `EXIT_THROW`).
+    pub(crate) const THROW: u8 = 1 << 1;
+    /// May allocate cells or grow buffers (not a safepoint).
+    pub(crate) const ALLOC: u8 = 1 << 2;
+    /// May run a collection or a primitive-table sweep.
+    pub(crate) const SAFEPOINT: u8 = 1 << 3;
+    /// May run arbitrary JavaScript.
+    pub(crate) const RUNS_JS: u8 = 1 << 4;
+}
+
+/// What an operation reads, writes and may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Effects {
+    pub(crate) reads: u16,
+    pub(crate) writes: u16,
+    pub(crate) flags: u8,
+}
+
+impl Effects {
+    const PURE: Effects = Effects {
+        reads: 0,
+        writes: 0,
+        flags: 0,
+    };
+
+    /// Everything: a call into the VM that may run JavaScript.
+    const ALL: Effects = Effects {
+        reads: u16::MAX,
+        writes: u16::MAX,
+        flags: flag::THROW | flag::ALLOC | flag::SAFEPOINT | flag::RUNS_JS,
+    };
+}
+
+/// The summary of `op`; `insn` is the bytecode instruction of an
+/// [`Op::Insn`] bridge.
+pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
+    let deopt = Effects {
+        flags: flag::DEOPT,
+        ..Effects::PURE
+    };
+    match op {
+        Op::FrameLoad(_) | Op::TruthyAcc => Effects {
+            reads: loc::FRAME,
+            ..Effects::PURE
+        },
+        Op::FrameStore(_) => Effects {
+            writes: loc::FRAME,
+            ..Effects::PURE
+        },
+        Op::Charge(_) => Effects {
+            reads: loc::BUDGET,
+            writes: loc::BUDGET,
+            ..Effects::PURE
+        },
+        // A collection does not change shapes or fields; an interrupt
+        // throws.
+        Op::Safepoint(_) => Effects {
+            reads: loc::BUDGET,
+            writes: loc::BUDGET,
+            flags: flag::SAFEPOINT | flag::ALLOC | flag::THROW,
+        },
+        Op::Insn(_) => match insn {
+            Some(i) if crate::codegen::light(i) => Effects {
+                reads: loc::FRAME | loc::HEAP,
+                writes: loc::FRAME | loc::HEAP,
+                flags: flag::ALLOC | flag::THROW,
+            },
+            _ => Effects::ALL,
+        },
+        // The built-ins' direct helpers allocate (a pushed element, a
+        // primitive-table entry) but reach no safepoint.
+        Op::ArrayPush { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::DEOPT | flag::ALLOC,
+        },
+        Op::FromCharCode { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::FRAME,
+            flags: flag::DEOPT | flag::ALLOC,
+        },
+        Op::MathCall { .. }
+        | Op::CharCodeAt { .. }
+        | Op::ArrayLength(_)
+        | Op::StrLength(_)
+        | Op::LoadNamedOwn { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            flags: flag::DEOPT,
+            ..Effects::PURE
+        },
+        // `h_to_int32` and `h_fmod` reach no safepoint.
+        _ if op.deopts() => deopt,
+        _ => Effects::PURE,
+    }
+}
+
+/// The flags of `e` as text (`OXJS_IR_DUMP`).
+pub(crate) fn describe(e: Effects) -> String {
+    let mut s = String::new();
+    for (f, n) in [
+        (flag::DEOPT, "deopt"),
+        (flag::THROW, "throw"),
+        (flag::ALLOC, "alloc"),
+        (flag::SAFEPOINT, "safepoint"),
+        (flag::RUNS_JS, "runs-js"),
+    ] {
+        if e.flags & f != 0 {
+            if !s.is_empty() {
+                s.push(',');
+            }
+            s.push_str(n);
+        }
+    }
+    s
+}
