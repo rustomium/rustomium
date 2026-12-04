@@ -705,3 +705,59 @@ for (var i = 0; i < 200; i++) {
 }
 "#);
 }
+
+#[test]
+fn keyed_set_writes_and_adds_with_one_lookup() {
+    // `[[Set]]` through computed keys and `Object.assign` writes an own
+    // writable data property in place and adds a missing one directly;
+    // everything else (read-only, accessors, setters and read-only
+    // properties on the prototype chain, non-extensible receivers,
+    // dictionary mode, frozen and sparse elements) keeps the full
+    // semantics.
+    ok(r#"
+function put(o, k, v) { o[k] = v; return o; }
+function sput(o, k, v) { "use strict"; o[k] = v; return o; }
+var keys = ["a", "bb", "cc", "d" + "d", "e"];
+for (var i = 0; i < 200; i++) {
+  var o = {};
+  for (var j = 0; j < keys.length; j++) put(o, keys[j], j);
+  eq("added in order", Object.keys(o).join(), "a,bb,cc,dd,e");
+  for (var j = 0; j < keys.length; j++) put(o, keys[j], j * 10);
+  eq("written", JSON.stringify(o), '{"a":0,"bb":10,"cc":20,"dd":30,"e":40}');
+  var big = {}; for (var j = 0; j < 20; j++) put(big, "p" + j, j);
+  put(big, "p" + (i % 20), -1); eq("big write", big["p" + (i % 20)], -1);
+  eq("big keys", Object.keys(big).length, 20);
+  var ro = Object.defineProperty({}, "a", { value: 1, writable: false, enumerable: true });
+  put(ro, "a", 2); eq("read-only sloppy", ro.a, 1);
+  eq("read-only strict", thrown(function () { sput(ro, "a", 2); }), "TypeError");
+  var acc = { get a() { return 7; }, set bb(v) { this.got = v; } };
+  put(acc, "a", 1); eq("getter only", acc.a, 7);
+  put(acc, "bb", 5); eq("own setter", acc.got, 5);
+  var ps = Object.create({ set a(v) { this.viaProto = v; } });
+  put(ps, "a", 3); eq("proto setter", ps.viaProto + "," + Object.keys(ps).join(), "3,viaProto");
+  var pro = Object.create(Object.freeze({ a: 1 }));
+  put(pro, "a", 2); eq("proto read-only", pro.a + "," + Object.keys(pro).length, "1,0");
+  var pw = Object.create({ a: 1 }); put(pw, "a", 2);
+  eq("proto writable shadows", pw.a + "," + Object.getPrototypeOf(pw).a, "2,1");
+  var ne = Object.preventExtensions({ a: 1 });
+  put(ne, "a", 2); put(ne, "bb", 3); eq("non-extensible", JSON.stringify(ne), '{"a":2}');
+  eq("non-extensible strict", thrown(function () { sput(ne, "bb", 3); }), "TypeError");
+  var d = dict(30); put(d, "k3", "w"); put(d, "fresh", "n");
+  eq("dict", d.k3 + d.fresh, "wn");
+  Object.defineProperty(d, "k4", { writable: false }); put(d, "k4", 0); eq("dict read-only", d.k4, 4);
+  var arr = [1, 2, 3]; put(arr, 1, 9); put(arr, 5, 6);
+  eq("array", arr.join() + "|" + arr.length, "1,9,3,,,6|6");
+  var fz = Object.freeze([1, 2]); put(fz, 0, 5); eq("frozen elements", fz[0], 1);
+  var sp = {}; Object.defineProperty(sp, 3, { value: 1, writable: false, configurable: true });
+  put(sp, 3, 2); put(sp, 4, 2); eq("sparse", sp[3] + "," + sp[4], "1,2");
+  var gs = {}; Object.defineProperty(gs, 0, { get() { return 8; }, configurable: true }); put(gs, 0, 1);
+  eq("indexed getter", gs[0], 8);
+  var ix = { 0: "z" }; put(ix, "0", "y"); put(ix, 1, "x"); eq("indices", ix[0] + ix[1], "yx");
+  var tgt = Object.assign({}, { a: 1, bb: 2 }, { a: 3, cc: 4 });
+  eq("assign", JSON.stringify(tgt), '{"a":3,"bb":2,"cc":4}');
+  var pp = {}; put(pp, "__proto__", { q: 1 }); eq("__proto__ setter", pp.q + "," + Object.keys(pp).length, "1,0");
+  function F() {} put(F, "prototype", { r: 1 }); eq("function prototype", new F().r, 1);
+  var len = [1, 2, 3]; put(len, "length", 1); eq("array length", len.join(), "1");
+}
+"#);
+}

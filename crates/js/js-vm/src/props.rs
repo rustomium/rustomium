@@ -727,27 +727,32 @@ impl Vm {
                     | ObjectKind::Error(_)
                     | ObjectKind::Array { .. }
             );
-            if plain
-                && !(matches!(obj.kind, ObjectKind::Array { .. }) && key.is_str("length"))
-                && let Some((a, Slot::Data(_))) = obj.props.get(&self.shapes, &key)
-                && a & attrs::WRITABLE != 0
-            {
+            if plain && !(matches!(obj.kind, ObjectKind::Array { .. }) && key.is_str("length")) {
+                // One lookup: an own writable data property is written in
+                // place.
+                let addable = matches!(obj.kind, ObjectKind::Ordinary) && obj.extensible;
+                let proto = obj.proto;
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
-                    obj.props.set_value(shapes, &key, v);
+                let written = match heap.get_mut(o.0) {
+                    crate::heap::Cell::Object(obj) => obj.props.write_own_data(shapes, &key, &v),
+                    _ => Some(false),
+                };
+                match written {
+                    Some(true) => return Ok(true),
+                    // Fast path: a new data property of an extensible
+                    // ordinary object whose prototype chain has no such
+                    // property or a writable data property (OrdinarySet
+                    // then defines it on the receiver with default
+                    // attributes, as below, without the descriptors).
+                    None if addable && self.chain_allows_add(proto, &key) => {
+                        let Vm { heap, shapes, .. } = self;
+                        if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                            obj.props.add_absent(shapes, key, attrs::WEC, Slot::Data(v));
+                        }
+                        return Ok(true);
+                    }
+                    _ => {}
                 }
-                return Ok(true);
-            }
-            // Fast path: a new data property of an ordinary object whose
-            // prototype chain has no such property or a writable data
-            // property (OrdinarySet then defines it on the receiver with
-            // default attributes, as below, without the descriptors).
-            if self.set_adds_data_property(o, &key) {
-                let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
-                    obj.props.set(shapes, key, attrs::WEC, Slot::Data(v));
-                }
-                return Ok(true);
             }
         }
         let mut cur = o;
@@ -818,23 +823,15 @@ impl Vm {
         }
     }
 
-    /// Whether `[[Set]]` of `key` on `o` (as its own receiver) adds a data
-    /// property with default attributes and does nothing else: `o` is an
-    /// extensible ordinary object without the key, and the first object of
-    /// its prototype chain that has the key, if any, has it as a writable
-    /// data property. Every object on the chain must be one whose own
-    /// properties are its property map (no exotic lookups, no pending
+    /// Whether `[[Set]]` of `key` on a receiver that lacks it, with
+    /// prototype chain `p`, adds a data property with default attributes
+    /// and does nothing else (given an extensible ordinary receiver): the
+    /// first object of the chain that has the key, if any, has it as a
+    /// writable data property. Every object on the chain must be one whose
+    /// own properties are its property map (no exotic lookups, no pending
     /// `prototype`); anything else answers `false` (the caller takes the
     /// general path).
-    fn set_adds_data_property(&self, o: ObjRef, key: &PropertyKey) -> bool {
-        let obj = self.obj(o);
-        if !matches!(obj.kind, ObjectKind::Ordinary)
-            || !obj.extensible
-            || obj.props.attrs(&self.shapes, key).is_some()
-        {
-            return false;
-        }
-        let mut p = obj.proto;
+    pub(crate) fn chain_allows_add(&self, mut p: Option<ObjRef>, key: &PropertyKey) -> bool {
         let mut depth = 0;
         while let Some(c) = p {
             depth += 1;

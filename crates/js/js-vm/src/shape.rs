@@ -1214,12 +1214,38 @@ impl PropertyMap {
 
     /// Inserts or replaces an own named property (`slot`: valid storage,
     /// escaped if it is a primitive table entry).
+    #[inline]
     pub(crate) fn set_named_raw(
         &mut self,
         shapes: &mut Shapes,
         key: PropertyKey,
         a: u8,
         slot: RawSlot,
+    ) {
+        self.put_named_raw(shapes, key, a, slot, false);
+    }
+
+    /// Adds own property `key`, which the caller found absent (no lookup
+    /// of the key in shaped mode).
+    pub fn add_absent(&mut self, shapes: &mut Shapes, key: PropertyKey, a: u8, slot: Slot) {
+        debug_assert!(!self.contains(shapes, &key), "add_absent of a present key");
+        let slot = shapes.raw_slot(slot);
+        if let PropertyKey::Index(i) = key {
+            self.set_index_raw(shapes, i, a, slot);
+            return;
+        }
+        self.put_named_raw(shapes, key, a, slot, true);
+    }
+
+    /// [`PropertyMap::set_named_raw`]; `absent`: the caller knows that
+    /// the key is not an own property (shaped mode then skips the lookup).
+    fn put_named_raw(
+        &mut self,
+        shapes: &mut Shapes,
+        key: PropertyKey,
+        a: u8,
+        slot: RawSlot,
+        absent: bool,
     ) {
         // The accessor bit of the attributes is what says, in shaped mode,
         // how many words the property has and what they are.
@@ -1234,7 +1260,12 @@ impl PropertyMap {
                 inline,
                 overflow,
             } => {
-                if let Some(pos) = shapes.find(*shape, &key) {
+                let found = if absent {
+                    None
+                } else {
+                    shapes.find(*shape, &key)
+                };
+                if let Some(pos) = found {
                     let (i, old) = shapes.slot_at(*shape, pos);
                     if old == a {
                         match slot {
@@ -1274,7 +1305,7 @@ impl PropertyMap {
                     }
                 }
                 self.make_dict(shapes);
-                self.set_named_raw(shapes, key, a, slot);
+                self.put_named_raw(shapes, key, a, slot, absent);
             }
             Named::Dict(d) => match d.index.get(&key) {
                 Some(&i) => {
@@ -1296,6 +1327,66 @@ impl PropertyMap {
                 }
             },
         }
+    }
+
+    /// `[[Set]]` of own property `key` when it is a writable data
+    /// property, with one lookup: writes `value` and returns `Some(true)`.
+    /// `Some(false)` (nothing written) if the property is an accessor or
+    /// read-only, `None` if there is no such own property.
+    pub fn write_own_data(
+        &mut self,
+        shapes: &mut Shapes,
+        key: &PropertyKey,
+        value: &Value,
+    ) -> Option<bool> {
+        let writable = |a: u8| a & (attrs::ACCESSOR | attrs::WRITABLE) == attrs::WRITABLE;
+        if let PropertyKey::Index(i) = key {
+            match &mut self.elements {
+                Elements::Dense(v) => {
+                    let w = v.get_mut(*i as usize).filter(|r| !r.is_empty())?;
+                    *w = shapes.prims.raw_heap(value);
+                }
+                Elements::Sparse(m) => {
+                    let (a, s) = m.get_mut(i)?;
+                    if !writable(*a) || !matches!(s, RawSlot::Data(_)) {
+                        return Some(false);
+                    }
+                    *s = RawSlot::Data(shapes.prims.raw_heap(value));
+                }
+            }
+            return Some(true);
+        }
+        match &mut self.named {
+            Named::Shaped {
+                len,
+                shape,
+                inline,
+                overflow,
+            } => {
+                let pos = shapes.find(*shape, key)?;
+                let (i, a) = shapes.slot_at(*shape, pos);
+                if !writable(a) {
+                    return Some(false);
+                }
+                let Some(w) = word_mut(*len, inline, overflow, i) else {
+                    return Some(false);
+                };
+                *w = shapes.prims.raw_heap(value);
+            }
+            Named::Dict(d) => {
+                let i = *d.index.get(key)?;
+                match &mut d.entries[i] {
+                    Some((_, a, s @ RawSlot::Data(_))) if writable(*a) => {
+                        // Same kind and attributes: cached positions and
+                        // the layout version stay valid.
+                        *s = RawSlot::Data(shapes.prims.raw_heap(value));
+                    }
+                    Some(_) => return Some(false),
+                    None => return None,
+                }
+            }
+        }
+        Some(true)
     }
 
     /// Replaces the value of an existing own data property (attributes
