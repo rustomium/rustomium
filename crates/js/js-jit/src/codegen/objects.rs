@@ -67,6 +67,22 @@ impl Tx<'_, '_> {
         self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, stored)
     }
 
+    /// The address of the object referenced by the value at `a`, known to
+    /// be a live object (an earlier check on the same value, which its
+    /// frame slot keeps alive: handles stay valid, cells do not move). Only
+    /// the cell table's address is read again (it moves when the table
+    /// grows).
+    pub(crate) fn known_object(&mut self, o: &ObjLayout, a: V) -> V {
+        let l = &o.l;
+        let vm = self.vm_addr();
+        let base = self.b.ins().load(PTR, mem(), vm, off(l.heap_base));
+        let index = self.object_index(a);
+        let i = self.b.ins().uextend(types::I64, index);
+        let byte = self.b.ins().imul_imm_s(i, l.stride as i64);
+        let slot = self.b.ins().iadd(base, byte);
+        self.b.ins().iadd_imm_s(slot, (l.cell + l.object) as i64)
+    }
+
     /// The address of the payload (at `payload` within the cell) of the
     /// live heap cell with handle `(index, generation)` (`i32`s) and cell
     /// tag `cell_tag`, or a jump to `slow`. With `stored`, also jumps to

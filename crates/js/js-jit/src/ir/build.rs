@@ -45,6 +45,10 @@ enum Val {
 struct Env {
     regs: Vec<Val>,
     acc: Val,
+    /// Tagged values known to be objects of a shape (a monomorphic own-data
+    /// load checked it, and nothing that may change a shape ran since):
+    /// opt1's known shapes (design-jsir.md §5.1 in its simplest form).
+    shapes: Vec<(ValueId, u32)>,
 }
 
 /// An inline fast path split from its bridge (see [`Builder::split`]).
@@ -176,6 +180,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         env: Env {
             regs: Vec::new(),
             acc: Val::Mem,
+            shapes: Vec::new(),
         },
         pc: 0,
         done: true,
@@ -352,6 +357,7 @@ impl Builder<'_> {
             self.env = Env {
                 regs,
                 acc: Val::Mem,
+                shapes: Vec::new(),
             };
         } else {
             self.env = self.incoming[pc]
@@ -980,8 +986,13 @@ impl Builder<'_> {
                     && self.src.ic_addr(ic).is_some() =>
             {
                 let st = self.deopt_state();
+                let known = self.known_shape(obj, ic);
                 let w = self.push_state(
-                    Op::LoadNamedOwn { reg: obj, ic },
+                    Op::LoadNamedOwn {
+                        reg: obj,
+                        ic,
+                        known,
+                    },
                     Vec::new(),
                     Rep::Tagged,
                     st,
@@ -1039,6 +1050,8 @@ impl Builder<'_> {
         self.cur = s.cont;
         self.done = false;
         self.env = s.env;
+        // The miss path ran the bridge.
+        self.env.shapes.clear();
         if acc_mem {
             self.env.acc = Val::Mem;
         }
@@ -1049,6 +1062,8 @@ impl Builder<'_> {
     /// for its results.
     fn bridge_insn(&mut self, pc: usize) -> super::graph::StateId {
         let insn = self.src.insns[pc];
+        // Anything may change shapes.
+        self.env.shapes.clear();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)
@@ -1080,6 +1095,22 @@ impl Builder<'_> {
             pc as u32,
         );
         st
+    }
+
+    /// Whether the object in register `obj` is known to have the one shape
+    /// site `ic` holds (its handle, shape and kind checks can go); records
+    /// that it has it after the load.
+    fn known_shape(&mut self, obj: u32, ic: u32) -> bool {
+        let cases = self.src.own_data_cases(ic);
+        let [(shape, _)] = cases[..] else {
+            return false;
+        };
+        let v = self.tagged_reg(obj);
+        if self.env.shapes.contains(&(v, shape)) {
+            return true;
+        }
+        self.env.shapes.push((v, shape));
+        false
     }
 
     /// Whether the accumulator is an unboxed Number.
@@ -1117,6 +1148,8 @@ impl Builder<'_> {
     /// emitter runs, its results are read back from the frame.
     fn bridge(&mut self, pc: usize) -> Result<(), Refusal> {
         let insn = self.src.insns[pc];
+        // Anything may change shapes.
+        self.env.shapes.clear();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)

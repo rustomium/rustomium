@@ -184,10 +184,12 @@ pub(crate) enum Op {
     StrLength(u32),
     /// The own data property inline-cache site `ic` saw on the object in
     /// register `reg` (its 1-4 shapes and slots as immediates), or a
-    /// deopt.
+    /// deopt. `known`: the object is known to have the site's one shape
+    /// (an earlier load checked it), so only its address is computed.
     LoadNamedOwn {
         reg: u32,
         ic: u32,
+        known: bool,
     },
     /// An element of the typed array in register `reg` (opt1's typed-array
     /// loads): an int32 (`int`: int32 element kinds only) or a double, or a

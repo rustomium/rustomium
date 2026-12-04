@@ -574,7 +574,7 @@ impl Lower<'_, '_, '_> {
                 self.tx.guard(ok, fail);
                 Some(n)
             }
-            Op::LoadNamedOwn { reg, ic } => {
+            Op::LoadNamedOwn { reg, ic, known } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("field loads need the layout");
                 let cases = self.tx.code.own_data_cases(ic);
@@ -582,7 +582,12 @@ impl Lower<'_, '_, '_> {
                     self.tx.named_slot_poly(&o, reg, &cases, fail)
                 } else {
                     let head = self.tx.code.ic_head(ic);
-                    let ob = self.tx.checked_shape(&o, reg, head as u32, fail);
+                    let ob = if known {
+                        let ra = self.tx.reg_addr(reg);
+                        self.tx.known_object(&o, ra)
+                    } else {
+                        self.tx.checked_shape(&o, reg, head as u32, fail)
+                    };
                     self.tx.data_slot_addr_const(&o, ob, head >> 48, fail)
                 };
                 Some(self.tx.load_word(va))
