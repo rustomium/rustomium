@@ -220,7 +220,12 @@ impl JsStr {
 
     /// Approximate bytes of this string's own allocations: its header and,
     /// if flat, its code units (an unflattened rope's halves are strings
-    /// of their own).
+    /// of their own). An unflattened tail string counts its share of the
+    /// tail buffer: the buffer's size divided among the strings holding
+    /// it, so that the strings of one buffer add up to it once. (Each of
+    /// them counting the whole buffer made every short append look like
+    /// 2–4 KB of new string data to the VM's primitive table, which then
+    /// swept itself every hundred or so appends.)
     pub fn heap_bytes(&self) -> usize {
         let header = std::mem::size_of::<Inner>() + 16;
         match &self.0.data {
@@ -231,10 +236,9 @@ impl JsStr {
             Data::Tail { flat, rest } => {
                 header
                     + flat.get().map_or(0, |f| f.len() * 2)
-                    + rest
-                        .borrow()
-                        .as_ref()
-                        .map_or(0, |(_, b)| b.borrow().capacity() * 2)
+                    + rest.borrow().as_ref().map_or(0, |(_, b)| {
+                        b.borrow().capacity() * 2 / Rc::strong_count(b)
+                    })
             }
         }
     }
@@ -862,6 +866,30 @@ mod tests {
         // Flattened strings append as ropes again.
         let t = s.concat(&JsStr::from("end"));
         assert_eq!(t.to_rust_string(), format!("{expect}end"));
+    }
+
+    #[test]
+    fn tails_of_one_buffer_count_it_once() {
+        let base = JsStr::from("b".repeat(100).as_str());
+        let mut s = base.concat(&JsStr::from("c"));
+        let mut versions = vec![s.clone()];
+        for _ in 0..200 {
+            s = s.concat(&JsStr::from("c"));
+            versions.push(s.clone());
+        }
+        let Data::Tail { rest, .. } = &s.0.data else {
+            panic!("a tail string");
+        };
+        let cap = rest.borrow().as_ref().map(|(_, b)| b.borrow().capacity()).unwrap();
+        let header = std::mem::size_of::<Inner>() + 16;
+        // Together the strings of the buffer count it (about) once, not
+        // once each.
+        let total: usize = versions.iter().map(|v| v.heap_bytes() - header).sum();
+        assert!(total <= cap * 2, "{total} bytes for a buffer of {cap} units");
+        assert!(total + versions.len() * 2 >= cap * 2);
+        // The last holder counts the whole buffer.
+        drop(versions);
+        assert_eq!(s.heap_bytes(), header + cap * 2);
     }
 
     #[test]
