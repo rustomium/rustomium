@@ -2736,7 +2736,7 @@ impl Vm {
         }
         // The site's own-property entries and the keyed megamorphic cache
         // (`ic`): no key lookup.
-        if !(s.eq_str("length") && matches!(self.obj(obj).kind, ObjectKind::Array { .. }))
+        if !(matches!(self.obj(obj).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
             && let Some(hit) = self.keyed_site_load(site, obj, s)
         {
             if icstats::verify() {
