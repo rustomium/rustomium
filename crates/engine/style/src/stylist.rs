@@ -6772,7 +6772,9 @@ impl<'a> Resolver<'a, '_> {
             (None, Some(entry)) => entry.hints.clone(),
             (None, None) => self.presentational_hints(element, e),
         };
-        // The style attribute.
+        // The style attribute (and whether the block is the element's own
+        // CSSOM block, which no other element has).
+        let mut own_block = false;
         let attr_block = e
             .attribute_ns(None, "style")
             .filter(|_| {
@@ -6787,6 +6789,7 @@ impl<'a> Resolver<'a, '_> {
                 if self.inline_blocks
                     && let Some(b) = crate::inline_style::InlineStyle::block_for(dom, element, text)
                 {
+                    own_block = true;
                     return b.clone();
                 }
                 let cache = &mut self.stylist.attr_cache;
@@ -6803,27 +6806,47 @@ impl<'a> Resolver<'a, '_> {
         let mut inline_patch: Option<(Arc<InlineBase>, Vec<LonghandId>)> = None;
         let reuse = match reuse {
             Some(m) if new_attr => {
-                let mut primary: Vec<OwnedBlock> = m
-                    .primary
-                    .iter()
-                    .filter(|b| b.key != STYLE_ATTRIBUTE && b.key != STYLE_ATTRIBUTE_IMPORTANT)
-                    .cloned()
-                    .collect();
-                if let Some(b) = &attr_block {
-                    primary.push(OwnedBlock {
-                        key: STYLE_ATTRIBUTE,
-                        block: b.clone(),
-                        important: false,
-                    });
-                    if b.has_important() {
-                        primary.push(OwnedBlock {
-                            key: STYLE_ATTRIBUTE_IMPORTANT,
-                            block: b.clone(),
-                            important: true,
-                        });
+                let is_attr =
+                    |b: &OwnedBlock| b.key == STYLE_ATTRIBUTE || b.key == STYLE_ATTRIBUTE_IMPORTANT;
+                let old_attr = m.primary.iter().filter(|b| is_attr(b)).count();
+                let important = attr_block.as_ref().is_some_and(|b| b.has_important());
+                let primary: Arc<[OwnedBlock]> = match &attr_block {
+                    // The same entries (the common case): the new block in
+                    // their places, in one allocation.
+                    Some(new) if old_attr == 1 + usize::from(important) => m
+                        .primary
+                        .iter()
+                        .map(|b| OwnedBlock {
+                            key: b.key,
+                            block: if is_attr(b) {
+                                new.clone()
+                            } else {
+                                b.block.clone()
+                            },
+                            important: b.important,
+                        })
+                        .collect(),
+                    _ => {
+                        let mut primary: Vec<OwnedBlock> =
+                            m.primary.iter().filter(|b| !is_attr(b)).cloned().collect();
+                        if let Some(b) = &attr_block {
+                            primary.push(OwnedBlock {
+                                key: STYLE_ATTRIBUTE,
+                                block: b.clone(),
+                                important: false,
+                            });
+                            if important {
+                                primary.push(OwnedBlock {
+                                    key: STYLE_ATTRIBUTE_IMPORTANT,
+                                    block: b.clone(),
+                                    important: true,
+                                });
+                            }
+                        }
+                        primary.sort_by_key(|b| b.key);
+                        primary.into()
                     }
-                }
-                primary.sort_by_key(|b| b.key);
+                };
                 // (Its values before, to patch.)
                 if self.inline_patch {
                     let old = m
@@ -6837,7 +6860,7 @@ impl<'a> Resolver<'a, '_> {
                         .zip(inline_changes(old, attr_block.as_deref()));
                 }
                 Some(Arc::new(MatchedBlocks {
-                    primary: primary.into(),
+                    primary,
                     pseudo: m.pseudo.clone(),
                     base: None,
                 }))
@@ -6893,22 +6916,27 @@ impl<'a> Resolver<'a, '_> {
             }
             blocks.sort_by_key(|b| b.key);
         }
-        let key: ShareKey = (
-            Arc::as_ptr(parent) as usize,
-            self.containers
-                .last()
-                .map_or(0, |c| c.element.index() as usize + 1),
-            is_root,
-            Arc::as_ptr(parent_custom) as *const () as usize,
-            blocks
-                .iter()
-                .map(|b| (Arc::as_ptr(b.block) as usize, b.important, b.key))
-                .collect(),
-        );
+        // (The style sharing key: none for an element styled from what it
+        // matched before with its own CSSOM block, which no other element
+        // has.)
+        let key: Option<ShareKey> = (reuse.is_none() || !own_block).then(|| {
+            (
+                Arc::as_ptr(parent) as usize,
+                self.containers
+                    .last()
+                    .map_or(0, |c| c.element.index() as usize + 1),
+                is_root,
+                Arc::as_ptr(parent_custom) as *const () as usize,
+                blocks
+                    .iter()
+                    .map(|b| (Arc::as_ptr(b.block) as usize, b.important, b.key))
+                    .collect(),
+            )
+        });
         // What it matched, interned (siblings often match the same).
-        let primary_matched = match &reuse {
-            Some(m) => m.primary.clone(),
-            None => match self.matched_primary.get(&key.4) {
+        let primary_matched = match (&reuse, &key) {
+            (Some(m), _) => m.primary.clone(),
+            (None, Some(key)) => match self.matched_primary.get(&key.4) {
                 Some(p) => p.clone(),
                 None => {
                     let p: Arc<[OwnedBlock]> = blocks.iter().map(OwnedBlock::of).collect();
@@ -6916,6 +6944,7 @@ impl<'a> Resolver<'a, '_> {
                     p
                 }
             },
+            (None, None) => unreachable!("a key without blocks to reuse"),
         };
         let inputs = ComputeInputs {
             parent,
@@ -6931,8 +6960,9 @@ impl<'a> Resolver<'a, '_> {
             container: self.container_units(),
         };
         let matched = timed.map(|t| (t, std::time::Instant::now()));
-        let shared = matched.is_some() && self.share.contains_key(&key);
-        let (mut primary, mut custom) = if let Some(hit) = self.share.get(&key) {
+        let hit = key.as_ref().and_then(|k| self.share.get(k));
+        let shared = matched.is_some() && hit.is_some();
+        let (mut primary, mut custom) = if let Some(hit) = hit {
             hit.clone()
         } else {
             let v = match inline_patch
@@ -6944,18 +6974,20 @@ impl<'a> Resolver<'a, '_> {
                 Some((base, changed)) => {
                     #[cfg(test)]
                     PATCHED.set(PATCHED.get() + 1);
-                    let v = if changed.is_empty() {
-                        (base.values.clone(), base.custom.clone())
-                    } else {
-                        let cv = crate::cascade::patch(
+                    // (In place when nothing else holds the values;
+                    // after a frame the previous styles do, and they are
+                    // copied into the new allocation.)
+                    let mut values = base.values.clone();
+                    if !changed.is_empty() {
+                        crate::cascade::patch(
                             &blocks,
                             &inputs,
-                            &base.values,
+                            Arc::make_mut(&mut values),
                             &base.custom,
                             changed,
                         );
-                        (Arc::new(cv), base.custom.clone())
-                    };
+                    }
+                    let v = (values, base.custom.clone());
                     if inline_patch_checked() {
                         check_patch(dom, element, &v.0, &blocks, &inputs);
                     }
@@ -6966,7 +6998,9 @@ impl<'a> Resolver<'a, '_> {
                     (Arc::new(cv), custom)
                 }
             };
-            self.share.insert(key, v.clone());
+            if let Some(key) = key {
+                self.share.insert(key, v.clone());
+            }
             v
         };
         // (Kept for a later change of the `style` attribute alone.)

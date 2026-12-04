@@ -4323,6 +4323,32 @@ fn inline_patch_steps(html: &str, steps: &[&str], typed: bool) -> Vec<bool> {
 }
 
 #[test]
+fn style_attribute_patches_follow_the_attribute_blocks_importance() {
+    // The attribute's important entry comes and goes (its blocks are
+    // replaced in place only when it keeps the same entries); rules of
+    // both importances around it.
+    let page = "<style>#t { left: 5px !important; top: 1px }                 div { width: 3px }</style>                <div id=t style='left: 1px; transform: rotate(1deg)'><b>x</b></div>                <div id=u style='left: 1px; transform: rotate(1deg)'></div>";
+    let steps = [
+        ("left: 2px; transform: rotate(2deg)", true),
+        ("left: 3px !important; transform: rotate(2deg)", true),
+        ("left: 4px !important; transform: rotate(3deg)", true),
+        ("left: 4px !important; top: 2px !important", true),
+        ("top: 3px", true),
+        ("width: 1px; top: 3px", true),
+        ("width: 1px !important; top: 3px !important", true),
+        ("", true),
+        ("opacity: 0.5", true),
+    ];
+    for typed in [false, true] {
+        let texts: Vec<&str> = steps.iter().map(|s| s.0).collect();
+        let patched = inline_patch_steps(page, &texts, typed);
+        for ((text, expected), got) in steps.iter().zip(&patched) {
+            assert_eq!(got, expected, "`{text}` patched (typed {typed})");
+        }
+    }
+}
+
+#[test]
 fn style_attribute_changes_patch_the_changed_properties() {
     let page = "<style>#t { opacity: 0.5 !important; margin-inline-start: 3px; font-size: 20px } \
                 div { left: 1px; background-color: rgb(1, 2, 3) } \

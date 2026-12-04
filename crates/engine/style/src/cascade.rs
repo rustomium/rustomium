@@ -1368,20 +1368,19 @@ pub(crate) fn patchable(id: LonghandId) -> bool {
     )
 }
 
-/// What [`compute`] gives for `blocks` and `inputs`, from `base`: what it
-/// gave for blocks that differ from `blocks` only in declarations of the
-/// `changed` longhands (all [`patchable`]), with the same inputs and the
-/// custom properties `custom`. Only the changed longhands' values are
-/// computed again (their winning declarations looked up among `blocks`);
-/// the rest are `base`'s.
+/// Makes `cv` what [`compute`] gives for `blocks` and `inputs`, when it is
+/// what it gave for blocks that differ from `blocks` only in declarations
+/// of the `changed` longhands (all [`patchable`]), with the same inputs
+/// and the custom properties `custom`. Only the changed longhands' values
+/// are computed again (their winning declarations looked up among
+/// `blocks`); the rest are left as they are.
 pub(crate) fn patch(
     blocks: &[ApplicableBlock<'_>],
     inputs: &ComputeInputs<'_>,
-    base: &ComputedValues,
+    cv: &mut ComputedValues,
     custom: &CustomProperties,
     changed: &[LonghandId],
-) -> ComputedValues {
-    let mut cv = base.clone();
+) {
     let direction = cv.direction;
     let mut computer = Computer {
         inputs,
@@ -1409,11 +1408,10 @@ pub(crate) fn patch(
             }
         });
         match resolve_slot(slot, custom) {
-            Some(r) => computer.apply(id, &r, &mut cv),
+            Some(r) => computer.apply(id, &r, cv),
             // (Not declared: what `ComputedValues::inherited_from` gives a
             // non-inherited property.)
-            None => copy_field(id, ComputedValues::initial_ref(), &mut cv),
+            None => copy_field(id, ComputedValues::initial_ref(), cv),
         }
     }
-    cv
 }
