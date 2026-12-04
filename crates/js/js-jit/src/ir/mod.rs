@@ -24,6 +24,7 @@ pub(crate) mod build;
 pub(crate) mod effects;
 pub(crate) mod graph;
 pub(crate) mod lower;
+pub(crate) mod reps;
 pub(crate) mod state;
 pub(crate) mod text;
 pub(crate) mod types;
@@ -91,7 +92,14 @@ pub(crate) fn translate(
     if !code.compilable() {
         return Err("not compilable".into());
     }
-    let g = build::build(code, plan, data.obj.is_some())?;
+    let mut g = build::build(code, plan, data.obj.is_some())?;
+    if phi_reps() {
+        let entry_ok = |r: u32| !plan.entry_failed.get(r as usize).copied().unwrap_or(true);
+        let n = reps::select(&mut g, &entry_ok);
+        if let Some(name) = dump {
+            eprintln!("; oxide-js-jsir: {name}: {n} parameters unboxed by phi selection");
+        }
+    }
     if let Some(name) = dump {
         eprintln!("; oxide-js-jsir: {name} (graph)\n{}", text::write(&g, code));
     }
@@ -119,4 +127,11 @@ pub(crate) fn translate(
 pub(crate) fn tagged_phis() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("OXJS_IR_TAGGED_PHIS").unwrap_or(true))
+}
+
+/// Whether phi representations are selected per value (`reps`;
+/// `OXJS_IR_PHI_REPS=0`: the plan's per-register ones only).
+pub(crate) fn phi_reps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_IR_PHI_REPS").unwrap_or(true))
 }

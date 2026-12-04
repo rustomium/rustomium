@@ -587,6 +587,9 @@ pub(crate) struct Plan {
     /// Registers that may be read before they are written, from each pc
     /// on (handler edges included).
     pub(crate) live: Vec<Regs>,
+    /// Registers whose entry check failed before (`REASON_ENTRY`): not
+    /// speculated at entries again.
+    pub(crate) entry_failed: Vec<bool>,
     /// Unboxed registers read by each instruction (to flush before a
     /// generic instruction).
     pub(crate) reads: Vec<Vec<u32>>,
@@ -1382,6 +1385,13 @@ pub(crate) fn analyze(
         entry_loads,
         mustdef,
         live,
+        entry_failed: (0..nr as u32)
+            .map(|r| {
+                failed
+                    .iter()
+                    .any(|&f| f & REASON_ENTRY != 0 && f & 0xff_ffff == r)
+            })
+            .collect(),
         reads: reads_unboxed,
         acc_live,
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),

@@ -204,3 +204,13 @@ fn inlined_calls_bail_out_through_their_frame() {
     assert_eq!(eval(&mut vm, src), r);
     assert!(jit.opt_stats().1 > 0, "no bail-out");
 }
+
+#[test]
+fn phi_representations_per_value() {
+    check_jsir(
+        "function f(n) { var t = 0; for (var i = 0; i < n; i++) { t = t + i * 0.5; } return t.toFixed(2); } \
+         function g(n, s) { var t = 0, u = 1; for (var i = 0; i < n; i++) { t = t + 0.5; u = u * 2 | 0; if (s && i == 3) t = 'x' + t; } return t + ':' + u; } \
+         function h(n) { var t = 0; for (var i = 0; i < n; i++) t += i & 7; return t; } \
+         var out = []; for (var k = 0; k < 30; k++) out.push(f(k), g(k, k > 20), h(k)); out.push(h(30000)); out.join()",
+    );
+}
