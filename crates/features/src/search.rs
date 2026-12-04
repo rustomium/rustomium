@@ -97,6 +97,15 @@ pub fn template_for(choice: Option<&str>, custom: Option<&str>) -> String {
     }
 }
 
+/// The name of the built-in provider using `template` (the omnibox's
+/// "Search with …" row); `None` for a custom template.
+pub fn name_for_template(template: &str) -> Option<&'static str> {
+    PROVIDERS
+        .iter()
+        .find(|p| p.template == template)
+        .map(|p| p.name)
+}
+
 /// The default provider's template.
 pub fn default_template() -> &'static str {
     provider(DEFAULT_PROVIDER).map_or("https://duckduckgo.com/?q=%s", |p| p.template)
@@ -121,6 +130,11 @@ mod tests {
             "https://www.google.com/search?q=%s"
         );
         assert_eq!(provider("brave").unwrap().name, "Brave Search");
+        assert_eq!(
+            name_for_template("https://duckduckgo.com/?q=%s"),
+            Some("DuckDuckGo")
+        );
+        assert_eq!(name_for_template("https://x.example/?q=%s"), None);
         assert_eq!(provider("Brave Search").unwrap().id, "brave");
         assert!(provider("altavista").is_none());
         assert_eq!(template_for(None, None), "https://duckduckgo.com/?q=%s");
