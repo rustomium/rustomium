@@ -183,6 +183,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         objects,
     };
     let entry = b.g.add_block(BlockKind::Entry, 0);
+    let tagged_phis = super::tagged_phis();
     for pc in 0..=n {
         if !(start[pc] && reach[pc]) {
             continue;
@@ -193,7 +194,15 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         b.joins[pc] = join;
         if join && pc < n {
             let regs: Vec<u32> = (0..plan.rep.len() as u32)
-                .filter(|&r| plan.unboxed(r) && plan.mustdef[pc].has(r))
+                .filter(|&r| {
+                    if plan.unboxed(r) {
+                        plan.mustdef[pc].has(r)
+                    } else {
+                        // Tagged registers live here are SSA values too (still
+                        // stored in their home slots).
+                        tagged_phis && plan.live[pc].has(r)
+                    }
+                })
                 .collect();
             for &r in &regs {
                 let rep = b.reg_rep(r);
@@ -258,7 +267,14 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         let mut args = Vec::new();
         for r in b.param_regs[pc].clone() {
             let rep = b.reg_rep(r);
-            let v = if plan.entry_loads[pc].contains(&r) {
+            let v = if rep == Rep::Tagged {
+                b.push(
+                    Op::FrameLoad(Slot::Reg(r)),
+                    Vec::new(),
+                    Rep::Tagged,
+                    Type::ANY,
+                )
+            } else if plan.entry_loads[pc].contains(&r) {
                 // A failed check leaves the frame as it is: the
                 // interpreter runs from the entry pc.
                 let st = b.g.add_state(FrameState {
@@ -539,7 +555,13 @@ impl Builder<'_> {
         let args: Vec<ValueId> = self.param_regs[t]
             .clone()
             .into_iter()
-            .map(|r| self.reg_value(r))
+            .map(|r| {
+                if self.unboxed(r) {
+                    self.reg_value(r)
+                } else {
+                    self.tagged_reg(r)
+                }
+            })
             .collect();
         if t > self.pc {
             return Ok(Edge { to, args });
@@ -1145,15 +1167,33 @@ impl Builder<'_> {
             }
             return Ok(());
         }
+        // The edges leave through landing blocks: values they pass (loaded
+        // from the frame) must be read after the instruction ran.
+        let from = self.cur;
+        let env = self.env.clone();
+        let land = |b: &mut Self, t: usize| -> Result<Edge, Refusal> {
+            let l = b.g.add_block(BlockKind::Normal, pc as u32);
+            b.cur = l;
+            b.done = false;
+            b.env = env.clone();
+            let e = b.edge(t)?;
+            b.terminate(Term::Jump(e));
+            Ok(Edge {
+                to: l,
+                args: Vec::new(),
+            })
+        };
         let next = if opt::falls_through(&insn) {
-            Some(self.edge(pc + 1)?)
+            Some(land(self, pc + 1)?)
         } else {
             None
         };
         let target = match target {
-            Some(t) => Some(self.edge(t as usize)?),
+            Some(t) => Some(land(self, t as usize)?),
             None => None,
         };
+        self.cur = from;
+        self.done = false;
         self.terminate(Term::Bridge {
             pc: pc as u32,
             next,

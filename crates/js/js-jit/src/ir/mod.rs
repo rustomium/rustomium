@@ -101,3 +101,11 @@ pub(crate) fn translate(
     lower::lower(&g, func, fctx, code, data, helpers, cc, config);
     Ok(g.size())
 }
+
+/// Whether tagged registers are SSA values across joins
+/// (`OXJS_IR_TAGGED_PHIS=0`: they are reloaded from their home slot in each
+/// block instead).
+pub(crate) fn tagged_phis() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_IR_TAGGED_PHIS").unwrap_or(true))
+}

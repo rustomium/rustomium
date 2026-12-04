@@ -584,6 +584,9 @@ pub(crate) struct Plan {
     pub(crate) entry_loads: Vec<Vec<u32>>,
     /// Must-defined registers before each instruction.
     pub(crate) mustdef: Vec<Regs>,
+    /// Registers that may be read before they are written, from each pc
+    /// on (handler edges included).
+    pub(crate) live: Vec<Regs>,
     /// Unboxed registers read by each instruction (to flush before a
     /// generic instruction).
     pub(crate) reads: Vec<Vec<u32>>,
@@ -1378,6 +1381,7 @@ pub(crate) fn analyze(
         no_keep,
         entry_loads,
         mustdef,
+        live,
         reads: reads_unboxed,
         acc_live,
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
