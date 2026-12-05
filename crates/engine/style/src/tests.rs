@@ -4433,3 +4433,27 @@ fn repeated_sheets_are_indexed_once_at_their_last_place() {
     let primary = style_of(&html, "t");
     assert!(close(primary.color, rgb(0, 128, 0)));
 }
+
+#[test]
+fn shared_pseudo_element_styles_keep_their_own_attributes() {
+    let (dom, d) = doc(
+        "<style>p::before { content: attr(data-x) } span::after { content: 'k'; color: red }</style>         <div><p id=a data-x=one></p><p id=b data-x=two></p>         <span id=c></span><span id=e></span></div>",
+    );
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id: &str| st.element_styles(by_id(&dom, d, id)).unwrap();
+    let content = |id: &str| get(id).before.as_ref().expect("::before").content.clone();
+    assert_eq!(
+        content("a"),
+        Content::Items(Arc::from([ContentItem::Attr("one".into())]))
+    );
+    assert_eq!(
+        content("b"),
+        Content::Items(Arc::from([ContentItem::Attr("two".into())]))
+    );
+    // (Siblings sharing their style share their pseudo-elements' too.)
+    let (c, e) = (get("c"), get("e"));
+    assert!(Arc::ptr_eq(&c.primary, &e.primary));
+    let (c, e) = (c.after.as_ref().unwrap(), e.after.as_ref().unwrap());
+    assert!(Arc::ptr_eq(c, e));
+    assert!(close(c.color, rgb(255, 0, 0)));
+}

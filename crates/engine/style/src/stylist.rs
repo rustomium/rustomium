@@ -24,7 +24,9 @@ use rustomium_base::trace::{self, Category};
 use rustomium_dom::{DocumentMode, Dom, DomChange, ElementData, Namespace, NodeData, NodeId};
 
 use crate::cascade::{ApplicableBlock, CascadeKey, ComputeInputs, CustomProperties, compute};
-use crate::computed::{ComputedValues, Content, Device, Display, ElementStyles, StyleLookup};
+use crate::computed::{
+    ComputedValues, Content, ContentItem, Device, Display, ElementStyles, StyleLookup,
+};
 use crate::dependencies::Dependencies;
 use crate::invalidation::{FeatureSet, Invalidation, InvalidationMap, Tokens};
 use crate::matching::{AncestorFilter, ElementStateProvider, MatchingContext, NoElementState};
@@ -2464,6 +2466,7 @@ impl Stylist {
             containers: Vec::new(),
             matched_primary: Default::default(),
             block_keys: Vec::new(),
+            pseudo_share: Default::default(),
             no_blocks: Arc::from([]),
             last_matched: None,
             reuse_matched: false,
@@ -4712,6 +4715,7 @@ impl Stylist {
             containers: Vec::new(),
             matched_primary: Default::default(),
             block_keys: Vec::new(),
+            pseudo_share: Default::default(),
             no_blocks: Arc::from([]),
             last_matched: None,
             // (With other rule maps too: the elements that match changed
@@ -5255,6 +5259,22 @@ type BlockKeys = Vec<(usize, bool, CascadeKey)>;
 /// `Resolver::matched_primary`, which keeps it alive while the key is used).
 type ShareKey = (usize, usize, bool, usize, usize);
 
+/// Pseudo-element style sharing key: the element's primary style and custom
+/// properties, the pseudo-element (its slot in [`MatchedBlocks::pseudo`]),
+/// the blocks it matched (their list's address) and the size container.
+type PseudoShareKey = (usize, usize, usize, usize, usize);
+
+/// A pseudo-element style computed for a [`PseudoShareKey`], with what
+/// keeps the key's addresses from being reused.
+struct PseudoShared {
+    _pinned: (
+        Arc<ComputedValues>,
+        Arc<CustomProperties>,
+        Arc<[OwnedBlock]>,
+    ),
+    values: Arc<ComputedValues>,
+}
+
 /// A declaration block an element matched, kept with its styles.
 #[derive(Debug, Clone)]
 struct OwnedBlock {
@@ -5525,10 +5545,14 @@ struct Resolver<'a, 'd> {
     /// The size containers enclosing the element being styled, outermost
     /// first.
     containers: Vec<crate::container::ContainerInfo>,
-    /// The blocks elements matched, interned by their addresses and keys.
+    /// The blocks elements and their pseudo-elements matched, interned by
+    /// their addresses and keys.
     matched_primary: crate::fxhash::FxHashMap<BlockKeys, Arc<[OwnedBlock]>>,
     /// (Scratch space for an element's [`BlockKeys`].)
     block_keys: BlockKeys,
+    /// Pseudo-element styles computed in this resolve (see
+    /// [`PseudoShareKey`]).
+    pseudo_share: crate::fxhash::FxHashMap<PseudoShareKey, PseudoShared>,
     /// No blocks.
     no_blocks: Arc<[OwnedBlock]>,
     /// What the last [`Resolver::style_element`] matched.
@@ -7189,7 +7213,24 @@ impl<'a> Resolver<'a, '_> {
                     pseudo_matched[slot] = Some(if pb.is_empty() {
                         me.no_blocks.clone()
                     } else {
-                        pb.iter().map(OwnedBlock::of).collect()
+                        // (Interned: elements that match the same share
+                        // the pseudo-element's style, see below.)
+                        let mut keys = std::mem::take(&mut me.block_keys);
+                        keys.clear();
+                        keys.extend(
+                            pb.iter()
+                                .map(|b| (Arc::as_ptr(b.block) as usize, b.important, b.key)),
+                        );
+                        let list = match me.matched_primary.get(keys.as_slice()) {
+                            Some(l) => l.clone(),
+                            None => {
+                                let l: Arc<[OwnedBlock]> = pb.iter().map(OwnedBlock::of).collect();
+                                me.matched_primary.insert(keys.clone(), l.clone());
+                                l
+                            }
+                        };
+                        me.block_keys = keys;
+                        list
                     });
                     fresh = true;
                 }
@@ -7231,8 +7272,38 @@ impl<'a> Resolver<'a, '_> {
                 parent_display: Some(primary.display),
                 ..inputs
             };
-            let (cv, _) = compute(&pb, &inputs);
-            let cv = Arc::new(cv);
+            // Elements that share their primary style (and what they
+            // matched) have the same pseudo-element styles: computed once.
+            let list = pseudo_matched[slot].clone().expect("collected above");
+            let key: PseudoShareKey = (
+                Arc::as_ptr(&primary) as usize,
+                Arc::as_ptr(&custom) as *const () as usize,
+                slot,
+                Arc::as_ptr(&list) as *const () as usize,
+                me.containers
+                    .last()
+                    .map_or(0, |c| c.element.index() as usize + 1),
+            );
+            let cv = match me.pseudo_share.get(&key) {
+                Some(hit) => hit.values.clone(),
+                None => {
+                    let (cv, _) = compute(&pb, &inputs);
+                    let cv = Arc::new(cv);
+                    // (Not when it took an attribute of the element.)
+                    let own = matches!(&cv.content, Content::Items(items)
+                        if items.iter().any(|i| matches!(i, ContentItem::Attr(_))));
+                    if !own {
+                        me.pseudo_share.insert(
+                            key,
+                            PseudoShared {
+                                _pinned: (primary.clone(), custom.clone(), list),
+                                values: cv.clone(),
+                            },
+                        );
+                    }
+                    cv
+                }
+            };
             if me.timeline.is_some() && matches!(kind, PseudoElement::Before | PseudoElement::After)
             {
                 return Some(me.animate((element, Some(kind)), cv, &pb, &inputs));
