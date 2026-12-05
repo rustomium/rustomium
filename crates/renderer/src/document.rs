@@ -91,6 +91,16 @@ const MAX_CONSOLE: usize = 1000;
 /// Longest console message text kept for DevTools (bytes).
 const MAX_CONSOLE_TEXT: usize = 16 * 1024;
 
+/// See [`Document::favicon`].
+#[derive(Debug)]
+struct FaviconMemo {
+    links: Vec<crate::favicon::IconLink>,
+    parse_done: bool,
+    url: Url,
+    base: Url,
+    result: Option<Rc<(Url, String)>>,
+}
+
 /// A console message kept for DevTools sessions that enable `Runtime`
 /// later (Chrome replays the messages logged before DevTools opened).
 #[derive(Debug, Clone)]
@@ -304,8 +314,12 @@ pub(crate) struct Document {
     /// Number of `<style>` elements seen by the last discovery.
     style_elements: usize,
     /// The `<link rel=icon>` elements of the document, as of the last
-    /// discovery (see [`Document::favicon_url`]).
+    /// discovery (see [`Document::favicon`]).
     icon_links: Vec<crate::favicon::IconLink>,
+    /// The last answer of [`Document::favicon`] and its inputs (asked
+    /// after every turn; resolving and serializing the URL each time was
+    /// 1.5 % of a busy page's renderer thread).
+    favicon_memo: RefCell<Option<FaviconMemo>>,
     /// Stylesheets that finished loading.
     sheets_loaded: usize,
     /// The speculative preload scanner (scripted HTTP(S) documents).
@@ -532,6 +546,7 @@ impl Document {
             font_layout_seen: 0,
             style_elements: 0,
             icon_links: Vec::new(),
+            favicon_memo: RefCell::new(None),
             sheets_loaded: 0,
             preload,
             preloads: Vec::new(),
@@ -761,9 +776,36 @@ impl Document {
     }
 
     /// Whether parsing finished (all input parsed, scripts included).
-    /// The URL of the page's icon: its best `<link rel=icon>`, else (once
-    /// the document is parsed) `/favicon.ico` of an HTTP(S) page.
-    pub(crate) fn favicon_url(&self) -> Option<Url> {
+    /// The URL of the page's icon and its serialization: its best
+    /// `<link rel=icon>`, else (once the document is parsed)
+    /// `/favicon.ico` of an HTTP(S) page. Kept while its inputs (icon
+    /// links, base and document URL, parse state) stay the same.
+    pub(crate) fn favicon(&self) -> Option<Rc<(Url, String)>> {
+        let parse_done = self.parse_done();
+        let mut memo = self.favicon_memo.borrow_mut();
+        if let Some(m) = memo.as_ref()
+            && m.parse_done == parse_done
+            && m.links == self.icon_links
+            && m.url == self.url
+            && m.base == self.base
+        {
+            return m.result.clone();
+        }
+        let result = self.favicon_uncached().map(|u| {
+            let href = u.href();
+            Rc::new((u, href))
+        });
+        *memo = Some(FaviconMemo {
+            links: self.icon_links.clone(),
+            parse_done,
+            url: self.url.clone(),
+            base: self.base.clone(),
+            result: result.clone(),
+        });
+        result
+    }
+
+    fn favicon_uncached(&self) -> Option<Url> {
         if let Some(link) = crate::favicon::best_icon_link(&self.icon_links) {
             return self.base.join(&link.href).ok();
         }

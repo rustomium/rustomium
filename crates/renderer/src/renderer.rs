@@ -2352,11 +2352,12 @@ impl Renderer {
     /// parsed without one.
     fn update_favicon(&mut self) {
         let Some(doc) = self.doc.as_ref() else { return };
-        if let Some(url) = doc.favicon_url()
-            && self.last_favicon.as_deref() != Some(url.href().as_str())
+        if let Some(icon) = doc.favicon()
+            && self.last_favicon.as_deref() != Some(icon.1.as_str())
         {
-            self.last_favicon = Some(url.href());
-            if let Some(request) = doc.request_for(&url, rustomium_net::Destination::Image) {
+            let (url, href) = &*icon;
+            self.last_favicon = Some(href.clone());
+            if let Some(request) = doc.request_for(url, rustomium_net::Destination::Image) {
                 self.loader.fetch_favicon(doc.loads, request);
             }
         }
