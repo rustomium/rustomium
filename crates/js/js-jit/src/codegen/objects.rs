@@ -319,8 +319,11 @@ impl Tx<'_, '_> {
     /// depth are checked at run time): the address of the property's value
     /// in the holder, or a jump to `slow`. The receiver (at `ra`) must be
     /// an ordinary object or a function with the site's shape, and each
-    /// prototype level the site's object with the site's shape (see
-    /// `oxide_js_vm::ic`).
+    /// prototype level's object (the site's) the site's shape. A shape
+    /// implies the prototype (`docs/design-jsir.md` §15), so the
+    /// receiver's shape proves that level 1 is the site's object, whose
+    /// shape proves level 2, and so on: no prototype is loaded or compared
+    /// (see `oxide_js_vm::ic`).
     pub(crate) fn proto_data_slot(
         &mut self,
         o: &ObjLayout,
@@ -357,25 +360,16 @@ impl Tx<'_, '_> {
         self.guard(ok, slow);
         let mut cur = ob;
         for i in 0..depth {
-            let p = self.b.ins().iadd_imm_s(cur, l.proto as i64);
-            let t = self.b.ins().uload8(types::I32, mem(), p, o.opt_tag);
-            let some = self
+            // The site's object for this level (`ObjRef::to_bits`: index,
+            // then generation); `cell_at` checks the generation.
+            let index = self
                 .b
                 .ins()
-                .icmp_imm_s(IntCC::Equal, t, i64::from(o.opt_some));
-            let index = self.b.ins().load(types::I32, mem(), p, o.opt_index);
-            let generation = self.b.ins().load(types::I32, mem(), p, o.opt_generation);
-            let i64v = self.b.ins().uextend(types::I64, index);
-            let g64 = self.b.ins().uextend(types::I64, generation);
-            let g64 = self.b.ins().ishl_imm_s(g64, 32);
-            let bits = self.b.ins().bor(i64v, g64);
-            let w = self
+                .load(types::I32, mem(), site, (8 * (1 + i)) as i32);
+            let generation = self
                 .b
                 .ins()
-                .load(types::I64, mem(), site, (8 * (1 + i)) as i32);
-            let same = self.b.ins().icmp(IntCC::Equal, bits, w);
-            let ok = self.b.ins().band(some, same);
-            self.guard(ok, slow);
+                .load(types::I32, mem(), site, (8 * (1 + i) + 4) as i32);
             let po = self.cell_at(o, index, generation, CELL_OBJECT, l.object, slow, None);
             let shapes = self
                 .b

@@ -2618,9 +2618,8 @@ impl Vm {
         }
         if ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
             ic::install(site, &scratch);
-            if let (Value::Object(ob), PropertyKey::String(n)) = (o, &key) {
-                let proto = self.obj(*ob).proto;
-                self.mega_put(proto, n, false, &scratch);
+            if let (Value::Object(_), PropertyKey::String(n)) = (o, &key) {
+                self.mega_put(n, false, &scratch);
             }
         }
         Ok(v)
@@ -2662,13 +2661,12 @@ impl Vm {
                 }
             }
         }
-        if let Value::Object(obj) = o
+        if let Value::Object(_) = o
             && ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY
         {
             ic::install(site, &scratch);
             if let PropertyKey::String(n) = &key {
-                let proto = self.obj(*obj).proto;
-                self.mega_put(proto, n, true, &scratch);
+                self.mega_put(n, true, &scratch);
             }
         }
         Ok(())

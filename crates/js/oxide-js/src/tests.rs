@@ -1266,3 +1266,80 @@ fn builtin_scripts_read_as_native_code() {
         ]
     );
 }
+
+/// The prototype is part of the shape (`docs/design-jsir.md` §15):
+/// prototype changes through `Object.setPrototypeOf`, `__proto__`,
+/// `Object.create` and class construction make warm inline caches (in
+/// the interpreter and in compiled code) miss, objects whose prototypes
+/// churn go to dictionary mode and keep working, and the prototype shapes
+/// of dead prototypes are emptied by full collections.
+#[test]
+fn prototype_in_shape() {
+    for jit in [false, true] {
+        let mut rt = Runtime::new();
+        rt.set_jit(jit, 0);
+        rt.eval_script(
+            "function get(o) { return o.m; }
+             function call(o) { return o.m(); }
+             function miss(o) { return o.zz; }
+             function add(o) { o.q = 1; return o; }
+             var A = { m: function () { return 'A'; } };
+             var B = { m: function () { return 'B'; } };
+             var out = [];
+             var o = Object.create(A);
+             for (var i = 0; i < 50; i++) { get(o); call(o); miss(o); }
+             Object.setPrototypeOf(o, B);
+             out.push(call(o), get(o) === B.m);
+             o.__proto__ = A;
+             out.push(call(o));
+             var p = { zz: 7 };
+             Object.setPrototypeOf(A, p);
+             out.push(miss(o), miss(Object.create(B)));
+             // Same layout, many prototypes.
+             var r = '';
+             for (var i = 0; i < 200; i++) {
+                 var proto = { m: (function (k) { return function () { return k; }; })(i % 10) };
+                 var x = Object.create(proto);
+                 x.a = 1;
+                 r += call(x);
+             }
+             out.push(r.length);
+             // Prototype churn on one object (past the per-layout limit).
+             var c = { a: 1, b: 2 };
+             var s = 0;
+             for (var i = 0; i < 300; i++) {
+                 Object.setPrototypeOf(c, { m: (function (k) { return function () { return k; }; })(i) });
+                 s += call(c) + get(c)() + c.a;
+                 if (i % 50 == 0) add(c);
+             }
+             out.push(s, c.q, Object.getPrototypeOf(c).m());
+             // A null prototype and back.
+             var n = { m: 1 };
+             for (var i = 0; i < 30; i++) miss(n);
+             Object.setPrototypeOf(n, null);
+             out.push(miss(n), 'zz' in n);
+             Object.setPrototypeOf(n, p);
+             out.push(miss(n));
+             // Classes.
+             class K { m() { return 'K'; } }
+             class L extends K { m() { return 'L' + super.m(); } }
+             var ks = [];
+             for (var i = 0; i < 40; i++) ks.push(call(i % 2 ? new K() : new L()));
+             Object.setPrototypeOf(L.prototype, B);
+             out.push(ks.slice(0, 2).join(), call(new L()).length === 2 ? 'ok' : 'bad');
+             print(out.join(' '));",
+            "t.js",
+        )
+        .unwrap_or_else(|e| panic!("jit {jit}: {e}"));
+        assert_eq!(
+            rt.take_printed(),
+            ["B true A 7  200 90000 1 299  false 7 LK,K ok"],
+            "jit {jit}"
+        );
+        // The prototypes made in the loops are garbage now.
+        rt.eval_script("A = B = o = p = c = n = null;", "t2.js").unwrap();
+        rt.vm_mut().collect_garbage();
+        let (live, dead) = rt.vm().shapes.proto_shape_counts();
+        assert!(dead >= 100, "jit {jit}: {live} live, {dead} emptied prototype shapes");
+    }
+}

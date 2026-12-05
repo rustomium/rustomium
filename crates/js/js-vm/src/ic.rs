@@ -19,8 +19,14 @@
 //!
 //! A site's head is monomorphic. Its guard is: the receiver is a plain object
 //! (see `plain_for_ic`) in shaped mode with shape `w0[0..32]`; for kinds
-//! with `depth > 0`, the receiver's prototype chain is, level by level,
-//! exactly the cached objects, each still having the cached shape. A
+//! with `depth > 0`, each cached prototype object still has its cached
+//! shape. A shape also fixes the prototype (`docs/design-jsir.md` §15):
+//! the receiver's shape implies that its prototype is `w1`, `w1`'s shape
+//! that the next level is `w2`, and so on, and the last level's shape
+//! whether the chain ends there (`MISSING`), so no prototype is loaded or
+//! compared. The cached objects are not kept alive by the site; they are
+//! read only after the guards before them passed, which proves that a
+//! live object refers to them. A
 //! shape fixes an object's keys, their order and attributes, so a hit can
 //! read slot `slot` of the receiver (depth 0) or of the last prototype
 //! (`depth`) without any lookup. Values are always read from the object,
@@ -63,14 +69,15 @@
 //! out when a cache first asks, reset by every change of the dictionary's
 //! keys, positions, attributes or data / accessor kinds), so like a shape
 //! id it fixes where a key is and what it is; `slot` is then the entry's
-//! position. The chain table (`IcChains`) holds, per chain, the
-//! `(object, guard)` pair of each level; a hit walks the receiver's actual
-//! prototype chain and compares each level with its pair, exactly as the
-//! plain form does with `w1..=6`. Nothing is ever told that a cache
+//! position. A version, like a shape, also implies the prototype (it is
+//! reset when the prototype changes). The chain table (`IcChains`) holds,
+//! per chain, the `(object, guard)` pair of each level; a hit compares
+//! each level's object's guard with its pair, exactly as the plain form
+//! does with `w1..=6`. Nothing is ever told that a cache
 //! exists: an entry is valid when its guards hold, so adding a property
 //! anywhere on the chain (a new shape or a reset version), redefining or
-//! deleting one, or replacing a prototype (the next level is then another
-//! object) makes it miss. Extended sites cover dictionary-mode receivers
+//! deleting one, or replacing a prototype (the object then has another
+//! shape or version) makes it miss. Extended sites cover dictionary-mode receivers
 //! and prototypes (prototypes with more than 64 properties or with
 //! redefined or deleted ones: `jQuery.fn`, the DOM interface prototypes)
 //! and chains of five to fifteen levels (DOM wrappers).
@@ -84,7 +91,7 @@
 //! Compiled code can test a site exactly like the interpreter: load the
 //! receiver's shape (`PropertyMap::shape`, `None` in dictionary mode),
 //! compare it with `w0 & 0xffff_ffff`, check `kind` and, for prototype
-//! kinds, the chain words; on success read slot `w0 >> 48`. A miss calls
+//! kinds, the shape of each cached object; on success read slot `w0 >> 48`. A miss calls
 //! back into the VM (the interpreter's `get_named_miss` / `set_named_miss`
 //! paths), which refills the site, so generated code can keep reading the
 //! site's words instead of baking shapes into the code. Shapes are never
@@ -274,11 +281,11 @@ pub(crate) struct MegaEntry {
     ic: InlineCache,
 }
 
-fn mega_index(shape: u32, proto: Option<ObjRef>, name: &crate::value::JsStr, store: bool) -> usize {
-    let p = proto.map_or(0, |p| p.to_bits() as usize);
+/// The megamorphic cache entry for (receiver guard, name identity,
+/// load/store); the guard implies the receiver's prototype.
+fn mega_index(shape: u32, name: &crate::value::JsStr, store: bool) -> usize {
     ((shape as usize).wrapping_mul(0x9E37_79B1)
         ^ (name.addr() >> 4)
-        ^ p.wrapping_mul(0x85eb_ca6b)
         ^ (usize::from(store) * 0x5bd1))
         & (MEGA_SIZE - 1)
 }
@@ -286,15 +293,14 @@ fn mega_index(shape: u32, proto: Option<ObjRef>, name: &crate::value::JsStr, sto
 /// Entries of the keyed megamorphic cache (a power of two).
 pub(crate) const KEYED_MEGA_SIZE: usize = 2048;
 
-/// The keyed megamorphic cache entry for (receiver guard, prototype, key
-/// identity): the top bits of a multiplicative hash (shape ids are small
-/// consecutive numbers and key addresses share their low and high bits).
+/// The keyed megamorphic cache entry for (receiver guard, key identity;
+/// the guard implies the receiver's prototype): the top bits of a
+/// multiplicative hash (shape ids are small consecutive numbers and key
+/// addresses share their low and high bits).
 #[inline(always)]
-fn keyed_index(shape: u32, proto: Option<ObjRef>, key: &crate::value::JsStr) -> usize {
-    let p = proto.map_or(0, ObjRef::to_bits);
+fn keyed_index(shape: u32, key: &crate::value::JsStr) -> usize {
     let h = u64::from(shape).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (key.addr() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-        ^ p.wrapping_mul(0x1656_67B1_9E37_79F9);
+        ^ (key.addr() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     (h >> (64 - KEYED_MEGA_SIZE.trailing_zeros())) as usize
 }
 
@@ -558,25 +564,21 @@ fn store_why(c: C) -> C {
 }
 
 impl Vm {
-    /// Checks the prototype chain guard of a site with `depth` levels;
-    /// returns the last prototype (the holder) or `None` on a mismatch.
-    /// With `to_null`, the last prototype must have a null prototype.
+    /// Checks the prototype chain guard of a site with `depth` levels
+    /// whose receiver guard passed; returns the last prototype (the
+    /// holder) or `None` on a mismatch. A shape implies the prototype
+    /// (`docs/design-jsir.md` §15): the receiver's shape says that level 1
+    /// is the site's object `w1`, whose shape says that level 2 is `w2`,
+    /// and so on, and the last level's shape says whether the chain ends
+    /// there. So each level is the site's object, and only its shape is
+    /// compared (the object is alive: the dominating guard proved that a
+    /// live object refers to it).
     #[inline]
-    fn ic_chain(
-        &self,
-        ic: &InlineCache,
-        ob: &JsObject,
-        depth: usize,
-        to_null: bool,
-    ) -> Option<ObjRef> {
+    fn ic_chain(&self, ic: &InlineCache, depth: usize) -> Option<ObjRef> {
         let w = &ic.0;
-        let mut p = ob.proto;
         let mut holder = None;
         for i in 0..depth {
-            let cur = p?;
-            if cur.to_bits() != w[1 + i].get() {
-                return None;
-            }
+            let cur = ObjRef::from_bits(w[1 + i].get());
             let po = self.try_obj(cur)?;
             let shapes = w[5 + i / 2].get();
             let want = if i % 2 == 0 {
@@ -588,10 +590,6 @@ impl Vm {
                 return None;
             }
             holder = Some(cur);
-            p = po.proto;
-        }
-        if to_null && p.is_some() {
-            return None;
         }
         holder
     }
@@ -663,16 +661,18 @@ impl Vm {
     }
 
     /// The prototype-chain part of a `PRIM_DATA` or `PRIM_MISSING` hit from
-    /// `start`.
+    /// `start`. Level 1 is compared with the realm's prototype `start`;
+    /// from there each level's shape implies the next level (see
+    /// [`Vm::ic_chain`]).
     fn ic_prim_walk(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<Value> {
         let w = &ic.0;
-        let mut cur = start;
         let depth = head_depth(h);
         let missing = head_kind(h) == kind::PRIM_MISSING;
+        if depth == 0 || start.to_bits() != w[1].get() {
+            return None;
+        }
         for i in 0..depth {
-            if cur.to_bits() != w[1 + i].get() {
-                return None;
-            }
+            let cur = ObjRef::from_bits(w[1 + i].get());
             let po = self.try_obj(cur)?;
             let shapes = w[5 + i / 2].get();
             let want = if i % 2 == 0 {
@@ -685,14 +685,14 @@ impl Vm {
             }
             if i + 1 == depth {
                 if missing {
-                    return po.proto.is_none().then_some(Value::Undefined);
+                    // The shape implies the null prototype.
+                    return Some(Value::Undefined);
                 }
                 return po
                     .props
                     .slot_raw(head_slot(h))
                     .map(|r| self.shapes.prims.val(&r));
             }
-            cur = po.proto?;
         }
         None
     }
@@ -752,37 +752,24 @@ impl Vm {
     }
 
     /// The prototype chain guard of an extended site with `depth` levels
-    /// (see the module docs): the last prototype (the holder), or `None`
-    /// on a mismatch. With `to_null`, the last prototype must have a null
-    /// prototype.
+    /// whose receiver guard passed (see the module docs): the last
+    /// prototype (the holder), or `None` on a mismatch. A guard word (a
+    /// shape, or a dictionary's layout version) implies the prototype, so
+    /// as in [`Vm::ic_chain`] each level is the table's object and only its
+    /// guard is compared.
     #[inline]
-    fn ic_chain_x(
-        &self,
-        ic: &InlineCache,
-        ob: &JsObject,
-        depth: usize,
-        to_null: bool,
-    ) -> Option<&JsObject> {
+    fn ic_chain_x(&self, ic: &InlineCache, depth: usize) -> Option<&JsObject> {
         let levels = self.ic_chains.get(ic.0[1].get())?;
         if levels.len() != depth {
             return None;
         }
-        let mut p = ob.proto;
         let mut holder = None;
         for &(bits, guard) in levels {
-            let cur = p?;
-            if cur.to_bits() != bits {
-                return None;
-            }
-            let po = self.try_obj(cur)?;
+            let po = self.try_obj(ObjRef::from_bits(bits))?;
             if po.props.ic_guard() != guard {
                 return None;
             }
             holder = Some(po);
-            p = po.proto;
-        }
-        if to_null && p.is_some() {
-            return None;
         }
         holder
     }
@@ -801,12 +788,12 @@ impl Vm {
             kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
             kind::OWN_ACCESSOR => ob.props.slot_pair(head_slot(h)).map(getter),
             kind::PROTO_DATA => {
-                let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
+                let holder = self.ic_chain(ic, head_depth(h))?;
                 let v = self.try_obj(holder)?.props.slot_raw(head_slot(h))?;
                 Some(LoadHit::Raw(v))
             }
             kind::PROTO_ACCESSOR => {
-                let holder = self.ic_chain(ic, ob, head_depth(h), false)?;
+                let holder = self.ic_chain(ic, head_depth(h))?;
                 self.try_obj(holder)?
                     .props
                     .slot_pair(head_slot(h))
@@ -817,33 +804,27 @@ impl Vm {
                 _ => None,
             },
             kind::MISSING => {
-                if head_depth(h) == 0 {
-                    return ob
-                        .proto
-                        .is_none()
-                        .then_some(LoadHit::Raw(RawValue::Undefined));
+                // The last level's shape (the receiver's at depth 0)
+                // implies the null prototype.
+                if head_depth(h) > 0 {
+                    self.ic_chain(ic, head_depth(h))?;
                 }
-                self.ic_chain(ic, ob, head_depth(h), true)?;
                 Some(LoadHit::Raw(RawValue::Undefined))
             }
             kind::X_OWN_DATA => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
             kind::X_OWN_ACCESSOR => ob.props.ic_slot_pair(head_slot(h)).map(getter),
             kind::X_PROTO_DATA => {
-                let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
+                let holder = self.ic_chain_x(ic, head_depth(h))?;
                 holder.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw)
             }
             kind::X_PROTO_ACCESSOR => {
-                let holder = self.ic_chain_x(ic, ob, head_depth(h), false)?;
+                let holder = self.ic_chain_x(ic, head_depth(h))?;
                 holder.props.ic_slot_pair(head_slot(h)).map(getter)
             }
             kind::X_MISSING => {
-                if head_depth(h) == 0 {
-                    return ob
-                        .proto
-                        .is_none()
-                        .then_some(LoadHit::Raw(RawValue::Undefined));
+                if head_depth(h) > 0 {
+                    self.ic_chain_x(ic, head_depth(h))?;
                 }
-                self.ic_chain_x(ic, ob, head_depth(h), true)?;
                 Some(LoadHit::Raw(RawValue::Undefined))
             }
             _ => None,
@@ -922,14 +903,14 @@ impl Vm {
         let ob = self.obj(o);
         let (k, depth, slot) = (head_kind(h), head_depth(h), head_slot(h));
         let found = self.ic_pure_lookup(o, key);
-        let chain = |to_null: bool| -> bool {
+        let chain = |_to_null: bool| -> bool {
             if depth == 0 {
-                return !to_null || ob.proto.is_none();
+                return true;
             }
             if k & kind::X == 0 {
-                self.ic_chain(ic, ob, depth, to_null).is_some()
+                self.ic_chain(ic, depth).is_some()
             } else {
-                self.ic_chain_x(ic, ob, depth, to_null).is_some()
+                self.ic_chain_x(ic, depth).is_some()
             }
         };
         let ok = match k & !kind::X {
@@ -961,10 +942,9 @@ impl Vm {
                 let holder = if depth == 0 {
                     Some(ob)
                 } else if k & kind::X == 0 {
-                    self.ic_chain(ic, ob, depth, false)
-                        .and_then(|p| self.try_obj(p))
+                    self.ic_chain(ic, depth).and_then(|p| self.try_obj(p))
                 } else {
-                    self.ic_chain_x(ic, ob, depth, false)
+                    self.ic_chain_x(ic, depth)
                 };
                 // The key must be an accessor at that position of the
                 // holder; with a setter the store calls it, without one
@@ -1005,7 +985,7 @@ impl Vm {
         name: &crate::value::JsStr,
         declined: bool,
     ) -> Option<LoadHit> {
-        let e = self.mega.get(mega_index(guard, ob.proto, name, false))?;
+        let e = self.mega.get(mega_index(guard, name, false))?;
         if e.store || !e.name.as_ref().is_some_and(|n| n.ptr_eq(name)) {
             return None;
         }
@@ -1029,10 +1009,7 @@ impl Vm {
         name: &crate::value::JsStr,
         v: &Value,
     ) -> StoreHit {
-        let Some(e) = self
-            .mega
-            .get(mega_index(guard, self.obj(o).proto, name, true))
-        else {
+        let Some(e) = self.mega.get(mega_index(guard, name, true)) else {
             return StoreHit::Miss;
         };
         if !e.store || !e.name.as_ref().is_some_and(|n| n.ptr_eq(name)) {
@@ -1054,7 +1031,6 @@ impl Vm {
     /// Records a resolution (in `src`) in the megamorphic cache.
     pub(crate) fn mega_put(
         &mut self,
-        proto: Option<ObjRef>,
         name: &crate::value::JsStr,
         store: bool,
         src: &InlineCache,
@@ -1075,7 +1051,7 @@ impl Vm {
         if self.mega.is_empty() {
             self.mega.resize_with(MEGA_SIZE, MegaEntry::default);
         }
-        let e = &mut self.mega[mega_index(head_shape(h), proto, name, store)];
+        let e = &mut self.mega[mega_index(head_shape(h), name, store)];
         e.name = Some(name.clone());
         e.store = store;
         copy_ic(&e.ic, src);
@@ -1129,7 +1105,7 @@ impl Vm {
         if guard == DICT_GUARD {
             return None;
         }
-        let i = keyed_index(guard, ob.proto, s);
+        let i = keyed_index(guard, s);
         let e = [i, i ^ 1].into_iter().find_map(|i| {
             let e = self.keyed_mega.get(i)?;
             let h = e.ic.0[0].get();
@@ -1162,7 +1138,7 @@ impl Vm {
         if guard == DICT_GUARD || self.keyed_mega.is_empty() {
             return None;
         }
-        let i = keyed_index(guard, ob.proto, s);
+        let i = keyed_index(guard, s);
         [i, i ^ 1].into_iter().find_map(|i| {
             let e = &self.keyed_mega[i];
             let h = e.ic.0[0].get();
@@ -1204,9 +1180,8 @@ impl Vm {
             self.keyed_mega
                 .resize_with(KEYED_MEGA_SIZE, MegaEntry::default);
         }
-        let proto = self.obj(o).proto;
         // Two-way: the new entry goes first, the one it displaces second.
-        let i = keyed_index(head_shape(h), proto, s);
+        let i = keyed_index(head_shape(h), s);
         if self.keyed_mega[i].name.is_some() {
             self.keyed_mega.swap(i, i ^ 1);
         }
@@ -1411,10 +1386,9 @@ impl Vm {
                 let holder = if depth == 0 {
                     Some(ob)
                 } else if head_kind(h) == kind::SETTER {
-                    self.ic_chain(ic, ob, depth, false)
-                        .and_then(|p| self.try_obj(p))
+                    self.ic_chain(ic, depth).and_then(|p| self.try_obj(p))
                 } else {
-                    self.ic_chain_x(ic, ob, depth, false)
+                    self.ic_chain_x(ic, depth)
                 };
                 match holder.and_then(|p| p.props.ic_slot_pair(head_slot(h))) {
                     Some(p) => match p.setter() {
@@ -1439,16 +1413,16 @@ impl Vm {
         if !ob.extensible {
             return false;
         }
+        // The receiver's shape implies its prototype; the last level's
+        // shape that the chain ends there.
         let depth = head_depth(h);
-        if depth == 0 {
-            if ob.proto.is_some() {
-                return false;
+        if depth > 0
+            && if k == kind::ADD {
+                self.ic_chain(ic, depth).is_none()
+            } else {
+                self.ic_chain_x(ic, depth).is_none()
             }
-        } else if k == kind::ADD {
-            if self.ic_chain(ic, ob, depth, true).is_none() {
-                return false;
-            }
-        } else if self.ic_chain_x(ic, ob, depth, true).is_none() {
+        {
             return false;
         }
         let new_shape = ic.0[7].get() as u32;

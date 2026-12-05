@@ -1622,32 +1622,20 @@ impl Raw<'_> {
         }
     }
 
-    /// Level `i` of a site's prototype chain guard (see `ic` in the VM):
-    /// the prototype of `obj` if it is the site's object for that level
-    /// with the site's shape.
+    /// Level `i` of a site's prototype chain guard (see `ic` in the VM),
+    /// after the guards of the receiver and of the levels before it
+    /// passed: the site's object for that level if it has the site's
+    /// shape. A shape implies the prototype (`docs/design-jsir.md` §15),
+    /// so the level is the site's object and only its shape is compared.
     ///
     /// # Safety
     ///
     /// As for [`Raw::kind`].
-    unsafe fn proto_step(
-        &self,
-        obj: *mut u8,
-        w: &[std::cell::Cell<u64>; 8],
-        i: usize,
-    ) -> Option<*mut u8> {
-        let o = self.o;
-        // SAFETY: as documented; the handle is read only for `Some`.
+    unsafe fn proto_step(&self, w: &[std::cell::Cell<u64>; 8], i: usize) -> Option<*mut u8> {
+        // SAFETY: as documented; `object` checks the handle.
         unsafe {
-            let p = obj.add(o.l.proto);
-            if p.add(o.opt_tag as usize).read() != o.opt_some {
-                return None;
-            }
-            let index = p.add(o.opt_index as usize).cast::<u32>().read();
-            let generation = p.add(o.opt_generation as usize).cast::<u32>().read();
-            if (u64::from(generation) << 32) | u64::from(index) != w[1 + i].get() {
-                return None;
-            }
-            let po = self.object(index, generation)?;
+            let bits = w[1 + i].get();
+            let po = self.object(bits as u32, (bits >> 32) as u32)?;
             let shapes = w[5 + i / 2].get();
             let want = if i.is_multiple_of(2) {
                 shapes as u32
@@ -1656,17 +1644,6 @@ impl Raw<'_> {
             };
             (self.shape(po)? == want).then_some(po)
         }
-    }
-
-    /// Whether object `obj` has no prototype.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Raw::kind`].
-    unsafe fn proto_is_none(&self, obj: *mut u8) -> bool {
-        let o = self.o;
-        // SAFETY: as documented; the discriminant byte is always set.
-        unsafe { obj.add(o.l.proto + o.opt_tag as usize).read() != o.opt_some }
     }
 
     /// A site's `ADD` store (see `Vm::ic_store_add`; `chain`) or `DEFINE`
@@ -1707,15 +1684,12 @@ impl Raw<'_> {
                 return false;
             }
             if chain {
-                let mut cur = obj;
+                // The last level's shape (the receiver's at depth 0)
+                // implies that the chain ends there.
                 for i in 0..ic::head_depth(h) {
-                    match self.proto_step(cur, w, i) {
-                        Some(p) => cur = p,
-                        None => return false,
+                    if self.proto_step(w, i).is_none() {
+                        return false;
                     }
-                }
-                if !self.proto_is_none(cur) {
-                    return false;
                 }
             } else if self.kind(obj) != kind_tags::ORDINARY {
                 return false;
@@ -1866,16 +1840,11 @@ extern "C" fn h_get_named_fast(
                 ic::kind::MISSING => {
                     // Not on the receiver nor on its `depth` prototypes, the
                     // last of which has no prototype (guards as for
-                    // `PROTO_DATA`).
-                    let mut cur = ob;
+                    // `PROTO_DATA`; the last level's shape implies the end).
                     for i in 0..ic::head_depth(h) {
-                        match raw.proto_step(cur, w, i) {
-                            Some(p) => cur = p,
-                            None => return 0,
+                        if raw.proto_step(w, i).is_none() {
+                            return 0;
                         }
-                    }
-                    if !raw.proto_is_none(cur) {
-                        return 0;
                     }
                     (*ctx).acc.write(RawValue::Undefined);
                     return 1;
@@ -1883,7 +1852,7 @@ extern "C" fn h_get_named_fast(
                 ic::kind::PROTO_DATA => {
                     let mut cur = ob;
                     for i in 0..ic::head_depth(h) {
-                        match raw.proto_step(cur, w, i) {
+                        match raw.proto_step(w, i) {
                             Some(p) => cur = p,
                             None => return 0,
                         }
