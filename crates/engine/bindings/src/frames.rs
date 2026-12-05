@@ -96,6 +96,24 @@ pub fn window_for_document(env: &Env, doc: NodeId) -> Option<WindowInfo> {
         .cloned()
 }
 
+/// The realm and global object of the window whose document is `doc`
+/// (without cloning the window's record, as [`window_for_document`] does).
+pub fn window_ids_for_document(
+    env: &Env,
+    doc: NodeId,
+) -> Option<(oxide_js::vm::RealmId, oxide_js::vm::ObjRef)> {
+    env.windows
+        .borrow()
+        .iter()
+        .find(|w| w.document.get() == Some(doc))
+        .map(|w| (w.realm, w.global))
+}
+
+/// The realm of the window whose document is `doc`.
+pub fn window_realm_for_document(env: &Env, doc: NodeId) -> Option<oxide_js::vm::RealmId> {
+    window_ids_for_document(env, doc).map(|(r, _)| r)
+}
+
 /// The window of the current realm.
 pub fn current_window(vm: &Vm) -> Option<WindowInfo> {
     window_for_realm(&env(vm), vm.realm)

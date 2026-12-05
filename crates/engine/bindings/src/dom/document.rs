@@ -31,7 +31,7 @@ pub fn document_url(vm: &Vm, doc: NodeId) -> String {
 ///
 /// <https://html.spec.whatwg.org/multipage/dom.html#cookie-averse-document-object>
 pub(crate) fn cookie_url(vm: &Vm, doc: NodeId) -> Option<String> {
-    crate::frames::window_for_document(&env(vm), doc)?;
+    crate::frames::window_ids_for_document(&env(vm), doc)?;
     let url = document_url(vm, doc);
     (url.starts_with("https:") || url.starts_with("http:")).then_some(url)
 }
@@ -193,7 +193,7 @@ pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
 /// `DOMParser`) keep their initial state, `hidden`.
 pub fn document_hidden(vm: &Vm, doc: NodeId) -> bool {
     let env = env(vm);
-    if crate::frames::window_for_document(&env, doc).is_none() {
+    if crate::frames::window_ids_for_document(&env, doc).is_none() {
         return true;
     }
     env.state.borrow().hidden
@@ -635,7 +635,7 @@ impl DocumentMethods for Imp {
         Ok(env(vm).hooks().and_then(|h| h.current_script(this)))
     }
     fn default_view(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
-        Ok(crate::frames::window_for_document(&env(vm), this).map(|w| w.global))
+        Ok(crate::frames::window_ids_for_document(&env(vm), this).map(|(_, g)| g))
     }
     fn design_mode(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok("off".into())
@@ -654,7 +654,7 @@ impl DocumentMethods for Imp {
         })
     }
     fn active_element(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
-        if crate::frames::window_for_document(&env(vm), this).is_none() {
+        if crate::frames::window_ids_for_document(&env(vm), this).is_none() {
             return Ok(None);
         }
         if let Some(f) = crate::view::focused(vm)

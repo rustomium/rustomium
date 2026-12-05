@@ -76,7 +76,25 @@ pub fn define_unforgeables(vm: &mut Vm, obj: ObjRef, spec: &InterfaceSpec) {
 }
 
 /// Whether `spec` or an ancestor has `[LegacyUnforgeable]` members.
-pub fn has_unforgeables(spec: &InterfaceSpec) -> bool {
+///
+/// Asked for every new node wrapper; the answer is remembered per
+/// interface (specs are static), since the walk visits every attribute
+/// and operation of the interface and its ancestors.
+pub fn has_unforgeables(spec: &'static InterfaceSpec) -> bool {
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::HashMap<usize, bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = std::ptr::from_ref(spec) as usize;
+    if let Some(v) = KNOWN.with_borrow(|m| m.get(&key).copied()) {
+        return v;
+    }
+    let v = scan_unforgeables(spec);
+    KNOWN.with_borrow_mut(|m| m.insert(key, v));
+    v
+}
+
+fn scan_unforgeables(spec: &InterfaceSpec) -> bool {
     let mut cur = Some(spec);
     while let Some(s) = cur {
         if s.attributes.iter().any(|a| a.unforgeable) || s.operations.iter().any(|o| o.unforgeable)

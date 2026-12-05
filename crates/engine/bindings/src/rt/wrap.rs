@@ -28,16 +28,21 @@ pub fn external_of(h: &HostData) -> Option<u64> {
 
 /// The wrapper of `id` (created on first use).
 pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
-    let env = env(vm);
-    let (existing, spec) = {
-        let dom = env.dom.borrow();
-        if !dom.contains(id) {
-            drop(dom);
-            // Cannot happen for ids obtained from live wrappers; return a
-            // detached placeholder instead of panicking.
-            return vm.new_object();
+    // The common case, a node that has its wrapper, borrows the binding
+    // state without touching its reference count and computes nothing
+    // else (no interface lookup, no window search).
+    let existing = match vm.embedder_ref::<crate::state::Env>() {
+        Some(env) => {
+            let dom = env.dom.borrow();
+            if !dom.contains(id) {
+                drop(dom);
+                // Cannot happen for ids obtained from live wrappers; return
+                // a detached placeholder instead of panicking.
+                return vm.new_object();
+            }
+            dom.reflector(id)
         }
-        (dom.reflector(id), crate::dom::html::spec_for_node(&dom, id))
+        None => None,
     };
     if let Some(Reflector(bits)) = existing {
         let o = ObjRef::from_bits(bits);
@@ -50,11 +55,22 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
         }
     }
     super::stats::hit("wrap:new");
+    let env = env(vm);
+    let (spec, doc) = {
+        let dom = env.dom.borrow();
+        if !dom.contains(id) {
+            drop(dom);
+            return vm.new_object();
+        }
+        (
+            crate::dom::html::spec_for_node(&dom, id),
+            dom.node_document(id),
+        )
+    };
     // Wrappers live in the realm of the node document's window.
-    let doc = env.dom.borrow().node_document(id);
     let saved = vm.realm;
-    if let Some(w) = crate::frames::window_for_document(&env, doc) {
-        vm.realm = w.realm;
+    if let Some(realm) = crate::frames::window_realm_for_document(&env, doc) {
+        vm.realm = realm;
     }
     let proto = super::interface_proto(vm, spec);
     let mut data = HostData::new(spec.class);
