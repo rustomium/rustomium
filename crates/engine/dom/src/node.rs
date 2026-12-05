@@ -462,6 +462,50 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// The free slot indices of the arena: a bitset, one bit per slot, and
+/// the first word that may have a bit set (every word before it is zero).
+/// Taking the lowest index and freeing one are O(1) amortized and touch
+/// one word, where a binary heap sifted through log2(free) cold entries
+/// on both (a page that replaces large subtrees frees and allocates tens
+/// of thousands of nodes per collection).
+#[derive(Debug, Default)]
+struct FreeSlots {
+    words: Vec<u64>,
+    first: usize,
+    len: usize,
+}
+
+impl FreeSlots {
+    fn insert(&mut self, index: u32) {
+        let (w, b) = (index as usize / 64, index % 64);
+        if w >= self.words.len() {
+            self.words.resize(w + 1, 0);
+        }
+        debug_assert!(self.words[w] & (1 << b) == 0, "slot freed twice");
+        self.words[w] |= 1 << b;
+        self.first = self.first.min(w);
+        self.len += 1;
+    }
+
+    fn pop_lowest(&mut self) -> Option<u32> {
+        if self.len == 0 {
+            return None;
+        }
+        while self.words[self.first] == 0 {
+            self.first += 1;
+        }
+        let word = &mut self.words[self.first];
+        let b = word.trailing_zeros();
+        *word &= *word - 1;
+        self.len -= 1;
+        Some((self.first * 64) as u32 + b)
+    }
+
+    fn table_bytes(&self) -> usize {
+        self.words.capacity() * 8
+    }
+}
+
 /// A change recorded in the arena's change log (see [`Dom::changes_since`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomChange {
@@ -501,7 +545,7 @@ pub struct Dom {
     /// tables indexed by node index (styles, selector caches), whose size
     /// would otherwise follow the arena's high-water mark — garbage of
     /// earlier documents included — rather than the document's size.
-    free: std::collections::BinaryHeap<std::cmp::Reverse<u32>>,
+    free: FreeSlots,
     live: usize,
     /// Nodes created so far (see [`Dom::allocated`]).
     allocated: u64,
@@ -639,7 +683,7 @@ impl Dom {
     /// are not included.
     pub fn table_bytes(&self) -> usize {
         self.slots.capacity() * std::mem::size_of::<Slot>()
-            + self.free.capacity() * 4
+            + self.free.table_bytes()
             + self.changes.capacity() * std::mem::size_of::<(u64, DomChange)>()
     }
 
@@ -846,7 +890,7 @@ impl Dom {
             child_stamp: AtomicU32::new(0),
             child_count: 0,
         };
-        if let Some(std::cmp::Reverse(index)) = self.free.pop() {
+        if let Some(index) = self.free.pop_lowest() {
             let slot = &mut self.slots[index as usize];
             let id = NodeId {
                 index,
@@ -888,7 +932,7 @@ impl Dom {
             }
             self.forms.remove(id);
             self.shadow.remove(id);
-            self.free.push(std::cmp::Reverse(id.index));
+            self.free.insert(id.index);
             self.live -= 1;
         }
     }
@@ -1763,5 +1807,37 @@ impl Iterator for Descendants<'_> {
             }
         });
         Some(cur)
+    }
+}
+
+#[cfg(test)]
+mod free_slot_tests {
+    use super::FreeSlots;
+
+    #[test]
+    fn lowest_free_slot_first() {
+        let mut f = FreeSlots::default();
+        assert_eq!(f.pop_lowest(), None);
+        for i in [200, 5, 64, 63, 1000] {
+            f.insert(i);
+        }
+        assert_eq!(f.pop_lowest(), Some(5));
+        f.insert(2);
+        assert_eq!(f.pop_lowest(), Some(2));
+        assert_eq!(f.pop_lowest(), Some(63));
+        assert_eq!(f.pop_lowest(), Some(64));
+        f.insert(0);
+        assert_eq!(f.pop_lowest(), Some(0));
+        assert_eq!(f.pop_lowest(), Some(200));
+        assert_eq!(f.pop_lowest(), Some(1000));
+        assert_eq!(f.pop_lowest(), None);
+        // Many slots, freed in any order, come back in ascending order.
+        let mut order: Vec<u32> = (0..5000).map(|i| (i * 7919) % 5000).collect();
+        for &i in &order {
+            f.insert(i);
+        }
+        order.sort_unstable();
+        let back: Vec<u32> = std::iter::from_fn(|| f.pop_lowest()).collect();
+        assert_eq!(back, order);
     }
 }
