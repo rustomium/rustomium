@@ -915,18 +915,24 @@ impl Dom {
     pub(crate) fn free_node(&mut self, id: NodeId) {
         if let Some(slot) = self.slots.get_mut(id.index as usize)
             && slot.generation == id.generation
-            && let Some(node) = slot.node.take()
+            && let Some(node) = slot.node.as_ref()
         {
-            if is_html_image(&node.data) {
+            let image = is_html_image(&node.data);
+            let document = matches!(node.data, NodeData::Document(_));
+            let reflected = node.reflector.is_some();
+            // Dropped in place: taking the node out first copied all of it
+            // (a page replacing large subtrees frees thousands at a time).
+            slot.node = None;
+            slot.generation = slot.generation.wrapping_add(1);
+            if image {
                 self.html_images -= 1;
             }
-            if matches!(node.data, NodeData::Document(_)) {
+            if document {
                 self.doc_versions.forget(id);
             }
-            if node.reflector.is_some() {
+            if reflected {
                 set_bit(&mut self.reflected, id.index, false);
             }
-            slot.generation = slot.generation.wrapping_add(1);
             if !self.inline_styles.0.is_empty() {
                 self.inline_styles.0.remove(&id);
             }
