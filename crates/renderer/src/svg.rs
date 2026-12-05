@@ -416,6 +416,9 @@ pub(crate) struct Provider<'a> {
     ids: OnceCell<IdMap>,
     /// Nesting of `<foreignObject>` content being laid out.
     foreign_depth: std::cell::Cell<u32>,
+    /// The PDF viewer of a document built from a PDF (draws its page
+    /// boxes, see [`crate::pdf`]).
+    pdf: Option<&'a crate::pdf::PdfView>,
 }
 
 impl<'a> Provider<'a> {
@@ -438,7 +441,15 @@ impl<'a> Provider<'a> {
             scale,
             ids: OnceCell::new(),
             foreign_depth: std::cell::Cell::new(0),
+            pdf: None,
         }
+    }
+
+    /// Draws the page boxes of the PDF viewer `pdf` (only for documents
+    /// the renderer built from a PDF).
+    pub(crate) fn with_pdf(mut self, pdf: Option<&'a crate::pdf::PdfView>) -> Self {
+        self.pdf = pdf;
+        self
     }
 
     fn is_inline_svg(&self, node: NodeId) -> bool {
@@ -462,6 +473,11 @@ impl ImageProvider for Provider<'_> {
     }
 
     fn vector_image(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        if let Some(pdf) = self.pdf
+            && let Some(page) = crate::pdf::page_of(self.dom, node)
+        {
+            return pdf.page_content(page, width, height, self.scale);
+        }
         if self.is_inline_svg(node) {
             let styles = self.styles?;
             let ids = self

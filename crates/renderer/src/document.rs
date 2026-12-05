@@ -110,6 +110,8 @@ pub(crate) enum BodyKind {
     Html,
     /// Show as plain text.
     Text,
+    /// A PDF, shown by the viewer once complete (`crate::pdf`).
+    Pdf,
     /// Not displayable; the document was replaced by an internal page.
     Ignore,
 }
@@ -171,6 +173,8 @@ enum Input {
         decoder: Option<StreamDecoder>,
     },
     Text(Vec<u8>),
+    /// PDF bytes (whole file; `None` once over the size limit).
+    Pdf(Option<Vec<u8>>),
     Ignore,
 }
 
@@ -413,6 +417,7 @@ impl Document {
                 decoder: None,
             },
             BodyKind::Text => Input::Text(Vec::new()),
+            BodyKind::Pdf => Input::Pdf(Some(Vec::new())),
             BodyKind::Ignore => Input::Ignore,
         };
         let engine = Rc::new(RefCell::new(Engine::new(ctx.fonts.clone(), ctx.viewport)));
@@ -576,6 +581,33 @@ impl Document {
 
     /// Replaces the content with an internal page (e.g. an error page
     /// for an empty HTTP error response) before anything was shown.
+    /// Parses a complete PDF body (in this, the renderer, process) and
+    /// returns the viewer page, or an error page; the viewer's state goes
+    /// to the engine, whose paint draws the pages.
+    fn open_pdf(&mut self, bytes: Option<Vec<u8>>) -> String {
+        let url = self.url.href();
+        // (A load stopped midway shows what arrived, if it parses.)
+        let opened = match bytes {
+            Some(b) => crate::pdf::PdfFile::open(b),
+            None => Err(crate::pdf::PdfError::TooLarge),
+        };
+        match opened {
+            Ok(file) => {
+                let mut engine = self.engine.borrow_mut();
+                let fonts = engine.fonts.clone();
+                let html = crate::pdf::viewer_html(&file, &url, &mut fonts.borrow_mut());
+                engine.pdf = Some(Rc::new(crate::pdf::PdfView::new(file)));
+                html
+            }
+            Err(e) => crate::pages::pdf_error_page(&url, e),
+        }
+    }
+
+    /// The PDF viewer state, when this document is a PDF.
+    pub(crate) fn pdf(&self) -> Option<Rc<crate::pdf::PdfView>> {
+        self.engine.borrow().pdf.clone()
+    }
+
     fn replace_with_html(&mut self, html: &str) {
         self.tree = Tree::Static(StaticTree::Parsing(Box::new(new_static_parser())));
         self.seen.clear();
@@ -902,6 +934,15 @@ impl Document {
                     buf.extend_from_slice(&bytes[..bytes.len().min(MAX_TEXT_BODY - buf.len())]);
                 }
             }
+            Input::Pdf(buf) => {
+                if let Some(b) = buf {
+                    if b.len() + bytes.len() > crate::pdf::MAX_PDF_BYTES {
+                        *buf = None;
+                    } else {
+                        b.extend_from_slice(bytes);
+                    }
+                }
+            }
             Input::Ignore => {}
         }
     }
@@ -950,6 +991,10 @@ impl Document {
                     .unwrap_or(UTF_8);
                 let (text, _, _) = encoding.decode(&bytes);
                 let html = crate::pages::text_document(&text);
+                self.feed_text(&html);
+            }
+            Input::Pdf(bytes) => {
+                let html = self.open_pdf(bytes);
                 self.feed_text(&html);
             }
             Input::Ignore => {}

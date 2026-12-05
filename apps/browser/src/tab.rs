@@ -89,6 +89,8 @@ pub(crate) enum TabUpdate {
     Crashed { out_of_memory: bool },
     /// Find-in-page results: matches, 1-based current match.
     FindResult(u32, u32),
+    /// The PDF viewer's state (`None`: the tab no longer shows a PDF).
+    PdfState(Option<rustomium_ui::PdfState>),
     /// The page copied text (and HTML) to the clipboard.
     SetClipboard(String, Option<String>),
     /// The page asked to read the clipboard text (request id).
@@ -897,6 +899,11 @@ impl Tab {
         self.send_existing(ToRenderer::StopFind);
     }
 
+    /// A PDF viewer toolbar command (docs/design-pdf.md).
+    pub(crate) fn pdf_command(&mut self, command: rustomium_renderer::PdfCommand) {
+        self.send_existing(ToRenderer::Pdf(command));
+    }
+
     /// An editing command (copy, cut, paste, select all).
     pub(crate) fn edit(&mut self, cmd: EditCommand) {
         let msg = ToRenderer::Edit(cmd);
@@ -1180,6 +1187,21 @@ impl Tab {
             }
             FromRenderer::FindResult { matches, active } => {
                 out.push(TabUpdate::FindResult(matches, active));
+            }
+            FromRenderer::PdfState {
+                title,
+                page,
+                pages,
+                zoom,
+            } => {
+                out.push(TabUpdate::PdfState((pages > 0).then_some(
+                    rustomium_ui::PdfState {
+                        title,
+                        page,
+                        pages,
+                        zoom,
+                    },
+                )));
             }
             FromRenderer::SetClipboard { text, html } => {
                 out.push(TabUpdate::SetClipboard(text, html));

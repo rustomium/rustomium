@@ -47,6 +47,7 @@ mod forms_input;
 mod media;
 pub(crate) mod oopif;
 mod page_requests;
+mod pdf_viewer;
 mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
@@ -400,6 +401,8 @@ struct Renderer {
     cursor: crate::protocol::PageCursor,
     input: InputState,
     last_title: Option<String>,
+    /// The PDF viewer state last reported (`pdf_viewer.rs`).
+    pdf_reported: pdf_viewer::PdfReported,
     /// The page icon URL last fetched for the current document.
     last_favicon: Option<String>,
     /// Embedder settings ([`ToRenderer::Embedder`]).
@@ -517,6 +520,7 @@ impl Renderer {
             cursor: crate::protocol::PageCursor::Default,
             input: InputState::default(),
             last_title: None,
+            pdf_reported: None,
             last_favicon: None,
             embedder: crate::protocol::EmbedderSettings::default(),
             features: features::FeatureState::default(),
@@ -947,6 +951,7 @@ impl Renderer {
                 next,
             } => self.find(&query, forward, next),
             ToRenderer::StopFind => self.stop_find(),
+            ToRenderer::Pdf(command) => self.pdf_command(command),
             ToRenderer::Embedder(settings) => self.embedder = settings,
             ToRenderer::LoadHtml { id, url, html } => self.load_html(id, &url, &html),
             ToRenderer::EvaluateJs { id, script } => self.evaluate_js(id, script),
@@ -1935,6 +1940,8 @@ impl Renderer {
         let kind =
             if essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml" {
                 BodyKind::Html
+            } else if crate::pdf::is_pdf_mime(&essence) {
+                BodyKind::Pdf
             } else if essence.starts_with("text/")
                 || essence == "application/json"
                 || essence == "application/javascript"
@@ -2193,6 +2200,16 @@ impl Renderer {
             && let Some(doc) = self.doc.as_mut()
         {
             doc.lazy_check = doc.has_lazy_images();
+            // PDF pages that came near the viewport are rendered by a paint.
+            if let Some(pdf) = doc.pdf() {
+                let (sy, vh, scale) = {
+                    let e = doc.engine.borrow();
+                    (e.scroll.1, e.viewport.height, e.viewport.scale)
+                };
+                if pdf.needs_render(&pdf.pages_near(sy, vh), scale) {
+                    doc.dirty = true;
+                }
+            }
             doc.with_page(|p| {
                 p.set_observations_due();
                 p.notify_scrolled();
@@ -2216,6 +2233,7 @@ impl Renderer {
         self.maybe_render();
         self.process_outbox();
         self.report_load_state();
+        self.pdf_report();
         self.accessibility_update();
         self.maybe_trim_memory();
     }

@@ -61,6 +61,10 @@ pub enum Icon {
     Microphone,
     /// A clock (history suggestions).
     History,
+    /// A minus sign (zoom out).
+    Minus,
+    /// Arrows out to two bars (fit to width).
+    FitWidth,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -394,6 +398,18 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
             line(&mut path, rect, &[(10.0, 13.5), (10.0, 17.0)]);
             list.stroke(Shape::Path(path), red, StrokeStyle::round(1.4 * s));
             let _ = color;
+        }
+        Icon::Minus => {
+            line(&mut path, rect, &[(4.5, 10.0), (15.5, 10.0)]);
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::FitWidth => {
+            line(&mut path, rect, &[(3.0, 5.0), (3.0, 15.0)]);
+            line(&mut path, rect, &[(17.0, 5.0), (17.0, 15.0)]);
+            line(&mut path, rect, &[(6.0, 10.0), (14.0, 10.0)]);
+            line(&mut path, rect, &[(8.5, 7.5), (6.0, 10.0), (8.5, 12.5)]);
+            line(&mut path, rect, &[(11.5, 7.5), (14.0, 10.0), (11.5, 12.5)]);
+            list.stroke(Shape::Path(path), color, stroke);
         }
         Icon::History => {
             let (cx, cy) = p(rect, 10.0, 10.0);

@@ -42,6 +42,8 @@ png.workspace = true
 gif.workspace = true
 image-webp.workspace = true
 zune-jpeg.workspace = true
+# The PDF viewer (docs/design-pdf.md).
+hayro.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

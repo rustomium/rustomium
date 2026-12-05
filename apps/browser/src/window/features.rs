@@ -5,7 +5,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustomium_ui::{BrowserShell, DownloadCommand, MenuCommand, ShellCommand, TabInfo};
+use rustomium_renderer::PdfCommand;
+use rustomium_ui::{BrowserShell, DownloadCommand, MenuCommand, PdfAction, ShellCommand, TabInfo};
 use winit::event_loop::ActiveEventLoop;
 
 use super::{App, NEW_TAB_URL};
@@ -77,6 +78,7 @@ impl App {
     ) -> bool {
         match command {
             ShellCommand::Download(cmd) => self.download_command(cmd),
+            ShellCommand::Pdf { tab, action } => self.pdf_action(*tab, *action),
             ShellCommand::PasswordPrompt(answer) => {
                 if let Some(state) = self.windows.get(self.current)
                     && let Some(id) = state
@@ -239,6 +241,30 @@ impl App {
     }
 
     /// A page asked for a download.
+    /// A PDF toolbar control of tab `tab`: viewer commands go to its
+    /// renderer; Download fetches the tab's URL through the download
+    /// manager (the existing download path).
+    fn pdf_action(&mut self, tab: u64, action: PdfAction) {
+        let Some(state) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        let Some(t) = state.tabs.iter_mut().find(|t| t.id == tab) else {
+            return;
+        };
+        let command = match action {
+            PdfAction::GoToPage(n) => PdfCommand::GoToPage(n),
+            PdfAction::ZoomIn => PdfCommand::ZoomIn,
+            PdfAction::ZoomOut => PdfCommand::ZoomOut,
+            PdfAction::FitWidth => PdfCommand::FitWidth,
+            PdfAction::Download => {
+                let url = t.url.clone();
+                self.page_download(&url, None, None);
+                return;
+            }
+        };
+        t.pdf_command(command);
+    }
+
     pub(super) fn page_download(
         &mut self,
         url: &str,

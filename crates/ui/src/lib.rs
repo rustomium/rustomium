@@ -37,10 +37,10 @@ pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Poin
 pub use shell::{
     AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
     Favicon, FieldMenuAction, MAX_SUGGESTIONS, MenuCommand, OMNIBOX_DEBOUNCE, OmniboxQuery,
-    OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
-    PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellAccessTree, ShellCommand,
-    ShellOptions, SuggestionKind, TabAudio, TabInfo, WindowRegion, render_screenshot, render_shell,
-    render_shell_with_videos,
+    OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PdfAction,
+    PdfState, PromptAnswer, PromptButton, PromptField, ResizeEdge, ScreenshotOptions,
+    ShellAccessTree, ShellCommand, ShellOptions, SuggestionKind, TabAudio, TabInfo, WindowRegion,
+    render_screenshot, render_shell, render_shell_with_videos,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;

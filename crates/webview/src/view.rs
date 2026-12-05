@@ -689,6 +689,9 @@ impl WebView {
             FromRenderer::FindResult { matches, active } => {
                 self.push(WebViewEvent::FindResult { matches, active });
             }
+            // The PDF viewer's toolbar is the browser's; embedders show
+            // the pages (and drive them by scrolling) without it.
+            FromRenderer::PdfState { .. } => {}
             FromRenderer::HostInvoke {
                 document,
                 id,

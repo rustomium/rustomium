@@ -173,6 +173,28 @@ fn shell_find_bar() {
     check("shell-find-bar", &render_shell(&mut shell, &options));
 }
 
+#[test]
+fn shell_pdf_bar() {
+    // A tab showing a PDF: the viewer's toolbar under the main toolbar.
+    let mut shell = plain_shell(900.0, 200.0);
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 200,
+        ..ScreenshotOptions::default()
+    };
+    let tab = shell.tabs()[0].id;
+    shell.set_pdf_state(
+        tab,
+        Some(rustomium_ui::PdfState {
+            title: "Quarterly report.pdf".into(),
+            page: 3,
+            pages: 12,
+            zoom: 1.25,
+        }),
+    );
+    check("shell-pdf-bar", &render_shell(&mut shell, &options));
+}
+
 fn plain_shell(width: f32, height: f32) -> BrowserShell {
     let mut shell = BrowserShell::new(ShellOptions {
         theme: Theme::light(),

@@ -113,6 +113,12 @@ impl BrowserShell {
         ui.set_semantics(self.find.prev, named(Role::Button, "Previous match"));
         ui.set_semantics(self.find.next, named(Role::Button, "Next match"));
         ui.set_semantics(self.find.close, named(Role::Button, "Close find bar"));
+        ui.set_semantics(self.pdf.row, named(Role::Toolbar, "PDF viewer"));
+        ui.set_semantics(self.pdf.page, named(Role::TextInput, "Page number"));
+        ui.set_semantics(self.pdf.zoom_out, named(Role::Button, "Zoom out"));
+        ui.set_semantics(self.pdf.zoom_in, named(Role::Button, "Zoom in"));
+        ui.set_semantics(self.pdf.fit, named(Role::Button, "Fit to width"));
+        ui.set_semantics(self.pdf.download, named(Role::Button, "Download PDF"));
         ui.set_semantics(self.content, named(Role::Pane, "Page content"));
         for (i, n) in self.tab_nodes.iter().enumerate() {
             let Some(info) = self.tabs.get(i) else {

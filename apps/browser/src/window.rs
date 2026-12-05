@@ -693,6 +693,7 @@ impl App {
                             a.crashed(id);
                         }
                         state.shell.set_page(id, None);
+                        state.shell.set_pdf_state(id, None);
                         state.shell.set_tab_title(id, "Aw, Snap!");
                         if out_of_memory {
                             state
@@ -703,6 +704,7 @@ impl App {
                     TabUpdate::FindResult(matches, active) => {
                         state.shell.set_find_result(id, matches, active);
                     }
+                    TabUpdate::PdfState(pdf) => state.shell.set_pdf_state(id, pdf),
                     TabUpdate::SetClipboard(text, html) => {
                         state.clipboard.write(&text, html.as_deref());
                     }
@@ -980,6 +982,7 @@ impl App {
             }
             // Handled by `feature_command` above.
             ShellCommand::Download(_)
+            | ShellCommand::Pdf { .. }
             | ShellCommand::PasswordPrompt(_)
             | ShellCommand::AutofillPick { .. }
             | ShellCommand::Menu(_)

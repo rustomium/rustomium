@@ -124,6 +124,20 @@ pub fn unsupported_type_page(url: &str, mime: &str) -> String {
     )
 }
 
+/// The page shown instead of a PDF that cannot be displayed.
+pub fn pdf_error_page(url: &str, error: crate::pdf::PdfError) -> String {
+    let (heading, detail) = error.message();
+    page(
+        url,
+        heading,
+        &format!(
+            "<p>{}</p><p class=detail>{}</p>",
+            escape(detail),
+            escape(url)
+        ),
+    )
+}
+
 fn page(title: &str, heading: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html><html><head><meta charset=utf-8><title>{}</title><style>{STYLE}</style></head>\

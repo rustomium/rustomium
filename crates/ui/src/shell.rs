@@ -25,6 +25,7 @@ mod drag;
 mod edit_menu;
 mod omnibox;
 mod overlays;
+mod pdf_bar;
 mod prompt;
 
 pub use access::ShellAccessTree;
@@ -37,6 +38,7 @@ pub use overlays::{
     AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
     MenuCommand, PasswordPromptCommand, PasswordPromptView, TextButton,
 };
+pub use pdf_bar::{PdfAction, PdfState};
 pub use prompt::{PagePromptView, PromptAnswer, PromptButton, PromptField};
 
 /// Edge or corner of the window used for interactive resizing.
@@ -112,6 +114,13 @@ pub enum ShellCommand {
     StopFind {
         /// The tab.
         tab: u64,
+    },
+    /// A PDF toolbar control was used in tab `tab` (docs/design-pdf.md).
+    Pdf {
+        /// The tab.
+        tab: u64,
+        /// What to do.
+        action: PdfAction,
     },
     /// Stop loading the active tab.
     Stop,
@@ -527,6 +536,8 @@ pub struct BrowserShell {
     thumb_drag: Option<(f32, f32)>,
     /// The find bar.
     find: FindBar,
+    /// The PDF viewer's toolbar.
+    pdf: pdf_bar::PdfBar,
     /// Tab dragging (UI-004).
     drag: drag::DragState,
     /// Downloads button and bubble, password bubble, sign-in dropdown,
@@ -662,6 +673,8 @@ impl BrowserShell {
                 .width(Length::Flex(1.0))
                 .height(Length::Fixed(1.0)),
         );
+        // PDF toolbar (shown while the active tab shows a PDF).
+        let pdf = pdf_bar::PdfBar::new(&mut ui, root);
         // Find bar (hidden until Ctrl+F): a panel at the right edge,
         // under the toolbar.
         let find_row = ui.add(
@@ -756,6 +769,7 @@ impl BrowserShell {
                 tab: None,
                 query: String::new(),
             },
+            pdf,
             drag,
             overlays,
             field_menu,
@@ -1007,6 +1021,10 @@ impl BrowserShell {
                 return;
             }
             InputEvent::Key(key) if self.overlay_key(key) => {
+                self.ui.request_redraw();
+                return;
+            }
+            InputEvent::Key(key) if self.pdf_key(key) => {
                 self.ui.request_redraw();
                 return;
             }
@@ -1674,6 +1692,8 @@ impl BrowserShell {
             match action.kind {
                 ActionKind::Click if self.field_menu_click(source) => {}
                 ActionKind::Click if self.overlay_click(source) => {}
+                ActionKind::Click if self.pdf_click(source) => {}
+                ActionKind::Submit(ref text) if self.pdf_submit(source, text) => {}
                 ActionKind::Submit(_) if self.prompt_submit(source) => {}
                 ActionKind::Click => {
                     if source == self.new_tab {
@@ -1991,6 +2011,7 @@ impl BrowserShell {
                 self.ui.focus_with_keyboard(tab);
             }
         }
+        self.sync_pdf_bar();
     }
 
     fn rebuild_tab_widgets(&mut self) {

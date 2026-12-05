@@ -88,6 +88,7 @@ mod memstats;
 mod netapi;
 mod observers;
 pub mod pages;
+pub mod pdf;
 mod preload;
 pub mod protocol;
 pub mod remote;
@@ -122,7 +123,7 @@ pub use headless::{
 pub use layout_host::LayoutHost;
 pub use protocol::{
     ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
-    NavigationId, PageCursor, RendererOptions, ScreenInfo, ToRenderer, Viewport,
+    NavigationId, PageCursor, PdfCommand, RendererOptions, ScreenInfo, ToRenderer, Viewport,
 };
 pub use remote::FrameStats;
 pub use renderer::{AUTOPLAY_POLICY_ENV, renderer_main};

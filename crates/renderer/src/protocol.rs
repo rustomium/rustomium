@@ -272,6 +272,19 @@ pub enum EditCommand {
     SelectAll,
 }
 
+/// A command of the PDF viewer's toolbar ([`ToRenderer::Pdf`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum PdfCommand {
+    /// Scroll to the top of page `n` (1-based).
+    GoToPage(u32),
+    /// Zoom in one step.
+    ZoomIn,
+    /// Zoom out one step.
+    ZoomOut,
+    /// Zoom so the widest page fills the view's width.
+    FitWidth,
+}
+
 /// Messages from the browser to a renderer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToRenderer {
@@ -425,6 +438,9 @@ pub enum ToRenderer {
     },
     /// The find bar closed: remove the highlights.
     StopFind,
+    /// A PDF viewer toolbar command (docs/design-pdf.md); ignored unless
+    /// the document is a PDF.
+    Pdf(PdfCommand),
     /// Exit.
     Shutdown,
     /// Embedder settings (see [`EmbedderSettings`]).
@@ -1033,6 +1049,19 @@ pub enum FromRenderer {
         /// The current match.
         active: u32,
     },
+    /// The PDF viewer's state (docs/design-pdf.md): sent when a PDF
+    /// document opens, when its current page or zoom changes, and with
+    /// `pages == 0` when a document that is not a PDF replaces one.
+    PdfState {
+        /// The document's title (or file name).
+        title: String,
+        /// The current page (1-based).
+        page: u32,
+        /// Number of pages (0: not a PDF).
+        pages: u32,
+        /// The zoom (1 = 100 %).
+        zoom: f32,
+    },
     /// The page called a host function through the host bridge
     /// (`invoke(name, args)`); answered with [`ToRenderer::HostReply`].
     HostInvoke {
@@ -1420,6 +1449,8 @@ pub const MAX_TITLE_LEN: usize = 4096;
 pub const MAX_CLIPBOARD_LEN: usize = 16 * 1024 * 1024;
 /// Longest find-in-page query.
 pub const MAX_FIND_LEN: usize = 1024;
+/// Longest PDF title in [`FromRenderer::PdfState`].
+pub const MAX_PDF_TITLE_LEN: usize = 1024;
 /// Largest JSON payload or script crossing the host bridge.
 pub const MAX_BRIDGE_PAYLOAD: usize = 16 * 1024 * 1024;
 /// Largest document given to [`ToRenderer::LoadHtml`].
@@ -1499,6 +1530,18 @@ impl Validate for FromRenderer {
             }
             FromRenderer::ScrollTo { x, y } if !x.is_finite() || !y.is_finite() => {
                 Err(ValidationError::new("non-finite scroll offset"))
+            }
+            FromRenderer::PdfState {
+                title,
+                page,
+                pages,
+                zoom,
+            } if title.len() > MAX_PDF_TITLE_LEN
+                || !zoom.is_finite()
+                || *zoom <= 0.0
+                || page > pages =>
+            {
+                Err(ValidationError::new("bad PDF viewer state"))
             }
             FromRenderer::Hover(Some(url)) => check_url(url),
             FromRenderer::OpenUrl { url, .. }
@@ -1671,6 +1714,7 @@ impl ToRenderer {
             ToRenderer::ClipboardText { .. } => "ClipboardText",
             ToRenderer::Find { .. } => "Find",
             ToRenderer::StopFind => "StopFind",
+            ToRenderer::Pdf(_) => "Pdf",
             ToRenderer::Shutdown => "Shutdown",
             ToRenderer::Embedder { .. } => "Embedder",
             ToRenderer::LoadHtml { .. } => "LoadHtml",
@@ -1841,6 +1885,8 @@ b"
                 forward: false,
                 next: true,
             },
+            ToRenderer::Pdf(PdfCommand::GoToPage(3)),
+            ToRenderer::Pdf(PdfCommand::FitWidth),
             ToRenderer::ClipboardText { id: 7, text: None },
         ];
         for m in msgs {
@@ -1853,6 +1899,17 @@ b"
     #[test]
     fn validation() {
         assert!(FromRenderer::Title("x".repeat(5000)).validate().is_err());
+        let pdf = |title: &str, page, pages, zoom| FromRenderer::PdfState {
+            title: title.into(),
+            page,
+            pages,
+            zoom,
+        };
+        assert!(pdf("a.pdf", 1, 3, 1.0).validate().is_ok());
+        assert!(pdf("", 0, 0, 1.0).validate().is_ok());
+        assert!(pdf("a.pdf", 4, 3, 1.0).validate().is_err());
+        assert!(pdf("a.pdf", 1, 3, f32::NAN).validate().is_err());
+        assert!(pdf(&"x".repeat(2000), 1, 3, 1.0).validate().is_err());
         let layout = |n: usize, key: &str| ToRenderer::PageReply {
             id: 1,
             reply: PageReply::KeyboardLayout(vec![("KeyQ".into(), key.into()); n]),

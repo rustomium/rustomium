@@ -264,6 +264,8 @@ pub(crate) struct Engine {
     /// The page's out-of-process frames: frame element → window id (they
     /// paint a placeholder the browser fills, see docs/design-oopif.md).
     pub(crate) remote_frames: HashMap<NodeId, u64>,
+    /// The PDF viewer state when the document is a PDF (`crate::pdf`).
+    pub(crate) pdf: Option<Rc<crate::pdf::PdfView>>,
     /// Engines of the frames whose element is in this engine's document.
     pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
     /// Text selection, caret and find-in-page state (see
@@ -520,6 +522,7 @@ impl Engine {
             observation: None,
             frame_visibility: None,
             remote_frames: HashMap::new(),
+            pdf: None,
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
@@ -1781,7 +1784,11 @@ impl Engine {
             &self.fonts,
             &self.css_images,
             self.viewport.scale,
-        );
+        )
+        .with_pdf(self.pdf.as_deref());
+        if let Some(pdf) = &self.pdf {
+            pdf.set_near(pdf.pages_near(self.scroll.1, self.viewport.height));
+        }
         let painter = crate::forms::Painter {
             dom,
             fonts: &self.fonts,

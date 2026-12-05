@@ -1,0 +1,322 @@
+//! Tests of the PDF viewer on small PDFs written by the tests themselves.
+
+use super::*;
+
+/// Writes a PDF from object bodies (object `i + 1` is `objects[i]`) with
+/// a correct cross-reference table; `trailer` adds trailer entries.
+pub(crate) fn write_pdf(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    s.extend_from_slice(data);
+    s.extend_from_slice(b"\nendstream");
+    s
+}
+
+/// A PDF with one US Letter page per content stream; the pages can use
+/// Helvetica as `/F1` and the 2×2 RGB image `/Im1` (red, green, blue,
+/// white).
+pub(crate) fn pdf_with_pages(contents: &[&str], trailer: &str) -> Vec<u8> {
+    let n = contents.len();
+    let first_page = 5;
+    let kids: Vec<String> = (0..n)
+        .map(|i| format!("{} 0 R", first_page + 2 * i))
+        .collect();
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+        ),
+    ];
+    for (i, c) in contents.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents {} 0 R >>",
+                first_page + 2 * i + 1
+            )
+            .into_bytes(),
+        );
+        objects.push(stream("", c.as_bytes()));
+    }
+    write_pdf(&objects, trailer)
+}
+
+const TEXT_PAGE: &str = "BT /F1 24 Tf 72 700 Td (Hello PDF world) Tj ET";
+/// A red square: 100 pt at (100, 100) from the top left.
+const VECTOR_PAGE: &str = "1 0 0 rg 100 592 100 100 re f 0 0 1 RG 4 w 300 300 m 500 500 l S";
+/// The image scaled to 200 pt at (72, 72) from the top left.
+const IMAGE_PAGE: &str = "q 200 0 0 200 72 520 cm /Im1 Do Q";
+
+fn pixel(img: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * img.width + x) * 4) as usize;
+    img.data[i..i + 4].try_into().unwrap()
+}
+
+fn near(p: [u8; 4], want: [u8; 3]) -> bool {
+    p[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 24)
+}
+
+#[test]
+fn routes_pdf_mime_types() {
+    assert!(is_pdf_mime("application/pdf"));
+    assert!(is_pdf_mime("application/x-pdf"));
+    assert!(is_pdf_mime("Application/PDF"));
+    assert!(!is_pdf_mime("application/octet-stream"));
+    assert!(!is_pdf_mime("text/html"));
+    assert!(!is_pdf_mime("application/pdfx"));
+}
+
+#[test]
+fn opens_single_page_text() {
+    let file = PdfFile::open(pdf_with_pages(&[TEXT_PAGE], "")).unwrap();
+    assert_eq!(file.page_count(), 1);
+    assert_eq!(file.page_size(0), Some((612.0, 792.0)));
+    let runs = file.page_text(0);
+    let text: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(text, ["Hello PDF world"], "{runs:?}");
+    let r = &runs[0];
+    assert!((r.size - 24.0).abs() < 0.5, "{r:?}");
+    assert!(
+        (r.x - 72.0).abs() < 0.5 && (r.y - 92.0).abs() < 0.5,
+        "{r:?}"
+    );
+    // Helvetica at 24 pt: "Hello PDF world" is about 180 pt wide.
+    assert!(r.width > 120.0 && r.width < 240.0, "{r:?}");
+    // The glyphs are drawn (the standard font substitute is embedded).
+    let img = file.render_page(0, 1.0).unwrap();
+    assert_eq!((img.width, img.height), (612, 792));
+    let dark = (72..260)
+        .flat_map(|x| (80..100).map(move |y| (x, y)))
+        .filter(|&(x, y)| pixel(&img, x, y)[0] < 128)
+        .count();
+    assert!(dark > 200, "text pixels: {dark}");
+    assert!(near(pixel(&img, 400, 400), [255, 255, 255]));
+}
+
+#[test]
+fn opens_multi_page() {
+    let pages = [
+        "BT /F1 12 Tf 72 700 Td (one) Tj ET",
+        "BT /F1 12 Tf 72 700 Td (two) Tj ET",
+        "BT /F1 12 Tf 72 700 Td (three) Tj ET",
+    ];
+    let file = PdfFile::open(pdf_with_pages(&pages, "")).unwrap();
+    assert_eq!(file.page_count(), 3);
+    for (i, want) in ["one", "two", "three"].iter().enumerate() {
+        let runs = file.page_text(i);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, *want);
+    }
+    assert!(file.page_text(3).is_empty());
+    assert!(file.render_page(3, 1.0).is_none());
+}
+
+#[test]
+fn renders_vector_graphics() {
+    let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE], "")).unwrap();
+    let img = file.render_page(0, 2.0).unwrap();
+    assert_eq!((img.width, img.height), (1224, 1584));
+    assert!(
+        near(pixel(&img, 300, 300), [255, 0, 0]),
+        "{:?}",
+        pixel(&img, 300, 300)
+    );
+    assert!(near(pixel(&img, 190, 300), [255, 255, 255]));
+    // The blue line from (300, 492) to (500, 292), top-left points.
+    assert!(
+        near(pixel(&img, 800, 784), [0, 0, 255]),
+        "{:?}",
+        pixel(&img, 800, 784)
+    );
+}
+
+#[test]
+fn renders_images() {
+    let file = PdfFile::open(pdf_with_pages(&[IMAGE_PAGE], "")).unwrap();
+    let img = file.render_page(0, 1.0).unwrap();
+    // Top left quarter red, top right green, bottom left blue.
+    assert!(
+        near(pixel(&img, 100, 100), [255, 0, 0]),
+        "{:?}",
+        pixel(&img, 100, 100)
+    );
+    assert!(
+        near(pixel(&img, 240, 100), [0, 255, 0]),
+        "{:?}",
+        pixel(&img, 240, 100)
+    );
+    assert!(
+        near(pixel(&img, 100, 240), [0, 0, 255]),
+        "{:?}",
+        pixel(&img, 100, 240)
+    );
+    assert!(near(pixel(&img, 240, 240), [255, 255, 255]));
+}
+
+#[test]
+fn reports_password_protection() {
+    // Standard security handler (RC4, revision 2) whose /U entry does not
+    // match the empty user password.
+    let o = "<".to_owned() + &"4F".repeat(32) + ">";
+    let u = "<".to_owned() + &"A5".repeat(32) + ">";
+    let trailer = "/Encrypt 4 0 R /ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+    ];
+    objects.push(format!("<< /Filter /Standard /V 1 /R 2 /O {o} /U {u} /P -4 >>").into_bytes());
+    let pdf = write_pdf(&objects, trailer);
+    let err = PdfFile::open(pdf).unwrap_err();
+    assert_eq!(err, PdfError::PasswordProtected);
+}
+
+#[test]
+fn rejects_malformed_files() {
+    for bytes in [
+        b"".to_vec(),
+        b"%PDF-1.4\n".to_vec(),
+        b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 9 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF".to_vec(),
+        b"<html>not a pdf</html>".to_vec(),
+        vec![0xFF; 4096],
+    ] {
+        assert!(PdfFile::open(bytes).is_err());
+    }
+    assert_eq!(
+        PdfFile::open(vec![0; MAX_PDF_BYTES + 1]).unwrap_err(),
+        PdfError::TooLarge
+    );
+}
+
+#[test]
+fn survives_truncated_and_corrupted_files() {
+    let pdf = pdf_with_pages(&[TEXT_PAGE, VECTOR_PAGE, IMAGE_PAGE], "");
+    let mut opened = 0;
+    for len in (0..pdf.len()).step_by(7) {
+        if let Ok(file) = PdfFile::open(pdf[..len].to_vec()) {
+            opened += 1;
+            for i in 0..file.page_count() {
+                let _ = file.render_page(i, 0.25);
+                let _ = file.page_text(i);
+            }
+        }
+    }
+    // hayro repairs files whose cross-reference table is cut off.
+    assert!(opened > 0);
+    // Flipped bytes.
+    let mut seed = 0x2545_F491_u32;
+    for _ in 0..40 {
+        let mut bad = pdf.clone();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let i = seed as usize % bad.len();
+            bad[i] = (seed >> 24) as u8;
+        }
+        if let Ok(file) = PdfFile::open(bad) {
+            for i in 0..file.page_count() {
+                let _ = file.render_page(i, 0.25);
+                let _ = file.page_text(i);
+            }
+        }
+    }
+}
+
+#[test]
+fn reads_metadata_titles() {
+    assert_eq!(decode_text_string(b"Plain"), "Plain");
+    assert_eq!(decode_text_string(b"\xFE\xFF\x00H\x00i"), "Hi");
+    assert_eq!(decode_text_string(b"\xEF\xBB\xBFcaf\xC3\xA9"), "café");
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>".to_vec(),
+    ];
+    objects.push(b"<< /Title (Quarterly <Report>) >>".to_vec());
+    let file = PdfFile::open(write_pdf(&objects, "/Info 4 0 R")).unwrap();
+    assert_eq!(file.title(), Some("Quarterly <Report>"));
+    assert_eq!(file.page_size(0), Some((200.0, 100.0)));
+    assert_eq!(
+        display_name(&file, "https://a.test/x.pdf"),
+        "Quarterly <Report>"
+    );
+}
+
+#[test]
+fn builds_the_viewer_page() {
+    let file = PdfFile::open(pdf_with_pages(&[TEXT_PAGE, VECTOR_PAGE], "")).unwrap();
+    let mut fonts = FontContext::bundled_only();
+    let html = viewer_html(&file, "https://a.test/docs/My%20File.pdf?x=1", &mut fonts);
+    assert!(html.contains("<title>My File.pdf</title>"), "{html}");
+    assert_eq!(html.matches("<canvas data-pdf-page=").count(), 2);
+    assert!(html.contains("id=page2"));
+    assert!(html.contains("width:calc(var(--z)*816.00px);height:calc(var(--z)*1056.00px)"));
+    assert!(html.contains(">Hello PDF world</span>"));
+    assert!(!html.contains("<script"));
+}
+
+#[test]
+fn renders_pages_near_the_viewport_only() {
+    let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE, IMAGE_PAGE], "")).unwrap();
+    let view = PdfView::new(file);
+    let (w, h) = (816.0, 1056.0);
+    // Nothing near: placeholders, nothing rendered.
+    let a = view.page_content(0, w, h, 1.0).unwrap();
+    assert!(matches!(a.items(), [DisplayItem::Fill { .. }]));
+    assert_eq!(view.rasters_held(), 0);
+    let near: HashSet<usize> = [0].into_iter().collect();
+    assert!(view.needs_render(&near, 1.0));
+    view.set_near(near.clone());
+    let b = view.page_content(0, w, h, 1.0).unwrap();
+    let DisplayItem::Image { image, dest } = &b.items()[0] else {
+        panic!("{:?}", b.items());
+    };
+    assert_eq!((image.width(), image.height()), (816, 1056));
+    assert_eq!(*dest, Rect::new(0.0, 0.0, w, h));
+    assert!(!view.needs_render(&near, 1.0));
+    // The same list again (the paint cache compares pointers).
+    let c = view.page_content(0, w, h, 1.0).unwrap();
+    assert!(Arc::ptr_eq(&b, &c));
+    // Page 2 is not near: still a placeholder.
+    let d = view.page_content(1, w, h, 1.0).unwrap();
+    assert!(matches!(d.items(), [DisplayItem::Fill { .. }]));
+    // Zooming in re-renders at the new scale.
+    view.set_zoom(2.0);
+    assert!(view.needs_render(&near, 1.0));
+    let e = view.page_content(0, 2.0 * w, 2.0 * h, 1.0).unwrap();
+    let DisplayItem::Image { image, .. } = &e.items()[0] else {
+        panic!()
+    };
+    assert_eq!(image.width(), 1632);
+    assert_eq!(view.set_zoom(100.0), MAX_ZOOM);
+    assert!(view.page_content(7, w, h, 1.0).is_none());
+}
