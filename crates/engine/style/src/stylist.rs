@@ -32,7 +32,7 @@ use crate::invalidation::{FeatureSet, Invalidation, InvalidationMap, Tokens};
 use crate::matching::{AncestorFilter, ElementStateProvider, MatchingContext, NoElementState};
 use crate::media::{MediaContext, MediaQueryList};
 use crate::properties::{DeclarationBlock, LonghandId};
-use crate::rule_map::{RuleEntry, RuleMap};
+use crate::rule_map::{ElementKeys, RuleEntry, RuleMap};
 use crate::selectors::{Combinator, Component, PseudoElement, RelativeSelector, Selector};
 use crate::stylesheet::{
     CssRule, FontFaceRule, ImportRule, KeyframesRule, LayerName, Origin, Stylesheet,
@@ -2468,6 +2468,7 @@ impl Stylist {
             filter: AncestorFilter::new(),
             share: Default::default(),
             candidates: Vec::new(),
+            keys: (None, ElementKeys::default()),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
             previous: options.previous,
@@ -4721,6 +4722,7 @@ impl Stylist {
             filter: AncestorFilter::new(),
             share: Default::default(),
             candidates: Vec::new(),
+            keys: (None, ElementKeys::default()),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
             previous: Some(previous),
@@ -5670,6 +5672,9 @@ struct Resolver<'a, 'd> {
     filter: AncestorFilter,
     share: crate::fxhash::FxHashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
     candidates: Vec<usize>,
+    /// The bucket keys of the element last matched (the DOM does not
+    /// change during a resolve).
+    keys: (Option<NodeId>, ElementKeys),
     timeline: Option<&'a std::cell::RefCell<crate::timeline::Timeline>>,
     container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
     /// The previous styles (see [`ResolveOptions::previous`]).
@@ -6414,6 +6419,14 @@ impl<'a> Resolver<'a, '_> {
         (w, h)
     }
 
+    /// Makes [`Resolver::keys`] those of `element`.
+    fn fill_keys(&mut self, element: NodeId, e: &ElementData) {
+        if self.keys.0 != Some(element) {
+            self.keys.1.fill(e, self.mctx.quirks);
+            self.keys.0 = Some(element);
+        }
+    }
+
     /// Collects matching blocks from `map` (rules of a tree `depth` levels
     /// inside the element's own tree; author rules skipped with
     /// `ua_user_only`).
@@ -6428,13 +6441,8 @@ impl<'a> Resolver<'a, '_> {
     ) {
         self.candidates.clear();
         let is_root = self.mctx.dom.parent_element(element).is_none();
-        let filtered = map.candidates(
-            e,
-            self.mctx.quirks,
-            is_root,
-            &self.filter,
-            &mut self.candidates,
-        );
+        self.fill_keys(element, e);
+        let filtered = map.candidates(&self.keys.1, is_root, &self.filter, &mut self.candidates);
         let counting = trace::enabled();
         let mut matched = 0u64;
         for &i in &self.candidates {
@@ -6918,14 +6926,8 @@ impl<'a> Resolver<'a, '_> {
         let mut candidates = std::mem::take(&mut self.candidates);
         candidates.clear();
         let is_root = self.mctx.dom.parent_element(element).is_none();
-        map.revalidation_candidates(
-            siblings,
-            e,
-            self.mctx.quirks,
-            is_root,
-            &self.filter,
-            &mut candidates,
-        );
+        self.fill_keys(element, e);
+        map.revalidation_candidates(siblings, &self.keys.1, is_root, &self.filter, &mut candidates);
         for &i in &candidates {
             let entry = &map.entries[i];
             if ua_user_only && entry.origin == Origin::Author {

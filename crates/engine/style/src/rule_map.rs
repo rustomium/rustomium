@@ -85,8 +85,12 @@ impl Candidate {
 
 /// A bucket key: the hash of a name, ASCII-lowercased when `fold`.
 fn key_hash(s: &str, fold: bool) -> u64 {
+    key_hash_bytes(s.as_bytes(), fold)
+}
+
+/// [`key_hash`] of a name's bytes.
+fn key_hash_bytes(bytes: &[u8], fold: bool) -> u64 {
     let mut h = FxHasher::default();
-    let bytes = s.as_bytes();
     let (chunks, rest) = bytes.as_chunks::<8>();
     for c in chunks {
         let mut w = *c;
@@ -240,13 +244,12 @@ impl Buckets {
         self.universal.extend(shift(&o.universal, base));
     }
 
-    /// Candidate rule indices for an element: the rules of its buckets
-    /// that its ancestors (in `filter`) may match. Returns how many the
-    /// filter rejected.
+    /// Candidate rule indices for an element (its bucket keys in
+    /// `keys`): the rules of its buckets that its ancestors (in `filter`)
+    /// may match. Returns how many the filter rejected.
     fn candidates(
         &self,
-        e: &ElementData,
-        quirks: bool,
+        keys: &ElementKeys,
         is_root: bool,
         filter: &AncestorFilter,
         out: &mut Vec<usize>,
@@ -262,44 +265,26 @@ impl Buckets {
             }
         };
         if !self.by_id.is_empty()
-            && let Some(id) = e.attribute_ns(None, "id")
-            && let Some(v) = self.by_id.get(&key_hash(id, quirks))
+            && let Some(id) = keys.id
+            && let Some(v) = self.by_id.get(&id)
         {
             take(v, out);
         }
-        if !self.by_class.is_empty()
-            && let Some(class) = e.attribute_ns(None, "class")
-        {
-            let mut seen: Vec<u64> = Vec::new();
-            for c in class
-                .split([' ', '\t', '\n', '\x0C', '\r'])
-                .filter(|c| !c.is_empty())
-            {
-                let k = key_hash(c, quirks);
-                if seen.contains(&k) {
-                    continue;
-                }
-                seen.push(k);
-                if let Some(v) = self.by_class.get(&k) {
+        if !self.by_class.is_empty() {
+            for k in &keys.classes {
+                if let Some(v) = self.by_class.get(k) {
                     take(v, out);
                 }
             }
         }
-        if !self.by_tag.is_empty() {
-            let html = e.namespace == Some(Namespace::Html);
-            if let Some(v) = self.by_tag.get(&key_hash(&e.local_name, !html)) {
-                take(v, out);
-            }
+        if !self.by_tag.is_empty()
+            && let Some(v) = self.by_tag.get(&keys.tag)
+        {
+            take(v, out);
         }
         if !self.by_attr.is_empty() {
-            let mut seen: Vec<u64> = Vec::new();
-            for a in &e.attributes {
-                let k = key_hash(&a.local_name, true);
-                if seen.contains(&k) {
-                    continue;
-                }
-                seen.push(k);
-                if let Some(v) = self.by_attr.get(&k) {
+            for k in &keys.attrs {
+                if let Some(v) = self.by_attr.get(k) {
                     take(v, out);
                 }
             }
@@ -309,6 +294,47 @@ impl Buckets {
         }
         take(&self.universal, out);
         rejected
+    }
+}
+
+/// The bucket keys of an element (see [`bucket_key`]): the hashes of its
+/// ID, classes (distinct), type and attribute names (distinct), computed
+/// once for all the rule maps it is matched against.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ElementKeys {
+    id: Option<u64>,
+    classes: Vec<u64>,
+    tag: u64,
+    attrs: Vec<u64>,
+}
+
+impl ElementKeys {
+    /// Makes these the keys of `e` (reusing the buffers).
+    pub(crate) fn fill(&mut self, e: &ElementData, quirks: bool) {
+        self.id = e.attribute_ns(None, "id").map(|id| key_hash(id, quirks));
+        self.classes.clear();
+        if let Some(class) = e.attribute_ns(None, "class") {
+            // (ASCII whitespace, by bytes: no UTF-8 decoding.)
+            for c in class
+                .as_bytes()
+                .split(u8::is_ascii_whitespace)
+                .filter(|c| !c.is_empty())
+            {
+                let k = key_hash_bytes(c, quirks);
+                if !self.classes.contains(&k) {
+                    self.classes.push(k);
+                }
+            }
+        }
+        let html = e.namespace == Some(Namespace::Html);
+        self.tag = key_hash(&e.local_name, !html);
+        self.attrs.clear();
+        for a in &e.attributes {
+            let k = key_hash(&a.local_name, true);
+            if !self.attrs.contains(&k) {
+                self.attrs.push(k);
+            }
+        }
     }
 }
 
@@ -366,6 +392,7 @@ impl RuleMap {
         // The elements pushed to the filter: the ancestors of the node.
         let mut stack: Vec<NodeId> = Vec::new();
         let mut candidates = Vec::new();
+        let mut keys = ElementKeys::default();
         for n in dom.descendants(document) {
             while let Some(&top) = stack.last() {
                 if dom.parent(n) == Some(top) {
@@ -379,7 +406,8 @@ impl RuleMap {
             let Some(e) = dom.element(n) else { continue };
             candidates.clear();
             let is_root = dom.parent_element(n).is_none();
-            self.candidates(e, quirks, is_root, &filter, &mut candidates);
+            keys.fill(e, quirks);
+            self.candidates(&keys, is_root, &filter, &mut candidates);
             if candidates
                 .iter()
                 .any(|&i| mctx.matches(self.entries[i].selector(), n))
@@ -429,13 +457,12 @@ impl RuleMap {
     /// filter rejected.
     pub(crate) fn candidates(
         &self,
-        e: &ElementData,
-        quirks: bool,
+        keys: &ElementKeys,
         is_root: bool,
         filter: &AncestorFilter,
         out: &mut Vec<usize>,
     ) -> u64 {
-        self.all.candidates(e, quirks, is_root, filter, out)
+        self.all.candidates(keys, is_root, filter, out)
     }
 
     /// The largest buckets (for traces): kind, rules, and the selector of
@@ -470,8 +497,7 @@ impl RuleMap {
     pub(crate) fn revalidation_candidates(
         &self,
         siblings: bool,
-        e: &ElementData,
-        quirks: bool,
+        keys: &ElementKeys,
         is_root: bool,
         filter: &AncestorFilter,
         out: &mut Vec<usize>,
@@ -481,7 +507,7 @@ impl RuleMap {
         } else {
             &self.reval
         };
-        b.candidates(e, quirks, is_root, filter, out)
+        b.candidates(keys, is_root, filter, out)
     }
 }
 
