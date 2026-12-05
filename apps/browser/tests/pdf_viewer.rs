@@ -49,14 +49,19 @@ fn write_pdf(pages: &[&str]) -> Vec<u8> {
 }
 
 fn screenshot(out: &Path, target: &Path) {
+    screenshot_sized(out, target, 400, 300);
+}
+
+fn screenshot_sized(out: &Path, target: &Path, width: u32, height: u32) {
+    let (w, h) = (width.to_string(), height.to_string());
     let output = support::run(
         support::browser()
             .args([
                 "--content-only",
                 "--width",
-                "400",
+                &w,
                 "--height",
-                "300",
+                &h,
                 "--screenshot",
             ])
             .arg(out)
@@ -143,4 +148,79 @@ fn broken_pdf_shows_an_error_page() {
     let image = rustomium_gfx::RgbaImage::load_png(&out).unwrap();
     // The internal error page (not the viewer's grey background).
     assert_ne!(&pixel(&image, 380, 280)[..3], &[0x52, 0x56, 0x59]);
+}
+
+#[test]
+fn pdfs_in_embed_object_and_iframe_show_the_viewer_with_its_toolbar() {
+    let _gpu = support::gpu_lock();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdf-viewer");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("framed.pdf"),
+        write_pdf(&[
+            "1 0 0 rg 0 0 100 150 re f 0 g BT /F1 20 Tf 110 70 Td (Hi) Tj ET",
+            "0 0 1 rg 0 0 200 150 re f",
+        ]),
+    )
+    .unwrap();
+    let page = dir.join("framed.html");
+    let frame = |tag: &str, left: u32| {
+        let style = format!(
+            "style=\"position:absolute;left:{left}px;top:0;width:300px;height:280px;border:0\""
+        );
+        match tag {
+            "embed" => format!("<embed src=framed.pdf type=application/pdf {style}>"),
+            "object" => format!("<object data=framed.pdf type=application/pdf {style}></object>"),
+            _ => format!("<iframe src=framed.pdf {style}></iframe>"),
+        }
+    };
+    std::fs::write(
+        &page,
+        format!(
+            "<!doctype html><body style=\"margin:0;background:#0f0\">{}{}{}",
+            frame("embed", 0),
+            frame("object", 310),
+            frame("iframe", 620)
+        ),
+    )
+    .unwrap();
+    let out = dir.join("framed.png");
+    screenshot_sized(&out, &page, 930, 300);
+    let image = rustomium_gfx::RgbaImage::load_png(&out).unwrap();
+    for (what, left) in [("embed", 0), ("object", 310), ("iframe", 620)] {
+        let what = |s: &str| format!("{what}: {s} ({})", out.display());
+        // The viewer's own toolbar (32 px) at the top of the frame.
+        assert_near(&image, left + 150, 4, [0x32, 0x36, 0x39], &what("toolbar"));
+        // Page 1 (266.7 x 200 px) centred below it, 12 px down: its left
+        // half red.
+        assert_near(
+            &image,
+            left + 80,
+            140,
+            [255, 0, 0],
+            &what("red half of page 1"),
+        );
+        assert_near(
+            &image,
+            left + 200,
+            60,
+            [255, 255, 255],
+            &what("white half of page 1"),
+        );
+        assert_near(
+            &image,
+            left + 6,
+            140,
+            [0x52, 0x56, 0x59],
+            &what("viewer background"),
+        );
+    }
+    // Between the frames: the page.
+    assert_near(
+        &image,
+        305,
+        150,
+        [0, 255, 0],
+        &format!("page background ({})", out.display()),
+    );
 }

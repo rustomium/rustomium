@@ -976,8 +976,10 @@ impl NavigatorMethods for Imp {
     fn max_touch_points(_vm: &mut Vm, _this: ObjRef) -> JsResult<i32> {
         Ok(0)
     }
+    // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewing-support
+    // (the renderer shows PDFs inline, in tabs and in frames).
     fn pdf_viewer_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
-        Ok(false)
+        Ok(true)
     }
     fn java_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
         Ok(false)

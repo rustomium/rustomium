@@ -474,6 +474,7 @@ impl ImageProvider for Provider<'_> {
 
     fn vector_image(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
         if let Some(pdf) = self.pdf
+            && self.dom.node_document(node) == self.document
             && let Some(page) = crate::pdf::page_of(self.dom, node)
         {
             return pdf.page_content(page, width, height, self.scale);

@@ -850,6 +850,18 @@ pub fn frame_attribute_changed(vm: &mut Vm, el: NodeId, local: &str) {
     if !matches!(local, "src" | "srcdoc") {
         return;
     }
+    // An `<embed>` gets its nested document (a PDF viewer, an SVG or HTML
+    // document) once it has a `src`.
+    if local == "src"
+        && crate::dom::node::with_dom(vm, |d| d.contains(el) && d.is_html_element(el, "embed"))
+    {
+        if window_for_frame(&env(vm), el).is_some() {
+            process_frame_attributes(vm, el, false);
+        } else {
+            connect_frame(vm, el);
+        }
+        return;
+    }
     let is_frame = crate::dom::node::with_dom(vm, |d| {
         d.contains(el) && (d.is_html_element(el, "iframe") || d.is_html_element(el, "frame"))
     });
@@ -1151,6 +1163,9 @@ pub fn connect_frames_in(vm: &mut Vm, root: NodeId) {
                 d.is_html_element(n, "iframe")
                     || (d.is_html_element(n, "object")
                         && d.get_attribute(n, "data")
+                            .is_some_and(|v| !v.trim().is_empty()))
+                    || (d.is_html_element(n, "embed")
+                        && d.get_attribute(n, "src")
                             .is_some_and(|v| !v.trim().is_empty()))
             })
             .collect()

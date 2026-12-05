@@ -18,7 +18,12 @@ libraries have their own changelogs and versions.
   to jump), zoom out/in, fit to width and a download button; find in page,
   text selection and copy work through an invisible text layer.
   Password-protected, damaged and oversized (over 256 MB) files show an
-  error page.
+  error page. PDFs inside pages (`<embed src>`, `<object data
+  type=application/pdf>`, `<iframe src>`) show the viewer in the frame with
+  its own toolbar (previous/next page, page n / N, zoom out/in, fit to
+  width, download); `navigator.pdfViewerEnabled` is true and
+  `navigator.plugins` / `mimeTypes` list the HTML standard's fixed
+  "PDF Viewer" plugins.
 - SVG filters: the `filter` property with `<filter>` elements (filter
   region and primitive subregions, `filterUnits`/`primitiveUnits`,
   `in`/`in2`/`result`, `SourceGraphic`/`SourceAlpha`, linearRGB and sRGB

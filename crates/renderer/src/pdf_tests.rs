@@ -275,7 +275,12 @@ fn reads_metadata_titles() {
 fn builds_the_viewer_page() {
     let file = PdfFile::open(pdf_with_pages(&[TEXT_PAGE, VECTOR_PAGE], "")).unwrap();
     let mut fonts = FontContext::bundled_only();
-    let html = viewer_html(&file, "https://a.test/docs/My%20File.pdf?x=1", &mut fonts);
+    let html = viewer_html(
+        &file,
+        "https://a.test/docs/My%20File.pdf?x=1",
+        &mut fonts,
+        None,
+    );
     assert!(html.contains("<title>My File.pdf</title>"), "{html}");
     assert_eq!(html.matches("<canvas data-pdf-page=").count(), 2);
     assert!(html.contains("id=page2"));
@@ -319,4 +324,86 @@ fn renders_pages_near_the_viewport_only() {
     assert_eq!(image.width(), 1632);
     assert_eq!(view.set_zoom(100.0), MAX_ZOOM);
     assert!(view.page_content(7, w, h, 1.0).is_none());
+}
+
+#[test]
+fn builds_the_framed_viewer_page_with_a_toolbar() {
+    let file = PdfFile::open(pdf_with_pages(&[TEXT_PAGE, VECTOR_PAGE], "")).unwrap();
+    let mut fonts = FontContext::bundled_only();
+    let html = viewer_html(&file, "https://a.test/x.pdf", &mut fonts, Some("t0k\"en"));
+    assert!(
+        html.contains("<html style=\"--z:1\" data-pdf-viewer=\"t0k&quot;en\">"),
+        "{html}"
+    );
+    for cmd in ["prev", "next", "zoom-out", "zoom-in", "fit", "download"] {
+        assert!(html.contains(&format!("data-pdf-cmd={cmd} ")), "{cmd}");
+    }
+    assert!(html.contains("<span id=pdf-page>1</span> / 2"));
+    assert!(html.contains("id=pdf-zoom>100%<"));
+    // The pages start below the toolbar.
+    assert!(html.contains(&format!("padding:{}px 0 0", TOOLBAR_HEIGHT + PAGE_GAP)));
+    assert!(!html.contains("<script"));
+    // The tab's viewer has none.
+    let plain = viewer_html(&file, "https://a.test/x.pdf", &mut fonts, None);
+    assert!(!plain.contains("data-pdf-cmd") && !plain.contains("data-pdf-viewer"));
+}
+
+#[test]
+fn framed_view_geometry_accounts_for_the_toolbar() {
+    let file = PdfFile::open(pdf_with_pages(&[TEXT_PAGE, TEXT_PAGE], "")).unwrap();
+    let view = PdfView::embedded(file, "t".into());
+    assert_eq!(view.toolbar_height(), TOOLBAR_HEIGHT);
+    assert_eq!(view.page_top(0), TOOLBAR_HEIGHT + PAGE_GAP);
+    assert_eq!(view.page_scroll(0), 0.0);
+    assert_eq!(view.page_scroll(1), 1056.0 + PAGE_GAP);
+    assert_eq!(
+        view.document_height(),
+        TOOLBAR_HEIGHT + 2.0 * (1056.0 + PAGE_GAP) + PAGE_GAP
+    );
+    assert_eq!(view.current_page(0.0, 300.0), 1);
+    assert_eq!(view.current_page(view.page_scroll(1), 300.0), 2);
+    assert!(view.set_shown(2, 1.0));
+    assert!(!view.set_shown(2, 1.0));
+}
+
+/// A viewer document (a frame's) with `token`, at `url`.
+fn framed_doc(dom: &mut rustomium_dom::Dom, token: &str, url: &str) -> rustomium_dom::NodeId {
+    let doc = rustomium_dom::parse_document(
+        dom,
+        &format!("<html data-pdf-viewer={token}><body>"),
+        rustomium_dom::ParseOptions::default(),
+    );
+    dom.document_data_mut(doc).unwrap().url = Some(url.into());
+    doc
+}
+
+#[test]
+fn framed_views_bind_to_their_viewer_document_only() {
+    let open = || PdfFile::open(pdf_with_pages(&[TEXT_PAGE], "")).unwrap();
+    let mut dom = rustomium_dom::Dom::new();
+    let mut frames = PdfFrames::default();
+    let url = "https://a.test/x.pdf";
+    let view = Rc::new(PdfView::embedded(open(), "abc".into()));
+    frames.expect(url.into(), view.clone());
+    // A document with another token, or the token at another URL: no.
+    let other = framed_doc(&mut dom, "xyz", url);
+    assert!(frames.view_for(&dom, other).is_none());
+    let forged = framed_doc(&mut dom, "abc", "https://a.test/page.html");
+    assert!(frames.view_for(&dom, forged).is_none());
+    // The viewer document: bound, and found again.
+    let doc = framed_doc(&mut dom, "abc", url);
+    assert!(Rc::ptr_eq(&frames.view_for(&dom, doc).unwrap(), &view));
+    assert!(Rc::ptr_eq(&frames.bound(&dom, doc).unwrap(), &view));
+    assert_eq!(frames.bound_count(), 1);
+    // The binding is used once: another document with the same token and
+    // URL gets nothing.
+    let copy = framed_doc(&mut dom, "abc", url);
+    assert!(frames.view_for(&dom, copy).is_none());
+    // A document without the token (its root changed) is no viewer.
+    let root = dom.document_element(doc).unwrap();
+    dom.remove_attribute(root, "data-pdf-viewer");
+    assert!(frames.bound(&dom, doc).is_none());
+    frames.prune(&dom);
+    assert_eq!(frames.bound_count(), 0);
+    assert_ne!(new_token(), new_token());
 }

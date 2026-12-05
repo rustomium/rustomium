@@ -23,28 +23,78 @@
 
   // ------------------------------------------------------------ navigator.plugins, BarProp, StyleSheet, screen.orientation
   // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewing-support
-  // Without a PDF viewer (`pdfViewerEnabled` is false) `plugins` and
-  // `mimeTypes` are empty, as the spec requires.
+  // The built-in PDF viewer (`pdfViewerEnabled` is true): `plugins` is the
+  // fixed list of five "PDF Viewer" plugins and `mimeTypes` holds
+  // application/pdf and text/pdf, the same objects on every access.
   if (G.Navigator && missing('PluginArray')) {
-    const makeList = (name, itemName) => {
+    const slots = new WeakMap();
+    const self = (o, C) => {
+      const s = slots.get(o);
+      if (!s || s.kind !== C) throw new TypeError('Illegal invocation');
+      return s;
+    };
+    const iface = (name) => {
       const C = class { constructor() { illegal(); } };
       Object.defineProperty(C, 'name', { value: name });
-      const P = C.prototype;
-      getter(P, 'length', function () { return 0; });
-      method(P, 'item', function item() { return null; });
-      method(P, 'namedItem', function namedItem() { return null; });
-      method(P, Symbol.iterator, function* () {});
-      Object.defineProperty(P, Symbol.toStringTag, { value: name, configurable: true });
-      const I = class { constructor() { illegal(); } };
-      Object.defineProperty(I, 'name', { value: itemName });
-      Object.defineProperty(I.prototype, Symbol.toStringTag, { value: itemName, configurable: true });
+      Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
       global(name, C);
-      global(itemName, I);
-      return Object.create(P);
+      return C;
     };
-    const plugins = makeList('PluginArray', 'Plugin');
-    method(Object.getPrototypeOf(plugins), 'refresh', function refresh() {});
-    const mimeTypes = makeList('MimeTypeArray', 'MimeType');
+    // A legacy platform object with indexed and (unenumerable) named
+    // properties over `items`, named by `key`.
+    const list = (C, items, key, extra) => {
+      const o = Object.create(C.prototype);
+      slots.set(o, Object.assign({ kind: C, items, key }, extra));
+      items.forEach((it, i) => Object.defineProperty(o, i, { value: it, writable: false, enumerable: true, configurable: true }));
+      for (const it of items) {
+        const k = key(it);
+        if (!(k in o)) Object.defineProperty(o, k, { value: it, writable: false, enumerable: false, configurable: true });
+      }
+      return o;
+    };
+    const listMethods = (C) => {
+      const P = C.prototype;
+      getter(P, 'length', function () { return self(this, C).items.length; });
+      method(P, 'item', function item(index) {
+        const s = self(this, C);
+        return s.items[index >>> 0] || null;
+      });
+      method(P, 'namedItem', function namedItem(name) {
+        const s = self(this, C);
+        name = String(name);
+        return s.items.find((it) => s.key(it) === name) || null;
+      });
+      method(P, Symbol.iterator, Array.prototype.values);
+    };
+    const PluginArray = iface('PluginArray');
+    const Plugin = iface('Plugin');
+    const MimeTypeArray = iface('MimeTypeArray');
+    const MimeType = iface('MimeType');
+    listMethods(PluginArray);
+    listMethods(Plugin);
+    listMethods(MimeTypeArray);
+    method(PluginArray.prototype, 'refresh', function refresh() { self(this, PluginArray); });
+    const PDF = 'Portable Document Format';
+    for (const [n, f] of [['name', 'name'], ['description', 'description'], ['filename', 'filename']]) {
+      getter(Plugin.prototype, n, function () { return self(this, Plugin)[f]; });
+    }
+    for (const n of ['type', 'description', 'suffixes', 'enabledPlugin']) {
+      getter(MimeType.prototype, n, function () { return self(this, MimeType)[n]; });
+    }
+    // Per realm (each window has its own objects).
+    const mimes = ['application/pdf', 'text/pdf'].map((type) => {
+      const m = Object.create(MimeType.prototype);
+      slots.set(m, { kind: MimeType, type, description: PDF, suffixes: 'pdf', enabledPlugin: null });
+      return m;
+    });
+    const plugins = list(
+      PluginArray,
+      ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF']
+        .map((name) => list(Plugin, mimes, (m) => slots.get(m).type, { name, description: PDF, filename: 'internal-pdf-viewer' })),
+      (p) => slots.get(p).name,
+    );
+    for (const m of mimes) slots.get(m).enabledPlugin = plugins[0];
+    const mimeTypes = list(MimeTypeArray, mimes, (m) => slots.get(m).type);
     if (!('plugins' in Navigator.prototype)) getter(Navigator.prototype, 'plugins', function () { return plugins; });
     if (!('mimeTypes' in Navigator.prototype)) getter(Navigator.prototype, 'mimeTypes', function () { return mimeTypes; });
     if (!('javaEnabled' in Navigator.prototype)) method(Navigator.prototype, 'javaEnabled', function javaEnabled() { return false; });

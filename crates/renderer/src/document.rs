@@ -283,6 +283,9 @@ pub(crate) struct Document {
     pub(crate) net_inflight: HashSet<u64>,
     /// Frame documents in flight.
     pub(crate) frame_fetches: HashSet<FetchId>,
+    /// This document is an out-of-process frame: a PDF viewer gets its
+    /// own toolbar (the browser's belongs to the tab).
+    in_frame: bool,
     /// All body bytes were handed to the parser.
     input_done: bool,
     pub(crate) committed_at: Instant,
@@ -526,6 +529,7 @@ impl Document {
             script_fetches: HashSet::new(),
             net_inflight: HashSet::new(),
             frame_fetches: HashSet::new(),
+            in_frame: ctx.oopif.as_ref().is_some_and(|o| o.context.is_some()),
             input_done: false,
             committed_at: now,
             first_paint_done: false,
@@ -610,8 +614,16 @@ impl Document {
             Ok(file) => {
                 let mut engine = self.engine.borrow_mut();
                 let fonts = engine.fonts.clone();
-                let html = crate::pdf::viewer_html(&file, &url, &mut fonts.borrow_mut());
-                engine.pdf = Some(Rc::new(crate::pdf::PdfView::new(file)));
+                let (html, view) = if self.in_frame {
+                    let token = crate::pdf::new_token();
+                    let html =
+                        crate::pdf::viewer_html(&file, &url, &mut fonts.borrow_mut(), Some(&token));
+                    (html, crate::pdf::PdfView::embedded(file, token))
+                } else {
+                    let html = crate::pdf::viewer_html(&file, &url, &mut fonts.borrow_mut(), None);
+                    (html, crate::pdf::PdfView::new(file))
+                };
+                engine.pdf = Some(Rc::new(view));
                 html
             }
             Err(e) => crate::pages::pdf_error_page(&url, e),
@@ -1086,6 +1098,40 @@ impl Document {
         }
         crate::stats::script(|| self.with_page(|p| p.fetch_complete(id, body)));
         self.after_script();
+    }
+
+    /// A frame's PDF arrived (see `Loader::fetch_frame`): parsed here, in
+    /// the renderer, and shown by a viewer document with its own toolbar
+    /// (or an error page) that the page installs in the frame.
+    pub(crate) fn frame_pdf_loaded(&mut self, id: FetchId, url: String, bytes: Vec<u8>) {
+        if !self.frame_fetches.contains(&id) {
+            return;
+        }
+        let source = match crate::pdf::PdfFile::open(bytes) {
+            Ok(file) => {
+                let engine = self.engine.borrow();
+                let token = crate::pdf::new_token();
+                let html = crate::pdf::viewer_html(
+                    &file,
+                    &url,
+                    &mut engine.fonts.borrow_mut(),
+                    Some(&token),
+                );
+                let view = Rc::new(crate::pdf::PdfView::embedded(file, token));
+                engine.pdf_frames.borrow_mut().expect(url.clone(), view);
+                html
+            }
+            Err(e) => crate::pages::pdf_error_page(&url, e),
+        };
+        self.frame_loaded(
+            id,
+            Some(rustomium_script::FrameDocument {
+                url,
+                source,
+                content_type: Some("text/html".to_owned()),
+                decode_error: None,
+            }),
+        );
     }
 
     /// A frame document arrived (see `Loader::fetch_frame`).

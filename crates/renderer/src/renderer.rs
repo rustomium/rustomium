@@ -759,6 +759,19 @@ impl Renderer {
                     self.process_outbox();
                 }
             }
+            Event::FramePdf {
+                generation,
+                id,
+                url,
+                bytes,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.loads == generation
+                {
+                    doc.frame_pdf_loaded(id, url, bytes);
+                    self.process_outbox();
+                }
+            }
             Event::Frame {
                 generation,
                 id,
@@ -1398,6 +1411,13 @@ impl Renderer {
             self.forms_sync_focus(false);
         }
         if !not_canceled || button == MouseButton::Secondary {
+            return;
+        }
+        // The buttons of a PDF viewer's own toolbar (pdf_viewer.rs).
+        if button == MouseButton::Primary
+            && let Some(t) = target
+            && self.pdf_toolbar_click(t)
+        {
             return;
         }
         if !self.has_page()
@@ -2234,6 +2254,7 @@ impl Renderer {
         self.process_outbox();
         self.report_load_state();
         self.pdf_report();
+        self.pdf_sync_toolbars();
         self.accessibility_update();
         self.maybe_trim_memory();
     }

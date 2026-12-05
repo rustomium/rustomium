@@ -266,6 +266,9 @@ pub(crate) struct Engine {
     pub(crate) remote_frames: HashMap<NodeId, u64>,
     /// The PDF viewer state when the document is a PDF (`crate::pdf`).
     pub(crate) pdf: Option<Rc<crate::pdf::PdfView>>,
+    /// The PDF viewers in the page's frames (shared with the frames'
+    /// engines; see [`crate::pdf::PdfFrames`]).
+    pub(crate) pdf_frames: Rc<RefCell<crate::pdf::PdfFrames>>,
     /// Engines of the frames whose element is in this engine's document.
     pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
     /// Text selection, caret and find-in-page state (see
@@ -523,6 +526,7 @@ impl Engine {
             frame_visibility: None,
             remote_frames: HashMap::new(),
             pdf: None,
+            pdf_frames: Rc::default(),
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
@@ -1401,6 +1405,7 @@ impl Engine {
             None => HashMap::new(),
         };
         self.children.retain(|k, _| boxes.contains_key(k));
+        self.pdf_frames.borrow_mut().prune(dom);
         let mut out = Vec::new();
         for (frame, doc) in mine {
             let Some(content) = boxes.get(&frame).copied() else {
@@ -1436,6 +1441,11 @@ impl Engine {
             }
             child.content = content;
             child.engine.viewport = viewport;
+            // A PDF viewer document in the frame paints its pages.
+            if !Rc::ptr_eq(&child.engine.pdf_frames, &self.pdf_frames) {
+                child.engine.pdf_frames = self.pdf_frames.clone();
+            }
+            child.engine.pdf = self.pdf_frames.borrow_mut().view_for(dom, doc);
             child.engine.frame_docs.clone_from(&self.frame_docs);
             child.engine.remote_frames.clone_from(&self.remote_frames);
             if child.engine.element_state != self.element_state {
@@ -1710,6 +1720,41 @@ impl Engine {
             return true;
         }
         false
+    }
+
+    /// The frame (at any depth) that shows `doc`.
+    pub(crate) fn child_for_document(
+        &mut self,
+        doc: NodeId,
+    ) -> Option<&mut crate::frames::ChildFrame> {
+        let key = self
+            .children
+            .iter()
+            .find(|(_, c)| c.document == doc)
+            .map(|(k, _)| *k);
+        if let Some(k) = key {
+            return self.children.get_mut(&k);
+        }
+        for c in self.children.values_mut() {
+            if let Some(f) = c.engine.child_for_document(doc) {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// The PDF viewers shown in frames (at any depth): their document,
+    /// view, vertical scroll offset and frame height.
+    pub(crate) fn pdf_frame_views(
+        &self,
+        out: &mut Vec<(NodeId, Rc<crate::pdf::PdfView>, f32, f32)>,
+    ) {
+        for c in self.children.values() {
+            if let Some(p) = &c.engine.pdf {
+                out.push((c.document, p.clone(), c.engine.scroll.1, c.content.height));
+            }
+            c.engine.pdf_frame_views(out);
+        }
     }
 
     /// The engine (this one or a frame's) that lays out `doc`, with the

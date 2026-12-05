@@ -107,7 +107,7 @@ fn navigator_and_performance() {
     assert_eq!(
         out,
         [
-            "0 false false false",
+            "0 false false true",
             "true true",
             "function true",
             "number true 0",

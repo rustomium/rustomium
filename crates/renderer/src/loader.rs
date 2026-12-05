@@ -95,6 +95,15 @@ pub(crate) enum Event {
         id: rustomium_script::FetchId,
         body: Option<String>,
     },
+    /// A frame's response is a PDF (shown by the viewer, see
+    /// `Document::frame_pdf_loaded`).
+    FramePdf {
+        generation: u64,
+        id: rustomium_script::FetchId,
+        /// The final URL.
+        url: String,
+        bytes: Vec<u8>,
+    },
     /// A frame document arrived (`None`: failed or not displayable).
     Frame {
         generation: u64,
@@ -108,6 +117,13 @@ pub(crate) enum Event {
         id: u64,
         result: Result<rustomium_script::NetResponse, String>,
     },
+}
+
+/// What a frame's response becomes.
+enum FrameResult {
+    Document(rustomium_script::FrameDocument),
+    /// A PDF: final URL and body.
+    Pdf(String, Vec<u8>),
 }
 
 pub(crate) struct Loader {
@@ -372,6 +388,19 @@ impl Loader {
                 }
                 let mime = response.mime_type();
                 let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
+                // A PDF (not an attachment) goes to the viewer.
+                if crate::pdf::is_pdf_mime(&essence)
+                    && !response
+                        .headers
+                        .get("content-disposition")
+                        .is_some_and(|d| {
+                            d.split(';')
+                                .next()
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case("attachment"))
+                        })
+                {
+                    return Some(FrameResult::Pdf(response.url, response.body));
+                }
                 let displayable = essence.is_empty()
                     || matches!(
                         essence.as_str(),
@@ -400,21 +429,34 @@ impl Loader {
                     let (text, _, _) = sniffed.encoding.decode(&response.body);
                     (text.into_owned(), None)
                 };
-                Some(rustomium_script::FrameDocument {
+                Some(FrameResult::Document(rustomium_script::FrameDocument {
                     url: response.url,
                     source,
                     content_type: (!essence.is_empty()).then_some(essence),
                     decode_error,
-                })
+                }))
             };
             let result = tokio::select! {
                 r = work => r,
                 () = cancelled(cancel, generation) => return,
             };
-            let _ = events.send(Event::Frame {
-                generation,
-                id,
-                result,
+            let _ = events.send(match result {
+                Some(FrameResult::Pdf(url, bytes)) => Event::FramePdf {
+                    generation,
+                    id,
+                    url,
+                    bytes,
+                },
+                Some(FrameResult::Document(d)) => Event::Frame {
+                    generation,
+                    id,
+                    result: Some(d),
+                },
+                None => Event::Frame {
+                    generation,
+                    id,
+                    result: None,
+                },
             });
             results.fetch_add(1, std::sync::atomic::Ordering::Release);
         });

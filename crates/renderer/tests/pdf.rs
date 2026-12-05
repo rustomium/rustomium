@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
 use rustomium_renderer::{
-    FromRenderer, NavigationId, PdfCommand, RendererHandle, RendererOptions, ToRenderer, Viewport,
-    load_blocking, spawn_renderer,
+    ClickModifiers, FromRenderer, MouseButton, NavigationId, PdfCommand, RendererHandle,
+    RendererOptions, ToRenderer, Viewport, load_blocking, spawn_renderer,
 };
 
 const VIEWPORT: Viewport = Viewport {
@@ -198,4 +198,107 @@ fn broken_pdf_gets_an_error_page() {
     r.send(ToRenderer::Pdf(PdfCommand::ZoomIn));
     let msgs = wait_for(&r, 2, |m| matches!(m, FromRenderer::PdfState { .. }));
     assert!(!msgs.iter().any(|m| pdf_state(m).is_some()), "{msgs:?}");
+}
+
+/// The newest title once one starts with `prefix`.
+fn wait_title(r: &RendererHandle, prefix: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "no title starting with {prefix:?}: {seen:?}"
+        );
+        if let Ok(Some(FromRenderer::Title(t))) = r.recv_timeout(left) {
+            if t.starts_with(prefix) {
+                return t;
+            }
+            seen.push(t);
+        }
+    }
+}
+
+fn click(r: &RendererHandle, x: f32, y: f32) {
+    let mods = ClickModifiers::default();
+    r.send(ToRenderer::PointerMove(Some((x, y))));
+    for down in [true, false] {
+        r.send(ToRenderer::MouseButton {
+            down,
+            x,
+            y,
+            button: MouseButton::Primary,
+            modifiers: mods,
+        });
+    }
+    r.send(ToRenderer::Click {
+        x,
+        y,
+        button: MouseButton::Primary,
+        modifiers: mods,
+    });
+}
+
+#[test]
+fn framed_viewer_has_its_own_toolbar() {
+    let d = dir();
+    std::fs::write(d.join("framed three.pdf"), write_pdf(3)).unwrap();
+    let page = d.join("framed.html");
+    // The page reports the toolbar buttons' centres, then the labels.
+    std::fs::write(
+        &page,
+        r#"<!doctype html><body style="margin:0">
+<iframe id=f src="framed%20three.pdf" style="border:0;width:500px;height:300px"></iframe>
+<script>
+const at = (d, cmd) => {
+  const r = d.querySelector(`[data-pdf-cmd=${cmd}]`).getBoundingClientRect();
+  return `${r.x + r.width / 2} ${r.y + r.height / 2}`;
+};
+function wait() {
+  const d = f.contentDocument;
+  if (!d || !d.getElementById('pdf-page')) return setTimeout(wait, 20);
+  const info = `${at(d, 'next')} ${at(d, 'zoom-in')} ${navigator.pdfViewerEnabled} ${navigator.plugins.length} ${navigator.mimeTypes.length}`;
+  setInterval(() => {
+    document.title = `state ${d.getElementById('pdf-page').textContent} ${d.getElementById('pdf-zoom').textContent}|${info}`;
+  }, 30);
+}
+wait();
+</script>"#,
+    )
+    .unwrap();
+    let r = renderer();
+    let out = load_blocking(
+        &r,
+        NavigationId(1),
+        &file_url(&page),
+        VIEWPORT,
+        Duration::from_secs(60),
+    );
+    assert!(out.complete);
+    let state = if out.title.starts_with("state") {
+        out.title.clone()
+    } else {
+        wait_title(&r, "state")
+    };
+    let (label, info) = state.split_once('|').unwrap();
+    assert_eq!(label, "state 1 100%");
+    let v: Vec<&str> = info.split(' ').collect();
+    let num = |i: usize| v[i].parse::<f32>().unwrap();
+    let (next, zoom_in) = ((num(0), num(1)), (num(2), num(3)));
+    // `navigator.pdfViewerEnabled`, and the spec's fixed plugin list.
+    assert_eq!(&v[4..], ["true", "5", "2"], "{state}");
+    click(&r, next.0, next.1);
+    wait_title(&r, "state 2 100%");
+    click(&r, zoom_in.0, zoom_in.1);
+    wait_title(&r, "state 2 110%");
+    // The wheel over the frame scrolls the viewer: the page label follows.
+    r.send(ToRenderer::Wheel {
+        x: 200.0,
+        y: 200.0,
+        dx: 0.0,
+        dy: 5000.0,
+        modifiers: ClickModifiers::default(),
+    });
+    wait_title(&r, "state 3 110%");
+    let _ = r.shutdown();
 }

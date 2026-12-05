@@ -37,7 +37,8 @@ fn inline_style_numbers_and_media_error() {
 }
 
 /// Standard interfaces scripts probe (`X.prototype`): an empty
-/// `navigator.plugins` / `mimeTypes` (no PDF viewer, per HTML), `BarProp`,
+/// `navigator.plugins` / `mimeTypes` (the HTML spec's fixed PDF viewer
+/// lists, as the built-in viewer is on), `BarProp`,
 /// `StyleSheet` and `screen.orientation`.
 #[test]
 fn probed_interfaces() {
@@ -54,6 +55,11 @@ fn probed_interfaces() {
       screen.orientation.type, screen.orientation.angle, [...navigator.plugins].length,
       typeof Plugin, typeof MimeType);
     try { new PluginArray(); } catch (e) { console.log(e.name); }
+    const p = navigator.plugins, m = navigator.mimeTypes;
+    console.log(p[0].name, p.item(4).name, p.namedItem('Chrome PDF Viewer') === p[1], p['WebKit built-in PDF'] === p[4],
+      Object.keys(p).join(), p[0].length, p[0].filename, p[0].description, p[2][1].type, p[3].namedItem('application/pdf') === m[0],
+      m[0].type, m[1].type, m['text/pdf'] === m[1], m[0].suffixes, m[0].enabledPlugin === p[0], m.item(5), navigator.plugins === p,
+      p[0][0] === m[0], [...m].map((x) => x.type).join());
     </script>"#,
     );
     page.finish();
@@ -62,8 +68,9 @@ fn probed_interfaces() {
     assert_eq!(
         out,
         [
-            "[object PluginArray] 0 0 true false false true [object BarProp] true landscape-primary 0 0 function function",
-            "TypeError"
+            "[object PluginArray] 5 2 true false true true [object BarProp] true landscape-primary 0 5 function function",
+            "TypeError",
+            "PDF Viewer WebKit built-in PDF true true 0,1,2,3,4 2 internal-pdf-viewer Portable Document Format text/pdf true application/pdf text/pdf true pdf true null true true application/pdf,text/pdf"
         ]
     );
 }

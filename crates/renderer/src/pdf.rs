@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use hayro::hayro_interpret::TransformExt;
@@ -396,25 +397,93 @@ pub fn display_name(file: &PdfFile, url: &str) -> String {
     }
 }
 
-/// The viewer page for `file` (static HTML, no script). The text layer
-/// spans are scaled horizontally to the width the PDF gives their text,
-/// measured with `fonts`.
-pub fn viewer_html(file: &PdfFile, url: &str, fonts: &mut FontContext) -> String {
-    let mut out = String::with_capacity(4096 + file.page_count() * 256);
+/// Height of the toolbar of a viewer shown inside a frame (CSS px).
+pub const TOOLBAR_HEIGHT: f32 = 32.0;
+
+/// A toolbar icon (16 × 16, white strokes).
+fn icon(path: &str) -> String {
+    format!(
+        "<svg width=16 height=16 viewBox=\"0 0 16 16\"><path d=\"{path}\" fill=none stroke=#fff stroke-width=1.6 stroke-linecap=round stroke-linejoin=round /></svg>"
+    )
+}
+
+/// The toolbar of a viewer inside a frame (`<embed>`, `<object>`,
+/// `<iframe>`): the browser's PDF toolbar belongs to the tab's top-level
+/// document, so a framed viewer carries its own. Its buttons are elements
+/// with `data-pdf-cmd` that the renderer handles on click
+/// (`renderer/pdf_viewer.rs`); the page number and zoom labels
+/// (`#pdf-page`, `#pdf-zoom`) are updated by the renderer.
+fn toolbar_html(out: &mut String, file: &PdfFile, url: &str) {
+    let button = |cmd: &str, label: &str, body: &str| {
+        format!(
+            "<span class=bt role=button data-pdf-cmd={cmd} title=\"{label}\" aria-label=\"{label}\">{body}</span>"
+        )
+    };
     let _ = write!(
         out,
-        "<!DOCTYPE html><html style=\"--z:1\"><head><meta charset=utf-8><title>{}</title><style>\
+        "<div class=tb id=pdf-toolbar><span class=tt>{title}</span>{prev}{next}\
+         <span class=pn><span id=pdf-page>1</span> / {pages}</span><span class=sp></span>\
+         {out_}<span class=zl id=pdf-zoom>100%</span>{in_}{fit}<span class=sp></span>{download}</div>",
+        title = escape(&display_name(file, url)),
+        prev = button("prev", "Previous page", &icon("M10 3 5 8l5 5")),
+        next = button("next", "Next page", &icon("M6 3l5 5-5 5")),
+        pages = file.page_count(),
+        out_ = button("zoom-out", "Zoom out", &icon("M3 8h10")),
+        in_ = button("zoom-in", "Zoom in", &icon("M3 8h10M8 3v10")),
+        fit = button(
+            "fit",
+            "Fit to width",
+            &icon("M2 8h12M5 5 2 8l3 3M11 5l3 3-3 3")
+        ),
+        download = button(
+            "download",
+            "Download",
+            &icon("M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10")
+        ),
+    );
+}
+
+/// The viewer page for `file` (static HTML, no script). The text layer
+/// spans are scaled horizontally to the width the PDF gives their text,
+/// measured with `fonts`. With `embed` (a viewer inside a frame), the page
+/// carries its own toolbar and the token `embed` as `data-pdf-viewer` on
+/// its root (see [`PdfFrames`]).
+pub fn viewer_html(
+    file: &PdfFile,
+    url: &str,
+    fonts: &mut FontContext,
+    embed: Option<&str>,
+) -> String {
+    let mut out = String::with_capacity(4096 + file.page_count() * 256);
+    let top = if embed.is_some() { TOOLBAR_HEIGHT } else { 0.0 };
+    let _ = write!(
+        out,
+        "<!DOCTYPE html><html style=\"--z:1\"{}><head><meta charset=utf-8><title>{}</title><style>\
          html{{background:#525659;color-scheme:light}}\
-         body{{margin:0;padding:{gap}px 0 0}}\
+         body{{margin:0;padding:{pad}px 0 0}}\
          .pg{{position:relative;margin:0 auto {gap}px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}}\
          .pg>canvas{{display:block;width:100%;height:100%}}\
          .tl{{position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;color:transparent;line-height:1;font-family:sans-serif}}\
          .tl>span{{position:absolute;white-space:pre;transform-origin:0 0}}\
          ::selection{{background:rgba(0,100,255,.3)}}\
+         .tb{{position:fixed;left:0;top:0;right:0;height:{top}px;z-index:1;display:flex;align-items:center;gap:2px;padding:0 6px;box-sizing:border-box;background:#323639;color:#f1f1f1;font:13px sans-serif;white-space:nowrap;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.4);user-select:none}}\
+         .tt{{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;padding-right:6px}}\
+         .bt{{display:flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;border-radius:13px;cursor:pointer}}\
+         .bt:hover{{background:rgba(255,255,255,.14)}}\
+         .pn{{flex:none;padding:0 4px}}\
+         .zl{{flex:none;min-width:40px;text-align:center}}\
+         .sp{{flex:none;width:1px;height:18px;margin:0 6px;background:rgba(255,255,255,.25)}}\
          </style></head><body>",
+        embed
+            .map(|t| format!(" data-pdf-viewer=\"{}\"", escape(t)))
+            .unwrap_or_default(),
         escape(&display_name(file, url)),
-        gap = PAGE_GAP
+        gap = PAGE_GAP,
+        pad = top + PAGE_GAP,
     );
+    if embed.is_some() {
+        toolbar_html(&mut out, file, url);
+    }
     let mut text_chars = 0usize;
     let style = |size: f32| TextStyle {
         families: vec![FontFamily::SansSerif],
@@ -514,6 +583,11 @@ pub struct PdfView {
     blank: RefCell<HashMap<(u32, u32), Arc<DisplayList>>>,
     /// The zoom (`--z`).
     zoom: Cell<f32>,
+    /// The token on the root of a viewer inside a frame (its page has a
+    /// toolbar of [`TOOLBAR_HEIGHT`] above the pages).
+    token: Option<String>,
+    /// The page and zoom the in-frame toolbar shows.
+    shown: Cell<(usize, f32)>,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -534,7 +608,49 @@ impl PdfView {
             near: RefCell::default(),
             blank: RefCell::default(),
             zoom: Cell::new(1.0),
+            token: None,
+            shown: Cell::new((1, 1.0)),
         }
+    }
+
+    /// The view of `file` shown inside a frame, whose viewer page (built
+    /// with `viewer_html(.., Some(token))`) has its own toolbar.
+    pub fn embedded(file: PdfFile, token: String) -> PdfView {
+        PdfView {
+            token: Some(token),
+            ..PdfView::new(file)
+        }
+    }
+
+    /// The token of a viewer inside a frame.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// Height of the viewer's own toolbar (0 for the tab's viewer).
+    pub fn toolbar_height(&self) -> f32 {
+        if self.token.is_some() {
+            TOOLBAR_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    /// Records that the toolbar shows `page` and `zoom`; returns whether
+    /// that changed.
+    pub fn set_shown(&self, page: usize, zoom: f32) -> bool {
+        self.shown.replace((page, zoom)) != (page, zoom)
+    }
+
+    /// The scroll offset that shows page `i` (0-based) at the top of the
+    /// view, below the toolbar.
+    pub fn page_scroll(&self, i: usize) -> f32 {
+        self.page_top(i) - PAGE_GAP - self.toolbar_height()
+    }
+
+    /// Height of the viewer document in CSS px at the current zoom.
+    pub fn document_height(&self) -> f32 {
+        self.page_top(self.file.sizes.len())
     }
 
     /// The file.
@@ -583,6 +699,7 @@ impl PdfView {
             .map(|&(_, h)| h * PX_PER_PT * z + PAGE_GAP)
             .sum::<f32>()
             + PAGE_GAP
+            + self.toolbar_height()
     }
 
     /// The pages whose boxes come within one viewport height of the
@@ -591,7 +708,7 @@ impl PdfView {
         let (lo, hi) = (scroll_y - height, scroll_y + 2.0 * height);
         let z = self.zoom.get();
         let mut out = HashSet::new();
-        let mut top = PAGE_GAP;
+        let mut top = PAGE_GAP + self.toolbar_height();
         for (i, &(_, h)) in self.file.sizes.iter().enumerate() {
             let bottom = top + h * PX_PER_PT * z;
             if bottom >= lo && top <= hi {
@@ -608,9 +725,10 @@ impl PdfView {
     /// The current page (1-based): the one at a third of the viewport's
     /// height, or the last one above it.
     pub fn current_page(&self, scroll_y: f32, height: f32) -> usize {
-        let probe = scroll_y + height / 3.0;
+        let bar = self.toolbar_height();
+        let probe = scroll_y + bar + (height - bar).max(0.0) / 3.0;
         let z = self.zoom.get();
-        let mut top = PAGE_GAP;
+        let mut top = PAGE_GAP + bar;
         for (i, &(_, h)) in self.file.sizes.iter().enumerate() {
             let bottom = top + h * PX_PER_PT * z;
             if probe < bottom + PAGE_GAP {
@@ -728,6 +846,103 @@ impl PdfView {
     }
 }
 
+/// The PDF viewers shown in frames of a page (`<embed>`, `<object>`,
+/// same-process `<iframe>`), shared by the page's engine and its frames'
+/// engines.
+///
+/// A frame's PDF arrives as bytes (`Loader::fetch_frame`); the renderer
+/// opens it and hands the page a viewer document (`viewer_html` with a
+/// token) to parse into the frame. Which DOM document that becomes is
+/// known only once the page has parsed it, so the view waits in `pending`
+/// until a frame engine meets a document whose root carries the token and
+/// whose URL is the PDF's ([`PdfFrames::view_for`]). Each lookup checks the
+/// token again (node ids are reused after a document is freed).
+#[derive(Debug, Default)]
+pub struct PdfFrames {
+    pending: Vec<(String, Rc<PdfView>)>,
+    docs: HashMap<rustomium_dom::NodeId, Rc<PdfView>>,
+}
+
+/// Views waiting for their document, at most (older ones are dropped).
+const MAX_PENDING_FRAMES: usize = 16;
+
+impl PdfFrames {
+    /// A viewer document with `token` for `view` is on its way.
+    pub fn expect(&mut self, url: String, view: Rc<PdfView>) {
+        if self.pending.len() >= MAX_PENDING_FRAMES {
+            self.pending.remove(0);
+        }
+        self.pending.push((url, view));
+    }
+
+    /// The view of the frame document `doc`, if it is a PDF viewer.
+    pub fn view_for(
+        &mut self,
+        dom: &rustomium_dom::Dom,
+        doc: rustomium_dom::NodeId,
+    ) -> Option<Rc<PdfView>> {
+        if self.docs.is_empty() && self.pending.is_empty() {
+            return None;
+        }
+        let token = dom
+            .document_element(doc)
+            .and_then(|r| dom.get_attribute(r, "data-pdf-viewer"))?;
+        if let Some(v) = self.docs.get(&doc) {
+            return (v.token() == Some(token)).then(|| v.clone());
+        }
+        let url = dom.document_data(doc).and_then(|d| d.url.as_deref())?;
+        let i = self
+            .pending
+            .iter()
+            .position(|(u, v)| v.token() == Some(token) && u == url)?;
+        let (_, view) = self.pending.remove(i);
+        self.docs.insert(doc, view.clone());
+        Some(view)
+    }
+
+    /// The view bound to `doc` (no new binding).
+    pub fn bound(
+        &self,
+        dom: &rustomium_dom::Dom,
+        doc: rustomium_dom::NodeId,
+    ) -> Option<Rc<PdfView>> {
+        let v = self.docs.get(&doc)?;
+        let token = dom
+            .document_element(doc)
+            .and_then(|r| dom.get_attribute(r, "data-pdf-viewer"))?;
+        (v.token() == Some(token)).then(|| v.clone())
+    }
+
+    /// Drops the views of documents that are gone.
+    pub fn prune(&mut self, dom: &rustomium_dom::Dom) {
+        self.docs.retain(|&d, v| {
+            dom.contains(d)
+                && dom
+                    .document_element(d)
+                    .and_then(|r| dom.get_attribute(r, "data-pdf-viewer"))
+                    .is_some_and(|t| v.token() == Some(t))
+        });
+    }
+
+    /// Number of bound views (tests).
+    pub fn bound_count(&self) -> usize {
+        self.docs.len()
+    }
+}
+
+/// A token for a framed viewer document: unpredictable, so a page cannot
+/// forge a document that would be taken for the viewer.
+pub fn new_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
+    format!("{:016x}", h.finish())
+}
+
 /// Whether a raster at `have` device px per point serves `want` (within
 /// rounding, or both at the raster size cap).
 fn same_scale(have: f32, want: f32, size: Option<(f32, f32)>) -> bool {
@@ -741,4 +956,4 @@ fn same_scale(have: f32, want: f32, size: Option<(f32, f32)>) -> bool {
 
 #[cfg(test)]
 #[path = "pdf_tests.rs"]
-mod tests;
+pub(crate) mod tests;
