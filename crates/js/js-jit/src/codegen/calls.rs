@@ -35,8 +35,29 @@ use oxide_js_bytecode::code::Insn;
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
-use super::{PTR, Tx, mem};
+use super::{Driver, PTR, Tx, mem};
 use crate::rt;
+
+/// A `Call`'s operands: constants of the instruction, or (a shared stub,
+/// `Driver::Stub`) values read from the call site's `op` at run time.
+enum Ops {
+    Const {
+        callee: u32,
+        this: u32,
+        args: u32,
+        argc: u32,
+        pc: usize,
+    },
+    /// Callee, `this` and first argument register numbers (`i32`), the
+    /// argument count (`i64`) and the pc (`i32`).
+    Site {
+        callee: V,
+        this: V,
+        args: V,
+        argc: V,
+        pc: V,
+    },
+}
 
 impl Tx<'_, '_> {
     /// `Call` at `pc` through the call site at address `site_addr`.
@@ -52,13 +73,30 @@ impl Tx<'_, '_> {
             self.b.ins().jump(slow, &[]);
         }
         self.b.switch_to_block(slow);
-        let site = self.b.ins().iconst(PTR, site_addr);
+        let site = self.site_value(site_addr);
         let (sig, addr) = (self.sig_call, self.helpers.call);
         let ctx = self.ctx();
         let r = self
             .call(sig, addr, &[ctx, site])
             .expect("call returns a value");
         self.resume(pc, r);
+    }
+
+    /// The call site: the constant `site_addr`, or a stub's parameter.
+    fn site_value(&mut self, site_addr: i64) -> V {
+        match &self.drv {
+            Driver::Stub(c) => c.site,
+            _ => self.b.ins().iconst(PTR, site_addr),
+        }
+    }
+
+    /// The register at `fixed` (a constant operand), or at the register
+    /// number `v` (an `i32`) of [`Ops::Site`].
+    fn op_reg(&mut self, fixed: u32, v: Option<V>) -> V {
+        match v {
+            Some(v) => self.reg_addr_dyn(v),
+            None => self.reg_addr(fixed),
+        }
     }
 
     fn load64(&mut self, base: V, off: usize) -> V {
@@ -84,25 +122,57 @@ impl Tx<'_, '_> {
         o: &rt::ObjLayout,
         slow: cranelift_codegen::ir::Block,
     ) {
-        let Insn::Call {
-            callee,
-            this,
-            args,
-            argc,
-        } = self.code.insns[pc]
-        else {
-            unreachable!("not a call")
+        let site = self.site_value(site_addr);
+        let ops = if matches!(self.drv, Driver::Stub(_)) {
+            let op = rt::SITE_OP;
+            let ld = |tx: &mut Self, off: i32| tx.b.ins().load(types::I32, mem(), site, op + off);
+            let argc = ld(self, rt::OP_ARGC);
+            Ops::Site {
+                callee: ld(self, rt::OP_CALLEE),
+                this: ld(self, rt::OP_THIS),
+                args: ld(self, rt::OP_ARGS),
+                argc: self.b.ins().uextend(types::I64, argc),
+                pc: ld(self, rt::OP_PC),
+            }
+        } else {
+            let Insn::Call {
+                callee,
+                this,
+                args,
+                argc,
+            } = self.code.insns[pc]
+            else {
+                unreachable!("not a call")
+            };
+            Ops::Const {
+                callee,
+                this,
+                args,
+                argc,
+                pc,
+            }
+        };
+        let (callee, this, argc) = match ops {
+            Ops::Const {
+                callee, this, argc, ..
+            } => (callee, this, argc),
+            Ops::Site { .. } => (0, 0, 0),
+        };
+        let (dyn_callee, dyn_this, dyn_argc) = match ops {
+            Ops::Site {
+                callee, this, argc, ..
+            } => (Some(callee), Some(this), Some(argc)),
+            Ops::Const { .. } => (None, None, None),
         };
         let f = o.f;
         let l = o.l;
         let tpl = rt::SITE_TEMPLATE as usize;
-        let site = self.b.ins().iconst(PTR, site_addr);
 
         // ---------------------------------------------------------- guards
         let ready = self.load64(site, rt::SITE_READY as usize);
         let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
         self.guard(c, slow);
-        let ca = self.reg_addr(callee);
+        let ca = self.op_reg(callee, dyn_callee);
         let ob = self.value_object(o, ca, slow, None);
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
         let c = self
@@ -141,8 +211,12 @@ impl Tx<'_, '_> {
         let c1 = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, fcap);
         let c2 = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, maxf);
         let c3 = self.b.ins().icmp_imm_s(IntCC::NotEqual, flen, 0);
-        let need = self.b.ins().iadd_imm_s(slen, i64::from(argc));
-        let need = self.b.ins().iadd(need, nregs);
+        // `slen + argc`: where the callee's registers start.
+        let regs_idx = match dyn_argc {
+            Some(n) => self.b.ins().iadd(slen, n),
+            None => self.b.ins().iadd_imm_s(slen, i64::from(argc)),
+        };
+        let need = self.b.ins().iadd(regs_idx, nregs);
         let c4 = self
             .b
             .ins()
@@ -154,7 +228,7 @@ impl Tx<'_, '_> {
         // `this`: any value as passed (strict; raw values copy bitwise);
         // objects as passed and `undefined` / `null` as the global `this`
         // (sloppy).
-        let ta = self.reg_addr(this);
+        let ta = self.op_reg(this, dyn_this);
         let tw = self.word(ta);
         let mode = self.load64(site, rt::SITE_THIS_MODE as usize);
         let strict = self.b.ins().icmp_imm_s(IntCC::NotEqual, mode, 0);
@@ -175,7 +249,13 @@ impl Tx<'_, '_> {
         let off = self.b.ins().imul_imm_s(flen, fsize);
         let nf = self.b.ins().iadd(fptr, off);
         let caller = self.b.ins().iadd_imm_s(nf, -fsize);
-        let next_pc = self.b.ins().iconst(types::I64, pc as i64 + 1);
+        let next_pc = match ops {
+            Ops::Site { pc, .. } => {
+                let p = self.b.ins().uextend(types::I64, pc);
+                self.b.ins().iadd_imm_s(p, 1)
+            }
+            Ops::Const { pc, .. } => self.b.ins().iconst(types::I64, pc as i64 + 1),
+        };
         self.b
             .ins()
             .store(mem(), next_pc, caller, f.frame_pc as i32);
@@ -184,9 +264,11 @@ impl Tx<'_, '_> {
             self.b.ins().store(mem(), w, nf, i as i32);
         }
         self.b.ins().store(mem(), slen, nf, f.frame_base as i32);
-        let argc32 = self.iconst32(i64::from(argc));
+        let argc32 = match dyn_argc {
+            Some(n) => self.b.ins().ireduce(types::I32, n),
+            None => self.iconst32(i64::from(argc)),
+        };
         self.b.ins().store(mem(), argc32, nf, f.frame_argc as i32);
-        let regs_idx = self.b.ins().iadd_imm_s(slen, i64::from(argc));
         self.b.ins().store(mem(), regs_idx, nf, f.frame_regs as i32);
         self.copy_bytes(nf, f.frame_env, fd, f.fn_env, 8);
         self.copy_bytes(nf, f.frame_sm, fd, f.fn_sm, 8);
@@ -229,18 +311,48 @@ impl Tx<'_, '_> {
             .load(PTR, mem(), vm, (sv + o.vec_ptr as usize) as i32);
         let sbyte = self.b.ins().imul_imm_s(slen, L::SIZE as i64);
         let args_at = self.b.ins().iadd(sptr, sbyte);
-        for i in 0..argc {
-            let src = self.reg_addr(args + i);
-            let dst = self
-                .b
-                .ins()
-                .iadd_imm_s(args_at, i64::from(i) * L::SIZE as i64);
-            self.copy(dst, src);
-        }
-        let regs_at = self
-            .b
-            .ins()
-            .iadd_imm_s(args_at, i64::from(argc) * L::SIZE as i64);
+        let regs_at = match ops {
+            Ops::Const { args, argc, .. } => {
+                for i in 0..argc {
+                    let src = self.reg_addr(args + i);
+                    let dst = self
+                        .b
+                        .ins()
+                        .iadd_imm_s(args_at, i64::from(i) * L::SIZE as i64);
+                    self.copy(dst, src);
+                }
+                self.b
+                    .ins()
+                    .iadd_imm_s(args_at, i64::from(argc) * L::SIZE as i64)
+            }
+            Ops::Site { args, argc, .. } => {
+                // The argument registers, copied word by word (raw values).
+                let src0 = self.reg_addr_dyn(args);
+                let bytes = self.b.ins().imul_imm_s(argc, L::SIZE as i64);
+                let end = self.b.ins().iadd(args_at, bytes);
+                let head = self.b.create_block();
+                let d = self.b.append_block_param(head, PTR);
+                let s = self.b.append_block_param(head, PTR);
+                let body = self.b.create_block();
+                let copied = self.b.create_block();
+                self.b
+                    .ins()
+                    .jump(head, &[BlockArg::Value(args_at), BlockArg::Value(src0)]);
+                self.b.switch_to_block(head);
+                let more = self.b.ins().icmp(IntCC::UnsignedLessThan, d, end);
+                self.b.ins().brif(more, body, &[], copied, &[]);
+                self.b.switch_to_block(body);
+                let w = self.b.ins().load(types::I64, mem(), s, 0);
+                self.b.ins().store(mem(), w, d, 0);
+                let d2 = self.b.ins().iadd_imm_s(d, L::SIZE as i64);
+                let s2 = self.b.ins().iadd_imm_s(s, L::SIZE as i64);
+                self.b
+                    .ins()
+                    .jump(head, &[BlockArg::Value(d2), BlockArg::Value(s2)]);
+                self.b.switch_to_block(copied);
+                end
+            }
+        };
         let rbytes = self.b.ins().imul_imm_s(nregs, L::SIZE as i64);
         let end = self.b.ins().iadd(regs_at, rbytes);
         let head = self.b.create_block();
@@ -264,7 +376,10 @@ impl Tx<'_, '_> {
         // The context block, pointed at the callee's frame.
         self.ctx_store(regs_at, rt::OFF_REGS);
         self.ctx_store(args_at, rt::OFF_ARGS);
-        let argc64 = self.b.ins().iconst(types::I64, i64::from(argc));
+        let argc64 = match dyn_argc {
+            Some(n) => n,
+            None => self.b.ins().iconst(types::I64, i64::from(argc)),
+        };
         self.ctx_store(argc64, rt::OFF_ARGC);
         self.ctx_store(this_at, rt::OFF_THIS);
 

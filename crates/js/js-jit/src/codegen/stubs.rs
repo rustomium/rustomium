@@ -1,0 +1,398 @@
+//! Shared stubs (design-template-baseline.md §7.2, stage S1): the inline
+//! fast paths of the instructions that dominate the baseline's Cranelift
+//! IR (`Call`, `GetNamed`, `SetNamed`, `GetKeyed`, `SetKeyed`, `LdaEnv`,
+//! `StaEnv`), compiled once per process from the same `Tx` emitters as the
+//! inline code, as functions with the signature of the helper they stand
+//! in front of. The baseline calls a stub where it would otherwise inline
+//! those paths (`OXJS_JIT_STUBS=1`), which cuts its IR per instruction; a
+//! stub's misses end in the same VM helper as the inline code's.
+//!
+//! A stub is emitted by [`Tx::emit`]'s emitters under [`Driver::Stub`]:
+//! the operands that the inline code has as constants (the object and key
+//! registers, the name, the site, the pc) are the stub's parameters, a
+//! continuation with the next instruction returns `pc + 1`, and the VM
+//! helper's result is returned as it is (the caller resumes from it, as
+//! after the helper itself). Where an emitter chooses by a compile-time
+//! value the stub chooses at run time (the site's kind for named
+//! accesses); where the value is small and bounded there is one stub per
+//! value (the environment depth, 0..=8). Feedback is not used: a stub has
+//! every path.
+//!
+//! The stubs embed no per-JIT address (helpers are process-wide, the object
+//! layout's address is a process-wide copy), so their bytes are built once
+//! (`stubs()`) and copied into each JIT's executable memory.
+
+use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{Function, InstBuilder, Signature, UserFuncName, types};
+use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::FunctionBuilderContext;
+use oxide_js_bytecode::code::Insn;
+use oxide_js_vm::ic::kind;
+
+use super::{Data, Driver, PTR, STUB_A, STUB_B, Source, StubCont, Tx, mem, sig};
+use crate::rt::{self, Helpers, ObjLayout};
+
+/// Environment depths with a stub of their own (`LdaEnv` / `StaEnv`;
+/// deeper ones call the helper, as the inline code does).
+pub(crate) const ENV_DEPTHS: usize = 9;
+
+/// What a stub implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StubKind {
+    GetNamed,
+    SetNamed,
+    GetKeyed,
+    SetKeyed,
+    LdaEnv(u32),
+    StaEnv(u32),
+    Call,
+}
+
+impl StubKind {
+    /// Every stub, in table order.
+    pub(crate) fn all() -> Vec<StubKind> {
+        let mut v = vec![
+            StubKind::GetNamed,
+            StubKind::SetNamed,
+            StubKind::GetKeyed,
+            StubKind::SetKeyed,
+            StubKind::Call,
+        ];
+        v.extend((0..ENV_DEPTHS as u32).map(StubKind::LdaEnv));
+        v.extend((0..ENV_DEPTHS as u32).map(StubKind::StaEnv));
+        v
+    }
+
+    /// The name in statistics and the code map.
+    pub(crate) fn name(self) -> String {
+        match self {
+            StubKind::LdaEnv(d) => format!("lda_env{d}"),
+            StubKind::StaEnv(d) => format!("sta_env{d}"),
+            k => format!("{k:?}").to_ascii_lowercase(),
+        }
+    }
+
+    /// The stub's signature: the helper's it stands in front of.
+    pub(crate) fn signature(self, cc: CallConv) -> Signature {
+        match self {
+            StubKind::Call => sig(cc, &[PTR, PTR], Some(types::I64)),
+            _ => sig(
+                cc,
+                &[PTR, types::I32, types::I32, PTR, types::I32],
+                Some(types::I64),
+            ),
+        }
+    }
+
+    /// The instruction a stub is emitted from (placeholder operands).
+    fn insn(self) -> Insn {
+        match self {
+            StubKind::GetNamed => Insn::GetNamed {
+                obj: STUB_A,
+                name: 0,
+                ic: 0,
+            },
+            StubKind::SetNamed => Insn::SetNamed {
+                obj: STUB_A,
+                name: 0,
+                ic: 0,
+            },
+            StubKind::GetKeyed => Insn::GetKeyed { obj: STUB_A, ic: 0 },
+            StubKind::SetKeyed => Insn::SetKeyed {
+                obj: STUB_A,
+                key: STUB_B,
+            },
+            StubKind::LdaEnv(depth) => Insn::LdaEnv { depth, slot: 0 },
+            StubKind::StaEnv(depth) => Insn::StaEnv { depth, slot: 0 },
+            StubKind::Call => Insn::Call {
+                callee: 0,
+                this: 0,
+                args: 0,
+                argc: 0,
+            },
+        }
+    }
+}
+
+/// The addresses of one JIT's copy of the stubs (0: none; see
+/// [`Helpers`]), in the instructions' terms.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StubTable {
+    pub(crate) get_named: i64,
+    pub(crate) set_named: i64,
+    pub(crate) get_keyed: i64,
+    pub(crate) set_keyed: i64,
+    pub(crate) call: i64,
+    pub(crate) lda_env: [i64; ENV_DEPTHS],
+    pub(crate) sta_env: [i64; ENV_DEPTHS],
+}
+
+impl StubTable {
+    /// Records the address of stub `k`.
+    pub(crate) fn set(&mut self, k: StubKind, addr: i64) {
+        match k {
+            StubKind::GetNamed => self.get_named = addr,
+            StubKind::SetNamed => self.set_named = addr,
+            StubKind::GetKeyed => self.get_keyed = addr,
+            StubKind::SetKeyed => self.set_keyed = addr,
+            StubKind::Call => self.call = addr,
+            StubKind::LdaEnv(d) => self.lda_env[d as usize] = addr,
+            StubKind::StaEnv(d) => self.sta_env[d as usize] = addr,
+        }
+    }
+}
+
+/// The process's stubs: machine code per kind, built for one object
+/// layout.
+pub(crate) struct StubSet {
+    /// The layout the stubs were built for (its `Debug` form, to compare).
+    pub(crate) layout: String,
+    pub(crate) code: Vec<(StubKind, Vec<u8>, u64)>,
+    /// Build time, Cranelift IR instructions and machine code bytes.
+    pub(crate) time: std::time::Duration,
+    pub(crate) ir: usize,
+    pub(crate) bytes: usize,
+}
+
+/// The process-wide copy of the layout the stubs embed the address of.
+static LAYOUT: std::sync::OnceLock<Box<ObjLayout>> = std::sync::OnceLock::new();
+static STUBS: std::sync::OnceLock<Option<StubSet>> = std::sync::OnceLock::new();
+
+/// `OXJS_JIT_STUBS=1`: the baseline calls the shared stubs (default off
+/// until stage S1's run-time gate; `0` is the helpers-only check mode).
+pub(crate) fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_JIT_STUBS").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The process's stubs for object layout `o`, built on first use (on the
+/// calling thread); `None` if they cannot be built or were built for
+/// another layout.
+pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
+    let set = STUBS
+        .get_or_init(|| {
+            let layout = LAYOUT.get_or_init(|| Box::new(*o));
+            std::panic::catch_unwind(|| build_all(layout))
+                .ok()
+                .flatten()
+        })
+        .as_ref()?;
+    (set.layout == format!("{o:?}")).then_some(set)
+}
+
+fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
+    let start = std::time::Instant::now();
+    let isa = crate::host_isa()?;
+    let cc = isa.default_call_conv();
+    let config = isa.frontend_config();
+    let helpers = Helpers::new();
+    let mut fctx = FunctionBuilderContext::new();
+    let mut ctx = cranelift_codegen::Context::new();
+    let mut code = Vec::new();
+    let mut ir = 0;
+    let mut bytes = 0;
+    for k in StubKind::all() {
+        let mut func = Function::with_name_signature(UserFuncName::default(), k.signature(cc));
+        build(k, &mut func, &mut fctx, &helpers, o, cc, config)?;
+        ir += crate::worker::ir_size(&func);
+        ctx.clear();
+        ctx.func = func;
+        let cc = ctx.compile(&*isa, &mut ControlPlane::default()).ok()?;
+        if !cc.buffer.relocs().is_empty() {
+            return None;
+        }
+        bytes += cc.code_buffer().len();
+        code.push((
+            k,
+            cc.code_buffer().to_vec(),
+            u64::from(cc.buffer.min_alignment),
+        ));
+    }
+    let set = StubSet {
+        layout: format!("{o:?}"),
+        code,
+        time: start.elapsed(),
+        ir,
+        bytes,
+    };
+    if crate::stats_enabled() {
+        crate::stats_line(&format!(
+            "oxjs-jit-stats: stubs built: {} stubs, {} IR instructions, {} bytes, {:.2} ms",
+            set.code.len(),
+            set.ir,
+            set.bytes,
+            set.time.as_secs_f64() * 1e3
+        ));
+    }
+    Some(set)
+}
+
+/// Emits stub `k` into `func` (its signature set).
+fn build(
+    k: StubKind,
+    func: &mut Function,
+    fctx: &mut FunctionBuilderContext,
+    helpers: &Helpers,
+    o: &'static ObjLayout,
+    cc: CallConv,
+    config: cranelift_codegen::isa::TargetFrontendConfig,
+) -> Option<()> {
+    let src = Source::stub(k.insn());
+    let data = Data {
+        pool: 0,
+        obj: Some((*o, std::ptr::from_ref(o) as usize)),
+        calls: 0,
+        slot: 0,
+        deps: 0,
+    };
+    let (mut tx, _) = Tx::new(func, fctx, &src, data, helpers, cc);
+    let entry = tx.b.current_block()?;
+    let p = tx.b.block_params(entry).to_vec();
+    let next = tx.b.create_block();
+    let cont = if k == StubKind::Call {
+        // `(ctx, site)`: the operands are the site's (`CallSite::op`).
+        let op = rt::SITE_OP;
+        let pc = tx.b.ins().load(types::I32, mem(), p[1], op + rt::OP_PC);
+        StubCont {
+            next,
+            a: pc,
+            b: pc,
+            site: p[1],
+            pc,
+        }
+    } else {
+        StubCont {
+            next,
+            a: p[1],
+            b: p[2],
+            site: p[3],
+            pc: p[4],
+        }
+    };
+    let pc = cont.pc;
+    tx.drv = Driver::Stub(cont);
+    match k {
+        StubKind::GetNamed => tx.named_stub(o, false),
+        StubKind::SetNamed => tx.named_stub(o, true),
+        StubKind::GetKeyed => {
+            tx.get_keyed_paths(0, STUB_A);
+            tx.operand_call(0, helpers.get_keyed, STUB_A, 0, 0);
+        }
+        StubKind::SetKeyed => {
+            tx.set_keyed_paths(0, STUB_A, STUB_B);
+            if !tx.set_keyed_inline(0, STUB_A, STUB_B) {
+                tx.operand_call(0, helpers.set_keyed, STUB_A, STUB_B, 0);
+            }
+        }
+        StubKind::LdaEnv(d) | StubKind::StaEnv(d) => {
+            let store = matches!(k, StubKind::StaEnv(_));
+            if !tx.env_inline(0, d, 0, store) {
+                return None;
+            }
+            let addr = if store {
+                helpers.sta_env
+            } else {
+                helpers.lda_env
+            };
+            tx.operand_call(0, addr, d, 0, 0);
+        }
+        StubKind::Call => tx.call_insn(0, 0),
+    }
+    tx.b.switch_to_block(next);
+    let pc64 = tx.b.ins().uextend(types::I64, pc);
+    let r = tx.b.ins().iadd_imm_s(pc64, 1);
+    tx.b.ins().return_(&[r]);
+    tx.b.seal_all_blocks();
+    tx.b.finalize(config);
+    Some(())
+}
+
+impl Tx<'_, '_> {
+    /// `GetNamed` / `SetNamed` as a stub: the tiers of `named_tiers`,
+    /// chosen by the live site's kind instead of the kind it had when the
+    /// code was compiled.
+    fn named_stub(&mut self, o: &ObjLayout, store: bool) {
+        let Driver::Stub(c) = &self.drv else {
+            unreachable!("stub driver")
+        };
+        let site = c.site;
+        let ra = self.reg_addr(STUB_A);
+        let head = self.b.ins().load(types::I64, mem(), site, 0);
+        let kd = self.b.ins().ushr_imm_s(head, 32);
+        let kd = self.b.ins().band_imm_s(kd, 0xfff);
+        let k = self.b.ins().band_imm_s(kd, 0xff);
+        let fast = self.cold_block();
+        let vm = self.cold_block();
+        // Accessors, the extended kinds and (stores) missing properties go
+        // to the VM directly (`named_tiers`).
+        let is = |tx: &mut Self, v: u8| tx.b.ins().icmp_imm_s(IntCC::Equal, k, i64::from(v));
+        let mut to_vm = is(self, kind::OWN_ACCESSOR);
+        for v in [kind::PROTO_ACCESSOR, kind::SETTER] {
+            let c = is(self, v);
+            to_vm = self.b.ins().bor(to_vm, c);
+        }
+        let ext = self.b.ins().band_imm_s(k, i64::from(kind::X));
+        let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+        to_vm = self.b.ins().bor(to_vm, ext);
+        if store {
+            let m = is(self, kind::MISSING);
+            to_vm = self.b.ins().bor(to_vm, m);
+        }
+        let sel = self.b.create_block();
+        self.b.ins().brif(to_vm, vm, &[], sel, &[]);
+        self.b.switch_to_block(sel);
+        let own = is(self, kind::OWN_DATA);
+        let empty = is(self, kind::EMPTY);
+        let own = self.b.ins().bor(own, empty);
+        let own_blk = self.b.create_block();
+        let other = if store {
+            fast
+        } else {
+            self.b.create_block()
+        };
+        self.b.ins().brif(own, own_blk, &[], other, &[]);
+        self.b.switch_to_block(own_blk);
+        let stored = store.then(|| self.acc_addr());
+        let va = self.own_data_slot(o, ra, site, fast, stored);
+        let acc = self.acc_addr();
+        if store {
+            self.copy_raw_out(va, acc);
+        } else {
+            self.copy(acc, va);
+        }
+        self.next(0);
+        if !store {
+            // A prototype data property of depth 1..=4.
+            self.b.switch_to_block(other);
+            for depth in 1..=4usize {
+                let want = i64::from(kind::PROTO_DATA) | ((depth as i64) << 8);
+                let hit = self.b.ins().icmp_imm_s(IntCC::Equal, kd, want);
+                let blk = self.b.create_block();
+                let rest = if depth == 4 {
+                    fast
+                } else {
+                    self.b.create_block()
+                };
+                self.b.ins().brif(hit, blk, &[], rest, &[]);
+                self.b.switch_to_block(blk);
+                let va = self.proto_data_slot(o, ra, site, depth, fast);
+                let acc = self.acc_addr();
+                self.copy(acc, va);
+                self.next(0);
+                if depth < 4 {
+                    self.b.switch_to_block(rest);
+                }
+            }
+        }
+        self.b.switch_to_block(fast);
+        let (fast_addr, slow) = if store {
+            (self.helpers.set_named_fast, self.helpers.set_named)
+        } else {
+            (self.helpers.get_named_fast, self.helpers.get_named)
+        };
+        self.fast_helper(0, fast_addr, ra, site, vm);
+        self.b.switch_to_block(vm);
+        self.operand_call(0, slow, STUB_A, 0, 0);
+    }
+}

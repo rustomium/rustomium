@@ -42,6 +42,7 @@ mod calls;
 pub(crate) mod elements;
 mod globals;
 mod objects;
+pub(crate) mod stubs;
 mod tier;
 
 pub(crate) const PTR: Type = types::I64;
@@ -165,6 +166,26 @@ impl Source {
         }
     }
 
+    /// The source of a shared stub (see [`stubs`]): the one instruction
+    /// `insn`, no constants, sites or feedback (every path is emitted).
+    pub(crate) fn stub(insn: Insn) -> Source {
+        Source {
+            insns: vec![insn],
+            handlers: Vec::new(),
+            num_regs: 0,
+            consts: Vec::new(),
+            strs: Vec::new(),
+            ics: 0,
+            keyed: 0,
+            keyed_len: 0,
+            ic_heads: Vec::new(),
+            ic_pics: Vec::new(),
+            ic_chain: Vec::new(),
+            feedback: None,
+            stable: Vec::new(),
+        }
+    }
+
     /// Whether the instruction at `pc` may see case `bit`: true without
     /// feedback (code compiled before it ran, e.g. a threshold of 0) or
     /// if the instruction did not run while the code was watched, else
@@ -273,7 +294,28 @@ pub(crate) enum Driver {
     /// An external driver (`ir::lower`) that emits one instruction at a
     /// time with an explicit continuation.
     Ext(Cont),
+    /// A shared stub (see [`stubs`]): the instruction's operands are the
+    /// stub's parameters.
+    Stub(StubCont),
 }
+
+/// The parameters and the continuation of a shared stub (see
+/// [`Driver::Stub`]): register operands [`STUB_A`] and [`STUB_B`] are the
+/// registers numbered `a` and `b`, the inline-cache site is `site`, the
+/// instruction's pc `pc`; `next` returns `pc + 1`. A helper's result is
+/// returned as it is (the stub's caller resumes from it).
+pub(crate) struct StubCont {
+    pub(crate) next: Block,
+    pub(crate) a: V,
+    pub(crate) b: V,
+    pub(crate) site: V,
+    pub(crate) pc: V,
+}
+
+/// Placeholder register operands of a stub's instruction (see
+/// [`StubCont`]).
+pub(crate) const STUB_A: u32 = u32::MAX - 1;
+pub(crate) const STUB_B: u32 = u32::MAX - 2;
 
 /// The continuation of one instruction emitted for an external driver
 /// (see [`Driver::Ext`]).
@@ -1037,6 +1079,9 @@ impl Tx<'_, '_> {
     }
 
     pub(crate) fn reg_addr(&mut self, r: u32) -> V {
+        if let Some(i) = self.stub_reg(r) {
+            return self.reg_addr_dyn(i);
+        }
         let regs = self.regs();
         if r == 0 {
             return regs;
@@ -1044,9 +1089,31 @@ impl Tx<'_, '_> {
         self.b.ins().iadd_imm_s(regs, i64::from(r) * L::SIZE as i64)
     }
 
+    /// A stub's register operand `r` ([`STUB_A`] or [`STUB_B`]): the `i32`
+    /// register number it stands for.
+    fn stub_reg(&self, r: u32) -> Option<V> {
+        match &self.drv {
+            Driver::Stub(c) if r == STUB_A => Some(c.a),
+            Driver::Stub(c) if r == STUB_B => Some(c.b),
+            _ => None,
+        }
+    }
+
+    /// The address of the register whose number is the `i32` value `i`.
+    pub(crate) fn reg_addr_dyn(&mut self, i: V) -> V {
+        let regs = self.regs();
+        let i = self.b.ins().uextend(types::I64, i);
+        let off = self.b.ins().ishl_imm_s(i, 3);
+        self.b.ins().iadd(regs, off)
+    }
+
     /// The word of register `r` (one load at an offset from the register
     /// file, no address computation).
     pub(crate) fn reg_word(&mut self, r: u32) -> V {
+        if self.stub_reg(r).is_some() {
+            let a = self.reg_addr(r);
+            return self.b.ins().load(types::I64, mem(), a, 0);
+        }
         let regs = self.regs();
         let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
         self.b.ins().load(types::I64, mem(), regs, off)
@@ -1054,6 +1121,11 @@ impl Tx<'_, '_> {
 
     /// Stores word `w` into register `r`.
     pub(crate) fn store_reg_word(&mut self, r: u32, w: V) {
+        if self.stub_reg(r).is_some() {
+            let a = self.reg_addr(r);
+            self.b.ins().store(mem(), w, a, 0);
+            return;
+        }
         let regs = self.regs();
         let off = i32::try_from(u64::from(r) * L::SIZE as u64).expect("checked by `compilable`");
         self.b.ins().store(mem(), w, regs, off);
@@ -1429,8 +1501,8 @@ impl Tx<'_, '_> {
     /// block (fewer blocks and jumps, and the register file's address and
     /// the accumulator's word stay known).
     fn next(&mut self, pc: usize) {
-        if let Driver::Ext(c) = &self.drv {
-            let blk = c.next;
+        if let Driver::Ext(Cont { next, .. }) | Driver::Stub(StubCont { next, .. }) = &self.drv {
+            let blk = *next;
             self.b.ins().jump(blk, &[]);
             return;
         }
@@ -1448,6 +1520,7 @@ impl Tx<'_, '_> {
         match &self.drv {
             Driver::Pc => self.blocks[pc + 1],
             Driver::Ext(c) => c.next,
+            Driver::Stub(c) => c.next,
         }
     }
 
@@ -1531,7 +1604,7 @@ impl Tx<'_, '_> {
     pub(crate) fn fill_cont_exits(&mut self) {
         let pending = match &mut self.drv {
             Driver::Ext(c) => std::mem::take(&mut c.pending_exits),
-            Driver::Pc => return,
+            Driver::Pc | Driver::Stub(_) => return,
         };
         for (blk, pc) in pending {
             self.b.switch_to_block(blk);
@@ -1611,7 +1684,10 @@ impl Tx<'_, '_> {
 
     /// Executes instruction `pc` in the VM and continues where it says.
     fn exec(&mut self, pc: usize) {
-        let p = self.iconst32(pc as i64);
+        let p = match &self.drv {
+            Driver::Stub(c) => c.pc,
+            _ => self.iconst32(pc as i64),
+        };
         let addr = if light(&self.code.insns[pc]) {
             self.helpers.exec_light
         } else {
@@ -1638,10 +1714,17 @@ impl Tx<'_, '_> {
     /// An instruction through a helper with the property-helper signature
     /// `(ctx, a, b, site, pc)`.
     fn operand_call(&mut self, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
-        let site = self.b.ins().iconst(PTR, site);
-        let a = self.iconst32(i64::from(a));
-        let name = self.iconst32(i64::from(name));
-        let p = self.iconst32(pc as i64);
+        let (a, name, site, p) = match &self.drv {
+            // A stub passes its own parameters on.
+            Driver::Stub(c) => (c.a, c.b, c.site, c.pc),
+            _ => {
+                let site = self.b.ins().iconst(PTR, site);
+                let a = self.iconst32(i64::from(a));
+                let name = self.iconst32(i64::from(name));
+                let p = self.iconst32(pc as i64);
+                (a, name, site, p)
+            }
+        };
         let ctx = self.ctx();
         let r = self
             .call(self.sig_prop, addr, &[ctx, a, name, site, p])
@@ -1656,6 +1739,11 @@ impl Tx<'_, '_> {
     /// point there makes register allocation super-linear in the function
     /// size.
     fn resume(&mut self, pc: usize, r: V) {
+        if matches!(self.drv, Driver::Stub(_)) {
+            // The stub's caller resumes.
+            self.ret(r);
+            return;
+        }
         let is_next = self.b.ins().icmp_imm_s(IntCC::Equal, r, (pc + 1) as i64);
         let other = self.cold_block();
         let next = self.next_block(pc);
@@ -1925,8 +2013,67 @@ impl Tx<'_, '_> {
 
     // ------------------------------------------------------- instructions
 
+    /// With the shared stubs (`OXJS_JIT_STUBS=1`, [`stubs`]): instruction
+    /// `pc` as a call of its stub, if it has one. Only in the baseline's
+    /// own translation (JSIR's bridges keep the inline paths).
+    fn emit_stub_call(&mut self, pc: usize, insn: Insn) -> bool {
+        if !matches!(self.drv, Driver::Pc) {
+            return false;
+        }
+        let t = self.helpers.stubs;
+        match insn {
+            Insn::GetNamed { obj, name, ic } | Insn::SetNamed { obj, name, ic } => {
+                let addr = if matches!(insn, Insn::GetNamed { .. }) {
+                    t.get_named
+                } else {
+                    t.set_named
+                };
+                let Some(site) = self.code.ic_addr(ic).filter(|_| addr != 0) else {
+                    return false;
+                };
+                self.operand_call(pc, addr, obj, name, site);
+            }
+            Insn::GetKeyed { obj, ic } => {
+                let Some(site) = self.code.keyed_addr(ic).filter(|_| t.get_keyed != 0) else {
+                    return false;
+                };
+                self.operand_call(pc, t.get_keyed, obj, ic, site);
+            }
+            Insn::SetKeyed { obj, key } if t.set_keyed != 0 => {
+                self.operand_call(pc, t.set_keyed, obj, key, 0);
+            }
+            Insn::LdaEnv { depth, slot } | Insn::StaEnv { depth, slot } => {
+                let table = if matches!(insn, Insn::LdaEnv { .. }) {
+                    &t.lda_env
+                } else {
+                    &t.sta_env
+                };
+                let addr = table.get(depth as usize).copied().unwrap_or(0);
+                if addr == 0 {
+                    return false;
+                }
+                self.operand_call(pc, addr, depth, slot, 0);
+            }
+            Insn::Call { .. } if t.call != 0 => {
+                let site = self.calls
+                    + i64::from(self.call_index[pc]) * std::mem::size_of::<rt::CallSite>() as i64;
+                let site = self.b.ins().iconst(PTR, site);
+                let ctx = self.ctx();
+                let r = self
+                    .call(self.sig_call, t.call, &[ctx, site])
+                    .expect("the call stub returns a value");
+                self.resume(pc, r);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(crate) fn emit(&mut self, pc: usize) {
         let insn = self.code.insns[pc];
+        if self.emit_stub_call(pc, insn) {
+            return;
+        }
         match insn {
             Insn::LdaUndefined => self.load_tag(pc, L::UNDEFINED),
             Insn::LdaNull => self.load_tag(pc, L::NULL),

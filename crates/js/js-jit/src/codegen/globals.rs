@@ -250,18 +250,33 @@ impl Tx<'_, '_> {
         let none = self.b.ins().icmp_imm_s(IntCC::Equal, imports, 0);
         let slots = self.b.ins().iadd_imm_s(k, il.env_slots as i64);
         let n = self.b.ins().load(types::I64, mem(), slots, o.vec_len);
-        let inb = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedGreaterThan, n, i64::from(slot));
+        // A stub's slot is its parameter (see `Driver::Stub`).
+        let dyn_slot = match &self.drv {
+            super::Driver::Stub(c) => Some(c.b),
+            _ => None,
+        };
+        let dyn_slot = dyn_slot.map(|v| self.b.ins().uextend(types::I64, v));
+        let inb = match dyn_slot {
+            Some(sv) => self.b.ins().icmp(IntCC::UnsignedGreaterThan, n, sv),
+            None => self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, n, i64::from(slot)),
+        };
         let a = self.b.ins().band(decl, none);
         let ok = self.b.ins().band(a, inb);
         self.guard(ok, miss);
         let sptr = self.b.ins().load(PTR, mem(), slots, o.vec_ptr);
-        let va = self
-            .b
-            .ins()
-            .iadd_imm_s(sptr, i64::from(slot) * L::SIZE as i64);
+        let va = match dyn_slot {
+            Some(sv) => {
+                let off = self.b.ins().ishl_imm_s(sv, 3);
+                self.b.ins().iadd(sptr, off)
+            }
+            None => self
+                .b
+                .ins()
+                .iadd_imm_s(sptr, i64::from(slot) * L::SIZE as i64),
+        };
         let acc = self.acc_addr();
         // Environment slots are raw storage.
         if store {

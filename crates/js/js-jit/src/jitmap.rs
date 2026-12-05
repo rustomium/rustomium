@@ -16,6 +16,8 @@
 //! queued <jit> <index>                         optimized compilation submitted to the background
 //! deopt  <jit> <index> <reason> <invalidations> <disabled>
 //! free   <jit>                                 the JIT was dropped (its code memory released)
+//! drop   <jit> <index> <tier> <start> <bytes>  replaced optimized code freed (the range may be reused)
+//! stub   <jit> <name> <start> <bytes>          a shared stub installed (codegen::stubs)
 //! ```
 //!
 //! Off by default; when off, every hook is one test of a lazily initialized

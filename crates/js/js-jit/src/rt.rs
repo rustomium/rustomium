@@ -168,6 +168,8 @@ pub(crate) struct Helpers {
     pub(crate) reserve_roots: i64,
     /// [`h_revalidate`]: `(ctx, deps) -> 1 valid / 0`.
     pub(crate) revalidate: i64,
+    /// The JIT's shared stubs (`codegen::stubs`; all 0 while it has none).
+    pub(crate) stubs: crate::codegen::stubs::StubTable,
 }
 
 impl Helpers {
@@ -212,6 +214,7 @@ impl Helpers {
             array_push: h_array_push as *const () as i64,
             reserve_roots: h_reserve_roots as *const () as i64,
             revalidate: h_revalidate as *const () as i64,
+            stubs: crate::codegen::stubs::StubTable::default(),
         }
     }
 }
@@ -457,6 +460,13 @@ pub(crate) const SITE_NUM_REGS: i32 = offset_of!(CallSite, num_regs) as i32;
 pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
 pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
 pub(crate) const SITE_TEMPLATE: i32 = offset_of!(CallSite, template) as i32;
+/// Offsets of a call site's operands (`CallSite::op`), for the call stub.
+pub(crate) const SITE_OP: i32 = offset_of!(CallSite, op) as i32;
+pub(crate) const OP_PC: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, pc) as i32;
+pub(crate) const OP_CALLEE: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, callee) as i32;
+pub(crate) const OP_THIS: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, this) as i32;
+pub(crate) const OP_ARGS: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, args) as i32;
+pub(crate) const OP_ARGC: i32 = offset_of!(oxide_js_vm::jit::JitCallOp, argc) as i32;
 
 impl CallSite {
     pub(crate) fn new(op: JitCallOp) -> CallSite {

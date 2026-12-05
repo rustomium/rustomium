@@ -194,6 +194,8 @@ struct Inner {
     /// Installed optimized code: function index, entry, bytes. Code whose
     /// slot no longer holds its entry is freed by `sweep`.
     opt_code: Vec<(u32, *const u8, usize)>,
+    /// Whether `install_stubs` ran.
+    stubs_tried: bool,
 }
 
 /// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
@@ -673,6 +675,7 @@ impl Jit {
                 mem: std::sync::Arc::new(rt::CodeMemStats::default()),
                 arena: None,
                 opt_code: Vec::new(),
+                stubs_tried: false,
             })),
         })
     }
@@ -923,7 +926,55 @@ impl Inner {
         });
     }
 
+    /// Copies the process's shared stubs into this JIT's executable memory
+    /// (once, with `OXJS_JIT_STUBS=1` and objects read in place) and points
+    /// the helper table at them.
+    fn install_stubs(&mut self) {
+        if self.stubs_tried || !codegen::stubs::enabled() {
+            return;
+        }
+        self.stubs_tried = true;
+        let Some(o) = self.layout.as_deref().copied() else {
+            return;
+        };
+        let Some(set) = codegen::stubs::stubs(&o) else {
+            return;
+        };
+        let jit_id = self.jit_id;
+        let Some(m) = self.module() else {
+            return;
+        };
+        let cc = m.call_conv;
+        let mut ids = Vec::new();
+        for (k, bytes, align) in &set.code {
+            let Ok(id) = m.module.declare_anonymous_function(&k.signature(cc)) else {
+                return;
+            };
+            if m.module.define_function_bytes(id, *align, bytes, &[]).is_err() {
+                return;
+            }
+            ids.push((*k, id, bytes.len()));
+        }
+        if m.module.finalize_definitions().is_err() {
+            return;
+        }
+        let mut table = codegen::stubs::StubTable::default();
+        for (k, id, len) in ids {
+            let entry = m.module.get_finalized_function(id);
+            table.set(k, entry as i64);
+            if jitmap::enabled() {
+                jitmap::line(format_args!(
+                    "stub\t{jit_id}\t{}\t{:x}\t{len}",
+                    k.name(),
+                    entry as usize
+                ));
+            }
+        }
+        self.helpers.stubs = table;
+    }
+
     fn compile(&mut self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
+        self.install_stubs();
         let t0 = std::time::Instant::now();
         let src = codegen::Source::new(code);
         if !src.compilable() {

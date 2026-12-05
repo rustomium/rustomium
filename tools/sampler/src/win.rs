@@ -1067,6 +1067,15 @@ impl JitMap {
                         format!("[jit {tier}] {name} #{jit}.{index} {insns}i"),
                     ));
                 }
+                // A shared stub (design-template-baseline.md §7.2).
+                ["stub", jit, name, start, bytes] => {
+                    let (Ok(start), Ok(bytes)) =
+                        (u64::from_str_radix(start, 16), bytes.parse::<u64>())
+                    else {
+                        continue;
+                    };
+                    raw.push((start, start + bytes.max(1), format!("[jit stub] {name} #{jit}")));
+                }
                 _ => {}
             }
         }
