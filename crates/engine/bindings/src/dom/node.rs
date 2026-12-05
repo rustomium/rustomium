@@ -12,18 +12,24 @@ use crate::generated::{
 use crate::rt::{self, JsResult, ObjRef, Vm};
 use crate::state::env;
 
-/// Runs `f` with the DOM borrowed.
+/// Runs `f` with the DOM borrowed. (The binding state is borrowed from
+/// the VM, not cloned: every DOM getter runs this.)
 pub fn with_dom<R>(vm: &Vm, f: impl FnOnce(&Dom) -> R) -> R {
-    let e = env(vm);
-    let d = e.dom.borrow();
+    let d = dom_cell(vm).borrow();
     f(&d)
 }
 
 /// Runs `f` with the DOM borrowed mutably.
 pub fn with_dom_mut<R>(vm: &Vm, f: impl FnOnce(&mut Dom) -> R) -> R {
-    let e = env(vm);
-    let mut d = e.dom.borrow_mut();
+    let mut d = dom_cell(vm).borrow_mut();
     f(&mut d)
+}
+
+#[inline]
+fn dom_cell(vm: &Vm) -> &std::cell::RefCell<Dom> {
+    &vm.embedder_ref::<crate::state::Env>()
+        .expect("the DOM bindings are installed in this runtime")
+        .dom
 }
 
 /// Whether `id` is an HTML element in an HTML document.
