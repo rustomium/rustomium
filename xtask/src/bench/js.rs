@@ -75,6 +75,12 @@ pub(crate) const SUITES: &[Suite] = &[
             return !!s && (s.classList.contains('error') || !!s.querySelector('a') || /start/i.test(s.textContent)); })()"#,
         start: r#"(() => { const s = document.getElementById('status');
             if (s.classList.contains('error')) throw new Error(s.textContent.trim() + ` (typeof WebAssembly: ${typeof WebAssembly})`);
+            // Keep each benchmark's iteration times (first, worst 4 and
+            // average are scored from them) for the results' `values`.
+            if (typeof DefaultBenchmark !== 'undefined' && !DefaultBenchmark.prototype.__kept) {
+                const o = DefaultBenchmark.prototype.processResults;
+                DefaultBenchmark.prototype.processResults = function (r) { this.__times = Array.from(r); return o.call(this, r); };
+                DefaultBenchmark.prototype.__kept = true; }
             JetStream.start(); return 'started'; })()"#,
         poll: r#"(() => { const r = document.getElementById('result-summary');
             const s = document.getElementById('status');
@@ -85,7 +91,12 @@ pub(crate) const SUITES: &[Suite] = &[
             }
             if (s && s.classList.contains('error')) return {state: 'error', message: s.textContent.trim().slice(0, 300), subtests};
             if (r && r.classList.contains('done')) { const e = r.querySelector('.score');
-                return {state: 'done', score: parseFloat(e ? e.textContent : r.textContent), subtests}; }
+                const values = {};
+                for (const b of JetStream.benchmarks || []) {
+                    if (b.firstIteration != null) values[`${b.name}/first,worst4,average`] = [b.firstIteration, b.worst4, b.average].map(v => Math.round(v * 100) / 100);
+                    if (Array.isArray(b.__times)) values[`${b.name}/ms`] = b.__times.map(v => Math.round(v * 10) / 10);
+                }
+                return {state: 'done', score: parseFloat(e ? e.textContent : r.textContent), subtests, values}; }
             const done = (JetStream.benchmarks || []).filter(b => b.endTime).length;
             const cur = (JetStream.benchmarks || []).find(b => b.startTime && !b.endTime);
             return {state: 'running', progress: `${done}/${(JetStream.benchmarks || []).length}`, subtests,
