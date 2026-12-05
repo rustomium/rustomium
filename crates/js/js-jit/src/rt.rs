@@ -2355,7 +2355,10 @@ struct ArenaState {
     /// Live allocations: address -> (chunk base, size).
     live: std::collections::HashMap<usize, (usize, usize)>,
     /// Page-aligned ranges written since the last `finalize`.
-    dirty: Vec<(usize, usize)>,
+    /// (chunk base, address, length); ranges of different chunks are
+    /// never merged (one protection call may not span two mappings: on
+    /// Windows two adjacent `VirtualAlloc` regions are separate).
+    dirty: Vec<(usize, usize, usize)>,
     /// Bytes mapped and the limit.
     mapped: usize,
     limit: usize,
@@ -2494,7 +2497,7 @@ impl ArenaState {
             CodeMemStats::add(&self.stats.protects, 1);
         }
         c.rx_top = c.rx_top.max(hi);
-        self.dirty.push((base + lo, hi - lo));
+        self.dirty.push((base, base + lo, hi - lo));
         let ptr = base + off;
         self.live.insert(ptr, (base, size));
         CodeMemStats::add(&self.stats.allocs, 1);
@@ -2507,26 +2510,42 @@ impl ArenaState {
         CodeMemStats::add(&self.stats.finalizes, 1);
         let mut dirty = std::mem::take(&mut self.dirty);
         dirty.sort_unstable();
-        // Merge overlapping and adjacent ranges: one call each.
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (a, len) in dirty {
+        // Merge overlapping and adjacent ranges of one chunk: one call each.
+        let mut merged: Vec<(usize, usize, usize)> = Vec::new();
+        for (c, a, len) in dirty {
             match merged.last_mut() {
-                Some((b, blen)) if a <= *b + *blen => *blen = (*blen).max(a + len - *b),
-                _ => merged.push((a, len)),
+                Some((mc, b, blen)) if *mc == c && a <= *b + *blen => {
+                    *blen = (*blen).max(a + len - *b);
+                }
+                _ => merged.push((c, a, len)),
             }
         }
-        for (a, len) in merged {
-            // SAFETY: `a..a + len` lies in one of this arena's mappings
-            // (dirty ranges are clipped to their chunk and chunks are only
-            // unmapped when no code in them is live or dirty); the cache is
-            // cleared before the code becomes executable.
-            unsafe {
+        let mut err = None;
+        for (c, a, len) in merged {
+            // SAFETY: `a..a + len` lies in the mapping of chunk `c` (dirty
+            // ranges are clipped to their chunk and chunks are only unmapped
+            // when no code in them is live or dirty); the cache is cleared
+            // before the code becomes executable.
+            let r = unsafe {
                 wasmtime_internal_jit_icache_coherence::clear_cache(a as *const std::ffi::c_void, len)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-                region::protect(a as *const u8, len, region::Protection::READ_EXECUTE)
-                    .map_err(std::io::Error::other)?;
+                    .map_err(|e| std::io::Error::other(e.to_string()))
+                    .and_then(|()| {
+                        region::protect(a as *const u8, len, region::Protection::READ_EXECUTE)
+                            .map_err(std::io::Error::other)
+                    })
+            };
+            match r {
+                Ok(()) => CodeMemStats::add(&self.stats.protects, 1),
+                Err(e) => {
+                    // Kept for `ArenaHandle::seal` to retry: a page left
+                    // writable may hold code that runs.
+                    self.dirty.push((c, a, len));
+                    err = Some(e);
+                }
             }
-            CodeMemStats::add(&self.stats.protects, 1);
+        }
+        if let Some(e) = err {
+            return Err(e);
         }
         wasmtime_internal_jit_icache_coherence::pipeline_flush_mt()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -2551,7 +2570,7 @@ impl ArenaState {
         let in_dirty = self
             .dirty
             .iter()
-            .any(|&(a, _)| a >= base && a < base + c.mem.len());
+            .any(|&(cb, _, _)| cb == base);
         if c.used == 0 && i + 1 != self.chunks.len() && !in_dirty {
             let c = self.chunks.remove(i);
             self.mapped -= c.mem.len();
