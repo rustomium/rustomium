@@ -1824,6 +1824,13 @@ impl Stylist {
         self.style_cache.insert(hash_str(text), sheet);
     }
 
+    /// The parsed sheet of a `<style>` element with `text` (shared by
+    /// every element with that text).
+    #[cfg(test)]
+    pub(crate) fn parse_author_sheet_for_test(&mut self, text: &str) -> Arc<Stylesheet> {
+        self.style_sheet_for_text(text)
+    }
+
     fn style_sheet_for_text(&mut self, text: &str) -> Arc<Stylesheet> {
         let h = hash_str(text);
         self.style_cache
@@ -2042,6 +2049,7 @@ impl Stylist {
         for text in dom.adopted_style_sheets(document) {
             sheets.push(self.style_sheet_for_text(text));
         }
+        drop_repeated_sheets(&mut sheets);
         if let Some(c) = &self.cascade_cache
             && c.media == *media
             && c.quirks == quirks
@@ -2495,6 +2503,49 @@ impl Stylist {
         }
         out
     }
+}
+
+/// Leaves out the earlier places of a sheet listed again later (the same
+/// parsed sheet: `<style>` elements with the same text share one, such as
+/// an inline SVG icon's `<style>` repeated with each copy of the icon).
+/// Its rules at the later place match the same elements with the same
+/// specificity and a later order, so at an earlier place none of its
+/// declarations can win; indexed there, every element its selectors match
+/// matched each copy (and cascaded them all). Not for sheets that declare
+/// cascade layers (their order is that of the first declaration) or
+/// import others.
+pub(crate) fn drop_repeated_sheets(sheets: &mut Vec<Arc<Stylesheet>>) {
+    if sheets.len() < 2 {
+        return;
+    }
+    let mut last: crate::fxhash::FxHashMap<usize, usize> = Default::default();
+    for (i, s) in sheets.iter().enumerate() {
+        last.insert(Arc::as_ptr(s) as usize, i);
+    }
+    if last.len() == sheets.len() {
+        return;
+    }
+    let mut i = 0;
+    sheets.retain(|s| {
+        let keep = last[&(Arc::as_ptr(s) as usize)] == i
+            || !s.imports.is_empty()
+            || declares_layers(&s.rules);
+        i += 1;
+        keep
+    });
+}
+
+/// Whether `rules` declare a cascade layer or import a sheet (at any
+/// depth).
+fn declares_layers(rules: &[CssRule]) -> bool {
+    rules.iter().any(|r| match r {
+        CssRule::LayerBlock(..) | CssRule::LayerStatement(_) | CssRule::Import(_) => true,
+        CssRule::Media(_, inner) | CssRule::Container(_, inner) | CssRule::Supports(_, inner) => {
+            declares_layers(inner)
+        }
+        CssRule::Style(r) => declares_layers(&r.children),
+        CssRule::FontFace(_) | CssRule::Keyframes(_) => false,
+    })
 }
 
 /// Whether the stylesheet list `list` of `root` (a document or shadow root)

@@ -4406,3 +4406,30 @@ fn style_attribute_changes_patch_the_changed_properties() {
         }
     }
 }
+
+#[test]
+fn repeated_sheets_are_indexed_once_at_their_last_place() {
+    let icon = "<style>.a{color:red}</style>";
+    let html = format!("{icon}<style>.a{{color:green}}</style>{icon}{icon}<p class=a id=t>");
+    let (dom, d) = doc(&html);
+    let mut stylist = Stylist::new();
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    let t = by_id(&dom, d, "t");
+    let primary = &styles.element_styles(t).expect("styled").primary;
+    assert!(close(primary.color, rgb(255, 0, 0)));
+    // (One red rule indexed.)
+    let mut sheets: Vec<_> = ["a{}", "b{}", "a{}", "a{}"]
+        .iter()
+        .map(|t| stylist.parse_author_sheet_for_test(t))
+        .collect();
+    crate::stylist::drop_repeated_sheets(&mut sheets);
+    assert_eq!(sheets.len(), 2);
+    assert!(sheets[1].rules.len() == 1 && !Arc::ptr_eq(&sheets[0], &sheets[1]));
+
+    // A sheet that declares layers keeps its places: layer `x` comes
+    // first (its first declaration), so `y` wins.
+    let x = "<style>@layer x{.a{color:red}}</style>";
+    let html = format!("{x}<style>@layer y{{.a{{color:green}}}}</style>{x}<p class=a id=t>");
+    let primary = style_of(&html, "t");
+    assert!(close(primary.color, rgb(0, 128, 0)));
+}
