@@ -161,6 +161,24 @@ fn viewer_reports_state_and_follows_commands() {
     let msgs = wait_for(&r, 20, |m| pdf_state(m).is_some_and(|s| s.3 < 1.0));
     let zoom = msgs.iter().rev().find_map(pdf_state).map(|s| s.3).unwrap();
     assert!((zoom - (600.0 - 32.0) / 816.0).abs() < 0.01, "{zoom}");
+    // Find in page searches the text layer.
+    r.send(ToRenderer::Find {
+        query: "page number".into(),
+        forward: true,
+        next: false,
+    });
+    let msgs = wait_for(&r, 20, |m| matches!(m, FromRenderer::FindResult { .. }));
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            FromRenderer::FindResult {
+                matches: 3,
+                active: 1..=3
+            }
+        )),
+        "{msgs:?}"
+    );
+    r.send(ToRenderer::StopFind);
     // Back to page 1.
     r.send(ToRenderer::Pdf(PdfCommand::GoToPage(1)));
     let msgs = wait_for(&r, 20, |m| pdf_state(m).is_some_and(|s| s.1 == 1));
