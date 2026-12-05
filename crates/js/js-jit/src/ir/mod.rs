@@ -45,6 +45,41 @@ use self::analysis::Plan;
 use crate::codegen::{Data, Source};
 use crate::rt::Helpers;
 
+/// The phases of a JSIR compilation timed for `OXJS_JIT_STATS`
+/// (design-jsir.md §8.2's per-pass fields).
+pub(crate) const PHASES: [&str; 9] = [
+    "build", "reps", "phis", "licm", "facts", "roots", "verify", "lower", "clif-verify",
+];
+
+/// Nanoseconds spent in each of [`PHASES`] by this process's JSIR
+/// compilations (all threads), counted while `OXJS_JIT_STATS` is on.
+pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
+/// Runs `f` as phase `i` of [`PHASES`] (timed with `OXJS_JIT_STATS`).
+pub(crate) fn timed<T>(i: usize, f: impl FnOnce() -> T) -> T {
+    if !crate::stats_enabled() {
+        return f();
+    }
+    let t = std::time::Instant::now();
+    let r = f();
+    PHASE_NS[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
+/// The per-phase totals as a statistics line's text.
+pub(crate) fn phase_summary() -> String {
+    let mut s = String::new();
+    for (i, n) in PHASES.iter().enumerate() {
+        let us = PHASE_NS[i].load(std::sync::atomic::Ordering::Relaxed) / 1000;
+        if !s.is_empty() {
+            s.push_str(", ");
+        }
+        s.push_str(&format!("{n} {us}"));
+    }
+    s
+}
+
 fn env_flag(name: &str) -> Option<bool> {
     std::env::var(name).ok().map(|v| {
         !matches!(
@@ -87,16 +122,16 @@ pub(crate) fn translate(
     if !code.compilable() {
         return Err("not compilable".into());
     }
-    let mut g = build::build(code, plan, data.obj.is_some())?;
+    let mut g = timed(0, || build::build(code, plan, data.obj.is_some()))?;
     if phi_reps() {
         let entry_ok = |r: u32| !plan.entry_failed.get(r as usize).copied().unwrap_or(true);
-        let n = reps::select(&mut g, &entry_ok);
+        let n = timed(1, || reps::select(&mut g, &entry_ok));
         if let Some(name) = dump {
             eprintln!("; oxide-js-jsir: {name}: {n} parameters unboxed by phi selection");
         }
     }
     let summary = passes::run(&mut g);
-    g.roots = passes::roots::compute(&g, &code.insns);
+    g.roots = timed(5, || passes::roots::compute(&g, &code.insns));
     if let Some(name) = dump {
         eprintln!(
             "; oxide-js-jsir: {name}: {summary}; roots: {} slots, {} safepoints",
@@ -108,16 +143,19 @@ pub(crate) fn translate(
         eprintln!("; oxide-js-jsir: {name} (graph)\n{}", text::write(&g, code));
     }
     if verify_enabled() {
-        verify::verify(&g).map_err(|e| format!("verifier: {e}"))?;
-        passes::roots::check(&g, &code.insns, &g.roots).map_err(|e| format!("verifier: {e}"))?;
+        timed(6, || {
+            verify::verify(&g)?;
+            passes::roots::check(&g, &code.insns, &g.roots)
+        })
+        .map_err(|e| format!("verifier: {e}"))?;
     }
-    lower::lower(&g, func, fctx, code, data, helpers, cc, config);
+    timed(7, || lower::lower(&g, func, fctx, code, data, helpers, cc, config));
     if verify_enabled() {
         // Cranelift's own verifier (on in debug builds' compilations, off in
         // release ones): invalid CLIF is a refusal here rather than a panic
         // in register allocation.
         let flags = cranelift_codegen::settings::Flags::new(cranelift_codegen::settings::builder());
-        if let Err(e) = cranelift_codegen::verify_function(func, &flags) {
+        if let Err(e) = timed(8, || cranelift_codegen::verify_function(func, &flags)) {
             let mut m = format!("cranelift verifier: {e}");
             m.truncate(400);
             return Err(m);

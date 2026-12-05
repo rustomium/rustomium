@@ -226,6 +226,10 @@ impl JsirStats {
             "oxjs-jit-stats: jsir {} compiled ({} insns, {} IR instructions), {} refused",
             self.compiled, self.insns, self.ir, self.refused
         ));
+        stats_line(&format!(
+            "oxjs-jit-stats: jsir phases (process, us): {}",
+            ir::phase_summary()
+        ));
         let mut r: Vec<_> = self.reasons.iter().collect();
         r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         for (k, n) in r.iter().take(10) {

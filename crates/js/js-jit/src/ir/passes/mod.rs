@@ -6,7 +6,14 @@
 //! 2. [`licm`]: shape checks of values the loop does not change are copied
 //!    to the loop's preheader (§5.6);
 //! 3. [`facts`]: redundant shape checks are removed and field loads
-//!    forwarded (§5.1, §5.2).
+//!    forwarded (§5.1, §5.2);
+//! 4. LICM and facts once more if LICM hoisted something (the checks and
+//!    fields of a hoisted load's value);
+//! 5. [`roots`] (by `ir::translate`, after these): extra root slots for
+//!    values live across safepoints in no slot (§6.2).
+//!
+//! `OXJS_JIT_STATS` adds each pass's time to the process totals printed
+//! with the JSIR summary (`ir::PHASES`).
 //!
 //! `OXJS_IR_PASSES=<list>` runs only the named passes (`phis`, `licm`,
 //! `facts`; `none`: none of them).
@@ -36,21 +43,31 @@ pub(crate) fn enabled(name: &str) -> bool {
 /// Runs the passes on `g` (after building and phi representation
 /// selection). Returns a short summary for dumps.
 pub(crate) fn run(g: &mut Graph) -> String {
+    use super::timed;
     let mut out = String::new();
     if enabled("phis") {
-        let n = phis::run(g);
+        let n = timed(2, || phis::run(g));
         out.push_str(&format!("phis: {n} parameters removed; "));
     }
-    if enabled("licm") {
-        let n = licm::run(g);
-        out.push_str(&format!("licm: {n} checks hoisted; "));
-    }
-    if enabled("facts") {
-        let s = facts::run(g);
-        out.push_str(&format!(
-            "facts: {} shape checks removed, {} loads forwarded",
-            s.checks, s.loads
-        ));
+    // A second round of LICM and facts when the first hoisted something:
+    // the checks of values loaded in the preheader (a hoisted field load's
+    // own fields) become invariant once the facts pass forwarded them.
+    for round in 0..2 {
+        let mut hoisted = 0;
+        if enabled("licm") {
+            hoisted = timed(3, || licm::run(g));
+            out.push_str(&format!("licm: {hoisted} checks and loads hoisted; "));
+        }
+        if enabled("facts") {
+            let s = timed(4, || facts::run(g));
+            out.push_str(&format!(
+                "facts: {} shape checks removed, {} loads forwarded; ",
+                s.checks, s.loads
+            ));
+        }
+        if hoisted == 0 || round == 1 {
+            break;
+        }
     }
     out
 }
