@@ -7,8 +7,9 @@
 //!    to the loop's preheader (§5.6);
 //! 3. [`facts`]: redundant shape checks are removed and field loads
 //!    forwarded (§5.1, §5.2);
-//! 4. LICM and facts once more if LICM hoisted something (the checks and
-//!    fields of a hoisted load's value);
+//! 4. LICM and facts again (at most three rounds) while LICM hoists
+//!    something (the checks, fields and Number checks of a hoisted load's
+//!    value);
 //! 5. [`roots`] (by `ir::translate`, after these): extra root slots for
 //!    values live across safepoints in no slot (§6.2).
 //!
@@ -52,7 +53,7 @@ pub(crate) fn run(g: &mut Graph) -> String {
     // A second round of LICM and facts when the first hoisted something:
     // the checks of values loaded in the preheader (a hoisted field load's
     // own fields) become invariant once the facts pass forwarded them.
-    for round in 0..2 {
+    for round in 0..3 {
         let mut hoisted = 0;
         if enabled("licm") {
             hoisted = timed(3, || licm::run(g));
@@ -65,7 +66,7 @@ pub(crate) fn run(g: &mut Graph) -> String {
                 s.checks, s.loads
             ));
         }
-        if hoisted == 0 || round == 1 {
+        if hoisted == 0 || round == 2 {
             break;
         }
     }

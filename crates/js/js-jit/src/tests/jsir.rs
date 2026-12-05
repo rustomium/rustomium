@@ -415,3 +415,19 @@ fn stable_prototype_shapes_and_lazy_invalidation() {
     );
     assert!(r.starts_with("string 1130,"), "{r}");
 }
+
+#[test]
+fn number_checks_hoisted_out_of_loops() {
+    // The Number check of a value the loop does not change runs once, in
+    // the preheader: a field hoisted with its check, a parameter, one under
+    // a branch; then the value is not a Number (the hoisted check fails,
+    // the next compilation keeps the check in the loop), and a loop that
+    // never runs its body with a non-Number.
+    check_jsir(
+        "function P(v) { this.v = v; } \
+         function u(o, x, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.v * i; if (i > 2) s -= x; } return s; } \
+         var out = []; for (var r = 0; r < 30; r++) out.push(u(new P(r), 0.5, 10)); \
+         out.push(u(new P('a'), 1, 4), u(new P(2), 'b', 6), u(new P(3), {}, 2), u(new P(1), 1, 5)); \
+         for (var r = 0; r < 10; r++) out.push(u(new P(r), r, 7)); out.push(u(new P(null), 'z', 0)); out.join()",
+    );
+}

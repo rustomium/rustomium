@@ -206,5 +206,72 @@ pub(crate) fn run(g: &mut Graph) -> usize {
             }
         }
     }
-    hoisted
+    hoisted + hoist_unboxes(g, &bodies, &dom)
+}
+
+/// Number checks ([`Op::CheckedUnboxNumber`]) in a loop of a value defined
+/// outside it are moved to the preheader (when the preheader dominates
+/// them and no hoisted check of the instruction failed before), with the
+/// hoisted checks' state. Returns how many were moved.
+fn hoist_unboxes(g: &mut Graph, bodies: &[Vec<bool>], dom: &[super::super::verify::Bits]) -> usize {
+    let mut moved: Vec<(ValueId, ValueId)> = Vec::new();
+    for (li, body) in bodies.iter().enumerate() {
+        let l = g.loops[li].clone();
+        let mut cands: Vec<(ValueId, ValueId, u32)> = Vec::new();
+        for (bi, b) in g.blocks.iter().enumerate() {
+            if !body[bi] || !dom[bi].has(l.pre.index()) {
+                continue;
+            }
+            for &v in &b.insts {
+                let d = g.inst(v);
+                if d.op != Op::CheckedUnboxNumber
+                    || moved.iter().any(|&(m, _)| m == v)
+                    || g.no_hoist.get(d.pc as usize).copied().unwrap_or(true)
+                {
+                    continue;
+                }
+                let x = d.args[0];
+                if body[g.inst(x).block.index()] || matches!(g.inst(x).op, Op::ConstWord(_)) {
+                    continue;
+                }
+                cands.push((v, x, d.pc));
+            }
+        }
+        // One check per value.
+        let mut done: Vec<(ValueId, ValueId)> = Vec::new();
+        for (v, x, pc) in cands {
+            if let Some(&(_, c)) = done.iter().find(|&&(y, _)| y == x) {
+                moved.push((v, c));
+                continue;
+            }
+            let st = g.add_state(FrameState {
+                pc: l.pc,
+                mode: Mode::Before,
+                reason: REASON_HOISTED | pc,
+                acc: None,
+                regs: l.state_regs.clone(),
+                inlined: None,
+            });
+            let c = g.push(
+                l.pre,
+                Op::CheckedUnboxNumber,
+                vec![x],
+                Rep::Float64,
+                Type::NUMBER,
+                Some(st),
+                l.pc,
+            );
+            done.push((x, c));
+            moved.push((v, c));
+        }
+    }
+    if moved.is_empty() {
+        return 0;
+    }
+    for b in g.blocks.iter_mut() {
+        b.insts.retain(|v| !moved.iter().any(|&(m, _)| m == *v));
+    }
+    let map: std::collections::HashMap<ValueId, ValueId> = moved.iter().copied().collect();
+    g.substitute(&|v| map.get(&v).copied().unwrap_or(v));
+    moved.len()
 }
