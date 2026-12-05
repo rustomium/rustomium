@@ -7,6 +7,18 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- A built-in PDF viewer (FEA-010): `application/pdf` responses (and `.pdf`
+  files) open in the tab instead of downloading, unless the server sends
+  them as attachments. PDFs are parsed and rasterized in the sandboxed
+  renderer process with [hayro](https://github.com/LaurenzV/hayro) 0.9
+  (pure Rust; embedded Type 1/CFF/TrueType/Type 3 fonts, the 14 standard
+  fonts, CJK CMaps, JPEG/JPEG 2000/JBIG2/CCITT images): pages near the
+  viewport are rendered at the device scale as they scroll into view.
+  A toolbar under the address bar shows the title, the page (type a number
+  to jump), zoom out/in, fit to width and a download button; find in page,
+  text selection and copy work through an invisible text layer.
+  Password-protected, damaged and oversized (over 256 MB) files show an
+  error page.
 - SVG filters: the `filter` property with `<filter>` elements (filter
   region and primitive subregions, `filterUnits`/`primitiveUnits`,
   `in`/`in2`/`result`, `SourceGraphic`/`SourceAlpha`, linearRGB and sRGB
