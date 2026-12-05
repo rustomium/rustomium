@@ -547,6 +547,30 @@ pub(crate) fn stats_line(line: &str) {
 /// `opt`), bytecode instructions, microseconds, machine code bytes (0:
 /// failed), Cranelift IR instructions of the translation (0: not
 /// recorded) and the function's name, tab-separated.
+/// A deopt reason as text for `OXJS_JIT_STATS`: `entry`, `inline:<insn>`,
+/// `hoisted:<insn>` or the variant of the instruction at its pc.
+fn deopt_kind(code: &CodeBlock, r: u32) -> String {
+    use opt::{REASON_ENTRY, REASON_HOISTED, REASON_INLINE};
+    if r & REASON_ENTRY != 0 {
+        return "entry".into();
+    }
+    let pc = (r & 0xff_ffff) as usize;
+    let name = code.insns.get(pc).map_or_else(
+        || "?".to_string(),
+        |i| {
+            let d = format!("{i:?}");
+            d.split([' ', '{', '(']).next().unwrap_or("?").to_string()
+        },
+    );
+    if r & REASON_INLINE != 0 {
+        format!("inline:{name}")
+    } else if r & REASON_HOISTED != 0 {
+        format!("hoisted:{name}")
+    } else {
+        name
+    }
+}
+
 fn stats_compiled(
     tier: &str,
     insns: usize,
@@ -1372,11 +1396,16 @@ impl Inner {
             });
             if stats_enabled() {
                 stats_line(&format!(
-                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?})",
+                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?}, kinds [{}])",
                     code.insns.len(),
                     weights,
                     ninline,
-                    analysis_start.elapsed().as_secs_f64() * 1e3
+                    analysis_start.elapsed().as_secs_f64() * 1e3,
+                    failed
+                        .iter()
+                        .map(|&r| deopt_kind(code, r))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 ));
             }
             if worker::submit(job).is_ok() {

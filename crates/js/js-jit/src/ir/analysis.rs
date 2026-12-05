@@ -1022,6 +1022,17 @@ pub(crate) fn in_loop(code: &Source) -> Vec<bool> {
     l
 }
 
+/// Whether a failed named site also turns off the sites on the same object
+/// register (`OXJS_IR_NAMED_SIBLINGS=0`: not) and the polymorphic sites
+/// (`OXJS_IR_NAMED_POLY=0`: not).
+fn named_related() -> (bool, bool) {
+    static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = |k: &str| std::env::var(k).map_or(true, |v| v.trim() != "0");
+        (on("OXJS_IR_NAMED_SIBLINGS"), on("OXJS_IR_NAMED_POLY"))
+    })
+}
+
 /// Whether a failed named site turns off the field operations of the
 /// sites that saw its shapes (`OXJS_IR_NAMED_GROUPS=0`: only its own).
 fn named_groups() -> bool {
@@ -1281,19 +1292,29 @@ pub(crate) fn analyze(
         // churning (constructors created again, prototypes replaced), so
         // the other sites that saw them would fail next, one
         // recompilation each.
+        // Also (design-jsir.md §14.21) the sites on the same object
+        // register as a failed one (the object whose shape was not the
+        // expected one is read there too) and the sites that are already
+        // polymorphic (2-4 shapes): a function whose named sites failed
+        // sees more shapes than its sites have recorded.
         let mut bad: Vec<u32> = Vec::new();
+        let mut objs: Vec<u32> = Vec::new();
         for (pc, insn) in insns.iter().enumerate() {
-            if let Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. } = *insn
+            if let Insn::GetNamed { obj, ic, .. } | Insn::SetNamed { obj, ic, .. } = *insn
                 && failed_pc[pc]
             {
                 bad.extend(code.site_shapes(ic));
+                objs.push(obj);
             }
         }
+        let (siblings, poly) = named_related();
         if !bad.is_empty() {
             for (pc, insn) in insns.iter().enumerate() {
-                if let Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. } = *insn
+                if let Insn::GetNamed { obj, ic, .. } | Insn::SetNamed { obj, ic, .. } = *insn
                     && !failed_pc[pc]
-                    && code.site_shapes(ic).iter().any(|s| bad.contains(s))
+                    && (code.site_shapes(ic).iter().any(|s| bad.contains(s))
+                        || (siblings && objs.contains(&obj))
+                        || (poly && code.own_data_cases(ic).len() > 1))
                 {
                     failed_pc[pc] = true;
                 }
