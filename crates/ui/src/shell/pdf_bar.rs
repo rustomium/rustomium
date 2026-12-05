@@ -47,6 +47,8 @@ pub enum PdfAction {
 /// Widgets and state of the PDF toolbar.
 pub(super) struct PdfBar {
     pub(super) row: WidgetId,
+    /// The line under the row.
+    divider: WidgetId,
     pub(super) title: WidgetId,
     pub(super) page: WidgetId,
     pub(super) count: WidgetId,
@@ -110,11 +112,21 @@ impl PdfBar {
         let zoom_in = ui.add(row, Button::new(Icon::Plus), small);
         let fit = ui.add(row, Button::new(Icon::FitWidth), small);
         let download = ui.add(row, Button::new(Icon::Download), small);
-        if let Some(st) = ui.style_mut(row) {
-            st.visible = false;
+        let divider = ui.add(
+            root,
+            Panel::filled(|t| t.palette.divider),
+            Style::default()
+                .width(Length::Flex(1.0))
+                .height(Length::Fixed(1.0)),
+        );
+        for id in [row, divider] {
+            if let Some(st) = ui.style_mut(id) {
+                st.visible = false;
+            }
         }
         PdfBar {
             row,
+            divider,
             title,
             page,
             count,
@@ -192,11 +204,13 @@ impl BrowserShell {
         let state = active.and_then(|id| self.pdf.states.get(&id).cloned());
         let shown = state.as_ref().and(active);
         let visible = state.is_some() && !self.panel;
-        if let Some(st) = self.ui.style_mut(self.pdf.row)
-            && st.visible != visible
-        {
-            st.visible = visible;
-            self.ui.invalidate();
+        for id in [self.pdf.row, self.pdf.divider] {
+            if let Some(st) = self.ui.style_mut(id)
+                && st.visible != visible
+            {
+                st.visible = visible;
+                self.ui.invalidate();
+            }
         }
         self.pdf.shown = shown;
         let Some(s) = state else { return };
