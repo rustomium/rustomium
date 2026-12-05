@@ -296,10 +296,43 @@ fn id_matches(e: &ElementData, id: &str, quirks: bool) -> bool {
 }
 
 fn class_matches(e: &ElementData, class: &str, quirks: bool) -> bool {
-    e.attribute_ns(None, "class").is_some_and(|v| {
-        v.split(is_ascii_ws)
-            .any(|c| !c.is_empty() && eq_case(c, class, quirks))
-    })
+    e.attribute_ns(None, "class")
+        .is_some_and(|v| class_list_contains(v.as_bytes(), class.as_bytes(), quirks))
+}
+
+/// Whether the whitespace-separated list `list` has the token `want`
+/// (ASCII case-insensitively in quirks mode). Bytes, not characters: the
+/// separators are ASCII, and a token of the same length that equals `want`
+/// is `want` (no UTF-8 decoding, which `str::split` with a `char` predicate
+/// did for every byte of every `class` attribute matched).
+fn class_list_contains(list: &[u8], want: &[u8], insensitive: bool) -> bool {
+    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\x0C' | b'\r');
+    let n = want.len();
+    if n == 0 || list.len() < n {
+        return false;
+    }
+    let mut i = 0;
+    while i < list.len() {
+        if is_ws(list[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < list.len() && !is_ws(list[i]) {
+            i += 1;
+        }
+        let token = &list[start..i];
+        if token.len() == n
+            && if insensitive {
+                token.eq_ignore_ascii_case(want)
+            } else {
+                token == want
+            }
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn local_name_matches(e: &ElementData, name: &str, lower: &str) -> bool {
@@ -1328,4 +1361,29 @@ pub fn ancestor_hashes(selector: &Selector) -> Vec<u32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod class_list_tests {
+    use super::class_list_contains;
+
+    #[test]
+    fn tokens_of_a_class_list() {
+        let has = |list: &str, want: &str, quirks| {
+            class_list_contains(list.as_bytes(), want.as_bytes(), quirks)
+        };
+        assert!(has("a", "a", false));
+        assert!(has("  b\ta\n", "a", false));
+        assert!(has("x\x0Cy\rz", "y", false));
+        assert!(!has("ab", "a", false));
+        assert!(!has("ba b", "a", false));
+        assert!(!has("", "a", false));
+        assert!(!has("a", "", false));
+        assert!(!has("A", "a", false));
+        assert!(has("A", "a", true));
+        assert!(has("é x", "é", false));
+        // (Non-ASCII whitespace separates nothing.)
+        assert!(!has("a\u{a0}b", "a", false));
+        assert!(!has("É", "é", true));
+    }
 }
