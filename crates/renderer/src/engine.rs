@@ -187,6 +187,9 @@ pub(crate) struct Engine {
     pub(crate) css_images: HashMap<Arc<str>, Image>,
     /// CSS image URLs used by the last layout.
     pub(crate) wanted_css_images: Vec<Arc<str>>,
+    /// The `<image>` hrefs of inline SVG last found (see
+    /// [`crate::svg::image_hrefs_cached`]).
+    pub(crate) svg_image_hrefs: crate::svg::SvgImageHrefs,
     /// `:hover` / `:active` state (see [`crate::element_state`]).
     pub(crate) element_state: ElementState,
     /// The URLs this page's frames navigated to: the links `:visited`
@@ -494,6 +497,7 @@ impl Engine {
             unclean_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),
+            svg_image_hrefs: Default::default(),
             element_state: ElementState::default(),
             visited_links: std::collections::HashSet::new(),
             forms: crate::forms::UiState::default(),
@@ -1097,7 +1101,7 @@ impl Engine {
             self.wanted_css_images = rustomium_paint::css_image_urls(&tree);
             // `<image>` elements of inline SVG load like CSS images.
             self.wanted_css_images
-                .extend(crate::svg::image_hrefs(dom, document));
+                .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
             self.layout = Some(tree);
             self.reset_metrics();
         } else if let Some(k) = &mut self.key {
@@ -1193,14 +1197,14 @@ impl Engine {
             {
                 self.wanted_css_images = rustomium_paint::css_image_urls(tree);
                 self.wanted_css_images
-                    .extend(crate::svg::image_hrefs(dom, document));
+                    .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
             }
         }
         if crate::layout_reuse::svg_images_may_change(dom, prev.dom_version) {
             let tree = self.layout.as_ref().expect("checked");
             self.wanted_css_images = rustomium_paint::css_image_urls(tree);
             self.wanted_css_images
-                .extend(crate::svg::image_hrefs(dom, document));
+                .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
         }
         for (n, pseudo, style) in diff.equal {
             styles.set_style(n, pseudo, style);

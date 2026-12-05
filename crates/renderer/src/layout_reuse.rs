@@ -548,7 +548,17 @@ pub(crate) fn adopt_equal_values(
     old: &ComputedStyles,
     new: &mut ComputedStyles,
 ) {
-    let nodes: Box<dyn Iterator<Item = NodeId>> = if dom.has_shadow_roots() {
+    // After an incremental restyle, only the elements it restyled can
+    // differ by pointer (the others kept `old`'s values).
+    let restyled = old.styles_epoch().and_then(|e| new.changed_since(e));
+    let nodes: Box<dyn Iterator<Item = NodeId>> = if let Some(mut list) = restyled {
+        list.sort_unstable_by_key(|n| (n.index(), n.generation()));
+        list.dedup();
+        Box::new(
+            list.into_iter()
+                .filter(move |&n| dom.contains(n) && dom.node_document(n) == document),
+        )
+    } else if dom.has_shadow_roots() {
         Box::new(dom.shadow_including_descendants(document).into_iter())
     } else {
         Box::new(dom.descendants(document))

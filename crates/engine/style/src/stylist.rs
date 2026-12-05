@@ -214,6 +214,29 @@ impl ComputedStyles {
         to
     }
 
+    /// The elements whose styles were set or removed since these styles
+    /// had identity `epoch` (see [`ComputedStyles::seal`]), changes not
+    /// sealed yet included (elements may repeat); `None` when the journal
+    /// does not reach back to it.
+    pub fn changed_since(&self, epoch: u64) -> Option<Vec<NodeId>> {
+        if epoch == 0 || self.touched_overflow {
+            return None;
+        }
+        let mut out = self.touched.clone();
+        if self.epoch == epoch {
+            return Some(out);
+        }
+        let mut at = self.steps.as_deref();
+        while let Some(step) = at {
+            out.extend_from_slice(step.touched.as_deref()?);
+            if step.from == epoch {
+                return Some(out);
+            }
+            at = step.prev.as_deref();
+        }
+        None
+    }
+
     /// Estimated heap bytes of the journal of restyled elements (see
     /// [`ComputedStyles::seal`]; a diagnostic).
     pub fn journal_bytes(&self) -> usize {

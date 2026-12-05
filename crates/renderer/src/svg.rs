@@ -402,6 +402,31 @@ pub(crate) fn image_hrefs(dom: &Dom, document: NodeId) -> Vec<Arc<str>> {
     out
 }
 
+/// The last [`image_hrefs`] of a document: (document, DOM version, hrefs).
+pub(crate) type SvgImageHrefs = Option<(NodeId, u64, Vec<Arc<str>>)>;
+
+/// [`image_hrefs`], kept in `cache` while the DOM changes since cannot
+/// change them ([`crate::layout_reuse::svg_images_may_change`]): every
+/// layout asks, and a walk of the whole document after each small forced
+/// layout added up.
+pub(crate) fn image_hrefs_cached(
+    cache: &mut SvgImageHrefs,
+    dom: &Dom,
+    document: NodeId,
+) -> Vec<Arc<str>> {
+    if let Some((d, version, hrefs)) = cache.as_mut()
+        && *d == document
+        && !crate::layout_reuse::svg_images_may_change(dom, *version)
+    {
+        // (Checked up to now: the next check reads the newer changes only.)
+        *version = dom.version();
+        return hrefs.clone();
+    }
+    let hrefs = image_hrefs(dom, document);
+    *cache = Some((document, dom.version(), hrefs.clone()));
+    hrefs
+}
+
 /// The paint-time image provider: wraps the engine's raster images and
 /// adds vector content for inline `<svg>` and SVG images.
 pub(crate) struct Provider<'a> {
