@@ -9,6 +9,7 @@ pub mod gc;
 pub mod install;
 pub mod legacy;
 pub mod reflect;
+pub mod stats;
 pub mod wrap;
 
 pub use oxide_js::vm::object::ObjectKind;

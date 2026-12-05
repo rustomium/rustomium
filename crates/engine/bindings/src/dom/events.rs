@@ -829,6 +829,7 @@ pub fn set_composed(vm: &mut Vm, e: ObjRef) {
 
 /// The "dispatch" algorithm. Returns false if the event was canceled.
 pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
+    crate::rt::stats::hit("event:dispatch");
     vm.root(&Value::Object(target));
     vm.root(&Value::Object(event));
     let type_ = match event_data_mut(vm, event) {
@@ -984,6 +985,7 @@ pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
 }
 
 fn invoke(vm: &mut Vm, item: ObjRef, event: ObjRef, phase: u16, capturing: bool) -> JsResult<()> {
+    crate::rt::stats::hit("event:invoke");
     let stopped = event_data(vm, event).is_none_or(|d| d.stop_propagation);
     if stopped {
         return Ok(());

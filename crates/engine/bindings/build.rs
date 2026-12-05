@@ -242,6 +242,25 @@ fn code_images(src: &Path, out_dir: &Path) {
     std::fs::write(&out, table).unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
 }
 
+/// Makes every generated binding function count its calls
+/// (`rt::stats`, `RUSTOMIUM_DOM_STATS`): a `hit` after each opening line
+/// `fn name(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {`.
+fn count_calls(code: &str) -> String {
+    const SIG: &str = "(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {";
+    let mut out = String::with_capacity(code.len() + code.len() / 8);
+    for line in code.lines() {
+        out.push_str(line);
+        out.push('\n');
+        if let Some(rest) = line.strip_prefix("fn ")
+            && let Some(name) = rest.strip_suffix(SIG)
+            && !name.ends_with("__ce")
+        {
+            out.push_str(&format!("    crate::rt::stats::hit(\"{name}\");\n"));
+        }
+    }
+    out
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let idl_dir = manifest.join("../../../resources/webidl");
@@ -274,8 +293,9 @@ fn main() {
         rt: "crate::rt".into(),
         event_root: Some("Event".into()),
     };
-    let mut code = rustomium_webidl_codegen::generate(&sources, &config)
+    let code = rustomium_webidl_codegen::generate(&sources, &config)
         .unwrap_or_else(|e| panic!("WebIDL code generation failed: {e}"));
+    let mut code = count_calls(&code);
     let implemented = implemented_traits(&manifest.join("src"));
     let generated: Vec<String> = code
         .lines()

@@ -45,9 +45,11 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
             .host_data(o)
             .is_some_and(|h| external_of(h) == Some(id.to_bits()))
         {
+            super::stats::hit("wrap:hit");
             return o;
         }
     }
+    super::stats::hit("wrap:new");
     // Wrappers live in the realm of the node document's window.
     let doc = env.dom.borrow().node_document(id);
     let saved = vm.realm;
@@ -122,6 +124,7 @@ pub fn cached(
             c
         }
     };
+    super::stats::hit("wrap:cached");
     let k = PropertyKey::from_static(key);
     if let Some(v) = vm.ordinary_get_own(cache, &k).and_then(|d| d.value) {
         return Ok(v);
