@@ -2455,6 +2455,7 @@ impl Stylist {
             previous: options.previous,
             containers: Vec::new(),
             matched_primary: Default::default(),
+            block_keys: Vec::new(),
             no_blocks: Arc::from([]),
             last_matched: None,
             reuse_matched: false,
@@ -4659,6 +4660,7 @@ impl Stylist {
             previous: Some(previous),
             containers: Vec::new(),
             matched_primary: Default::default(),
+            block_keys: Vec::new(),
             no_blocks: Arc::from([]),
             last_matched: None,
             // (With other rule maps too: the elements that match changed
@@ -5197,8 +5199,10 @@ const STYLE_ATTRIBUTE_IMPORTANT: CascadeKey = CascadeKey {
 /// Matched blocks by address, importance and priority.
 type BlockKeys = Vec<(usize, bool, CascadeKey)>;
 
-/// Sharing key: parent style, root flag, custom properties and matched blocks.
-type ShareKey = (usize, usize, bool, usize, BlockKeys);
+/// Sharing key: parent style, container, root flag, custom properties and
+/// matched blocks (the address of their list interned in
+/// `Resolver::matched_primary`, which keeps it alive while the key is used).
+type ShareKey = (usize, usize, bool, usize, usize);
 
 /// A declaration block an element matched, kept with its styles.
 #[derive(Debug, Clone)]
@@ -5472,6 +5476,8 @@ struct Resolver<'a, 'd> {
     containers: Vec<crate::container::ContainerInfo>,
     /// The blocks elements matched, interned by their addresses and keys.
     matched_primary: crate::fxhash::FxHashMap<BlockKeys, Arc<[OwnedBlock]>>,
+    /// (Scratch space for an element's [`BlockKeys`].)
+    block_keys: BlockKeys,
     /// No blocks.
     no_blocks: Arc<[OwnedBlock]>,
     /// What the last [`Resolver::style_element`] matched.
@@ -6957,7 +6963,37 @@ impl<'a> Resolver<'a, '_> {
         // (The style sharing key: none for an element styled from what it
         // matched before with its own CSSOM block, which no other element
         // has.)
-        let key: Option<ShareKey> = (reuse.is_none() || !own_block).then(|| {
+        let shareable = reuse.is_none() || !own_block;
+        // What it matched, interned (siblings often match the same): one
+        // hash of the block list, which then stands for it in the key.
+        let primary_matched = if shareable {
+            let mut keys = std::mem::take(&mut self.block_keys);
+            keys.clear();
+            keys.extend(
+                blocks
+                    .iter()
+                    .map(|b| (Arc::as_ptr(b.block) as usize, b.important, b.key)),
+            );
+            let p = match self.matched_primary.get(keys.as_slice()) {
+                Some(p) => p.clone(),
+                None => {
+                    let p: Arc<[OwnedBlock]> = match &reuse {
+                        Some(m) => m.primary.clone(),
+                        None => blocks.iter().map(OwnedBlock::of).collect(),
+                    };
+                    self.matched_primary.insert(keys.clone(), p.clone());
+                    p
+                }
+            };
+            self.block_keys = keys;
+            p
+        } else {
+            match &reuse {
+                Some(m) => m.primary.clone(),
+                None => unreachable!("a key without blocks to reuse"),
+            }
+        };
+        let key: Option<ShareKey> = shareable.then(|| {
             (
                 Arc::as_ptr(parent) as usize,
                 self.containers
@@ -6965,25 +7001,9 @@ impl<'a> Resolver<'a, '_> {
                     .map_or(0, |c| c.element.index() as usize + 1),
                 is_root,
                 Arc::as_ptr(parent_custom) as *const () as usize,
-                blocks
-                    .iter()
-                    .map(|b| (Arc::as_ptr(b.block) as usize, b.important, b.key))
-                    .collect(),
+                Arc::as_ptr(&primary_matched) as *const () as usize,
             )
         });
-        // What it matched, interned (siblings often match the same).
-        let primary_matched = match (&reuse, &key) {
-            (Some(m), _) => m.primary.clone(),
-            (None, Some(key)) => match self.matched_primary.get(&key.4) {
-                Some(p) => p.clone(),
-                None => {
-                    let p: Arc<[OwnedBlock]> = blocks.iter().map(OwnedBlock::of).collect();
-                    self.matched_primary.insert(key.4.clone(), p.clone());
-                    p
-                }
-            },
-            (None, None) => unreachable!("a key without blocks to reuse"),
-        };
         let inputs = ComputeInputs {
             parent,
             parent_custom,
