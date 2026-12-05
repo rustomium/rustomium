@@ -227,10 +227,11 @@ struct Shape {
     /// Slot words objects of this shape have: one per data property, two
     /// per accessor (see [`PropertyMap`]).
     nslots: u32,
+    /// The transitions after the first.
     transitions: HashMap<(PropertyKey, u8), ShapeId>,
-    /// The first transition made from this shape (most shapes have one),
-    /// found by key identity without hashing the key (see
-    /// [`Shapes::cached_transition`]).
+    /// The first transition made from this shape (most shapes have only
+    /// it), found by key identity without hashing the key (see
+    /// [`Shapes::cached_transition`]); not in `transitions`.
     first: Option<(PropertyKey, u8, ShapeId)>,
     /// The enumerable string keys, in order, as values (see
     /// [`Shapes::enum_keys`]), made on first use.
@@ -506,11 +507,21 @@ impl Shapes {
         {
             return Some(*to);
         }
+        // The first transition is not in the table (most shapes have no
+        // other): compared by content when the identity test missed.
+        let first = || match &sh.first {
+            Some((k, fa, to)) if *fa == a && k == key => Some(*to),
+            _ => None,
+        };
         if sh.transitions.is_empty() {
-            return None;
+            return first();
         }
         let PropertyKey::String(s) = key else {
-            return sh.transitions.get(&(key.clone(), a)).copied();
+            return sh
+                .transitions
+                .get(&(key.clone(), a))
+                .copied()
+                .or_else(first);
         };
         // Shapes with several transitions (the root shape, shapes of
         // records built in different orders): a direct-mapped cache by
@@ -525,7 +536,11 @@ impl Shapes {
         {
             return Some(*to);
         }
-        let to = sh.transitions.get(&(key.clone(), a)).copied()?;
+        let to = sh
+            .transitions
+            .get(&(key.clone(), a))
+            .copied()
+            .or_else(first)?;
         if let Ok(mut c) = self.tcache.try_borrow_mut() {
             c[h] = Some((from, s.clone(), a, to));
         }
@@ -548,8 +563,9 @@ impl Shapes {
             let base = &mut self.shapes[from as usize];
             if base.first.is_none() {
                 base.first = Some((key.clone(), a, id));
+            } else {
+                base.transitions.insert((key.clone(), a), id);
             }
-            base.transitions.insert((key.clone(), a), id);
             return id;
         }
         let chain = if self.chains[chain as usize].props.len() == len as usize {
@@ -584,8 +600,9 @@ impl Shapes {
         let base = &mut self.shapes[from as usize];
         if base.first.is_none() {
             base.first = Some((key.clone(), a, id));
+        } else {
+            base.transitions.insert((key.clone(), a), id);
         }
-        base.transitions.insert((key.clone(), a), id);
         id
     }
 
