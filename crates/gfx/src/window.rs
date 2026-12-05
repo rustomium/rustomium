@@ -26,9 +26,9 @@
 //! backend (Vulkan first) to D3D12 only, then to the CPU (until the next
 //! build).
 //!
-//! On D3D12 the FXC shader compiler (`d3dcompiler_47.dll`, part of
-//! Windows) is used unless `WGPU_DX12_COMPILER=dxc` is set: DXC
-//! (`dxcompiler.dll`) is not installed on Windows by default. The Vulkan
+//! On D3D12 the DXC shader compiler shipped next to the executable is used,
+//! or FXC (`d3dcompiler_47.dll`, part of Windows) without it (see
+//! [`crate::dx12_shader_compiler`]). The Vulkan
 //! loader (`vulkan-1.dll`) is optional: without it the Vulkan backend is
 //! simply unavailable.
 
@@ -634,25 +634,35 @@ impl GpuDevice {
         if software && cfg!(windows) {
             backends = wgpu::Backends::DX12;
         }
-        let mut backend_options = wgpu::BackendOptions::from_env_or_default();
-        backend_options.dx12.shader_compiler = dx12_compiler();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            display: None,
-            backends,
-            flags: wgpu::InstanceFlags::from_build_config().with_env(),
-            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-            backend_options,
-        });
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| gpu(&e))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
-            force_fallback_adapter: software,
-            compatible_surface: Some(&surface),
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| gpu(&e))?;
+        let open = |shader_compiler: wgpu::Dx12Compiler| {
+            let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+            backend_options.dx12.shader_compiler = shader_compiler;
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                display: None,
+                backends,
+                flags: wgpu::InstanceFlags::from_build_config().with_env(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                backend_options,
+            });
+            let surface = instance
+                .create_surface(window.clone())
+                .map_err(|e| gpu(&e))?;
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
+                    force_fallback_adapter: software,
+                    compatible_surface: Some(&surface),
+                    apply_limit_buckets: false,
+                }))
+                .map_err(|e| gpu(&e))?;
+            Ok::<_, GfxError>((instance, surface, adapter))
+        };
+        // wgpu leaves D3D12 out when the bundled DXC does not load.
+        let compiler = crate::dx12_shader_compiler(backends);
+        let (instance, surface, adapter) = match open(compiler.clone()) {
+            Err(_) if crate::dx12_fxc_fallback(&compiler) => open(wgpu::Dx12Compiler::Fxc)?,
+            r => r?,
+        };
         let info = adapter.get_info();
         if !software && info.device_type == wgpu::DeviceType::Cpu {
             return Err(GfxError::Gpu(format!(
@@ -715,8 +725,15 @@ impl GpuDevice {
                 }
             }));
         }
+        // Compiling Vello's shaders dominates device setup (on D3D12 several
+        // times longer with FXC than with DXC): logged to compare.
+        let start = std::time::Instant::now();
         let renderer =
             new_vello_renderer(&device).map_err(|e| GfxError::Gpu(format!("{info}: {e}")))?;
+        eprintln!(
+            "rustomium: Vello pipelines created in {} ms",
+            start.elapsed().as_millis()
+        );
         if lost.load(Ordering::Acquire) {
             return Err(GfxError::Gpu(format!("{info}: device failed during setup")));
         }
@@ -936,16 +953,6 @@ impl GpuSurface {
         dev.queue.submit([encoder.finish()]);
         dev.queue.present(surface_texture);
         Ok(())
-    }
-}
-
-/// The D3D12 shader compiler: FXC (always present on Windows) unless the
-/// environment asks for dynamic DXC. Static DXC is not compiled in (wgpu
-/// would panic) and "auto" would search `PATH` for a `dxcompiler.dll`.
-fn dx12_compiler() -> wgpu::Dx12Compiler {
-    match wgpu::Dx12Compiler::from_env() {
-        Some(c @ wgpu::Dx12Compiler::DynamicDxc { .. }) => c,
-        _ => wgpu::Dx12Compiler::Fxc,
     }
 }
 

@@ -41,28 +41,33 @@ impl Gpu {
     /// software fallback adapter (WARP on Windows, lavapipe elsewhere), as
     /// Chrome falls back to SwiftShader. Returns the adapter's description.
     pub fn headless() -> Result<(Gpu, String), String> {
-        let mut backend_options = wgpu::BackendOptions::from_env_or_default();
-        backend_options.dx12.shader_compiler = match wgpu::Dx12Compiler::from_env() {
-            Some(c @ wgpu::Dx12Compiler::DynamicDxc { .. }) => c,
-            _ => wgpu::Dx12Compiler::Fxc,
+        let backends = wgpu::Backends::from_env().unwrap_or_default();
+        let open = |shader_compiler: wgpu::Dx12Compiler| {
+            let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+            backend_options.dx12.shader_compiler = shader_compiler;
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends,
+                flags: wgpu::InstanceFlags::from_build_config().with_env(),
+                backend_options,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let request = |software: bool| {
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
+                    force_fallback_adapter: software,
+                    compatible_surface: None,
+                    apply_limit_buckets: false,
+                }))
+            };
+            request(false).or_else(|_| request(true))
         };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::from_env().unwrap_or_default(),
-            flags: wgpu::InstanceFlags::from_build_config().with_env(),
-            backend_options,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let request = |software: bool| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
-                force_fallback_adapter: software,
-                compatible_surface: None,
-                apply_limit_buckets: false,
-            }))
-        };
-        let adapter = request(false)
-            .or_else(|_| request(true))
-            .map_err(|e| e.to_string())?;
+        // wgpu leaves D3D12 out when the bundled DXC does not load.
+        let compiler = rustomium_gfx::dx12_shader_compiler(backends);
+        let adapter = match open(compiler.clone()) {
+            Err(_) if rustomium_gfx::dx12_fxc_fallback(&compiler) => open(wgpu::Dx12Compiler::Fxc),
+            r => r,
+        }
+        .map_err(|e| e.to_string())?;
         let info = adapter.get_info();
         let info = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         // The features and limits of the window's device (gfx `window.rs`).

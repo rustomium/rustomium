@@ -14,8 +14,12 @@ mod support;
 /// A device, with the lock that keeps other GPU tests waiting.
 fn gpu() -> Option<(support::GpuLock, Gpu)> {
     let lock = support::gpu_lock();
+    let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+    let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+    backend_options.dx12.shader_compiler = rustomium_gfx::dx12_shader_compiler(backends);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
+        backends,
+        backend_options,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter =

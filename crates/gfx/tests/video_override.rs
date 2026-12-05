@@ -22,11 +22,12 @@ mod support;
 
 fn device() -> Option<(support::GpuLock, wgpu::Device, wgpu::Queue)> {
     let lock = support::gpu_lock();
+    let backends = wgpu::Backends::from_env().unwrap_or_default();
     let mut backend_options = wgpu::BackendOptions::from_env_or_default();
-    backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    backend_options.dx12.shader_compiler = rustomium_gfx::dx12_shader_compiler(backends);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         display: None,
-        backends: wgpu::Backends::from_env().unwrap_or_default(),
+        backends,
         flags: wgpu::InstanceFlags::from_build_config().with_env(),
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         backend_options,

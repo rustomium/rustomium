@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 rustomium-webgl.workspace = true
 rustomium-ipc.workspace = true
+# The D3D12 shader compiler choice (bundled DXC, else FXC) of the window's device.
+rustomium-gfx = { workspace = true, features = ["gpu"] }
 wgpu.workspace = true
 pollster.workspace = true
 
