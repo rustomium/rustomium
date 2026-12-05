@@ -309,3 +309,22 @@ fn prototype_data_loads_and_missing_properties() {
          var d = Object.create(null); d.a = 1; out.push(f(d, 2)); out.join()",
     );
 }
+
+#[test]
+fn one_osr_entry_per_compilation() {
+    // Long loops in one activation (each compilation has one OSR entry:
+    // the loop that asked; other loops get theirs by recompilation), a
+    // nested loop entered from its inner loop, and shape facts from before
+    // a loop that reach it now that it is not an entry.
+    let src = "function P() { this.x = 1; this.y = 2; } \
+         function f(p, n) { var s = 0; for (var i = 0; i < n; i++) s += p.x; for (var j = 0; j < n; j++) s += p.y * j; \
+           for (var k = 0; k < 30; k++) for (var m = 0; m < n; m++) s = (s + p.x * m) % 1000003; return s; } \
+         function g(p, n) { var s = p.x; for (var i = 0; i < n; i++) s += p.x + p.y; return s; } \
+         var p = new P(), out = [f(p, 3000), f(p, 5)]; for (var r = 0; r < 40; r++) out.push(g(p, 20)); \
+         out.push(g({y: 1, x: 2}, 3), f({x: 0.5, y: 'a'}, 4)); out.join()";
+    check_jsir(src);
+    let (mut vm, jit) = vm(3, 50);
+    let expected = eval(&mut new_vm(), src);
+    assert_eq!(eval(&mut vm, src), expected);
+    assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing");
+}

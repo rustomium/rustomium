@@ -18,6 +18,7 @@
 //!   synchronously;
 //! * `OXJS_IR_PASSES=<list>`: only these passes after building
 //!   ([`passes`]);
+//! * `OXJS_IR_OSR=all`: every loop header an entry ([`all_osr_entries`]);
 //! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`: see [`tagged_phis`],
 //!   [`phi_reps`];
 //! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
@@ -117,6 +118,16 @@ pub(crate) fn translate(
         }
     }
     Ok(g.size())
+}
+
+/// `OXJS_IR_OSR=all`: every loop header is an entry of the compiled code
+/// (stage (a)); by default only the loop whose back-edge asked for the
+/// compilation is (design-jsir.md §7.3).
+pub(crate) fn all_osr_entries() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("OXJS_IR_OSR").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+    })
 }
 
 /// Whether tagged registers are SSA values across joins

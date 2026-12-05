@@ -586,6 +586,11 @@ pub(crate) struct Plan {
     pub(crate) entry_failed: Vec<bool>,
     /// Instructions whose hoisted checks failed (see [`REASON_HOISTED`]).
     pub(crate) no_hoist: Vec<bool>,
+    /// The entry points the compiled code has (a subset of `entry`: pc 0,
+    /// the handler targets and at most one loop header, the OSR entry of
+    /// design-jsir.md §7.3); set by the caller of [`analyze`] (all of
+    /// `entry` until then).
+    pub(crate) code_entry: Vec<bool>,
     /// Unboxed registers read by each instruction (to flush before a
     /// generic instruction).
     pub(crate) reads: Vec<Vec<u32>>,
@@ -1366,6 +1371,7 @@ pub(crate) fn analyze(
             }
         }
     }
+    let code_entry = entry.clone();
     Some(Plan {
         rep,
         ty,
@@ -1377,6 +1383,7 @@ pub(crate) fn analyze(
         mustdef,
         live,
         no_hoist,
+        code_entry,
         entry_failed: (0..nr as u32)
             .map(|r| {
                 failed

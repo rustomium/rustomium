@@ -294,7 +294,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
 
     // ------------------------------------------- loop and handler entries
     for pc in 1..n {
-        if !plan.entry[pc] {
+        if !plan.code_entry[pc] {
             continue;
         }
         let Some(target) = b.pre_at[pc].or(b.block_at[pc]) else {

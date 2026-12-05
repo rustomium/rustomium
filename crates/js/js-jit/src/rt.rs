@@ -871,6 +871,11 @@ pub(crate) struct OptSlot {
     pub(crate) failed: std::cell::RefCell<Vec<u32>>,
     /// The optimized code's entry points by pc.
     pub(crate) entries: std::cell::RefCell<Vec<bool>>,
+    /// A loop header (pc + 1; 0: none) at which baseline code found the
+    /// installed code without an entry once (see `Jit::tier_up`).
+    pub(crate) osr_miss: std::cell::Cell<u32>,
+    /// Recompilations for another OSR entry so far.
+    pub(crate) osr_recompiles: std::cell::Cell<u32>,
 }
 
 pub(crate) const OPT_IDLE: u8 = 0;
@@ -894,6 +899,8 @@ impl OptSlot {
             retry: i64::from(threshold).max(1) * 2,
             failed: std::cell::RefCell::new(Vec::new()),
             entries: std::cell::RefCell::new(Vec::new()),
+            osr_miss: std::cell::Cell::new(0),
+            osr_recompiles: std::cell::Cell::new(0),
         }
     }
 

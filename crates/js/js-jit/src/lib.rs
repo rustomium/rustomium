@@ -297,6 +297,10 @@ const OPT_POLL: i64 = 200;
 /// Baseline calls plus loop iterations before a function is optimized.
 pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
 
+/// Recompilations of one function for another OSR entry (see
+/// `Jit::tier_up`).
+const MAX_OSR_RECOMPILES: u32 = 4;
+
 /// Code blocks of at least this many instructions get a baseline
 /// compilation without optimization passes (`OXJS_JIT_LARGE=<n>`, default
 /// [`LARGE_FUNCTION`]).
@@ -609,9 +613,34 @@ impl Jit {
     fn tier_up(&self, slot: &rt::OptSlot, vm: &Vm, pc: u32) -> bool {
         match slot.state.get() {
             rt::OPT_INSTALLED => {
-                let go = slot.entry_at(pc).is_some();
-                slot.counter.set(if go { 1 } else { i64::MAX / 2 });
-                return go;
+                if slot.entry_at(pc).is_some() {
+                    slot.counter.set(1);
+                    return true;
+                }
+                // A loop without an entry in the installed code (it has one
+                // OSR entry): if it is still hot after another threshold,
+                // the code is recompiled with its entry there (the retry
+                // rule of design-jsir.md §2.3, at most `MAX_OSR_RECOMPILES`
+                // times per function).
+                if pc == 0 || slot.osr_recompiles.get() >= MAX_OSR_RECOMPILES {
+                    slot.counter.set(i64::MAX / 2);
+                    return false;
+                }
+                if slot.osr_miss.get() != pc + 1 {
+                    slot.osr_miss.set(pc + 1);
+                    let t = self
+                        .inner
+                        .borrow()
+                        .as_ref()
+                        .and_then(|i| i.opt_threshold)
+                        .unwrap_or(DEFAULT_OPT_THRESHOLD);
+                    slot.counter.set(i64::from(t).max(1));
+                    return false;
+                }
+                slot.osr_miss.set(0);
+                slot.osr_recompiles.set(slot.osr_recompiles.get() + 1);
+                slot.entry.set(std::ptr::null());
+                slot.state.set(rt::OPT_IDLE);
             }
             rt::OPT_DISABLED => {
                 slot.counter.set(i64::MAX / 2);
@@ -633,7 +662,7 @@ impl Jit {
             let mut inner = self.inner.borrow_mut();
             inner
                 .as_mut()
-                .and_then(|i| i.compile_opt(slot, &code, vm))
+                .and_then(|i| i.compile_opt(slot, &code, vm, pc))
                 .is_some()
         });
         if !ok {
@@ -877,7 +906,15 @@ impl Inner {
 
     /// Compiles the optimized code of `slot`'s function from `code` (its
     /// code block) and installs it in the slot.
-    fn compile_opt(&mut self, slot: &rt::OptSlot, code: &CodeBlock, vm: &Vm) -> Option<()> {
+    /// `osr`: the loop header whose back-edge asked (0: the function entry);
+    /// the code gets an OSR entry there only (design-jsir.md §7.3).
+    fn compile_opt(
+        &mut self,
+        slot: &rt::OptSlot,
+        code: &CodeBlock,
+        vm: &Vm,
+        osr: u32,
+    ) -> Option<()> {
         let i = slot.func as usize;
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
@@ -910,11 +947,21 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let Some(plan) = opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)
+        let Some(mut plan) =
+            opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)
         else {
             jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
             return None;
         };
+        if !ir::all_osr_entries() {
+            // pc 0, the handler targets and the loop that asked.
+            for (pc, e) in plan.code_entry.iter_mut().enumerate() {
+                *e = *e
+                    && (pc == 0
+                        || pc == osr as usize
+                        || code.handlers.iter().any(|h| h.target as usize == pc));
+            }
+        }
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
@@ -969,7 +1016,7 @@ impl Inner {
         };
         let ir_dump = ir::dump_requested(&name, code.insns.len());
         if self.background && !dump && !ir_dump {
-            let entries = plan.entry.clone();
+            let entries = plan.code_entry.clone();
             let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
             let job = Box::new(worker::Job {
                 src,
@@ -1059,7 +1106,7 @@ impl Inner {
         m.module.finalize_definitions().ok()?;
         let entry = m.module.get_finalized_function(id);
         jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
-        slot.entries.replace(plan.entry.clone());
+        slot.entries.replace(plan.code_entry.clone());
         slot.entry.set(entry);
         self.opt_compiles += 1;
         if stats_enabled() {

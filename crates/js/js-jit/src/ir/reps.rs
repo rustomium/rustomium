@@ -184,6 +184,8 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
             Type::NUMBER
         };
     }
+    // Instructions made from here on take unboxed operands already.
+    let built = g.insts.len();
     // Edge arguments into selected parameters: the unboxed values.
     for i in &incoming {
         let Some(prep) = rep_of(i.param) else {
@@ -270,8 +272,7 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
         boxes.insert(p, b);
         b
     };
-    let n = g.insts.len();
-    for vi in 0..n {
+    for vi in 0..built {
         let v = ValueId(vi as u32);
         if matches!(g.inst(v).op, Op::Param(_)) || g.inst(v).args.is_empty() {
             continue;
