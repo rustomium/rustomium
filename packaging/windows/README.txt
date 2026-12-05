@@ -89,3 +89,7 @@ Licence
 rustOmium is licensed under the MIT License or the Apache License 2.0, at
 your option (LICENSE-MIT, LICENSE-APACHE). It contains third-party software
 and data under their own licences; see THIRD-PARTY-NOTICES.txt.
+dxcompiler.dll and dxil.dll are the Microsoft DirectX Shader Compiler, with
+which rustOmium compiles its Direct3D 12 shaders; they are licensed under the
+terms in licenses\DirectXShaderCompiler (rustOmium works without them, using
+the slower compiler built into Windows).

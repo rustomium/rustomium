@@ -55,6 +55,15 @@ libraries have their own changelogs and versions.
   give hints (not `class`, `id`, `style`, `data-*`, `aria-*`) does, and
   animated elements are restyled alone. Adding 100 items on Speedometer's
   TodoMVC-React-Complex-DOM restyles 1590 elements instead of 7136.
+- On D3D12 the window and WebGL compile their shaders with DXC, the DirectX
+  Shader Compiler (v1.9.2609, `dxcompiler.dll` and `dxil.dll`), which the
+  Windows packages now ship next to `rustomium.exe`: Vello's pipelines are
+  ready in about 190 ms instead of 780 ms with FXC (`d3dcompiler_47.dll`),
+  which matters since the GPU crash guard moves NVIDIA Vulkan crashes to
+  D3D12. Without the DLLs, or if DXC does not load, FXC is used as before;
+  `WGPU_DX12_COMPILER=fxc`/`dxc` force one. Development builds get the DLLs
+  from `packaging/windows/fetch-dxc.ps1` (downloaded into `target/tools/`,
+  SHA-256 checked, copied next to the executables).
 
 ### Fixed
 

@@ -71,6 +71,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "registerbrowser"; Description: "Register {#AppName} as a web browser (it can then be chosen as the default browser in Windows Settings)"; GroupDescription: "Integration:"
 
 [Files]
+; The staged folder (package.ps1): the executables, DXC (dxcompiler.dll, dxil.dll:
+; the D3D12 shader compiler, from fetch-dxc.ps1), README, licences and notices
+; (licenses\DirectXShaderCompiler too).
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]

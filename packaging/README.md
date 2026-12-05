@@ -18,7 +18,8 @@ installer. The library crates keep the workspace version.
 Everything the browser needs at runtime (Inter font, user-agent stylesheets, Public Suffix
 List, ICU data) is compiled into the executable, so each package contains just the binary,
 `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt` and a `README.txt` (on Windows also
-`rustomium-cli.exe`, see below).
+`rustomium-cli.exe`, see below, and the DirectX Shader Compiler, see
+[Third-party binaries](#third-party-binaries-windows)).
 
 **Profiles and portable mode.** The browser keeps its profile (history, bookmarks, cookies,
 site storage, session, preferences) in `%LOCALAPPDATA%\rustOmium\User Data\Default` on
@@ -51,8 +52,9 @@ The Windows packages must run on a clean Windows 10 22H2 / 11 without anything i
   processes (renderers, network service) are the same executable and never open a window
   (`CREATE_NO_WINDOW`).
 - **No GPU needed**: the window renderer (`crates/gfx/src/window.rs`) tries a hardware
-  adapter (D3D12 with the FXC compiler from `d3dcompiler_47.dll`, which ships with Windows —
-  never DXC, which does not; or Vulkan if `vulkan-1.dll` exists), with **WARP** (the D3D12
+  adapter (D3D12 with the bundled DXC shader compiler, or the FXC compiler from
+  `d3dcompiler_47.dll`, which ships with Windows, if DXC is missing or does not load; or
+  Vulkan if `vulkan-1.dll` exists), with **WARP** (the D3D12
   software adapter of Windows) only if asked for, then the **CPU** (Vello CPU, copied to the
   window with `softbuffer`/GDI). WARP is not tried automatically: its shader JIT crashes the
   process (access violation in `d3d10warp.dll`) on some of Vello's compute shaders, and it is
@@ -83,6 +85,37 @@ The Windows packages must run on a clean Windows 10 22H2 / 11 without anything i
   create wgpu devices (`rustomium-gfx`, `rustomium-webgl-gpu`) run one at a time, across test
   binaries too (a lock file in the temporary directory): the NVIDIA Vulkan driver crashes when
   instances are created concurrently.
+
+### Third-party binaries (Windows)
+
+The Windows packages ship one third-party binary component next to `rustomium.exe`, not
+committed to git but downloaded by `packaging/windows/fetch-dxc.ps1` (which `package.ps1`
+runs) from the official release, pinned by version and SHA-256:
+
+| Files | Component | Source | Licence |
+|---|---|---|---|
+| `dxcompiler.dll`, `dxil.dll` (x64) | DirectX Shader Compiler (DXC) v1.9.2609 | [`dxc_2026_09_29.zip`](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609), sha256 `ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1` | DXC's source (`dxcompiler.dll`) is under the University of Illinois/NCSA licence (`LICENSE-LLVM.txt`, with `LICENCE-MIT.txt`); `dxil.dll` is closed source, under the Microsoft Software License Terms in `LICENSE-MS.txt` (the release does not say file by file which licence covers which binary, so all three ship) |
+
+The licence files are staged in `licenses\DirectXShaderCompiler\`, and the Microsoft terms
+are part of the installer's licence page (they ask that end users agree to terms that protect
+the distributable code). Both DLLs import only Windows system DLLs (`check-imports.ps1` checks
+them with the executables) and are Authenticode-signed by Microsoft.
+
+On D3D12 the browser compiles its shaders (Vello's compute shaders, WebGL) with DXC when
+`dxcompiler.dll` is next to the executable (`crates/gfx/src/dx12.rs`): at startup Vello's
+pipelines take ~190 ms with DXC against ~780 ms with FXC (RTX PRO 4000, debug build), and DXC
+supports shader model 6. `dxcompiler.dll` loads `dxil.dll` from the executable's folder to
+validate and sign the shaders, which older D3D12 runtimes require. If the DLL is missing, FXC
+is used; if wgpu cannot load it (D3D12 then has no adapter), the instance is created again
+with FXC. The log says which (`rustomium: D3D12 shader compiler: …`), and
+`WGPU_DX12_COMPILER=fxc` or `=dxc` (no fallback) forces one. wgpu's `static-dxc` feature
+(DXC linked in) is not used: it would add the compiler (~20 MB) to every executable, the
+renderer and network processes included, and could not fall back.
+
+Development builds: run `powershell -ExecutionPolicy Bypass -File packaging\windows\fetch-dxc.ps1`
+once; it copies the DLLs into `target\debug`, `target\release` and their `deps\` folders (test
+binaries), which cargo leaves alone until `cargo clean`. Without them, development builds use
+FXC. To update DXC, change the version, URL and hash at the top of the script, and this table.
 
 ### Testing on a clean Windows (Windows Sandbox)
 
