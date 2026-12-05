@@ -104,6 +104,10 @@ pub(crate) struct Source {
     /// the code was submitted, if it recorded any: paths an instruction
     /// never took are left out (they go through the VM).
     pub(crate) feedback: Option<Vec<u8>>,
+    /// Shapes of prototype-chain objects that optimized code may assume
+    /// without a check (stable shapes, design-jsir.md §7.4; set by the
+    /// optimizing tier, which records them as the code's dependencies).
+    pub(crate) stable: Vec<u32>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -157,6 +161,7 @@ impl Source {
             } else {
                 code.jit.feedback()
             },
+            stable: Vec::new(),
         }
     }
 
@@ -623,6 +628,9 @@ pub(crate) struct Data {
     /// baseline code counts its hotness there and enters the optimized
     /// code it holds (see `docs/design-optjit.md`).
     pub(crate) slot: usize,
+    /// Address of the optimized code's [`rt::Deps`] (0: it depends on no
+    /// stable shape).
+    pub(crate) deps: usize,
 }
 
 /// The call sites of a compiled code block, one per `Call` instruction in
@@ -2853,6 +2861,35 @@ impl Tx<'_, '_> {
         let p = self.iconst32(i64::from(pc));
         let ctx = self.ctx();
         self.call(sg, self.helpers.check_root, &[ctx, w, p]);
+    }
+
+    /// Whether the stable epoch moved on since the code with dependency
+    /// record `deps` last checked (design-jsir.md §7.4): if it did,
+    /// `rt::h_revalidate`; continues in a new block when the code is still
+    /// valid, else in the returned block (cold, empty: the caller leaves
+    /// compiled code there).
+    pub(crate) fn check_deps(&mut self, deps: i64) -> Block {
+        let a = self.b.ins().iconst(PTR, deps);
+        let mine = self.b.ins().load(types::I64, mem(), a, rt::DEPS_EPOCH);
+        let vm = self.vm_addr();
+        let off = oxide_js_vm::Vm::jit_stable_epoch_offset() as i32;
+        let now = self.b.ins().load(types::I64, mem(), vm, off);
+        let moved = self.b.ins().icmp(IntCC::NotEqual, mine, now);
+        let slow = self.cold_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(moved, slow, &[], cont, &[]);
+        self.b.switch_to_block(slow);
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+        let ctx = self.ctx();
+        let r = self
+            .call(sg, self.helpers.revalidate, &[ctx, a])
+            .expect("revalidate returns a value");
+        let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+        let out = self.cold_block();
+        self.b.ins().brif(ok, cont, &[], out, &[]);
+        self.b.switch_to_block(cont);
+        out
     }
 
     /// Makes sure the frame has `n` extra root slots above its registers

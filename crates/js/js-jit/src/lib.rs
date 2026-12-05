@@ -102,6 +102,10 @@ struct Module_ {
 /// The next backend id (0 and `u32::MAX` are reserved).
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
+/// Dependency records, boxed: compiled code holds their addresses.
+#[allow(clippy::vec_box)]
+type DepRecords = RefCell<Vec<Box<rt::Deps>>>;
+
 /// A Cranelift baseline JIT for one VM.
 ///
 /// It owns the executable memory of everything it compiled; the memory is
@@ -109,6 +113,10 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 pub struct Jit {
     id: u32,
     inner: RefCell<Option<Inner>>,
+    /// The dependency records of optimized code on stable shapes
+    /// (design-jsir.md §7.4), kept as long as the JIT (compiled code holds
+    /// their addresses; code is never freed either).
+    deps: DepRecords,
 }
 
 struct Inner {
@@ -160,7 +168,10 @@ struct Inner {
     /// Optimized compilations in the background: baseline function index
     /// -> module id and entry points.
     /// The name and size of the function go with it for statistics.
-    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>, Option<NameAndSize>)>,
+    /// The background optimized compilations by function: module id,
+    /// entry points, statistics, the address of their [`rt::Deps`] (0:
+    /// none).
+    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>, Option<NameAndSize>, usize)>,
     /// Code blocks of inlined callees (optimized code embeds the addresses
     /// of their inline-cache sites).
     inlined: Vec<Rc<CodeBlock>>,
@@ -255,6 +266,31 @@ fn dump_requested(name: &str) -> bool {
 }
 
 /// `OXJS_OPT_INLINE=0`: the optimizing tier inlines no calls.
+/// Whether optimized code may assume stable shapes (design-jsir.md §7.4;
+/// `OXJS_IR_STABLE=0`: never, every prototype-chain level is checked).
+fn stable_shapes_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_STABLE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The shapes of the prototype-chain objects of `src`'s named loads that
+/// can be marked stable (the object has the shape the site recorded and no
+/// transition leaves the shape): JSIR omits their checks.
+fn stable_candidates(src: &codegen::Source, vm: &Vm) -> Vec<u32> {
+    let mut out = Vec::new();
+    for insn in &src.insns {
+        let oxide_js_bytecode::code::Insn::GetNamed { ic, .. } = *insn else {
+            continue;
+        };
+        for (obj, shape) in src.proto_chain(ic).unwrap_or_default() {
+            if !out.contains(&shape) && vm.jit_mark_stable(obj, shape) {
+                out.push(shape);
+            }
+        }
+    }
+    out
+}
+
 fn inline_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("OXJS_OPT_INLINE").map_or(true, |v| v != "0"))
@@ -524,6 +560,7 @@ impl Jit {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Some(Jit {
             id,
+            deps: RefCell::new(Vec::new()),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -608,6 +645,16 @@ impl Jit {
             .map_or((0, 0), |i| (i.jsir.compiled, i.jsir.refused))
     }
 
+    /// See `rt::h_revalidate`: processes the stable shapes that broke since
+    /// the last call for every dependency record.
+    fn revalidate(&self, vm: &Vm) {
+        // The records are only borrowed mutably by compilations, which run
+        // no JavaScript.
+        let d = self.deps.borrow();
+        let broken = vm.jit_take_broken();
+        rt::Deps::revalidate_all(&d, &broken, vm.jit_stable_epoch());
+    }
+
     /// See `rt::h_tier_up`: whether the baseline code of `slot`'s function
     /// (the top frame's) continues in optimized code at `pc`.
     fn tier_up(&self, slot: &rt::OptSlot, vm: &Vm, pc: u32) -> bool {
@@ -662,7 +709,7 @@ impl Jit {
             let mut inner = self.inner.borrow_mut();
             inner
                 .as_mut()
-                .and_then(|i| i.compile_opt(slot, &code, vm, pc))
+                .and_then(|i| i.compile_opt(slot, &code, vm, pc, &self.deps))
                 .is_some()
         });
         if !ok {
@@ -806,6 +853,7 @@ impl Inner {
             } else {
                 0
             },
+            deps: 0,
         };
         if let Some(st) = &mut self.stats {
             st.push(FuncStats {
@@ -914,6 +962,7 @@ impl Inner {
         code: &CodeBlock,
         vm: &Vm,
         osr: u32,
+        deps: &DepRecords,
     ) -> Option<()> {
         let i = slot.func as usize;
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
@@ -1013,8 +1062,26 @@ impl Inner {
                 .as_deref()
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
             slot: std::ptr::from_ref(slot) as usize,
+            deps: 0,
         };
         let ir_dump = ir::dump_requested(&name, code.insns.len());
+        // Stable shapes (design-jsir.md §7.4): the prototype-chain objects
+        // of the sites JSIR loads through, whose shapes may be assumed
+        // without a check while they stay stable; the code depends on them.
+        let mut src = src;
+        let mut data = data;
+        if inline && stable_shapes_enabled() {
+            src.stable = stable_candidates(&src, vm);
+            if !src.stable.is_empty() {
+                let rec = Box::new(rt::Deps::new(
+                    src.stable.clone(),
+                    slot,
+                    vm.jit_stable_epoch(),
+                ));
+                data.deps = std::ptr::from_ref::<rt::Deps>(&rec) as usize;
+                deps.borrow_mut().push(rec);
+            }
+        }
         if self.background && !dump && !ir_dump {
             let entries = plan.code_entry.clone();
             let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
@@ -1042,7 +1109,7 @@ impl Inner {
             if worker::submit(job).is_ok() {
                 jitmap::line(format_args!("queued\t{}\t{i}", self.jit_id));
                 let info = stats_enabled().then(|| (name.clone(), code.insns.len()));
-                self.opt_pending.insert(slot.func, (id, entries, info));
+                self.opt_pending.insert(slot.func, (id, entries, info, data.deps));
                 self.pending += 1;
                 slot.state.set(rt::OPT_COMPILING);
                 return Some(());
@@ -1108,6 +1175,7 @@ impl Inner {
         jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
         slot.entries.replace(plan.code_entry.clone());
         slot.entry.set(entry);
+        rt::Deps::installed(data.deps, entry);
         self.opt_compiles += 1;
         if stats_enabled() {
             stats_line(&format!(
@@ -1185,7 +1253,7 @@ impl Inner {
             self.pending = self.pending.saturating_sub(1);
             let i = done.index as usize;
             if done.opt {
-                let Some((id, entries, info)) = self.opt_pending.remove(&done.index) else {
+                let Some((id, entries, info, deps)) = self.opt_pending.remove(&done.index) else {
                     continue;
                 };
                 let tier = "jsir";
@@ -1204,7 +1272,7 @@ impl Inner {
                         .is_ok()
                 });
                 match self.slots.get(i) {
-                    Some(_) if ok => optimized.push((i, id, entries, len, tier)),
+                    Some(_) if ok => optimized.push((i, id, entries, len, tier, deps)),
                     Some(s) => s.state.set(rt::OPT_DISABLED),
                     None => {}
                 }
@@ -1236,7 +1304,7 @@ impl Inner {
             for (i, _) in defined {
                 self.failed[i] = true;
             }
-            for (i, _, _, _, _) in optimized {
+            for (i, _, _, _, _, _) in optimized {
                 self.slots[i].state.set(rt::OPT_DISABLED);
             }
             return;
@@ -1245,7 +1313,7 @@ impl Inner {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
             jitmap::code(self.jit_id, i as u32, "base", self.funcs[i], len);
         }
-        for (i, id, entries, len, tier) in optimized {
+        for (i, id, entries, len, tier, deps) in optimized {
             let s = &self.slots[i];
             // Invalidated meanwhile (a deopt of older code) or disabled:
             // the new code still has the speculation; drop it.
@@ -1254,6 +1322,9 @@ impl Inner {
             }
             s.entries.replace(entries);
             s.entry.set(m.module.get_finalized_function(id));
+            // A stable shape that broke since the snapshot: the code's
+            // entry check revalidates (the epoch moved on).
+            rt::Deps::installed(deps, s.entry.get());
             jitmap::code(self.jit_id, i as u32, tier, s.entry.get(), len);
             s.state.set(rt::OPT_INSTALLED);
             s.counter.set(1);

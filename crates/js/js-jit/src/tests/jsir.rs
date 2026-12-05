@@ -389,3 +389,29 @@ fn field_loads_forwarded_and_hoisted_across_safepoints() {
     );
     assert!(r.starts_with("string 0,"), "{r}");
 }
+
+#[test]
+fn stable_prototype_shapes_and_lazy_invalidation() {
+    // Prototype-chain objects with stable shapes are not checked; a call in
+    // the loop then changes them: a value (read in place), a new property
+    // (a transition out of the shape), a deleted one (dictionary mode: the
+    // old slot must not be read), a prototype change two levels up, a
+    // property that was missing added up the chain. The code must notice
+    // after the call (the stable epoch) and leave.
+    let (r, _) = check_jsir(
+        "function A() { this.a = 1; } A.prototype.k = 10; A.prototype.j = 3; \
+         function B() { A.call(this); } B.prototype = Object.create(A.prototype); B.prototype.m = 100; \
+         function f(o, n, g) { var s = 0; for (var i = 0; i < n; i++) { s += o.k + o.m + o.j; if (o.zz !== undefined) s += 1000; if (i == 5) g(); } return s; } \
+         var out = [], b = new B(), nop = function () {}; for (var r = 0; r < 30; r++) out.push(f(b, 10, nop)); \
+         out.push(f(b, 10, function () { A.prototype.k = 20; })); \
+         out.push(f(b, 10, function () { B.prototype.x = 1; })); \
+         for (var r = 0; r < 20; r++) out.push(f(b, 10, nop)); \
+         out.push(f(b, 10, function () { delete A.prototype.j; A.prototype.j = 7; })); \
+         for (var r = 0; r < 20; r++) out.push(f(b, 10, nop)); \
+         out.push(f(b, 10, function () { Object.setPrototypeOf(A.prototype, {zz: 1}); })); \
+         for (var r = 0; r < 20; r++) out.push(f(b, 10, nop)); \
+         out.push(f(b, 10, function () { Object.defineProperty(B.prototype, 'm', {value: 5, writable: false}); })); \
+         out.push(f(b, 4, nop)); out.join()",
+    );
+    assert!(r.starts_with("string 1130,"), "{r}");
+}

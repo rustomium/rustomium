@@ -658,6 +658,43 @@ impl Vm {
         }
     }
 
+    /// Marks shape `shape` stable for optimized code (`docs/design-jsir.md`
+    /// §7.4, [`crate::shape::Shapes::mark_stable`]) if the object whose raw
+    /// value word is `obj` is live and has that shape now. Returns whether
+    /// code may depend on it: while the shape stays stable, the object has
+    /// it.
+    pub fn jit_mark_stable(&self, obj: u64, shape: u32) -> bool {
+        use crate::value::Raw;
+        let Raw::Object(o) = RawValue::from_word(obj).unpack() else {
+            return false;
+        };
+        self.is_live_object(o)
+            && self.obj(o).props.shape() == Some(shape)
+            && self.shapes.mark_stable(shape)
+    }
+
+    /// Whether shape `shape` is still stable.
+    pub fn jit_shape_stable(&self, shape: u32) -> bool {
+        self.shapes.is_stable(shape)
+    }
+
+    /// The stable shapes broken since the last call.
+    pub fn jit_take_broken(&self) -> Vec<u32> {
+        self.shapes.take_broken()
+    }
+
+    /// The count of stable shapes broken so far (see
+    /// [`Vm::jit_stable_epoch_offset`]).
+    pub fn jit_stable_epoch(&self) -> u64 {
+        self.shapes.stable_epoch()
+    }
+
+    /// Offset within `Vm` of the stable-shape epoch (a `u64`), for
+    /// compiled code that depends on stable shapes.
+    pub fn jit_stable_epoch_offset() -> usize {
+        std::mem::offset_of!(Vm, shapes) + crate::shape::Shapes::stable_epoch_offset()
+    }
+
     /// Extends the top frame by `n` words of the value stack above its
     /// registers (`undefined` at first), unless it has them: the extra root
     /// slots of optimized code (`docs/design-jsir.md` §6.2), which the

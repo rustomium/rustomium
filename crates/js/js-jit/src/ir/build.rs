@@ -2038,6 +2038,12 @@ impl Builder<'_> {
         let mut holder = o;
         for (obj, shape) in chain {
             let c = self.push(Op::ConstWord(obj), Vec::new(), Rep::Tagged, Type::ANY);
+            holder = c;
+            if self.src.stable.contains(&shape) {
+                // A stable shape (design-jsir.md §7.4): the object keeps it
+                // while the code is valid (the code depends on it).
+                continue;
+            }
             let set = self.g.add_shape_set(vec![(shape, slot)]);
             self.push_state(
                 Op::CheckShape { set, plain: false },
@@ -2045,7 +2051,6 @@ impl Builder<'_> {
                 Rep::Tagged,
                 st,
             );
-            holder = c;
         }
         if head_kind(head) == kind::MISSING {
             return self.word(L::UNDEFINED);

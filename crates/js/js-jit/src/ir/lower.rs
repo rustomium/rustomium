@@ -50,6 +50,8 @@ struct Lower<'g, 'a, 'b> {
     /// For the root check (`OXJS_IR_ROOT_CHECK`): the tagged values live
     /// after each safepoint and bridge.
     roots: Option<HashMap<ValueId, Vec<ValueId>>>,
+    /// The address of the code's stable-shape dependency record (0: none).
+    deps: i64,
 }
 
 /// Lowers `g` (built from `code`) into `func` (whose signature is set).
@@ -67,6 +69,16 @@ pub(crate) fn lower(
     let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
     if g.roots.slots > 0 {
         tx.reserve_roots(g.roots.slots);
+    }
+    if data.deps != 0 {
+        // A stable shape the code assumes may have broken since it was
+        // entered last: the interpreter runs from the entry pc instead.
+        let out = tx.check_deps(data.deps as i64);
+        let cont = tx.b.current_block().expect("in a block");
+        tx.b.switch_to_block(out);
+        let pc64 = tx.b.ins().uextend(types::I64, entry_pc);
+        tx.b.ins().return_(&[pc64]);
+        tx.b.switch_to_block(cont);
     }
     let depth = tx.frame_depth();
     let dispatch = tx.dispatch;
@@ -92,6 +104,7 @@ pub(crate) fn lower(
         deopt: super::deopt_mode(),
         roots: super::root_check().then(|| live_after_safepoints(g)),
         depth,
+        deps: data.deps as i64,
     };
     lo.dispatch();
     let exit = lo.tx.exit;
@@ -758,6 +771,7 @@ impl Lower<'_, '_, '_> {
                 self.bridge(pc, next, None, st);
                 self.tx.drv = Driver::Pc;
                 self.tx.b.switch_to_block(next);
+                self.after_js(pc, st, pc + 1);
                 self.check_roots(v, pc);
                 if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
                     self.tick(st);
@@ -1030,6 +1044,23 @@ impl Lower<'_, '_, '_> {
     /// The budget check of a back-edge to the header at `target`: the
     /// safepoint when the budget is used up; if it leaves compiled code
     /// (an interrupt, an exception), the state's values are written back.
+    /// After bridge instruction `pc` (state `st`), if it may have run
+    /// JavaScript and the code depends on stable shapes: the dependency
+    /// check (design-jsir.md §7.4); if the code is no longer valid, the
+    /// state is written and the interpreter continues at `resume`.
+    fn after_js(&mut self, pc: u32, st: StateId, resume: u32) {
+        if self.deps == 0 || crate::codegen::light(&self.tx.code.insns[pc as usize]) {
+            return;
+        }
+        let out = self.tx.check_deps(self.deps);
+        let cont = self.tx.b.current_block().expect("in a block");
+        self.tx.b.switch_to_block(out);
+        self.write_state(st);
+        let p = self.tx.b.ins().iconst(types::I64, i64::from(resume));
+        self.tx.b.ins().return_(&[p]);
+        self.tx.b.switch_to_block(cont);
+    }
+
     /// Stores `vals` in the extra root slots (design-jsir.md §6.2), in
     /// order, before a safepoint.
     fn store_roots(&mut self, vals: &[ValueId]) {
@@ -1108,6 +1139,7 @@ impl Lower<'_, '_, '_> {
                 let tb = target.as_ref().map(|_| self.tx.b.create_block());
                 self.bridge(*pc, nb, tb, *state);
                 self.tx.b.switch_to_block(nb);
+                self.after_js(*pc, *state, *pc + 1);
                 match next {
                     Some(e) => self.jump(e),
                     // The instruction does not fall through: if a helper
@@ -1117,6 +1149,9 @@ impl Lower<'_, '_, '_> {
                 self.tx.drv = Driver::Pc;
                 if let (Some(tb), Some(e)) = (tb, target) {
                     self.tx.b.switch_to_block(tb);
+                    let t = crate::codegen::target(&self.tx.code.insns[*pc as usize])
+                        .expect("a bridge with a target edge has a jump target");
+                    self.after_js(*pc, *state, t);
                     self.jump(e);
                 }
             }

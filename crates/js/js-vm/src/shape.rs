@@ -237,7 +237,17 @@ struct Shape {
     /// [`Shapes::enum_keys`]), made on first use.
     /// Whether any key is a symbol, with them.
     enum_keys: std::cell::OnceCell<(std::rc::Rc<[Value]>, bool)>,
+    /// Stable-shape state (`docs/design-jsir.md` §7.4): [`UNWATCHED`],
+    /// [`STABLE`] or [`BROKEN`].
+    stable: std::cell::Cell<u8>,
 }
+
+/// A shape nobody watches ([`Shapes::mark_stable`]).
+const UNWATCHED: u8 = 0;
+/// A watched shape no object has left yet.
+const STABLE: u8 = 1;
+/// A watched shape an object left (never stable again).
+const BROKEN: u8 = 2;
 
 /// A property list shared by the shapes along a transition chain (like
 /// V8's descriptor arrays): adding a property to the shape at the end of
@@ -339,6 +349,11 @@ pub struct Shapes {
     /// Prototype shapes emptied because their prototype died (see
     /// [`Shapes::prune_protos`]).
     dead_proto_shapes: usize,
+    /// Stable shapes that broke since the last [`Shapes::take_broken`].
+    broken: std::cell::RefCell<Vec<ShapeId>>,
+    /// Incremented whenever a stable shape breaks (compiled code compares
+    /// it with the epoch its dependencies were validated at).
+    stable_epoch: std::cell::Cell<u64>,
 }
 
 /// [`Shape::proto`] of a null prototype (never the bits of a handle: a
@@ -392,6 +407,7 @@ impl Default for Shapes {
                 transitions: HashMap::default(),
                 first: None,
                 enum_keys: Default::default(),
+            stable: Default::default(),
             }],
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
@@ -406,6 +422,8 @@ impl Default for Shapes {
             ),
             proto_churn: HashMap::default(),
             dead_proto_shapes: 0,
+            broken: Default::default(),
+            stable_epoch: std::cell::Cell::new(0),
         }
     }
 }
@@ -560,6 +578,8 @@ impl Shapes {
             // prototype.
             let to = self.transition(layout, key, a);
             let id = self.proto_shape(to, proto);
+            // A transition out of a stable shape: objects can leave it.
+            self.leave(from);
             let base = &mut self.shapes[from as usize];
             if base.first.is_none() {
                 base.first = Some((key.clone(), a, id));
@@ -596,7 +616,9 @@ impl Shapes {
             transitions: HashMap::default(),
             first: None,
             enum_keys: Default::default(),
+            stable: Default::default(),
         });
+        self.leave(from);
         let base = &mut self.shapes[from as usize];
         if base.first.is_none() {
             base.first = Some((key.clone(), a, id));
@@ -604,6 +626,61 @@ impl Shapes {
             base.transitions.insert((key.clone(), a), id);
         }
         id
+    }
+
+    /// Marks `shape` stable (`docs/design-jsir.md` §7.4): optimized code may
+    /// assume that an object which has it keeps it, as long as no object
+    /// leaves it (a new transition out of it, dictionary mode, a rebuilt
+    /// map, a prototype change: each breaks it, [`Shapes::stable_epoch`]
+    /// moves on and the shape goes to [`Shapes::take_broken`]). Refused
+    /// (false) for a shape with a transition out of it already or one that
+    /// broke before.
+    pub fn mark_stable(&self, shape: ShapeId) -> bool {
+        let Some(sh) = self.shapes.get(shape as usize) else {
+            return false;
+        };
+        match sh.stable.get() {
+            STABLE => true,
+            UNWATCHED if sh.first.is_none() && sh.transitions.is_empty() => {
+                sh.stable.set(STABLE);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `shape` is stable (marked and not broken since).
+    pub fn is_stable(&self, shape: ShapeId) -> bool {
+        self.shapes
+            .get(shape as usize)
+            .is_some_and(|s| s.stable.get() == STABLE)
+    }
+
+    /// An object leaves `shape` (or may from now on): a stable shape breaks.
+    pub(crate) fn leave(&self, shape: ShapeId) {
+        if let Some(sh) = self.shapes.get(shape as usize)
+            && sh.stable.get() == STABLE
+        {
+            sh.stable.set(BROKEN);
+            self.broken.borrow_mut().push(shape);
+            self.stable_epoch.set(self.stable_epoch.get() + 1);
+        }
+    }
+
+    /// The stable shapes broken since the last call.
+    pub fn take_broken(&self) -> Vec<ShapeId> {
+        std::mem::take(&mut *self.broken.borrow_mut())
+    }
+
+    /// The number of stable shapes broken so far.
+    pub fn stable_epoch(&self) -> u64 {
+        self.stable_epoch.get()
+    }
+
+    /// Offset of the stable epoch (a `u64`) within `Shapes`, for compiled
+    /// code.
+    pub(crate) fn stable_epoch_offset() -> usize {
+        std::mem::offset_of!(Shapes, stable_epoch)
     }
 
     /// The shape reached from `from` by adding `key` with attributes `a`,
@@ -637,6 +714,7 @@ impl Shapes {
             transitions: HashMap::default(),
             first: None,
             enum_keys: Default::default(),
+            stable: Default::default(),
         };
         self.shapes.push(sh);
         self.proto_shape(id, proto)
@@ -718,6 +796,7 @@ impl Shapes {
             transitions: HashMap::default(),
             first: None,
             enum_keys: Default::default(),
+            stable: Default::default(),
         };
         self.shapes.push(sh);
         self.by_proto.insert((layout, bits), id);
@@ -1244,10 +1323,13 @@ impl PropertyMap {
     /// prototype too).
     pub(crate) fn set_proto(&mut self, shapes: &mut Shapes, proto: Option<ObjRef>) {
         match &mut self.named {
-            Named::Shaped { shape, .. } => match shapes.set_proto_shape(*shape, proto) {
-                Some(s) => *shape = s,
-                None => self.make_dict(shapes),
-            },
+            Named::Shaped { shape, .. } => {
+                shapes.leave(*shape);
+                match shapes.set_proto_shape(*shape, proto) {
+                    Some(s) => *shape = s,
+                    None => self.make_dict(shapes),
+                }
+            }
             Named::Dict(d) => d.version.set(0),
         }
     }
@@ -1490,6 +1572,7 @@ impl PropertyMap {
             overflow,
         } = &self.named
         {
+            shapes.leave(*shape);
             let props = shapes.props(*shape);
             let mut d = Dict::default();
             for (pos, (k, a)) in props.iter().enumerate() {
@@ -1918,6 +2001,7 @@ impl PropertyMap {
         // Rebuilt from the root shape of the same prototype.
         let root = match &self.named {
             Named::Shaped { shape, .. } => {
+                shapes.leave(*shape);
                 let bits = shapes.proto_bits_of(*shape);
                 shapes.proto_shape(0, bits)
             }
@@ -2217,6 +2301,9 @@ impl PropertyMap {
                     u32::from(*len) + n as u32,
                     "the transition adds the pushed property"
                 );
+                // Not always a transition in `from`'s table (closures'
+                // lazy properties): the object leaves `from` either way.
+                shapes.leave(from);
                 *shape = to;
                 let hint = shapes.chain_slots(to);
                 for v in &words[..n] {

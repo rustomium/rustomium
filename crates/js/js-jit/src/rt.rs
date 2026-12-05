@@ -166,6 +166,8 @@ pub(crate) struct Helpers {
     pub(crate) array_push: i64,
     /// [`h_reserve_roots`]: `(ctx, n) -> 0 or exit code`.
     pub(crate) reserve_roots: i64,
+    /// [`h_revalidate`]: `(ctx, deps) -> 1 valid / 0`.
+    pub(crate) revalidate: i64,
 }
 
 impl Helpers {
@@ -209,6 +211,7 @@ impl Helpers {
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
             reserve_roots: h_reserve_roots as *const () as i64,
+            revalidate: h_revalidate as *const () as i64,
         }
     }
 }
@@ -863,6 +866,101 @@ extern "C" fn h_escape(ctx: *mut Ctx, dst: *mut RawValue, src: *const RawValue) 
         let r = *src;
         (*(*ctx).vm).jit_escape(&r);
         dst.write(r);
+    }
+}
+
+/// What one optimized code object assumes about stable shapes
+/// (design-jsir.md §7.4): the code is valid while none of `shapes` broke.
+/// Owned by the JIT (`Jit::deps`) as long as the JIT; the code embeds its
+/// address and compares [`Deps::epoch`] with the VM's stable epoch at its
+/// entry and after every instruction that may run JavaScript
+/// ([`h_revalidate`] on a mismatch).
+#[derive(Debug)]
+#[repr(C)]
+pub(crate) struct Deps {
+    /// The VM's stable epoch when the dependencies were last found valid.
+    pub(crate) epoch: std::cell::Cell<u64>,
+    /// False once one of the shapes broke.
+    pub(crate) valid: std::cell::Cell<bool>,
+    /// The code's entry once installed (an invalidation clears the slot's
+    /// entry only if it is still this code).
+    pub(crate) entry: std::cell::Cell<*const u8>,
+    pub(crate) shapes: Vec<u32>,
+    /// The function's slot (boxed by the JIT, as long as the JIT).
+    pub(crate) slot: *const OptSlot,
+}
+
+/// Offset of [`Deps::epoch`] for the code generator.
+pub(crate) const DEPS_EPOCH: i32 = offset_of!(Deps, epoch) as i32;
+
+impl Deps {
+    pub(crate) fn new(shapes: Vec<u32>, slot: &OptSlot, epoch: u64) -> Deps {
+        Deps {
+            epoch: std::cell::Cell::new(epoch),
+            valid: std::cell::Cell::new(true),
+            entry: std::cell::Cell::new(std::ptr::null()),
+            shapes,
+            slot: std::ptr::from_ref(slot),
+        }
+    }
+
+    /// Records the entry of the code of the record at address `deps` (0:
+    /// none) when it is installed.
+    pub(crate) fn installed(deps: usize, entry: *const u8) {
+        if deps == 0 {
+            return;
+        }
+        // SAFETY: `deps` is the address of a record the JIT owns for as long
+        // as itself (`Jit::deps`), and the JIT is installing code.
+        let d = unsafe { &*(deps as *const Deps) };
+        d.entry.set(entry);
+    }
+
+    /// Processes the stable shapes that broke (`broken`) at epoch `epoch`:
+    /// a record depending on one becomes invalid and its function's code is
+    /// dropped if it is still installed (the function is recompiled later,
+    /// without assuming that shape: it is not stable any more); the others
+    /// are valid at `epoch`.
+    pub(crate) fn revalidate_all(records: &[Box<Deps>], broken: &[u32], epoch: u64) {
+        for d in records {
+            if !d.valid.get() {
+                continue;
+            }
+            if d.shapes.iter().any(|s| broken.contains(s)) {
+                d.valid.set(false);
+                // SAFETY: slots are boxed by the JIT as long as its code
+                // (and the records).
+                let slot = unsafe { &*d.slot };
+                let e = d.entry.get();
+                if !e.is_null() && slot.entry.get() == e {
+                    slot.entry.set(std::ptr::null());
+                    if slot.state.get() == OPT_INSTALLED {
+                        slot.state.set(OPT_IDLE);
+                        slot.counter.set(slot.retry);
+                    }
+                }
+                crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
+            } else {
+                d.epoch.set(epoch);
+            }
+        }
+    }
+}
+
+/// The stable epoch moved on since optimized code with dependency record
+/// `deps` last checked (design-jsir.md §7.4): processes the broken stable
+/// shapes for every record (`Jit::revalidate`). Returns 1 if this code is
+/// still valid, else 0 (it leaves through the state of the instruction it
+/// is at).
+extern "C" fn h_revalidate(ctx: *mut Ctx, deps: *const Deps) -> i64 {
+    // SAFETY: only called by JSIR code, with its context block and its
+    // dependency record (owned by the JIT, which outlives the code); the VM
+    // is only read (its broken-shape list is a cell).
+    unsafe {
+        let jit = &*(*ctx).jit;
+        let vm = &*(*ctx).vm;
+        jit.revalidate(vm);
+        i64::from((*deps).valid.get())
     }
 }
 

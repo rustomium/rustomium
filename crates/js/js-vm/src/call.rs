@@ -804,6 +804,10 @@ impl Vm {
             *d = elems;
         }
         if let crate::heap::Cell::Object(t) = heap.get_mut(to.0) {
+            // The target leaves its (empty) shape.
+            if let Some(s) = t.props.shape() {
+                shapes.leave(s);
+            }
             t.props = map;
         }
         true
