@@ -97,6 +97,9 @@ pub(crate) struct Source {
     /// Each site's polymorphic own-data entries (`oxide_js_vm::ic`, words
     /// 1..=3) when the code was submitted.
     ic_pics: Vec<[u64; oxide_js_vm::ic::PIC_ENTRIES]>,
+    /// Each site's words 4..=6 (with words 1..=3: a prototype chain's
+    /// objects and their shapes, `oxide_js_vm::ic`).
+    ic_chain: Vec<[u64; 3]>,
     /// The interpreter's feedback per instruction (`JitInfo` bits) when
     /// the code was submitted, if it recorded any: paths an instruction
     /// never took are left out (they go through the VM).
@@ -144,6 +147,11 @@ impl Source {
                 .iter()
                 .map(|s| std::array::from_fn(|i| s.0[1 + i].get()))
                 .collect(),
+            ic_chain: code
+                .ics
+                .iter()
+                .map(|s| std::array::from_fn(|i| s.0[4 + i].get()))
+                .collect(),
             feedback: if std::env::var_os("OXJS_JIT_NO_FEEDBACK").is_some() {
                 None
             } else {
@@ -166,6 +174,31 @@ impl Source {
     /// The kind of site `i`'s head when the code was submitted.
     pub(crate) fn ic_kind(&self, i: u32) -> u8 {
         oxide_js_vm::ic::head_kind(self.ic_head(i))
+    }
+
+    /// The prototype chain of site `i` (a `PROTO_DATA` or `MISSING` site of
+    /// depth 1..=4 when the code was submitted): per level, the object's
+    /// value word and its shape.
+    pub(crate) fn proto_chain(&self, i: u32) -> Option<Vec<(u64, u32)>> {
+        use oxide_js_vm::ic::{head_depth, head_kind, kind};
+        let h = self.ic_head(i);
+        let d = head_depth(h);
+        if !matches!(head_kind(h), kind::PROTO_DATA | kind::MISSING) || d > 4 {
+            return None;
+        }
+        let p = self.ic_pics.get(i as usize)?;
+        let c = self.ic_chain.get(i as usize)?;
+        let w = [p[0], p[1], p[2], c[0], c[1], c[2]];
+        Some(
+            (0..d)
+                .map(|k| {
+                    let shapes = w[4 + k / 2];
+                    let s = if k % 2 == 0 { shapes } else { shapes >> 32 };
+                    let obj = (w[k] & 0xFFFF_FFFF_FFFF) | (L::TAG_OBJECT << L::TAG_SHIFT);
+                    (obj, s as u32)
+                })
+                .collect(),
+        )
     }
 
     /// Site `i`'s head word when the code was submitted.

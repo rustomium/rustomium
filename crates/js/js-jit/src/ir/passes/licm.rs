@@ -28,7 +28,7 @@
 //! loop changes no shape).
 
 use super::super::analysis::REASON_HOISTED;
-use super::super::graph::{BlockId, Graph, Op, Term};
+use super::super::graph::{BlockId, Graph, Op, Term, ValueId};
 use super::super::state::{FrameState, Mode};
 use super::super::types::{Rep, Type};
 
@@ -81,27 +81,35 @@ pub(crate) fn run(g: &mut Graph) -> usize {
             continue;
         }
         let l = g.loops[li].clone();
-        let mut cands = Vec::new();
+        let mut cands: Vec<(u32, bool, ValueId, Option<u64>, u32)> = Vec::new();
         for (bi, b) in g.blocks.iter().enumerate() {
             if !body[bi] || !dom[bi].has(l.pre.index()) {
                 continue;
             }
             for &v in &b.insts {
                 let d = g.inst(v);
-                let Op::CheckShape { set } = d.op else {
+                let Op::CheckShape { set, plain } = d.op else {
                     continue;
                 };
                 let o = d.args[0];
-                if body[g.inst(o).block.index()]
+                // A constant (a prototype-chain object) is made again in the
+                // preheader.
+                let konst = match g.inst(o).op {
+                    Op::ConstWord(w) => Some(w),
+                    _ => None,
+                };
+                if (konst.is_none() && body[g.inst(o).block.index()])
                     || g.no_hoist.get(d.pc as usize).copied().unwrap_or(true)
-                    || cands.iter().any(|&(s, x, _)| s == set && x == o)
+                    || cands.iter().any(|&(s, p, x, k, _)| {
+                        s == set && p == plain && (x == o || (k.is_some() && k == konst))
+                    })
                 {
                     continue;
                 }
-                cands.push((set, o, d.pc));
+                cands.push((set, plain, o, konst, d.pc));
             }
         }
-        for (set, o, pc) in cands {
+        for (set, plain, o, konst, pc) in cands {
             let st = g.add_state(FrameState {
                 pc: l.pc,
                 mode: Mode::Before,
@@ -110,9 +118,21 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 regs: l.state_regs.clone(),
                 inlined: None,
             });
+            let o = match konst {
+                Some(w) => g.push(
+                    l.pre,
+                    Op::ConstWord(w),
+                    Vec::new(),
+                    Rep::Tagged,
+                    Type::ANY,
+                    None,
+                    l.pc,
+                ),
+                None => o,
+            };
             g.push(
                 l.pre,
-                Op::CheckShape { set },
+                Op::CheckShape { set, plain },
                 vec![o],
                 Rep::Tagged,
                 Type::BOT,

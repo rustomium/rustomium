@@ -191,7 +191,11 @@ pub(crate) enum Op {
     /// prototype-data loads, `CheckProto`, comes as an operation of its own
     /// on the receiver, or folded into the shape once `[[Prototype]]` is
     /// part of it.)
-    CheckShape { set: u32 },
+    /// `plain`: also that the object is an ordinary object or a function
+    /// (a receiver, `ic::receiver_ok`); without it only the shape is
+    /// compared (a prototype-chain level the site names, whose kind the
+    /// site's fill checked: the receiver's shape implies the object).
+    CheckShape { set: u32, plain: bool },
     /// Slot word `slot` of the object operand, which a dominating
     /// [`Op::CheckShape`] proved to have a shape whose word `slot` is a
     /// data property. Deopts only if an overflow word is missing (it

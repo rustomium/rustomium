@@ -1044,7 +1044,7 @@ impl Builder<'_> {
                 let cases = self.src.own_data_cases(ic);
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
-                self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
             }
             // `SetNamed` of a tagged value into the own data property the site
@@ -1064,7 +1064,7 @@ impl Builder<'_> {
                 let cases = self.src.own_data_cases(ic);
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
-                self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreField { slot }, vec![o, x], Rep::Tagged, st);
             }
             // opt1's numeric `SetNamed`: an own data property through the
@@ -1112,6 +1112,22 @@ impl Builder<'_> {
                 } else {
                     self.set_acc_word(w);
                 }
+            }
+            // A prototype data property or a missing one (design-jsir.md
+            // §15: the receiver's shape implies its prototype): the
+            // receiver's shape, each chain level's shape (the level's object
+            // is the site's), the holder's field or `undefined`.
+            Insn::GetNamed { obj, ic, .. }
+                if self.objects
+                    && !self.unboxed(obj)
+                    && !self.plan.failed[pc]
+                    && self.src.ic_addr(ic).is_some()
+                    && self.src.proto_chain(ic).is_some() =>
+            {
+                let st = self.deopt_state();
+                let o = self.tagged_reg(obj);
+                let w = self.load_proto(o, ic, st);
+                self.set_acc_word(w);
             }
             _ => self.bridge(pc)?,
         }
@@ -1903,7 +1919,7 @@ impl Builder<'_> {
         let slot = cases[0].1;
         let same = cases.iter().all(|c| c.1 == slot);
         let set = self.g.add_shape_set(cases);
-        self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+        self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
         let op = if same {
             Op::LoadField { slot: slot as u32 }
         } else {
@@ -1913,6 +1929,52 @@ impl Builder<'_> {
             self.cur,
             op,
             vec![o],
+            Rep::Tagged,
+            Type::ANY,
+            Some(st),
+            self.pc as u32,
+        )
+    }
+}
+
+impl Builder<'_> {
+    /// The prototype data property (or missing property) site `ic` saw on
+    /// object word `o`: `CheckShape` of the receiver with the site's shape,
+    /// a shape-only `CheckShape` of each chain level's object (a constant:
+    /// the receiver's shape implies its prototype, design-jsir.md §15),
+    /// then `LoadField` of the holder's slot or `undefined`. All deopt with
+    /// `st`.
+    fn load_proto(&mut self, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+        use oxide_js_vm::ic::{head_kind, head_shape, kind};
+        let head = self.src.ic_head(ic);
+        let slot = head >> 48;
+        let chain = self.src.proto_chain(ic).unwrap_or_default();
+        let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
+        self.push_state(
+            Op::CheckShape { set, plain: true },
+            vec![o],
+            Rep::Tagged,
+            st,
+        );
+        let mut holder = o;
+        for (obj, shape) in chain {
+            let c = self.push(Op::ConstWord(obj), Vec::new(), Rep::Tagged, Type::ANY);
+            let set = self.g.add_shape_set(vec![(shape, slot)]);
+            self.push_state(
+                Op::CheckShape { set, plain: false },
+                vec![c],
+                Rep::Tagged,
+                st,
+            );
+            holder = c;
+        }
+        if head_kind(head) == kind::MISSING {
+            return self.word(L::UNDEFINED);
+        }
+        self.g.push(
+            self.cur,
+            Op::LoadField { slot: slot as u32 },
+            vec![holder],
             Rep::Tagged,
             Type::ANY,
             Some(st),

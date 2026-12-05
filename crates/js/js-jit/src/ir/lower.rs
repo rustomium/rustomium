@@ -589,13 +589,13 @@ impl Lower<'_, '_, '_> {
                 self.tx.guard(ok, fail);
                 Some(n)
             }
-            Op::CheckShape { set } => {
+            Op::CheckShape { set, plain } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("shape checks need the layout");
                 let w = a(self, 0);
                 let ob = self.tx.word_object(&o, w, fail);
                 let shapes: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
-                self.tx.guard_shapes(&o, ob, &shapes, fail);
+                self.tx.guard_shapes(&o, ob, &shapes, plain, fail);
                 None
             }
             Op::LoadField { slot } => {

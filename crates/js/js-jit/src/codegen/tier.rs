@@ -175,9 +175,16 @@ impl Tx<'_, '_> {
         (index, generation)
     }
 
-    /// Continues if object `ob` is an ordinary object or a function in
-    /// shaped mode with one of `shapes`, else jumps to `slow`.
-    pub(crate) fn guard_shapes(&mut self, o: &ObjLayout, ob: V, shapes: &[u32], slow: Block) {
+    /// Continues if object `ob` is in shaped mode with one of `shapes` (and,
+    /// with `plain`, an ordinary object or a function), else jumps to `slow`.
+    pub(crate) fn guard_shapes(
+        &mut self,
+        o: &ObjLayout,
+        ob: V,
+        shapes: &[u32],
+        plain: bool,
+        slow: Block,
+    ) {
         let l = &o.l;
         let ntag = self.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
         let shaped = self
@@ -193,8 +200,12 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-        let plain = self.b.ins().bor(ord, func);
-        let mut ok = self.b.ins().band(shaped, plain);
+        let is_plain = self.b.ins().bor(ord, func);
+        let mut ok = if plain {
+            self.b.ins().band(shaped, is_plain)
+        } else {
+            shaped
+        };
         let shape = self
             .b
             .ins()

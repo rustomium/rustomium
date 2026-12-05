@@ -45,8 +45,9 @@ pub(crate) struct Stats {
 
 #[derive(Clone, Default, PartialEq)]
 struct Facts {
-    /// Sorted, distinct shapes.
-    shapes: HashMap<ValueId, Vec<u32>>,
+    /// Sorted, distinct shapes, and whether the value was checked to be
+    /// an ordinary object or a function (a `plain` check).
+    shapes: HashMap<ValueId, (Vec<u32>, bool)>,
     fields: HashMap<(ValueId, u32), ValueId>,
 }
 
@@ -61,6 +62,11 @@ fn union(a: &[u32], b: &[u32]) -> Option<Vec<u32>> {
     }
     u.sort_unstable();
     (u.len() <= MAX_SHAPES).then_some(u)
+}
+
+/// The fact of a value that has fact `a` on one path and `b` on another.
+fn join(a: &(Vec<u32>, bool), b: &(Vec<u32>, bool)) -> Option<(Vec<u32>, bool)> {
+    union(&a.0, &b.0).map(|u| (u, a.1 && b.1))
 }
 
 /// Runs the pass on `g`.
@@ -92,6 +98,9 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         v
     };
     let mut dead = vec![false; g.insts.len()];
+    // Constant words (objects of a prototype chain) by value: one key per
+    // object, wherever its constant is made.
+    let mut canon: HashMap<u64, ValueId> = HashMap::new();
     for &b in &order {
         let bi = b.index();
         // ----------------------------------------------------- meet
@@ -109,7 +118,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 && let Some(o) = out[l.pre.index()].as_ref()
             {
                 for (&v, s) in &o.shapes {
-                    if !bodies[li][g.inst(v).block.index()] {
+                    if is_const(g, v) || !bodies[li][g.inst(v).block.index()] {
                         f.shapes.insert(v, s.clone());
                     }
                 }
@@ -124,7 +133,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 .collect();
             let mut m = ins[0].0.clone();
             for &(o, _, _) in &ins[1..] {
-                m.shapes.retain(|v, s| match o.shapes.get(v).and_then(|t| union(s, t)) {
+                m.shapes.retain(|v, s| match o.shapes.get(v).and_then(|t| join(s, t)) {
                     Some(u) => {
                         *s = u;
                         true
@@ -136,7 +145,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
             // Block parameters: the union of their arguments' sets.
             let params = g.block(b).params.clone();
             for (i, &p) in params.iter().enumerate() {
-                let mut acc: Option<Vec<u32>> = None;
+                let mut acc: Option<(Vec<u32>, bool)> = None;
                 let mut ok = true;
                 for &(o, from, ei) in &ins {
                     let a = resolve(&subst, g.block(from).term.edges()[ei].args[i]);
@@ -146,7 +155,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     };
                     let next = match &acc {
                         None => Some(s.clone()),
-                        Some(u) => union(u, s),
+                        Some(u) => join(u, s),
                     };
                     if next.is_none() {
                         ok = false;
@@ -165,40 +174,43 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         for v in insts {
             let op = g.inst(v).op;
             match op {
-                Op::CheckShape { set } => {
-                    let o = resolve(&subst, g.inst(v).args[0]);
+                Op::CheckShape { set, plain } => {
+                    let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
                     let mut want: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                     want.sort_unstable();
                     match f.shapes.get(&o) {
-                        Some(have) if have.iter().all(|s| want.contains(s)) => {
+                        Some((have, p)) if have.iter().all(|s| want.contains(s)) && (*p || !plain) => {
                             dead[v.index()] = true;
                             stats.checks += 1;
                         }
-                        Some(have) => {
+                        Some((have, p)) => {
                             let both: Vec<u32> =
                                 have.iter().copied().filter(|s| want.contains(s)).collect();
-                            f.shapes.insert(o, if both.is_empty() { want } else { both });
+                            let p = *p || plain;
+                            f.shapes
+                                .insert(o, (if both.is_empty() { want } else { both }, p));
                         }
                         None => {
-                            f.shapes.insert(o, want);
+                            f.shapes.insert(o, (want, plain));
                         }
                     }
                 }
                 Op::LoadField { .. } | Op::LoadFieldPoly { .. } => {
-                    let o = resolve(&subst, g.inst(v).args[0]);
+                    let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
                     let slot = match op {
                         Op::LoadField { slot } => Some(slot),
                         Op::LoadFieldPoly { set } => {
                             // One slot for every shape known.
                             let cases = &g.shape_sets[set as usize];
                             let slots: Option<Vec<u64>> = f.shapes.get(&o).map(|have| {
-                                have.iter()
+                                have.0
+                                    .iter()
                                     .filter_map(|s| cases.iter().find(|c| c.0 == *s).map(|c| c.1))
                                     .collect()
                             });
                             match (slots, f.shapes.get(&o)) {
                                 (Some(k), Some(have))
-                                    if k.len() == have.len()
+                                    if k.len() == have.0.len()
                                         && !k.is_empty()
                                         && k.iter().all(|&x| x == k[0]) =>
                                 {
@@ -228,7 +240,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     // Any object may be the one written; this one now holds
                     // the value.
                     f.fields.retain(|&(_, k), _| k != slot);
-                    let o = resolve(&subst, g.inst(v).args[0]);
+                    let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
                     let x = resolve(&subst, g.inst(v).args[1]);
                     f.fields.insert((o, slot), x);
                 }
@@ -252,4 +264,18 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         g.substitute(&|v| resolve(&s, v));
     }
     stats
+}
+
+/// Whether `v` is a constant word.
+fn is_const(g: &Graph, v: ValueId) -> bool {
+    matches!(g.inst(v).op, Op::ConstWord(_))
+}
+
+/// The fact key of value `v`: a constant word's first value (constants
+/// are the same object wherever they are made), else `v`.
+fn key(canon: &mut HashMap<u64, ValueId>, g: &Graph, v: ValueId) -> ValueId {
+    match g.inst(v).op {
+        Op::ConstWord(w) => *canon.entry(w).or_insert(v),
+        _ => v,
+    }
 }

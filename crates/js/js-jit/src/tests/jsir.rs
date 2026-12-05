@@ -290,3 +290,22 @@ fn tagged_field_stores_with_barriers() {
          out.push(set({s: 1, next: 2, v: 3}, 'z')); out.join()",
     );
 }
+
+#[test]
+fn prototype_data_loads_and_missing_properties() {
+    // Loads from one and two levels up the chain and of a missing
+    // property, then: a prototype property's value changes (read in
+    // place), the prototype gets a property (its shape changes), an own
+    // property shadows, `Object.setPrototypeOf` (the receiver's shape
+    // changes), an object with a null prototype.
+    check_jsir(
+        "function A() { this.a = 1; } A.prototype.k = 10; A.prototype.f = 2.5; \
+         function B() { A.call(this); this.b = 2; } B.prototype = Object.create(A.prototype); B.prototype.m = 100; \
+         function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.a + o.k + o.m + o.f; if (o.zz !== undefined) s += 1000; } return s; } \
+         var out = [], b = new B(); for (var r = 0; r < 30; r++) out.push(f(b, 10)); \
+         A.prototype.k = 20; out.push(f(b, 3)); B.prototype.extra = 1; out.push(f(b, 3)); \
+         b.m = 7; out.push(f(b, 3)); var c = new B(); A.prototype.zz = 1; out.push(f(c, 2)); \
+         Object.setPrototypeOf(c, {k: 1, m: 2, f: 3}); out.push(f(c, 2)); \
+         var d = Object.create(null); d.a = 1; out.push(f(d, 2)); out.join()",
+    );
+}
