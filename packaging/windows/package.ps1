@@ -7,8 +7,8 @@
        (unless -SkipBuild; without nasm: no media-asm, with a warning)
     2. Checks that the executables import only DLLs that ship with Windows 10/11
        (no Visual C++ runtime: the CRT is linked statically, see .cargo/config.toml)
-    3. Stages rustomium.exe, rustomium-cli.exe, the DirectX Shader Compiler (dxcompiler.dll,
-       dxil.dll and their licences in licenses\DirectXShaderCompiler\, from fetch-dxc.ps1),
+    3. Stages rustomium.exe, rustomium-cli.exe, the DirectX Shader Compiler (dxcompiler.dll
+       and its licences in licenses\DirectXShaderCompiler\, from fetch-dxc.ps1),
        LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.txt (cargo xtask notices) and README.txt into
        target\package\windows\rustomium-<ver>-windows-x64\ and smoke-tests them
        (--version, a headless screenshot)
@@ -172,19 +172,19 @@ foreach ($e in $Exe, $CliExe) {
 # downloaded once into target\tools, SHA-256 checked.
 Write-Step 'DirectX Shader Compiler'
 $Dxc = & (Join-Path $PSScriptRoot 'fetch-dxc.ps1')
-$DxcDlls = @((Join-Path $Dxc 'dxcompiler.dll'), (Join-Path $Dxc 'dxil.dll'))
+$DxcDll = Join-Path $Dxc 'dxcompiler.dll'
 
 Write-Step 'Checking DLL imports (only DLLs that ship with Windows are allowed)'
-& (Join-Path $PSScriptRoot 'check-imports.ps1') $Exe $CliExe @DxcDlls
+& (Join-Path $PSScriptRoot 'check-imports.ps1') $Exe $CliExe $DxcDll
 
 Write-Step "Staging $Stage"
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item -LiteralPath $Exe, $CliExe -Destination $Stage
-Copy-Item -LiteralPath $DxcDlls -Destination $Stage
+Copy-Item -LiteralPath $DxcDll -Destination $Stage
 $DxcLicenses = Join-Path $Stage 'licenses\DirectXShaderCompiler'
 New-Item -ItemType Directory -Force -Path $DxcLicenses | Out-Null
-foreach ($f in 'LICENSE-MS.txt', 'LICENSE-LLVM.txt', 'LICENCE-MIT.txt') { Copy-Item -LiteralPath (Join-Path $Dxc $f) -Destination $DxcLicenses }
+foreach ($f in 'LICENSE-LLVM.txt', 'LICENCE-MIT.txt') { Copy-Item -LiteralPath (Join-Path $Dxc $f) -Destination $DxcLicenses }
 foreach ($f in 'LICENSE-MIT', 'LICENSE-APACHE') { Copy-Item -LiteralPath (Join-Path $Repo $f) -Destination $Stage }
 Push-Location $Repo
 try {
@@ -245,21 +245,13 @@ if ($Installer) {
     Write-Step "Compiling installer with $isccExe"
     # One licence page: both licences (the user may choose either).
     $license = Join-Path $PackageDir 'windows\installer-license.txt'
-    # dxil.dll (DXC's validator) is distributed under the Microsoft licence
-    # terms, which ask that end users agree to terms protecting it: they are
-    # part of the licence page.
     $text = "rustOmium is licensed under the MIT License or the Apache License, Version 2.0, at your option.`r`n" +
-        "Third-party components are listed in THIRD-PARTY-NOTICES.txt in the installation folder. " +
-        "The DirectX Shader Compiler (dxcompiler.dll, dxil.dll) is Microsoft software under the licence terms below " +
-        "and in licenses\DirectXShaderCompiler.`r`n`r`n" +
+        "Third-party components are listed in THIRD-PARTY-NOTICES.txt in the installation folder " +
+        "(the DirectX Shader Compiler, dxcompiler.dll, in licenses\DirectXShaderCompiler).`r`n`r`n" +
         "==================== MIT License ====================`r`n`r`n" +
         ((Get-Content -Raw (Join-Path $Repo 'LICENSE-MIT')) -replace "`r?`n", "`r`n") +
         "`r`n`r`n==================== Apache License 2.0 ====================`r`n`r`n" +
-        ((Get-Content -Raw (Join-Path $Repo 'LICENSE-APACHE')) -replace "`r?`n", "`r`n") +
-        "`r`n`r`n==================== DirectX Shader Compiler ====================`r`n`r`n" +
-        ((Get-Content -Raw -Encoding UTF8 (Join-Path $Dxc 'LICENSE-MS.txt')) -replace "`r?`n", "`r`n") +
-        "`r`n`r`n" + ((Get-Content -Raw -Encoding UTF8 (Join-Path $Dxc 'LICENSE-LLVM.txt')) -replace "`r?`n", "`r`n") +
-        "`r`n`r`n" + ((Get-Content -Raw -Encoding UTF8 (Join-Path $Dxc 'LICENCE-MIT.txt')) -replace "`r?`n", "`r`n")
+        ((Get-Content -Raw (Join-Path $Repo 'LICENSE-APACHE')) -replace "`r?`n", "`r`n")
     [System.IO.File]::WriteAllText($license, $text, (New-Object System.Text.UTF8Encoding $true))
     $isccArgs = @(
         '/Qp',

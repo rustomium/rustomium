@@ -94,18 +94,19 @@ runs) from the official release, pinned by version and SHA-256:
 
 | Files | Component | Source | Licence |
 |---|---|---|---|
-| `dxcompiler.dll`, `dxil.dll` (x64) | DirectX Shader Compiler (DXC) v1.9.2609 | [`dxc_2026_09_29.zip`](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609), sha256 `ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1` | DXC's source (`dxcompiler.dll`) is under the University of Illinois/NCSA licence (`LICENSE-LLVM.txt`, with `LICENCE-MIT.txt`); `dxil.dll` is closed source, under the Microsoft Software License Terms in `LICENSE-MS.txt` (the release does not say file by file which licence covers which binary, so all three ship) |
+| `dxcompiler.dll` (x64) | DirectX Shader Compiler (DXC) v1.9.2609 | [`dxc_2026_09_29.zip`](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609), sha256 `ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1` | University of Illinois/NCSA (`LICENSE-LLVM.txt`), with `LICENCE-MIT.txt` |
 
-The licence files are staged in `licenses\DirectXShaderCompiler\`, and the Microsoft terms
-are part of the installer's licence page (they ask that end users agree to terms that protect
-the distributable code). Both DLLs import only Windows system DLLs (`check-imports.ps1` checks
-them with the executables) and are Authenticode-signed by Microsoft.
+The licence files are staged in `licenses\DirectXShaderCompiler\`. The DLL imports only
+Windows system DLLs (`check-imports.ps1` checks it with the executables) and is
+Authenticode-signed by Microsoft. The release's `dxil.dll` (closed source, under the separate
+Microsoft terms in `LICENSE-MS.txt`) is not shipped: since v1.8.2505 `dxcompiler.dll` always
+validates with its internal validator, which writes the validator hash (open source since
+v1.8.2502) that the D3D12 runtime checks, and no longer looks for `dxil.dll`.
 
 On D3D12 the browser compiles its shaders (Vello's compute shaders, WebGL) with DXC when
 `dxcompiler.dll` is next to the executable (`crates/gfx/src/dx12.rs`): at startup Vello's
 pipelines take ~190 ms with DXC against ~780 ms with FXC (RTX PRO 4000, debug build), and DXC
-supports shader model 6. `dxcompiler.dll` loads `dxil.dll` from the executable's folder to
-validate and sign the shaders, which older D3D12 runtimes require. If the DLL is missing, FXC
+supports shader model 6. If the DLL is missing, FXC
 is used; if wgpu cannot load it (D3D12 then has no adapter), the instance is created again
 with FXC. The log says which (`rustomium: D3D12 shader compiler: …`), and
 `WGPU_DX12_COMPILER=fxc` or `=dxc` (no fallback) forces one. wgpu's `static-dxc` feature
@@ -113,8 +114,8 @@ with FXC. The log says which (`rustomium: D3D12 shader compiler: …`), and
 renderer and network processes included, and could not fall back.
 
 Development builds: run `powershell -ExecutionPolicy Bypass -File packaging\windows\fetch-dxc.ps1`
-once; it copies the DLLs into `target\debug`, `target\release` and their `deps\` folders (test
-binaries), which cargo leaves alone until `cargo clean`. Without them, development builds use
+once; it copies the DLL into `target\debug`, `target\release` and their `deps\` folders (test
+binaries), which cargo leaves alone until `cargo clean`. Without it, development builds use
 FXC. To update DXC, change the version, URL and hash at the top of the script, and this table.
 
 ### Testing on a clean Windows (Windows Sandbox)

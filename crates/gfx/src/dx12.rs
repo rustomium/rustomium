@@ -1,7 +1,8 @@
 //! The D3D12 shader compiler.
 //!
-//! DXC (`dxcompiler.dll`, plus `dxil.dll`, which validates and signs its
-//! output) is shipped next to `rustomium.exe` (`packaging/windows/fetch-dxc.ps1`
+//! DXC (`dxcompiler.dll`; its internal validator writes the validator hash
+//! the D3D12 runtime checks, so `dxil.dll` is not needed) is shipped next to
+//! `rustomium.exe` (`packaging/windows/fetch-dxc.ps1`
 //! downloads it, also for development builds): it compiles Vello's compute
 //! shaders much faster than FXC (`d3dcompiler_47.dll`, part of Windows) and
 //! supports shader model 6. Without the DLL (a build that did not fetch it)

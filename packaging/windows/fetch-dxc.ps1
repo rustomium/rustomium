@@ -10,15 +10,17 @@
     crates/gfx/src/dx12.rs.
 
     The pinned official release (microsoft/DirectXShaderCompiler) is downloaded once into
-    target\tools\dxc-<version>\, its SHA-256 is checked, and the x64 dxcompiler.dll and
-    dxil.dll (which validates and signs the compiled shaders) plus the licence files are
-    extracted into target\tools\dxc-<version>\x64\. The DLLs are then copied into every
+    target\tools\dxc-<version>\, its SHA-256 is checked, and the x64 dxcompiler.dll plus its
+    licence files are extracted into target\tools\dxc-<version>\x64\. dxil.dll is not
+    needed: since v1.8.2505 dxcompiler.dll always validates with its internal validator,
+    which writes the (open-source, since v1.8.2502) validator hash the D3D12 runtime checks.
+    The DLL is then copied into every
     existing target\debug and target\release directory and their deps\ subdirectories (test
     binaries run from deps\), or into the directories given with -Destination.
     Prints the directory with the extracted files. Windows PowerShell 5.1 compatible.
 
 .PARAMETER Destination
-    Directories to copy dxcompiler.dll and dxil.dll into (created if missing). Default: the
+    Directories to copy dxcompiler.dll into (created if missing). Default: the
     existing target\{debug,release} and target\{debug,release}\deps directories.
 
 .EXAMPLE
@@ -42,8 +44,6 @@ $Out = Join-Path $Dir 'x64'
 # Archive entry (the release zip uses '\' separators) => extracted file name.
 $Entries = [ordered]@{
     'bin\x64\dxcompiler.dll' = 'dxcompiler.dll'
-    'bin\x64\dxil.dll'       = 'dxil.dll'
-    'LICENSE-MS.txt'         = 'LICENSE-MS.txt'
     'LICENSE-LLVM.txt'       = 'LICENSE-LLVM.txt'
     'LICENCE-MIT.txt'        = 'LICENCE-MIT.txt'
 }
@@ -89,11 +89,10 @@ if (-not $Destination) {
 }
 foreach ($d in $Destination) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
-    foreach ($dll in 'dxcompiler.dll', 'dxil.dll') {
-        $src = Join-Path $Out $dll
-        $dst = Join-Path $d $dll
-        # A running browser keeps the DLL open: skip identical copies.
-        if ((Test-Path -LiteralPath $dst) -and (Get-Sha256 $dst) -eq (Get-Sha256 $src)) { continue }
+    $src = Join-Path $Out 'dxcompiler.dll'
+    $dst = Join-Path $d 'dxcompiler.dll'
+    # A running browser keeps the DLL open: skip identical copies.
+    if (-not (Test-Path -LiteralPath $dst) -or (Get-Sha256 $dst) -ne (Get-Sha256 $src)) {
         Copy-Item -LiteralPath $src -Destination $dst -Force
     }
     Write-Host "    DXC $DxcVersion -> $d"
