@@ -25,7 +25,9 @@ use oxide_js_vm::value::{RawValue, raw_layout as L};
 use super::analysis::{
     self as opt, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
 };
-use super::graph::{Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, Op, Slot, Term, ValueId};
+use super::graph::{
+    Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, Term, ValueId, recv_kinds,
+};
 use super::state::{FrameState, Mode};
 use super::types::{Rep, Type};
 use crate::codegen::{ConstKind, Source};
@@ -1177,7 +1179,7 @@ impl Builder<'_> {
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
                 let lay = self.g.set_layouts(set).is_some();
-                self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
             }
             // `SetNamed` of a tagged value into the own data property the site
@@ -1198,7 +1200,7 @@ impl Builder<'_> {
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
                 let lay = self.g.set_layouts(set).is_some();
-                self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreField { slot }, vec![o, x], Rep::Tagged, st);
             }
             // opt1's numeric `SetNamed`: an own data property through the
@@ -2094,6 +2096,12 @@ impl Builder<'_> {
 }
 
 impl Builder<'_> {
+    /// The receiver kinds of a field operation of site `ic`
+    /// ([`recv_kinds`]: Arrays too unless the key is `length`).
+    fn recv_kinds(&self, ic: u32) -> u32 {
+        recv_kinds(self.src.ic_head(ic) & oxide_js_vm::ic::FLAG_LENGTH != 0)
+    }
+
     /// The own data property inline-cache site `ic` saw on object word `o`
     /// (1-4 shapes): `CheckShape` with the site's shapes, then the field
     /// load (one slot, or selected by the shape); both deopt with `st`.
@@ -2105,7 +2113,7 @@ impl Builder<'_> {
         // One slot: any shape of the sites' layouts has the property there
         // (design-jsir.md §14.17); several slots are selected by shape.
         let lay = same && self.g.set_layouts(set).is_some();
-        self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
+        self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
         let op = if same {
             Op::LoadField { slot: slot as u32 }
         } else {
@@ -2137,7 +2145,7 @@ impl Builder<'_> {
         let chain = self.src.proto_chain(ic).unwrap_or_default();
         let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
         self.push_state(
-            Op::CheckShape { set, plain: true, lay: false },
+            Op::CheckShape { set, kinds: self.recv_kinds(ic), lay: false },
             vec![o],
             Rep::Tagged,
             st,
@@ -2153,7 +2161,7 @@ impl Builder<'_> {
             }
             let set = self.g.add_shape_set(vec![(shape, slot)]);
             self.push_state(
-                Op::CheckShape { set, plain: false, lay: false },
+                Op::CheckShape { set, kinds: KINDS_ANY, lay: false },
                 vec![c],
                 Rep::Tagged,
                 st,

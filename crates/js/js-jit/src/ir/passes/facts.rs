@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use super::super::graph::{BlockId, Graph, Op, Term, ValueId};
+use super::super::graph::{BlockId, Graph, KINDS_ANY, Op, Term, ValueId};
 
 /// What the pass did.
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,11 +45,11 @@ pub(crate) struct Stats {
 
 #[derive(Clone, Default, PartialEq)]
 struct Facts {
-    /// Sorted, distinct shapes, whether the value was checked to be an
-    /// ordinary object or a function (a `plain` check), and whether the
-    /// ids are layouts (only `CheckShape { lay: true }` proved it: the
+    /// Sorted, distinct shapes, the kinds the value is known to be one of
+    /// (a mask as `CheckShape::kinds`; `KINDS_ANY` if none was checked),
+    /// and whether the ids are layouts (only `CheckShape { lay: true }` proved it: the
     /// shape has one of those layouts, its prototype is not known).
-    shapes: HashMap<ValueId, (Vec<u32>, bool, bool)>,
+    shapes: HashMap<ValueId, (Vec<u32>, u32, bool)>,
     fields: HashMap<(ValueId, u32), ValueId>,
 }
 
@@ -67,11 +67,11 @@ fn union(a: &[u32], b: &[u32]) -> Option<Vec<u32>> {
 }
 
 /// The fact of a value that has fact `a` on one path and `b` on another.
-fn join(a: &(Vec<u32>, bool, bool), b: &(Vec<u32>, bool, bool)) -> Option<(Vec<u32>, bool, bool)> {
+fn join(a: &(Vec<u32>, u32, bool), b: &(Vec<u32>, u32, bool)) -> Option<(Vec<u32>, u32, bool)> {
     if a.2 != b.2 {
         return None;
     }
-    union(&a.0, &b.0).map(|u| (u, a.1 && b.1, a.2))
+    union(&a.0, &b.0).map(|u| (u, a.1 | b.1, a.2))
 }
 
 /// Runs the pass on `g`.
@@ -160,7 +160,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
             // Block parameters: the union of their arguments' sets.
             let params = g.block(b).params.clone();
             for (i, &p) in params.iter().enumerate() {
-                let mut acc: Option<(Vec<u32>, bool, bool)> = None;
+                let mut acc: Option<(Vec<u32>, u32, bool)> = None;
                 let mut ok = true;
                 for &(o, from, ei) in &ins {
                     let a = resolve(&subst, g.block(from).term.edges()[ei].args[i]);
@@ -189,7 +189,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         for v in insts {
             let op = g.inst(v).op;
             match op {
-                Op::CheckShape { set, plain, lay } => {
+                Op::CheckShape { set, kinds, lay } => {
                     let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
                     let mut want: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                     want.sort_unstable();
@@ -213,7 +213,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     });
                     let target = want_l.clone().unwrap_or_else(|| want.clone());
                     match have {
-                        Some((h, p, _)) if h.iter().all(|s| target.contains(s)) && (p || !plain) => {
+                        Some((h, p, _)) if h.iter().all(|s| target.contains(s)) && p & !kinds == 0 => {
                             dead[v.index()] = true;
                             stats.checks += 1;
                         }
@@ -221,7 +221,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                             // Same terms: the intersection.
                             let both: Vec<u32> =
                                 h.iter().copied().filter(|s| target.contains(s)).collect();
-                            let p = p || plain;
+                            let p = p & kinds;
                             f.shapes.insert(
                                 o,
                                 (if both.is_empty() { target } else { both }, p, want_l.is_some()),
@@ -231,12 +231,12 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                             // A shape fact the layout check does not cover:
                             // the object now has one of the layouts (the
                             // shape fact is dropped, which is weaker).
-                            f.shapes.insert(o, (target, p || plain, true));
+                            f.shapes.insert(o, (target, p & kinds, true));
                         }
                         None => {
                             // No fact, or a layout fact before a shape check
                             // (which proves more): the check's own.
-                            let p = plain || f.shapes.get(&o).is_some_and(|x| x.1);
+                            let p = kinds & f.shapes.get(&o).map_or(KINDS_ANY, |x| x.1);
                             f.shapes.insert(o, (target, p, want_l.is_some()));
                         }
                     }

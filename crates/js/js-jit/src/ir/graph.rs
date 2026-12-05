@@ -191,15 +191,17 @@ pub(crate) enum Op {
     /// prototype-data loads, `CheckProto`, comes as an operation of its own
     /// on the receiver, or folded into the shape once `[[Prototype]]` is
     /// part of it.)
-    /// `plain`: also that the object is an ordinary object or a function
-    /// (a receiver, `ic::receiver_ok`); without it only the shape is
-    /// compared (a prototype-chain level the site names, whose kind the
-    /// site's fill checked: the receiver's shape implies the object).
+    /// `kinds`: also that the object's kind tag is in this mask (bit `t`
+    /// for `kind_tags` tag `t`; a receiver, `ic::receiver_ok`: the kinds
+    /// whose named properties are ordinary, see [`recv_kinds`]);
+    /// [`KINDS_ANY`]: only the shape is compared (a prototype-chain level
+    /// the site names, whose kind the site's fill checked: the receiver's
+    /// shape implies the object).
     /// `lay`: any shape with the layout of one of the set's shapes passes
     /// (design-jsir.md §14.17: an own data property's slot depends only on
     /// the layout); proves nothing about the prototype, so it never
     /// stands for a check without `lay`.
-    CheckShape { set: u32, plain: bool, lay: bool },
+    CheckShape { set: u32, kinds: u32, lay: bool },
     /// Slot word `slot` of the object operand, which a dominating
     /// [`Op::CheckShape`] proved to have a shape whose word `slot` is a
     /// data property. Deopts only if an overflow word is missing (it
@@ -561,6 +563,30 @@ pub(crate) struct Graph {
     /// The values stored in extra root slots at each safepoint (computed
     /// last, [`super::passes::roots`]).
     pub(crate) roots: super::passes::roots::Roots,
+}
+
+/// `CheckShape::kinds` of a check that does not look at the kind.
+pub(crate) const KINDS_ANY: u32 = u32::MAX;
+
+/// `CheckShape::kinds` of a receiver check (design-jsir.md §14.19): the
+/// kinds whose named properties the VM's sites treat as ordinary
+/// (`ic::recv_class` is `Recv::Plain`: `kind_tags::PLAIN_MASK`, and with
+/// `OXJS_IC_ARGUMENTS` on, which the VM reads once, arguments objects and
+/// typed arrays, whose exotic keys no site caches); without Arrays for a
+/// site whose key is `length` (`ic::FLAG_LENGTH`: an Array's `length` is
+/// not in its shape). Host objects (their class decides) and the exotic
+/// kinds (proxies, strings, module namespaces, ...) are never included.
+pub(crate) fn recv_kinds(length: bool) -> u32 {
+    use oxide_js_vm::object::kind_tags as t;
+    let mut m = t::PLAIN_MASK;
+    if oxide_js_vm::icstats::knobs().arguments {
+        m |= (1 << t::ARGUMENTS) | (1 << t::TYPED_ARRAY);
+    }
+    if length {
+        m &= !(1 << t::ARRAY);
+    }
+    debug_assert!(m >> 32 == 0 && m & (1 << t::HOST) == 0);
+    m as u32
 }
 
 /// A loop of the bytecode (a header with back-edges into it).

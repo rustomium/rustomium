@@ -611,23 +611,23 @@ impl Lower<'_, '_, '_> {
                 self.tx.guard(ok, fail);
                 Some(n)
             }
-            Op::CheckShape { set, plain, lay } => {
+            Op::CheckShape { set, kinds, lay } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("shape checks need the layout");
                 let w = a(self, 0);
                 let ob = self.tx.word_object(&o, w, fail);
                 let shapes: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                 match g.set_layouts(set).filter(|_| lay) {
-                    None => self.tx.guard_shapes(&o, ob, &shapes, plain, fail),
+                    None => self.tx.guard_shapes(&o, ob, &shapes, kinds, fail),
                     Some(layouts) => {
                         // The shapes first; on a miss, the shape's layout
                         // (design-jsir.md §14.17), then the exit.
                         let by_layout = self.tx.b.create_block();
                         let cont = self.tx.b.create_block();
-                        self.tx.guard_shapes(&o, ob, &shapes, plain, by_layout);
+                        self.tx.guard_shapes(&o, ob, &shapes, kinds, by_layout);
                         self.tx.b.ins().jump(cont, &[]);
                         self.tx.b.switch_to_block(by_layout);
-                        self.guard_layouts(&o, ob, &layouts, plain, fail);
+                        self.guard_layouts(&o, ob, &layouts, kinds, fail);
                         self.tx.b.ins().jump(cont, &[]);
                         self.tx.b.switch_to_block(cont);
                     }
@@ -842,30 +842,22 @@ impl Lower<'_, '_, '_> {
         }
     }
 
-    /// The array index `idx` (an `Int32` or `Float64` value) as an `i64`,
-    /// or a jump to `fail` (negative, not integral).
-    /// Jumps to `fail` unless object `ob` is in shaped mode (and, with
-    /// `plain`, an ordinary object or a function) and its shape's layout,
-    /// read from the VM's dense table, is one of `layouts`
+    /// Jumps to `fail` unless object `ob` is in shaped mode, its kind tag is
+    /// in `kinds` (`Tx::kind_in`) and its shape's layout, read from the VM's
+    /// dense table, is one of `layouts`
     /// (`CheckShape { lay: true }`, design-jsir.md §14.17).
-    fn guard_layouts(&mut self, o: &rt::ObjLayout, ob: V, layouts: &[u32], plain: bool, fail: Block) {
+    fn guard_layouts(&mut self, o: &rt::ObjLayout, ob: V, layouts: &[u32], kinds: u32, fail: Block) {
         let l = &o.l;
-        let b = &mut self.tx.b;
-        let ntag = b.ins().uload8(types::I32, mem(), ob, l.named as i32);
-        let mut ok = b
+        let ntag = self.tx.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
+        let mut ok = self
+            .tx
+            .b
             .ins()
             .icmp_imm_s(IntCC::Equal, ntag, i64::from(oxide_js_vm::jit::NAMED_SHAPED));
-        if plain {
-            let ktag = b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-            let ord = b
-                .ins()
-                .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-            let func = b
-                .ins()
-                .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-            let p = b.ins().bor(ord, func);
-            ok = b.ins().band(ok, p);
+        if let Some(k) = self.tx.kind_in(o, ob, kinds) {
+            ok = self.tx.b.ins().band(ok, k);
         }
+        let b = &mut self.tx.b;
         // Not shaped: the shape word may be a dictionary version, which is
         // not an index of the table.
         let go = b.create_block();
@@ -896,6 +888,8 @@ impl Lower<'_, '_, '_> {
         b.switch_to_block(go);
     }
 
+    /// The array index `idx` (an `Int32` or `Float64` value) as an `i64`,
+    /// or a jump to `fail` (negative, not integral).
     fn index_i64(&mut self, idx: ValueId, fail: Block) -> V {
         let v = self.val(idx);
         let b = &mut self.tx;

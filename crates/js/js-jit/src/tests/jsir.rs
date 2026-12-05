@@ -509,6 +509,29 @@ fn own_data_field_operations_accept_shapes_of_the_same_layout() {
 }
 
 #[test]
+fn field_operations_accept_receivers_the_sites_accept() {
+    // Own data properties of Arrays (SunSpider 3d-cube's `Q.LastPx` on
+    // `var Q = new Array()`), functions and arguments objects take the field
+    // operations like ordinary objects (design-jsir.md §14.19): no deopt
+    // over the runs. Then receivers of the same sites that must not pass
+    // as they did: an ordinary object of another layout, a String wrapper
+    // and a Proxy with the same property, an Array at a `length` site
+    // warmed with ordinary objects, a frozen Array.
+    let src = "function f(q, n) { for (var i = 0; i < n; i++) { q.LastPx = q.LastPx + i; q.Line[i % 3] = q.LastPx; } return q.LastPx + q.Line[1]; }          function len(o) { return o.length + o.x; }          function fn() {} fn.LastPx = 3; fn.Line = [0, 0, 0];          function args() { arguments.LastPx = 1; arguments.Line = [1, 1, 1]; return f(arguments, 5); }          var out = []; for (var r = 0; r < 30; r++) { var Q = new Array(); Q.LastPx = r; Q.Line = [0, 0, 0]; out.push(f(Q, 20), len({length: r, x: 1})); }          out.push(f(fn, 4), args(), len([1, 2, 3]), len({x: 2, length: 9}), len(new String('abc')));          var s = new String('ab'); s.LastPx = 2; s.Line = [5, 5, 5]; out.push(f(s, 3));          var p = new Proxy({LastPx: 4, Line: [1, 2, 3]}, {}); out.push(f(p, 3));          var z = new Array(); z.LastPx = 1; z.Line = [0, 0, 0]; Object.freeze(z);          try { out.push(f(z, 2)); } catch (e) { out.push('frozen'); }          out.push(f({Line: [1, 1, 1], LastPx: 2}, 3)); out.join()";
+    let (r, _) = check_jsir(src);
+    assert!(r.ends_with(",30,13,22,NaN,11,NaN,8,12,2,8"), "{r}");
+    // The Array runs alone: no deopt.
+    let runs = "function f(q, n) { for (var i = 0; i < n; i++) { q.LastPx = q.LastPx + i; q.Line[i % 3] = q.LastPx; } return q.LastPx + q.Line[1]; }          var out = []; for (var r = 0; r < 40; r++) { var Q = new Array(); Q.LastPx = r; Q.Line = [0, 0, 0]; out.push(f(Q, 20)); } out.join()";
+    let (mut vm, jit) = vm(3, 20);
+    let before = jit.opt_stats().1;
+    let warm = eval(&mut vm, runs);
+    let deopts = jit.opt_stats().1 - before;
+    if crate::ir::deopt_mode().is_none() {
+        assert_eq!(deopts, 0, "{warm}");
+    }
+}
+
+#[test]
 fn loop_invariant_registers_stay_in_their_slots() {
     // A register the loop does not write is stored once on the way into
     // the loop (home-slot store elision), not before each bridge or dense

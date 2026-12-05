@@ -175,14 +175,35 @@ impl Tx<'_, '_> {
         (index, generation)
     }
 
-    /// Continues if object `ob` is in shaped mode with one of `shapes` (and,
-    /// with `plain`, an ordinary object or a function), else jumps to `slow`.
+    /// Whether object `ob`'s kind tag is in mask `kinds` (bit `t` for tag
+    /// `t`, JSIR's `CheckShape::kinds`), as a flag; `None` for
+    /// `u32::MAX` (no kind check).
+    pub(crate) fn kind_in(&mut self, o: &ObjLayout, ob: V, kinds: u32) -> Option<V> {
+        if kinds == u32::MAX {
+            return None;
+        }
+        let ktag = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        if kinds.count_ones() == 1 {
+            let t = i64::from(kinds.trailing_zeros());
+            return Some(self.b.ins().icmp_imm_s(IntCC::Equal, ktag, t));
+        }
+        // Bit `ktag` of the mask; tags of 32 and above are never in it.
+        let m = self.b.ins().iconst(types::I32, i64::from(kinds as i32));
+        let bit = self.b.ins().ushr(m, ktag);
+        let bit = self.b.ins().band_imm_s(bit, 1);
+        let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
+        let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, ktag, 32);
+        Some(self.b.ins().band(set, small))
+    }
+
+    /// Continues if object `ob` is in shaped mode with one of `shapes` and
+    /// its kind tag is in `kinds` ([`Self::kind_in`]), else jumps to `slow`.
     pub(crate) fn guard_shapes(
         &mut self,
         o: &ObjLayout,
         ob: V,
         shapes: &[u32],
-        plain: bool,
+        kinds: u32,
         slow: Block,
     ) {
         let l = &o.l;
@@ -191,20 +212,9 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .icmp_imm_s(IntCC::Equal, ntag, i64::from(oxide_js_vm::jit::NAMED_SHAPED));
-        let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-        let ord = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-        let func = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-        let is_plain = self.b.ins().bor(ord, func);
-        let mut ok = if plain {
-            self.b.ins().band(shaped, is_plain)
-        } else {
-            shaped
+        let mut ok = match self.kind_in(o, ob, kinds) {
+            Some(k) => self.b.ins().band(shaped, k),
+            None => shaped,
         };
         let shape = self
             .b
