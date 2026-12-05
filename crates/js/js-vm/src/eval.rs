@@ -343,7 +343,7 @@ impl Vm {
                 DynamicFunctionKind::AsyncGenerator => |i| i.async_generator_function_prototype,
             };
             let proto = self.get_prototype_from_constructor(nt, fallback)?;
-            self.obj_mut(f).proto = Some(proto);
+            self.set_proto_raw(f, Some(proto));
         }
         let _ = ObjectKind::Ordinary;
         Ok(Value::Object(f))

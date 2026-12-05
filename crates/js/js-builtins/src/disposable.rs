@@ -48,7 +48,7 @@ fn init_suppressed_error(vm: &mut Vm) {
     let ep = vm.intrinsics().error_prototype;
     let p = vm.new_object_with(Some(ep), ObjectKind::Ordinary);
     let c = vm.new_native("SuppressedError", 3, suppressed_error_ctor, true);
-    vm.obj_mut(c).proto = Some(error);
+    vm.set_proto_raw(c, Some(error));
     vm.define_value(c, "prototype", Value::Object(p), 0);
     vm.define_value(p, "constructor", Value::Object(c), attrs::WC);
     vm.define_value(p, "name", Value::str("SuppressedError"), attrs::WC);

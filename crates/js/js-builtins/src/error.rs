@@ -152,7 +152,7 @@ fn sub_error(
 ) -> ObjRef {
     let p = vm.new_object_with(Some(error_proto), ObjectKind::Ordinary);
     let c = vm.new_native(name, len, f, true);
-    vm.obj_mut(c).proto = Some(error);
+    vm.set_proto_raw(c, Some(error));
     vm.define_value(c, "prototype", Value::Object(p), 0);
     vm.define_value(p, "constructor", Value::Object(c), attrs::WC);
     vm.define_value(p, "name", Value::str(name), attrs::WC);

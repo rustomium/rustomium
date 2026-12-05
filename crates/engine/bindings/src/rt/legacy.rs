@@ -59,7 +59,7 @@ fn named_visible(vm: &mut Vm, o: ObjRef, key: &PropertyKey, ops: &LegacyOps) -> 
     if ops.override_builtins {
         return Ok(true);
     }
-    if let Some(p) = vm.obj(o).proto
+    if let Some(p) = vm.obj(o).proto()
         && vm.has_property(p, key)?
     {
         return Ok(false);

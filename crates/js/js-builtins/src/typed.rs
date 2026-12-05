@@ -63,7 +63,7 @@ pub(crate) fn init(vm: &mut Vm) {
         |vm, _| Err(vm.type_error("Abstract class TypedArray not directly constructable")),
         true,
     );
-    vm.obj_mut(ta).proto = Some(fp);
+    vm.set_proto_raw(ta, Some(fp));
     vm.define_value(ta, "prototype", Value::Object(proto), 0);
     vm.define_value(proto, "constructor", Value::Object(ta), attrs::WC);
     vm.intrinsics_mut().typed_array = ta;
@@ -175,7 +175,7 @@ pub(crate) fn init(vm: &mut Vm) {
         if let ObjectKind::Native(n) = &mut vm.obj_mut(c).kind {
             n.slots = vec![Value::Number(i as f64)];
         }
-        vm.obj_mut(c).proto = Some(ta);
+        vm.set_proto_raw(c, Some(ta));
         vm.define_value(c, "prototype", Value::Object(p), 0);
         vm.define_value(p, "constructor", Value::Object(c), attrs::WC);
         let bpe = Value::Number(kind.size() as f64);

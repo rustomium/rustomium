@@ -259,7 +259,7 @@ fn waiter_list(vm: &mut Vm) -> ObjRef {
         return *l;
     }
     let l = vm.new_array(Vec::new());
-    vm.obj_mut(l).proto = None;
+    vm.set_proto_raw(l, None);
     vm.host_data.insert(WAITERS_KEY, Value::Object(l));
     l
 }
@@ -305,7 +305,7 @@ fn notify(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     }
     let n = woken.len();
     let new_list = vm.new_array(keep);
-    vm.obj_mut(new_list).proto = None;
+    vm.set_proto_raw(new_list, None);
     vm.host_data.insert(WAITERS_KEY, Value::Object(new_list));
     for w in woken {
         let res = match &w {

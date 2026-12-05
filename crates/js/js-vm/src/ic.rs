@@ -850,6 +850,21 @@ impl Vm {
         }
     }
 
+    /// Debug builds: panics unless the shape of `ob` (in shaped mode)
+    /// implies its prototype (`docs/design-jsir.md` §15).
+    #[inline]
+    pub(crate) fn check_proto_shape(&self, ob: &JsObject) {
+        if cfg!(debug_assertions)
+            && let Some(s) = ob.props.shape()
+        {
+            assert_eq!(
+                self.shapes.proto_bits_of(s),
+                crate::shape::proto_bits(ob.proto),
+                "oxide-js: the shape of an object does not imply its prototype"
+            );
+        }
+    }
+
     /// The first object from `o` along its prototype chain that has own
     /// named property `key`, by plain lookups: its depth (0: `o`), the
     /// key's position there (see `PropertyMap::ic_find`), attributes and
@@ -859,6 +874,13 @@ impl Vm {
         let mut depth = 0;
         while let Some(c) = cur {
             let ob = self.obj(c);
+            if let Some(s) = ob.props.shape() {
+                assert_eq!(
+                    self.shapes.proto_bits_of(s),
+                    crate::shape::proto_bits(ob.proto),
+                    "oxide-js: the shape of an object does not imply its prototype"
+                );
+            }
             if let Some((a, s)) = ob.props.get_named_raw(&self.shapes, key) {
                 let pos = ob
                     .props
@@ -1214,12 +1236,14 @@ impl Vm {
             found: None,
             dict: false,
         };
+        self.check_proto_shape(ob);
         let mut p = ob.proto;
         while let Some(cur) = p {
             if w.depth == MAX_X_DEPTH || (w.depth == MAX_DEPTH && !knobs.deep) {
                 return Err(C::LoadWhyDepth);
             }
             let po = self.obj(cur);
+            self.check_proto_shape(po);
             if !plain_for_ic(&po.kind)
                 || (matches!(po.kind, ObjectKind::Array { .. }) && is_length(key))
             {

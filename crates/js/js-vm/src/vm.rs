@@ -823,9 +823,30 @@ impl Vm {
 
     /// Allocates an object. In native code the new object is rooted until
     /// the native call returns.
-    pub fn alloc(&mut self, obj: JsObject) -> ObjRef {
+    pub fn alloc(&mut self, mut obj: JsObject) -> ObjRef {
+        // The shape implies the prototype (`docs/design-jsir.md` §15).
+        obj.props.rebase(&mut self.shapes, obj.proto);
         let h = self.heap.alloc(Cell::Object(obj));
         self.allocated(h)
+    }
+
+    /// Sets the `[[Prototype]]` of object `o` to `proto`, with none of the
+    /// checks of `[[SetPrototypeOf]]` (see
+    /// [`Vm::ordinary_set_prototype_of`]): for built-ins and embedders
+    /// that set up objects. The object moves to the shape for its new
+    /// prototype (the shape implies the prototype; `docs/design-jsir.md`
+    /// §15), so every inline cache that guards on its old shape misses.
+    pub fn set_proto_raw(&mut self, o: ObjRef, proto: Option<ObjRef>) {
+        let Vm { heap, shapes, .. } = self;
+        match heap.get_mut(o.0) {
+            Cell::Object(ob) => {
+                if ob.proto != proto {
+                    ob.proto = proto;
+                    ob.props.set_proto(shapes, proto);
+                }
+            }
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
     }
 
     /// The bookkeeping of [`Vm::alloc`] for an object cell `h` allocated
@@ -1097,6 +1118,12 @@ impl Vm {
         if let Some(h) = hooks.as_mut() {
             let heap = &self.heap;
             h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
+        }
+        if kind == CollectionKind::Full {
+            let heap = &self.heap;
+            self.shapes.prune_protos(|bits| {
+                matches!(heap.try_get(ObjRef::from_bits(bits).0), Some(Cell::Object(_)))
+            });
         }
         let mut ns = start.elapsed().as_nanos() as u64;
         if let Some(c) = &mut self.gc_counters {

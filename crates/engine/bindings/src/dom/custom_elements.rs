@@ -799,7 +799,7 @@ pub fn html_constructor(
         ));
     };
     let w = rt::wrap_node(vm, el);
-    vm.obj_mut(w).proto = Some(proto);
+    vm.set_proto_raw(w, Some(proto));
     if let Some(last) = env.custom.borrow_mut().defs[def as usize]
         .construction_stack
         .last_mut()

@@ -2213,7 +2213,12 @@ impl Vm {
             ObjectKind::Array { length, .. } => Some(*length as usize),
             ObjectKind::Arguments(a) => {
                 let mapped = usize::from(a.is_some());
-                if ob.props.shape().is_none() || ob.props.shape() != self.arguments_shapes[mapped] {
+                // By layout: an arguments object of another realm has the
+                // same properties with another prototype.
+                let layout = |s: Option<u32>| s.map(|s| self.shapes.layout(s));
+                if ob.props.shape().is_none()
+                    || layout(ob.props.shape()) != layout(self.arguments_shapes[mapped])
+                {
                     return None;
                 }
                 match ob.props.slot_raw(0).and_then(|r| r.as_number()) {

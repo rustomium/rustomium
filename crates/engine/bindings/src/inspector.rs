@@ -183,7 +183,7 @@ fn function_name(vm: &Vm, f: ObjRef) -> String {
 /// The constructor name of an ordinary object, read from data properties
 /// of its prototype chain (`constructor.name`).
 fn constructor_name(vm: &Vm, o: ObjRef) -> Option<String> {
-    let mut cur = vm.obj(o).proto;
+    let mut cur = vm.obj(o).proto();
     for _ in 0..32 {
         let p = cur?;
         if let Some(Value::Object(c)) = vm
@@ -195,7 +195,7 @@ fn constructor_name(vm: &Vm, o: ObjRef) -> Option<String> {
                 return Some(n);
             }
         }
-        cur = vm.obj(p).proto;
+        cur = vm.obj(p).proto();
     }
     None
 }
@@ -1389,7 +1389,7 @@ fn get_properties(vm: &mut Vm, params: &Json) -> Result<Json, RpcError> {
         if own && !accessors_only {
             break;
         }
-        cur = vm.obj(obj).proto;
+        cur = vm.obj(obj).proto();
         is_own = false;
         if own && accessors_only {
             // Accessors of the prototype chain (getters such as `length`).
@@ -1491,7 +1491,7 @@ fn internal_properties(vm: &mut Vm, o: ObjRef, opts: Options<'_>) -> Vec<Json> {
         let value = remote_object(vm, &v, opts);
         out.push(json!({ "name": name, "value": value }));
     };
-    if let Some(proto) = vm.obj(o).proto {
+    if let Some(proto) = vm.obj(o).proto() {
         add(vm, "[[Prototype]]", Value::Object(proto));
     }
     out

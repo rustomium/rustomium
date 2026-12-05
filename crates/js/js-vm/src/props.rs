@@ -174,7 +174,7 @@ impl Vm {
             }
             p = self.obj(pp).proto;
         }
-        self.obj_mut(o).proto = proto;
+        self.set_proto_raw(o, proto);
         true
     }
 

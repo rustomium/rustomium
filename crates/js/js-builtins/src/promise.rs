@@ -182,7 +182,7 @@ fn finish(vm: &mut Vm, rec: ObjRef, kind: Kind) -> JsResult<()> {
         let e = vm.make_error(oxide_js_vm::ErrorType::Error, "All promises were rejected");
         if let Value::Object(eo) = e {
             let ap = vm.intrinsics().aggregate_error_prototype;
-            vm.obj_mut(eo).proto = Some(ap);
+            vm.set_proto_raw(eo, Some(ap));
             vm.define_value(eo, "errors", Value::Object(arr), attrs::WC);
         }
         vm.call(&s[3], Value::Undefined, &[e])?;

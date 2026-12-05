@@ -887,8 +887,10 @@ impl<'a> IntoIterator for &'a PrivateElements {
 /// An object.
 #[derive(Debug)]
 pub struct JsObject {
-    /// `[[Prototype]]`.
-    pub proto: Option<ObjRef>,
+    /// `[[Prototype]]`. Also implied by the shape (see
+    /// `docs/design-jsir.md` §15): read it with [`JsObject::proto`],
+    /// change it with [`Vm::set_proto_raw`](crate::Vm::set_proto_raw).
+    pub(crate) proto: Option<ObjRef>,
     /// `[[Extensible]]`.
     pub extensible: bool,
     /// Own properties.
@@ -913,6 +915,12 @@ impl JsObject {
             privates: PrivateElements::default(),
             html_dda: false,
         }
+    }
+
+    /// `[[Prototype]]`.
+    #[inline]
+    pub fn proto(&self) -> Option<ObjRef> {
+        self.proto
     }
 
     /// Whether the object is callable.

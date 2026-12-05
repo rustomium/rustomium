@@ -206,11 +206,24 @@ fn transition_hash(from: ShapeId, key: &crate::value::JsStr, a: u8) -> usize {
 /// chains keep a key index.
 const SMALL_SHAPE: usize = 8;
 
-/// A shape: the first `len` properties of a [`Chain`].
+/// A shape: the first `len` properties of a [`Chain`], and a prototype.
+///
+/// The *canonical* shapes (the transition tree from root 0) are the
+/// shapes of objects with a null prototype; a *prototype shape* is a
+/// canonical shape's properties with another prototype (see
+/// [`Shapes::with_proto`]): it shares the canonical shape's chain and has
+/// transitions of its own, to prototype shapes of the same prototype.
 #[derive(Debug)]
 struct Shape {
     chain: u32,
     len: u32,
+    /// The canonical shape with these properties (itself for a canonical
+    /// shape).
+    layout: ShapeId,
+    /// The prototype's handle bits ([`NO_PROTO`] for null). Weak: objects
+    /// of this shape keep the prototype alive through their own `proto`
+    /// field (see `Shapes::prune_protos`).
+    proto: u64,
     /// Slot words objects of this shape have: one per data property, two
     /// per accessor (see [`PropertyMap`]).
     nslots: u32,
@@ -313,6 +326,41 @@ pub struct Shapes {
     /// The last dictionary layout version handed out (see
     /// [`PropertyMap::ic_guard_assign`]).
     dict_versions: std::cell::Cell<u32>,
+    /// The prototype shapes: (canonical layout, prototype bits) to shape.
+    by_proto: HashMap<(ShapeId, u64), ShapeId>,
+    /// A direct-mapped cache of `by_proto` (layout, prototype bits,
+    /// shape); entries never go stale (shape ids and handle bits are never
+    /// reused).
+    pcache: std::cell::RefCell<Box<[(ShapeId, u64, ShapeId)]>>,
+    /// Rebases by `[[SetPrototypeOf]]` that created a prototype shape, per
+    /// canonical layout (see [`Shapes::set_proto_shape`]).
+    proto_churn: HashMap<ShapeId, u32>,
+    /// Prototype shapes emptied because their prototype died (see
+    /// [`Shapes::prune_protos`]).
+    dead_proto_shapes: usize,
+}
+
+/// [`Shape::proto`] of a null prototype (never the bits of a handle: a
+/// generation is at most `oxide_js_gc::MAX_GENERATION`).
+pub const NO_PROTO: u64 = u64::MAX;
+
+/// Entries of the prototype shape cache (a power of two).
+const PROTO_CACHE: usize = 512;
+
+/// Prototype shapes one canonical layout may get through
+/// `[[SetPrototypeOf]]` before objects of that layout whose prototype is
+/// changed go to dictionary mode instead.
+const MAX_PROTO_CHURN: u32 = 64;
+
+/// Emptied prototype shapes after which objects allocated with a
+/// prototype that has no shape of that layout yet start in dictionary
+/// mode (see [`Shapes::alloc_shape`]).
+const MAX_DEAD_PROTO_SHAPES: usize = 1 << 18;
+
+/// The handle bits of `proto` as [`Shape::proto`] holds them.
+#[inline]
+pub fn proto_bits(proto: Option<ObjRef>) -> u64 {
+    proto.map_or(NO_PROTO, ObjRef::to_bits)
 }
 
 /// Bit 31 of an inline-cache guard word: the word is a dictionary layout
@@ -337,6 +385,8 @@ impl Default for Shapes {
             shapes: vec![Shape {
                 chain: 0,
                 len: 0,
+                layout: 0,
+                proto: NO_PROTO,
                 nslots: 0,
                 transitions: HashMap::default(),
                 first: None,
@@ -349,6 +399,12 @@ impl Default for Shapes {
             bufs: crate::pool::Bufs::default(),
             prims: Default::default(),
             dict_versions: std::cell::Cell::new(0),
+            by_proto: HashMap::default(),
+            pcache: std::cell::RefCell::new(
+                vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice(),
+            ),
+            proto_churn: HashMap::default(),
+            dead_proto_shapes: 0,
         }
     }
 }
@@ -480,10 +536,22 @@ impl Shapes {
         if let Some(s) = self.cached_transition(from, key, a) {
             return s;
         }
-        let (chain, len, nslots) = {
+        let (chain, len, nslots, layout, proto) = {
             let base = &self.shapes[from as usize];
-            (base.chain, base.len, base.nslots)
+            (base.chain, base.len, base.nslots, base.layout, base.proto)
         };
+        if layout != from {
+            // A prototype shape: the canonical transition with the same
+            // prototype.
+            let to = self.transition(layout, key, a);
+            let id = self.proto_shape(to, proto);
+            let base = &mut self.shapes[from as usize];
+            if base.first.is_none() {
+                base.first = Some((key.clone(), a, id));
+            }
+            base.transitions.insert((key.clone(), a), id);
+            return id;
+        }
         let chain = if self.chains[chain as usize].props.len() == len as usize {
             // The end of its chain: extend the chain.
             self.chains[chain as usize].push(key.clone(), a);
@@ -506,6 +574,8 @@ impl Shapes {
         self.shapes.push(Shape {
             chain,
             len: len + 1,
+            layout: id,
+            proto: NO_PROTO,
             nslots: nslots + slot_words(a),
             transitions: HashMap::default(),
             first: None,
@@ -535,17 +605,177 @@ impl Shapes {
     /// to (objects with it are told apart from those with `from`; see the
     /// pending `prototype` of closures in `call.rs`).
     pub fn fork(&mut self, from: ShapeId) -> ShapeId {
-        let base = &self.shapes[from as usize];
+        let (layout, proto) = {
+            let base = &self.shapes[from as usize];
+            (base.layout, base.proto)
+        };
+        let base = &self.shapes[layout as usize];
+        let id = self.shapes.len() as ShapeId;
         let sh = Shape {
             chain: base.chain,
             len: base.len,
+            layout: id,
+            proto: NO_PROTO,
             nslots: base.nslots,
             transitions: HashMap::default(),
             first: None,
             enum_keys: Default::default(),
         };
         self.shapes.push(sh);
-        (self.shapes.len() - 1) as ShapeId
+        self.proto_shape(id, proto)
+    }
+
+    /// The canonical shape with the properties of `shape` (the shape of
+    /// an object with those properties and a null prototype). Two shapes
+    /// with the same layout differ only in their prototype.
+    #[inline]
+    pub fn layout(&self, shape: ShapeId) -> ShapeId {
+        self.shapes[shape as usize].layout
+    }
+
+    /// The prototype of the objects of shape `shape`. The handle is not
+    /// kept alive by the shape: it is live while an object has the shape.
+    #[inline]
+    pub fn proto(&self, shape: ShapeId) -> Option<ObjRef> {
+        let bits = self.shapes[shape as usize].proto;
+        (bits != NO_PROTO).then(|| ObjRef::from_bits(bits))
+    }
+
+    /// The prototype bits ([`proto_bits`]) of shape `shape`.
+    #[inline]
+    pub fn proto_bits_of(&self, shape: ShapeId) -> u64 {
+        self.shapes[shape as usize].proto
+    }
+
+    /// The shape with the properties of `shape` and prototype `proto`
+    /// (created if needed).
+    #[inline]
+    pub fn with_proto(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> ShapeId {
+        let bits = proto_bits(proto);
+        let sh = &self.shapes[shape as usize];
+        if sh.proto == bits {
+            return shape;
+        }
+        self.proto_shape(sh.layout, bits)
+    }
+
+    /// The shape of canonical `layout` with prototype bits `bits`, if it
+    /// exists.
+    #[inline]
+    fn find_proto_shape(&self, layout: ShapeId, bits: u64) -> Option<ShapeId> {
+        if bits == NO_PROTO {
+            return Some(layout);
+        }
+        let h = (u64::from(layout).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ bits.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
+            >> (64 - PROTO_CACHE.trailing_zeros());
+        let h = h as usize;
+        if let Ok(c) = self.pcache.try_borrow()
+            && c[h].0 == layout
+            && c[h].1 == bits
+        {
+            return Some(c[h].2);
+        }
+        let s = *self.by_proto.get(&(layout, bits))?;
+        if let Ok(mut c) = self.pcache.try_borrow_mut() {
+            c[h] = (layout, bits, s);
+        }
+        Some(s)
+    }
+
+    /// The shape of canonical `layout` with prototype bits `bits`
+    /// (created if needed).
+    fn proto_shape(&mut self, layout: ShapeId, bits: u64) -> ShapeId {
+        if let Some(s) = self.find_proto_shape(layout, bits) {
+            return s;
+        }
+        let base = &self.shapes[layout as usize];
+        let id = self.shapes.len() as ShapeId;
+        assert!(id < DICT_GUARD, "shape table overflow");
+        let sh = Shape {
+            chain: base.chain,
+            len: base.len,
+            layout,
+            proto: bits,
+            nslots: base.nslots,
+            transitions: HashMap::default(),
+            first: None,
+            enum_keys: Default::default(),
+        };
+        self.shapes.push(sh);
+        self.by_proto.insert((layout, bits), id);
+        id
+    }
+
+    /// The shape for a new object that was built with shape `shape` and
+    /// has prototype `proto`; `None` when the memory guard says that the
+    /// object should start in dictionary mode (too many prototypes died
+    /// with shapes of their own, see [`Shapes::prune_protos`]).
+    #[inline]
+    fn alloc_shape(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
+        let bits = proto_bits(proto);
+        let sh = &self.shapes[shape as usize];
+        if sh.proto == bits {
+            return Some(shape);
+        }
+        let layout = sh.layout;
+        if let Some(s) = self.find_proto_shape(layout, bits) {
+            return Some(s);
+        }
+        if self.dead_proto_shapes > MAX_DEAD_PROTO_SHAPES {
+            return None;
+        }
+        Some(self.proto_shape(layout, bits))
+    }
+
+    /// The shape an object of shape `shape` gets when `[[SetPrototypeOf]]`
+    /// gives it prototype `proto`; `None` when the layout has had too many
+    /// prototypes that way and the object goes to dictionary mode instead.
+    fn set_proto_shape(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
+        let bits = proto_bits(proto);
+        let sh = &self.shapes[shape as usize];
+        if sh.proto == bits {
+            return Some(shape);
+        }
+        let layout = sh.layout;
+        if let Some(s) = self.find_proto_shape(layout, bits) {
+            return Some(s);
+        }
+        let n = self.proto_churn.entry(layout).or_insert(0);
+        if *n >= MAX_PROTO_CHURN {
+            return None;
+        }
+        *n += 1;
+        Some(self.proto_shape(layout, bits))
+    }
+
+    /// After a full collection: forgets the prototype shapes whose
+    /// prototype died (`live` says which handle bits are live objects) and
+    /// frees what they hold. No object has such a shape (an object keeps
+    /// its prototype alive), and no transition of a live shape leads to
+    /// one; the shape records stay (ids are never reused).
+    pub fn prune_protos(&mut self, live: impl Fn(u64) -> bool) {
+        let mut dead = Vec::new();
+        self.by_proto.retain(|&(_, bits), &mut s| {
+            let keep = live(bits);
+            if !keep {
+                dead.push(s);
+            }
+            keep
+        });
+        self.dead_proto_shapes += dead.len();
+        for s in dead {
+            let sh = &mut self.shapes[s as usize];
+            sh.transitions = HashMap::default();
+            sh.first = None;
+            sh.enum_keys = Default::default();
+        }
+    }
+
+    /// Prototype shapes: those of live prototypes, and those emptied
+    /// because their prototype died.
+    pub fn proto_shape_counts(&self) -> (usize, usize) {
+        (self.by_proto.len(), self.dead_proto_shapes)
     }
 
     /// Approximate bytes held by the shape table: the shapes and their
@@ -557,6 +787,12 @@ impl Shapes {
             + self.chains.capacity() * size_of::<Chain>()
             + LOOKUP_CACHE * size_of::<LookupEntry>()
             + TRANSITION_CACHE * size_of::<TransitionEntry>()
+            + PROTO_CACHE * size_of::<(ShapeId, u64, ShapeId)>()
+            + hash_bytes(
+                self.by_proto.capacity(),
+                size_of::<((ShapeId, u64), ShapeId)>(),
+            )
+            + hash_bytes(self.proto_churn.capacity(), size_of::<(ShapeId, u32)>())
             + self.bufs.held_bytes();
         for sh in &self.shapes {
             bytes += hash_bytes(
@@ -599,6 +835,9 @@ impl Shapes {
     /// [`Shapes::enum_keys`], and whether the shape has keys the list
     /// leaves out (a symbol, or a key that is not enumerable).
     pub fn enum_cache(&self, shape: ShapeId) -> &(std::rc::Rc<[Value]>, bool) {
+        // Kept on the canonical shape (the keys do not depend on the
+        // prototype).
+        let shape = self.shapes[shape as usize].layout;
         self.shapes[shape as usize].enum_keys.get_or_init(|| {
             let props = self.props(shape);
             let keys = props
@@ -614,12 +853,15 @@ impl Shapes {
     }
 
     /// The shape table's numbers as JSON (for `OXJS_GC_STATS`): shapes,
-    /// property chains, approximate bytes.
+    /// property chains, prototype shapes (live and emptied, see
+    /// [`Shapes::prune_protos`]), approximate bytes.
     pub fn stats_json(&self) -> String {
         format!(
-            "{{\"shapes\":{},\"chains\":{},\"bytes\":{}}}",
+            "{{\"shapes\":{},\"chains\":{},\"proto_shapes\":{},\"dead_proto_shapes\":{},\"bytes\":{}}}",
             self.shapes.len(),
             self.chains.len(),
+            self.by_proto.len(),
+            self.dead_proto_shapes,
             self.heap_bytes()
         )
     }
@@ -635,7 +877,7 @@ impl Shapes {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 struct Dict {
     entries: Vec<Option<(PropertyKey, u8, RawSlot)>>,
     index: HashMap<PropertyKey, usize>,
@@ -650,6 +892,19 @@ struct Dict {
     /// entry's attributes or kind (data / accessor) changed, positions
     /// moved. Writing the value of a data entry keeps it.
     version: std::cell::Cell<u32>,
+}
+
+impl Clone for Dict {
+    /// A copy without a layout version: versions are per object (a
+    /// version also implies the object's prototype).
+    fn clone(&self) -> Dict {
+        Dict {
+            entries: self.entries.clone(),
+            index: self.index.clone(),
+            epoch: self.epoch,
+            version: std::cell::Cell::new(0),
+        }
+    }
 }
 
 impl Dict {
@@ -945,6 +1200,38 @@ impl PropertyMap {
             sparse,
             named_bytes,
             element_bytes,
+        }
+    }
+
+    /// Gives a new object's map the shape for the object's prototype
+    /// `proto` (see [`Shapes::with_proto`]): maps are built with shapes of
+    /// templates, which may have another prototype. Called before the
+    /// object is published (`Vm::alloc`).
+    #[inline]
+    pub(crate) fn rebase(&mut self, shapes: &mut Shapes, proto: Option<ObjRef>) {
+        if let Named::Shaped { shape, .. } = &mut self.named {
+            if shapes.shapes[*shape as usize].proto == proto_bits(proto) {
+                return;
+            }
+            match shapes.alloc_shape(*shape, proto) {
+                Some(s) => *shape = s,
+                None => self.make_dict(shapes),
+            }
+        }
+    }
+
+    /// Moves the map to the shape for prototype `proto` after the
+    /// object's prototype changed (`Vm::set_proto_raw`): another shape, or
+    /// dictionary mode when the layout has seen too many prototypes; a
+    /// dictionary's layout version is reset (a version implies the
+    /// prototype too).
+    pub(crate) fn set_proto(&mut self, shapes: &mut Shapes, proto: Option<ObjRef>) {
+        match &mut self.named {
+            Named::Shaped { shape, .. } => match shapes.set_proto_shape(*shape, proto) {
+                Some(s) => *shape = s,
+                None => self.make_dict(shapes),
+            },
+            Named::Dict(d) => d.version.set(0),
         }
     }
 
@@ -1611,7 +1898,18 @@ impl PropertyMap {
                 return changed;
             }
         };
+        // Rebuilt from the root shape of the same prototype.
+        let root = match &self.named {
+            Named::Shaped { shape, .. } => {
+                let bits = shapes.proto_bits_of(*shape);
+                shapes.proto_shape(0, bits)
+            }
+            Named::Dict(_) => 0,
+        };
         self.named = PropertyMap::default().named;
+        if let Named::Shaped { shape, .. } = &mut self.named {
+            *shape = root;
+        }
         for (k, a, slot) in entries {
             self.set_named_raw(shapes, k, a, slot);
         }
@@ -1911,6 +2209,29 @@ impl PropertyMap {
             }
             _ => false,
         }
+    }
+
+    /// [`PropertyMap::push_shaped`] with canonical shapes (see
+    /// [`Shapes::layout`]): appends a property, moving from a shape with
+    /// layout `from` to the shape with layout `to` and the same prototype.
+    /// Returns false (and does nothing) unless the object's shape has
+    /// layout `from`.
+    pub fn push_shaped_layout(
+        &mut self,
+        shapes: &mut Shapes,
+        from: ShapeId,
+        to: ShapeId,
+        slot: Slot,
+    ) -> bool {
+        let Some(cur) = self.shape() else {
+            return false;
+        };
+        if shapes.layout(cur) != from {
+            return false;
+        }
+        let bits = shapes.proto_bits_of(cur);
+        let to = shapes.proto_shape(to, bits);
+        self.push_shaped(shapes, cur, to, slot)
     }
 
     /// Makes room for one more slot word in shaped mode beyond the inline

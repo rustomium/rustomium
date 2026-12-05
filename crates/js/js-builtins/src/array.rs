@@ -209,7 +209,7 @@ pub(crate) fn array_create(vm: &mut Vm, len: f64, proto: Option<ObjRef>) -> JsRe
     }
     let a = vm.new_array(Vec::new());
     if let Some(p) = proto {
-        vm.obj_mut(a).proto = Some(p);
+        vm.set_proto_raw(a, Some(p));
     }
     if let ObjectKind::Array { length, .. } = &mut vm.obj_mut(a).kind {
         *length = len as u32;
@@ -470,7 +470,7 @@ fn with_packed<T>(
 /// Whether no object on `o`'s prototype chain can have indexed properties
 /// (ordinary objects and arrays without elements).
 fn no_proto_elements(vm: &Vm, o: ObjRef) -> bool {
-    let mut cur = vm.obj(o).proto;
+    let mut cur = vm.obj(o).proto();
     let mut depth = 0;
     while let Some(c) = cur {
         depth += 1;
@@ -481,7 +481,7 @@ fn no_proto_elements(vm: &Vm, o: ObjRef) -> bool {
         {
             return false;
         }
-        cur = ob.proto;
+        cur = ob.proto();
     }
     true
 }
@@ -502,7 +502,7 @@ fn plain_chain(vm: &Vm, o: ObjRef) -> bool {
             ObjectKind::Function(_) => {}
             _ => return false,
         }
-        cur = vm.obj(c).proto;
+        cur = vm.obj(c).proto();
     }
     true
 }
@@ -553,7 +553,7 @@ fn skip_absent(vm: &mut Vm, o: ObjRef, k: f64, len: f64) -> JsResult<Option<f64>
                 best = Some(idx);
             }
         }
-        cur = vm.obj(c).proto;
+        cur = vm.obj(c).proto();
     }
     Ok(best)
 }
@@ -594,7 +594,7 @@ fn prev_present(vm: &mut Vm, o: ObjRef, k: f64) -> JsResult<Option<f64>> {
                 best = Some(idx);
             }
         }
-        cur = vm.obj(c).proto;
+        cur = vm.obj(c).proto();
     }
     Ok(best)
 }

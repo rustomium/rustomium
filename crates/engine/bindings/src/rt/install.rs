@@ -134,7 +134,7 @@ pub fn install_interface(vm: &mut Vm, global: ObjRef, spec: &'static InterfaceSp
         spec.constructor.unwrap_or(illegal_constructor),
         true,
     );
-    vm.obj_mut(ctor).proto = Some(parent_ctor);
+    vm.set_proto_raw(ctor, Some(parent_ctor));
     vm.define_value(ctor, "prototype", Value::Object(proto), 0);
     vm.define_value(proto, "constructor", Value::Object(ctor), attrs::WC);
     vm.define_value(proto, tag, Value::str(spec.name), attrs::CONFIGURABLE);

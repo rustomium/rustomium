@@ -439,8 +439,8 @@ fn pristine(vm: &mut Vm, rx: ObjRef) -> Option<Fast> {
         return None;
     };
     let shape = ob.props.shape()?;
-    if ob.proto != Some(vm.intrinsics().regexp_prototype)
-        || vm.guard(guard::REGEXP_PROTO).aux_shapes.first() != Some(&shape)
+    if ob.proto() != Some(vm.intrinsics().regexp_prototype)
+        || vm.guard(guard::REGEXP_PROTO).aux_shapes.first() != Some(&vm.shapes.layout(shape))
     {
         return None;
     }

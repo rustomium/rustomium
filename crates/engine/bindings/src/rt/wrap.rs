@@ -75,7 +75,7 @@ pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
 /// with an explicit prototype (`new Text()`, subclassing).
 pub fn wrap_node_with_proto(vm: &mut Vm, id: NodeId, proto: ObjRef) -> ObjRef {
     let o = wrap_node(vm, id);
-    vm.obj_mut(o).proto = Some(proto);
+    vm.set_proto_raw(o, Some(proto));
     o
 }
 

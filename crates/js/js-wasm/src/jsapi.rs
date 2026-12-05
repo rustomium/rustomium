@@ -1196,7 +1196,7 @@ pub fn install(vm: &mut Vm) {
     ] {
         let proto = vm.new_object_with(Some(error_proto), ObjectKind::Ordinary);
         let ctor = vm.new_native(name, 1, f, true);
-        vm.obj_mut(ctor).proto = Some(error);
+        vm.set_proto_raw(ctor, Some(error));
         vm.define_value(ctor, "prototype", Value::Object(proto), 0);
         vm.define_value(proto, "constructor", Value::Object(ctor), attrs::WC);
         vm.define_value(proto, "name", Value::str(name), attrs::WC);

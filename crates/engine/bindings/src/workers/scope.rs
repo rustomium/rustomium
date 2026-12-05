@@ -110,7 +110,7 @@ fn install_stub(vm: &mut Vm, global: ObjRef, spec: &'static InterfaceSpec) {
         .and_then(|p| vm.intrinsic(p.ctor_key))
         .unwrap_or(vm.intrinsics().function_prototype);
     let ctor = vm.new_native(spec.name, 0, illegal, true);
-    vm.obj_mut(ctor).proto = Some(parent_ctor);
+    vm.set_proto_raw(ctor, Some(parent_ctor));
     vm.define_value(ctor, "prototype", Value::Object(proto), 0);
     vm.define_value(
         proto,
@@ -158,8 +158,8 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);
     hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));
     hd.slots = vec![Value::Undefined; 5];
+    vm.set_proto_raw(global, Some(proto));
     let obj = vm.obj_mut(global);
-    obj.proto = Some(proto);
     obj.kind = ObjectKind::Host(Box::new(hd));
     crate::view::run_main_prelude(vm);
     crate::dom::forms::install_forms_prelude(vm);

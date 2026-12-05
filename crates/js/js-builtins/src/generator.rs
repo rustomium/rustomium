@@ -25,7 +25,7 @@ fn fn_ctor(vm: &mut Vm, name: &str, kind: DynamicFunctionKind, fproto: ObjRef) -
     };
     let c = vm.new_native(name, 1, f, true);
     let function = vm.intrinsics().function;
-    vm.obj_mut(c).proto = Some(function);
+    vm.set_proto_raw(c, Some(function));
     vm.define_value(c, "prototype", Value::Object(fproto), 0);
     vm.define_value(fproto, "constructor", Value::Object(c), attrs::CONFIGURABLE);
     to_string_tag(vm, fproto, name);

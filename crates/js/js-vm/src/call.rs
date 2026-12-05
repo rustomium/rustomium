@@ -239,7 +239,7 @@ impl Vm {
                 return Ok(self.materialize_proto(ctor));
             }
             let ob = self.obj(ctor);
-            let slot = match ob.props.shape() {
+            let slot = match ob.props.shape().map(|s| self.shapes.layout(s)) {
                 Some(s) if s == ctor_shape => Some(2),
                 Some(s) if s == self.sloppy_shapes.2 => Some(4),
                 _ => None,
@@ -346,8 +346,10 @@ impl Vm {
         } else {
             plain_shape
         };
-        // Built in its cell (not built here, then copied there).
+        // Built in its cell (not built here, then copied there), with the
+        // shape for its prototype (`Vm::alloc`).
         let shapes = &mut self.shapes;
+        let shape = shapes.with_proto(shape, Some(proto));
         let h = self.heap.alloc_with(|| {
             crate::heap::Cell::Object(JsObject {
                 proto: Some(proto),
@@ -389,7 +391,7 @@ impl Vm {
     /// `name`, `arguments`, `caller`, `prototype`.
     #[inline]
     pub(crate) fn proto_pending(&self, o: ObjRef) -> bool {
-        let s = self.obj(o).props.shape();
+        let s = self.obj(o).props.shape().map(|s| self.shapes.layout(s));
         s == Some(self.lazy_proto_shape) || s == Some(self.lazy_sloppy_shape)
     }
 
@@ -403,7 +405,7 @@ impl Vm {
     /// `prototype`.
     #[inline]
     pub(crate) fn proto_pending_key(&self, o: ObjRef, key: &PropertyKey) -> bool {
-        let s = self.obj(o).props.shape();
+        let s = self.obj(o).props.shape().map(|s| self.shapes.layout(s));
         if s == Some(self.lazy_proto_shape) {
             *key == self.keys.prototype
         } else if s == Some(self.lazy_sloppy_shape) {
@@ -456,11 +458,11 @@ impl Vm {
         let (args_shape, caller_shape, sloppy_shape) = self.sloppy_shapes;
         let (o, shapes) = self.obj_mut_storing_shapes(f, &v);
         let props = &mut o.props;
-        if !props.push_shaped(shapes, lazy, ctor_shape, Slot::Data(v.clone()))
-            && props.push_shaped(shapes, lazy_sloppy, args_shape, Slot::Data(Value::Null))
+        if !props.push_shaped_layout(shapes, lazy, ctor_shape, Slot::Data(v.clone()))
+            && props.push_shaped_layout(shapes, lazy_sloppy, args_shape, Slot::Data(Value::Null))
         {
-            props.push_shaped(shapes, args_shape, caller_shape, Slot::Data(Value::Null));
-            props.push_shaped(shapes, caller_shape, sloppy_shape, Slot::Data(v.clone()));
+            props.push_shaped_layout(shapes, args_shape, caller_shape, Slot::Data(Value::Null));
+            props.push_shaped_layout(shapes, caller_shape, sloppy_shape, Slot::Data(v.clone()));
         }
         v
     }
@@ -762,7 +764,7 @@ impl Vm {
         let t = self.obj(to);
         if !matches!(t.kind, ObjectKind::Ordinary)
             || !t.extensible
-            || t.props.shape() != Some(0)
+            || t.props.shape().is_none_or(|s| self.shapes.layout(s) != 0)
             || !t.props.dense().is_some_and(Vec::is_empty)
         {
             return false;
@@ -793,6 +795,8 @@ impl Vm {
             .collect();
         let elems = dense.clone();
         let Vm { heap, shapes, .. } = self;
+        // The source's properties with the target's prototype.
+        let shape = shapes.with_proto(shape, proto);
         let mut map = PropertyMap::from_shape(shapes, shape, &words);
         if !elems.is_empty()
             && let Some(d) = map.dense_mut()

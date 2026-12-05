@@ -60,8 +60,8 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);
     hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));
     hd.slots = vec![Value::Undefined; 6];
+    vm.set_proto_raw(global, Some(proto));
     let obj = vm.obj_mut(global);
-    obj.proto = Some(proto);
     obj.kind = ObjectKind::Host(Box::new(hd));
     install_named_properties(vm, global);
     crate::view::install_prelude(vm);
@@ -1241,7 +1241,7 @@ fn named_get_own(
 /// `EventTarget.prototype`.
 fn install_named_properties(vm: &mut Vm, global: ObjRef) {
     let window_proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
-    let parent = vm.obj(window_proto).proto;
+    let parent = vm.obj(window_proto).proto();
     let mut hd = HostData::new(&WINDOW_PROPERTIES_CLASS);
     hd.slots = vec![Value::Object(global)];
     let props = vm.new_object_with(parent, ObjectKind::Host(Box::new(hd)));
@@ -1252,7 +1252,7 @@ fn install_named_properties(vm: &mut Vm, global: ObjRef) {
         Value::str("WindowProperties"),
         crate::rt::attrs::CONFIGURABLE,
     );
-    vm.obj_mut(window_proto).proto = Some(props);
+    vm.set_proto_raw(window_proto, Some(props));
 }
 
 // ------------------------------------------------------------ frames prelude
