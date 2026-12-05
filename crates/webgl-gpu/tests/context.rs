@@ -12,9 +12,13 @@ use rustomium_webgl::glsl::Scalar;
 use rustomium_webgl::protocol::{ContextAttrs, FromGl, ToGl};
 use rustomium_webgl_gpu::{Gpu, Service, SurfaceStore};
 
+mod support;
+
 struct Direct {
     svc: RefCell<Service>,
     pending: RefCell<Vec<FromGl>>,
+    /// Last: dropped after the service's device.
+    _gpu: support::GpuLock,
 }
 
 impl Transport for Direct {
@@ -43,7 +47,9 @@ impl Transport for Direct {
     }
 }
 
-fn gpu() -> Option<Gpu> {
+/// A device, with the lock that keeps other GPU tests waiting.
+fn gpu() -> Option<(support::GpuLock, Gpu)> {
+    let lock = support::gpu_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -60,17 +66,20 @@ fn gpu() -> Option<Gpu> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
     device.on_uncaptured_error(Arc::new(|e| panic!("uncaptured GPU error: {e}")));
-    Some(Gpu {
+    let gpu = Gpu {
         device,
         queue,
         lost: Arc::new(AtomicBool::new(false)),
-    })
+    };
+    Some((lock, gpu))
 }
 
 fn context(webgl2: bool, w: u32, h: u32) -> Option<(Context, Rc<Direct>)> {
+    let (lock, gpu) = gpu()?;
     let t = Rc::new(Direct {
-        svc: RefCell::new(Service::new(gpu()?, SurfaceStore::default(), 1)),
+        svc: RefCell::new(Service::new(gpu, SurfaceStore::default(), 1)),
         pending: RefCell::new(Vec::new()),
+        _gpu: lock,
     });
     let attrs = ContextAttrs {
         antialias: false,

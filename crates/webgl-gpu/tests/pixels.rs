@@ -9,7 +9,11 @@ use rustomium_webgl::glsl::{self, AttrInput, CompileOptions, Stage, TargetKind};
 use rustomium_webgl::protocol::*;
 use rustomium_webgl_gpu::{Gpu, Service, SurfaceStore};
 
-fn gpu() -> Option<Gpu> {
+mod support;
+
+/// A device, with the lock that keeps other GPU tests waiting.
+fn gpu() -> Option<(support::GpuLock, Gpu)> {
+    let lock = support::gpu_lock();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -33,23 +37,27 @@ fn gpu() -> Option<Gpu> {
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
     device.on_uncaptured_error(Arc::new(|e| panic!("uncaptured GPU error: {e}")));
-    Some(Gpu {
+    let gpu = Gpu {
         device,
         queue,
         lost: Arc::new(AtomicBool::new(false)),
-    })
+    };
+    Some((lock, gpu))
 }
 
 struct Ctx {
     svc: Service,
     cmds: Vec<Command>,
+    /// Last: dropped after the service's device.
+    _gpu: support::GpuLock,
 }
 
 const C: ContextId = 1;
 
 impl Ctx {
     fn new(attrs: ContextAttrs, w: u32, h: u32) -> Option<Ctx> {
-        let mut svc = Service::new(gpu()?, SurfaceStore::default(), 1);
+        let (lock, gpu) = gpu()?;
+        let mut svc = Service::new(gpu, SurfaceStore::default(), 1);
         let r = svc.handle(ToGl::Create {
             context: C,
             attrs,
@@ -60,6 +68,7 @@ impl Ctx {
         Some(Ctx {
             svc,
             cmds: Vec::new(),
+            _gpu: lock,
         })
     }
     fn flush(&mut self) -> Vec<FromGl> {
@@ -581,7 +590,8 @@ fn malformed_wgsl_and_bad_handles_lose_the_context() {
 
 #[test]
 fn present_updates_the_surface() {
-    let Some(gpu) = gpu() else { return };
+    // The lock first: dropped after the device.
+    let Some((_gpu, gpu)) = gpu() else { return };
     let store = SurfaceStore::default();
     let mut svc = Service::new(gpu, store.clone(), 3);
     let r = svc.handle(ToGl::Create {

@@ -11,10 +11,13 @@
 
 use rustomium_gfx::{Color, DisplayList, Rect, TextureRenderer, scene_stats, wgpu};
 
+mod support;
+
 const W: u32 = 1920;
 const H: u32 = 1200;
 
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+fn device() -> Option<(support::GpuLock, wgpu::Device, wgpu::Queue)> {
+    let lock = support::gpu_lock();
     let mut backend_options = wgpu::BackendOptions::from_env_or_default();
     // FXC is always present on Windows (no `dxcompiler.dll` needed).
     backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
@@ -32,7 +35,9 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         apply_limit_buckets: false,
     }))
     .ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+    Some((lock, device, queue))
 }
 
 /// The pixel at (x, y) of `texture` (RGBA8, `COPY_SRC`).
@@ -82,7 +87,8 @@ fn pixel(
 
 #[test]
 fn scenes_overflowing_vello_are_still_drawn() {
-    let Some((device, queue)) = device() else {
+    // The lock first: dropped after the device.
+    let Some((_gpu, device, queue)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };

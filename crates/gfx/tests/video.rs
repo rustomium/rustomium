@@ -12,6 +12,9 @@ use rustomium_gfx::{
     YuvFormat, YuvPlane, YuvToRgb,
 };
 
+#[cfg(feature = "gpu")]
+mod support;
+
 const PLAYER: u64 = 7;
 const BACKGROUND: Color = Color::WHITE;
 
@@ -266,7 +269,8 @@ mod gpu {
     use super::*;
     use rustomium_gfx::{TextureRenderer, wgpu};
 
-    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    fn device() -> Option<(super::support::GpuLock, wgpu::Device, wgpu::Queue)> {
+        let lock = super::support::gpu_lock();
         let mut backend_options = wgpu::BackendOptions::from_env_or_default();
         backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -283,7 +287,9 @@ mod gpu {
             apply_limit_buckets: false,
         }))
         .ok()?;
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some((lock, device, queue))
     }
 
     /// 64 × 64 so that rows are 256 bytes (the copy alignment).
@@ -294,11 +300,13 @@ mod gpu {
         queue: wgpu::Queue,
         renderer: TextureRenderer,
         texture: wgpu::Texture,
+        /// Last: dropped after the device.
+        _gpu: super::support::GpuLock,
     }
 
     impl Target {
         fn new() -> Option<Target> {
-            let (device, queue) = device()?;
+            let (gpu, device, queue) = device()?;
             let renderer = TextureRenderer::new(&device).expect("renderer");
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -319,6 +327,7 @@ mod gpu {
                 queue,
                 renderer,
                 texture,
+                _gpu: gpu,
             })
         }
 
@@ -513,7 +522,8 @@ mod gpu {
     #[ignore = "measurement"]
     fn video_frame_cost() {
         use std::time::Instant;
-        let Some((device, queue)) = device() else {
+        // The lock first: dropped after the device.
+        let Some((_gpu, device, queue)) = device() else {
             eprintln!("no GPU adapter: skipped");
             return;
         };

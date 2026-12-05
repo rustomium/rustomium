@@ -18,7 +18,10 @@ use vello::kurbo::Affine;
 use vello::peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+mod support;
+
+fn device() -> Option<(support::GpuLock, wgpu::Device, wgpu::Queue)> {
+    let lock = support::gpu_lock();
     let mut backend_options = wgpu::BackendOptions::from_env_or_default();
     backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -36,7 +39,9 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     }))
     .ok()?;
     eprintln!("adapter: {:?}", adapter.get_info().name);
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+    Some((lock, device, queue))
 }
 
 fn renderer(device: &wgpu::Device) -> Renderer {
@@ -206,7 +211,8 @@ const TARGET_USAGE: wgpu::TextureUsages =
 /// A new frame shows only after `mark_override_image_dirty`.
 #[test]
 fn frames_swap_without_reencoding_the_scene() {
-    let Some((device, queue)) = device() else {
+    // The lock first: dropped after the device.
+    let Some((_gpu, device, queue)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };
@@ -258,7 +264,8 @@ fn frames_swap_without_reencoding_the_scene() {
 /// per-frame cost of swapping a 4K frame.
 #[test]
 fn uhd_frames_fit_the_atlas() {
-    let Some((device, queue)) = device() else {
+    // The lock first: dropped after the device.
+    let Some((_gpu, device, queue)) = device() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };
