@@ -71,11 +71,26 @@
 //!   (`FLOOR_CHUNK`), so a stale handle to it never matches a cell
 //!   allocated there after the table grows again.
 //!
+//! * **A second, non-moving space for compact cells** ([`CompactSpace`],
+//!   `docs/design-nursery.md` §3.3): cells of plain words, allocated by
+//!   bump pointer into free runs and named by handles with
+//!   [`COMPACT_BIT`] set in the index. Marking and the write barrier cover
+//!   both spaces; a dead compact cell is never visited (its live bit just
+//!   stays clear). The owner says how to trace a compact cell's words
+//!   ([`Trace::trace_compact`]).
+//!
 //! The crate contains no `unsafe` code.
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
+
+mod compact;
+
+pub use compact::{
+    BLOCK_WORDS, CHUNK_WORDS, CLASS_WORDS, COMPACT_BIT, CompactSpace, CompactStats, MAX_CAPACITY,
+    class_capacity, class_for, header,
+};
 
 /// A reference to a cell in a [`Heap`]. Copyable and stable across
 /// collections (as long as the cell is reachable).
@@ -97,6 +112,19 @@ impl Handle {
     /// The slot generation.
     pub fn generation(self) -> u32 {
         self.generation
+    }
+
+    /// Whether the handle names a compact cell ([`COMPACT_BIT`]).
+    #[inline(always)]
+    pub fn is_compact(self) -> bool {
+        self.index & COMPACT_BIT != 0
+    }
+
+    /// The first word of a compact cell (the index without
+    /// [`COMPACT_BIT`]).
+    #[inline(always)]
+    pub fn compact_word(self) -> usize {
+        (self.index & !COMPACT_BIT) as usize
     }
 
     /// Rebuilds a handle from [`Handle::index`] and [`Handle::generation`]
@@ -141,6 +169,16 @@ pub trait Trace {
     /// collections only ask candidates). Default: false.
     fn minor_root_candidate(&self) -> bool {
         false
+    }
+
+    /// Reports the handles held by a compact cell (see [`CompactSpace`]):
+    /// `words` are its words after the header (the second word, then the
+    /// slots). Default: none.
+    fn trace_compact(words: &[u64], tracer: &mut Tracer)
+    where
+        Self: Sized,
+    {
+        let _ = (words, tracer);
     }
 }
 
@@ -225,6 +263,12 @@ pub struct Tracer {
     work: usize,
     /// Owner-defined marks ([`Tracer::mark_aux`]): a bit per index.
     aux: Vec<u64>,
+    /// Compact space: mark bits (moved here for the collection).
+    cmark: Vec<u64>,
+    /// Compact space: live (old) bits, read in minor collections.
+    clive: Vec<u64>,
+    /// Compact cells marked.
+    cmarked: usize,
 }
 
 impl Default for Tracer {
@@ -241,6 +285,9 @@ impl Default for Tracer {
             stale: None,
             work: 0,
             aux: Vec::new(),
+            cmark: Vec::new(),
+            clive: Vec::new(),
+            cmarked: 0,
         }
     }
 }
@@ -329,7 +376,9 @@ impl Tracer {
     #[inline]
     pub fn mark(&mut self, handle: Handle) {
         self.work = self.work.wrapping_add(1);
-        if let Some(f) = self.flags.get_mut(handle.index as usize)
+        if handle.index & COMPACT_BIT != 0 {
+            self.mark_compact(handle);
+        } else if let Some(f) = self.flags.get_mut(handle.index as usize)
             && *f & self.done == 0
         {
             *f |= MARK;
@@ -337,7 +386,32 @@ impl Tracer {
         }
     }
 
+    /// [`Tracer::mark`] of a compact cell: its mark bit (in a minor
+    /// collection an old cell counts as marked). A handle past the space
+    /// is ignored.
+    #[inline]
+    fn mark_compact(&mut self, handle: Handle) {
+        let w = handle.compact_word();
+        let (i, b) = (w >> 6, 1u64 << (w & 63));
+        if self.done & OLD != 0 && self.clive.get(i).is_some_and(|x| x & b != 0) {
+            return;
+        }
+        if let Some(m) = self.cmark.get_mut(i)
+            && *m & b == 0
+        {
+            *m |= b;
+            self.cmarked += 1;
+            self.gray.push(handle);
+        }
+    }
+
     fn is_marked(&self, index: u32) -> bool {
+        if index & COMPACT_BIT != 0 {
+            let w = (index & !COMPACT_BIT) as usize;
+            let (i, b) = (w >> 6, 1u64 << (w & 63));
+            return (self.done & OLD != 0 && self.clive.get(i).is_some_and(|x| x & b != 0))
+                || self.cmark.get(i).is_some_and(|x| x & b != 0);
+        }
         self.flags
             .get(index as usize)
             .is_some_and(|f| f & self.done != 0)
@@ -368,9 +442,16 @@ pub struct EdgeScanner {
 impl EdgeScanner {
     /// A scanner for a heap of `slots` cell slots ([`Heap::slot_count`]).
     pub fn new(slots: usize) -> EdgeScanner {
+        EdgeScanner::with_compact(slots, 0)
+    }
+
+    /// A scanner for a heap of `slots` cell slots and `words` compact
+    /// words ([`CompactSpace::words_len`]).
+    pub fn with_compact(slots: usize, words: usize) -> EdgeScanner {
         EdgeScanner {
             tracer: Tracer {
                 flags: vec![0; slots],
+                cmark: vec![0; words.div_ceil(64)],
                 ..Tracer::default()
             },
         }
@@ -385,7 +466,12 @@ impl EdgeScanner {
         t.current = NO_CELL;
         let cells = std::mem::take(&mut t.gray);
         for h in &cells {
-            t.flags[h.index as usize] = 0;
+            if h.is_compact() {
+                let w = h.compact_word();
+                t.cmark[w >> 6] &= !(1 << (w & 63));
+            } else {
+                t.flags[h.index as usize] = 0;
+            }
         }
         for seen in &mut t.referred_seen {
             seen.clear();
@@ -538,6 +624,8 @@ pub struct Heap<T> {
     limit: Option<usize>,
     /// Verification mode: the cells freed by the last minor collection.
     minor_freed: Option<Vec<Handle>>,
+    /// The compact space.
+    compact: CompactSpace,
 }
 
 impl<T> fmt::Debug for Heap<T> {
@@ -631,6 +719,7 @@ impl<T: Trace> Heap<T> {
             stress: false,
             limit: None,
             minor_freed: None,
+            compact: CompactSpace::new(),
         }
     }
 
@@ -678,6 +767,8 @@ impl<T: Trace> Heap<T> {
     /// and a full one).
     pub fn set_stress(&mut self, stress: bool) {
         self.stress = stress;
+        self.compact
+            .set_poison(stress || self.minor_freed.is_some());
     }
 
     /// Whether stress mode is enabled.
@@ -702,6 +793,20 @@ impl<T: Trace> Heap<T> {
     /// whether one of them was still reachable.
     pub fn set_verify(&mut self, on: bool) {
         self.minor_freed = on.then(Vec::new);
+        self.compact.set_poison(on || self.stress);
+    }
+
+    /// The compact space.
+    #[inline(always)]
+    pub fn compact(&self) -> &CompactSpace {
+        &self.compact
+    }
+
+    /// The compact space, mutably (stores of references into a compact
+    /// cell must use [`CompactSpace::barrier`]).
+    #[inline(always)]
+    pub fn compact_mut(&mut self) -> &mut CompactSpace {
+        &mut self.compact
     }
 
     /// Sets a maximum number of live cells (`None` = unlimited).
@@ -912,15 +1017,19 @@ impl<T: Trace> Heap<T> {
                 CollectionKind::Minor
             });
         }
+        let compact_young = self.compact.stats().allocated_since_gc;
         if !self.generational {
-            return (self.stats.allocated_since_gc >= self.threshold)
+            return (self.stats.allocated_since_gc + compact_young >= self.threshold)
                 .then_some(CollectionKind::Full);
         }
-        if self.young.len() < self.nursery {
+        if self.young.len() + compact_young < self.nursery {
             return None;
         }
         Some(
-            if self.full_pacing || self.stats.live - self.young.len() >= self.old_limit {
+            if self.full_pacing
+                || self.stats.live - self.young.len() + self.compact.stats().live_cells
+                    >= self.old_limit
+            {
                 CollectionKind::Full
             } else {
                 CollectionKind::Minor
@@ -1057,15 +1166,32 @@ impl<T: Trace> Heap<T> {
         self.len
     }
 
-    /// Whether `handle` refers to a live cell.
+    /// Whether `handle` refers to a live cell. For a compact cell: one
+    /// that is allocated and not known to be dead, with the handle's epoch
+    /// (see [`CompactSpace`]).
     pub fn contains(&self, handle: Handle) -> bool {
+        if handle.is_compact() {
+            return self.compact_contains(handle);
+        }
         matches!(self.slots.get(handle.index as usize),
             Some(Slot::Occupied { generation, .. }) if *generation == handle.generation)
+    }
+
+    /// [`Heap::contains`] of a compact handle.
+    fn compact_contains(&self, handle: Handle) -> bool {
+        let w = handle.compact_word();
+        self.compact.is_allocated(w)
+            && self.compact.try_word(w).is_some_and(|h| {
+                header::epoch(h) == handle.generation & 0xFFFF && header::shape(h) != header::POISON
+            })
     }
 
     /// Whether `handle` refers to a live old cell (one that survived a
     /// collection).
     pub fn is_old(&self, handle: Handle) -> bool {
+        if handle.is_compact() {
+            return self.compact_contains(handle) && self.compact.is_old(handle.compact_word());
+        }
         self.contains(handle)
             && self
                 .flags
@@ -1075,6 +1201,10 @@ impl<T: Trace> Heap<T> {
 
     /// Whether `handle` refers to a live cell in the remembered set.
     pub fn is_remembered(&self, handle: Handle) -> bool {
+        if handle.is_compact() {
+            return self.compact_contains(handle)
+                && header::flags(self.compact.word(handle.compact_word())) & header::REMEMBERED != 0;
+        }
         self.contains(handle)
             && self
                 .flags
@@ -1127,17 +1257,14 @@ impl<T: Trace> Heap<T> {
     #[inline]
     pub fn get_mut_storing(&mut self, handle: Handle, stored: Option<Handle>) -> &mut T {
         let i = handle.index as usize;
+        let young = stored.is_some_and(|s| self.is_young_ref(s));
         match self.slots.get_mut(i) {
             Some(Slot::Occupied { generation, value }) if *generation == handle.generation => {
-                if let Some(s) = stored
+                if young
                     && self
                         .flags
                         .get(i)
                         .is_some_and(|f| f & (OLD | REMEMBERED) == OLD)
-                    && self
-                        .flags
-                        .get(s.index as usize)
-                        .is_some_and(|f| f & OLD == 0)
                 {
                     self.flags[i] |= REMEMBERED;
                     self.remembered.push(handle.index);
@@ -1148,10 +1275,32 @@ impl<T: Trace> Heap<T> {
         }
     }
 
+    /// Whether storing handle `s` into an old cell needs the barrier: `s`
+    /// is young (a compact cell without the header's `OLD` flag counts as
+    /// young, as does anything unknown).
+    #[inline]
+    fn is_young_ref(&self, s: Handle) -> bool {
+        if s.is_compact() {
+            return self
+                .compact
+                .try_word(s.compact_word())
+                .is_none_or(|h| header::flags(h) & header::OLD == 0);
+        }
+        self.flags
+            .get(s.index as usize)
+            .is_some_and(|f| f & OLD == 0)
+    }
+
     /// The write barrier for stores that bypass [`Heap::get_mut`]: records
     /// that the cell of `handle` may now refer to young cells. Stale handles
     /// are ignored.
     pub fn remember(&mut self, handle: Handle) {
+        if handle.is_compact() {
+            if self.compact_contains(handle) {
+                self.compact.barrier(handle.compact_word());
+            }
+            return;
+        }
         if self.contains(handle)
             && let Some(f) = self.flags.get_mut(handle.index as usize)
             && *f & (OLD | REMEMBERED) == OLD
@@ -1221,6 +1370,9 @@ impl<T: Trace> Heap<T> {
             stale: verify.then(Vec::new),
             work: 0,
             aux: Vec::new(),
+            cmark: std::mem::take(&mut self.compact.mark),
+            clive: std::mem::take(&mut self.compact.live),
+            cmarked: 0,
         };
         roots(&mut tracer);
         if minor {
@@ -1233,6 +1385,16 @@ impl<T: Trace> Heap<T> {
                         generation: *generation,
                     });
                 }
+            }
+            // Old compact cells that may refer to young ones.
+            for &w in &self.compact.remembered {
+                let w = w as usize;
+                let h = self.compact.word(w);
+                tracer.current = Handle {
+                    index: w as u32 | COMPACT_BIT,
+                    generation: header::epoch(h),
+                };
+                T::trace_compact(self.compact.words(w + 1, 1 + header::capacity(h)), &mut tracer);
             }
             // Old cells that may refer to young ones.
             for &i in self.remembered.iter().chain(&self.sticky) {
@@ -1315,6 +1477,15 @@ impl<T> Collection<'_, T> {
         }
         self.heap.flags = flags;
         self.heap.flags_base = self.heap.flags.as_ptr() as usize;
+        // (`finish_by` takes the compact bitmaps itself.)
+        if !self.tracer.clive.is_empty() {
+            self.heap.compact.live = std::mem::take(&mut self.tracer.clive);
+        }
+        if clear_marks && !self.tracer.cmark.is_empty() {
+            let mut m = std::mem::take(&mut self.tracer.cmark);
+            m.fill(0);
+            self.heap.compact.mark = m;
+        }
     }
 }
 
@@ -1328,6 +1499,10 @@ impl<T> Drop for Collection<'_, T> {
 impl<T: Trace> Collection<'_, T> {
     fn drain(&mut self) {
         while let Some(h) = self.tracer.gray.pop() {
+            if h.is_compact() {
+                self.trace_compact_cell(h);
+                continue;
+            }
             match &self.heap.slots[h.index as usize] {
                 Slot::Occupied { value, generation } => {
                     if *generation != h.generation
@@ -1354,6 +1529,37 @@ impl<T: Trace> Collection<'_, T> {
         self.tracer.current = NO_CELL;
     }
 
+    /// Traces the marked compact cell `h`: checks its epoch (a stale
+    /// handle is reported in verification passes, like a slot's
+    /// generation), promotes it (the header's `OLD` flag: every marked
+    /// cell survives) and reports its words.
+    fn trace_compact_cell(&mut self, h: Handle) {
+        let w = h.compact_word();
+        let compact = &mut self.heap.compact;
+        let Some(hd) = compact.try_word(w) else {
+            return;
+        };
+        if let Some(s) = &mut self.tracer.stale
+            && (header::epoch(hd) != h.generation & 0xFFFF
+                || header::shape(hd) == header::POISON
+                || !compact.is_allocated(w))
+        {
+            s.push(h);
+        }
+        if !self.verify && header::flags(hd) & header::OLD == 0 {
+            compact.set_word(w, hd | (u64::from(header::OLD) << header::FLAGS_SHIFT));
+        }
+        let n = 1 + header::capacity(hd);
+        if w + 1 + n > compact.words_len() {
+            return;
+        }
+        self.tracer.current = Handle {
+            index: w as u32 | COMPACT_BIT,
+            generation: header::epoch(hd),
+        };
+        T::trace_compact(self.heap.compact.words(w + 1, n), &mut self.tracer);
+    }
+
     /// The kind of this collection.
     pub fn kind(&self) -> CollectionKind {
         self.kind
@@ -1362,13 +1568,31 @@ impl<T: Trace> Collection<'_, T> {
     /// Whether `handle` has been found reachable so far (in a minor
     /// collection, old cells always are).
     pub fn is_marked(&self, handle: Handle) -> bool {
+        if handle.is_compact() {
+            // The live bits are in the tracer during the collection.
+            let w = handle.compact_word();
+            let ok = self.heap.compact.try_word(w).is_some_and(|h| {
+                header::epoch(h) == handle.generation & 0xFFFF && header::shape(h) != header::POISON
+            });
+            return ok && self.tracer.is_marked(handle.index);
+        }
         self.heap.contains(handle) && self.tracer.is_marked(handle.index)
     }
 
     /// Marks `handle` (and everything reachable from it). Returns whether it
     /// was newly marked.
     pub fn mark(&mut self, handle: Handle) -> bool {
-        if self.is_marked(handle) || !self.heap.contains(handle) {
+        if handle.is_compact() {
+            let w = handle.compact_word();
+            let ok = self.heap.compact.is_allocated(w)
+                && self.heap.compact.try_word(w).is_some_and(|h| {
+                    header::epoch(h) == handle.generation & 0xFFFF
+                        && header::shape(h) != header::POISON
+                });
+            if !ok || self.tracer.is_marked(handle.index) {
+                return false;
+            }
+        } else if self.is_marked(handle) || !self.heap.contains(handle) {
             return false;
         }
         self.root_work = self.root_work.wrapping_add(1);
@@ -1467,9 +1691,11 @@ impl<T: Trace> Collection<'_, T> {
         self.restore(true);
         let mut freed = self.heap.minor_freed.clone().unwrap_or_default();
         freed.sort_unstable();
+        // A reachable compact cell must be allocated (the verification
+        // pass runs right after the minor collection).
         let mut bad: Vec<Handle> = stale
             .into_iter()
-            .filter(|h| freed.binary_search(h).is_ok())
+            .filter(|h| h.is_compact() || freed.binary_search(h).is_ok())
             .collect();
         bad.sort_unstable();
         bad.dedup();
@@ -1520,6 +1746,16 @@ impl<T: Trace> Collection<'_, T> {
         }
         let kind = self.kind;
         let need = self.heap.stats.live;
+        // The compact space: live bits back, then promoted or replaced.
+        let compact_young = self.heap.compact.stats().allocated_since_gc;
+        let compact_promoted = {
+            let mark = std::mem::take(&mut self.tracer.cmark);
+            self.heap.compact.live = std::mem::take(&mut self.tracer.clive);
+            let marked = self.tracer.cmarked;
+            self.heap
+                .compact
+                .finish(kind == CollectionKind::Full, mark, marked)
+        };
         let freed = {
             let heap = &mut *self.heap;
             let old = if heap.generational { OLD } else { 0 };
@@ -1619,7 +1855,8 @@ impl<T: Trace> Collection<'_, T> {
                 }
             }
             let freed = sw.freed;
-            let young_len = young.len();
+            let young_len = young.len() + compact_young;
+            promoted += compact_promoted;
             heap.young_roots.clear();
             heap.young = young;
             heap.young.clear();
@@ -2465,5 +2702,249 @@ mod tests {
         assert!(keep.iter().all(|&h| heap.contains(h)));
         // Nothing more to give back.
         assert_eq!(heap.shrink_table(), 0);
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    /// Slot cells with edges; compact cells whose slot words are handles
+    /// (`1 << 63 | generation << 32 | index`) or plain numbers.
+    struct C {
+        edges: Vec<Handle>,
+    }
+
+    fn word_of(h: Handle) -> u64 {
+        1 << 63 | u64::from(h.generation()) << 32 | u64::from(h.index())
+    }
+
+    impl Trace for C {
+        fn trace(&self, t: &mut Tracer) {
+            self.edges.trace(t);
+        }
+        fn trace_compact(words: &[u64], t: &mut Tracer) {
+            for &w in words {
+                if w >> 63 != 0 {
+                    t.mark(Handle::from_parts(w as u32, (w >> 32) as u32 & 0xFFFF));
+                }
+            }
+        }
+    }
+
+    /// A compact cell with `slots` (capacity: their number) and shape 7.
+    fn cell(heap: &mut Heap<C>, slots: &[u64]) -> Handle {
+        let class = class_for(slots.len().max(2)).expect("small");
+        let cap = class_capacity(class);
+        let epoch = (heap.stats().collections % 0xFFFF) as u32;
+        let w = heap.compact_mut().alloc(class);
+        let words = heap.compact_mut().words_mut(w, 2 + cap);
+        words[0] = header::make(7, epoch, 0, cap);
+        words[1] = 0;
+        for (i, x) in words[2..].iter_mut().enumerate() {
+            *x = slots.get(i).copied().unwrap_or(0);
+        }
+        Handle::from_parts(w as u32 | COMPACT_BIT, epoch)
+    }
+
+    fn set_slot(heap: &mut Heap<C>, h: Handle, i: usize, v: u64) {
+        let w = h.compact_word();
+        heap.compact_mut().barrier(w);
+        heap.compact_mut().set_word(w + 2 + i, v);
+    }
+
+    #[test]
+    fn size_classes() {
+        assert_eq!(class_for(0), Some(0));
+        assert_eq!(class_for(2), Some(0));
+        assert_eq!(class_for(3), Some(1));
+        assert_eq!(class_for(6), Some(2));
+        assert_eq!(class_for(30), Some(8));
+        assert_eq!(class_for(31), None);
+        assert_eq!(class_capacity(8), MAX_CAPACITY);
+        let h = header::make(42, 0xFFFE, header::OLD, 14);
+        assert_eq!(
+            (header::shape(h), header::epoch(h), header::flags(h), header::capacity(h)),
+            (42, 0xFFFE, header::OLD, 14)
+        );
+    }
+
+    #[test]
+    fn minor_collections_keep_reachable_compact_cells_and_reuse_dead_ones() {
+        let mut heap: Heap<C> = Heap::new();
+        let keep = cell(&mut heap, &[1, 2]);
+        let dead: Vec<Handle> = (0..100).map(|_| cell(&mut heap, &[3, 4])).collect();
+        // A slot cell keeps a compact one, which keeps another.
+        let inner = cell(&mut heap, &[5]);
+        let outer = cell(&mut heap, &[word_of(inner)]);
+        let root = heap.alloc(C { edges: vec![outer] });
+        assert!(heap.contains(keep) && heap.contains(dead[0]));
+        heap.collect_minor(|t| {
+            t.mark(keep);
+            t.mark(root);
+        });
+        let s = heap.compact().stats();
+        assert_eq!(s.live_cells, 3);
+        assert_eq!(s.last_promoted, 3);
+        for h in [keep, inner, outer] {
+            assert!(heap.contains(h) && heap.is_old(h), "{h:?}");
+        }
+        assert!(dead.iter().all(|&h| !heap.contains(h)));
+        // The dead cells' words are handed out again, with a new epoch.
+        let again = cell(&mut heap, &[9, 9]);
+        assert!(dead.iter().any(|d| d.compact_word() == again.compact_word()));
+        assert!(!dead.iter().any(|&d| heap.contains(d)));
+        assert!(heap.contains(again));
+        // A full collection without roots frees everything, blocks too.
+        heap.collect(|_| {});
+        let s = heap.compact().stats();
+        assert_eq!(s.live_cells, 0);
+        assert_eq!(s.blocks_in_use, 0);
+        assert!(s.blocks_freed >= 1);
+    }
+
+    #[test]
+    fn cells_allocated_since_a_collection_are_never_handed_out_twice() {
+        let mut heap: Heap<C> = Heap::new();
+        // Fill several blocks with alternately live and dead cells.
+        let all: Vec<Handle> = (0..3000).map(|i| cell(&mut heap, &[i])).collect();
+        let live: Vec<Handle> = all.iter().copied().step_by(2).collect();
+        heap.collect_minor(|t| {
+            for &h in &live {
+                t.mark(h);
+            }
+        });
+        let mut seen = std::collections::HashSet::new();
+        for h in &live {
+            seen.insert(h.compact_word());
+        }
+        for _ in 0..4000 {
+            let h = cell(&mut heap, &[0]);
+            assert!(seen.insert(h.compact_word()), "word {} reused", h.compact_word());
+        }
+        // The live cells kept their words.
+        for (k, h) in live.iter().enumerate() {
+            assert!(heap.contains(*h));
+            assert_eq!(heap.compact().word(h.compact_word() + 2), 2 * k as u64);
+        }
+    }
+
+    #[test]
+    fn the_write_barrier_keeps_young_cells_stored_into_old_compact_ones() {
+        let mut heap: Heap<C> = Heap::new();
+        let old = cell(&mut heap, &[0, 0]);
+        heap.collect_minor(|t| t.mark(old));
+        assert!(heap.is_old(old));
+        let young = cell(&mut heap, &[1]);
+        let young_slot = heap.alloc(C { edges: Vec::new() });
+        set_slot(&mut heap, old, 0, word_of(young));
+        set_slot(&mut heap, old, 1, word_of(young_slot));
+        assert!(heap.is_remembered(old));
+        assert_eq!(heap.compact().stats().remembered, 1);
+        heap.collect_minor(|t| t.mark(old));
+        assert!(heap.contains(young) && heap.contains(young_slot));
+        assert!(!heap.is_remembered(old));
+        // Without the barrier the minor collection would not see it.
+        let lost = cell(&mut heap, &[2]);
+        heap.compact_mut().set_word(old.compact_word() + 2, word_of(lost));
+        heap.collect_minor(|t| t.mark(old));
+        assert!(!heap.contains(lost));
+    }
+
+    #[test]
+    fn slot_cells_and_compact_cells_refer_to_each_other_across_full_collections() {
+        let mut heap: Heap<C> = Heap::new();
+        let a = heap.alloc(C { edges: Vec::new() });
+        let b = cell(&mut heap, &[word_of(a)]);
+        let root = heap.alloc(C { edges: vec![b] });
+        heap.collect(|t| t.mark(root));
+        assert!(heap.contains(a) && heap.contains(b) && heap.contains(root));
+        heap.collect(|_| {});
+        assert!(!heap.contains(a) && !heap.contains(b));
+    }
+
+    #[test]
+    fn poison_mode_poisons_dead_cells_and_never_reuses_them() {
+        let mut heap: Heap<C> = Heap::new();
+        heap.set_stress(true);
+        let dead = cell(&mut heap, &[1]);
+        let live = cell(&mut heap, &[2]);
+        heap.collect_minor(|t| t.mark(live));
+        assert_eq!(
+            header::shape(heap.compact().word(dead.compact_word())),
+            header::POISON
+        );
+        assert!(!heap.contains(dead));
+        for _ in 0..2000 {
+            let h = cell(&mut heap, &[0]);
+            assert_ne!(h.compact_word(), dead.compact_word());
+        }
+        // Old cells too, at a full collection.
+        heap.collect(|_| {});
+        assert_eq!(
+            header::shape(heap.compact().word(live.compact_word())),
+            header::POISON
+        );
+    }
+
+    #[test]
+    fn verification_reports_reachable_compact_cells_that_were_freed() {
+        let mut heap: Heap<C> = Heap::new();
+        heap.set_verify(true);
+        let lost = cell(&mut heap, &[1]);
+        heap.collect_minor(|_| {});
+        let bad = heap.begin_verification(|t| t.mark(lost)).finish_verification();
+        assert_eq!(bad, vec![lost]);
+        let fine = cell(&mut heap, &[1]);
+        heap.collect_minor(|t| t.mark(fine));
+        let bad = heap.begin_verification(|t| t.mark(fine)).finish_verification();
+        assert!(bad.is_empty());
+        assert!(heap.contains(fine));
+    }
+
+    #[test]
+    fn the_precise_barrier_sees_young_compact_cells_stored_into_old_slot_cells() {
+        let mut heap: Heap<C> = Heap::new();
+        let old = heap.alloc(C { edges: Vec::new() });
+        heap.collect_minor(|t| t.mark(old));
+        let young = cell(&mut heap, &[1]);
+        heap.get_mut_storing(old, Some(young)).edges.push(young);
+        assert!(heap.is_remembered(old));
+        heap.collect_minor(|t| t.mark(old));
+        assert!(heap.contains(young) && heap.is_old(young));
+        // An old compact cell needs no barrier.
+        let old2 = heap.alloc(C { edges: Vec::new() });
+        heap.collect_minor(|t| {
+            t.mark(old);
+            t.mark(old2);
+        });
+        heap.get_mut_storing(old2, Some(young)).edges.push(young);
+        assert!(!heap.is_remembered(old2));
+    }
+
+    #[test]
+    fn compact_allocations_count_toward_the_nursery() {
+        let mut heap: Heap<C> = Heap::new();
+        heap.set_nursery(Some(100));
+        for _ in 0..99 {
+            cell(&mut heap, &[0]);
+        }
+        assert_eq!(heap.collection_due(), None);
+        cell(&mut heap, &[0]);
+        assert_eq!(heap.collection_due(), Some(CollectionKind::Minor));
+    }
+
+    #[test]
+    fn collections_weak_processing_sees_compact_marks() {
+        let mut heap: Heap<C> = Heap::new();
+        let key = cell(&mut heap, &[0]);
+        let val = cell(&mut heap, &[0]);
+        let mut c = heap.begin_collection(|t| t.mark(key));
+        assert!(c.is_marked(key));
+        assert!(!c.is_marked(val));
+        assert!(c.mark(val));
+        assert!(!c.mark(val));
+        c.finish();
+        assert!(heap.contains(key) && heap.contains(val));
     }
 }
