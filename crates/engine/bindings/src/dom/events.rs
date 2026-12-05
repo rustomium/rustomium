@@ -414,7 +414,7 @@ pub fn may_reach_listener(vm: &Vm, node: NodeId, type_: &str) -> bool {
         cur = dom.parent(n).or_else(|| dom.shadow_host(n));
     }
     drop(dom);
-    crate::frames::window_for_document(&env, root).is_none_or(|w| listens(w.global))
+    crate::frames::window_ids_for_document(&env, root).is_none_or(|(_, g)| listens(g))
 }
 
 /// Whether `o` is an event target host object.
@@ -546,7 +546,7 @@ fn content_handler_target(vm: &mut Vm, el: NodeId, event: &str) -> Option<ObjRef
         return None;
     }
     if forwarded {
-        return crate::frames::window_for_document(&env, doc).map(|w| w.global);
+        return crate::frames::window_ids_for_document(&env, doc).map(|(_, g)| g);
     }
     Some(rt::wrap_node(vm, el))
 }
@@ -651,8 +651,11 @@ fn ensure_content_handler(vm: &mut Vm, item: ObjRef, type_: &str) {
     };
     let has_attr = crate::dom::node::with_dom(vm, |d| {
         d.contains(node)
-            && d.element(node)
-                .is_some_and(|e| e.attribute_ns(None, &format!("on{type_}")).is_some())
+            && d.element(node).is_some_and(|e| {
+                e.attributes.iter().any(|a| {
+                    a.namespace.is_none() && a.local_name.strip_prefix("on") == Some(type_)
+                })
+            })
     });
     if !has_attr {
         return;
@@ -806,7 +809,7 @@ fn event_path(vm: &mut Vm, target: ObjRef, event_type: &str) -> Vec<ObjRef> {
         let root = a.last().copied().unwrap_or(node);
         (a, root)
     };
-    let window = crate::frames::window_for_document(&env, root).map(|w| w.global);
+    let window = crate::frames::window_ids_for_document(&env, root).map(|(_, g)| g);
     for a in ancestors {
         let w = rt::wrap_node(vm, a);
         vm.root(&Value::Object(w));
@@ -934,7 +937,7 @@ pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
     for (i, &item) in path.iter().enumerate().rev() {
         let phase = if items[i].target.is_some() { 2 } else { 1 };
         set_target(vm, i);
-        if let Err(e) = invoke(vm, item, event, phase, true) {
+        if let Err(e) = invoke(vm, item, event, &type_, phase, true) {
             result = Err(e);
             break;
         }
@@ -949,7 +952,7 @@ pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
                 continue;
             };
             set_target(vm, i);
-            if let Err(e) = invoke(vm, item, event, phase, false) {
+            if let Err(e) = invoke(vm, item, event, &type_, phase, false) {
                 result = Err(e);
                 break;
             }
@@ -984,30 +987,46 @@ pub fn dispatch(vm: &mut Vm, target: ObjRef, event: ObjRef) -> JsResult<bool> {
     Ok(!canceled)
 }
 
-fn invoke(vm: &mut Vm, item: ObjRef, event: ObjRef, phase: u16, capturing: bool) -> JsResult<()> {
+/// "Inner invoke" at one path item. `type_` is the event's type, which
+/// cannot change while it is dispatched (`initEvent` does nothing then).
+fn invoke(
+    vm: &mut Vm,
+    item: ObjRef,
+    event: ObjRef,
+    type_: &str,
+    phase: u16,
+    capturing: bool,
+) -> JsResult<()> {
     crate::rt::stats::hit("event:invoke");
     let stopped = event_data(vm, event).is_none_or(|d| d.stop_propagation);
     if stopped {
         return Ok(());
     }
-    let type_ = match event_data_mut(vm, event) {
+    match event_data_mut(vm, event) {
         Some(d) => {
             d.phase = phase;
             d.current_target = Value::Object(item);
-            d.type_.clone()
         }
         None => return Ok(()),
-    };
-    ensure_content_handler(vm, item, &type_);
+    }
+    ensure_content_handler(vm, item, type_);
+    // The snapshot of the listener list keeps only the listeners of this
+    // type and phase: type and capture never change, listeners added
+    // during the dispatch are not in the snapshot either way, and removal
+    // is seen through the shared flag. (A target such as React's root
+    // has a listener for every event type; copying them all, with a
+    // reference count each, was most of an invoke.)
     let listeners: Vec<Rc<Listener>> = match target_data(vm, item) {
-        Some(d) => d.listeners.clone(),
+        Some(d) => d
+            .listeners
+            .iter()
+            .filter(|l| l.capture == capturing && l.type_ == type_)
+            .cloned()
+            .collect(),
         None => return Ok(()),
     };
     for l in listeners {
-        if l.removed.get() || l.type_ != type_ {
-            continue;
-        }
-        if capturing != l.capture {
+        if l.removed.get() {
             continue;
         }
         if l.once {
@@ -1019,7 +1038,7 @@ fn invoke(vm: &mut Vm, item: ObjRef, event: ObjRef, phase: u16, capturing: bool)
         {
             d.in_passive = true;
         }
-        let r = call_listener(vm, item, event, &l, &type_);
+        let r = call_listener(vm, item, event, &l, type_);
         if let Some(d) = event_data_mut(vm, event) {
             d.in_passive = false;
         }
