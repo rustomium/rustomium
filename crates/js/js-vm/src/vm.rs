@@ -2433,12 +2433,26 @@ impl Drop for Vm {
 /// `OXJS_INTERP_PROFILE=1`: which code the interpreter runs. At each
 /// interpreter safepoint the instructions of the quantum just run are
 /// charged to the top frame's code block (a sampling profile at no cost
-/// when off); the blocks with the most are printed to stderr when the VM
-/// is dropped, with their JIT state (code the baseline JIT never compiled
-/// shows up here).
+/// when off), and when the interpreter returns to its caller the rest of
+/// the quantum is charged too (so short runs, such as an interpreted
+/// callee of compiled code, count); the blocks with the most are printed
+/// to stderr when the VM is dropped, with their JIT state (code the
+/// baseline JIT never compiled shows up here).
+///
+/// `OXJS_INTERP_PROFILE=<file>` appends the output to that file instead
+/// (`{pid}` in the name is replaced by the process id), for processes whose
+/// stderr is not kept or that exit without dropping their VMs; with
+/// `OXJS_INTERP_PROFILE_EVERY_MS=<ms>` it also gets a line of the running
+/// totals at most every `<ms>` milliseconds while the interpreter runs
+/// (`oxjs-interp-snapshot`, tab-separated: Unix time in ms, instructions,
+/// below threshold, of which later compiled, waiting, compiled,
+/// failed/other, then the entries by class and their instruction-weighted
+/// counts).
 pub(crate) mod interp_profile {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     use oxide_js_bytecode::code::{CodeBlock, JitInfo};
 
@@ -2459,12 +2473,121 @@ pub(crate) mod interp_profile {
         /// Frame entries plus back-edges seen by `Vm::jit_function`, by
         /// class (and instruction-weighted: times the block's size).
         static ENTRIES: RefCell<[(u64, u64); 4]> = const { RefCell::new([(0, 0); 4]) };
+        /// When the last snapshot line was written.
+        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    /// Where the profile goes: `None` (off), `Some(None)` (stderr) or a
+    /// file.
+    fn target() -> Option<&'static Option<Mutex<std::fs::File>>> {
+        static TARGET: std::sync::OnceLock<Option<Option<Mutex<std::fs::File>>>> =
+            std::sync::OnceLock::new();
+        TARGET
+            .get_or_init(|| {
+                let v = std::env::var("OXJS_INTERP_PROFILE").ok()?;
+                match v.trim() {
+                    "" | "0" => None,
+                    "1" => Some(None),
+                    path => {
+                        let path = path.replace("{pid}", &std::process::id().to_string());
+                        let f = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .ok()?;
+                        Some(Some(Mutex::new(f)))
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// Whether the profile is on.
     pub(crate) fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| super::env_flag("OXJS_INTERP_PROFILE") == Some(true))
+        *ON.get_or_init(|| target().is_some())
+    }
+
+    /// Writes one line of the profile (see [`target`]).
+    fn line(s: &str) {
+        use std::io::Write as _;
+        match target() {
+            Some(Some(f)) => {
+                if let Ok(mut f) = f.lock() {
+                    let _ = writeln!(f, "{s}");
+                }
+            }
+            Some(None) => eprintln!("{s}"),
+            None => {}
+        }
+    }
+
+    /// The snapshot interval (`OXJS_INTERP_PROFILE_EVERY_MS`), if any.
+    fn every() -> Option<Duration> {
+        static EVERY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+        *EVERY.get_or_init(|| {
+            std::env::var("OXJS_INTERP_PROFILE_EVERY_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|&ms: &u64| ms > 0)
+                .map(Duration::from_millis)
+        })
+    }
+
+    /// The running totals: instructions, by class (0 below, 1 below and
+    /// compiled later, 2 waiting, 3 compiled, 4 failed/other), entries by
+    /// class and instruction-weighted entries by class.
+    fn totals(c: &HashMap<usize, Entry>) -> (u64, [u64; 5], [(u64, u64); 4]) {
+        let mut k = [0u64; 5];
+        let mut total = 0;
+        for e in c.values() {
+            total += e.steps;
+            k[0] += e.by_class[0];
+            if e.compiled {
+                k[1] += e.by_class[0];
+            }
+            k[2] += e.by_class[1];
+            k[3] += e.by_class[2];
+            k[4] += e.by_class[3];
+        }
+        (total, k, ENTRIES.with(|e| *e.borrow()))
+    }
+
+    /// The `oxjs-interp-snapshot` line of `c` (see the module docs).
+    fn snapshot_line(c: &HashMap<usize, Entry>) -> String {
+        let (total, k, e) = totals(c);
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        format!(
+            "oxjs-interp-snapshot\t{ms}\t{total}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            k[0],
+            k[1],
+            k[2],
+            k[3],
+            k[4],
+            e[0].0,
+            e[1].0,
+            e[2].0,
+            e[3].0,
+            e[0].1,
+            e[1].1,
+            e[2].1,
+            e[3].1
+        )
+    }
+
+    /// Writes a snapshot line if the interval passed (see [`every`]).
+    fn maybe_snapshot(c: &HashMap<usize, Entry>) {
+        let Some(every) = every() else {
+            return;
+        };
+        let now = Instant::now();
+        if LAST.get().is_some_and(|t| now - t < every) {
+            return;
+        }
+        LAST.set(Some(now));
+        line(&snapshot_line(c));
     }
 
     fn entry<'a>(c: &'a mut HashMap<usize, Entry>, code: &CodeBlock) -> &'a mut Entry {
@@ -2484,12 +2607,16 @@ pub(crate) mod interp_profile {
     /// compilation, 2 compiled, 3 failed or not compilable).
     #[cold]
     pub(crate) fn add(code: &CodeBlock, steps: u32, class: u8) {
+        if steps == 0 {
+            return;
+        }
         COUNTS.with(|c| {
             let mut c = c.borrow_mut();
             let e = entry(&mut c, code);
             e.steps += u64::from(steps);
             e.state = code.jit.state.get();
             e.by_class[usize::from(class.min(3))] += u64::from(steps);
+            maybe_snapshot(&c);
         });
     }
 
@@ -2516,30 +2643,26 @@ pub(crate) mod interp_profile {
         }
         COUNTS.with(|c| {
             let c = c.borrow();
-            let total: u64 = c.values().map(|e| e.steps).sum();
+            let (total, k, e) = totals(&c);
             let pct = |n: u64| 100.0 * n as f64 / total.max(1) as f64;
-            let class = |k: usize| c.values().map(|e| e.by_class[k]).sum::<u64>();
-            let below_later: u64 = c
-                .values()
-                .filter(|e| e.compiled)
-                .map(|e| e.by_class[0])
-                .sum();
-            eprintln!("oxjs-interp-profile: {total} interpreted instructions sampled");
-            eprintln!(
+            if every().is_some() {
+                line(&snapshot_line(&c));
+            }
+            line(&format!(
+                "oxjs-interp-profile: {total} interpreted instructions sampled"
+            ));
+            line(&format!(
                 "oxjs-interp-profile: classes: below threshold {:.1}% (later compiled {:.1}%), waiting {:.1}%, compiled {:.1}%, failed/other {:.1}%",
-                pct(class(0)),
-                pct(below_later),
-                pct(class(1)),
-                pct(class(2)),
-                pct(class(3))
-            );
-            ENTRIES.with(|e| {
-                let e = e.borrow();
-                eprintln!(
-                    "oxjs-interp-profile: entries (insn-weighted): below {} ({}), waiting {} ({}), compiled {} ({}), failed/other {} ({})",
-                    e[0].0, e[0].1, e[1].0, e[1].1, e[2].0, e[2].1, e[3].0, e[3].1
-                );
-            });
+                pct(k[0]),
+                pct(k[1]),
+                pct(k[2]),
+                pct(k[3]),
+                pct(k[4])
+            ));
+            line(&format!(
+                "oxjs-interp-profile: entries (insn-weighted): below {} ({}), waiting {} ({}), compiled {} ({}), failed/other {} ({})",
+                e[0].0, e[0].1, e[1].0, e[1].1, e[2].0, e[2].1, e[3].0, e[3].1
+            ));
             let mut v: Vec<_> = c.values().collect();
             v.sort_by_key(|e| std::cmp::Reverse(e.steps));
             for e in v.into_iter().take(40) {
@@ -2548,14 +2671,42 @@ pub(crate) mod interp_profile {
                     JitInfo::FAILED => "compile failed",
                     _ => "compiled",
                 };
-                eprintln!(
+                line(&format!(
                     "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} {}",
                     pct(e.steps),
                     e.insns,
                     e.name
-                );
+                ));
             }
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn totals_and_snapshot_line() {
+            let mut c = HashMap::new();
+            let e = |by_class: [u64; 4], compiled| Entry {
+                name: String::new(),
+                insns: 10,
+                steps: by_class.iter().sum(),
+                state: 0,
+                by_class,
+                compiled,
+            };
+            c.insert(1, e([100, 20, 0, 1], true));
+            c.insert(2, e([50, 0, 3, 0], false));
+            let (total, k, _) = totals(&c);
+            assert_eq!(total, 174);
+            assert_eq!(k, [150, 100, 20, 3, 1]);
+            let l = snapshot_line(&c);
+            let f: Vec<&str> = l.split('\t').collect();
+            assert_eq!(f.len(), 16);
+            assert_eq!(f[0], "oxjs-interp-snapshot");
+            assert_eq!(&f[2..8], ["174", "150", "100", "20", "3", "1"]);
+        }
     }
 }
 

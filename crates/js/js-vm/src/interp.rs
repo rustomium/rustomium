@@ -583,6 +583,9 @@ impl Vm {
                 let Some(&insn) = insns.get(pc) else {
                     self.frames[fi].pc = pc;
                     if let Some(o) = self.pop_return(entry, Value::Undefined) {
+                        if crate::vm::interp_profile::on() {
+                            self.profile_tail(&code, quantum - tick);
+                        }
                         return Ok(o);
                     }
                     continue 'frames;
@@ -1066,6 +1069,9 @@ impl Vm {
                         self.frames[fi].pc = pc;
                         let v = self.acc_val();
                         if let Some(o) = self.pop_return(entry, v) {
+                            if crate::vm::interp_profile::on() {
+                                self.profile_tail(&code, quantum - tick);
+                            }
                             return Ok(o);
                         }
                         continue 'frames;
@@ -1077,14 +1083,23 @@ impl Vm {
                             Ok(Flow::Call) => continue 'frames,
                             Ok(Flow::Yield(v, raw)) => {
                                 let frame = self.detach_top();
+                                if crate::vm::interp_profile::on() {
+                                    self.profile_tail(&code, quantum - tick);
+                                }
                                 return Ok(Outcome::Yield(v, raw, Box::new(frame)));
                             }
                             Ok(Flow::Await(v)) => {
                                 let frame = self.detach_top();
+                                if crate::vm::interp_profile::on() {
+                                    self.profile_tail(&code, quantum - tick);
+                                }
                                 return Ok(Outcome::Await(v, Box::new(frame)));
                             }
                             Ok(Flow::GeneratorStart) => {
                                 let frame = self.detach_top();
+                                if crate::vm::interp_profile::on() {
+                                    self.profile_tail(&code, quantum - tick);
+                                }
                                 return Ok(Outcome::GeneratorStart(Box::new(frame)));
                             }
                             Err(e) => break e,
@@ -1094,6 +1109,14 @@ impl Vm {
             };
             pending = Some(err);
         }
+    }
+
+    /// `OXJS_INTERP_PROFILE`: charges the instructions run since the last
+    /// safepoint to `code` when the interpreter returns to its caller.
+    #[cold]
+    fn profile_tail(&self, code: &CodeBlock, steps: u32) {
+        let class = self.jit_class(code);
+        crate::vm::interp_profile::add(code, steps, class);
     }
 
     fn load_const(&mut self, fi: usize, i: u32) -> Value {

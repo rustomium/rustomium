@@ -1932,3 +1932,14 @@ fn jit_map_records_code_regions_and_reasons() {
     regions.sort_unstable();
     assert!(regions.windows(2).all(|w| w[0].1 <= w[1].0), "{text}");
 }
+
+#[test]
+fn stats_file_names_take_the_process_id() {
+    let pid = std::process::id().to_string();
+    assert_eq!(
+        crate::stats_path("stats-{pid}.txt"),
+        format!("stats-{pid}.txt")
+    );
+    assert_eq!(crate::stats_path("plain.txt"), "plain.txt");
+    assert!(crate::unix_ms() > 1_600_000_000_000);
+}

@@ -461,9 +461,11 @@ fn large_function() -> usize {
 }
 
 /// `OXJS_JIT_STATS=1`: statistics on stderr; `OXJS_JIT_STATS=<file>`:
-/// appended to that file instead, plus one line per compilation as it
-/// finishes (for processes whose stderr is not kept, such as the bench's
-/// web view, and that may exit without dropping their VMs).
+/// appended to that file instead (`{pid}` in the name is replaced by the
+/// process id), plus one line per compilation as it finishes and one per
+/// installation of background code (for processes whose stderr is not
+/// kept, such as the bench's web view, and that may exit without dropping
+/// their VMs).
 pub(crate) fn stats_enabled() -> bool {
     stats_target().is_some()
 }
@@ -484,11 +486,46 @@ fn stats_target() -> Option<&'static Option<std::sync::Mutex<std::fs::File>>> {
             let f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&v)
+                .open(stats_path(&v.to_string_lossy()))
                 .ok()?;
             Some(Some(std::sync::Mutex::new(f)))
         })
         .as_ref()
+}
+
+/// The statistics file name for `OXJS_JIT_STATS=<v>`: `{pid}` becomes the
+/// process id (one file per renderer process).
+fn stats_path(v: &str) -> String {
+    v.replace("{pid}", &std::process::id().to_string())
+}
+
+/// Milliseconds since the Unix epoch (time stamps of statistics lines,
+/// comparable across threads and with `performance.timeOrigin`).
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+/// Logs the installation of background baseline code to a statistics file
+/// (`oxjs-jit-install`, tab-separated: Unix time in ms, bytecode
+/// instructions, translation µs, compilation µs including translation,
+/// submission-to-install µs).
+fn stats_installed(
+    insns: usize,
+    translate: std::time::Duration,
+    time: std::time::Duration,
+    wait: std::time::Duration,
+) {
+    if matches!(stats_target(), Some(Some(_))) {
+        stats_line(&format!(
+            "oxjs-jit-install\t{}\t{insns}\t{}\t{}\t{}",
+            unix_ms(),
+            translate.as_micros(),
+            time.as_micros(),
+            wait.as_micros()
+        ));
+    }
 }
 
 /// Writes a statistics line (see [`stats_enabled`]).
@@ -1537,7 +1574,7 @@ impl Inner {
             });
             self.phases.define += t_def.elapsed();
             if ok {
-                defined.push((i, len));
+                defined.push((i, len, done.translate, done.time));
             } else {
                 self.failed[i] = true;
             }
@@ -1554,17 +1591,31 @@ impl Inner {
         self.phases.finalize += now - t_fin;
         self.phases.finalizes += 1;
         self.phases.finalized += defined.len() + optimized.len();
-        for &(i, _) in &defined {
+        if matches!(stats_target(), Some(Some(_))) {
+            stats_line(&format!(
+                "oxjs-jit-finalize	{}	{}	{}",
+                unix_ms(),
+                defined.len() + optimized.len(),
+                (now - t_fin).as_micros()
+            ));
+        }
+        for &(i, _, translate, time) in &defined {
             if let Some(t) = self.submitted.get_mut(i).and_then(Option::take) {
                 let w = now - t;
                 self.phases.wait += w;
                 self.phases.wait_max = self.phases.wait_max.max(w);
                 self.phases.waited += 1;
+                let insns = self
+                    .stats
+                    .as_ref()
+                    .and_then(|s| s.get(i))
+                    .map_or(0, |f| f.insns);
+                stats_installed(insns, translate, time, w);
             }
         }
         if finalized.is_err() {
             self.seal();
-            for (i, _) in defined {
+            for (i, ..) in defined {
                 self.failed[i] = true;
             }
             for (i, _, _, _, _, _) in optimized {
@@ -1572,7 +1623,7 @@ impl Inner {
             }
             return;
         }
-        for (i, len) in defined {
+        for (i, len, ..) in defined {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
             jitmap::code(self.jit_id, i as u32, "base", self.funcs[i], len);
         }

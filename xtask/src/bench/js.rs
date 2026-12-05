@@ -55,7 +55,10 @@ pub(crate) const SUITES: &[Suite] = &[
             const values = {};
             for (const [k, m] of Object.entries(c._metrics))
                 if (!/^(Geomean$|Score$)/.test(k) && Array.isArray(m.values)) values[k] = m.values.map(v => Math.round(v * 10) / 10);
-            return {state: 'done', score: s.mean, delta: s.delta, subtests, values};
+            const t0 = performance.timeOrigin || (Date.now() - performance.now());
+            const marks = performance.getEntriesByType('measure').filter(e => /^(iteration-|suite-)/.test(e.name))
+                .map(e => [e.name, Math.round(t0 + e.startTime), Math.round(e.duration * 10) / 10]);
+            return {state: 'done', score: s.mean, delta: s.delta, subtests, values, marks};
         })()"#,
         unit: "runs/min",
         subtest_unit: "ms",
@@ -168,6 +171,10 @@ pub(crate) struct SuiteResult {
     /// Per-iteration values of every metric the suite reports (steps and
     /// their sync/async parts included), when it reports them.
     pub(crate) values: serde_json::Map<String, Value>,
+    /// The suite's own phase marks, when it reports them (Speedometer:
+    /// `[name, start as Unix ms, duration ms]` of its iteration and suite
+    /// measures, to line up engine statistics with time stamps).
+    pub(crate) marks: Vec<Value>,
 }
 
 impl SuiteResult {
@@ -180,6 +187,7 @@ impl SuiteResult {
             "last_progress": self.progress,
             "subtests": self.subtests,
             "values": self.values,
+            "marks": self.marks,
         })
     }
 
@@ -192,6 +200,7 @@ impl SuiteResult {
             progress: String::new(),
             subtests: serde_json::Map::new(),
             values: serde_json::Map::new(),
+            marks: Vec::new(),
         }
     }
 }
@@ -270,6 +279,11 @@ pub(crate) fn drive(
                             values: v
                                 .get("values")
                                 .and_then(Value::as_object)
+                                .cloned()
+                                .unwrap_or_default(),
+                            marks: v
+                                .get("marks")
+                                .and_then(Value::as_array)
                                 .cloned()
                                 .unwrap_or_default(),
                         };
@@ -357,13 +371,18 @@ mod tests {
                 Ok(if polls < 2 {
                     json!({"state": "running", "progress": "1/2"})
                 } else {
-                    json!({"state": "done", "score": 12.5})
+                    json!({"state": "done", "score": 12.5, "marks": [["iteration-0", 1_700_000_000_000_u64, 812.5]]})
                 })
             },
         );
         assert!(r.completed);
         assert_eq!(r.score, Some(12.5));
         assert_eq!(r.progress, "1/2");
+        assert_eq!(
+            r.marks,
+            vec![json!(["iteration-0", 1_700_000_000_000_u64, 812.5])]
+        );
+        assert_eq!(r.to_json()["marks"][0][0], "iteration-0");
 
         let r = drive(
             suite,
