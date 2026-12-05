@@ -2442,8 +2442,23 @@ pub(crate) mod interp_profile {
 
     use oxide_js_bytecode::code::{CodeBlock, JitInfo};
 
+    /// Per code block: name, instructions, sampled steps, last JIT state,
+    /// steps by JIT class at the sample (see [`crate::Vm::jit_class`]),
+    /// whether the block was compiled at some point.
+    struct Entry {
+        name: String,
+        insns: usize,
+        steps: u64,
+        state: u64,
+        by_class: [u64; 4],
+        compiled: bool,
+    }
+
     thread_local! {
-        static COUNTS: RefCell<HashMap<usize, (String, usize, u64, u64)>> = RefCell::new(HashMap::new());
+        static COUNTS: RefCell<HashMap<usize, Entry>> = RefCell::new(HashMap::new());
+        /// Frame entries plus back-edges seen by `Vm::jit_function`, by
+        /// class (and instruction-weighted: times the block's size).
+        static ENTRIES: RefCell<[(u64, u64); 4]> = const { RefCell::new([(0, 0); 4]) };
     }
 
     /// Whether the profile is on.
@@ -2452,16 +2467,46 @@ pub(crate) mod interp_profile {
         *ON.get_or_init(|| super::env_flag("OXJS_INTERP_PROFILE") == Some(true))
     }
 
-    /// Charges `steps` interpreted instructions to `code`.
+    fn entry<'a>(c: &'a mut HashMap<usize, Entry>, code: &CodeBlock) -> &'a mut Entry {
+        c.entry(std::ptr::from_ref(code) as usize)
+            .or_insert_with(|| Entry {
+                name: code.name.to_rust_string(),
+                insns: code.insns.len(),
+                steps: 0,
+                state: 0,
+                by_class: [0; 4],
+                compiled: false,
+            })
+    }
+
+    /// Charges `steps` interpreted instructions to `code`, whose JIT class
+    /// is `class` (0 below the threshold, 1 waiting for its background
+    /// compilation, 2 compiled, 3 failed or not compilable).
     #[cold]
-    pub(crate) fn add(code: &CodeBlock, steps: u32) {
+    pub(crate) fn add(code: &CodeBlock, steps: u32, class: u8) {
         COUNTS.with(|c| {
             let mut c = c.borrow_mut();
-            let e = c
-                .entry(std::ptr::from_ref(code) as usize)
-                .or_insert_with(|| (code.name.to_rust_string(), code.insns.len(), 0, 0));
-            e.2 += u64::from(steps);
-            e.3 = code.jit.state.get();
+            let e = entry(&mut c, code);
+            e.steps += u64::from(steps);
+            e.state = code.jit.state.get();
+            e.by_class[usize::from(class.min(3))] += u64::from(steps);
+        });
+    }
+
+    /// Notes that `code` was submitted for compilation.
+    #[cold]
+    pub(crate) fn compiled(code: &CodeBlock) {
+        COUNTS.with(|c| entry(&mut c.borrow_mut(), code).compiled = true);
+    }
+
+    /// Counts one entry (frame entry or back-edge) into `code` of `class`.
+    #[cold]
+    pub(crate) fn entered(code: &CodeBlock, class: u8) {
+        ENTRIES.with(|e| {
+            let mut e = e.borrow_mut();
+            let k = usize::from(class.min(3));
+            e[k].0 += 1;
+            e[k].1 += code.insns.len() as u64;
         });
     }
 
@@ -2471,20 +2516,43 @@ pub(crate) mod interp_profile {
         }
         COUNTS.with(|c| {
             let c = c.borrow();
-            let total: u64 = c.values().map(|e| e.2).sum();
-            let mut v: Vec<_> = c.values().collect();
-            v.sort_by_key(|e| std::cmp::Reverse(e.2));
+            let total: u64 = c.values().map(|e| e.steps).sum();
+            let pct = |n: u64| 100.0 * n as f64 / total.max(1) as f64;
+            let class = |k: usize| c.values().map(|e| e.by_class[k]).sum::<u64>();
+            let below_later: u64 = c
+                .values()
+                .filter(|e| e.compiled)
+                .map(|e| e.by_class[0])
+                .sum();
             eprintln!("oxjs-interp-profile: {total} interpreted instructions sampled");
-            for (name, insns, steps, state) in v.into_iter().take(40) {
-                let jit = match *state {
+            eprintln!(
+                "oxjs-interp-profile: classes: below threshold {:.1}% (later compiled {:.1}%), waiting {:.1}%, compiled {:.1}%, failed/other {:.1}%",
+                pct(class(0)),
+                pct(below_later),
+                pct(class(1)),
+                pct(class(2)),
+                pct(class(3))
+            );
+            ENTRIES.with(|e| {
+                let e = e.borrow();
+                eprintln!(
+                    "oxjs-interp-profile: entries (insn-weighted): below {} ({}), waiting {} ({}), compiled {} ({}), failed/other {} ({})",
+                    e[0].0, e[0].1, e[1].0, e[1].1, e[2].0, e[2].1, e[3].0, e[3].1
+                );
+            });
+            let mut v: Vec<_> = c.values().collect();
+            v.sort_by_key(|e| std::cmp::Reverse(e.steps));
+            for e in v.into_iter().take(40) {
+                let jit = match e.state {
                     0 => "not compiled",
                     JitInfo::FAILED => "compile failed",
                     _ => "compiled",
                 };
                 eprintln!(
-                    "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} {name}",
-                    100.0 * *steps as f64 / total.max(1) as f64,
-                    insns
+                    "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} {}",
+                    pct(e.steps),
+                    e.insns,
+                    e.name
                 );
             }
         });

@@ -569,7 +569,8 @@ impl Vm {
                 if tick == 0 {
                     self.frames[fi].pc = pc;
                     if crate::vm::interp_profile::on() {
-                        crate::vm::interp_profile::add(&code, quantum);
+                        let class = self.jit_class(&code);
+                        crate::vm::interp_profile::add(&code, quantum, class);
                     }
                     match self.safepoint(roots_mark, quantum) {
                         Ok(q) => {

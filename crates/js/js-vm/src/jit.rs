@@ -837,6 +837,9 @@ impl Vm {
         // at every suspension (see `JitBackend`), and a call of such a
         // function never runs its frame directly (`jit_push_compiled`).
         let ok = code.insns.len() <= MAX_INSNS;
+        if ok && crate::vm::interp_profile::on() {
+            crate::vm::interp_profile::compiled(code);
+        }
         let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
         let compiled = ok.then(|| backend.compile(self, code)).flatten();
         if let Some((h, start)) = traced {
@@ -862,6 +865,27 @@ impl Vm {
         }
     }
 
+    /// `OXJS_INTERP_PROFILE`: the JIT class of `code` now: 0 not compiled
+    /// yet (below its threshold), 1 waiting for its background
+    /// compilation, 2 compiled code installed, 3 failed or another backend's.
+    pub(crate) fn jit_class(&self, code: &CodeBlock) -> u8 {
+        let state = code.jit.state.get();
+        if state == 0 {
+            return 0;
+        }
+        let Some(b) = self.jit.as_ref() else {
+            return 3;
+        };
+        if state == JitInfo::FAILED || (state >> 32) as u32 != b.id() {
+            return 3;
+        }
+        match b.ready(state as u32) {
+            Some(true) => 2,
+            Some(false) => 1,
+            None => 3,
+        }
+    }
+
     /// The compiled function of `code` for the installed backend, compiling
     /// it if it became hot (`count`: one more call or iteration).
     pub(crate) fn jit_function(
@@ -869,6 +893,10 @@ impl Vm {
         code: &CodeBlock,
         count: bool,
     ) -> Option<(Rc<dyn JitBackend>, u32)> {
+        if count && crate::vm::interp_profile::on() {
+            let class = self.jit_class(code);
+            crate::vm::interp_profile::entered(code, class);
+        }
         let backend = self.jit.as_ref()?;
         let state = code.jit.state.get();
         if state == 0 {

@@ -178,6 +178,74 @@ struct Inner {
     /// JSIR compilations: compiled, and refused with their reasons
     /// (statistics).
     jsir: JsirStats,
+    /// Where baseline compilation time goes (`OXJS_JIT_STATS`).
+    phases: Phases,
+    /// When each baseline function was submitted to the background
+    /// compiler (statistics: how long the interpreter waits for it).
+    submitted: Vec<Option<std::time::Instant>>,
+    /// Executable memory counters (shared with the module's provider).
+    mem: std::sync::Arc<rt::CodeMemStats>,
+}
+
+/// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
+/// baseline.md §11 S0): the JavaScript thread's part (copying the code
+/// block, the constant pool, the call sites, declaring the function), the
+/// worker's part (translation to Cranelift IR, Cranelift's compilation)
+/// and the installation (copying into executable memory, finalizing).
+#[derive(Default)]
+struct Phases {
+    source: std::time::Duration,
+    pool: std::time::Duration,
+    calls: std::time::Duration,
+    declare: std::time::Duration,
+    translate: std::time::Duration,
+    compile: std::time::Duration,
+    /// `define_function_bytes` of baseline results.
+    define: std::time::Duration,
+    /// `finalize_definitions` calls, their time and the functions
+    /// (baseline and optimized) they made executable.
+    finalize: std::time::Duration,
+    finalizes: usize,
+    finalized: usize,
+    /// Submission-to-install latency of background baseline compilations.
+    wait: std::time::Duration,
+    wait_max: std::time::Duration,
+    waited: usize,
+    /// Baseline functions and instructions these times cover.
+    funcs: usize,
+    insns: usize,
+}
+
+impl Phases {
+    fn print(&self, mem: &rt::CodeMemStats) {
+        if self.funcs == 0 {
+            return;
+        }
+        let per = |d: std::time::Duration| d.as_secs_f64() * 1e6 / self.insns.max(1) as f64;
+        stats_line(&format!(
+            "oxjs-jit-stats: baseline phases (us per insn, {} functions, {} insns): source {:.2}, pool {:.2}, call sites {:.2}, declare {:.2}, translate {:.2}, cranelift {:.2}, define {:.2}, finalize {:.2}",
+            self.funcs,
+            self.insns,
+            per(self.source),
+            per(self.pool),
+            per(self.calls),
+            per(self.declare),
+            per(self.translate),
+            per(self.compile),
+            per(self.define),
+            per(self.finalize),
+        ));
+        stats_line(&format!(
+            "oxjs-jit-stats: install: {} finalizes for {} functions, {:.1} us per finalize; waiting for background code: {} functions, mean {:.2} ms, max {:.2} ms",
+            self.finalizes,
+            self.finalized,
+            self.finalize.as_secs_f64() * 1e6 / self.finalizes.max(1) as f64,
+            self.waited,
+            self.wait.as_secs_f64() * 1e3 / self.waited.max(1) as f64,
+            self.wait_max.as_secs_f64() * 1e3,
+        ));
+        stats_line(&format!("oxjs-jit-stats: code memory: {}", mem.summary()));
+    }
 }
 
 /// What JSIR did so far (`OXJS_JIT_STATS`).
@@ -590,6 +658,9 @@ impl Jit {
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
                 jsir: JsirStats::default(),
+                phases: Phases::default(),
+                submitted: Vec::new(),
+                mem: std::sync::Arc::new(rt::CodeMemStats::default()),
             })),
         })
     }
@@ -790,27 +861,38 @@ impl Inner {
             }
             let isa = host_isa().ok_or(())?;
             let call_conv = isa.default_call_conv();
-            let module = JITModule::new(JITBuilder::with_isa(
-                isa,
-                cranelift_module::default_libcall_names(),
-            ));
+            let mut builder =
+                JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+            builder.memory_provider(rt::code_memory(self.mem.clone()));
+            let module = JITModule::new(builder);
             Ok(Module_ { module, call_conv })
         });
         m.as_mut().ok()
     }
 
     fn compile(&mut self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
+        let t0 = std::time::Instant::now();
         let src = codegen::Source::new(code);
         if !src.compilable() {
             return None;
         }
+        let t1 = std::time::Instant::now();
         let m = self.module()?;
         let call_conv = m.call_conv;
         let sig = codegen::entry_signature(call_conv);
         let id = m.module.declare_anonymous_function(&sig).ok()?;
         let config = m.module.target_config();
+        let t2 = std::time::Instant::now();
         let pool = codegen::pool(vm, code);
+        let t3 = std::time::Instant::now();
         let calls = codegen::call_sites(code);
+        let t4 = std::time::Instant::now();
+        self.phases.source += t1 - t0;
+        self.phases.declare += t2 - t1;
+        self.phases.pool += t3 - t2;
+        self.phases.calls += t4 - t3;
+        self.phases.funcs += 1;
+        self.phases.insns += code.insns.len();
         let index = u32::try_from(self.funcs.len()).ok()?;
         // Every function index has a slot (the optimizing tier's state).
         while self.slots.len() <= index as usize {
@@ -887,6 +969,11 @@ impl Inner {
             match worker::submit(job) {
                 Ok(()) => {
                     self.funcs.push(std::ptr::null());
+                    if self.stats.is_some() {
+                        let i = index as usize;
+                        self.submitted.resize(i + 1, None);
+                        self.submitted[i] = Some(std::time::Instant::now());
+                    }
                     self.ids.push(id);
                     self.failed.push(false);
                     self.pools.push(pool);
@@ -904,6 +991,8 @@ impl Inner {
         }
         let start = std::time::Instant::now();
         let func = job.translate(&mut self.fctx).0?;
+        self.phases.translate += start.elapsed();
+        let t_compile = std::time::Instant::now();
         let clif = worker::ir_size(&func);
         self.ctx.func = func;
         let dump = dump_requested(&code.name.to_rust_string());
@@ -934,10 +1023,15 @@ impl Inner {
             .compiled_code()
             .map_or(0, |c| c.code_buffer().len());
         m.module.clear_context(&mut self.ctx);
+        self.phases.compile += t_compile.elapsed();
         if !ok {
             return None;
         }
+        let t_fin = std::time::Instant::now();
         m.module.finalize_definitions().ok()?;
+        self.phases.finalize += t_fin.elapsed();
+        self.phases.finalizes += 1;
+        self.phases.finalized += 1;
         if let Some(f) = self.stats.as_mut().and_then(|s| s.last_mut()) {
             f.time = start.elapsed();
             f.bytes = bytes;
@@ -1282,6 +1376,8 @@ impl Inner {
                 }
                 continue;
             }
+            self.phases.translate += done.translate;
+            self.phases.compile += done.time.saturating_sub(done.translate);
             if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
                 f.time = done.time;
                 f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
@@ -1290,11 +1386,13 @@ impl Inner {
                 stats_compiled(tier, f.insns, f.time, f.bytes, f.clif, &f.name);
             }
             let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
+            let t_def = std::time::Instant::now();
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
                     .define_function_bytes(self.ids[i], align, &bytes, &[])
                     .is_ok()
             });
+            self.phases.define += t_def.elapsed();
             if ok {
                 defined.push((i, len));
             } else {
@@ -1304,7 +1402,21 @@ impl Inner {
         if defined.is_empty() && optimized.is_empty() {
             return;
         }
-        if m.module.finalize_definitions().is_err() {
+        let t_fin = std::time::Instant::now();
+        let finalized = m.module.finalize_definitions();
+        let now = std::time::Instant::now();
+        self.phases.finalize += now - t_fin;
+        self.phases.finalizes += 1;
+        self.phases.finalized += defined.len() + optimized.len();
+        for &(i, _) in &defined {
+            if let Some(t) = self.submitted.get_mut(i).and_then(Option::take) {
+                let w = now - t;
+                self.phases.wait += w;
+                self.phases.wait_max = self.phases.wait_max.max(w);
+                self.phases.waited += 1;
+            }
+        }
+        if finalized.is_err() {
             for (i, _) in defined {
                 self.failed[i] = true;
             }
@@ -1383,6 +1495,8 @@ impl Drop for Jit {
         jitmap::line(format_args!("free\t{}", self.id));
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);
+            inner.phases.print(&inner.mem);
+            codegen::print_histogram();
             inner.jsir.print();
         }
         if let Some(Ok(m)) = inner.module {

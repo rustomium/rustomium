@@ -124,6 +124,8 @@ pub(crate) struct Done {
     pub(crate) code: Option<(Vec<u8>, u64)>,
     /// Time spent translating and compiling it.
     pub(crate) time: std::time::Duration,
+    /// The part of `time` spent translating (building Cranelift IR).
+    pub(crate) translate: std::time::Duration,
     /// Cranelift IR instructions the translation produced.
     pub(crate) clif: usize,
     /// What became of JSIR, for a JSIR job.
@@ -224,8 +226,10 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
         let start = std::time::Instant::now();
         let mut clif = 0;
         let mut jsir = None;
+        let mut translate = std::time::Duration::ZERO;
         let code = catch_unwind(AssertUnwindSafe(|| {
             let (func, j) = job.translate(&mut fctx);
+            translate = start.elapsed();
             jsir = j;
             ctx.func = func?;
             clif = ir_size(&ctx.func);
@@ -259,6 +263,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
             jsir,
             code,
             time: start.elapsed(),
+            translate,
             clif,
         });
     }

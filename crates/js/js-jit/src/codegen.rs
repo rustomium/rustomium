@@ -680,7 +680,9 @@ pub(crate) fn translate(
     tx.b.switch_to_block(exit);
     let r = tx.b.block_params(exit)[0];
     tx.b.ins().return_(&[r]);
+    let mut hist = histogram_enabled().then(std::collections::HashMap::<String, (u64, u64)>::new);
     for pc in 0..n {
+        let before = tx.b.func.dfg.num_insts();
         if !std::mem::take(&mut tx.merged) {
             let block = tx.blocks[pc];
             tx.b.switch_to_block(block);
@@ -700,6 +702,14 @@ pub(crate) fn translate(
             tx.b.switch_to_block(blk);
             tx.backedge(from, target);
         }
+        if let Some(h) = hist.as_mut() {
+            let e = h.entry(opcode_name(&tx.code.insns[pc])).or_default();
+            e.0 += 1;
+            e.1 += (tx.b.func.dfg.num_insts() - before) as u64;
+        }
+    }
+    if let Some(h) = hist {
+        merge_histogram(h);
     }
     // Past the last instruction: the implicit `return undefined`.
     let block = tx.blocks[n];
@@ -710,6 +720,64 @@ pub(crate) fn translate(
     tx.b.seal_all_blocks();
     tx.b.finalize(config);
     Some(())
+}
+
+/// `OXJS_JIT_HIST=1`: a per-opcode histogram of the baseline's Cranelift
+/// IR (instructions created per bytecode instruction, including its
+/// back-edge code), process-wide, printed with the statistics.
+pub(crate) fn histogram_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_HIST").is_some_and(|v| v == "1"))
+}
+
+type Histogram = std::collections::HashMap<String, (u64, u64)>;
+
+fn histogram() -> &'static std::sync::Mutex<Histogram> {
+    static H: std::sync::OnceLock<std::sync::Mutex<Histogram>> = std::sync::OnceLock::new();
+    H.get_or_init(Default::default)
+}
+
+/// The opcode of `insn` (its `Debug` name without operands).
+fn opcode_name(insn: &Insn) -> String {
+    let s = format!("{insn:?}");
+    let end = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+    s[..end].to_string()
+}
+
+fn merge_histogram(h: Histogram) {
+    if let Ok(mut g) = histogram().lock() {
+        for (k, (n, ir)) in h {
+            let e = g.entry(k).or_default();
+            e.0 += n;
+            e.1 += ir;
+        }
+    }
+}
+
+/// Prints the histogram of [`histogram_enabled`] (if on): opcode, count,
+/// IR instructions per instruction, share of the IR.
+pub(crate) fn print_histogram() {
+    if !histogram_enabled() {
+        return;
+    }
+    let Ok(g) = histogram().lock() else {
+        return;
+    };
+    let insns: u64 = g.values().map(|e| e.0).sum();
+    let ir: u64 = g.values().map(|e| e.1).sum();
+    crate::stats_line(&format!(
+        "oxjs-jit-hist: {insns} instructions, {ir} IR instructions, {:.1} per instruction",
+        ir as f64 / insns.max(1) as f64
+    ));
+    let mut v: Vec<_> = g.iter().collect();
+    v.sort_by_key(|(_, e)| std::cmp::Reverse(e.1));
+    for (k, (n, i)) in v.into_iter().take(25) {
+        crate::stats_line(&format!(
+            "oxjs-jit-hist: {k:<20} {n:>8} {:>7.1} {:>5.1}%",
+            *i as f64 / (*n).max(1) as f64,
+            100.0 * *i as f64 / ir.max(1) as f64
+        ));
+    }
 }
 
 impl<'a, 'b> Tx<'a, 'b> {

@@ -2134,6 +2134,131 @@ pub(crate) fn run_probe(code: *const u8) -> i64 {
     f()
 }
 
+/// Executable memory counters of one JIT (`OXJS_JIT_STATS`), shared
+/// between its module's memory provider and the backend.
+#[derive(Default)]
+pub(crate) struct CodeMemStats {
+    /// Allocations (one per installed function) and bytes requested.
+    pub(crate) allocs: std::sync::atomic::AtomicU64,
+    pub(crate) bytes: std::sync::atomic::AtomicU64,
+    /// Operating-system mappings made and their committed bytes.
+    pub(crate) mappings: std::sync::atomic::AtomicU64,
+    pub(crate) mapped: std::sync::atomic::AtomicU64,
+    /// Address space those mappings take (on Windows a mapping starts at a
+    /// 64 KiB boundary).
+    pub(crate) reserved: std::sync::atomic::AtomicU64,
+    /// Protection changes and `finalize` calls.
+    pub(crate) protects: std::sync::atomic::AtomicU64,
+    pub(crate) finalizes: std::sync::atomic::AtomicU64,
+}
+
+impl CodeMemStats {
+    fn add(c: &std::sync::atomic::AtomicU64, n: u64) {
+        c.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn get(c: &std::sync::atomic::AtomicU64) -> u64 {
+        c.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One line for the statistics.
+    pub(crate) fn summary(&self) -> String {
+        let bytes = Self::get(&self.bytes);
+        let mapped = Self::get(&self.mapped);
+        format!(
+            "{} allocations, {} bytes requested, {} mappings, {} bytes committed ({:.1}% waste), {} bytes of address space, {} protection changes, {} finalizes",
+            Self::get(&self.allocs),
+            bytes,
+            Self::get(&self.mappings),
+            mapped,
+            100.0 * mapped.saturating_sub(bytes) as f64 / mapped.max(1) as f64,
+            Self::get(&self.reserved),
+            Self::get(&self.protects),
+            Self::get(&self.finalizes),
+        )
+    }
+}
+
+/// The page size assumed by the counters (4 KiB on the supported hosts).
+const PAGE: usize = 4096;
+
+/// Address-space granularity of a mapping.
+const MAP_GRANULE: usize = if cfg!(windows) { 64 << 10 } else { PAGE };
+
+fn round_up(n: usize, to: usize) -> usize {
+    n.div_ceil(to) * to
+}
+
+/// `cranelift_jit`'s own provider with counters: it maps a new page-rounded
+/// region for an allocation that does not fit the current one, and every
+/// `finalize` closes the current region (`memory/system.rs`), so the
+/// counters model exactly that.
+struct CountingMemory {
+    inner: cranelift_jit::SystemMemoryProvider,
+    /// Position in and length of the current executable region.
+    pos: usize,
+    len: usize,
+    stats: std::sync::Arc<CodeMemStats>,
+}
+
+impl cranelift_jit::JITMemoryProvider for CountingMemory {
+    fn allocate(
+        &mut self,
+        size: usize,
+        align: u64,
+        kind: cranelift_jit::JITMemoryKind,
+    ) -> std::io::Result<*mut u8> {
+        if matches!(kind, cranelift_jit::JITMemoryKind::Executable) {
+            let st = &self.stats;
+            CodeMemStats::add(&st.allocs, 1);
+            CodeMemStats::add(&st.bytes, size as u64);
+            let at = round_up(self.pos, usize::try_from(align).unwrap_or(1).max(1));
+            if at + size <= self.len {
+                self.pos = at + size;
+            } else {
+                let m = round_up(size.max(1), PAGE);
+                CodeMemStats::add(&st.mappings, 1);
+                CodeMemStats::add(&st.mapped, m as u64);
+                CodeMemStats::add(&st.reserved, round_up(m, MAP_GRANULE) as u64);
+                (self.pos, self.len) = (size, m);
+            }
+        }
+        self.inner.allocate(size, align, kind)
+    }
+
+    unsafe fn free_memory(&mut self) {
+        // SAFETY: forwarded from the caller (the module's owner).
+        unsafe { self.inner.free_memory() }
+    }
+
+    fn finalize(
+        &mut self,
+        branch_protection: cranelift_jit::BranchProtection,
+    ) -> cranelift_module::ModuleResult<()> {
+        CodeMemStats::add(&self.stats.finalizes, 1);
+        if self.len > 0 {
+            // One protection change per region made since the last one
+            // (counted as one: regions are mapped one per allocation that
+            // did not fit, almost always one per finalize).
+            CodeMemStats::add(&self.stats.protects, 1);
+        }
+        (self.pos, self.len) = (0, 0);
+        self.inner.finalize(branch_protection)
+    }
+}
+
+/// The executable memory provider of a JIT's module.
+pub(crate) fn code_memory(
+    stats: std::sync::Arc<CodeMemStats>,
+) -> Box<dyn cranelift_jit::JITMemoryProvider + Send> {
+    Box::new(CountingMemory {
+        inner: cranelift_jit::SystemMemoryProvider::new(),
+        pos: 0,
+        len: 0,
+        stats,
+    })
+}
+
 /// Releases the executable memory of a module.
 pub(crate) fn free(module: cranelift_jit::JITModule) {
     // SAFETY: called when the backend is dropped: no compiled code is
