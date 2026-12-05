@@ -589,23 +589,46 @@ impl Lower<'_, '_, '_> {
                 self.tx.guard(ok, fail);
                 Some(n)
             }
-            Op::LoadNamedOwn { reg, ic, known } => {
+            Op::CheckShape { set } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("shape checks need the layout");
+                let w = a(self, 0);
+                let ob = self.tx.word_object(&o, w, fail);
+                let shapes: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
+                self.tx.guard_shapes(&o, ob, &shapes, fail);
+                None
+            }
+            Op::LoadField { slot } => {
+                let fail = self.exit(d.state.expect("field loads have a state"));
                 let o = self.tx.obj_layout().expect("field loads need the layout");
-                let cases = self.tx.code.own_data_cases(ic);
-                let va = if cases.len() > 1 {
-                    self.tx.named_slot_poly(&o, reg, &cases, fail)
-                } else {
-                    let head = self.tx.code.ic_head(ic);
-                    let ob = if known {
-                        let ra = self.tx.reg_addr(reg);
-                        self.tx.known_object(&o, ra)
-                    } else {
-                        self.tx.checked_shape(&o, reg, head as u32, fail)
-                    };
-                    self.tx.data_slot_addr_const(&o, ob, head >> 48, fail)
-                };
+                let w = a(self, 0);
+                let ob = self.tx.word_known_object(&o, w);
+                let va = self
+                    .tx
+                    .data_slot_addr_const(&o, ob, u64::from(slot), fail);
                 Some(self.tx.load_word(va))
+            }
+            Op::LoadFieldPoly { set } => {
+                let fail = self.exit(d.state.expect("field loads have a state"));
+                let o = self.tx.obj_layout().expect("field loads need the layout");
+                let w = a(self, 0);
+                let ob = self.tx.word_known_object(&o, w);
+                let slot = self.tx.select_slot(&o, ob, &g.shape_sets[set as usize]);
+                let va = self.tx.data_slot_addr(&o, ob, slot, fail);
+                Some(self.tx.load_word(va))
+            }
+            Op::StoreFieldNum { slot } => {
+                let fail = self.exit(d.state.expect("field stores have a state"));
+                let o = self.tx.obj_layout().expect("field stores need the layout");
+                let w = a(self, 0);
+                let x = a(self, 1);
+                let bx = boxing(g.inst(d.args[1]).rep).expect("a Number");
+                let ob = self.tx.word_known_object(&o, w);
+                let va = self
+                    .tx
+                    .data_slot_addr_const(&o, ob, u64::from(slot), fail);
+                self.tx.store_boxed(va, x, bx);
+                None
             }
             Op::TypedLoad { reg, int } => {
                 let fail = self.exit(d.state.expect("checks have a state"));

@@ -45,10 +45,6 @@ enum Val {
 struct Env {
     regs: Vec<Val>,
     acc: Val,
-    /// Tagged values known to be objects of a shape (a monomorphic own-data
-    /// load checked it, and nothing that may change a shape ran since):
-    /// opt1's known shapes (design-jsir.md §5.1 in its simplest form).
-    shapes: Vec<(ValueId, u32)>,
 }
 
 /// An inline fast path split from its bridge (see [`Builder::split`]).
@@ -180,7 +176,6 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         env: Env {
             regs: Vec::new(),
             acc: Val::Mem,
-            shapes: Vec::new(),
         },
         pc: 0,
         done: true,
@@ -375,8 +370,7 @@ impl Builder<'_> {
             self.env = Env {
                 regs,
                 acc: Val::Mem,
-                shapes: Vec::new(),
-            };
+                };
         } else {
             self.env = self.incoming[pc]
                 .take()
@@ -982,6 +976,25 @@ impl Builder<'_> {
                 let s = self.split(ok, pc);
                 self.join(s, false);
             }
+            // A numeric `SetNamed` into the own data property the site saw
+            // (one shape): checked shape, then the store; a deopt on a miss.
+            Insn::SetNamed { obj, ic, .. }
+                if self.objects
+                    && !self.unboxed(obj)
+                    && self.acc_unboxed_num()
+                    && !self.plan.failed[pc]
+                    && self.src.ic_addr(ic).is_some()
+                    && self.src.own_data_cases(ic).len() == 1 =>
+            {
+                let st = self.deopt_state();
+                let x = self.acc_num();
+                let o = self.tagged_reg(obj);
+                let cases = self.src.own_data_cases(ic);
+                let slot = cases[0].1 as u32;
+                let set = self.g.add_shape_set(cases);
+                self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
+            }
             // opt1's numeric `SetNamed`: an own data property through the
             // site, the bridge on a miss; the accumulator stays unboxed.
             Insn::SetNamed { obj, ic, .. }
@@ -1012,22 +1025,15 @@ impl Builder<'_> {
                 self.set_acc(v);
             }
             Insn::GetNamed { obj, ic, .. }
-                if (self.plan.named_num[pc] || self.plan.named_obj[pc])
+                if self.objects
+                    && (self.plan.named_num[pc] || self.plan.named_obj[pc])
                     && !self.unboxed(obj)
-                    && self.src.ic_addr(ic).is_some() =>
+                    && self.src.ic_addr(ic).is_some()
+                    && !self.src.own_data_cases(ic).is_empty() =>
             {
                 let st = self.deopt_state();
-                let known = self.known_shape(obj, ic);
-                let w = self.push_state(
-                    Op::LoadNamedOwn {
-                        reg: obj,
-                        ic,
-                        known,
-                    },
-                    Vec::new(),
-                    Rep::Tagged,
-                    st,
-                );
+                let o = self.tagged_reg(obj);
+                let w = self.load_field(o, ic, st);
                 if self.plan.named_num[pc] {
                     let f = self.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st);
                     self.set_acc(f);
@@ -1081,8 +1087,6 @@ impl Builder<'_> {
         self.cur = s.cont;
         self.done = false;
         self.env = s.env;
-        // The miss path ran the bridge.
-        self.env.shapes.clear();
         if acc_mem {
             self.env.acc = Val::Mem;
         }
@@ -1093,8 +1097,6 @@ impl Builder<'_> {
     /// for its results.
     fn bridge_insn(&mut self, pc: usize) -> super::graph::StateId {
         let insn = self.src.insns[pc];
-        // Anything may change shapes.
-        self.env.shapes.clear();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)
@@ -1126,22 +1128,6 @@ impl Builder<'_> {
             pc as u32,
         );
         st
-    }
-
-    /// Whether the object in register `obj` is known to have the one shape
-    /// site `ic` holds (its handle, shape and kind checks can go); records
-    /// that it has it after the load.
-    fn known_shape(&mut self, obj: u32, ic: u32) -> bool {
-        let cases = self.src.own_data_cases(ic);
-        let [(shape, _)] = cases[..] else {
-            return false;
-        };
-        let v = self.tagged_reg(obj);
-        if self.env.shapes.contains(&(v, shape)) {
-            return true;
-        }
-        self.env.shapes.push((v, shape));
-        false
     }
 
     /// The word of register `r` in the frame (an unboxed register must have
@@ -1187,7 +1173,6 @@ impl Builder<'_> {
                 self.store(Slot::Reg(r), b);
             }
         }
-        self.env.shapes.clear();
         let ok = self.push(
             Op::InlineGuard {
                 callee,
@@ -1228,7 +1213,6 @@ impl Builder<'_> {
         self.cur = cont;
         self.done = false;
         self.env = env;
-        self.env.shapes.clear();
         self.set_acc_word(result);
         Ok(())
     }
@@ -1550,8 +1534,6 @@ impl Builder<'_> {
     /// emitter runs, its results are read back from the frame.
     fn bridge(&mut self, pc: usize) -> Result<(), Refusal> {
         let insn = self.src.insns[pc];
-        // Anything may change shapes.
-        self.env.shapes.clear();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)
@@ -1837,5 +1819,32 @@ impl Builder<'_> {
         };
         self.set_acc(r);
         Ok(())
+    }
+}
+
+impl Builder<'_> {
+    /// The own data property inline-cache site `ic` saw on object word `o`
+    /// (1-4 shapes): `CheckShape` with the site's shapes, then the field
+    /// load (one slot, or selected by the shape); both deopt with `st`.
+    fn load_field(&mut self, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+        let cases = self.src.own_data_cases(ic);
+        let slot = cases[0].1;
+        let same = cases.iter().all(|c| c.1 == slot);
+        let set = self.g.add_shape_set(cases);
+        self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+        let op = if same {
+            Op::LoadField { slot: slot as u32 }
+        } else {
+            Op::LoadFieldPoly { set }
+        };
+        self.g.push(
+            self.cur,
+            op,
+            vec![o],
+            Rep::Tagged,
+            Type::ANY,
+            Some(st),
+            self.pc as u32,
+        )
     }
 }

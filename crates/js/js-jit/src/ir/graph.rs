@@ -182,15 +182,29 @@ pub(crate) enum Op {
     ArrayLength(u32),
     /// The `length` of the primitive string in register `.0`, or a deopt.
     StrLength(u32),
-    /// The own data property inline-cache site `ic` saw on the object in
-    /// register `reg` (its 1-4 shapes and slots as immediates), or a
-    /// deopt. `known`: the object is known to have the site's one shape
-    /// (an earlier load checked it), so only its address is computed.
-    LoadNamedOwn {
-        reg: u32,
-        ic: u32,
-        known: bool,
-    },
+    /// Checks that the operand (a word) is a live ordinary object or
+    /// function in shaped mode with one of the shapes of shape set `set`
+    /// ([`Graph::shape_sets`]), or deopts (design-jsir.md §3.7.3). No result:
+    /// the facts pass ([`super::passes::facts`]) records the shape set of
+    /// the operand value, and the field operations below rely on a
+    /// dominating check of their object operand. (The prototype check of
+    /// prototype-data loads, `CheckProto`, comes as an operation of its own
+    /// on the receiver, or folded into the shape once `[[Prototype]]` is
+    /// part of it.)
+    CheckShape { set: u32 },
+    /// Slot word `slot` of the object operand, which a dominating
+    /// [`Op::CheckShape`] proved to have a shape whose word `slot` is a
+    /// data property. Deopts only if an overflow word is missing (it
+    /// cannot be, by the shape).
+    LoadField { slot: u32 },
+    /// The slot word of shape set `set` selected by the object operand's
+    /// shape (a dominating [`Op::CheckShape`] with that set or a subset).
+    LoadFieldPoly { set: u32 },
+    /// Stores the Number operand (`Int32` or `Float64`, boxed) into slot
+    /// word `slot` of the object operand (a dominating [`Op::CheckShape`]:
+    /// a writable data property there). Operands: the object word and the
+    /// value. No result; Numbers need no write barrier.
+    StoreFieldNum { slot: u32 },
     /// An element of the typed array in register `reg` (opt1's typed-array
     /// loads): an int32 (`int`: int32 element kinds only) or a double, or a
     /// deopt (another receiver or kind, out of bounds, detached). Operand:
@@ -291,6 +305,8 @@ impl Op {
                 | Op::FromCharCode { .. }
                 | Op::TypedStore { .. }
                 | Op::StoreNamedSite { .. }
+                | Op::CheckShape { .. }
+                | Op::StoreFieldNum { .. }
         )
     }
 
@@ -311,7 +327,10 @@ impl Op {
                 | Op::ArrayPush { .. }
                 | Op::ArrayLength(_)
                 | Op::StrLength(_)
-                | Op::LoadNamedOwn { .. }
+                | Op::CheckShape { .. }
+                | Op::LoadField { .. }
+                | Op::LoadFieldPoly { .. }
+                | Op::StoreFieldNum { .. }
                 | Op::TypedLoad { .. }
                 | Op::TypedStore { .. }
                 | Op::LoadNamedSite { .. }
@@ -362,7 +381,10 @@ impl Op {
             | Op::IsNullish
             | Op::IsUndefined
             | Op::LoadNamedSite { .. }
-            | Op::StoreNamedSite { .. } => Rep::Tagged,
+            | Op::StoreNamedSite { .. }
+            | Op::CheckShape { .. }
+            | Op::LoadField { .. }
+            | Op::LoadFieldPoly { .. } => Rep::Tagged,
             _ => return None,
         })
     }
@@ -383,7 +405,6 @@ impl Op {
             | Op::ArrayPush { .. }
             | Op::ArrayLength(_)
             | Op::StrLength(_)
-            | Op::LoadNamedOwn { .. }
             | Op::InlineGuard { .. }
             | Op::PoolWord(_)
             | Op::LoadGlobalSite { .. } => 0,
@@ -396,7 +417,8 @@ impl Op {
             | Op::Float64Compare(_)
             | Op::TypedStore { .. }
             | Op::StoreDenseElement { .. }
-            | Op::StoreNamedSite { .. } => 2,
+            | Op::StoreNamedSite { .. }
+            | Op::StoreFieldNum { .. } => 2,
             _ => 1,
         })
     }
@@ -498,6 +520,9 @@ pub(crate) struct Graph {
     pub(crate) entries: Vec<(u32, BlockId)>,
     /// The bytecode instruction count of the function.
     pub(crate) num_insns: u32,
+    /// Shape sets of [`Op::CheckShape`] and [`Op::LoadFieldPoly`]: 1-4
+    /// `(shape, slot word)` pairs, distinct shapes.
+    pub(crate) shape_sets: Vec<Vec<(u32, u64)>>,
 }
 
 impl Graph {
@@ -620,5 +645,74 @@ impl Graph {
         }
         post.reverse();
         post
+    }
+}
+
+impl Term {
+    /// The edges of the terminator, mutable.
+    pub(crate) fn edges_mut(&mut self) -> Vec<&mut Edge> {
+        match self {
+            Term::Unset | Term::Return { .. } => Vec::new(),
+            Term::Jump(e) => vec![e],
+            Term::Branch { then, else_, .. } => vec![then, else_],
+            Term::Bridge { next, target, .. } => next.iter_mut().chain(target.iter_mut()).collect(),
+        }
+    }
+}
+
+impl Graph {
+    /// Adds a shape set (see [`Graph::shape_sets`]).
+    pub(crate) fn add_shape_set(&mut self, cases: Vec<(u32, u64)>) -> u32 {
+        if let Some(i) = self.shape_sets.iter().position(|s| *s == cases) {
+            return i as u32;
+        }
+        self.shape_sets.push(cases);
+        (self.shape_sets.len() - 1) as u32
+    }
+
+    /// The predecessors of each block, with each edge's index among the
+    /// predecessor's edges.
+    pub(crate) fn preds(&self) -> Vec<Vec<(BlockId, usize)>> {
+        let mut p = vec![Vec::new(); self.blocks.len()];
+        for (bi, b) in self.blocks.iter().enumerate() {
+            for (ei, e) in b.term.edges().iter().enumerate() {
+                p[e.to.index()].push((BlockId(bi as u32), ei));
+            }
+        }
+        p
+    }
+
+    /// Replaces every use of a value (operands, branch conditions, edge
+    /// arguments, frame-state values) by `f(value)`.
+    pub(crate) fn substitute(&mut self, f: &dyn Fn(ValueId) -> ValueId) {
+        for d in self.insts.iter_mut() {
+            for a in d.args.iter_mut() {
+                *a = f(*a);
+            }
+        }
+        for b in self.blocks.iter_mut() {
+            if let Term::Branch { cond, .. } = &mut b.term {
+                *cond = f(*cond);
+            }
+            for e in b.term.edges_mut() {
+                for a in e.args.iter_mut() {
+                    *a = f(*a);
+                }
+            }
+        }
+        for s in self.states.iter_mut() {
+            if let Some(a) = s.acc.as_mut() {
+                *a = f(*a);
+            }
+            for (_, v) in s.regs.iter_mut() {
+                *v = f(*v);
+            }
+            if let Some(fr) = s.inlined.as_mut() {
+                fr.acc = f(fr.acc);
+                for v in fr.regs.iter_mut() {
+                    *v = f(*v);
+                }
+            }
+        }
     }
 }

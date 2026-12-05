@@ -6,7 +6,9 @@
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value as V, types};
+use oxide_js_vm::jit::CELL_OBJECT;
 use oxide_js_vm::object::kind_tags;
+use oxide_js_vm::value::raw_layout as L;
 
 use super::{PTR, Tx, mem};
 use crate::rt;
@@ -110,30 +112,6 @@ impl Tx<'_, '_> {
         (ok, i)
     }
 
-    /// The payload address of the object in register `r` after checking
-    /// its handle, that it has `shape` and is an ordinary object or a
-    /// function, or a jump to `d`.
-    pub(crate) fn checked_shape(&mut self, o: &ObjLayout, r: u32, shape: u32, d: Block) -> V {
-        let l = &o.l;
-        let ra = self.reg_addr(r);
-        let ob = self.value_object(o, ra, d, None);
-        let want = self.iconst32(i64::from(shape as i32));
-        let same = self.has_shape(o, ob, want);
-        let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-        let ord = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-        let func = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-        let plain = self.b.ins().bor(ord, func);
-        let ok = self.b.ins().band(same, plain);
-        self.guard(ok, d);
-        ob
-    }
-
     /// Continues if register `callee` holds the native function whose
     /// behaviour is `f` (at offset `off` of its native data), else jumps to
     /// `d`.
@@ -162,26 +140,50 @@ impl Tx<'_, '_> {
         self.guard(same, d);
     }
 
-    /// The address of the own data property that a site with 2-4 shapes
-    /// (`cases`: shape and slot) caches in the object in register `obj`:
-    /// the receiver's shape is compared with each and selects the slot;
-    /// any other shape jumps to `d`.
-    pub(crate) fn named_slot_poly(
-        &mut self,
-        o: &ObjLayout,
-        obj: u32,
-        cases: &[(u32, u64)],
-        d: Block,
-    ) -> V {
+    /// The address of the object referenced by word `w` (an SSA value, not
+    /// a frame slot), or a jump to `slow` if it is not an object or its
+    /// handle is not live (as [`Tx::value_object`]).
+    pub(crate) fn word_object(&mut self, o: &ObjLayout, w: V, slow: Block) -> V {
+        let t = self.b.ins().ushr_imm_s(w, i64::from(L::TAG_SHIFT));
+        let is_obj = self.b.ins().icmp_imm_s(IntCC::Equal, t, L::TAG_OBJECT as i64);
+        self.guard(is_obj, slow);
+        let (index, generation) = self.word_handle(w);
+        self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, None)
+    }
+
+    /// The address of the object referenced by word `w`, known to be a
+    /// live object (a dominating check of the same value, which a frame
+    /// slot keeps alive: handles stay valid and cells do not move). Only
+    /// the cell table's address is read again (it moves when the table
+    /// grows).
+    pub(crate) fn word_known_object(&mut self, o: &ObjLayout, w: V) -> V {
         let l = &o.l;
-        let ra = self.reg_addr(obj);
-        let ob = self.value_object(o, ra, d, None);
+        let vm = self.vm_addr();
+        let base = self.b.ins().load(PTR, mem(), vm, l.heap_base as i32);
+        let i = self.b.ins().band_imm_s(w, 0xFFFF_FFFF);
+        let byte = self.b.ins().imul_imm_s(i, l.stride as i64);
+        let slot = self.b.ins().iadd(base, byte);
+        self.b.ins().iadd_imm_s(slot, (l.cell + l.object) as i64)
+    }
+
+    /// The slot index and generation (`i32`s) of object word `w`.
+    fn word_handle(&mut self, w: V) -> (V, V) {
+        let index = self.b.ins().ireduce(types::I32, w);
+        let g = self.b.ins().ushr_imm_s(w, 32);
+        let g = self.b.ins().band_imm_s(g, 0xFFFF);
+        let generation = self.b.ins().ireduce(types::I32, g);
+        (index, generation)
+    }
+
+    /// Continues if object `ob` is an ordinary object or a function in
+    /// shaped mode with one of `shapes`, else jumps to `slow`.
+    pub(crate) fn guard_shapes(&mut self, o: &ObjLayout, ob: V, shapes: &[u32], slow: Block) {
+        let l = &o.l;
         let ntag = self.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
-        let shaped = self.b.ins().icmp_imm_s(
-            IntCC::Equal,
-            ntag,
-            i64::from(oxide_js_vm::jit::NAMED_SHAPED),
-        );
+        let shaped = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ntag, i64::from(oxide_js_vm::jit::NAMED_SHAPED));
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
         let ord = self
             .b
@@ -192,14 +194,36 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
         let plain = self.b.ins().bor(ord, func);
-        let ok = self.b.ins().band(shaped, plain);
-        self.guard(ok, d);
+        let mut ok = self.b.ins().band(shaped, plain);
         let shape = self
             .b
             .ins()
             .load(types::I32, mem(), ob, (l.named + l.named_shape) as i32);
-        // A select chain: the slot of the matching shape, `u64::MAX` (out
-        // of bounds: `data_slot_addr` jumps to `d`) for none.
+        let mut any = None;
+        for &s in shapes {
+            let hit = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, shape, i64::from(s as i32));
+            any = Some(match any {
+                None => hit,
+                Some(a) => self.b.ins().bor(a, hit),
+            });
+        }
+        if let Some(a) = any {
+            ok = self.b.ins().band(ok, a);
+        }
+        self.guard(ok, slow);
+    }
+
+    /// The slot word of `cases` (shape, slot) selected by the shape of
+    /// object `ob` (one of them, checked before), as an `i64`.
+    pub(crate) fn select_slot(&mut self, o: &ObjLayout, ob: V, cases: &[(u32, u64)]) -> V {
+        let l = &o.l;
+        let shape = self
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, (l.named + l.named_shape) as i32);
         let mut slot = self.b.ins().iconst(types::I64, -1);
         for &(s, k) in cases.iter().rev() {
             let hit = self
@@ -209,6 +233,6 @@ impl Tx<'_, '_> {
             let kv = self.b.ins().iconst(types::I64, k as i64);
             slot = self.b.ins().select(hit, kv, slot);
         }
-        self.data_slot_addr(o, ob, slot, d)
+        slot
     }
 }

@@ -215,3 +215,34 @@ fn phi_representations_per_value() {
          var out = []; for (var k = 0; k < 30; k++) out.push(f(k), g(k, k > 20), h(k)); out.push(h(30000)); out.join()",
     );
 }
+
+#[test]
+fn shape_facts_and_load_forwarding() {
+    // Repeated loads of one object's fields across branches and joins (the
+    // facts pass removes the later checks and forwards the loads), shape
+    // changes by a call between two loads (a bridge: the facts die), a
+    // store of a field between two loads of it, polymorphic receivers.
+    check_jsir(
+        "function P(x, y) { this.x = x; this.y = y; } \
+         function f(p, q, c) { var a = p.x + p.y; if (c) a += p.x * 2; else a -= p.y; a += p.x + p.y; \
+           if (q) { a += q.x; p.x = p.x + 1; a += p.x; } return a + p.y; } \
+         function g(p, h) { var a = p.x; h(p); return a + p.x + p.y; } \
+         function addz(p) { p.z = 1; } function noop(p) {} \
+         var out = [], p = new P(1, 2), q = new P(3, 4); \
+         for (var k = 0; k < 40; k++) { out.push(f(p, k & 1 ? q : null, k & 2)); out.push(g(new P(k, 1), noop)); } \
+         out.push(g(new P(5, 6), addz), g({y: 1, x: 2}, noop), f({x: 7, y: 8}, q, 1), f({y: 1, x: 'a'}, null, 0)); \
+         function del(p) { delete p.x; p.x = 100; } out.push(g(new P(1, 1), del)); out.join()",
+    );
+}
+
+#[test]
+fn redundant_parameters_around_loops() {
+    // Loop-invariant registers (an object, a bound) are parameters of the
+    // loop header that the back-edge passes unchanged.
+    check_jsir(
+        "function P() { this.v = 2.5; this.w = 1; } \
+         function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { if (i & 1) s += o.v; else s -= o.w; s += o.v * o.w; } return s; } \
+         var o = new P(), out = []; for (var k = 0; k < 30; k++) out.push(f(o, k)); \
+         var o2 = new P(); o2.extra = 1; out.push(f(o2, 5), f({w: 2, v: 3}, 4)); out.join()",
+    );
+}

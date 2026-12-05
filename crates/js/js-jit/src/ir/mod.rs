@@ -16,6 +16,8 @@
 //! * `OXJS_IR_DUMP=<name>`: print the graph and the Cranelift IR of the
 //!   functions of that name (`#<insns>` selects by size), compiled
 //!   synchronously;
+//! * `OXJS_IR_PASSES=<list>`: only these passes after building
+//!   ([`passes`]);
 //! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`: see [`tagged_phis`],
 //!   [`phi_reps`];
 //! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
@@ -27,6 +29,7 @@ pub(crate) mod build;
 pub(crate) mod effects;
 pub(crate) mod graph;
 pub(crate) mod lower;
+pub(crate) mod passes;
 pub(crate) mod reps;
 pub(crate) mod state;
 pub(crate) mod text;
@@ -90,6 +93,10 @@ pub(crate) fn translate(
         if let Some(name) = dump {
             eprintln!("; oxide-js-jsir: {name}: {n} parameters unboxed by phi selection");
         }
+    }
+    let summary = passes::run(&mut g);
+    if let Some(name) = dump {
+        eprintln!("; oxide-js-jsir: {name}: {summary}");
     }
     if let Some(name) = dump {
         eprintln!("; oxide-js-jsir: {name} (graph)\n{}", text::write(&g, code));

@@ -111,7 +111,7 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::HEAP,
             flags: 0,
         },
-        Op::StoreNamedSite { .. } => Effects {
+        Op::StoreNamedSite { .. } | Op::StoreFieldNum { .. } => Effects {
             reads: loc::HEAP,
             writes: loc::HEAP,
             flags: flag::DEOPT,
@@ -139,7 +139,9 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
         | Op::CharCodeAt { .. }
         | Op::ArrayLength(_)
         | Op::StrLength(_)
-        | Op::LoadNamedOwn { .. } => Effects {
+        | Op::CheckShape { .. }
+        | Op::LoadField { .. }
+        | Op::LoadFieldPoly { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             flags: flag::DEOPT,
             ..Effects::PURE

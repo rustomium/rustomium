@@ -1,0 +1,221 @@
+//! Redundant check elimination, shape tracking and load forwarding
+//! (design-jsir.md §5.1, §5.2), stage (b) form.
+//!
+//! One forward pass over the blocks in reverse post-order with a table of
+//! facts valid at the current point:
+//!
+//! * *shape sets*: value -> the shapes (at most 4) a dominating
+//!   [`Op::CheckShape`] proved; a check whose set includes the known one is
+//!   removed, otherwise the fact becomes the intersection;
+//!   [`Op::LoadFieldPoly`] becomes [`Op::LoadField`] when the known shapes
+//!   agree on the slot;
+//! * *available fields*: (object value, slot word) -> the value a
+//!   dominating [`Op::LoadField`] read; a later load of the same word is
+//!   replaced by it.
+//!
+//! Kills (the effects of §3.2 as they apply to the operations that exist):
+//! a bridge ([`Op::Insn`], any instruction run by the VM: it may run
+//! JavaScript or change shapes) clears everything; stores of a field whose
+//! slot is not known clear the available fields; [`Op::StoreFieldNum`]
+//! kills the available fields of its slot; a [`Op::Safepoint`] clears the
+//! available fields (a forwarded value would live across the safepoint
+//! where the reload it replaces did not: stage (a)'s rooting keeps only
+//! the values assigned to registers in scanned storage), but not the shape
+//! sets (a collection changes no shape; the values the facts are about are
+//! in their registers' home slots). Element and typed-array stores, the
+//! built-ins' direct helpers and arithmetic change no named property.
+//!
+//! At a join the shape sets of the values known on every incoming edge are
+//! united (dropped above four shapes); a block parameter gets the union of
+//! its arguments' sets; available fields are intersected. A block with an
+//! incoming back-edge (a loop header) or that is an entry starts with no
+//! facts.
+
+use std::collections::HashMap;
+
+use super::super::graph::{BlockId, Graph, Op, Term, ValueId};
+
+/// What the pass did.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Stats {
+    pub(crate) checks: usize,
+    pub(crate) loads: usize,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Facts {
+    /// Sorted, distinct shapes.
+    shapes: HashMap<ValueId, Vec<u32>>,
+    fields: HashMap<(ValueId, u32), ValueId>,
+}
+
+const MAX_SHAPES: usize = 4;
+
+fn union(a: &[u32], b: &[u32]) -> Option<Vec<u32>> {
+    let mut u = a.to_vec();
+    for &s in b {
+        if !u.contains(&s) {
+            u.push(s);
+        }
+    }
+    u.sort_unstable();
+    (u.len() <= MAX_SHAPES).then_some(u)
+}
+
+/// Runs the pass on `g`.
+pub(crate) fn run(g: &mut Graph) -> Stats {
+    let mut stats = Stats::default();
+    let order = g.rpo();
+    let n = g.blocks.len();
+    let mut rank = vec![usize::MAX; n];
+    for (i, b) in order.iter().enumerate() {
+        rank[b.index()] = i;
+    }
+    let preds = g.preds();
+    let mut is_entry = vec![false; n];
+    for &(_, b) in &g.entries {
+        is_entry[b.index()] = true;
+    }
+    let mut out: Vec<Option<Facts>> = vec![None; n];
+    let mut subst: Vec<Option<ValueId>> = vec![None; g.insts.len()];
+    let resolve = |s: &[Option<ValueId>], mut v: ValueId| {
+        while let Some(w) = s.get(v.index()).copied().flatten() {
+            v = w;
+        }
+        v
+    };
+    let mut dead = vec![false; g.insts.len()];
+    for &b in &order {
+        let bi = b.index();
+        // ----------------------------------------------------- meet
+        let back = preds[bi].iter().any(|&(p, _)| rank[p.index()] >= rank[bi]);
+        let mut f = if is_entry[bi] || back || preds[bi].is_empty() {
+            Facts::default()
+        } else {
+            let ins: Vec<(&Facts, BlockId, usize)> = preds[bi]
+                .iter()
+                .map(|&(p, ei)| (out[p.index()].as_ref().expect("processed"), p, ei))
+                .collect();
+            let mut m = ins[0].0.clone();
+            for &(o, _, _) in &ins[1..] {
+                m.shapes.retain(|v, s| match o.shapes.get(v).and_then(|t| union(s, t)) {
+                    Some(u) => {
+                        *s = u;
+                        true
+                    }
+                    None => false,
+                });
+                m.fields.retain(|k, v| o.fields.get(k) == Some(v));
+            }
+            // Block parameters: the union of their arguments' sets.
+            let params = g.block(b).params.clone();
+            for (i, &p) in params.iter().enumerate() {
+                let mut acc: Option<Vec<u32>> = None;
+                let mut ok = true;
+                for &(o, from, ei) in &ins {
+                    let a = resolve(&subst, g.block(from).term.edges()[ei].args[i]);
+                    let Some(s) = o.shapes.get(&a) else {
+                        ok = false;
+                        break;
+                    };
+                    let next = match &acc {
+                        None => Some(s.clone()),
+                        Some(u) => union(u, s),
+                    };
+                    if next.is_none() {
+                        ok = false;
+                        break;
+                    }
+                    acc = next;
+                }
+                if let (true, Some(s)) = (ok, acc) {
+                    m.shapes.insert(p, s);
+                }
+            }
+            m
+        };
+        // ----------------------------------------------- instructions
+        let insts = g.block(b).insts.clone();
+        for v in insts {
+            let op = g.inst(v).op;
+            match op {
+                Op::CheckShape { set } => {
+                    let o = resolve(&subst, g.inst(v).args[0]);
+                    let mut want: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
+                    want.sort_unstable();
+                    match f.shapes.get(&o) {
+                        Some(have) if have.iter().all(|s| want.contains(s)) => {
+                            dead[v.index()] = true;
+                            stats.checks += 1;
+                        }
+                        Some(have) => {
+                            let both: Vec<u32> =
+                                have.iter().copied().filter(|s| want.contains(s)).collect();
+                            f.shapes.insert(o, if both.is_empty() { want } else { both });
+                        }
+                        None => {
+                            f.shapes.insert(o, want);
+                        }
+                    }
+                }
+                Op::LoadField { .. } | Op::LoadFieldPoly { .. } => {
+                    let o = resolve(&subst, g.inst(v).args[0]);
+                    let slot = match op {
+                        Op::LoadField { slot } => Some(slot),
+                        Op::LoadFieldPoly { set } => {
+                            // One slot for every shape known.
+                            let cases = &g.shape_sets[set as usize];
+                            let slots: Option<Vec<u64>> = f.shapes.get(&o).map(|have| {
+                                have.iter()
+                                    .filter_map(|s| cases.iter().find(|c| c.0 == *s).map(|c| c.1))
+                                    .collect()
+                            });
+                            match (slots, f.shapes.get(&o)) {
+                                (Some(k), Some(have))
+                                    if k.len() == have.len()
+                                        && !k.is_empty()
+                                        && k.iter().all(|&x| x == k[0]) =>
+                                {
+                                    let slot = k[0] as u32;
+                                    g.insts[v.index()].op = Op::LoadField { slot };
+                                    Some(slot)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        if let Some(&w) = f.fields.get(&(o, slot)) {
+                            subst[v.index()] = Some(w);
+                            dead[v.index()] = true;
+                            stats.loads += 1;
+                        } else {
+                            f.fields.insert((o, slot), v);
+                        }
+                    }
+                }
+                Op::StoreFieldNum { slot } => {
+                    f.fields.retain(|&(_, k), _| k != slot);
+                }
+                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } | Op::Safepoint(_) => {
+                    f.fields.clear();
+                }
+                Op::Insn(_) => f = Facts::default(),
+                _ => {}
+            }
+        }
+        if matches!(g.block(b).term, Term::Bridge { .. }) {
+            f = Facts::default();
+        }
+        out[bi] = Some(f);
+    }
+    if stats.checks + stats.loads > 0 {
+        for b in g.blocks.iter_mut() {
+            b.insts.retain(|v| !dead[v.index()]);
+        }
+        let s = subst;
+        g.substitute(&|v| resolve(&s, v));
+    }
+    stats
+}
