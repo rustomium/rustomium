@@ -484,6 +484,8 @@ pub struct Stylist {
     attr_cache: HashMap<String, Arc<DeclarationBlock>>,
     /// Presentational hint blocks by key.
     hint_cache: HashMap<String, Arc<DeclarationBlock>>,
+    /// Computed values of earlier resolves (see [`CascadeMemo`]).
+    cascade_memo: CascadeMemo,
     /// The rule maps of the last document resolve, reused while the same
     /// sheets apply in the same media environment (building them indexes
     /// every rule of every sheet; scripts that force a style flush after
@@ -1755,6 +1757,7 @@ impl Stylist {
             style_cache: HashMap::new(),
             attr_cache: HashMap::new(),
             hint_cache: HashMap::new(),
+            cascade_memo: CascadeMemo::default(),
             cascade_cache: None,
             shadow_cache: HashMap::new(),
             sheet_lists: HashMap::new(),
@@ -2088,6 +2091,8 @@ impl Stylist {
             );
         }
         let data = Arc::new(self.build_cascade(&sheets, media, quirks));
+        // (Values of the old rules' blocks would only be kept alive.)
+        self.cascade_memo.clear();
         self.cascade_cache = Some(CachedCascade {
             sheets,
             media: *media,
@@ -2393,6 +2398,9 @@ impl Stylist {
         }
         if self.hint_cache.len() > MAX {
             self.hint_cache.clear();
+        }
+        if self.cascade_memo.entries > CascadeMemo::MAX_ENTRIES {
+            self.cascade_memo.clear();
         }
     }
 
@@ -2712,6 +2720,8 @@ struct MatchCounters {
     kept_custom: u64,
     /// `::before` / `::after` styles not computed (no `content`).
     pseudo_skipped: u64,
+    /// Elements whose values came from an earlier resolve ([`CascadeMemo`]).
+    memo_hits: u64,
     /// Elements restyled alone as roots (not below one whose values
     /// changed).
     alone_roots: u64,
@@ -2739,6 +2749,7 @@ thread_local! {
             share_ns: 0,
             kept_custom: 0,
             pseudo_skipped: 0,
+            memo_hits: 0,
             alone_roots: 0,
             style_ns: 0,
         })
@@ -2775,6 +2786,7 @@ impl MatchSpan {
                 .arg("share_lookup_ms", c.share_ns as f64 / 1e6)
                 .arg("kept_custom", c.kept_custom)
                 .arg("pseudo_skipped", c.pseudo_skipped)
+                .arg("memo_hits", c.memo_hits)
                 .arg("style_element_ms", c.style_ns as f64 / 1e6);
             let (copies, ns) = CHUNK_COPIES.get();
             self.0
@@ -5259,6 +5271,126 @@ type BlockKeys = Vec<(usize, bool, CascadeKey)>;
 /// `Resolver::matched_primary`, which keeps it alive while the key is used).
 type ShareKey = (usize, usize, bool, usize, usize);
 
+/// Computed values of earlier resolves, by what determines them: the
+/// blocks an element matched (their addresses, importance and cascade
+/// keys) and the inputs of [`compute`] other than the element (its parent's
+/// values and custom properties by identity, root, root font, size
+/// container, the parent box's display, the device). The style sharing
+/// cache of a resolve finds elements styled alike in that resolve; this
+/// finds them across resolves: an element restyled with what it had
+/// before (a class toggled back, a state that comes and goes, invalidation
+/// that reached it without changing it) gets its earlier values, the same
+/// allocation, and so do its descendants (their parent is the same).
+#[derive(Debug, Default)]
+struct CascadeMemo {
+    lists: crate::fxhash::FxHashMap<BlockKeys, MemoList>,
+    /// Entries of all lists.
+    entries: usize,
+}
+
+impl CascadeMemo {
+    /// Most entries kept (then all are dropped, at the next resolve).
+    const MAX_ENTRIES: usize = 8192;
+    /// Most entries kept per block list (the oldest goes first).
+    const MAX_PER_LIST: usize = 4;
+
+    fn clear(&mut self) {
+        self.lists.clear();
+        self.entries = 0;
+    }
+
+    fn get(
+        &self,
+        blocks: &[(usize, bool, CascadeKey)],
+        inputs: &ComputeInputs<'_>,
+    ) -> Option<(Arc<ComputedValues>, Arc<CustomProperties>)> {
+        let list = self.lists.get(blocks)?;
+        list.entries
+            .iter()
+            .rev()
+            .find(|e| e.matches(inputs))
+            .map(|e| (e.values.clone(), e.custom.clone()))
+    }
+
+    fn insert(
+        &mut self,
+        blocks: &[(usize, bool, CascadeKey)],
+        list: &Arc<[OwnedBlock]>,
+        parent: &Arc<ComputedValues>,
+        inputs: &ComputeInputs<'_>,
+        values: &(Arc<ComputedValues>, Arc<CustomProperties>),
+    ) {
+        // (Not values that took an attribute of the element.)
+        if matches!(&values.0.content, Content::Items(items)
+            if items.iter().any(|i| matches!(i, ContentItem::Attr(_))))
+        {
+            return;
+        }
+        let entry = MemoEntry {
+            parent: parent.clone(),
+            parent_custom: inputs.parent_custom.clone(),
+            is_root: inputs.is_root,
+            root: (inputs.root_font_size, inputs.root_line_height),
+            container: inputs.container,
+            parent_display: inputs.parent_display,
+            device: *inputs.device,
+            values: values.0.clone(),
+            custom: values.1.clone(),
+        };
+        let list = match self.lists.get_mut(blocks) {
+            Some(l) => l,
+            None => self
+                .lists
+                .entry(blocks.to_vec())
+                .or_insert_with(|| MemoList {
+                    _blocks: list.clone(),
+                    entries: Vec::new(),
+                }),
+        };
+        if list.entries.len() >= Self::MAX_PER_LIST {
+            list.entries.remove(0);
+            self.entries -= 1;
+        }
+        list.entries.push(entry);
+        self.entries += 1;
+    }
+}
+
+/// The values computed from one block list (which the list keeps alive,
+/// and with it the addresses of the key).
+#[derive(Debug)]
+struct MemoList {
+    _blocks: Arc<[OwnedBlock]>,
+    entries: Vec<MemoEntry>,
+}
+
+/// Values computed from a block list with these inputs (the parent's
+/// values and custom properties are kept: compared by identity).
+#[derive(Debug)]
+struct MemoEntry {
+    parent: Arc<ComputedValues>,
+    parent_custom: Arc<CustomProperties>,
+    is_root: bool,
+    root: (f32, f32),
+    container: (Option<f32>, Option<f32>),
+    parent_display: Option<Display>,
+    device: Device,
+    values: Arc<ComputedValues>,
+    custom: Arc<CustomProperties>,
+}
+
+impl MemoEntry {
+    fn matches(&self, i: &ComputeInputs<'_>) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.parent), i.parent)
+            && Arc::ptr_eq(&self.parent_custom, i.parent_custom)
+            && self.is_root == i.is_root
+            && self.root == (i.root_font_size, i.root_line_height)
+            && self.container == i.container
+            && self.parent_display == i.parent_display
+            && self.device == *i.device
+    }
+}
+
 /// Pseudo-element style sharing key: the element's primary style and custom
 /// properties, the pseudo-element (its slot in [`MatchedBlocks::pseudo`]),
 /// the blocks it matched (their list's address) and the size container.
@@ -7126,10 +7258,33 @@ impl<'a> Resolver<'a, '_> {
                     }
                     v
                 }
-                None => {
-                    let (cv, custom) = compute(&blocks, &inputs);
-                    (Arc::new(cv), custom)
-                }
+                None => match shareable
+                    .then(|| self.stylist.cascade_memo.get(&self.block_keys, &inputs))
+                    .flatten()
+                {
+                    Some(v) => {
+                        if trace::enabled() {
+                            let mut c = COUNTERS.get();
+                            c.memo_hits += 1;
+                            COUNTERS.set(c);
+                        }
+                        v
+                    }
+                    None => {
+                        let (cv, custom) = compute(&blocks, &inputs);
+                        let v = (Arc::new(cv), custom);
+                        if shareable {
+                            self.stylist.cascade_memo.insert(
+                                &self.block_keys,
+                                &primary_matched,
+                                parent,
+                                &inputs,
+                                &v,
+                            );
+                        }
+                        v
+                    }
+                },
             };
             if let Some(key) = key {
                 self.share.insert(key, v.clone());

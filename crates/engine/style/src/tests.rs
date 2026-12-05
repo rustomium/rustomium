@@ -4457,3 +4457,37 @@ fn shared_pseudo_element_styles_keep_their_own_attributes() {
     assert!(Arc::ptr_eq(c, e));
     assert!(close(c.color, rgb(255, 0, 0)));
 }
+
+#[test]
+fn a_restyle_back_to_earlier_inputs_gets_the_earlier_values() {
+    let (mut dom, d) = doc(
+        "<style>.open { color: red } .open > b { width: 3px }</style>         <div id=x><b id=y>t</b></div>",
+    );
+    let x = by_id(&dom, d, "x");
+    let y = by_id(&dom, d, "y");
+    let mut stylist = Stylist::new();
+    let first = stylist.resolve(&dom, d, &DEVICE);
+    let mut styles = first.clone();
+    for (class, red) in [("open", true), ("", false), ("open", true)] {
+        let since = dom.version();
+        dom.set_attribute(x, "class", class);
+        styles = stylist
+            .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+            .expect("incremental");
+        let p = &styles.element_styles(x).unwrap().primary;
+        assert_eq!(p.color == rgb(255, 0, 0), red);
+    }
+    // (Closed again: the values of the first resolve, the same allocations,
+    // the child's too.)
+    let since = dom.version();
+    dom.set_attribute(x, "class", "");
+    styles = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+        .expect("incremental");
+    for n in [x, y] {
+        assert!(Arc::ptr_eq(
+            &styles.element_styles(n).unwrap().primary,
+            &first.element_styles(n).unwrap().primary
+        ));
+    }
+}
