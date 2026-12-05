@@ -412,6 +412,52 @@ pub struct Timeline {
     effective: HashSet<AnimKey>,
     /// Elements whose animations changed since the last update (structure).
     structure_dirty: HashSet<AnimKey>,
+    /// Recent answers of `transition: all`'s value comparisons.
+    all_diffs: AllDiffs,
+}
+
+/// Most pairs of styles [`AllDiffs`] keeps.
+const ALL_DIFFS: usize = 32;
+
+/// The transitionable properties that differ between two styles, for
+/// recent pairs (by address; the styles are held). An element with
+/// `transition: all` compares ~200 properties at each change of its
+/// style, and elements toggled back and forth (menus, hovered links) go
+/// between the same styles again and again: the cascade's memo gives the
+/// same allocations for the same inputs.
+#[derive(Default, Clone)]
+struct AllDiffs {
+    /// Most recent last.
+    entries: Vec<(Arc<ComputedValues>, Arc<ComputedValues>, Arc<[LonghandId]>)>,
+}
+
+impl std::fmt::Debug for AllDiffs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AllDiffs({} pairs)", self.entries.len())
+    }
+}
+
+impl AllDiffs {
+    /// The properties of [`all_transitionable`] whose values differ
+    /// between `a` and `b`.
+    fn get(&mut self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> Arc<[LonghandId]> {
+        if let Some(i) = self
+            .entries
+            .iter()
+            .rposition(|(x, y, _)| Arc::ptr_eq(x, a) && Arc::ptr_eq(y, b))
+        {
+            let hit = self.entries.remove(i);
+            let out = hit.2.clone();
+            self.entries.push(hit);
+            return out;
+        }
+        let out: Arc<[LonghandId]> = interpolate::differing_values(all_transitionable(), a, b).into();
+        if self.entries.len() >= ALL_DIFFS {
+            self.entries.remove(0);
+        }
+        self.entries.push((a.clone(), b.clone(), out.clone()));
+        out
+    }
 }
 
 /// The longhands a keyframe block declares (physical, animatable).
@@ -820,7 +866,17 @@ impl Timeline {
                             .is_some_and(|(duration, delay, ..)| duration + delay > 0.0)
                 })
                 .collect();
-            let changed = interpolate::differing_values(&startable, &prev, base);
+            let changed: Vec<LonghandId> = if anims.transitions_all() {
+                // (Of every transitionable property, kept for the pair:
+                // `startable` is a part of them.)
+                let all = self.all_diffs.get(&prev, base);
+                all.iter()
+                    .copied()
+                    .filter(|p| startable.contains(p))
+                    .collect()
+            } else {
+                interpolate::differing_values(&startable, &prev, base)
+            };
             for prop in candidates {
                 let running = entry.transitions.iter().position(|t| t.prop == prop);
                 let params = anims.transition_for(prop);
@@ -1464,6 +1520,37 @@ mod tests {
         assert!(tl.only_endless_effects(), "it ended");
         tl.set_script_animation(anim(3, 1.0, 5000.0));
         assert!(!tl.only_endless_effects(), "one that has yet to start");
+    }
+
+    #[test]
+    fn transition_all_diffs_are_kept_by_pair() {
+        let a = Arc::new(ComputedValues::initial());
+        let mut b = ComputedValues::initial();
+        b.opacity = 0.5;
+        b.width = crate::computed::Size::LengthPercentage(
+            crate::computed::LengthPercentage::px(10.0),
+        );
+        let b = Arc::new(b);
+        let mut d = AllDiffs::default();
+        let first = d.get(&a, &b);
+        let mut want = interpolate::differing_values(all_transitionable(), &a, &b);
+        want.sort();
+        let mut got = first.to_vec();
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(got, {
+            let mut v = vec![LonghandId::Opacity, LonghandId::Width];
+            v.sort();
+            v
+        });
+        // The same pair: the kept answer; the reverse pair is another.
+        assert!(Arc::ptr_eq(&first, &d.get(&a, &b)));
+        assert!(!Arc::ptr_eq(&first, &d.get(&b, &a)));
+        // Bounded.
+        for _ in 0..2 * ALL_DIFFS {
+            d.get(&Arc::new(ComputedValues::initial()), &b);
+        }
+        assert_eq!(d.entries.len(), ALL_DIFFS);
     }
 
     #[test]
