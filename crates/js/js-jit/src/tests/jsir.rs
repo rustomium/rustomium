@@ -532,6 +532,22 @@ fn field_operations_accept_receivers_the_sites_accept() {
 }
 
 #[test]
+fn object_code_without_numbers_is_worth_compiling() {
+    // Generic object code that unboxes nothing: opt1's rule refused it;
+    // JSIR's (design-jsir.md §14.20) counts the field operations and the
+    // shape checks the facts pass removes, so the function is compiled
+    // (also above opt1's 500-instruction limit, up to 2 200).
+    let src = "function Node(a, b) { this.a = a; this.b = b; this.next = null; }          function f(n) { var s = ''; while (n !== null) { s = n.a; n.a = n.b; n.b = s; n = n.next; } return s; }          var h = null; for (var i = 0; i < 5; i++) { var x = new Node('a' + i, 'b'); x.next = h; h = x; }          var out = []; for (var r = 0; r < 60; r++) out.push(f(h)); out.length + out[59]";
+    let (mut vm, jit) = vm(3, 20);
+    let r = eval(&mut vm, src);
+    assert_eq!(r, eval(&mut new_vm(), src));
+    assert_eq!(r, "string 60b", "{r}");
+    if std::env::var("OXJS_IR_USEFUL").is_err() {
+        assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing: {r}");
+    }
+}
+
+#[test]
 fn loop_invariant_registers_stay_in_their_slots() {
     // A register the loop does not write is stored once on the way into
     // the loop (home-slot store elision), not before each bridge or dense

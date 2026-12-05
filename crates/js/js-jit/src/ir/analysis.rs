@@ -12,8 +12,57 @@ use oxide_js_bytecode::code::{BinOp, Constant, Handler, Insn, JitInfo, UnOp};
 
 use crate::codegen::{ConstKind, Source};
 
+/// Largest code block (in instructions) the optimizing tier compiles by
+/// default (`OXJS_OPT_MAX_INSNS` overrides it; see [`max_insns`]).
+pub(crate) const OPT_MAX_INSNS: usize = 2200;
+
 /// Largest code block (in instructions) the optimizing tier compiles.
-pub(crate) const OPT_MAX_INSNS: usize = 500;
+pub(crate) fn max_insns() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_OPT_MAX_INSNS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(OPT_MAX_INSNS)
+    })
+}
+
+/// The profitability rule (`OXJS_IR_USEFUL`): `opt1` (opt1's
+/// [`Plan::useful_opt1`]), `all` (every eligible function), else JSIR's
+/// ([`Plan::useful_jsir`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsefulRule {
+    Opt1,
+    All,
+    Jsir,
+}
+
+/// Functions above this size pay JSIR's compile-time budget (see
+/// [`Plan::useful_jsir`]).
+const LARGE_INSNS: usize = 500;
+/// Instructions per gain unit allowed above [`LARGE_INSNS`].
+const LARGE_DENSITY: usize = 25;
+
+/// JSIR's rule: code is worth compiling if at least one weight unit in
+/// `1 + ratio` is a gain (`OXJS_IR_USEFUL_RATIO`, default 8).
+fn useful_ratio() -> usize {
+    static R: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *R.get_or_init(|| {
+        std::env::var("OXJS_IR_USEFUL_RATIO")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(8)
+    })
+}
+
+fn useful_rule() -> UsefulRule {
+    static R: std::sync::OnceLock<UsefulRule> = std::sync::OnceLock::new();
+    *R.get_or_init(|| match std::env::var("OXJS_IR_USEFUL").as_deref().map(str::trim) {
+        Ok("opt1") => UsefulRule::Opt1,
+        Ok("all") => UsefulRule::All,
+        _ => UsefulRule::Jsir,
+    })
+}
 /// Largest register count the optimizing tier compiles.
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.
@@ -718,7 +767,17 @@ impl Plan {
     /// accesses objects gains nothing and pays the write-backs around its
     /// generic instructions and an extra entry layer per call.
     pub(crate) fn useful(&self, code: &Source) -> bool {
-        if !self.unboxes() {
+        match useful_rule() {
+            UsefulRule::Opt1 => self.useful_opt1(code),
+            UsefulRule::All => true,
+            UsefulRule::Jsir => self.useful_jsir(code),
+        }
+    }
+
+    /// opt1's rule (see [`Self::useful`]).
+    fn useful_opt1(&self, code: &Source) -> bool {
+        // opt1's size limit.
+        if !self.unboxes() || code.insns.len() > 500 {
             return false;
         }
         let (native, generic) = self.weights(code, None);
@@ -756,9 +815,17 @@ impl Plan {
 
     /// The weights of the whole code and of its loop bodies (`OXJS_JIT_STATS`).
     pub(crate) fn weight_profile(&self, code: &Source) -> [usize; 4] {
+        // JSIR's weights under JSIR's rule (gain, generic).
         let l = in_loop(code);
-        let (n, g) = self.weights(code, None);
-        let (ln, lg) = self.weights(code, Some(&l));
+        let w = |only| {
+            if useful_rule() == UsefulRule::Jsir {
+                self.jsir_weights(code, only)
+            } else {
+                self.weights(code, only)
+            }
+        };
+        let (n, g) = w(None);
+        let (ln, lg) = w(Some(&l));
         [n, g, ln, lg]
     }
 
@@ -771,38 +838,49 @@ impl Plan {
             if only.is_some_and(|o| !o[pc]) {
                 continue;
             }
-            let k = |op, l, r| binary_kind(op, l, r, self.spec[pc], self.failed[pc]);
-            let is_native = match *insn {
-                Insn::Binary { op, lhs } => {
-                    matches!(k(op, self.reg_ty(lhs), self.acc_in[pc]), OpKind::Native(_))
-                }
-                Insn::BinaryReg { op, lhs, rhs } => {
-                    matches!(k(op, self.reg_ty(lhs), self.reg_ty(rhs)), OpKind::Native(_))
-                }
-                Insn::BinaryInt { op, lhs, .. } => {
-                    matches!(k(op, self.reg_ty(lhs), Ty::I32), OpKind::Native(_))
-                }
-                Insn::Unary(op) => matches!(
-                    unary_kind(op, self.acc_in[pc], self.spec[pc], self.failed[pc]),
-                    OpKind::Native(_)
-                ),
-                Insn::Ldar(r) | Insn::Star(r) => self.unboxed(r),
-                Insn::Mov { src, dst } => self.unboxed(src) || self.unboxed(dst),
-                Insn::GetKeyed { .. } => self.acc_in[pc].is_num(),
-                Insn::SetKeyed { key, .. } => self.reg_ty(key).is_num(),
-                Insn::GetNamed { .. } => {
-                    self.array_length[pc] || self.named_num[pc] || self.str_length[pc]
-                }
-                Insn::Call { .. } => self.math[pc].is_some() || self.strcall[pc].is_some(),
-                _ => false,
-            };
-            if self.inline[pc].is_some() {
-                // The call's machinery and the callee's own entry are gone.
-                native += INLINE_WEIGHT;
-            } else if is_native {
-                native += 1;
-            } else {
-                generic += match insn {
+            let (n, g) = self.insn_weights(pc, insn);
+            native += n;
+            generic += g;
+        }
+        (native, generic)
+    }
+
+    /// Instruction `pc`'s (native, generic) weight for [`Self::weights`].
+    fn insn_weights(&self, pc: usize, insn: &Insn) -> (usize, usize) {
+        let k = |op, l, r| binary_kind(op, l, r, self.spec[pc], self.failed[pc]);
+        let is_native = match *insn {
+            Insn::Binary { op, lhs } => {
+                matches!(k(op, self.reg_ty(lhs), self.acc_in[pc]), OpKind::Native(_))
+            }
+            Insn::BinaryReg { op, lhs, rhs } => {
+                matches!(k(op, self.reg_ty(lhs), self.reg_ty(rhs)), OpKind::Native(_))
+            }
+            Insn::BinaryInt { op, lhs, .. } => {
+                matches!(k(op, self.reg_ty(lhs), Ty::I32), OpKind::Native(_))
+            }
+            Insn::Unary(op) => matches!(
+                unary_kind(op, self.acc_in[pc], self.spec[pc], self.failed[pc]),
+                OpKind::Native(_)
+            ),
+            Insn::Ldar(r) | Insn::Star(r) => self.unboxed(r),
+            Insn::Mov { src, dst } => self.unboxed(src) || self.unboxed(dst),
+            Insn::GetKeyed { .. } => self.acc_in[pc].is_num(),
+            Insn::SetKeyed { key, .. } => self.reg_ty(key).is_num(),
+            Insn::GetNamed { .. } => {
+                self.array_length[pc] || self.named_num[pc] || self.str_length[pc]
+            }
+            Insn::Call { .. } => self.math[pc].is_some() || self.strcall[pc].is_some(),
+            _ => false,
+        };
+        if self.inline[pc].is_some() {
+            // The call's machinery and the callee's own entry are gone.
+            (INLINE_WEIGHT, 0)
+        } else if is_native {
+            (1, 0)
+        } else {
+            (
+                0,
+                match insn {
                     Insn::Call { .. }
                     | Insn::CallSpread { .. }
                     | Insn::CallEval { .. }
@@ -816,10 +894,115 @@ impl Plan {
                     | Insn::Return
                     | Insn::Nop => 0,
                     _ => 1,
-                };
+                },
+            )
+        }
+    }
+
+    /// Whether named access `pc` (site `ic`) becomes JSIR field operations
+    /// (design-jsir.md §14.20): an own data property of 1-4 shapes, or a
+    /// prototype data or missing property (loads), and the site did not
+    /// fail in this code.
+    fn field_site(&self, code: &Source, pc: usize, ic: u32, load: bool) -> bool {
+        if self.failed[pc] || code.ic_addr(ic).is_none() {
+            return false;
+        }
+        let own = code.own_data_cases(ic).len();
+        (1..=4).contains(&own) || (load && code.proto_chain(ic).is_some())
+    }
+
+    /// JSIR's weights (design-jsir.md §14.20): what the optimizing tier
+    /// makes cheaper than the baseline (opt1's native weight, plus the
+    /// named accesses that become field operations: 1 for one whose
+    /// object has no shape fact yet, 2 for one whose shape check the facts
+    /// pass removes, its object having been checked since the last
+    /// instruction that forgets facts) and the generic weight (opt1's,
+    /// without those accesses and without register moves, which are SSA
+    /// renames in JSIR). Facts are forgotten at jump targets (joins) and
+    /// at every generic instruction (a bridge may change any shape).
+    fn jsir_weights(&self, code: &Source, only: Option<&[bool]>) -> (usize, usize) {
+        let n = code.insns.len();
+        let mut join = vec![false; n];
+        for i in &code.insns {
+            if let Some(t) = crate::codegen::target(i)
+                && let Some(x) = join.get_mut(t as usize)
+            {
+                *x = true;
             }
         }
-        (native, generic)
+        let mut gain = 0;
+        let mut generic = 0;
+        let mut checked: Vec<u32> = Vec::new();
+        for (pc, insn) in code.insns.iter().enumerate() {
+            if join[pc] {
+                checked.clear();
+            }
+            let counted = only.is_none_or(|o| o[pc]);
+            let field = match *insn {
+                Insn::GetNamed { obj, ic, .. } if self.field_site(code, pc, ic, true) => Some(obj),
+                Insn::SetNamed { obj, ic, .. } if self.field_site(code, pc, ic, false) => Some(obj),
+                _ => None,
+            };
+            let (g, x) = if let Some(obj) = field {
+                let w = if checked.contains(&obj) {
+                    2
+                } else {
+                    checked.push(obj);
+                    1
+                };
+                (w, 0)
+            } else {
+                match *insn {
+                    Insn::Ldar(_) | Insn::Mov { .. } => (0, 0),
+                    Insn::Star(r) => {
+                        checked.retain(|&c| c != r);
+                        (0, 0)
+                    }
+                    _ => {
+                        let (n, g) = self.insn_weights(pc, insn);
+                        if g > 0 {
+                            checked.clear();
+                        }
+                        (n, g)
+                    }
+                }
+            };
+            if let Insn::Mov { dst, .. } = *insn {
+                checked.retain(|&c| c != dst);
+            }
+            if counted {
+                gain += g;
+                generic += x;
+            }
+        }
+        (gain, generic)
+    }
+
+    /// JSIR's rule (design-jsir.md §14.20): opt1's thresholds on JSIR's
+    /// weights ([`Self::jsir_weights`]).
+    fn useful_jsir(&self, code: &Source) -> bool {
+        let l = in_loop(code);
+        let (gain, generic) = self.jsir_weights(code, None);
+        let (loop_gain, loop_generic) = self.jsir_weights(code, Some(&l));
+        let inlined_in_loop = self
+            .inline
+            .iter()
+            .enumerate()
+            .any(|(pc, c)| c.is_some() && l[pc]);
+        // The compile-time budget: JSIR compiles at about 65-115 us per
+        // instruction on a worker (design-jsir.md §14.20), so a function
+        // above `LARGE_INSNS` must show a gain of at least one unit per
+        // `LARGE_DENSITY` instructions.
+        let n = code.insns.len();
+        if n > LARGE_INSNS && LARGE_DENSITY * gain < n {
+            return false;
+        }
+        let r = useful_ratio();
+        (loop_gain >= 4
+            && 2 * loop_gain >= loop_generic
+            && 4 * (loop_gain + loop_generic) >= gain + generic)
+            || (gain > 0 && r * gain >= generic)
+            || (inlined_in_loop && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
     }
 }
 
@@ -858,7 +1041,7 @@ pub(crate) fn analyze(
 ) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
-    if n == 0 || n > OPT_MAX_INSNS || code.num_regs > OPT_MAX_REGS {
+    if n == 0 || n > max_insns() || code.num_regs > OPT_MAX_REGS {
         return None;
     }
     let insns = &code.insns;
@@ -1531,7 +1714,7 @@ pub(crate) fn ineligible_reason(code: &oxide_js_bytecode::code::CodeBlock) -> Op
         Some("generator")
     } else if code.is_async {
         Some("async")
-    } else if code.insns.len() > OPT_MAX_INSNS {
+    } else if code.insns.len() > max_insns() {
         Some("size")
     } else if code.num_regs > OPT_MAX_REGS {
         Some("regs")
