@@ -613,6 +613,17 @@ impl Shapes {
         })
     }
 
+    /// The shape table's numbers as JSON (for `OXJS_GC_STATS`): shapes,
+    /// property chains, approximate bytes.
+    pub fn stats_json(&self) -> String {
+        format!(
+            "{{\"shapes\":{},\"chains\":{},\"bytes\":{}}}",
+            self.shapes.len(),
+            self.chains.len(),
+            self.heap_bytes()
+        )
+    }
+
     /// Number of shapes created.
     pub fn len(&self) -> usize {
         self.shapes.len()

@@ -2390,6 +2390,9 @@ impl Drop for Vm {
         if self.gc_count > 0 && level >= 1 {
             gc_stats_emit(&format!("oxjs-gc-stats {}", self.gc_pauses.to_json()));
         }
+        if level >= 1 {
+            gc_stats_emit(&format!("oxjs-shapes {}", self.shapes.stats_json()));
+        }
         if level >= 2
             && let Some(json) = self.gc_counters_json()
         {
