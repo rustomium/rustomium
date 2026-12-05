@@ -44,6 +44,7 @@ mod accessibility;
 mod devtools;
 mod features;
 mod forms_input;
+mod frame_clock;
 mod media;
 pub(crate) mod oopif;
 mod page_requests;
@@ -253,6 +254,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     crate::workers::set_broker_sender(sender.clone(), resources.waker.clone());
     crate::webgl::init(sender.clone(), resources.waker.clone());
     let media_tx = events_tx.clone();
+    let frame_clock = frame_clock::FrameClock::new(events_tx.clone());
     let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
         return;
     };
@@ -298,7 +300,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     }));
     renderer.slow_script = Some(slow_script);
     renderer.input_epoch = input_epoch;
-    renderer.run(&events);
+    renderer.run(&events, frame_clock);
     crate::stats::print_shutdown();
     crate::style_check::print_totals();
     renderer.print_mem_stats("shutdown", false, false);
@@ -351,8 +353,8 @@ const FINE_TIMERS_BELOW: Duration = Duration::from_millis(50);
 const FINE_TIMERS_FOR: Duration = Duration::from_secs(2);
 
 /// The renderer loop's request for fine OS timers (see
-/// `rustomium_ipc::os::set_fine_timers`): held while frames, animations or
-/// short timers are due, given back when the page has been idle for
+/// `rustomium_ipc::os::set_fine_timers`): held while short timers are due
+/// (frames have the frame clock), given back when that has not been so for
 /// [`FINE_TIMERS_FOR`] and when the loop ends.
 #[derive(Default)]
 struct FineTimers {
@@ -383,6 +385,54 @@ impl Drop for FineTimers {
     }
 }
 
+/// `RUSTOMIUM_TRACE_FRAMES`: one line per rendering opportunity that ran
+/// `requestAnimationFrame` callbacks, with the time since the previous
+/// one (what a page measuring its frame length with `performance.now()`
+/// sees), how late the loop woke for it and how late the callbacks ran.
+#[derive(Default)]
+struct FrameTrace {
+    /// The deadline the loop last waited for, and when it woke.
+    waited_for: Option<Instant>,
+    woke_at: Option<Instant>,
+    /// When the previous animation frame's callbacks ran.
+    last_raf: Option<Instant>,
+}
+
+impl FrameTrace {
+    fn enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_TRACE_FRAMES").is_some_and(|v| v != "0"))
+    }
+
+    /// The loop woke at `woke` after waiting for `deadline`.
+    fn woke(&mut self, deadline: Option<Instant>, woke: Instant) {
+        if Self::enabled() {
+            self.waited_for = deadline;
+            self.woke_at = Some(woke);
+        }
+    }
+
+    /// Animation frame callbacks run at `now` for a frame due at `due`.
+    fn animation_frame(&mut self, due: Instant, now: Instant) {
+        if !Self::enabled() {
+            return;
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let interval = self.last_raf.map_or(0.0, |t| ms(now - t));
+        // How late the wait returned for this frame's deadline (when the
+        // loop waited for it), and how late the callbacks started.
+        let wake = match (self.waited_for, self.woke_at) {
+            (Some(d), Some(w)) if d == due => ms(w.saturating_duration_since(d)),
+            _ => f64::NAN,
+        };
+        eprintln!(
+            "rustomium-frame: interval {interval:.3} late {:.3} wake {wake:.3}",
+            ms(now.saturating_duration_since(due)),
+        );
+        self.last_raf = Some(now);
+    }
+}
+
 struct Renderer {
     /// Markup for the next internal page navigation (`NavigateHtml`).
     internal_html: Option<String>,
@@ -396,6 +446,8 @@ struct Renderer {
     pending: Option<PendingNavigation>,
     doc: Option<Document>,
     frame_id: u64,
+    /// Frame timing trace (`RUSTOMIUM_TRACE_FRAMES`, see [`FrameTrace`]).
+    frame_trace: FrameTrace,
     hover: Option<String>,
     /// The page cursor last sent to the browser.
     cursor: crate::protocol::PageCursor,
@@ -516,6 +568,7 @@ impl Renderer {
             pending: None,
             doc: None,
             frame_id: 0,
+            frame_trace: FrameTrace::default(),
             hover: None,
             cursor: crate::protocol::PageCursor::Default,
             input: InputState::default(),
@@ -586,23 +639,32 @@ impl Renderer {
         }
     }
 
-    fn run(&mut self, events: &mpsc::Receiver<Event>) {
+    fn run(&mut self, events: &mpsc::Receiver<Event>, mut frame_clock: frame_clock::FrameClock) {
         // An event received after the drain budget ran out, handled first
         // in the next iteration.
         let mut held: Option<Event> = None;
-        // Fine OS timers while deadlines are near (frames, animations,
-        // short timers), since the last near one (see
+        // Fine OS timers while deadlines other than frames are near (short
+        // timers), since the last near one (see
         // `rustomium_ipc::os::set_fine_timers`).
         let mut fine_timers = FineTimers::default();
         loop {
-            let timeout = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
+            let deadline = self.next_deadline();
+            let timeout = deadline.map_or(Duration::from_secs(3600), |d| {
                 d.saturating_duration_since(Instant::now())
             });
-            fine_timers.update(timeout);
+            // A rendering opportunity is woken by the frame clock, on
+            // time (the timeout below ends on the OS timer tick and stays
+            // as a backstop): it needs no fine OS timers, which only
+            // short page timers still ask for (an animating page does not
+            // hold the 1 ms system tick).
+            let clocked =
+                deadline.is_some_and(|d| self.frame_deadline() == Some(d) && frame_clock.arm(d));
+            fine_timers.update(if clocked { Duration::MAX } else { timeout });
             let event = match held.take() {
                 Some(e) => Ok(e),
                 None => events.recv_timeout(timeout),
             };
+            self.frame_trace.woke(deadline, Instant::now());
             // Input forwarded after this point is still queued (or was
             // just drained below): the page's tasks give way to it.
             self.input_seen = self.input_epoch.load(std::sync::atomic::Ordering::Acquire);
@@ -653,6 +715,13 @@ impl Renderer {
                 .doc
                 .as_ref()
                 .is_some_and(|d| !d.first_paint_done && d.first_paint_gate(Instant::now()).is_ok())
+    }
+
+    /// The next rendering opportunity, while the document waits for one
+    /// (see [`Renderer::next_deadline`]).
+    fn frame_deadline(&self) -> Option<Instant> {
+        let doc = self.doc.as_ref()?;
+        (!self.hidden && doc.first_paint_done).then_some(doc.next_render_at)
     }
 
     /// When the loop must wake up next.
@@ -800,6 +869,8 @@ impl Renderer {
             // a page that keeps posting messages keep this loop draining
             // its own wake-ups forever).
             Event::Storage => {}
+            // Only wakes the loop: `update` renders when the frame is due.
+            Event::FrameDue => {}
             Event::Media(msg) => self.media_event(msg),
         }
         true
@@ -2421,6 +2492,8 @@ impl Renderer {
             }
         }
         if doc.wants_animation_frame() {
+            self.frame_trace
+                .animation_frame(doc.next_render_at, Instant::now());
             doc.run_animation_frame(now);
             doc.next_render_at = cadence;
             self.discover();

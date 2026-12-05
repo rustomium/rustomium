@@ -1170,6 +1170,57 @@ pub(super) fn set_fine_timers(on: bool) {
     }
 }
 
+/// Sleeps `d` on a high-resolution waitable timer (one per thread, made on
+/// first use; Windows 10 1803+). Without one (older systems), a plain
+/// sleep.
+pub(super) fn sleep_precise(d: Duration) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
+        TIMER_ALL_ACCESS,
+    };
+
+    struct Timer(HANDLE);
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: a timer handle this thread created and owns.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+    thread_local! {
+        static TIMER: Timer = Timer(
+            // SAFETY: no attributes and no name (both may be null); the
+            // handle is owned by `Timer`.
+            unsafe {
+                CreateWaitableTimerExW(
+                    ptr::null(),
+                    ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            },
+        );
+    }
+    let waited = TIMER.with(|t| {
+        if t.0.is_null() {
+            return false;
+        }
+        // Relative due time: negative, in 100 ns units.
+        let due = -(i64::try_from(d.as_nanos() / 100).unwrap_or(i64::MAX).max(1));
+        // SAFETY: a valid timer handle; `due` outlives the call; no
+        // completion routine.
+        unsafe {
+            SetWaitableTimer(t.0, &due, 0, None, ptr::null(), 0) != 0
+                && WaitForSingleObject(t.0, INFINITE) == WAIT_OBJECT_0
+        }
+    });
+    if !waited {
+        std::thread::sleep(d);
+    }
+}
+
 pub(super) fn current_thread_id() -> u64 {
     // SAFETY: GetCurrentThreadId has no preconditions.
     u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })

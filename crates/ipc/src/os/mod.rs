@@ -650,6 +650,26 @@ pub fn set_fine_timers(on: bool) {
     sys::set_fine_timers(on);
 }
 
+/// Blocks the calling thread until `deadline`, waking as close to it as
+/// the OS allows (a fraction of a millisecond), whatever the process's
+/// timer resolution: on Windows a high-resolution waitable timer (plain
+/// waits end on the timer tick, 1 ms at best, or 15.6 ms when the
+/// resolution request is not granted, as for processes without a visible
+/// window on Windows 11); elsewhere `nanosleep` already is that precise.
+/// For the renderer's frame clock: the frame length a page measures must
+/// stay within 0.57 ms of 16.67 ms (MotionMark's 58 fps threshold).
+/// Never returns before `deadline` (a timer that fires a few microseconds
+/// early, on a clock other than `Instant`'s, is waited out again).
+pub fn sleep_until_precise(deadline: std::time::Instant) {
+    loop {
+        let now = std::time::Instant::now();
+        if deadline <= now {
+            return;
+        }
+        sys::sleep_precise(deadline - now);
+    }
+}
+
 /// The calling thread's OS id (for traces: `rustomium_base::trace`
 /// takes it through `set_thread_id_source`).
 pub fn current_thread_id() -> u64 {

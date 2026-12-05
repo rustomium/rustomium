@@ -69,6 +69,9 @@ pub(crate) enum Payload {
 #[derive(Debug)]
 pub(crate) enum Event {
     Browser(ToRenderer),
+    /// The frame clock's wake-up: a rendering opportunity is due (see
+    /// `renderer::frame_clock`).
+    FrameDue,
     /// The storage service sent events (see `rustomium_bindings::storage::pump`).
     Storage,
     /// A media player's event (from the media process's link).

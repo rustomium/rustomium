@@ -617,6 +617,11 @@ pub(crate) fn clock_ticks_per_second() -> u64 {
 /// Timers are fine-grained already.
 pub(super) fn set_fine_timers(_on: bool) {}
 
+pub(super) fn sleep_precise(d: std::time::Duration) {
+    // `nanosleep`: precise to the timer slack (50 µs by default).
+    std::thread::sleep(d);
+}
+
 pub(super) fn current_thread_id() -> u64 {
     #[cfg(target_os = "linux")]
     {
