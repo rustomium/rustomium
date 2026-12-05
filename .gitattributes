@@ -3,3 +3,6 @@
 *.woff2 binary
 *.sdp -text
 /tests/acid3/** -text
+crates/engine/media-native/libvpx/** linguist-vendored
+crates/engine/media-native/libopus/** linguist-vendored
+crates/engine/media-native/libvpx-config/** linguist-vendored
