@@ -214,6 +214,46 @@ fn cpu_path_draws_the_frame_mapped_src_to_dest() {
     }
 }
 
+/// Keys without a frame draw their `VideoFrames::image` instead (WebGL
+/// surfaces read back for CPU screenshots), premultiplied, with every
+/// SIMD level of the CPU renderer.
+#[test]
+fn cpu_path_draws_images_of_keys_without_frames() {
+    // Opaque green over translucent red (premultiplied: half of 255).
+    let mut data = Vec::new();
+    for y in 0..8 {
+        for _ in 0..8 {
+            data.extend_from_slice(if y < 4 {
+                &[0, 255, 0, 255]
+            } else {
+                &[128, 0, 0, 128]
+            });
+        }
+    }
+    let image = rustomium_gfx::Image::from_premultiplied_rgba(RgbaImage {
+        width: 8,
+        height: 8,
+        data,
+    });
+    let images = HashMap::from([(PLAYER, image)]);
+    let dest = Rect::new(20.0, 20.0, 100.0, 60.0);
+    let list = video_list(dest, Rect::new(0.0, 0.0, 8.0, 8.0), (8, 8));
+    for mut renderer in [CpuRenderer::new(), CpuRenderer::deterministic()] {
+        let out = renderer.render_with_videos(&list, 120, 80, 1.0, BACKGROUND, &images);
+        assert!(
+            near(out.pixel(60, 25), [0, 255, 0, 255]),
+            "{:?}",
+            out.pixel(60, 25)
+        );
+        assert!(
+            near(out.pixel(60, 55), [255, 127, 127, 255]),
+            "{:?}",
+            out.pixel(60, 55)
+        );
+        assert_eq!(out.pixel(10, 40), [255, 255, 255, 255], "outside dest");
+    }
+}
+
 /// The item lives in the normal stack: transforms and opacity apply, and
 /// a player without a frame draws nothing.
 #[test]

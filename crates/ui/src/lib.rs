@@ -40,6 +40,7 @@ pub use shell::{
     OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
     PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellAccessTree, ShellCommand,
     ShellOptions, SuggestionKind, TabAudio, TabInfo, WindowRegion, render_screenshot, render_shell,
+    render_shell_with_videos,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;

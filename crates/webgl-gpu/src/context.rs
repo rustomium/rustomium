@@ -2562,7 +2562,7 @@ impl Context {
             Read::Presented => {
                 self.flush(gpu);
                 let (w, h) = (self.width, self.height);
-                let data = self.read_texture(gpu, &self.surface.clone(), 0, 0, 0, 0, w, h, 4)?;
+                let data = read_texture(gpu, &self.surface.clone(), 0, 0, 0, 0, w, h, 4)?;
                 // The surface is top-down; return GL order.
                 let row = (w * 4) as usize;
                 let mut out = Vec::with_capacity(data.len());
@@ -2615,7 +2615,7 @@ impl Context {
                     });
                 }
                 let (w, h) = (x1 - x, y1 - y);
-                let data = self.read_texture(
+                let data = read_texture(
                     gpu,
                     &tex,
                     level,
@@ -2636,78 +2636,79 @@ impl Context {
             }
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn read_texture(
-        &self,
-        gpu: &Gpu,
-        tex: &wgpu::Texture,
-        level: u32,
-        layer: u32,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
-        bpt: u32,
-    ) -> R<Vec<u8>> {
-        let row = w as u64 * bpt as u64;
-        let padded = row.div_ceil(256) * 256;
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("webgl readback"),
-            size: padded * h as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: level,
-                origin: wgpu::Origin3d { x, y, z: layer },
-                aspect: wgpu::TextureAspect::All,
+/// Copies a `w` × `h` region of `tex` (texels of `bpt` bytes) to memory,
+/// rows unpadded, in the texture's row order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_texture(
+    gpu: &Gpu,
+    tex: &wgpu::Texture,
+    level: u32,
+    layer: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    bpt: u32,
+) -> R<Vec<u8>> {
+    let row = w as u64 * bpt as u64;
+    let padded = row.div_ceil(256) * 256;
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("webgl readback"),
+        size: padded * h as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: level,
+            origin: wgpu::Origin3d { x, y, z: layer },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded as u32),
+                rows_per_image: Some(h),
             },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded as u32),
-                    rows_per_image: Some(h),
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        let index = gpu.queue.submit([enc.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        gpu.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: Some(READBACK_TIMEOUT),
-            })
-            .map_err(|e| format!("readback wait: {e}"))?;
-        match rx.recv_timeout(READBACK_TIMEOUT) {
-            Ok(Ok(())) => {}
-            _ => return err("readback failed"),
-        }
-        let mapped = buf
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|e| format!("readback map: {e:?}"))?;
-        let mut out = Vec::with_capacity((row * h as u64) as usize);
-        for r in 0..h as u64 {
-            let s = (r * padded) as usize;
-            out.extend_from_slice(&mapped[s..s + row as usize]);
-        }
-        drop(mapped);
-        buf.unmap();
-        Ok(out)
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let index = gpu.queue.submit([enc.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    gpu.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(READBACK_TIMEOUT),
+        })
+        .map_err(|e| format!("readback wait: {e}"))?;
+    match rx.recv_timeout(READBACK_TIMEOUT) {
+        Ok(Ok(())) => {}
+        _ => return err("readback failed"),
     }
+    let mapped = buf
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| format!("readback map: {e:?}"))?;
+    let mut out = Vec::with_capacity((row * h as u64) as usize);
+    for r in 0..h as u64 {
+        let s = (r * padded) as usize;
+        out.extend_from_slice(&mapped[s..s + row as usize]);
+    }
+    drop(mapped);
+    buf.unmap();
+    Ok(out)
 }
 
 fn texture_bytes(d: &TextureDesc) -> u64 {

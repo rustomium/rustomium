@@ -14,7 +14,8 @@ use rustomium_renderer::{
 };
 use rustomium_text::FontContext;
 use rustomium_ui::{
-    BrowserShell, PageView, ScreenshotOptions, ShellOptions, TabInfo, Theme, render_shell,
+    BrowserShell, PageView, ScreenshotOptions, ShellOptions, TabInfo, Theme,
+    render_shell_with_videos,
 };
 
 /// Options for [`screenshot_url`].
@@ -230,6 +231,14 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
         let _ = std::io::stdout().flush();
         std::thread::sleep(hold);
     }
+    // WebGL canvases: their surfaces live on the GPU, which the CPU
+    // renderer below cannot sample; read them back while the renderer
+    // (and with it its GL service and surfaces) still runs.
+    let gl_images = outcome
+        .frame
+        .as_ref()
+        .map(|f| crate::webgl::read_back(&f.list))
+        .unwrap_or_default();
     // `RUSTOMIUM_TRACE`: collected while the renderers still run.
     crate::tracing::before_exit();
     for r in extra {
@@ -255,7 +264,14 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             list.push_list(Arc::clone(&frame.list));
             let w = (viewport.width * o.scale).round() as u32;
             let h = (height * o.scale).round() as u32;
-            CpuRenderer::new().render(&list, w, h, o.scale, frame.background)
+            CpuRenderer::new().render_with_videos(
+                &list,
+                w,
+                h,
+                o.scale,
+                frame.background,
+                &gl_images,
+            )
         }
         Some(shell) => {
             let id = shell.tabs()[0].id;
@@ -275,7 +291,7 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
                     scroll_regions: frame.scroll_regions.clone(),
                 }),
             );
-            render_shell(
+            render_shell_with_videos(
                 shell,
                 &ScreenshotOptions {
                     width: o.width,
@@ -284,6 +300,7 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
                     theme,
                     custom_frame: o.custom_frame,
                 },
+                &gl_images,
             )
         }
     };

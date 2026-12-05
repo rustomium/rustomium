@@ -98,7 +98,7 @@ impl CpuRenderer {
 
     /// [`CpuRenderer::render`], drawing the current frame of each
     /// [`crate::DisplayItem::Video`] from `videos` (converted from YUV on
-    /// the CPU, once per frame).
+    /// the CPU, once per frame), or its [`VideoFrames::image`].
     ///
     /// # Panics
     ///
@@ -144,9 +144,9 @@ impl CpuRenderer {
                 kurbo::Affine::scale(f64::from(scale)),
                 (width, height),
                 &mut backend,
-                &mut |player| {
-                    let frame = videos.frame(player)?;
-                    cache.image(player, &frame, CPU_VIDEO_PIXELS)
+                &mut |player| match videos.frame(player) {
+                    Some(frame) => cache.image(player, &frame, CPU_VIDEO_PIXELS),
+                    None => videos.image(player),
                 },
             );
         }

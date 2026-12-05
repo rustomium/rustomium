@@ -82,3 +82,28 @@ pub(crate) fn run(cmd: &mut Command, limit: Duration) -> Output {
         stderr: collect(stderr, "stderr"),
     }
 }
+
+/// Held while a test uses the GPU (see [`gpu_lock`]).
+#[allow(dead_code)] // not every test uses the GPU
+pub(crate) struct GpuLock(Option<std::fs::File>);
+
+/// Waits until no other GPU test runs in another test binary or `cargo
+/// test` run: the same lock file as `crates/webgl-gpu/tests/support`
+/// (the NVIDIA Vulkan driver crashes when several processes create
+/// Vulkan instances at once). Callers in one binary also serialise on a
+/// mutex.
+#[allow(dead_code)] // not every test uses the GPU
+pub(crate) fn gpu_lock() -> (GpuLock, std::sync::MutexGuard<'static, ()>) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let thread = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::env::temp_dir().join("rustomium-gpu-tests.lock"))
+        .ok()
+        .filter(|f| f.lock().is_ok());
+    (GpuLock(file), thread)
+}

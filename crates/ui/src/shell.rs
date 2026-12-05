@@ -2154,16 +2154,27 @@ pub fn render_shell(
     shell: &mut BrowserShell,
     options: &ScreenshotOptions,
 ) -> rustomium_gfx::RgbaImage {
+    render_shell_with_videos(shell, options, &rustomium_gfx::NoVideo)
+}
+
+/// [`render_shell`], drawing the page's `Video` items (videos, WebGL
+/// canvases) from `videos`.
+pub fn render_shell_with_videos(
+    shell: &mut BrowserShell,
+    options: &ScreenshotOptions,
+    videos: &dyn rustomium_gfx::VideoFrames,
+) -> rustomium_gfx::RgbaImage {
     shell.set_size(Size::new(options.width as f32, options.height as f32));
     let list = shell.paint();
     let scale = options.scale.max(0.1);
     let width = (options.width as f32 * scale).round() as u32;
     let height = (options.height as f32 * scale).round() as u32;
-    rustomium_gfx::CpuRenderer::deterministic().render(
+    rustomium_gfx::CpuRenderer::deterministic().render_with_videos(
         &list,
         width,
         height,
         scale,
         shell.background(),
+        videos,
     )
 }

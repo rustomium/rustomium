@@ -132,6 +132,42 @@ pub(crate) fn surface(key: u64) -> Option<GlSurface> {
     })
 }
 
+/// The WebGL surfaces `list` shows, read back from the GPU for a CPU
+/// render (screenshots: the CPU renderer cannot sample their textures).
+/// Surfaces that are gone or fail to read are left out (they draw
+/// nothing, as before).
+pub(crate) fn read_back(list: &rustomium_gfx::DisplayList) -> HashMap<u64, rustomium_gfx::Image> {
+    let mut out = HashMap::new();
+    let keys: Vec<u64> = list
+        .video_players()
+        .into_iter()
+        .filter(|k| k & rustomium_gfx::GL_SURFACE_BIT != 0)
+        .collect();
+    if keys.is_empty() {
+        return out;
+    }
+    let Some(gpu) = GPU.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
+        return out;
+    };
+    for key in keys {
+        let Some(s) = surfaces().get(key) else {
+            continue;
+        };
+        match s.read(&gpu) {
+            Ok(data) => {
+                let image = rustomium_gfx::RgbaImage {
+                    width: s.width,
+                    height: s.height,
+                    data,
+                };
+                out.insert(key, rustomium_gfx::Image::from_premultiplied_rgba(image));
+            }
+            Err(e) => eprintln!("rustomium: cannot read WebGL surface {key}: {e}"),
+        }
+    }
+    out
+}
+
 /// Whether surface `key` presented since the compositor last drew it.
 pub(crate) fn changed(key: u64) -> bool {
     let Some(s) = surfaces().get(key) else {

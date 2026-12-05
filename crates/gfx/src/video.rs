@@ -370,6 +370,13 @@ pub trait VideoFrames {
     fn gl_surface(&self, _key: u64) -> Option<GlSurface> {
         None
     }
+
+    /// An image `key` shows when it has no [`VideoFrame`]: what the CPU
+    /// renderer draws for WebGL surfaces (read back from the GPU by the
+    /// embedder, as it cannot sample their textures).
+    fn image(&self, _key: u64) -> Option<Image> {
+        None
+    }
 }
 
 /// `Video` items whose key has this bit name a WebGL surface: a texture
@@ -406,6 +413,17 @@ impl VideoFrames for HashMap<u64, Arc<VideoFrame>> {
     }
 }
 
+/// Images by key (see [`VideoFrames::image`]): WebGL surfaces read back
+/// for a CPU render.
+impl VideoFrames for HashMap<u64, Image> {
+    fn frame(&self, _: u64) -> Option<Arc<VideoFrame>> {
+        None
+    }
+    fn image(&self, key: u64) -> Option<Image> {
+        self.get(&key).cloned()
+    }
+}
+
 impl<T: VideoFrames + ?Sized> VideoFrames for &T {
     fn frame(&self, player: u64) -> Option<Arc<VideoFrame>> {
         (**self).frame(player)
@@ -413,6 +431,9 @@ impl<T: VideoFrames + ?Sized> VideoFrames for &T {
     #[cfg(feature = "gpu")]
     fn gl_surface(&self, key: u64) -> Option<GlSurface> {
         (**self).gl_surface(key)
+    }
+    fn image(&self, key: u64) -> Option<Image> {
+        (**self).image(key)
     }
 }
 

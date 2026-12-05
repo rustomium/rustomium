@@ -135,6 +135,18 @@ pub struct Surface {
     pub owner: u64,
 }
 
+impl Surface {
+    /// Reads the presented image back from `gpu` (the device it lives on):
+    /// premultiplied RGBA8, top row first, `width` × `height`. For
+    /// compositors without a GPU (CPU screenshots).
+    pub fn read(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
+        if gpu.lost.load(Ordering::Acquire) {
+            return Err("the GPU device was lost".into());
+        }
+        context::read_texture(gpu, &self.texture, 0, 0, 0, 0, self.width, self.height, 4)
+    }
+}
+
 /// Presented surfaces by key, shared with the compositor.
 #[derive(Clone, Debug, Default)]
 pub struct SurfaceStore(Arc<Mutex<HashMap<u64, Surface>>>);
