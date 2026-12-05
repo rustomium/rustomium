@@ -254,10 +254,14 @@ pub(crate) fn run(jit: &Jit, code: *const u8, vm: &mut Vm, pc: u32) -> i64 {
     // `codegen::translate` for exactly the `Entry` signature in the host's
     // default calling convention, which is `extern "C"`.
     let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code) };
+    // Replaced optimized code is freed only while no activation is running
+    // (`Inner::sweep`).
+    jit.running.set(jit.running.get() + 1);
     // SAFETY: see the module docs: `ctx` outlives the call, its pointers
     // are valid for the top frame, and the VM is reached only through
     // `ctx.vm` until the call returns.
     let r = unsafe { entry(&mut ctx, pc) };
+    jit.running.set(jit.running.get() - 1);
     if let Some(p) = ctx.panic.take() {
         resume_unwind(p);
     }
@@ -2150,6 +2154,10 @@ pub(crate) struct CodeMemStats {
     /// Protection changes and `finalize` calls.
     pub(crate) protects: std::sync::atomic::AtomicU64,
     pub(crate) finalizes: std::sync::atomic::AtomicU64,
+    /// Code freed (count, bytes) and chunk bytes unmapped (arena only).
+    pub(crate) frees: std::sync::atomic::AtomicU64,
+    pub(crate) freed: std::sync::atomic::AtomicU64,
+    pub(crate) unmapped: std::sync::atomic::AtomicU64,
 }
 
 impl CodeMemStats {
@@ -2166,7 +2174,7 @@ impl CodeMemStats {
         let bytes = Self::get(&self.bytes);
         let mapped = Self::get(&self.mapped);
         format!(
-            "{} allocations, {} bytes requested, {} mappings, {} bytes committed ({:.1}% waste), {} bytes of address space, {} protection changes, {} finalizes",
+            "{} allocations, {} bytes requested, {} mappings, {} bytes mapped ({:.1}% not requested), {} bytes of address space, {} protection changes, {} finalizes, {} frees ({} bytes), {} bytes unmapped",
             Self::get(&self.allocs),
             bytes,
             Self::get(&self.mappings),
@@ -2175,6 +2183,9 @@ impl CodeMemStats {
             Self::get(&self.reserved),
             Self::get(&self.protects),
             Self::get(&self.finalizes),
+            Self::get(&self.frees),
+            Self::get(&self.freed),
+            Self::get(&self.unmapped),
         )
     }
 }
@@ -2247,16 +2258,395 @@ impl cranelift_jit::JITMemoryProvider for CountingMemory {
     }
 }
 
-/// The executable memory provider of a JIT's module.
+/// `OXJS_JIT_ARENA=0`: `cranelift_jit`'s own provider (one mapping per
+/// installation) instead of the [`Arena`].
+fn arena_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_JIT_ARENA").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `OXJS_JIT_CODE_LIMIT=<MiB>`: executable memory one JIT may map (default
+/// 1 GiB); past it installations fail and the functions stay interpreted.
+fn code_limit() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_JIT_CODE_LIMIT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(1 << 30, |m| m << 20)
+    })
+}
+
+/// The executable memory provider of a JIT's module, and the handle the
+/// backend frees code through (`None` with `OXJS_JIT_ARENA=0`).
 pub(crate) fn code_memory(
     stats: std::sync::Arc<CodeMemStats>,
-) -> Box<dyn cranelift_jit::JITMemoryProvider + Send> {
-    Box::new(CountingMemory {
+) -> (
+    Box<dyn cranelift_jit::JITMemoryProvider + Send>,
+    Option<ArenaHandle>,
+) {
+    if arena_enabled() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(ArenaState {
+            chunks: Vec::new(),
+            live: std::collections::HashMap::new(),
+            dirty: Vec::new(),
+            mapped: 0,
+            limit: code_limit(),
+            stats,
+        }));
+        let handle = ArenaHandle(state.clone());
+        let arena = Arena {
+            state,
+            data: cranelift_jit::SystemMemoryProvider::new(),
+        };
+        return (Box::new(arena), Some(handle));
+    }
+    let m = CountingMemory {
         inner: cranelift_jit::SystemMemoryProvider::new(),
         pos: 0,
         len: 0,
         stats,
-    })
+    };
+    (Box::new(m), None)
+}
+
+/// Executable memory of one JIT (design-template-baseline.md §5.5, owner's
+/// answer Q7): chunks mapped read-write, functions packed into them by a
+/// bump pointer and a free list, the pages written since the last
+/// `finalize` switched to read-execute there (W^X: no page is ever
+/// writable and executable at once, and there is one view of the memory).
+///
+/// A page that already holds code becomes writable again while a later
+/// function is copied next to it. That is sound because a JIT's code runs
+/// only on its VM's thread, installations happen on that thread between
+/// instructions (in `Inner::compile` and `Inner::poll`, never while
+/// compiled code executes: suspended frames resume only after the
+/// installation returned), and every path that allocates ends with
+/// `finalize` before control returns to compiled code (`Inner` calls
+/// `finalize_definitions` also after a failed definition, and
+/// [`ArenaHandle::seal`] covers the rest).
+///
+/// Freed code (optimized code that was replaced, see `Inner::sweep`) goes
+/// back to the chunk's free list (adjacent blocks coalesce); a chunk with
+/// no live code left is unmapped.
+struct Arena {
+    state: std::sync::Arc<std::sync::Mutex<ArenaState>>,
+    /// Non-executable data (the backend defines none).
+    data: cranelift_jit::SystemMemoryProvider,
+}
+
+/// The backend's handle on its [`Arena`].
+pub(crate) struct ArenaHandle(std::sync::Arc<std::sync::Mutex<ArenaState>>);
+
+struct Chunk {
+    mem: region::Allocation,
+    /// Bump offset: bytes from here on were never allocated.
+    top: usize,
+    /// Pages below this offset may be read-execute; above, read-write.
+    rx_top: usize,
+    /// Free blocks below `top`: offset -> length.
+    free: std::collections::BTreeMap<usize, usize>,
+    /// Live bytes.
+    used: usize,
+}
+
+struct ArenaState {
+    chunks: Vec<Chunk>,
+    /// Live allocations: address -> (chunk base, size).
+    live: std::collections::HashMap<usize, (usize, usize)>,
+    /// Page-aligned ranges written since the last `finalize`.
+    dirty: Vec<(usize, usize)>,
+    /// Bytes mapped and the limit.
+    mapped: usize,
+    limit: usize,
+    stats: std::sync::Arc<CodeMemStats>,
+}
+
+// SAFETY: the raw addresses in the state are owned by its allocations,
+// which are only reached through the mutex.
+#[allow(clippy::non_send_fields_in_send_ty)]
+unsafe impl Send for ArenaState {}
+
+/// Size of the first chunk; later ones double up to [`CHUNK_MAX`].
+const CHUNK_MIN: usize = 64 << 10;
+const CHUNK_MAX: usize = 1 << 20;
+
+fn align_up(n: usize, a: usize) -> usize {
+    (n + a - 1) & !(a - 1)
+}
+
+impl Chunk {
+    fn base(&self) -> usize {
+        self.mem.as_ptr::<u8>() as usize
+    }
+
+    /// First fit in the free list, else the bump region: the offset.
+    fn fit(&mut self, size: usize, align: usize) -> Option<usize> {
+        let mut found = None;
+        for (&off, &len) in &self.free {
+            let at = align_up(self.base() + off, align) - self.base();
+            if at + size <= off + len {
+                found = Some((off, len, at));
+                break;
+            }
+        }
+        if let Some((off, len, at)) = found {
+            self.free.remove(&off);
+            if at > off {
+                self.free.insert(off, at - off);
+            }
+            if at + size < off + len {
+                self.free.insert(at + size, off + len - (at + size));
+            }
+            return Some(at);
+        }
+        let at = align_up(self.base() + self.top, align) - self.base();
+        if at + size > self.mem.len() {
+            return None;
+        }
+        if at > self.top {
+            self.free.insert(self.top, at - self.top);
+        }
+        self.top = at + size;
+        Some(at)
+    }
+
+    /// Returns block `[off, off + size)` to the free list, coalescing.
+    fn release(&mut self, off: usize, size: usize) {
+        let (mut off, mut size) = (off, size);
+        if let Some((&p, &plen)) = self.free.range(..off).next_back()
+            && p + plen == off
+        {
+            self.free.remove(&p);
+            off = p;
+            size += plen;
+        }
+        if let Some(&nlen) = self.free.get(&(off + size)) {
+            self.free.remove(&(off + size));
+            size += nlen;
+        }
+        if off + size == self.top {
+            self.top = off;
+        } else {
+            self.free.insert(off, size);
+        }
+    }
+}
+
+impl ArenaState {
+    fn allocate(&mut self, size: usize, align: usize) -> std::io::Result<*mut u8> {
+        let size = size.max(1);
+        let align = align.max(16);
+        let found = self
+            .chunks
+            .iter_mut()
+            .rev()
+            .find_map(|c| c.fit(size, align).map(|off| (c.base(), off)));
+        let (base, off) = match found {
+            Some(f) => f,
+            None => {
+                let next = self
+                    .chunks
+                    .last()
+                    .map_or(CHUNK_MIN, |c| (c.mem.len() * 2).min(CHUNK_MAX));
+                let len = align_up(next.max(size + align), CHUNK_MIN);
+                if self.mapped + len > self.limit {
+                    return Err(std::io::Error::other("JIT code memory limit reached"));
+                }
+                let mem = region::alloc(len, region::Protection::READ_WRITE)
+                    .map_err(std::io::Error::other)?;
+                self.mapped += len;
+                CodeMemStats::add(&self.stats.mappings, 1);
+                CodeMemStats::add(&self.stats.mapped, len as u64);
+                CodeMemStats::add(&self.stats.reserved, round_up(len, MAP_GRANULE) as u64);
+                let mut c = Chunk {
+                    mem,
+                    top: 0,
+                    rx_top: 0,
+                    free: std::collections::BTreeMap::new(),
+                    used: 0,
+                };
+                let off = c.fit(size, align).ok_or_else(|| std::io::Error::other("chunk"))?;
+                let base = c.base();
+                self.chunks.push(c);
+                (base, off)
+            }
+        };
+        let c = self
+            .chunks
+            .iter_mut()
+            .find(|c| c.base() == base)
+            .ok_or_else(|| std::io::Error::other("chunk"))?;
+        c.used += size;
+        // Pages of this block that may hold finalized code become writable
+        // until the next `finalize` (see `Arena`).
+        let lo = off / PAGE * PAGE;
+        let hi = align_up(off + size, PAGE).min(c.mem.len());
+        if lo < c.rx_top {
+            let end = hi.min(c.rx_top);
+            // SAFETY: the range lies in this chunk's mapping, and no code of
+            // it runs until `finalize` makes it executable again (see
+            // `Arena`).
+            unsafe {
+                region::protect((base + lo) as *const u8, end - lo, region::Protection::READ_WRITE)
+                    .map_err(std::io::Error::other)?;
+            }
+            CodeMemStats::add(&self.stats.protects, 1);
+        }
+        c.rx_top = c.rx_top.max(hi);
+        self.dirty.push((base + lo, hi - lo));
+        let ptr = base + off;
+        self.live.insert(ptr, (base, size));
+        CodeMemStats::add(&self.stats.allocs, 1);
+        CodeMemStats::add(&self.stats.bytes, size as u64);
+        Ok(ptr as *mut u8)
+    }
+
+    /// Makes everything written since the last call executable.
+    fn finalize(&mut self) -> std::io::Result<()> {
+        CodeMemStats::add(&self.stats.finalizes, 1);
+        let mut dirty = std::mem::take(&mut self.dirty);
+        dirty.sort_unstable();
+        // Merge overlapping and adjacent ranges: one call each.
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (a, len) in dirty {
+            match merged.last_mut() {
+                Some((b, blen)) if a <= *b + *blen => *blen = (*blen).max(a + len - *b),
+                _ => merged.push((a, len)),
+            }
+        }
+        for (a, len) in merged {
+            // SAFETY: `a..a + len` lies in one of this arena's mappings
+            // (dirty ranges are clipped to their chunk and chunks are only
+            // unmapped when no code in them is live or dirty); the cache is
+            // cleared before the code becomes executable.
+            unsafe {
+                wasmtime_internal_jit_icache_coherence::clear_cache(a as *const std::ffi::c_void, len)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                region::protect(a as *const u8, len, region::Protection::READ_EXECUTE)
+                    .map_err(std::io::Error::other)?;
+            }
+            CodeMemStats::add(&self.stats.protects, 1);
+        }
+        wasmtime_internal_jit_icache_coherence::pipeline_flush_mt()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Frees the allocation at `ptr` (see [`ArenaHandle::release`]).
+    fn release(&mut self, ptr: usize) -> bool {
+        let Some((base, size)) = self.live.remove(&ptr) else {
+            return false;
+        };
+        let Some(i) = self.chunks.iter().position(|c| c.base() == base) else {
+            return false;
+        };
+        CodeMemStats::add(&self.stats.frees, 1);
+        CodeMemStats::add(&self.stats.freed, size as u64);
+        let c = &mut self.chunks[i];
+        c.release(ptr - base, size);
+        c.used -= size;
+        // An empty chunk that is not the newest is unmapped (dropping the
+        // allocation); its pages are not in `dirty` (nothing live in it).
+        let in_dirty = self
+            .dirty
+            .iter()
+            .any(|&(a, _)| a >= base && a < base + c.mem.len());
+        if c.used == 0 && i + 1 != self.chunks.len() && !in_dirty {
+            let c = self.chunks.remove(i);
+            self.mapped -= c.mem.len();
+            CodeMemStats::add(&self.stats.unmapped, c.mem.len() as u64);
+        }
+        true
+    }
+}
+
+impl ArenaHandle {
+    /// Frees the code at `ptr` (an address `get_finalized_function`
+    /// returned). The caller guarantees that no frame runs that code and
+    /// that nothing will jump to it again; the memory is reused by later
+    /// installations.
+    pub(crate) fn release(&self, ptr: *const u8) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|mut s| s.release(ptr as usize))
+    }
+
+    /// Makes pending writes executable (after a failed installation that
+    /// skipped `finalize_definitions`).
+    pub(crate) fn seal(&self) {
+        if let Ok(mut s) = self.0.lock()
+            && !s.dirty.is_empty()
+        {
+            let _ = s.finalize();
+        }
+    }
+
+    /// Free-list bytes, the largest free block (fragmentation) and the
+    /// bytes of the pages ever written (what the arena's mappings cost in
+    /// physical memory; the rest of a chunk is committed but untouched).
+    pub(crate) fn fragmentation(&self) -> (usize, usize, usize) {
+        self.0.lock().map_or((0, 0, 0), |s| {
+            let mut total = 0;
+            let mut max = 0;
+            let mut touched = 0;
+            for c in &s.chunks {
+                touched += c.rx_top;
+                for &len in c.free.values() {
+                    total += len;
+                    max = max.max(len);
+                }
+            }
+            (total, max, touched)
+        })
+    }
+}
+
+impl cranelift_jit::JITMemoryProvider for Arena {
+    fn allocate(
+        &mut self,
+        size: usize,
+        align: u64,
+        kind: cranelift_jit::JITMemoryKind,
+    ) -> std::io::Result<*mut u8> {
+        match kind {
+            cranelift_jit::JITMemoryKind::Executable => {
+                let align = usize::try_from(align).unwrap_or(16);
+                self.state
+                    .lock()
+                    .map_err(|_| std::io::Error::other("poisoned"))?
+                    .allocate(size, align)
+            }
+            k => self.data.allocate(size, align, k),
+        }
+    }
+
+    unsafe fn free_memory(&mut self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.live.clear();
+            s.dirty.clear();
+            // Dropping the allocations unmaps them.
+            s.chunks.clear();
+            s.mapped = 0;
+        }
+        // SAFETY: forwarded from the caller (the module's owner).
+        unsafe { self.data.free_memory() }
+    }
+
+    fn finalize(
+        &mut self,
+        branch_protection: cranelift_jit::BranchProtection,
+    ) -> cranelift_module::ModuleResult<()> {
+        // Branch target identification (arm64) is not applied: the backend
+        // does not enable it (its ISA flags leave `use_bti` off).
+        let _ = branch_protection;
+        self.state
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))
+            .and_then(|mut s| s.finalize())
+            .map_err(|e| cranelift_module::ModuleError::Backend(e.into()))?;
+        self.data.finalize(branch_protection)
+    }
 }
 
 /// Releases the executable memory of a module.
@@ -2279,5 +2669,80 @@ extern "C" fn h_field_barrier(ctx: *mut Ctx, obj: *const RawValue, val: *const R
             return;
         };
         write_barrier_of(ctx, &o, obj, *val);
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod arena_tests {
+    use super::*;
+
+    fn state() -> ArenaState {
+        ArenaState {
+            chunks: Vec::new(),
+            live: std::collections::HashMap::new(),
+            dirty: Vec::new(),
+            mapped: 0,
+            limit: 64 << 20,
+            stats: std::sync::Arc::new(CodeMemStats::default()),
+        }
+    }
+
+    /// Writes `mov eax, v; ret` at a fresh allocation and returns it.
+    fn put(a: &mut ArenaState, v: u32, size: usize) -> *mut u8 {
+        let p = a.allocate(size, 16).expect("allocate");
+        let mut code = vec![0xB8];
+        code.extend_from_slice(&v.to_le_bytes());
+        code.push(0xC3);
+        // SAFETY: `p` is a fresh writable allocation of at least 6 bytes.
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len()) };
+        p
+    }
+
+    #[test]
+    fn packs_frees_and_reuses_executable_memory() {
+        let mut a = state();
+        let p1 = put(&mut a, 1, 100);
+        let p2 = put(&mut a, 2, 100);
+        assert_eq!(p2 as usize - p1 as usize, 112, "packed after alignment");
+        a.finalize().expect("finalize");
+        assert_eq!(run_probe(p1), 1);
+        assert_eq!(run_probe(p2), 2);
+        // The first block is freed and reused on an executable page: the
+        // page is writable while the new code is copied, executable after.
+        assert!(a.release(p1 as usize));
+        let p3 = put(&mut a, 3, 64);
+        assert_eq!(p3, p1, "first fit reuses the freed block");
+        a.finalize().expect("finalize");
+        assert_eq!(run_probe(p3), 3);
+        assert_eq!(run_probe(p2), 2);
+        // Coalescing: freeing everything returns the chunk to empty.
+        assert!(a.release(p3 as usize));
+        assert!(a.release(p2 as usize));
+        assert!(!a.release(p2 as usize), "double free is refused");
+        assert_eq!(a.chunks.len(), 1);
+        assert_eq!(a.chunks[0].top, 0);
+        assert!(a.chunks[0].free.is_empty());
+        assert_eq!(a.chunks[0].used, 0);
+    }
+
+    #[test]
+    fn grows_by_chunks_and_unmaps_empty_ones() {
+        let mut a = state();
+        let big = put(&mut a, 7, CHUNK_MIN - 64);
+        let next = put(&mut a, 8, 4096);
+        a.finalize().expect("finalize");
+        assert_eq!(a.chunks.len(), 2);
+        assert_eq!(run_probe(big), 7);
+        assert_eq!(run_probe(next), 8);
+        assert!(a.release(big as usize));
+        assert_eq!(a.chunks.len(), 1, "the empty older chunk is unmapped");
+        assert_eq!(run_probe(next), 8);
+        // A request larger than a chunk gets a chunk of its own.
+        let huge = put(&mut a, 9, 3 * CHUNK_MAX);
+        a.finalize().expect("finalize");
+        assert_eq!(run_probe(huge), 9);
+        // The limit.
+        a.limit = a.mapped;
+        assert!(a.allocate(4 * CHUNK_MAX, 16).is_err());
     }
 }

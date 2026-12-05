@@ -24,6 +24,10 @@ cranelift-frontend.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
 cranelift-native.workspace = true
+# The executable-memory arena (`rt::Arena`); both are dependencies of
+# cranelift-jit already.
+region.workspace = true
+wasmtime-internal-jit-icache-coherence.workspace = true
 oxide-js-wasm = { workspace = true, optional = true }
 
 [features]

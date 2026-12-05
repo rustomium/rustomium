@@ -168,6 +168,8 @@ cranelift-frontend = { version = "0.138.0", default-features = false, features =
 cranelift-jit = { version = "0.138.0", default-features = false }
 cranelift-module = { version = "0.138.0", default-features = false, features = ["std"] }
 cranelift-native = { version = "0.138.0", default-features = false, features = ["std"] }
+region = "3.0.2"
+wasmtime-internal-jit-icache-coherence = "=51.0.0"
 
 # OS process model (ipc, sandbox): pipes, shared memory, handle passing, child
 # processes and the OS sandboxes. All permissive (MIT/Apache; seccompiler Apache-2.0 OR BSD-3-Clause).

@@ -3936,6 +3936,8 @@ dependencies = [
  "oxide-js-parser",
  "oxide-js-vm",
  "oxide-js-wasm",
+ "region",
+ "wasmtime-internal-jit-icache-coherence",
 ]
 
 [[package]]

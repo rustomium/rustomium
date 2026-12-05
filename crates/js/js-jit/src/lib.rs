@@ -115,8 +115,11 @@ pub struct Jit {
     inner: RefCell<Option<Inner>>,
     /// The dependency records of optimized code on stable shapes
     /// (design-jsir.md §7.4), kept as long as the JIT (compiled code holds
-    /// their addresses; code is never freed either).
+    /// their addresses).
     deps: DepRecords,
+    /// Activations of [`rt::run`] on the stack: replaced optimized code is
+    /// freed only when none is (see `Inner::sweep`).
+    pub(crate) running: std::cell::Cell<u32>,
 }
 
 struct Inner {
@@ -185,6 +188,12 @@ struct Inner {
     submitted: Vec<Option<std::time::Instant>>,
     /// Executable memory counters (shared with the module's provider).
     mem: std::sync::Arc<rt::CodeMemStats>,
+    /// The module's executable memory, if it is our arena (see
+    /// `rt::code_memory`): replaced optimized code is freed through it.
+    arena: Option<rt::ArenaHandle>,
+    /// Installed optimized code: function index, entry, bytes. Code whose
+    /// slot no longer holds its entry is freed by `sweep`.
+    opt_code: Vec<(u32, *const u8, usize)>,
 }
 
 /// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
@@ -633,6 +642,7 @@ impl Jit {
         Some(Jit {
             id,
             deps: RefCell::new(Vec::new()),
+            running: std::cell::Cell::new(0),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -661,6 +671,8 @@ impl Jit {
                 phases: Phases::default(),
                 submitted: Vec::new(),
                 mem: std::sync::Arc::new(rt::CodeMemStats::default()),
+                arena: None,
+                opt_code: Vec::new(),
             })),
         })
     }
@@ -855,19 +867,60 @@ impl Jit {
 impl Inner {
     /// The code generator, created on first use.
     fn module(&mut self) -> Option<&mut Module_> {
-        let m = self.module.get_or_insert_with(|| {
-            if !exec_memory_works() {
-                return Err(());
+        if self.module.is_none() {
+            self.module = Some((|| {
+                if !exec_memory_works() {
+                    return Err(());
+                }
+                let isa = host_isa().ok_or(())?;
+                let call_conv = isa.default_call_conv();
+                let mut builder =
+                    JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+                let (memory, arena) = rt::code_memory(self.mem.clone());
+                builder.memory_provider(memory);
+                self.arena = arena;
+                let module = JITModule::new(builder);
+                Ok(Module_ { module, call_conv })
+            })());
+        }
+        self.module.as_mut().and_then(|m| m.as_mut().ok())
+    }
+
+    /// Makes pending writes to executable memory executable again after an
+    /// installation that failed before `finalize_definitions` (see
+    /// `rt::Arena`).
+    fn seal(&self) {
+        if let Some(a) = &self.arena {
+            a.seal();
+        }
+    }
+
+    /// Frees optimized code that was replaced or invalidated (its slot no
+    /// longer holds its entry). Only when no compiled code of this JIT is
+    /// on the stack (`running` is 0): an activation of replaced code may
+    /// still be running below a helper. Nothing else holds the address
+    /// (call sites and baseline code read the slot's entry when they call).
+    fn sweep(&mut self, running: u32) {
+        let Some(arena) = &self.arena else {
+            return;
+        };
+        if running != 0 || self.opt_code.is_empty() {
+            return;
+        }
+        let slots = &self.slots;
+        let jit_id = self.jit_id;
+        self.opt_code.retain(|&(i, entry, len)| {
+            let live = slots
+                .get(i as usize)
+                .is_some_and(|s| s.entry.get() == entry);
+            if !live && arena.release(entry) {
+                jitmap::line(format_args!(
+                    "drop\t{jit_id}\t{i}\tjsir\t{:x}\t{len}",
+                    entry as usize
+                ));
             }
-            let isa = host_isa().ok_or(())?;
-            let call_conv = isa.default_call_conv();
-            let mut builder =
-                JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-            builder.memory_provider(rt::code_memory(self.mem.clone()));
-            let module = JITModule::new(builder);
-            Ok(Module_ { module, call_conv })
+            live
         });
-        m.as_mut().ok()
     }
 
     fn compile(&mut self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
@@ -1025,10 +1078,14 @@ impl Inner {
         m.module.clear_context(&mut self.ctx);
         self.phases.compile += t_compile.elapsed();
         if !ok {
+            self.seal();
             return None;
         }
         let t_fin = std::time::Instant::now();
-        m.module.finalize_definitions().ok()?;
+        if m.module.finalize_definitions().is_err() {
+            self.seal();
+            return None;
+        }
         self.phases.finalize += t_fin.elapsed();
         self.phases.finalizes += 1;
         self.phases.finalized += 1;
@@ -1266,10 +1323,15 @@ impl Inner {
                 stats_line(&format!("oxjs-jit-stats: jsir code of {name} failed: {m}"));
             }
             jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
+            self.seal();
             return None;
         }
-        m.module.finalize_definitions().ok()?;
+        if m.module.finalize_definitions().is_err() {
+            self.seal();
+            return None;
+        }
         let entry = m.module.get_finalized_function(id);
+        self.opt_code.push((slot.func, entry, bytes));
         jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
         slot.entries.replace(plan.code_entry.clone());
         slot.entry.set(entry);
@@ -1400,6 +1462,9 @@ impl Inner {
             }
         }
         if defined.is_empty() && optimized.is_empty() {
+            // A definition that failed after allocating left its pages
+            // writable.
+            self.seal();
             return;
         }
         let t_fin = std::time::Instant::now();
@@ -1417,6 +1482,7 @@ impl Inner {
             }
         }
         if finalized.is_err() {
+            self.seal();
             for (i, _) in defined {
                 self.failed[i] = true;
             }
@@ -1431,13 +1497,19 @@ impl Inner {
         }
         for (i, id, entries, len, tier, deps) in optimized {
             let s = &self.slots[i];
+            let entry = m.module.get_finalized_function(id);
             // Invalidated meanwhile (a deopt of older code) or disabled:
-            // the new code still has the speculation; drop it.
+            // the new code still has the speculation; drop it (it never
+            // ran, so it is freed now).
             if s.state.get() != rt::OPT_COMPILING {
+                if let Some(a) = &self.arena {
+                    a.release(entry);
+                }
                 continue;
             }
+            self.opt_code.push((i as u32, entry, len));
             s.entries.replace(entries);
-            s.entry.set(m.module.get_finalized_function(id));
+            s.entry.set(entry);
             // A stable shape that broke since the snapshot: the code's
             // entry check revalidates (the epoch moved on).
             rt::Deps::installed(deps, s.entry.get());
@@ -1470,11 +1542,17 @@ impl JitBackend for Jit {
     }
 
     fn compile(&self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
-        self.inner.borrow_mut().as_mut()?.compile(vm, code)
+        let mut inner = self.inner.borrow_mut();
+        let inner = inner.as_mut()?;
+        inner.sweep(self.running.get());
+        inner.compile(vm, code)
     }
 
     fn ready(&self, func: u32) -> Option<bool> {
-        self.inner.borrow_mut().as_mut()?.ready(func)
+        let mut inner = self.inner.borrow_mut();
+        let inner = inner.as_mut()?;
+        inner.sweep(self.running.get());
+        inner.ready(func)
     }
 
     fn enter(&self, vm: &mut Vm, func: u32, pc: u32) -> i64 {
@@ -1496,6 +1574,12 @@ impl Drop for Jit {
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);
             inner.phases.print(&inner.mem);
+            if let Some(a) = &inner.arena {
+                let (free, max, touched) = a.fragmentation();
+                stats_line(&format!(
+                    "oxjs-jit-stats: code arena: {touched} bytes of pages written, {free} bytes on free lists, largest free block {max} bytes"
+                ));
+            }
             codegen::print_histogram();
             inner.jsir.print();
         }
