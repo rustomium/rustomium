@@ -109,6 +109,14 @@ struct Builder<'a> {
     objects: bool,
     /// Home-slot store elision ([`super::home_elision`]).
     elide: bool,
+    /// Per join, per parameter: whether the tagged register is in its slot
+    /// (holds the parameter's value) on entry. At a loop header these are
+    /// the tagged registers the loop does not write: every edge into the
+    /// loop stores them first if they are dirty, so the loop body never
+    /// stores them again. At another join, the registers clean on every
+    /// edge built so far (all of them are forward edges); `None` before
+    /// the first edge.
+    clean_in: Vec<Option<Vec<bool>>>,
 }
 
 /// Builds the graph of `src` with opt1's `plan`.
@@ -166,11 +174,14 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
     }
     // Loop headers: targets of back-edges.
     let mut is_loop = vec![false; n + 1];
+    // The last back-edge into each loop header.
+    let mut loop_end = vec![0usize; n + 1];
     for pc in (0..n).filter(|&pc| reach[pc]) {
         if let Some(t) = crate::codegen::target(&insns[pc])
             && t as usize <= pc
         {
             is_loop[t as usize] = true;
+            loop_end[t as usize] = loop_end[t as usize].max(pc);
         }
     }
     let mut preds = vec![0u32; n + 1];
@@ -205,6 +216,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         states: HashMap::new(),
         objects,
         elide: super::home_elision(),
+        clean_in: vec![None; n + 1],
     };
     let entry = b.g.add_block(BlockKind::Entry, 0);
     let tagged_phis = super::tagged_phis();
@@ -239,6 +251,28 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
                     b.g.add_param(pre, rep, rep_type(rep));
                 }
                 b.pre_at[pc] = Some(pre);
+                if b.elide {
+                    // Tagged registers no instruction between the header and
+                    // its last back-edge writes stay in their slots through
+                    // the loop (a guess about the loop's extent: the edges
+                    // into the header store the claimed registers, so a
+                    // wrong guess costs a store, not correctness).
+                    let mut written = vec![false; plan.rep.len()];
+                    let mut out = Vec::new();
+                    for insn in &insns[pc..=loop_end[pc]] {
+                        opt::writes(insn, &mut out);
+                        for &r in &out {
+                            if let Some(w) = written.get_mut(r as usize) {
+                                *w = true;
+                            }
+                        }
+                    }
+                    b.clean_in[pc] = Some(
+                        regs.iter()
+                            .map(|&r| !plan.unboxed(r) && !written[r as usize])
+                            .collect(),
+                    );
+                }
             }
             b.param_regs[pc] = regs;
         }
@@ -268,6 +302,10 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
     }
     b.terminate(Term::Jump(Edge { to: first, args }));
     b.g.entries.push((0, entry));
+    if b.clean_in[0].is_none() {
+        // The entry's arguments were loaded from their slots.
+        b.clean_in[0] = Some(vec![true; b.param_regs[0].len()]);
+    }
 
     // ----------------------------------------------------------- body
     for pc in 0..=n {
@@ -433,10 +471,12 @@ impl Builder<'_> {
                 .collect();
             let params = self.g.block(blk).params.clone();
             let mut dirty = vec![false; nr];
-            for (&r, v) in self.param_regs[pc].iter().zip(params) {
+            let clean = self.clean_in[pc].as_deref();
+            for (k, (&r, v)) in self.param_regs[pc].iter().zip(params).enumerate() {
                 regs[r as usize] = Val::V(v);
-                // Not known to be in the slot on every incoming path.
-                dirty[r as usize] = self.elide && !self.unboxed(r);
+                // Dirty unless known to be in the slot on every incoming path.
+                let in_slot = clean.is_some_and(|c| c[k]);
+                dirty[r as usize] = self.elide && !self.unboxed(r) && !in_slot;
             }
             self.env = Env {
                 regs,
@@ -692,6 +732,26 @@ impl Builder<'_> {
                 }
             })
             .collect();
+        if self.elide {
+            let regs = self.param_regs[t].clone();
+            if self.pre_at[t].is_some() {
+                // The registers the loop keeps in their slots (see
+                // `Builder::clean_in`) are stored on every edge into it.
+                let claim = self.clean_in[t].clone().unwrap_or_default();
+                for (k, &r) in regs.iter().enumerate() {
+                    if claim.get(k).copied().unwrap_or(false) {
+                        self.flush(r);
+                    }
+                }
+            } else if t > self.pc {
+                let dirty = &self.env.dirty;
+                let now: Vec<bool> = regs.iter().map(|&r| !dirty[r as usize]).collect();
+                match &mut self.clean_in[t] {
+                    Some(c) => c.iter_mut().zip(now).for_each(|(c, n)| *c &= n),
+                    c @ None => *c = Some(now),
+                }
+            }
+        }
         if t > self.pc {
             // Forward edges into a loop go through its preheader.
             if let Some(p) = self.pre_at[t] {
@@ -1203,9 +1263,50 @@ impl Builder<'_> {
                 let w = self.load_proto(o, ic, st);
                 self.set_acc_word(w);
             }
+            // A data property site the field operations do not take (one
+            // of them deopted here or nearby: the site's shapes change, as
+            // when constructors are created again and again): the site read
+            // at run time, the bridge on a miss (it updates the site, so the
+            // next run hits again; no deopt, no recompilation).
+            Insn::GetNamed { obj, ic, .. }
+                if self.objects
+                    && !self.unboxed(obj)
+                    && self.src.ic_addr(ic).is_some()
+                    && self.site_depth(ic).is_some() =>
+            {
+                let site = self.src.ic_addr(ic).expect("checked");
+                let depth = self.site_depth(ic).expect("checked");
+                let o = self.tagged_reg(obj);
+                let w = self.push(
+                    Op::LoadNamedSiteOrHole { site, depth },
+                    vec![o],
+                    Rep::Tagged,
+                    Type::ANY,
+                );
+                let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
+                let s = self.split(ok, pc);
+                self.set_acc_word(w);
+                self.join(s, true);
+            }
             _ => self.bridge(pc)?,
         }
         Ok(())
+    }
+
+    /// The prototype depth of named-load site `ic` if compiled code can read
+    /// it in place: 0 for an own data property, 1-4 for a prototype data
+    /// property (the site is checked again at run time).
+    fn site_depth(&self, ic: u32) -> Option<u8> {
+        use oxide_js_vm::ic::{head_depth, kind};
+        let head = self.src.ic_head(ic);
+        match self.src.ic_kind(ic) {
+            kind::OWN_DATA => Some(0),
+            kind::PROTO_DATA => {
+                let d = head_depth(head);
+                (1..=4).contains(&d).then_some(d as u8)
+            }
+            _ => None,
+        }
     }
 
     /// Branches on `ok` (an inline fast path hit): the builder continues in

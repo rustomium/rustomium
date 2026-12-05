@@ -271,6 +271,15 @@ pub(crate) enum Op {
         site: i64,
         depth: u8,
     },
+    /// [`Op::LoadNamedSite`] without the deopt: the hole word on any miss
+    /// (the caller then runs the bridge, which updates the site). For sites
+    /// whose shapes changed after the code was compiled (a field operation
+    /// deopted there), so later hits follow the site. Operand: the object
+    /// word.
+    LoadNamedSiteOrHole {
+        site: i64,
+        depth: u8,
+    },
     /// A store into the own data property the site at `site` holds.
     /// Operands: the object word and the value word. Deopts; no result.
     StoreNamedSite {
@@ -392,6 +401,7 @@ impl Op {
             | Op::IsNullish
             | Op::IsUndefined
             | Op::LoadNamedSite { .. }
+            | Op::LoadNamedSiteOrHole { .. }
             | Op::StoreNamedSite { .. }
             | Op::CheckShape { .. }
             | Op::LoadField { .. }

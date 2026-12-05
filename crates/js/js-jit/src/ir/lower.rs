@@ -700,6 +700,50 @@ impl Lower<'_, '_, '_> {
                 };
                 Some(self.tx.load_word(va))
             }
+            Op::LoadNamedSiteOrHole { site, depth } => {
+                let o = self.tx.obj_layout().expect("field loads need the layout");
+                let w = a(self, 0);
+                let (done, miss, r) = self.hit_miss(types::I64);
+                let ra = self.tx.spill(w, 0);
+                let sv = self.tx.b.ins().iconst(types::I64, site);
+                let va = if depth > 0 {
+                    self.tx.proto_data_slot(&o, ra, sv, depth as usize, miss)
+                } else {
+                    self.tx.own_data_slot(&o, ra, sv, miss, None)
+                };
+                let x = self.tx.load_word(va);
+                self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+                self.tx.b.switch_to_block(miss);
+                if depth == 0 {
+                    // The site's polymorphic own-data entries (`w1..=3`,
+                    // head words; only while the head is an own data
+                    // property: other kinds use those words otherwise).
+                    let none = self.tx.cold_block();
+                    let head = self.tx.b.ins().load(types::I64, mem(), sv, 0);
+                    let k = self.tx.b.ins().ushr_imm_s(head, 32);
+                    let k = self.tx.b.ins().band_imm_s(k, 0xff);
+                    let own = self.tx.b.ins().icmp_imm_s(
+                        IntCC::Equal,
+                        k,
+                        i64::from(oxide_js_vm::ic::kind::OWN_DATA),
+                    );
+                    self.tx.guard(own, none);
+                    for e in 1..=oxide_js_vm::ic::PIC_ENTRIES {
+                        let next = self.tx.cold_block();
+                        let ev = self.tx.b.ins().iadd_imm_s(sv, 8 * e as i64);
+                        let va = self.tx.own_data_slot(&o, ra, ev, next, None);
+                        let x = self.tx.load_word(va);
+                        self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+                        self.tx.b.switch_to_block(next);
+                    }
+                    self.tx.b.ins().jump(none, &[]);
+                    self.tx.b.switch_to_block(none);
+                }
+                let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+                self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
+                self.tx.b.switch_to_block(done);
+                Some(r)
+            }
             Op::StoreNamedSite { site } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("field stores need the layout");

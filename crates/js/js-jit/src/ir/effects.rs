@@ -132,6 +132,10 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
+        Op::LoadNamedSiteOrHole { .. } => Effects {
+            reads: loc::HEAP,
+            ..Effects::PURE
+        },
         Op::LoadDenseElement { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE

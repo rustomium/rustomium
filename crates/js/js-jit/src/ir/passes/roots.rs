@@ -15,7 +15,8 @@
 //!
 //! * *liveness* of values after each safepoint ([`Op::Safepoint`],
 //!   [`Op::Insn`], a bridging terminator), counting the frame states that
-//!   may be written after it;
+//!   may be written after it; only the values that may need a root
+//!   ([`is_ref`]) are tracked, as dense bit sets;
 //! * *slot contents*, forward: which value each frame slot (register or
 //!   accumulator) holds, from the graph's [`Op::FrameStore`]s; a bridge
 //!   forgets the registers its instruction writes and the accumulator (a
@@ -36,7 +37,7 @@
 //! [`check`] recomputes the same and fails if a value that needs a root has
 //! none (the verifier's rooting rule, design-jsir.md §9.3).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use oxide_js_bytecode::code::Insn;
 
@@ -76,36 +77,174 @@ fn writes(insn: &Insn) -> Vec<u32> {
 
 type Held = HashMap<Slot, ValueId>;
 
+/// A set of values that may need a root, by their [`Refs`] index.
+#[derive(Clone, PartialEq)]
+struct Bits(Vec<u64>);
+
+impl Bits {
+    fn new(k: usize) -> Bits {
+        Bits(vec![0; k.div_ceil(64)])
+    }
+    fn insert(&mut self, i: u32) {
+        self.0[i as usize / 64] |= 1 << (i % 64);
+    }
+    fn remove(&mut self, i: u32) {
+        self.0[i as usize / 64] &= !(1 << (i % 64));
+    }
+    fn union(&mut self, o: &Bits) {
+        for (a, b) in self.0.iter_mut().zip(&o.0) {
+            *a |= b;
+        }
+    }
+    fn ones(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().enumerate().flat_map(|(w, &x)| {
+            let mut x = x;
+            std::iter::from_fn(move || {
+                if x == 0 {
+                    return None;
+                }
+                let t = x.trailing_zeros();
+                x &= x - 1;
+                Some(w as u32 * 64 + t)
+            })
+        })
+    }
+}
+
+/// The values that may need a root ([`is_ref`]), numbered densely: the
+/// liveness of the other values does not matter here.
+struct Refs {
+    /// By value: its index, or `u32::MAX`.
+    index: Vec<u32>,
+    /// By index: the value.
+    value: Vec<ValueId>,
+    /// By value: whether the slot contents track it (a reference, or an
+    /// argument of a reference block parameter).
+    track: Vec<bool>,
+}
+
+impl Refs {
+    fn new(g: &Graph) -> Refs {
+        let mut index = vec![u32::MAX; g.insts.len()];
+        let mut value = Vec::new();
+        for (i, slot) in index.iter_mut().enumerate() {
+            let v = ValueId(i as u32);
+            if is_ref(g, v) {
+                *slot = value.len() as u32;
+                value.push(v);
+            }
+        }
+        let mut track: Vec<bool> = index.iter().map(|&i| i != u32::MAX).collect();
+        for bd in &g.blocks {
+            for e in bd.term.edges() {
+                let params = &g.block(e.to).params;
+                for (&a, &p) in e.args.iter().zip(params) {
+                    if index[p.index()] != u32::MAX {
+                        track[a.index()] = true;
+                    }
+                }
+            }
+        }
+        Refs { index, value, track }
+    }
+
+    fn get(&self, v: ValueId) -> Option<u32> {
+        let i = self.index[v.index()];
+        (i != u32::MAX).then_some(i)
+    }
+
+    fn add(&self, set: &mut Bits, v: ValueId) {
+        if let Some(i) = self.get(v) {
+            set.insert(i);
+        }
+    }
+
+    /// Adds the operands of `v` and the values of its state.
+    fn add_uses(&self, g: &Graph, set: &mut Bits, v: ValueId) {
+        let d = g.inst(v);
+        for &a in &d.args {
+            self.add(set, a);
+        }
+        if let Some(s) = d.state {
+            for x in g.state(s).values() {
+                self.add(set, x);
+            }
+        }
+    }
+
+    /// Adds the values block `b`'s terminator uses (a branch condition is
+    /// never a reference).
+    fn add_term_uses(&self, g: &Graph, set: &mut Bits, b: BlockId) {
+        let bd = g.block(b);
+        if let Term::Bridge { state, .. } = &bd.term {
+            for x in g.state(*state).values() {
+                self.add(set, x);
+            }
+        }
+        for e in bd.term.edges() {
+            for &a in &e.args {
+                self.add(set, a);
+            }
+        }
+    }
+}
+
+/// Whether block `b` has a safepoint (an instruction or its terminator).
+fn has_safepoint(g: &Graph, b: BlockId) -> bool {
+    let bd = g.block(b);
+    matches!(bd.term, Term::Bridge { .. })
+        || bd
+            .insts
+            .iter()
+            .any(|&v| matches!(g.inst(v).op, Op::Safepoint(_) | Op::Insn(_)))
+}
+
 /// Computes the roots of `g` (whose bytecode is `insns`).
 pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
-    let (live_out, order) = liveness(g);
     let mut roots = Roots::default();
-    let held_in = slot_contents(g, insns, &order);
+    let with_sp: Vec<bool> = (0..g.blocks.len())
+        .map(|i| has_safepoint(g, BlockId(i as u32)))
+        .collect();
+    if !with_sp.iter().any(|&s| s) {
+        return roots;
+    }
+    let refs = Refs::new(g);
+    if refs.value.is_empty() {
+        return roots;
+    }
+    let (live_out, order) = liveness(g, &refs);
+    let held_in = slot_contents(g, &refs, insns, &order);
     for &b in &order {
+        if !with_sp[b.index()] {
+            continue;
+        }
         let bd = g.block(b);
-        // Liveness after each instruction, backwards.
+        // Liveness after each safepoint, backwards (its state is written
+        // after the call: live after it).
         let mut live = live_out[b.index()].clone();
-        let mut after: HashMap<ValueId, HashSet<ValueId>> = HashMap::new();
-        let term_live = {
-            let mut l = live.clone();
-            if let Term::Bridge { state, .. } = &bd.term {
-                l.extend(g.state(*state).values());
+        let mut term_live = live.clone();
+        if let Term::Bridge { state, .. } = &bd.term {
+            for x in g.state(*state).values() {
+                refs.add(&mut term_live, x);
             }
-            l
-        };
-        live.extend(term_uses(g, b));
+        }
+        refs.add_term_uses(g, &mut live, b);
+        let mut after: HashMap<ValueId, Bits> = HashMap::new();
         for &v in bd.insts.iter().rev() {
             let d = g.inst(v);
             if matches!(d.op, Op::Safepoint(_) | Op::Insn(_)) {
                 let mut l = live.clone();
-                // The state is written after the call.
                 if let Some(s) = d.state {
-                    l.extend(g.state(s).values());
+                    for x in g.state(s).values() {
+                        refs.add(&mut l, x);
+                    }
                 }
                 after.insert(v, l);
             }
-            live.remove(&v);
-            live.extend(inst_uses(g, v));
+            if let Some(i) = refs.get(v) {
+                live.remove(i);
+            }
+            refs.add_uses(g, &mut live, v);
         }
         // Slot contents forwards.
         let mut held = held_in[b.index()].clone();
@@ -113,11 +252,11 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
             let d = g.inst(v);
             match d.op {
                 Op::Safepoint(_) => {
-                    let mut during: HashSet<ValueId> = held.values().copied().collect();
-                    if let Some(s) = d.state {
-                        during.extend(g.state(s).values());
-                    }
-                    let need = needs(g, &after[&v], &during);
+                    let written: Vec<ValueId> = d
+                        .state
+                        .map(|s| g.state(s).values().collect())
+                        .unwrap_or_default();
+                    let need = needs(&refs, &after[&v], &held, &written);
                     if !need.is_empty() {
                         roots.slots = roots.slots.max(need.len() as u32);
                         roots.at.insert(v, need);
@@ -126,20 +265,18 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
                 Op::Insn(pc) => {
                     let insn = insns[pc as usize];
                     forget(&mut held, &insn);
-                    let during: HashSet<ValueId> = held.values().copied().collect();
-                    let need = needs(g, &after[&v], &during);
+                    let need = needs(&refs, &after[&v], &held, &[]);
                     if !need.is_empty() {
                         roots.slots = roots.slots.max(need.len() as u32);
                         roots.at.insert(v, need);
                     }
                 }
-                _ => transfer(g, &mut held, v),
+                _ => transfer(g, &refs, &mut held, v),
             }
         }
         if let Term::Bridge { pc, .. } = bd.term {
             forget(&mut held, &insns[pc as usize]);
-            let during: HashSet<ValueId> = held.values().copied().collect();
-            let need = needs(g, &term_live, &during);
+            let need = needs(&refs, &term_live, &held, &[]);
             if !need.is_empty() {
                 roots.slots = roots.slots.max(need.len() as u32);
                 roots.at_term.insert(b, need);
@@ -149,12 +286,13 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
     roots
 }
 
-/// The values of `live` that need a root slot when the slots hold `held`.
-fn needs(g: &Graph, live: &HashSet<ValueId>, held: &HashSet<ValueId>) -> Vec<ValueId> {
+/// The values of `live` that need a root slot when the slots hold `held`
+/// and the safepoint writes the values `written` before the call.
+fn needs(refs: &Refs, live: &Bits, held: &Held, written: &[ValueId]) -> Vec<ValueId> {
     let mut n: Vec<ValueId> = live
-        .iter()
-        .copied()
-        .filter(|&x| is_ref(g, x) && !held.contains(&x))
+        .ones()
+        .map(|i| refs.value[i as usize])
+        .filter(|x| !written.contains(x) && !held.values().any(|h| h == x))
         .collect();
     n.sort();
     n
@@ -169,12 +307,19 @@ fn forget(held: &mut Held, insn: &Insn) {
     }
 }
 
-/// The effect of instruction `v` (not a safepoint) on the slots.
-fn transfer(g: &Graph, held: &mut Held, v: ValueId) {
+/// The effect of instruction `v` (not a safepoint) on the slots. Only
+/// values that may need a root are tracked: a slot written with another
+/// value is just no longer known.
+fn transfer(g: &Graph, refs: &Refs, held: &mut Held, v: ValueId) {
     let d = g.inst(v);
     match d.op {
         Op::FrameStore(s) => {
-            held.insert(s, d.args[0]);
+            let x = d.args[0];
+            if refs.track[x.index()] {
+                held.insert(s, x);
+            } else {
+                held.remove(&s);
+            }
         }
         Op::FromCharCode { .. } => {
             held.remove(&Slot::Acc);
@@ -184,7 +329,7 @@ fn transfer(g: &Graph, held: &mut Held, v: ValueId) {
 }
 
 /// The slot contents at the start of each block (see the module docs).
-fn slot_contents(g: &Graph, insns: &[Insn], order: &[BlockId]) -> Vec<Held> {
+fn slot_contents(g: &Graph, refs: &Refs, insns: &[Insn], order: &[BlockId]) -> Vec<Held> {
     let n = g.blocks.len();
     let mut rank = vec![usize::MAX; n];
     for (i, b) in order.iter().enumerate() {
@@ -214,6 +359,9 @@ fn slot_contents(g: &Graph, insns: &[Insn], order: &[BlockId]) -> Vec<Held> {
             }
             // Block parameters held in the same slot on every edge.
             for (i, &p) in g.block(b).params.iter().enumerate() {
+                if refs.get(p).is_none() {
+                    continue;
+                }
                 let arg = |k: usize| g.block(outs[k].1).term.edges()[outs[k].2].args[i];
                 let a0 = arg(0);
                 let cands: Vec<Slot> = outs[0]
@@ -233,7 +381,7 @@ fn slot_contents(g: &Graph, insns: &[Insn], order: &[BlockId]) -> Vec<Held> {
         for &v in &g.block(b).insts {
             match g.inst(v).op {
                 Op::Insn(pc) => forget(&mut h, &insns[pc as usize]),
-                _ => transfer(g, &mut h, v),
+                _ => transfer(g, refs, &mut h, v),
             }
         }
         if let Term::Bridge { pc, .. } = g.block(b).term {
@@ -244,54 +392,56 @@ fn slot_contents(g: &Graph, insns: &[Insn], order: &[BlockId]) -> Vec<Held> {
     held_in
 }
 
-fn term_uses(g: &Graph, b: BlockId) -> Vec<ValueId> {
-    let bd = g.block(b);
-    let mut u = Vec::new();
-    match &bd.term {
-        Term::Branch { cond, .. } => u.push(*cond),
-        Term::Bridge { state, .. } => u.extend(g.state(*state).values()),
-        _ => {}
-    }
-    for e in bd.term.edges() {
-        u.extend(e.args.iter().copied());
-    }
-    u
-}
-
-fn inst_uses(g: &Graph, v: ValueId) -> Vec<ValueId> {
-    let d = g.inst(v);
-    let mut u = d.args.clone();
-    if let Some(s) = d.state {
-        u.extend(g.state(s).values());
-    }
-    u
-}
-
-/// The values live at the end of each block (before the terminator's own
-/// uses), and the blocks in reverse post-order.
-fn liveness(g: &Graph) -> (Vec<HashSet<ValueId>>, Vec<BlockId>) {
+/// The reference values live at the end of each block (before the
+/// terminator's own uses), and the blocks in reverse post-order. A block's
+/// parameters are defined at its start.
+fn liveness(g: &Graph, refs: &Refs) -> (Vec<Bits>, Vec<BlockId>) {
     let n = g.blocks.len();
+    let k = refs.value.len();
     let order = g.rpo();
-    let mut live_in: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
-    let mut live_out: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    // Upward-exposed uses and definitions of each block.
+    let mut uses: Vec<Bits> = vec![Bits::new(k); n];
+    let mut defs: Vec<Bits> = vec![Bits::new(k); n];
+    for &b in &order {
+        let bd = g.block(b);
+        let mut u = Bits::new(k);
+        let mut d = Bits::new(k);
+        refs.add_term_uses(g, &mut u, b);
+        for &v in bd.insts.iter().rev() {
+            if let Some(i) = refs.get(v) {
+                u.remove(i);
+                d.insert(i);
+            }
+            refs.add_uses(g, &mut u, v);
+        }
+        for &p in &bd.params {
+            if let Some(i) = refs.get(p) {
+                u.remove(i);
+                d.insert(i);
+            }
+        }
+        uses[b.index()] = u;
+        defs[b.index()] = d;
+    }
+    let succs: Vec<Vec<BlockId>> = (0..n).map(|i| g.succs(BlockId(i as u32))).collect();
+    let mut live_in: Vec<Bits> = uses.clone();
+    let mut live_out: Vec<Bits> = vec![Bits::new(k); n];
     let mut changed = true;
     while changed {
         changed = false;
         for &b in order.iter().rev() {
-            let mut out: HashSet<ValueId> = HashSet::new();
-            for s in g.succs(b) {
-                let params = &g.block(s).params;
-                out.extend(live_in[s.index()].iter().filter(|v| !params.contains(v)));
+            let bi = b.index();
+            let mut out = Bits::new(k);
+            for s in &succs[bi] {
+                out.union(&live_in[s.index()]);
             }
-            let mut live = out.clone();
-            live.extend(term_uses(g, b));
-            for &v in g.block(b).insts.iter().rev() {
-                live.remove(&v);
-                live.extend(inst_uses(g, v));
+            let mut inn = out.clone();
+            for (a, (&d, &u)) in inn.0.iter_mut().zip(defs[bi].0.iter().zip(&uses[bi].0)) {
+                *a = (*a & !d) | u;
             }
-            live_out[b.index()] = out;
-            if live != live_in[b.index()] {
-                live_in[b.index()] = live;
+            live_out[bi] = out;
+            if inn != live_in[bi] {
+                live_in[bi] = inn;
                 changed = true;
             }
         }

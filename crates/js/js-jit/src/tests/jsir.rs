@@ -431,3 +431,39 @@ fn number_checks_hoisted_out_of_loops() {
          for (var r = 0; r < 10; r++) out.push(u(new P(r), r, 7)); out.push(u(new P(null), 'z', 0)); out.join()",
     );
 }
+
+#[test]
+fn named_loads_follow_sites_whose_shapes_change() {
+    // Constructors created again on every run (as benchmark harnesses do):
+    // every run has new shapes, so the field operations deopt; the
+    // recompiled code reads the sites at run time and runs the bridge on a
+    // miss (which updates the site), own and prototype data properties.
+    // Then a receiver that is not an object and a getter at the same site.
+    let (r, _) = check_jsir(
+        "function run(k) { function B(x) { this.x = x; this.y = 2; } B.prototype.z = 5; \
+           function sum(bs) { var s = 0; for (var i = 0; i < bs.length; i++) { var b = bs[i]; s += b.x + b.y * b.z; } return s; } \
+           var bs = []; for (var i = 0; i < 20; i++) bs.push(new B(i + k)); return sum(bs); } \
+         function g(o) { return o.x; } \
+         var out = []; for (var r = 0; r < 25; r++) out.push(run(r)); \
+         for (var r = 0; r < 20; r++) out.push(g({x: r}), g({y: 1, x: r})); \
+         out.push(g(7), g({get x() { return 'getter'; }}), g(Object.create({x: 'proto'}))); out.join()",
+    );
+    assert!(r.starts_with("string 390,"), "{r}");
+}
+
+#[test]
+fn loop_invariant_registers_stay_in_their_slots() {
+    // A register the loop does not write is stored once on the way into
+    // the loop (home-slot store elision), not before each bridge or dense
+    // element access inside it; the values must still be in the frame at
+    // the bridges, the deopts and the collections (GC stress), also when
+    // the loop is entered through OSR and when an inner loop writes it.
+    let r = check_jsir_gc_stress(
+        "function f(a, n) { var o = {k: [1, 2, 3]}; var s = 0; \
+           for (var i = 0; i < n; i++) { a[i % a.length] = i; s += a[(i + 1) % a.length]; \
+             if (i % 5 == 0) s += String(o.k.length).length; if (i == n - 3) s += 0.5; } return s + o.k[1]; } \
+         function h(a, n) { var o = a; var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < 3; j++) { o = [j, i]; s += o[0]; } s += o.length + a[0]; } return s; } \
+         var out = []; for (var r = 0; r < 12; r++) out.push(f([1, 2, 3, 4], 40 + r), h([7], 30)); out.join()",
+    );
+    assert!(!r.is_empty(), "{r}");
+}
