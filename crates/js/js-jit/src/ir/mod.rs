@@ -2,22 +2,25 @@
 //! (`docs/design-jsir.md`): built from bytecode and feedback, lowered to
 //! Cranelift IR.
 //!
-//! Stage (a) (this code) is parity with opt1: the same functions, the same
-//! speculation (opt1's analysis decides it), every instruction without a
-//! rule an [`graph::Op::Insn`] bridge to the baseline's emitter. It runs
-//! instead of opt1's lowering with `OXJS_JSIR=1`; off by default.
+//! The optimizing tier's only lowering since stage (a) (D-32: it replaced
+//! opt1's). Which functions are compiled and what is speculated still come
+//! from opt1's analysis ([`analysis`]); every instruction without a rule is
+//! an [`graph::Op::Insn`] bridge to the baseline's emitter.
 //!
 //! Knobs (read once per process):
 //!
-//! * `OXJS_JSIR=1`: JSIR compiles what the optimizing tier compiles; a
-//!   function it refuses is compiled by opt1;
-//! * `OXJS_IR_FALLBACK=0`: no fallback to opt1 (the function stays in the
-//!   baseline, so refusals show in test runs);
+//! * a function JSIR refuses keeps its baseline code (`OXJS_JIT_STATS`
+//!   lists the refusals);
 //! * `OXJS_IR_VERIFY=1`: the IR verifier also in release builds (it always
 //!   runs in debug builds);
 //! * `OXJS_IR_DUMP=<name>`: print the graph and the Cranelift IR of the
 //!   functions of that name (`#<insns>` selects by size), compiled
-//!   synchronously.
+//!   synchronously;
+//! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`: see [`tagged_phis`],
+//!   [`phi_reps`];
+//! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
+//!   `OXJS_IR_DEOPT=all|after-calls` with `OXJS_IR_DEOPT_AT=<n>`
+//!   ([`deopt_mode`]).
 
 pub(crate) mod analysis;
 pub(crate) mod build;
@@ -47,18 +50,6 @@ fn env_flag(name: &str) -> Option<bool> {
     })
 }
 
-/// `OXJS_JSIR=1`: the optimizing tier compiles with JSIR.
-pub(crate) fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("OXJS_JSIR").unwrap_or(false))
-}
-
-/// Whether a function JSIR refuses is compiled by opt1 (`OXJS_IR_FALLBACK`).
-pub(crate) fn fallback() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("OXJS_IR_FALLBACK").unwrap_or(true))
-}
-
 /// Whether the IR verifier runs (`OXJS_IR_VERIFY`, always in debug builds).
 pub(crate) fn verify_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -75,7 +66,7 @@ pub(crate) fn dump_requested(name: &str, insns: usize) -> bool {
 }
 
 /// Builds `code` as JSIR with opt1's `plan`, verifies it and lowers it into
-/// `func`. `Err`: refused (nothing was emitted; the caller may use opt1).
+/// `func`. `Err`: refused (the function keeps its baseline code).
 /// With `dump`, prints the graph (with that title).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(

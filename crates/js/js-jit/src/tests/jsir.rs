@@ -1,21 +1,20 @@
-//! JSIR (`docs/design-jsir.md`, stage (a)): each script runs in the
-//! interpreter, then with the optimizing tier compiling through JSIR, cold
-//! (on the first baseline entry, no feedback) and warm (after feedback and
-//! in the background), and with opt1; the results must agree, and JSIR
-//! must have compiled something without refusing anything.
+//! JSIR (`docs/design-jsir.md`): each script runs in the interpreter, then
+//! with the optimizing tier cold (on the first baseline entry, no feedback)
+//! and warm (after feedback, synchronously and in the background); the
+//! results must agree, and JSIR must have compiled something without
+//! refusing anything.
 
 use std::rc::Rc;
 
 use super::{eval, new_vm};
 use crate::{Jit, JitBackend};
 
-/// A VM whose optimizing tier compiles with JSIR (`jsir`) or opt1.
-fn vm(threshold: u32, opt: u32, jsir: bool) -> (oxide_js_vm::Vm, Rc<Jit>) {
+/// A VM with the optimizing tier on.
+fn vm(threshold: u32, opt: u32) -> (oxide_js_vm::Vm, Rc<Jit>) {
     let mut vm = new_vm();
     let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
     assert!(jit.enable_inline_objects(&vm));
     jit.set_opt(Some(opt));
-    jit.set_jsir(jsir);
     jit.set_background(opt % 2 == 1 && threshold > 0);
     vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
     (vm, jit)
@@ -26,21 +25,19 @@ fn vm(threshold: u32, opt: u32, jsir: bool) -> (oxide_js_vm::Vm, Rc<Jit>) {
 fn check_jsir(src: &str) -> (String, u64) {
     let expected = eval(&mut new_vm(), src);
     let mut deopts = 0;
-    for (threshold, opt, jsir) in [(0, 0, true), (3, 21, true), (3, 20, true), (0, 0, false)] {
-        let (mut vm, jit) = vm(threshold, opt, jsir);
+    for (threshold, opt) in [(0, 0), (3, 21), (3, 20)] {
+        let (mut vm, jit) = vm(threshold, opt);
         let before = jit.opt_stats().1;
         let got = eval(&mut vm, src);
         assert_eq!(
             got, expected,
-            "threshold {threshold}, opt {opt}, jsir {jsir}:\n{src}"
+            "threshold {threshold}, opt {opt}:\n{src}"
         );
-        if jsir {
-            let (compiled, refused) = jit.jsir_stats();
-            assert_eq!(refused, 0, "JSIR refused a function:\n{src}");
-            if threshold == 0 {
-                assert!(compiled > 0, "JSIR compiled nothing:\n{src}");
-                deopts = jit.opt_stats().1 - before;
-            }
+        let (compiled, refused) = jit.jsir_stats();
+        assert_eq!(refused, 0, "JSIR refused a function:\n{src}");
+        if threshold == 0 {
+            assert!(compiled > 0, "JSIR compiled nothing:\n{src}");
+            deopts = jit.opt_stats().1 - before;
         }
     }
     (expected, deopts)
@@ -107,7 +104,7 @@ fn exceptions_with_unboxed_registers() {
 fn osr_entry_with_unboxed_registers() {
     // One call: the loop runs in the baseline, then enters JSIR code at its
     // header with the registers checked and unboxed.
-    let (mut vm, jit) = vm(3, 50, true);
+    let (mut vm, jit) = vm(3, 50);
     let src = "function k(n) { var s = 0, t = 1.5; for (var i = 0; i < n; i++) { s = (s + i * 7) % 1000003; t = t * 1.0000001; } return s + ':' + t.toFixed(3); } \
                k(20000)";
     assert_eq!(eval(&mut vm, src), "string 925803:1.503");
@@ -204,7 +201,7 @@ fn inlined_calls_bail_out_through_their_frame() {
     assert!(r.ends_with("true"), "{r}");
     // Warm (synchronous): the call sites have their templates, so the
     // calls are inlined.
-    let (mut vm, jit) = vm(3, 20, true);
+    let (mut vm, jit) = vm(3, 20);
     assert_eq!(eval(&mut vm, src), r);
     assert!(jit.opt_stats().1 > 0, "no bail-out");
 }

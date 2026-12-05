@@ -161,18 +161,12 @@ struct Inner {
     /// -> module id and entry points.
     /// The name and size of the function go with it for statistics.
     opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>, Option<NameAndSize>)>,
-    /// Code blocks of inlined callees and the alias tables of inlined
-    /// calls (optimized code embeds the addresses of their inline-cache
-    /// sites and of the tables).
+    /// Code blocks of inlined callees (optimized code embeds the addresses
+    /// of their inline-cache sites).
     inlined: Vec<Rc<CodeBlock>>,
-    #[allow(clippy::vec_box)] // stable addresses: compiled code embeds them
-    alias_tables: Vec<Box<[u32]>>,
-    /// JSIR compilations (`OXJS_JSIR=1`): compiled, and refused with their
-    /// reasons (statistics).
+    /// JSIR compilations: compiled, and refused with their reasons
+    /// (statistics).
     jsir: JsirStats,
-    /// Whether the optimizing tier compiles with JSIR (`OXJS_JSIR`,
-    /// [`Jit::set_jsir`]).
-    jsir_on: bool,
 }
 
 /// What JSIR did so far (`OXJS_JIT_STATS`).
@@ -550,9 +544,7 @@ impl Jit {
                 opt_inlined: 0,
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
-                alias_tables: Vec::new(),
                 jsir: JsirStats::default(),
-                jsir_on: ir::enabled(),
             })),
         })
     }
@@ -602,15 +594,6 @@ impl Jit {
     /// Calls the optimized compilations inlined so far.
     pub fn opt_inlined(&self) -> usize {
         self.inner.borrow().as_ref().map_or(0, |i| i.opt_inlined)
-    }
-
-    /// Whether the optimizing tier compiles through JSIR, the new IR
-    /// (`docs/design-jsir.md`; default: the `OXJS_JSIR` environment
-    /// variable, else off). Applies to compilations from now on.
-    pub fn set_jsir(&self, on: bool) {
-        if let Some(i) = self.inner.borrow_mut().as_mut() {
-            i.jsir_on = on;
-        }
     }
 
     /// Functions JSIR compiled and refused so far.
@@ -816,7 +799,6 @@ impl Inner {
             index,
             reply: self.done_tx.clone(),
             plan: None,
-            jsir: false,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
@@ -985,8 +967,7 @@ impl Inner {
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
             slot: std::ptr::from_ref(slot) as usize,
         };
-        let jsir = self.jsir_on;
-        let ir_dump = jsir && ir::dump_requested(&name, code.insns.len());
+        let ir_dump = ir::dump_requested(&name, code.insns.len());
         if self.background && !dump && !ir_dump {
             let entries = plan.entry.clone();
             let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
@@ -1001,7 +982,6 @@ impl Inner {
                 index: slot.func,
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
-                jsir,
             });
             if stats_enabled() {
                 stats_line(&format!(
@@ -1022,48 +1002,27 @@ impl Inner {
             }
             return None;
         }
-        let new_func = || {
-            cranelift_codegen::ir::Function::with_name_signature(
-                cranelift_codegen::ir::UserFuncName::default(),
-                sig.clone(),
-            )
-        };
-        let mut func = new_func();
-        let mut tier = "opt";
-        if jsir {
-            let title = ir_dump.then_some(name.as_str());
-            let r = worker::jsir_translate(&mut func, &mut self.fctx, |func, fctx| {
-                ir::translate(
-                    func,
-                    fctx,
-                    &src,
-                    data,
-                    &self.helpers,
-                    call_conv,
-                    config,
-                    &plan,
-                    title,
-                )
-            });
-            self.jsir.record(&r, &name, code.insns.len());
-            match r {
-                Ok(_) => tier = "jsir",
-                Err(_) if !ir::fallback() => return None,
-                Err(_) => func = new_func(),
-            }
-        }
-        if tier == "opt" {
-            codegen::translate(
-                &mut func,
-                &mut self.fctx,
+        let mut func = cranelift_codegen::ir::Function::with_name_signature(
+            cranelift_codegen::ir::UserFuncName::default(),
+            sig.clone(),
+        );
+        let tier = "jsir";
+        let title = ir_dump.then_some(name.as_str());
+        let r = worker::jsir_translate(&mut func, &mut self.fctx, |func, fctx| {
+            ir::translate(
+                func,
+                fctx,
                 &src,
                 data,
                 &self.helpers,
                 call_conv,
                 config,
-                Some(&plan),
-            )?;
-        }
+                &plan,
+                title,
+            )
+        });
+        self.jsir.record(&r, &name, code.insns.len());
+        r.ok()?;
         let clif = worker::ir_size(&func);
         self.ctx.func = func;
         if dump || ir_dump {
@@ -1129,7 +1088,7 @@ impl Inner {
         let mut out = Vec::new();
         let mut k = 0;
         for (pc, insn) in code.insns.iter().enumerate() {
-            let oxide_js_bytecode::code::Insn::Call { argc, .. } = *insn else {
+            let oxide_js_bytecode::code::Insn::Call { .. } = *insn else {
                 continue;
             };
             let Some(site) = self.calls.get(i).and_then(|c| c.get(k)) else {
@@ -1151,16 +1110,9 @@ impl Inner {
             let Some(pool) = self.pools.get(site.func.get() as usize) else {
                 continue;
             };
-            let Some((regs, this_object)) = inline::classify(&callee, argc) else {
+            let Some(this_object) = inline::classify(&callee) else {
                 continue;
             };
-            let raw = regs
-                .iter()
-                .filter(|r| matches!(r, inline::InlReg::Raw(_)))
-                .count() as u32;
-            let table = inline::alias_table(&regs);
-            let aliases = (table.as_ptr() as usize, table.len() as u32);
-            self.alias_tables.push(table);
             out.push((
                 pc,
                 std::sync::Arc::new(inline::InlineCall {
@@ -1168,9 +1120,6 @@ impl Inner {
                     code_word: site.template_word(o.f.frame_code / 8),
                     pool: pool.as_ptr() as i64,
                     this_object,
-                    regs,
-                    raw,
-                    aliases,
                 }),
             ));
             self.inlined.push(callee);
@@ -1192,11 +1141,7 @@ impl Inner {
                 let Some((id, entries, info)) = self.opt_pending.remove(&done.index) else {
                     continue;
                 };
-                let tier = if matches!(done.jsir, Some(Ok(_))) {
-                    "jsir"
-                } else {
-                    "opt"
-                };
+                let tier = "jsir";
                 if let Some(j) = &done.jsir {
                     let (name, insns) = info.as_ref().map_or(("?", 0), |(n, k)| (n.as_str(), *k));
                     self.jsir.record(j, name, insns);

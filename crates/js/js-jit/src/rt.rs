@@ -155,9 +155,6 @@ pub(crate) struct Helpers {
     pub(crate) from_char_code: i64,
     /// [`h_str_length`]: `(ctx, string) -> i32`.
     pub(crate) str_length: i64,
-    /// [`h_inline_bail`]: `(ctx, site, aliases, n, slot) -> frames or exit
-    /// code`.
-    pub(crate) inline_bail: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
@@ -203,7 +200,6 @@ impl Helpers {
             char_code_at: h_char_code_at as *const () as i64,
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
-            inline_bail: h_inline_bail as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
@@ -565,35 +561,6 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
     }
 }
 
-/// A call that optimized code ran inline must continue in the interpreter
-/// (a check in the inlined body failed): pushes the callee's frame
-/// ([`Vm::jit_push_inlined`]; `aliases` points at `n` words) and records
-/// the failure (the caller is recompiled without inlining the call).
-/// Returns the number of frames or a negative exit code; compiled code
-/// then writes the callee's other registers and finishes the call with
-/// [`h_finish`] from the callee's pc where the check failed.
-extern "C" fn h_inline_bail(
-    ctx: *mut Ctx,
-    site: *const CallSite,
-    aliases: *const u32,
-    n: u32,
-    slot: *const OptSlot,
-) -> i64 {
-    // SAFETY: only called by optimized code, with its context block, one
-    // of its call sites, its function's slot and `n` words at `aliases`
-    // (kept alive with the code).
-    unsafe {
-        let op = &(*site).op;
-        h_deopt(ctx, slot, crate::opt::REASON_INLINE | op.pc);
-        let aliases = if n == 0 {
-            &[][..]
-        } else {
-            std::slice::from_raw_parts(aliases, n as usize)
-        };
-        with_vm(ctx, |vm| vm.jit_push_inlined(op, aliases))
-    }
-}
-
 /// Materializes the frame of a call that JSIR code ran inline
 /// (`docs/design-jsir.md` §7.1, an inlined frame state): records the deopt
 /// `reason` (`h_deopt`), sets the caller's pc after the call and pushes the
@@ -601,8 +568,7 @@ extern "C" fn h_inline_bail(
 /// ([`Vm::jit_push_inlined`], every register `undefined`). Returns the
 /// number of frames or a negative exit code; compiled code then writes the
 /// callee's registers and accumulator into the new frame and finishes the
-/// call with [`h_finish`] from the callee's pc. It generalizes
-/// [`h_inline_bail`] (opt1's, with its alias table) for any reason.
+/// call with [`h_finish`] from the callee's pc.
 extern "C" fn h_push_virtual(
     ctx: *mut Ctx,
     site: *const CallSite,

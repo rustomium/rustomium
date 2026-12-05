@@ -41,9 +41,8 @@ use crate::rt::{self, Helpers, ObjLayout};
 mod calls;
 pub(crate) mod elements;
 mod globals;
-mod inline;
 mod objects;
-mod opt;
+mod tier;
 
 pub(crate) const PTR: Type = types::I64;
 
@@ -229,10 +228,9 @@ impl Source {
 /// [`Tx::next`], [`Tx::edge`], [`Tx::fuse_jump`] and [`Tx::ret`], which
 /// answer from the driver.
 pub(crate) enum Driver {
-    /// [`translate`]'s loop over the instructions (the baseline and opt1):
-    /// the next instruction's block, [`Tx::edge`]'s blocks for jump
-    /// targets (back-edges through [`Tx::backedge`]), opt1's write-back
-    /// of its unboxed registers at exits ([`Tx::opt_flush_exit`]).
+    /// [`translate`]'s loop over the instructions (the baseline): the next
+    /// instruction's block, [`Tx::edge`]'s blocks for jump targets
+    /// (back-edges through [`Tx::backedge`]), nothing written back at exits.
     Pc,
     /// An external driver (`ir::lower`) that emits one instruction at a
     /// time with an explicit continuation.
@@ -339,11 +337,7 @@ pub(crate) struct Tx<'a, 'b> {
     sig_str_unit: SigRef,
     sig_str_store: SigRef,
     sig_str_len: SigRef,
-    sig_inline_bail: SigRef,
     sig_push: SigRef,
-    /// Optimizing mode: the analysis and the lowering state (see the `opt`
-    /// module); `None` for the baseline translation.
-    opt: Option<opt::OptTx<'a>>,
     /// Baseline translation: the register file's address loaded in a
     /// block, reused by later register accesses in that block until a call
     /// (helpers may move the value stack) or a frame switch.
@@ -633,24 +627,15 @@ pub(crate) fn translate(
     helpers: &Helpers,
     cc: CallConv,
     config: TargetFrontendConfig,
-    plan: Option<&crate::opt::Plan>,
 ) -> Option<()> {
     let n = code.insns.len();
     if !code.compilable() {
         return None;
     }
     let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
-    let dispatch = tx.dispatch;
     let exit = tx.exit;
-    if let Some(plan) = plan {
-        tx.opt = Some(opt::OptTx::new(&mut tx.b, plan));
-        tx.opt_prologue();
-        tx.b.ins().jump(dispatch, &[BlockArg::Value(entry_pc)]);
-        tx.emit_opt_dispatch(n);
-    } else {
-        tx.emit_tier_up_entry(entry_pc);
-        tx.emit_dispatch(n);
-    }
+    tx.emit_tier_up_entry(entry_pc);
+    tx.emit_dispatch(n);
     tx.b.switch_to_block(exit);
     let r = tx.b.block_params(exit)[0];
     tx.b.ins().return_(&[r]);
@@ -659,15 +644,13 @@ pub(crate) fn translate(
             let block = tx.blocks[pc];
             tx.b.switch_to_block(block);
         }
-        tx.acc_track = tx.opt.is_none() && simple(&tx.code.insns[pc], &tx.code.consts);
+        tx.acc_track = simple(&tx.code.insns[pc], &tx.code.consts);
         // The bytecode pc, shown as `@xxxx` in dumps (`OXJS_JIT_DUMP`).
         tx.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         if tx.runs[pc] > 0 {
             tx.charge(tx.runs[pc]);
         }
-        if tx.opt.is_some() {
-            tx.opt_emit(pc);
-        } else if ext_driver_check() {
+        if ext_driver_check() {
             tx.emit_ext_check(pc);
         } else {
             tx.emit(pc);
@@ -740,8 +723,6 @@ impl<'a, 'b> Tx<'a, 'b> {
         let sig_str_store = b.import_signature(sig(cc, &[PTR, PTR, types::F64], None));
         let sig_str_len = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
         let sig_push = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
-        let sig_inline_bail =
-            b.import_signature(sig(cc, &[PTR, PTR, PTR, types::I32, PTR], Some(types::I64)));
         let mut ncalls = 0u32;
         let call_index = code
             .insns
@@ -814,9 +795,7 @@ impl<'a, 'b> Tx<'a, 'b> {
             sig_str_unit,
             sig_str_store,
             sig_str_len,
-            sig_inline_bail,
             sig_push,
-            opt: None,
             regs_known: None,
             acc_known: None,
             acc_track: false,
@@ -930,7 +909,7 @@ impl Tx<'_, '_> {
     /// The block being filled, in the baseline translation (the caches
     /// `regs_known` and `acc_known` are only kept there).
     fn base_block(&self) -> Option<Block> {
-        if self.opt.is_some() || !matches!(self.drv, Driver::Pc) {
+        if !matches!(self.drv, Driver::Pc) {
             return None;
         }
         self.b.current_block()
@@ -1146,12 +1125,6 @@ impl Tx<'_, '_> {
         self.b.ins().load(types::F64, mem(), a, 0)
     }
 
-    /// The Number at `a` (known to be one: a double or an int32 word) as
-    /// an `f64`.
-    fn number(&mut self, a: V) -> V {
-        self.number_or(a, None)
-    }
-
     /// The Number at `a` as an `f64`, or a jump to `fail`. A double that is
     /// not a NaN is recognized with a float compare of the loaded value with
     /// itself (no integer load of a word just stored from a float register:
@@ -1295,12 +1268,6 @@ impl Tx<'_, '_> {
         self.store_word0(dst, w);
     }
 
-    /// Copies the accumulator to the raw storage at `dst`.
-    pub(crate) fn star(&mut self, dst: V) {
-        let src = self.acc_addr();
-        self.copy(dst, src);
-    }
-
     /// Copies the raw value at `src` into raw heap storage at `dst` (an
     /// environment slot) whose cell passed the write barrier for it (see
     /// [`Tx::prim_barrier`]): strings, symbols and BigInts are marked
@@ -1387,9 +1354,8 @@ impl Tx<'_, '_> {
         self.ret(v);
     }
 
-    /// Returns exit code `r` from compiled code (after the driver's
-    /// write-back: opt1's unboxed registers, an external driver's
-    /// [`Cont::exit_stores`]).
+    /// Returns exit code `r` from compiled code (after an external driver's
+    /// write-back, [`Cont::exit_stores`]).
     fn ret(&mut self, r: V) {
         self.before_exit();
         self.b.ins().return_(&[r]);
@@ -1398,7 +1364,6 @@ impl Tx<'_, '_> {
     /// What runs before compiled code is left (see [`Tx::ret`]).
     fn before_exit(&mut self) {
         let Driver::Ext(c) = &self.drv else {
-            self.opt_flush_exit();
             return;
         };
         if c.exit_stores.is_empty() {

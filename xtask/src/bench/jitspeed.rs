@@ -31,8 +31,6 @@ options:
   --opt                 compare the baseline JIT (OXJS_OPT=0, the \"interpreter\"
                         column) with the optimizing tier (OXJS_OPT=1, the \"jit\"
                         column), both with the JIT's iteration counts
-  --jsir                compare opt1 (OXJS_JSIR=0, the \"interpreter\" column)
-                        with JSIR (OXJS_JSIR=1, the \"jit\" column), both tiers on
   --against <exe>       compare another oxjs binary (the \"interpreter\" column,
                         e.g. a copy of main's) with target/release/oxjs (the
                         \"jit\" column), both in the configuration --config
@@ -47,7 +45,6 @@ struct Opts {
     quick: bool,
     no_build: bool,
     opt: bool,
-    jsir: bool,
     against: Option<std::path::PathBuf>,
     config: String,
 }
@@ -60,7 +57,6 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         quick: false,
         no_build: false,
         opt: false,
-        jsir: false,
         against: None,
         config: "opt".to_owned(),
     };
@@ -83,10 +79,6 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--quick" => o.quick = true,
             "--no-build" => o.no_build = true,
             "--opt" => o.opt = true,
-            "--jsir" => {
-                o.opt = true;
-                o.jsir = true;
-            }
             "--against" => o.against = Some(value()?.into()),
             "--config" => {
                 o.config = value()?;
@@ -116,12 +108,6 @@ fn run_once(
             "baseline" => vec![("OXJS_JIT", "1".to_owned()), ("OXJS_OPT", "0".to_owned())],
             _ => vec![("OXJS_JIT", "1".to_owned()), ("OXJS_OPT", "1".to_owned())],
         }
-    } else if opts.jsir {
-        vec![
-            ("OXJS_JIT", "1".to_owned()),
-            ("OXJS_OPT", "1".to_owned()),
-            ("OXJS_JSIR", if jit { "1" } else { "0" }.to_owned()),
-        ]
     } else if opt {
         vec![
             ("OXJS_JIT", "1".to_owned()),
@@ -293,10 +279,6 @@ fn markdown(rows: &[Value], summary: &Value, opts: &Opts) -> String {
             a.display(),
             opts.config
         ),
-        None if opts.jsir => "opt1 (the interpreter column) vs JSIR (the jit column)".to_owned(),
-        None if opts.opt => {
-            "baseline JIT (the interpreter column) vs optimizing tier (the jit column)".to_owned()
-        }
         None => "interpreter vs baseline JIT".to_owned(),
     };
     let _ = writeln!(

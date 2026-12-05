@@ -43,28 +43,24 @@ pub(crate) struct Job {
     /// Where the result goes.
     pub(crate) reply: Sender<Done>,
     /// The optimizing tier's plan (an optimized compilation of baseline
-    /// function `index`), or `None` for a baseline compilation.
+    /// function `index`, through JSIR), or `None` for a baseline
+    /// compilation.
     pub(crate) plan: Option<Box<crate::opt::Plan>>,
-    /// An optimized compilation through JSIR (`crate::ir`) rather than
-    /// opt1's lowering.
-    pub(crate) jsir: bool,
 }
 
 /// What became of a JSIR compilation: `Ok(IR instructions)`, or why it was
-/// refused (the function then got opt1's code, or none with
-/// `OXJS_IR_FALLBACK=0`).
+/// refused (the function then keeps its baseline code).
 pub(crate) type JsirOutcome = Result<usize, String>;
 
 impl Job {
     /// Translates the bytecode to Cranelift IR (`None` if it cannot be
-    /// compiled), with what became of JSIR if the job asked for it.
+    /// compiled), with what became of JSIR for an optimized compilation.
     pub(crate) fn translate(
         &self,
         fctx: &mut FunctionBuilderContext,
     ) -> (Option<Function>, Option<JsirOutcome>) {
         let new_func = || Function::with_name_signature(UserFuncName::default(), self.sig.clone());
-        let mut jsir = None;
-        if let (true, Some(plan)) = (self.jsir, self.plan.as_deref()) {
+        if let Some(plan) = self.plan.as_deref() {
             let mut func = new_func();
             let r = jsir_translate(&mut func, fctx, |func, fctx| {
                 crate::ir::translate(
@@ -79,11 +75,10 @@ impl Job {
                     None,
                 )
             });
-            match r {
-                Ok(n) => return (Some(func), Some(Ok(n))),
-                Err(e) if !crate::ir::fallback() => return (None, Some(Err(e))),
-                Err(e) => jsir = Some(Err(e)),
-            }
+            return match r {
+                Ok(n) => (Some(func), Some(Ok(n))),
+                Err(e) => (None, Some(Err(e))),
+            };
         }
         let mut func = new_func();
         let ok = codegen::translate(
@@ -94,14 +89,13 @@ impl Job {
             &self.helpers,
             self.call_conv,
             self.config,
-            self.plan.as_deref(),
         );
-        (ok.map(|()| func), jsir)
+        (ok.map(|()| func), None)
     }
 }
 
-/// Runs a JSIR translation into `func`; a panic is a refusal (the contexts
-/// are reset, so opt1 can translate afresh).
+/// Runs a JSIR translation into `func`; a panic is a refusal (the builder
+/// context is reset).
 pub(crate) fn jsir_translate(
     func: &mut Function,
     fctx: &mut FunctionBuilderContext,

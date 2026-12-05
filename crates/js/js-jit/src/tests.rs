@@ -1744,14 +1744,11 @@ fn opt_known_shape_across_branches_and_slow_paths() {
          out.join()";
     let (r, _) = check_opt(src);
     assert!(r.starts_with("string "), "{r}");
-    // With warm inline caches (the optimizing tier's threshold above 0) the
-    // loads reuse the shape and the getter's change is caught by the slow
-    // path's check (a deopt with `REASON_KEEP`).
-    let (got, st) = eval_opt(src, 0, 20);
+    // With warm inline caches (the optimizing tier's threshold above 0):
+    // JSIR keeps no shape knowledge across an instruction that may run
+    // JavaScript, so the getter's change needs no deopt.
+    let (got, _) = eval_opt(src, 0, 20);
     assert_eq!(got, r);
-    // JSIR (`OXJS_JSIR=1`) keeps no shape knowledge across instructions in
-    // stage (a), so nothing deopts there.
-    assert!(st.1 > 0 || crate::ir::enabled(), "no deopt: {st:?}");
 }
 
 /// `check`, and the same result with int32 words disabled (every Number a
@@ -1914,11 +1911,7 @@ fn jit_map_records_code_regions_and_reasons() {
     let grow = index_of("grow");
     let generator = index_of("gen");
     assert!(has("code", sum, &["base"]), "{text}");
-    // The optimizing tier: opt1, or JSIR with `OXJS_JSIR=1`.
-    assert!(
-        has("code", sum, &["opt"]) || has("code", sum, &["jsir"]),
-        "{text}"
-    );
+    assert!(has("code", sum, &["jsir"]), "{text}");
     assert!(has("noopt", generator, &["generator"]), "{text}");
     assert!(has("deopt", grow, &[]), "{text}");
     assert!(
