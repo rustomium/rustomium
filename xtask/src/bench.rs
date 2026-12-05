@@ -74,6 +74,9 @@ options:
   --js-timeout <s>    js: time limit per suite and browser (default 900)
   --js-query <q>      js: append this query to every suite URL (e.g. `test=richards`, `iterationCount=2`);
                       repeatable; both browsers get the same URL
+  --verify-style      js: check every incremental restyle of the rustOmium child against a full
+                      restyle (RUSTOMIUM_VERIFY_STYLE; slow, timings meaningless); prints the
+                      child's `rustomium-verify` lines and records them as `verify_style`
   --skip-reftest      render: do not run `cargo xtask reftest` or the Chrome reftest subset
   --reftest-sample <n> render: reftests in the Chrome subset (default 150)
   --quick             fewer pages (no stress pages), fewer JS iterations, no heavy JS tests
@@ -98,6 +101,7 @@ struct Opts {
     suites: Vec<String>,
     js_timeout: u64,
     js_query: Vec<String>,
+    verify_style: bool,
     skip_reftest: bool,
     reftest_sample: usize,
     quick: bool,
@@ -122,6 +126,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         suites: Vec::new(),
         js_timeout: 900,
         js_query: Vec::new(),
+        verify_style: false,
         skip_reftest: false,
         reftest_sample: 150,
         quick: false,
@@ -152,6 +157,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--suite" => o.suites.push(value()?),
             "--js-timeout" => o.js_timeout = num(value()?)?.max(10),
             "--js-query" => o.js_query.push(value()?),
+            "--verify-style" => o.verify_style = true,
             "--skip-reftest" => o.skip_reftest = true,
             "--reftest-sample" => o.reftest_sample = num(value()?)? as usize,
             "--quick" => o.quick = true,
@@ -1491,6 +1497,9 @@ impl Bench {
         // rustOmium stops script tasks that run longer than 5 s (a browser
         // policy; Chrome has none): lift it so long benchmark tasks can finish.
         cmd.env("RUSTOMIUM_SCRIPT_TIMEOUT_MS", "600000");
+        if self.opts.verify_style {
+            cmd.env("RUSTOMIUM_VERIFY_STYLE", "1");
+        }
         match proc::run(&mut cmd, timeout + Duration::from_secs(300)) {
             Err(e) => js::SuiteResult::failed(e, 0.0).to_json(),
             Ok(r) => match r
@@ -1499,7 +1508,12 @@ impl Bench {
                 .rev()
                 .find_map(|l| serde_json::from_str::<Value>(l).ok())
             {
-                Some(v) => v,
+                Some(mut v) => {
+                    if self.opts.verify_style {
+                        v["verify_style"] = verify_style_lines(&r.stderr);
+                    }
+                    v
+                }
                 None => {
                     let mut v = js::SuiteResult::failed(
                         if r.timed_out {
@@ -1516,6 +1530,30 @@ impl Bench {
             },
         }
     }
+}
+
+/// The `rustomium-verify:` lines of a `--verify-style` child's stderr,
+/// printed and returned (with the last totals line) for the results.
+fn verify_style_lines(stderr: &str) -> Value {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter_map(|l| l.split_once("rustomium-verify: ").map(|(_, r)| r))
+        .collect();
+    let totals = lines
+        .iter()
+        .rev()
+        .find_map(|l| l.strip_prefix("totals: "))
+        .unwrap_or("no totals line (the child did not shut down cleanly)");
+    let reports: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| !l.starts_with("totals: "))
+        .collect();
+    for l in reports.iter().take(50) {
+        eprintln!("xtask bench:     verify-style: {l}");
+    }
+    eprintln!("xtask bench:     verify-style totals: {totals}");
+    json!({ "totals": totals, "reports": reports })
 }
 
 /// Runs bench sections for `cargo xtask testbench` (in this process, which

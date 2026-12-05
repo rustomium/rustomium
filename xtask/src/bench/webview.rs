@@ -95,6 +95,11 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
             eprintln!("cannot write {}: {e}", file.to_string_lossy());
         }
     }
+    // (With `RUSTOMIUM_VERIFY_STYLE`, the renderer prints its totals when
+    // it exits: wait for it.)
+    if std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some() {
+        view.close(Duration::from_secs(60));
+    }
     println!("{out}");
     ExitCode::SUCCESS
 }

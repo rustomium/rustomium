@@ -455,6 +455,18 @@ impl WebView {
         self.renderer.as_ref()
     }
 
+    /// Closes the web view, waiting (up to `grace`, then terminating it)
+    /// for its renderer to exit: what the renderer writes at shutdown
+    /// (`RUSTOMIUM_VERIFY_STYLE` totals, statistics) is written when this
+    /// returns. Dropping the view shuts the renderer down in the
+    /// background instead.
+    pub fn close(mut self, grace: Duration) {
+        if let Some(r) = self.renderer.take() {
+            let _ = r.shutdown_within(grace);
+        }
+        self.retire_renderer("the web view was closed");
+    }
+
     /// Shuts the renderer down in the background; pending script
     /// evaluations fail with `reason`.
     fn retire_renderer(&mut self, reason: &str) {
