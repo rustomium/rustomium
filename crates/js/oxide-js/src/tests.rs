@@ -836,6 +836,33 @@ fn code_cache_reuses_module_code() {
     );
 }
 
+/// Long scripts and modules (application code a reloaded frame loads
+/// again) are cached on their first compilation: the second load reuses
+/// the code, with its counters and JIT state.
+#[test]
+fn code_cache_keeps_long_sources_from_their_first_compilation() {
+    let mut rt = Runtime::new();
+    let pad = " ".repeat(4096);
+    let script = format!("var runs = (typeof runs === 'number' ? runs : 0) + 1;{pad}");
+    let h0 = rt.vm().code_cache_hits();
+    rt.eval_script(&script, "a.js").unwrap();
+    rt.eval_script(&script, "b.js").unwrap();
+    assert_eq!(
+        rt.vm().code_cache_hits(),
+        h0 + 1,
+        "the second load reuses the code"
+    );
+    assert_eq!(rt.eval_as::<f64>("runs").unwrap(), 2.0);
+    let module =
+        format!("globalThis.m = (globalThis.m || 0) + 1; export const v = globalThis.m;{pad}");
+    let h1 = rt.vm().code_cache_hits();
+    let a = rt.load_module("a.mjs", &module).unwrap();
+    let b = rt.load_module("b.mjs", &module).unwrap();
+    assert_eq!(rt.vm().code_cache_hits(), h1 + 1);
+    assert_eq!(a.get_as::<f64>(&mut rt, "v").unwrap(), 1.0);
+    assert_eq!(b.get_as::<f64>(&mut rt, "v").unwrap(), 2.0);
+}
+
 /// Scripts, `eval` code and dynamic functions with the same source reuse
 /// their compiled code, without observable differences.
 #[test]

@@ -243,6 +243,9 @@ impl Vm {
                     };
                 if cacheable {
                     self.code_cache.insert_module(text, &code, &info);
+                } else {
+                    self.code_cache
+                        .not_cacheable(crate::codecache::Kind::Module, source.len());
                 }
                 (code, info)
             }

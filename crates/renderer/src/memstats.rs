@@ -95,6 +95,7 @@ pub(crate) fn js_json(r: &rustomium_script::JsMemoryReport) -> String {
     o.count("sources", r.sources.count, r.sources.bytes);
     o.count("shapes", r.shapes.count, r.shapes.bytes);
     o.num("stacks", r.stacks);
+    o.count("code_cache", r.code_cache.count, r.code_cache.bytes);
     o.finish()
 }
 

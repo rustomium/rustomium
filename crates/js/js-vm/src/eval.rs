@@ -56,6 +56,9 @@ impl Vm {
                 };
                 if cacheable {
                     self.code_cache.insert_script(text, &code);
+                } else {
+                    self.code_cache
+                        .not_cacheable(crate::codecache::Kind::Script, source.len());
                 }
                 if let Some((h, start)) = traced {
                     (h.record)(

@@ -63,6 +63,11 @@ pub struct MemoryReport {
     pub shapes: MemCount,
     /// The value stack, frames and root stacks.
     pub stacks: usize,
+    /// The compiled code cache: its entries (`count`), and the bytes of
+    /// code, syntax trees, source texts and strings that only the cache
+    /// keeps alive (`bytes`; already included in `code`, `syntax_trees`,
+    /// `sources` and `strings`, not added again by [`MemoryReport::total`]).
+    pub code_cache: MemCount,
 }
 
 impl MemoryReport {
@@ -91,7 +96,32 @@ struct Walk {
     source_bytes: MemCount,
 }
 
+/// Estimated bytes of the code blocks `codes` and what they reach:
+/// (code blocks with their constants' strings, syntax trees, source texts),
+/// each shared allocation counted once.
+pub(crate) fn code_bytes<'a>(
+    codes: impl Iterator<Item = &'a Rc<CodeBlock>>,
+) -> (usize, usize, usize) {
+    let mut w = Walk::default();
+    for c in codes {
+        w.code(c);
+    }
+    (
+        w.code_bytes.bytes + w.string_bytes.bytes,
+        w.unit_bytes.bytes,
+        w.source_bytes.bytes,
+    )
+}
+
 impl Walk {
+    /// Bytes counted so far.
+    fn retained_bytes(&self) -> usize {
+        self.string_bytes.bytes
+            + self.code_bytes.bytes
+            + self.unit_bytes.bytes
+            + self.source_bytes.bytes
+    }
+
     fn string(&mut self, s: &JsStr) {
         if self.strings.insert(s.identity()) {
             self.string_bytes.add(s.heap_bytes());
@@ -325,10 +355,15 @@ impl Vm {
                 }
             }
         }
+        self.shapes.prims.for_each_string(|s| w.string(s));
+        let before = w.retained_bytes();
         for (_, code) in self.code_cache.entries() {
             w.code(code);
         }
-        self.shapes.prims.for_each_string(|s| w.string(s));
+        r.code_cache = MemCount {
+            count: self.code_cache.len(),
+            bytes: w.retained_bytes() - before,
+        };
         r.strings = w.string_bytes;
         r.code = w.code_bytes;
         r.syntax_trees = w.unit_bytes;
