@@ -26,7 +26,7 @@ use super::analysis::{
     self as opt, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
 };
 use super::graph::{
-    Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, Term, ValueId, recv_kinds,
+    Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term, ValueId, recv_kinds,
 };
 use super::state::{FrameState, Mode};
 use super::types::{Rep, Type};
@@ -1235,6 +1235,40 @@ impl Builder<'_> {
                 let v = self.push_state(Op::ArrayLength(obj), Vec::new(), Rep::Int32, st);
                 self.set_acc(v);
             }
+            // A named load of generic code (design-jsir.md §14.22): the
+            // field operations on a hit; on a miss the site read at run time
+            // and the bridge if that misses too. Never a deopt.
+            Insn::GetNamed { obj, ic, .. }
+                if self.objects
+                    && self.plan.soft_named[pc]
+                    && !self.plan.failed[pc]
+                    && !self.unboxed(obj)
+                    && self.src.ic_addr(ic).is_some()
+                    && ((1..=4).contains(&self.src.own_data_cases(ic).len())
+                        || self.src.proto_chain(ic).is_some()) =>
+            {
+                let sl = self.soft_load(ic).expect("checked");
+                let site = self.src.ic_addr(ic).expect("checked");
+                let depth = self.site_depth(ic).unwrap_or(u8::MAX);
+                let load = match self.g.soft_loads.iter().position(|x| *x == sl) {
+                    Some(i) => i as u32,
+                    None => {
+                        self.g.soft_loads.push(sl);
+                        (self.g.soft_loads.len() - 1) as u32
+                    }
+                };
+                let o = self.tagged_reg(obj);
+                let w = self.push(
+                    Op::LoadNamedSoft { load, site, depth },
+                    vec![o],
+                    Rep::Tagged,
+                    Type::ANY,
+                );
+                let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
+                let s = self.split(ok, pc);
+                self.set_acc_word(w);
+                self.join(s, true);
+            }
             Insn::GetNamed { obj, ic, .. }
                 if self.objects
                     && (self.plan.named_num[pc] || self.plan.named_obj[pc])
@@ -2100,6 +2134,45 @@ impl Builder<'_> {
     /// ([`recv_kinds`]: Arrays too unless the key is `length`).
     fn recv_kinds(&self, ic: u32) -> u32 {
         recv_kinds(self.src.ic_head(ic) & oxide_js_vm::ic::FLAG_LENGTH != 0)
+    }
+
+    /// The fast path of a soft named load of site `ic` (design-jsir.md
+    /// §14.22): an own data property of 1-4 shapes (as [`Self::load_field`])
+    /// or a prototype data or missing property (as [`Self::load_proto`]).
+    /// Adds the shape set it uses.
+    fn soft_load(&mut self, ic: u32) -> Option<SoftLoad> {
+        use oxide_js_vm::ic::{head_kind, head_shape, kind};
+        let cases = self.src.own_data_cases(ic);
+        if (1..=4).contains(&cases.len()) {
+            let slot = cases[0].1;
+            let same = cases.iter().all(|c| c.1 == slot);
+            let set = self.g.add_shape_set(cases);
+            return Some(SoftLoad {
+                set,
+                kinds: self.recv_kinds(ic),
+                lay: same && self.g.set_layouts(set).is_some(),
+                own: true,
+                chain: Vec::new(),
+                slot,
+                missing: false,
+            });
+        }
+        let chain = self.src.proto_chain(ic)?;
+        let head = self.src.ic_head(ic);
+        let slot = head >> 48;
+        let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
+        Some(SoftLoad {
+            set,
+            kinds: self.recv_kinds(ic),
+            lay: false,
+            own: false,
+            chain: chain
+                .into_iter()
+                .map(|(obj, shape)| (obj, (!self.src.stable.contains(&shape)).then_some(shape)))
+                .collect(),
+            slot,
+            missing: head_kind(head) == kind::MISSING,
+        })
     }
 
     /// The own data property inline-cache site `ic` saw on object word `o`

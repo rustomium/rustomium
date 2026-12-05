@@ -883,14 +883,17 @@ impl Jit {
             }
             _ => {}
         }
-        let ok = vm.jit_top_code().is_some_and(|code| {
+        let r = vm.jit_top_code().and_then(|code| {
             let mut inner = self.inner.borrow_mut();
             inner
                 .as_mut()
                 .and_then(|i| i.compile_opt(slot, &code, vm, pc, &self.deps))
-                .is_some()
         });
-        if !ok {
+        if r == Some(false) {
+            // Deferred (`compile_opt` set the counter).
+            return false;
+        }
+        if r.is_none() {
             slot.state.set(rt::OPT_DISABLED);
             slot.counter.set(i64::MAX / 2);
             return false;
@@ -1115,6 +1118,7 @@ impl Inner {
             // than linearly with the size), like the baseline's tier-up.
             let t = self.opt_threshold.unwrap_or(0);
             **slot = rt::OptSlot::new(index, t);
+            slot.max_recompiles = opt::max_recompiles(code.insns.len());
         } else {
             slot.state.set(rt::OPT_DISABLED);
         }
@@ -1257,7 +1261,7 @@ impl Inner {
         vm: &Vm,
         osr: u32,
         deps: &DepRecords,
-    ) -> Option<()> {
+    ) -> Option<bool> {
         let i = slot.func as usize;
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
@@ -1290,21 +1294,32 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let Some(mut plan) =
-            opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)
-        else {
+        let analyze = |soft| {
+            let mut plan = opt::analyze(
+                &src,
+                &failed,
+                inline,
+                &math,
+                &strs,
+                conservative,
+                &inlines,
+                soft,
+            )?;
+            if !ir::all_osr_entries() {
+                // pc 0, the handler targets and the loop that asked.
+                for (pc, e) in plan.code_entry.iter_mut().enumerate() {
+                    *e = *e
+                        && (pc == 0
+                            || pc == osr as usize
+                            || code.handlers.iter().any(|h| h.target as usize == pc));
+                }
+            }
+            Some(plan)
+        };
+        let Some(mut plan) = analyze(opt::Soft::None) else {
             jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
             return None;
         };
-        if !ir::all_osr_entries() {
-            // pc 0, the handler targets and the loop that asked.
-            for (pc, e) in plan.code_entry.iter_mut().enumerate() {
-                *e = *e
-                    && (pc == 0
-                        || pc == osr as usize
-                        || code.handlers.iter().any(|h| h.target as usize == pc));
-            }
-        }
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
@@ -1325,6 +1340,27 @@ impl Inner {
                 ));
             }
             return None;
+        }
+        // Generic code waits for more heat first (`OXJS_IR_GENERIC_HEAT`,
+        // design-jsir.md §14.22): functions that are only lukewarm cost a
+        // compilation for little.
+        let heat = opt::generic_heat();
+        if heat > 1 && !forced && !slot.waited.get() && plan.generic(&src) {
+            slot.waited.set(true);
+            let t = i64::from(self.opt_threshold.unwrap_or(DEFAULT_OPT_THRESHOLD)).max(1);
+            slot.counter.set(t * i64::from(heat - 1));
+            return Some(false);
+        }
+        // Generic code may compile its named loads without deopts and
+        // without Number speculation on register moves (design-jsir.md
+        // §14.22): analysed again for that.
+        let soft = plan.soft(&src);
+        if soft != opt::Soft::None {
+            let Some(p) = analyze(soft) else {
+                jitmap::line(format_args!("optfail\t{}\t{i}", self.jit_id));
+                return None;
+            };
+            plan = p;
         }
         self.opt_inlined += plan.inline.iter().filter(|c| c.is_some()).count();
         let name = code.name.to_rust_string();
@@ -1396,7 +1432,7 @@ impl Inner {
             });
             if stats_enabled() {
                 stats_line(&format!(
-                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?}, kinds [{}])",
+                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?}, kinds [{}], soft {soft:?})",
                     code.insns.len(),
                     weights,
                     ninline,
@@ -1414,7 +1450,7 @@ impl Inner {
                 self.opt_pending.insert(slot.func, (id, entries, info, data.deps));
                 self.pending += 1;
                 slot.state.set(rt::OPT_COMPILING);
-                return Some(());
+                return Some(true);
             }
             return None;
         }
@@ -1492,7 +1528,7 @@ impl Inner {
             ));
             stats_compiled(tier, code.insns.len(), start.elapsed(), bytes, clif, &name);
         }
-        Some(())
+        Some(true)
     }
 
     /// The calls of function `i` (code `code`) to inline (see

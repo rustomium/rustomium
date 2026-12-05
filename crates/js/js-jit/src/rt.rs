@@ -1006,6 +1006,12 @@ pub(crate) struct OptSlot {
     pub(crate) osr_miss: std::cell::Cell<u32>,
     /// Recompilations for another OSR entry so far.
     pub(crate) osr_recompiles: std::cell::Cell<u32>,
+    /// Invalidations after which the function stays in the baseline tier
+    /// (`opt::max_recompiles` of its size).
+    pub(crate) max_recompiles: u32,
+    /// Whether the function waited for more heat once (generic code,
+    /// `opt::generic_heat`).
+    pub(crate) waited: std::cell::Cell<bool>,
 }
 
 pub(crate) const OPT_IDLE: u8 = 0;
@@ -1031,6 +1037,8 @@ impl OptSlot {
             entries: std::cell::RefCell::new(Vec::new()),
             osr_miss: std::cell::Cell::new(0),
             osr_recompiles: std::cell::Cell::new(0),
+            max_recompiles: crate::opt::MAX_RECOMPILES,
+            waited: std::cell::Cell::new(false),
         }
     }
 
@@ -1091,7 +1099,7 @@ extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
         slot.entry.set(std::ptr::null());
         let n = slot.invalidations.get() + 1;
         slot.invalidations.set(n);
-        if n >= crate::opt::MAX_RECOMPILES {
+        if n >= slot.max_recompiles {
             slot.state.set(OPT_DISABLED);
             slot.counter.set(i64::MAX / 2);
         } else {

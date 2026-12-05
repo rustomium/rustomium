@@ -44,14 +44,17 @@ const LARGE_INSNS: usize = 500;
 const LARGE_DENSITY: usize = 25;
 
 /// JSIR's rule: code is worth compiling if at least one weight unit in
-/// `1 + ratio` is a gain (`OXJS_IR_USEFUL_RATIO`, default 8).
+/// `1 + ratio` is a gain (`OXJS_IR_USEFUL_RATIO`, default 4: with 8 JSIR
+/// compiled 2-3 times as much generic code on Speedometer, which ran no
+/// faster than the baseline's, design-jsir.md §14.22; 4 keeps the object
+/// subset's gains, 2 lost delta-blue's, §14.20).
 fn useful_ratio() -> usize {
     static R: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *R.get_or_init(|| {
         std::env::var("OXJS_IR_USEFUL_RATIO")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(8)
+            .unwrap_or(4)
     })
 }
 
@@ -63,10 +66,101 @@ fn useful_rule() -> UsefulRule {
         _ => UsefulRule::Jsir,
     })
 }
+/// Which named loads of a function compile without a deopt on a miss
+/// (design-jsir.md §14.22): none, those outside loops, or all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Soft {
+    None,
+    OutsideLoops,
+    All,
+    /// No soft loads, but generic code's Number speculation is off as
+    /// with `All` (`OXJS_IR_GENERIC_NUMBERS=0`).
+    NumbersOnly,
+}
+
+/// `OXJS_IR_GENERIC_NUMBERS=0`: generic code ([`Plan::generic`]) does not
+/// speculate `Star` / `Mov` values or equality operands to be Numbers
+/// even without soft loads.
+fn generic_numbers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_GENERIC_NUMBERS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `OXJS_IR_SOFT`: `func` (the named loads of functions admitted without
+/// the loop rule), `site` (those and the loads outside loops of the
+/// others), `after` (those of functions admitted without the loop rule
+/// once one of their named accesses failed), else off (named loads deopt
+/// on a miss; the default: soft loads were measured slower on Speedometer,
+/// design-jsir.md §14.22).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SoftMode {
+    Off,
+    Func,
+    Site,
+    After,
+}
+
+/// Soft-code knobs (`OXJS_IR_SOFT_STAR=1`: generic code keeps its `Star`
+/// Number speculation; `OXJS_IR_SOFT_EQ=1`: its equality operands').
+fn soft_keeps() -> (bool, bool) {
+    static K: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let on = |k: &str| std::env::var(k).is_ok_and(|v| v.trim() == "1");
+        (on("OXJS_IR_SOFT_STAR"), on("OXJS_IR_SOFT_EQ"))
+    })
+}
+
+thread_local! {
+    /// A test's choice of [`SoftMode`] for its thread (analyses run on the
+    /// VM's thread), over `OXJS_IR_SOFT`.
+    pub(crate) static SOFT_OVERRIDE: std::cell::Cell<Option<SoftMode>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn soft_mode() -> SoftMode {
+    if let Some(m) = SOFT_OVERRIDE.with(std::cell::Cell::get) {
+        return m;
+    }
+    static M: std::sync::OnceLock<SoftMode> = std::sync::OnceLock::new();
+    *M.get_or_init(|| match std::env::var("OXJS_IR_SOFT").as_deref().map(str::trim) {
+        Ok("func") => SoftMode::Func,
+        Ok("site") => SoftMode::Site,
+        Ok("after") => SoftMode::After,
+        _ => SoftMode::Off,
+    })
+}
+
+/// `OXJS_IR_GENERIC_HEAT`: generic code ([`Plan::generic`]) is compiled after
+/// this many tier-up thresholds (1: at the first, like other code).
+pub(crate) fn generic_heat() -> u32 {
+    static H: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *H.get_or_init(|| {
+        std::env::var("OXJS_IR_GENERIC_HEAT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1)
+    })
+}
+
 /// Largest register count the optimizing tier compiles.
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.
 pub(crate) const MAX_RECOMPILES: u32 = 8;
+
+/// [`MAX_RECOMPILES`] for a function of `insns` instructions
+/// (design-jsir.md §14.22): a compilation costs about 65-115 us per
+/// instruction on a worker, so large functions get fewer: 2 000 / `insns`,
+/// between 2 and [`MAX_RECOMPILES`] (`OXJS_IR_RECOMPILE_BUDGET=0`: always
+/// [`MAX_RECOMPILES`]).
+pub(crate) fn max_recompiles(insns: usize) -> u32 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| {
+        std::env::var("OXJS_IR_RECOMPILE_BUDGET").map_or(true, |v| v.trim() != "0")
+    }) {
+        return MAX_RECOMPILES;
+    }
+    (2_000 / insns.max(1)).clamp(2, MAX_RECOMPILES as usize) as u32
+}
 /// The weight of an inlined call in [`Plan::useful`] (a generic call
 /// weighs 3).
 const INLINE_WEIGHT: usize = 6;
@@ -670,6 +764,9 @@ pub(crate) struct Plan {
     pub(crate) named_obj: Vec<bool>,
     /// Calls run inline (see `crate::inline`).
     pub(crate) inline: Vec<Option<std::sync::Arc<crate::inline::InlineCall>>>,
+    /// Named loads compiled without a deopt on a miss
+    /// ([`super::graph::Op::LoadNamedSoft`], design-jsir.md §14.22).
+    pub(crate) soft_named: Vec<bool>,
 }
 
 /// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
@@ -978,9 +1075,46 @@ impl Plan {
         (gain, generic)
     }
 
-    /// JSIR's rule (design-jsir.md §14.20): opt1's thresholds on JSIR's
-    /// weights ([`Self::jsir_weights`]).
-    fn useful_jsir(&self, code: &Source) -> bool {
+    /// Which named loads compile without a deopt (design-jsir.md §14.22):
+    /// under JSIR's rule, all of a function that its loop clauses do not
+    /// admit (generic code, admitted for its gain alone), and with
+    /// `OXJS_IR_SOFT=site` those outside loops of the others.
+    pub(crate) fn soft(&self, code: &Source) -> Soft {
+        let mode = soft_mode();
+        let generic = self.generic(code);
+        let fallback = if generic && !generic_numbers() {
+            Soft::NumbersOnly
+        } else {
+            Soft::None
+        };
+        if mode == SoftMode::Off || useful_rule() != UsefulRule::Jsir {
+            return fallback;
+        }
+        if generic {
+            let named_failed = self.failed.iter().enumerate().any(|(pc, &f)| {
+                f && matches!(code.insns[pc], Insn::GetNamed { .. } | Insn::SetNamed { .. })
+            });
+            if mode == SoftMode::After && !named_failed {
+                fallback
+            } else {
+                Soft::All
+            }
+        } else if mode == SoftMode::Site {
+            Soft::OutsideLoops
+        } else {
+            Soft::None
+        }
+    }
+
+    /// Whether the code is generic code under JSIR's rule: admitted for
+    /// its gain alone, not by the loop clauses (design-jsir.md §14.22).
+    pub(crate) fn generic(&self, code: &Source) -> bool {
+        useful_rule() == UsefulRule::Jsir && !self.loop_admitted(code)
+    }
+
+    /// Whether JSIR's loop clauses admit the code (see
+    /// [`Self::useful_jsir`]).
+    fn loop_admitted(&self, code: &Source) -> bool {
         let l = in_loop(code);
         let (gain, generic) = self.jsir_weights(code, None);
         let (loop_gain, loop_generic) = self.jsir_weights(code, Some(&l));
@@ -989,6 +1123,16 @@ impl Plan {
             .iter()
             .enumerate()
             .any(|(pc, c)| c.is_some() && l[pc]);
+        (loop_gain >= 4
+            && 2 * loop_gain >= loop_generic
+            && 4 * (loop_gain + loop_generic) >= gain + generic)
+            || (inlined_in_loop && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
+    }
+
+    /// JSIR's rule (design-jsir.md §14.20): opt1's thresholds on JSIR's
+    /// weights ([`Self::jsir_weights`]).
+    fn useful_jsir(&self, code: &Source) -> bool {
+        let (gain, generic) = self.jsir_weights(code, None);
         // The compile-time budget: JSIR compiles at about 65-115 us per
         // instruction on a worker (design-jsir.md §14.20), so a function
         // above `LARGE_INSNS` must show a gain of at least one unit per
@@ -997,12 +1141,7 @@ impl Plan {
         if n > LARGE_INSNS && LARGE_DENSITY * gain < n {
             return false;
         }
-        let r = useful_ratio();
-        (loop_gain >= 4
-            && 2 * loop_gain >= loop_generic
-            && 4 * (loop_gain + loop_generic) >= gain + generic)
-            || (gain > 0 && r * gain >= generic)
-            || (inlined_in_loop && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
+        (gain > 0 && useful_ratio() * gain >= generic) || self.loop_admitted(code)
     }
 }
 
@@ -1040,7 +1179,20 @@ fn named_groups() -> bool {
     *ON.get_or_init(|| std::env::var("OXJS_IR_NAMED_GROUPS").map_or(true, |v| v.trim() != "0"))
 }
 
+/// Whether `insn` is an equality operator: generic code (design-jsir.md
+/// §14.22) does not speculate its operands to be Numbers (it compares
+/// objects and strings more often than Numbers, and the generic compare
+/// of two words is cheap).
+fn equality(insn: &Insn) -> bool {
+    matches!(
+        *insn,
+        Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. }
+            if matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq)
+    )
+}
+
 /// Analyses `code`; `failed`: deopt reasons recorded so far.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze(
     code: &Source,
     failed: &[u32],
@@ -1049,6 +1201,7 @@ pub(crate) fn analyze(
     str_calls: &[(usize, StrCall)],
     conservative: bool,
     inlines: &[(usize, std::sync::Arc<crate::inline::InlineCall>)],
+    soft: Soft,
 ) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
@@ -1321,7 +1474,23 @@ pub(crate) fn analyze(
             }
         }
     }
-    let no_star = kinds[1] >= 2;
+    // Generic code (all its named loads soft): no Number speculation on
+    // `Star` / `Mov` either (design-jsir.md §14.22: the guards of
+    // temporaries that are not Numbers were most of the remaining first
+    // failures); arithmetic keeps its operand speculation.
+    let generic_spec_off = matches!(soft, Soft::All | Soft::NumbersOnly);
+    let no_star = kinds[1] >= 2 || (generic_spec_off && !soft_keeps().0);
+    let loops = in_loop(code);
+    let soft_named: Vec<bool> = (0..n)
+        .map(|pc| {
+            matches!(insns[pc], Insn::GetNamed { .. })
+                && match soft {
+                    Soft::None | Soft::NumbersOnly => false,
+                    Soft::OutsideLoops => !loops[pc],
+                    Soft::All => true,
+                }
+        })
+        .collect();
     let no_typed = kinds[2] >= 2;
     let no_operands = kinds[3] >= 2;
     let spec: Vec<bool> = (0..n)
@@ -1329,6 +1498,7 @@ pub(crate) fn analyze(
             !conservative
                 && !no_operands
                 && !failed_pc[pc]
+                && !(generic_spec_off && !soft_keeps().1 && equality(&insns[pc]))
                 && feedback
                     .and_then(|f| f.get(pc))
                     .is_none_or(|&b| b & JitInfo::SEEN_NON_NUMBER == 0)
@@ -1390,6 +1560,7 @@ pub(crate) fn analyze(
                 !conservative
                     && inline
                     && !failed_pc[pc]
+                    && !soft_named[pc]
                     && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
                     && candidate[r as usize]
                     && !entry[pc + 1]
@@ -1409,6 +1580,7 @@ pub(crate) fn analyze(
                     && inline
                     && !failed_pc[pc]
                     && !named_num[pc]
+                    && !soft_named[pc]
                     && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
             }
             _ => false,
@@ -1640,6 +1812,7 @@ pub(crate) fn analyze(
         str_length,
         named_num,
         named_obj,
+        soft_named,
         inline: {
             let mut v = vec![None; n];
             for (pc, c) in inlines {

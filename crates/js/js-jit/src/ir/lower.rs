@@ -26,7 +26,7 @@ use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
 use super::analysis::MathOp;
-use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, Op, Slot, StateId, Term, ValueId};
+use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, StateId, Term, ValueId};
 use super::state::Mode;
 use super::types::Rep;
 use crate::codegen::elements::{KINDS, UINT8_CLAMPED, raw};
@@ -715,46 +715,67 @@ impl Lower<'_, '_, '_> {
                 Some(self.tx.load_word(va))
             }
             Op::LoadNamedSiteOrHole { site, depth } => {
+                let w = a(self, 0);
+                let done = self.tx.b.create_block();
+                let r = self.tx.b.append_block_param(done, types::I64);
+                self.site_or_hole(w, site, depth, done);
+                self.tx.b.switch_to_block(done);
+                Some(r)
+            }
+            Op::LoadNamedSoft { load, site, depth } => {
                 let o = self.tx.obj_layout().expect("field loads need the layout");
+                let sl = g.soft_loads[load as usize].clone();
                 let w = a(self, 0);
                 let (done, miss, r) = self.hit_miss(types::I64);
-                let ra = self.tx.spill(w, 0);
-                let sv = self.tx.b.ins().iconst(types::I64, site);
-                let va = if depth > 0 {
-                    self.tx.proto_data_slot(&o, ra, sv, depth as usize, miss)
+                let ob = self.tx.word_object(&o, w, miss);
+                let cases = &g.shape_sets[sl.set as usize];
+                let shapes: Vec<u32> = cases.iter().map(|c| c.0).collect();
+                let x = if sl.own {
+                    match g.set_layouts(sl.set).filter(|_| sl.lay) {
+                        None => self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, miss),
+                        Some(layouts) => {
+                            let by_layout = self.tx.b.create_block();
+                            let cont = self.tx.b.create_block();
+                            self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, by_layout);
+                            self.tx.b.ins().jump(cont, &[]);
+                            self.tx.b.switch_to_block(by_layout);
+                            self.guard_layouts(&o, ob, &layouts, sl.kinds, miss);
+                            self.tx.b.ins().jump(cont, &[]);
+                            self.tx.b.switch_to_block(cont);
+                        }
+                    }
+                    let va = if cases.iter().all(|c| c.1 == sl.slot) {
+                        self.tx.data_slot_addr_const(&o, ob, sl.slot, miss)
+                    } else {
+                        let slot = self.tx.select_slot(&o, ob, cases);
+                        self.tx.data_slot_addr(&o, ob, slot, miss)
+                    };
+                    self.tx.load_word(va)
                 } else {
-                    self.tx.own_data_slot(&o, ra, sv, miss, None)
+                    self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, miss);
+                    let mut holder = ob;
+                    for &(obj, shape) in &sl.chain {
+                        let c = self.tx.b.ins().iconst(types::I64, obj as i64);
+                        holder = self.tx.word_object(&o, c, miss);
+                        if let Some(s) = shape {
+                            self.tx.guard_shapes(&o, holder, &[s], KINDS_ANY, miss);
+                        }
+                    }
+                    if sl.missing {
+                        self.tx.b.ins().iconst(types::I64, L::UNDEFINED as i64)
+                    } else {
+                        let va = self.tx.data_slot_addr_const(&o, holder, sl.slot, miss);
+                        self.tx.load_word(va)
+                    }
                 };
-                let x = self.tx.load_word(va);
                 self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
                 self.tx.b.switch_to_block(miss);
-                if depth == 0 {
-                    // The site's polymorphic own-data entries (`w1..=3`,
-                    // head words; only while the head is an own data
-                    // property: other kinds use those words otherwise).
-                    let none = self.tx.cold_block();
-                    let head = self.tx.b.ins().load(types::I64, mem(), sv, 0);
-                    let k = self.tx.b.ins().ushr_imm_s(head, 32);
-                    let k = self.tx.b.ins().band_imm_s(k, 0xff);
-                    let own = self.tx.b.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        k,
-                        i64::from(oxide_js_vm::ic::kind::OWN_DATA),
-                    );
-                    self.tx.guard(own, none);
-                    for e in 1..=oxide_js_vm::ic::PIC_ENTRIES {
-                        let next = self.tx.cold_block();
-                        let ev = self.tx.b.ins().iadd_imm_s(sv, 8 * e as i64);
-                        let va = self.tx.own_data_slot(&o, ra, ev, next, None);
-                        let x = self.tx.load_word(va);
-                        self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
-                        self.tx.b.switch_to_block(next);
-                    }
-                    self.tx.b.ins().jump(none, &[]);
-                    self.tx.b.switch_to_block(none);
+                if depth == u8::MAX {
+                    let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+                    self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
+                } else {
+                    self.site_or_hole(w, site, depth, done);
                 }
-                let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
-                self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
                 self.tx.b.switch_to_block(done);
                 Some(r)
             }
@@ -1021,6 +1042,53 @@ impl Lower<'_, '_, '_> {
             self.tx.b.ins().jump(cont, &[]);
         }
         self.tx.b.switch_to_block(cont);
+    }
+
+    /// The named load through the inline-cache site at address `site`,
+    /// read at run time (own data at `depth` 0, with the site's polymorphic
+    /// entries, else prototype data `depth` levels up) of object word `w`,
+    /// from the current block: jumps to `done` with the property's word,
+    /// or with the hole on any miss.
+    fn site_or_hole(&mut self, w: V, site: i64, depth: u8, done: Block) {
+        let o = self.tx.obj_layout().expect("field loads need the layout");
+        let miss = self.tx.cold_block();
+        let ra = self.tx.spill(w, 0);
+        let sv = self.tx.b.ins().iconst(types::I64, site);
+        let va = if depth > 0 {
+            self.tx.proto_data_slot(&o, ra, sv, depth as usize, miss)
+        } else {
+            self.tx.own_data_slot(&o, ra, sv, miss, None)
+        };
+        let x = self.tx.load_word(va);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+        self.tx.b.switch_to_block(miss);
+        if depth == 0 {
+            // The site's polymorphic own-data entries (`w1..=3`, head
+            // words; only while the head is an own data property: other
+            // kinds use those words otherwise).
+            let none = self.tx.cold_block();
+            let head = self.tx.b.ins().load(types::I64, mem(), sv, 0);
+            let k = self.tx.b.ins().ushr_imm_s(head, 32);
+            let k = self.tx.b.ins().band_imm_s(k, 0xff);
+            let own = self.tx.b.ins().icmp_imm_s(
+                IntCC::Equal,
+                k,
+                i64::from(oxide_js_vm::ic::kind::OWN_DATA),
+            );
+            self.tx.guard(own, none);
+            for e in 1..=oxide_js_vm::ic::PIC_ENTRIES {
+                let next = self.tx.cold_block();
+                let ev = self.tx.b.ins().iadd_imm_s(sv, 8 * e as i64);
+                let va = self.tx.own_data_slot(&o, ra, ev, next, None);
+                let x = self.tx.load_word(va);
+                self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+                self.tx.b.switch_to_block(next);
+            }
+            self.tx.b.ins().jump(none, &[]);
+            self.tx.b.switch_to_block(none);
+        }
+        let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
     }
 
     /// A block taking the result of a hit-or-miss fast path: `(hit

@@ -286,6 +286,18 @@ pub(crate) enum Op {
         site: i64,
         depth: u8,
     },
+    /// A named load of generic code without a deopt (design-jsir.md
+    /// §14.22): the field operations of [`Graph::soft_loads`]`[load]`
+    /// (the receiver's shapes, or layouts, and the prototype chain's
+    /// shapes as compiled) on a hit; on a miss the site at `site` read at
+    /// run time ([`Op::LoadNamedSiteOrHole`] with `depth`; `u8::MAX`: no
+    /// site read), else the hole word (the caller then runs the bridge).
+    /// Proves no shape. Operand: the object word.
+    LoadNamedSoft {
+        load: u32,
+        site: i64,
+        depth: u8,
+    },
     /// A store into the own data property the site at `site` holds.
     /// Operands: the object word and the value word. Deopts; no result.
     StoreNamedSite {
@@ -408,6 +420,7 @@ impl Op {
             | Op::IsUndefined
             | Op::LoadNamedSite { .. }
             | Op::LoadNamedSiteOrHole { .. }
+            | Op::LoadNamedSoft { .. }
             | Op::StoreNamedSite { .. }
             | Op::CheckShape { .. }
             | Op::LoadField { .. }
@@ -555,6 +568,8 @@ pub(crate) struct Graph {
     /// The layouts of the shapes of the sets (shape, layout; from
     /// `Source::layouts`), for `CheckShape { lay: true }`.
     pub(crate) layouts: Vec<(u32, u32)>,
+    /// The fast paths of [`Op::LoadNamedSoft`].
+    pub(crate) soft_loads: Vec<SoftLoad>,
     /// The loops, by header.
     pub(crate) loops: Vec<Loop>,
     /// Bytecode instructions whose checks are not hoisted (a hoisted one
@@ -563,6 +578,24 @@ pub(crate) struct Graph {
     /// The values stored in extra root slots at each safepoint (computed
     /// last, [`super::passes::roots`]).
     pub(crate) roots: super::passes::roots::Roots,
+}
+
+/// The fast path of an [`Op::LoadNamedSoft`]: the receiver's check
+/// (`CheckShape`'s `set`, `kinds`, `lay`), then either the receiver's slot
+/// (`own`; the set's slots, selected by shape if they differ) or, per
+/// prototype level (none for a property missing on a receiver without
+/// prototype), the level's object (a constant word) and its
+/// shape (`None`: a stable shape, design-jsir.md §7.4), then the holder's
+/// slot `slot` or `undefined` (`missing`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SoftLoad {
+    pub(crate) set: u32,
+    pub(crate) kinds: u32,
+    pub(crate) lay: bool,
+    pub(crate) own: bool,
+    pub(crate) chain: Vec<(u64, Option<u32>)>,
+    pub(crate) slot: u64,
+    pub(crate) missing: bool,
 }
 
 /// `CheckShape::kinds` of a check that does not look at the kind.

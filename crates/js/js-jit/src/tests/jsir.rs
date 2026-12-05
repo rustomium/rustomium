@@ -563,3 +563,35 @@ fn loop_invariant_registers_stay_in_their_slots() {
     );
     assert!(!r.is_empty(), "{r}");
 }
+
+#[test]
+fn named_loads_of_generic_code_do_not_deopt() {
+    // Straight-line object code (admitted for its field operations, not
+    // for a loop) reads its sites without a deopt on a miss
+    // (design-jsir.md §14.22): the field operations on a hit, the site and
+    // the bridge otherwise. After warming with one shape: other shapes,
+    // other layouts, a prototype property, a getter, a missing property,
+    // a primitive receiver and a dictionary at the same sites; a
+    // prototype load whose receiver shadows it.
+    let src = "function get(o, out) { out.a = o.name; out.b = o.kind; out.c = o.name; return out; } \
+         function m(o) { return o.toString === Object.prototype.toString; } \
+         var out = {a: 0, b: 0, c: 0}; var s = []; \
+         for (var r = 0; r < 40; r++) { get({name: 'n' + r, kind: r}, out); s.push(out.a, out.b, m({r: r})); } \
+         var odd = [{kind: 1, name: 'x'}, {z: 0, name: 'y', kind: 2}, Object.create({name: 'p', kind: 3}), \
+           {get name() { return 'g'; }, kind: 4}, {kind: 5}, 7, (function () { var d = {name: 'd', kind: 6, q: 1}; delete d.q; return d; })()]; \
+         for (var r = 0; r < 3; r++) for (var i = 0; i < odd.length; i++) { get(odd[i], out); s.push(out.a, out.b, out.c, m(odd[i])); } \
+         s.push(m({toString: 1}), m(Object.create(null))); s.join()";
+    crate::opt::SOFT_OVERRIDE.with(|m| m.set(Some(crate::opt::SoftMode::Func)));
+    let (r, _) = check_jsir(src);
+    assert!(r.starts_with("string n0,0,true,"), "{r}");
+    let (mut vm, jit) = vm(3, 20);
+    let before = jit.opt_stats().1;
+    assert_eq!(eval(&mut vm, src), r);
+    let deopts = jit.opt_stats().1 - before;
+    if crate::ir::deopt_mode().is_none() && std::env::var("OXJS_IR_USEFUL").is_err() {
+        assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing: {r}");
+        // One deopt is allowed: the script's own loop (compiled through OSR)
+        // meets the odd objects; `get` and `m` have none.
+        assert!(deopts <= 1, "{deopts} deopts: {r}");
+    }
+}
