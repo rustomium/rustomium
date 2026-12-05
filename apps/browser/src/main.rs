@@ -92,8 +92,9 @@ options:
                          brave, startpage, ecosia, or an https:// template with %s
   --profile <dir>        use (and lock) this profile directory instead of the default
                          (portable mode: a `portable` file next to the executable
-                         keeps the profile in <exe dir>/Data)
-  --incognito            private session: nothing is written to disk
+                         keeps the profile in <exe dir>/Data; env RUSTOMIUM_DATA_DIR=<dir>
+                         moves the default profile, logs and GPU status to <dir>)
+  --incognito           private session: nothing is written to disk
   --disk-cache-dir <dir> with --screenshot <url>: use (and fill) an HTTP disk cache in <dir>
                          (windows use the profile's cache)
   --disable-javascript   do not run page scripts (<noscript> content shows)

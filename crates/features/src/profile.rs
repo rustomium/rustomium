@@ -10,6 +10,13 @@
 //! | macOS | `~/Library/Application Support/rustOmium/Default` |
 //! | `--incognito` | none: everything in memory |
 //!
+//! [`DATA_DIR_ENV`] (`RUSTOMIUM_DATA_DIR=<dir>`) replaces the platform
+//! default by `<dir>/User Data/Default`; the browser also keeps its other
+//! per-user files there instead of `%LOCALAPPDATA%\rustOmium` (logs, the
+//! GPU crash guard's status). Test and benchmark harnesses set it to a
+//! scratch directory so that they never touch the user's profile or GPU
+//! status.
+//!
 //! Layout: `Preferences` (JSON), `History.sqlite`, `Bookmarks.sqlite`,
 //! `Cookies.sqlite` + `Cookies.key`, `Session.log`, `Site Storage/<origin>/`
 //! and `lockfile` (+ `lockfile.pid`).
@@ -50,13 +57,30 @@ impl Profile {
     }
 }
 
-/// The platform's default profile directory.
+/// The environment variable naming a directory that replaces the browser's
+/// per-user data directory (`%LOCALAPPDATA%\rustOmium` on Windows): the
+/// default profile, logs and the GPU crash guard's status go there. Empty
+/// means unset.
+pub const DATA_DIR_ENV: &str = "RUSTOMIUM_DATA_DIR";
+
+/// The directory [`DATA_DIR_ENV`] names, if set.
+pub fn data_dir_override() -> Option<PathBuf> {
+    std::env::var_os(DATA_DIR_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The platform's default profile directory (under [`DATA_DIR_ENV`] if
+/// set).
 pub fn default_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
+    if let Some(dir) = data_dir_override() {
+        return Some(dir.join("User Data").join("Default"));
+    }
     if cfg!(windows) {
         env("LOCALAPPDATA").map(|d| d.join("rustOmium").join("User Data").join("Default"))
     } else if cfg!(target_os = "macos") {

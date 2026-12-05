@@ -14,7 +14,6 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -99,7 +98,7 @@ fn run_one(
     out: &Path,
     log: Option<&Path>,
 ) -> Result<Sample, String> {
-    let mut cmd = Command::new(exe);
+    let mut cmd = super::browser_command(exe);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.env("RUSTOMIUM_LOAD_STATS", "1")
         .arg("--screenshot")

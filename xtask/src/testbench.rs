@@ -354,7 +354,7 @@ fn header(results: &Value, opts: &Opts, load_start: Option<f64>) -> Value {
         .as_str()
         .map(str::to_owned)
         .or_else(|| {
-            Command::new(bench::release_exe("rustomium"))
+            bench::browser_command(bench::release_exe("rustomium"))
                 .arg("--version")
                 .output()
                 .ok()

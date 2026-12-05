@@ -2,7 +2,6 @@
 //! sandboxed child processes of the `rustomium` binary (P3, D-09).
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use rustomium_gfx::{CpuRenderer, DisplayList};
@@ -384,7 +383,7 @@ fn frames_do_not_resend_resources() {
 
 fn screenshot(extra: &[&str], out: &PathBuf, page: &PathBuf) -> String {
     let output = support::run(
-        Command::new(exe())
+        support::browser()
             .args(extra)
             .args([
                 "--content-only",

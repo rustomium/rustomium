@@ -733,7 +733,7 @@ fn session(opts: &Opts, exe: &Path, out: &Path) -> Result<Report, String> {
     let log = std::fs::File::create(&log_path)
         .map_err(|e| format!("cannot create {}: {e}", log_path.display()))?;
     let platform = Platform::start(out)?;
-    let mut cmd = Command::new(&frozen);
+    let mut cmd = crate::bench::browser_command(&frozen);
     cmd.arg("--profile")
         .arg(&profile)
         .args(["--enable-logging", "--search-url", SEARCH_URL])

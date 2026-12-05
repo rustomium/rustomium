@@ -228,8 +228,13 @@ fn build_id(version: &str, len: u64, modified: u64) -> String {
 }
 
 /// `%LOCALAPPDATA%\rustOmium` on Windows, `$XDG_STATE_HOME/rustomium` (or
-/// `~/.local/state/rustomium`) elsewhere.
+/// `~/.local/state/rustomium`) elsewhere; `RUSTOMIUM_DATA_DIR` replaces it
+/// (test and benchmark harnesses: a crash there must not change the GPU
+/// status of the user's browser).
 pub(crate) fn local_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = rustomium_features::profile::data_dir_override() {
+        return Some(dir);
+    }
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())

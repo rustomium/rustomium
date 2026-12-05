@@ -194,7 +194,7 @@ fn chrome_user_agent(version: &str) -> String {
 
 fn capture_rustomium(exe: &Path, url: &str, out: &Path, timeout: Duration) -> Capture {
     let _ = std::fs::remove_file(out);
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::bench::browser_command(exe);
     cmd.arg("--screenshot").arg(out).args([
         "--content-only",
         "--width",
@@ -413,7 +413,7 @@ fn capture_all(opts: &Opts, selected: &[&Site]) -> Result<PathBuf, String> {
         Ok(_) => exe,
         Err(_) => built,
     };
-    let version = Command::new(&exe)
+    let version = crate::bench::browser_command(&exe)
         .arg("--version")
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())

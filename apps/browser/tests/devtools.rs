@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ fn launch(url: &str) -> Browser {
 }
 
 fn launch_with(url: &str, extra: &[&str]) -> Browser {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rustomium"))
+    let mut child = support::browser()
         .args(["--headless", "--remote-debugging-port=0"])
         .args(extra)
         .arg(url)
@@ -597,7 +597,7 @@ fn rejects_web_pages() {
     assert_eq!(status, 200, "{body}");
     // Only loopback addresses are served.
     let out = support::run(
-        Command::new(env!("CARGO_BIN_EXE_rustomium")).args([
+        support::browser().args([
             "--headless",
             "--remote-debugging-port=0",
             "--remote-debugging-address=0.0.0.0",

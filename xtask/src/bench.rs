@@ -190,7 +190,11 @@ fn check_allocator(what: &str) -> Result<(), ExitCode> {
             " Set RUSTOMIUM_BENCH_SYSTEM_ALLOC=1 to measure the system heap on purpose."
         }
     );
-    if allowed { Ok(()) } else { Err(ExitCode::FAILURE) }
+    if allowed {
+        Ok(())
+    } else {
+        Err(ExitCode::FAILURE)
+    }
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -440,7 +444,7 @@ impl Bench {
 
     fn environment(&self) -> Value {
         let mut env = system_info();
-        let version = Command::new(&self.rustomium)
+        let version = browser_command(&self.rustomium)
             .arg("--version")
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -491,7 +495,7 @@ impl Bench {
         out: &Path,
         extra: &[&str],
     ) -> Result<(proc::RunOutput, Value), String> {
-        let mut cmd = Command::new(&self.rustomium);
+        let mut cmd = browser_command(&self.rustomium);
         cmd.arg("--screenshot")
             .arg(out)
             .args([
@@ -657,7 +661,7 @@ impl Bench {
 
     fn rustomium_windowed(&self, url: &str) -> Result<Vec<f64>, String> {
         let spawned = Instant::now();
-        let mut child = Command::new(&self.rustomium)
+        let mut child = browser_command(&self.rustomium)
             .args(["--exit-after", "1500", url])
             .env("RUSTOMIUM_TRACE_STARTUP", "1")
             .stdin(Stdio::null())
@@ -1021,7 +1025,7 @@ impl Bench {
     }
 
     fn rustomium_memory(&self, urls: &[String]) -> Value {
-        let mut cmd = Command::new(&self.rustomium);
+        let mut cmd = browser_command(&self.rustomium);
         cmd.arg("--screenshot")
             .arg(self.dir.join("shots").join("mem.png"))
             .args(["--content-only", "--timeout", "30000", "--bench-hold"])
@@ -1553,14 +1557,33 @@ pub(crate) fn date_today() -> String {
 
 /// The release build of `name` (with the platform's executable suffix).
 pub(crate) fn release_exe(name: &str) -> PathBuf {
-    // `CARGO_TARGET_DIR` (relative to the workspace) if set.
-    let target = std::env::var_os("CARGO_TARGET_DIR")
+    target_dir().join("release").join(exe(name))
+}
+
+/// The target directory: `CARGO_TARGET_DIR` (relative to the workspace) if
+/// set, else `target`.
+fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .map_or_else(
             || workspace_root().join("target"),
             |t| workspace_root().join(t),
-        );
-    target.join("release").join(exe(name))
+        )
+}
+
+/// A rustOmium started by a harness (benches, browse, sitecompat,
+/// testbench) keeps its per-user files (default profile, logs, the GPU crash
+/// guard's `gpu-status.txt`) in `target/harness-data` instead of
+/// `%LOCALAPPDATA%\rustOmium`: a driver crash in a harness must not move the
+/// user's browser to D3D12 or the CPU. An inherited `RUSTOMIUM_DATA_DIR`
+/// wins.
+pub(crate) fn browser_command(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    const ENV: &str = "RUSTOMIUM_DATA_DIR";
+    let mut cmd = Command::new(exe);
+    if std::env::var_os(ENV).is_none_or(|v| v.is_empty()) {
+        cmd.env(ENV, target_dir().join("harness-data"));
+    }
+    cmd
 }
 
 /// Builds the release binaries (rustomium, oxjs; also xtask when running a

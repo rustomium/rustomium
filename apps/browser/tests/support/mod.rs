@@ -8,6 +8,18 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// The `rustomium` binary, keeping its per-user files (default profile,
+/// logs, the GPU crash guard's status, the codec probe) in the target
+/// directory instead of the user's `%LOCALAPPDATA%\rustOmium`.
+pub(crate) fn browser() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustomium"));
+    cmd.env(
+        "RUSTOMIUM_DATA_DIR",
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness-data"),
+    );
+    cmd
+}
+
 /// What a bounded run produced.
 pub(crate) struct Output {
     pub(crate) status: ExitStatus,
