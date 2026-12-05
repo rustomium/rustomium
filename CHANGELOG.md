@@ -58,6 +58,15 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- Benchmarks and tests no longer change the GPU status of the user's
+  browser: a start that crashed in the NVIDIA Vulkan driver during
+  `cargo xtask bench` had made the GPU crash guard move every later start
+  to the CPU. Browsers started by `cargo xtask` and by the integration
+  tests keep their profile, logs and `gpu-status.txt` under `target/`
+  (the new `RUSTOMIUM_DATA_DIR` replaces `%LOCALAPPDATA%\rustOmium`), and
+  the tests that create wgpu devices run one at a time. The crash guard
+  itself now moves Windows from Vulkan to D3D12 before the CPU, keeps a
+  status per build, and confirms a start after 5 frames and 3 seconds.
 - Pages that create and discard iframes no longer keep the discarded
   documents' script heaps: a frame whose scripts defined custom elements
   kept its whole realm (global object, prototypes, the frameworks' code and

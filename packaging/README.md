@@ -74,6 +74,15 @@ The Windows packages must run on a clean Windows 10 22H2 / 11 without anything i
   (the status names the version plus a build id from the executable's size and time) —
   or until a start with `RUSTOMIUM_GPU=gpu` succeeds. A single killed or crashed start
   changes nothing.
+- **Scratch data for harnesses**: `RUSTOMIUM_DATA_DIR=<dir>` replaces
+  `%LOCALAPPDATA%\rustOmium` (`$XDG_STATE_HOME/rustomium` and the default profile elsewhere):
+  the default profile (`<dir>\User Data\Default`), the logs, `gpu-status.txt` and the codec
+  probe go there. `cargo xtask` (bench, browse, sitecompat, testbench) starts the browser with
+  `target\harness-data` and the browser's integration tests with `target\tmp\harness-data`, so a
+  driver crash in a harness never moves the user's browser to D3D12 or the CPU. The tests that
+  create wgpu devices (`rustomium-gfx`, `rustomium-webgl-gpu`) run one at a time, across test
+  binaries too (a lock file in the temporary directory): the NVIDIA Vulkan driver crashes when
+  instances are created concurrently.
 
 ### Testing on a clean Windows (Windows Sandbox)
 
