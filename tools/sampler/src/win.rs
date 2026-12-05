@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddrModeFlat, CONTEXT, GetThreadContext, ReadProcessMemory, STACKFRAME64, SYMBOL_INFOW,
-    SYMOPT_DEFERRED_LOADS, SYMOPT_UNDNAME, StackWalk64, SymFromAddrW, SymFunctionTableAccess64,
+    SYMOPT_DEFERRED_LOADS, SYMOPT_UNDNAME, StackWalk64, IMAGEHLP_LINEW64, SYMOPT_LOAD_LINES, SymAddrIncludeInlineTrace, SymFromAddrW,
+    SymGetLineFromAddrW64, SymFromInlineContextW,
+    SymFunctionTableAccess64, SymQueryInlineTrace,
     SymGetModuleBase64, SymInitializeW, SymLoadModuleExW, SymSetOptions, SymSetSearchPathW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -42,6 +44,11 @@ struct Opts {
     duration: Option<Duration>,
     delay: Duration,
     tree: bool,
+    /// Also name the functions inlined at each address (dbghelp's inline
+    /// trace), innermost last in the folded stacks.
+    inline: bool,
+    /// Append the source line of the sampled instruction to leaf frames.
+    lines: bool,
     out: String,
     pid: Option<u32>,
     command: Vec<String>,
@@ -51,7 +58,7 @@ struct Opts {
     jit_map: Option<String>,
 }
 
-const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)";
+const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--inline] [--lines] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
@@ -59,6 +66,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         duration: None,
         delay: Duration::ZERO,
         tree: false,
+        inline: false,
+        lines: false,
         out: "profile".into(),
         pid: None,
         command: Vec::new(),
@@ -83,6 +92,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 o.delay = Duration::from_secs_f64(value()?.parse().map_err(|_| "bad --delay")?);
             }
             "--tree" => o.tree = true,
+            "--inline" => o.inline = true,
+            "--lines" => o.lines = true,
             "--thread" => o.threads.push(value()?),
             "--out" => o.out = value()?,
             "--jit-map" => o.jit_map = Some(value()?),
@@ -340,6 +351,91 @@ impl Proc {
         }
     }
 
+    /// The functions inlined at `addr`, innermost first (none: `addr` is
+    /// in the body of the function [`Proc::symbol`] names).
+    fn inlined(&self, addr: u64, cache: &mut HashMap<(u32, u64), Vec<String>>) -> Vec<String> {
+        if let Some(v) = cache.get(&(self.pid, addr)) {
+            return v.clone();
+        }
+        let mut v = Vec::new();
+        if self.module_of(addr).is_some() {
+            // SAFETY: a dbghelp session of this process.
+            let n = unsafe { SymAddrIncludeInlineTrace(self.handle, addr) };
+            let (mut context, mut index) = (0u32, 0u32);
+            // SAFETY: as above; out-parameters are locals.
+            let ok = n > 0
+                && unsafe {
+                    SymQueryInlineTrace(
+                        self.handle,
+                        addr,
+                        0,
+                        addr,
+                        addr,
+                        &mut context,
+                        &mut index,
+                    )
+                } != 0;
+            if ok {
+                for i in 0..n {
+                    #[repr(C, align(8))]
+                    struct Buf {
+                        info: SYMBOL_INFOW,
+                        rest: [u16; 2048],
+                    }
+                    // SAFETY: plain data; all-zero is valid.
+                    let mut buf: Buf = unsafe { std::mem::zeroed() };
+                    buf.info.SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
+                    buf.info.MaxNameLen = 2048;
+                    let mut disp = 0u64;
+                    // SAFETY: `buf` has room for MaxNameLen characters.
+                    let ok = unsafe {
+                        SymFromInlineContextW(
+                            self.handle,
+                            addr,
+                            context + i,
+                            &mut disp,
+                            &mut buf.info,
+                        )
+                    };
+                    if ok == 0 {
+                        break;
+                    }
+                    let len = (buf.info.NameLen as usize).min(2048);
+                    // SAFETY: Name is the start of `len` characters inside `buf`.
+                    let s = unsafe { std::slice::from_raw_parts(buf.info.Name.as_ptr(), len) };
+                    v.push(format!("{} [inlined]", String::from_utf16_lossy(s)));
+                }
+            }
+        }
+        cache.insert((self.pid, addr), v.clone());
+        v
+    }
+
+    /// `file:line` of `addr` (the file's name only).
+    fn line(&self, addr: u64) -> Option<String> {
+        self.module_of(addr)?;
+        // SAFETY: plain data; all-zero is valid.
+        let mut line: IMAGEHLP_LINEW64 = unsafe { std::mem::zeroed() };
+        line.SizeOfStruct = size_of::<IMAGEHLP_LINEW64>() as u32;
+        let mut disp = 0u32;
+        // SAFETY: a dbghelp session of this process; out-parameters are locals.
+        if unsafe { SymGetLineFromAddrW64(self.handle, addr, &mut disp, &mut line) } == 0
+            || line.FileName.is_null()
+        {
+            return None;
+        }
+        // SAFETY: a NUL-terminated string owned by dbghelp.
+        let name = unsafe {
+            let mut n = 0;
+            while *line.FileName.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(line.FileName, n))
+        };
+        let file = name.rsplit(['\\', '/']).next().unwrap_or(&name).to_owned();
+        Some(format!("{file}:{}", line.LineNumber))
+    }
+
     fn symbol(&self, addr: u64, cache: &mut HashMap<(u32, u64), String>) -> String {
         if let Some(s) = cache.get(&(self.pid, addr)) {
             return s.clone();
@@ -500,7 +596,7 @@ pub(crate) fn main() -> ExitCode {
         }
     };
     // SAFETY: process-wide dbghelp option word.
-    unsafe { SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS) };
+    unsafe { SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES) };
     let mut child: Option<Child> = None;
     let root = match opts.pid {
         Some(p) => p,
@@ -902,6 +998,7 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
     let mut total = 0u64;
     let mut blocked = 0u64;
     let mut cache = HashMap::new();
+    let mut inline_cache = HashMap::new();
     let mut selfs: HashMap<String, u64> = HashMap::new();
     let mut incl: HashMap<String, u64> = HashMap::new();
     let mut crates: HashMap<String, u64> = HashMap::new();
@@ -936,16 +1033,30 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
         let names: Vec<String> = addrs
             .iter()
             .enumerate()
-            .map(|(i, &a)| {
+            .flat_map(|(i, &a)| {
                 // Return addresses point after the call.
                 let a = if i == 0 { a } else { a - 1 };
                 let s = p.symbol(a, &mut cache);
                 if s == "[jit code]"
                     && let Some(m) = maps.get(pid)
                 {
-                    return m.name(a).unwrap_or(s);
+                    return vec![m.name(a).unwrap_or(s)];
                 }
-                s
+                let mut v = if opts.inline {
+                    // (Leaf first: the innermost inlined function first.)
+                    let mut v = p.inlined(a, &mut inline_cache);
+                    v.push(s);
+                    v
+                } else {
+                    vec![s]
+                };
+                if i == 0
+                    && opts.lines
+                    && let Some(l) = p.line(a)
+                {
+                    v[0] = format!("{} @{l}", v[0]);
+                }
+                v
             })
             .collect();
         let leaf = &names[0];
