@@ -141,3 +141,30 @@ fn documents_without_such_boxes_are_not_walked() {
     assert!(container_sizes(&tree).is_empty());
     assert_eq!(tree.stale_fragment_kinds(), None);
 }
+
+#[test]
+fn wheel_scroll_containers_are_the_wheel_scrollable_ones() {
+    // A hidden stage around everything (not wheel-scrollable, not
+    // measured), inside it a vertical scroller, a horizontal one and a
+    // vertical one too short to scroll.
+    let (dom, tree) = run(
+        "<div id=stage><div id=v><div class=big></div></div>\
+         <div id=h><div class=wide></div></div>\
+         <div id=short><div class=small></div></div></div>",
+        "body { margin: 0 } div { display: block }
+         #stage { overflow: hidden; height: 400px }
+         #v { overflow: auto; height: 50px } .big { height: 300px }
+         #h { overflow-x: scroll; overflow-y: hidden; height: 50px; width: 100px }
+         .wide { width: 500px; height: 10px }
+         #short { overflow-y: auto; height: 50px } .small { height: 60px }",
+    );
+    let all = scroll_containers(&tree);
+    assert_eq!(all.len(), 4);
+    let expected: Vec<_> = all
+        .into_iter()
+        .filter(rustomium_layout::ScrollContainer::wheel_scrolls_y)
+        .collect();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].node, node(&dom, "v"));
+    assert_eq!(rustomium_layout::wheel_scroll_containers(&tree), expected);
+}

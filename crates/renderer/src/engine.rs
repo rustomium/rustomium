@@ -2735,9 +2735,8 @@ fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)
 /// page, when they cannot move further). Horizontal-only scrollers
 /// (carousels) do not stop the page from scrolling.
 pub(crate) fn scroll_regions(tree: &FragmentTree) -> impl Iterator<Item = Rect> {
-    rustomium_layout::scroll_containers(tree)
+    rustomium_layout::wheel_scroll_containers(tree)
         .into_iter()
-        .filter(rustomium_layout::ScrollContainer::wheel_scrolls_y)
         .map(|c| c.scrollport)
 }
 

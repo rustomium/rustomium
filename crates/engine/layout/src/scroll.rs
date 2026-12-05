@@ -173,7 +173,20 @@ fn find(
 /// The scroll containers of `tree`, outermost first.
 pub fn scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    collect(&tree.root.children, Point::ZERO, &mut out, 0);
+    collect(&tree.root.children, Point::ZERO, &mut out, 0, false);
+    out
+}
+
+/// The scroll containers of `tree` the user can scroll vertically with
+/// the wheel ([`ScrollContainer::wheel_scrolls_y`]), outermost first.
+/// Same as filtering [`scroll_containers`], but the scrollable overflow
+/// (a walk over every descendant) is measured only for containers with
+/// `overflow-y: auto` / `scroll`: an `overflow: hidden` box around the
+/// whole page (a common stage for animations) is not walked every frame.
+pub fn wheel_scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
+    let mut out = Vec::new();
+    collect(&tree.root.children, Point::ZERO, &mut out, 0, true);
+    out.retain(ScrollContainer::wheel_scrolls_y);
     out
 }
 
@@ -182,6 +195,7 @@ fn collect(
     origin: Point,
     out: &mut Vec<ScrollContainer>,
     depth: usize,
+    wheel_y_only: bool,
 ) {
     if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::SCROLLS) {
         return;
@@ -193,16 +207,19 @@ fn collect(
             && let Some(node) = b.node
         {
             let user = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
-            out.push(ScrollContainer {
-                node,
-                scrollport: abs.deflate(b.border),
-                max: max_scroll(b),
-                offset: (b.scroll_offset.x, b.scroll_offset.y),
-                user: (user(b.style.overflow_x), user(b.style.overflow_y)),
-            });
+            let user = (user(b.style.overflow_x), user(b.style.overflow_y));
+            if !wheel_y_only || user.1 {
+                out.push(ScrollContainer {
+                    node,
+                    scrollport: abs.deflate(b.border),
+                    max: max_scroll(b),
+                    offset: (b.scroll_offset.x, b.scroll_offset.y),
+                    user,
+                });
+            }
         }
         if let Some(list) = c.child_list() {
-            collect(list, abs.origin(), out, depth + 1);
+            collect(list, abs.origin(), out, depth + 1, wheel_y_only);
         }
     }
 }

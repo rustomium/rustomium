@@ -102,6 +102,7 @@ pub use observe::{ObservedAncestor, ObservedBox, accumulate_transform, map_rect}
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, max_scroll, scroll_containers,
+    wheel_scroll_containers,
 };
 pub use sticky::{StickyPass, StickyState, StickyView, apply_sticky_offsets};
 
