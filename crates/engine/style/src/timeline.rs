@@ -428,8 +428,11 @@ const ALL_DIFFS: usize = 32;
 #[derive(Default, Clone)]
 struct AllDiffs {
     /// Most recent last.
-    entries: Vec<(Arc<ComputedValues>, Arc<ComputedValues>, Arc<[LonghandId]>)>,
+    entries: Vec<AllDiff>,
 }
+
+/// A pair of styles and the transitionable properties that differ.
+type AllDiff = (Arc<ComputedValues>, Arc<ComputedValues>, Arc<[LonghandId]>);
 
 impl std::fmt::Debug for AllDiffs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
