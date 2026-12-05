@@ -799,14 +799,64 @@ fn weak_references_to_removed_nodes_are_cleared() {
     }
 }
 
+/// The host side of images and file choosers: images load until the test
+/// says they are done, the page has user activation, and chooser requests
+/// are recorded for the test to answer.
+#[derive(Debug, Default)]
+struct LoadingHost {
+    loaded: std::cell::RefCell<Vec<rustomium_dom::NodeId>>,
+    choosers: std::cell::RefCell<Vec<u64>>,
+}
+
+impl rustomium_script::ViewHost for LoadingHost {
+    fn image_loading(&self, node: rustomium_dom::NodeId) -> bool {
+        self.loaded.try_borrow().map_or(true, |l| !l.contains(&node))
+    }
+    fn consume_user_activation(&self) -> bool {
+        true
+    }
+    fn browser_request(&self, id: u64, request: rustomium_bindings::browser::BrowserRequest) -> bool {
+        assert!(matches!(
+            request,
+            rustomium_bindings::browser::BrowserRequest::ChooseFiles { .. }
+        ));
+        self.choosers.borrow_mut().push(id);
+        true
+    }
+}
+
+fn page_with_host(host: &std::rc::Rc<LoadingHost>) -> Page {
+    let view: std::rc::Rc<dyn rustomium_script::ViewHost> = host.clone();
+    let mut p = Page::new(PageOptions {
+        url: "http://test/page.html".into(),
+        view: Some(view),
+        ..PageOptions::default()
+    });
+    p.set_step_limit(Some(200_000_000));
+    p.set_dom_gc_verify(false);
+    p
+}
+
+/// Runs `script` with the collector in stress mode: a collection at every
+/// safepoint, every fourth one full. Collections inside a script are not
+/// quiescent: they free no node, but drop the wrappers nothing reaches.
+fn eval_stressed(p: &mut Page, script: &str) {
+    p.with_vm(|vm| vm.set_gc_stress(true));
+    let r = p.eval(script);
+    p.with_vm(|vm| vm.set_gc_stress(false));
+    r.unwrap();
+}
+
 #[test]
 fn elements_awaiting_host_events_keep_their_listeners() {
     // `new Image()` with a listener and a source: the host finds it in the
     // arena between tasks and fires `load` later. A file input made for one
     // `click()`: the host fires `change` when the chooser answers. Until
     // then nothing in the script refers to the elements, and the engine's
-    // own minor collections run in between.
-    let mut p = page();
+    // collections run in between: minor ones, and full ones (which used to
+    // depend on how much else the heap held), all inside a script.
+    let host = std::rc::Rc::new(LoadingHost::default());
+    let mut p = page_with_host(&host);
     p.load("<p>images</p>", 0.0);
     p.eval(
         "(function () {
@@ -815,31 +865,58 @@ fn elements_awaiting_host_events_keep_their_listeners() {
              image.serial = i;
              image.addEventListener('load', function () {
                console.log('loaded', this.serial, this.getAttribute('src'));
+               if (typeof churn === 'function') churn();
              }, { once: true });
              image.src = 'squares_' + i + '.jpg';
            }
            var input = document.createElement('input');
            input.type = 'file';
            input.onchange = function () { console.log('changed', this.type); };
-         })();
-         // Enough garbage for several minor collections.
-         var junk;
-         for (var k = 0; k < 300000; k++) junk = { k: k, list: [k] };",
+           input.click();
+         })();",
     )
     .unwrap();
-    assert!(p.gc_counts().minor > 0);
+    let full = p.gc_counts().full;
+    eval_stressed(
+        &mut p,
+        "var junk;
+         for (var k = 0; k < 40; k++) junk = { k: k, list: [k] };",
+    );
+    assert!(p.gc_counts().full > full + 2, "full collections inside the script");
     p.collect_dom_garbage();
+    p.collect_garbage();
     let images: Vec<_> = p.with_dom(|d, _| {
         d.all_nodes()
             .filter(|&n| d.is_html_element(n, "img"))
             .collect()
     });
     assert_eq!(images.len(), 3);
-    for n in images {
-        p.dispatch_simple_event(n, "load", false);
-    }
-    let input = p.with_dom(|d, _| d.all_nodes().find(|&n| d.is_html_element(n, "input")));
-    p.dispatch_simple_event(input.expect("the file input"), "change", true);
+    // As the renderer does: one resource answers all three, the host stops
+    // reporting them as loading, then fires their events; the listener of
+    // the first one collects (stress again) while the others wait.
+    host.loaded.borrow_mut().extend(images.iter().copied());
+    p.eval(
+        "function churn() {
+           for (var k = 0; k < 40; k++) junk = { k: k, list: [k] };
+         }",
+    )
+    .unwrap();
+    p.with_vm(|vm| vm.set_gc_stress(true));
+    let events: Vec<_> = images.iter().map(|&n| (n, "load")).collect();
+    p.dispatch_simple_events(&events, false);
+    p.with_vm(|vm| vm.set_gc_stress(false));
+    let chooser = host.choosers.borrow().clone();
+    assert_eq!(chooser.len(), 1, "one chooser request");
+    p.deliver_browser_reply(
+        chooser[0],
+        rustomium_bindings::browser::BrowserReply::Files(vec![rustomium_dom::forms::SelectedFile {
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            last_modified_ms: 0,
+            relative_path: String::new(),
+            data: std::sync::Arc::from(&b"a"[..]),
+        }]),
+    );
     assert_eq!(
         log(&mut p),
         [

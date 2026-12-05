@@ -1689,6 +1689,31 @@ impl Page {
         });
     }
 
+    /// [`Page::dispatch_simple_event`] for several elements in turn (the
+    /// `load` events of the images one resource answered). The elements
+    /// still waiting for their event are pinned meanwhile: the host
+    /// usually stops reporting them as loading
+    /// ([`ViewHost::image_loading`]) before the first event fires, and a
+    /// collection inside an earlier listener or microtask would otherwise
+    /// drop the wrapper (and the listeners) of an element nothing else
+    /// refers to, such as a `new Image()`.
+    pub fn dispatch_simple_events(&mut self, events: &[(NodeId, &str)], bubbles: bool) {
+        let pinned = self.env.state.borrow().pinned.len();
+        self.env
+            .state
+            .borrow_mut()
+            .pinned
+            .extend(events.iter().map(|&(n, _)| n));
+        for &(node, ty) in events {
+            self.dispatch_simple_event(node, ty, bubbles);
+            // This element's event is out; it no longer needs the pin.
+            let mut st = self.env.state.borrow_mut();
+            if let Some(i) = st.pinned[pinned..].iter().position(|&n| n == node) {
+                st.pinned.remove(pinned + i);
+            }
+        }
+    }
+
     /// Runs `f` with the VM (advanced embedders, test harnesses).
     pub fn with_vm<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> R {
         let vm = self.rt.vm_mut();

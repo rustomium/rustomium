@@ -1941,12 +1941,17 @@ impl Document {
             return;
         }
         self.with_page(|p| {
-            for (node, ty) in events {
-                // (A `<video>`'s poster fires nothing.)
-                if p.with_dom(|dom, _| dom.contains(node) && !dom.is_html_element(node, "video")) {
-                    p.dispatch_simple_event(node, ty, false);
-                }
-            }
+            // (A `<video>`'s poster fires nothing.)
+            let events: Vec<(NodeId, &str)> = p.with_dom(|dom, _| {
+                events
+                    .into_iter()
+                    .filter(|&(node, _)| dom.contains(node) && !dom.is_html_element(node, "video"))
+                    .collect()
+            });
+            // The images are no longer loading for the collector
+            // (`image_loading`): the later ones stay pinned while the
+            // listeners of the earlier ones run.
+            p.dispatch_simple_events(&events, false);
         });
     }
 
