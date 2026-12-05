@@ -452,6 +452,31 @@ fn named_loads_follow_sites_whose_shapes_change() {
 }
 
 #[test]
+fn churned_shapes_recompile_a_bounded_number_of_times() {
+    // A constructor created again on every run gives its objects new
+    // shapes each time; `f` reads and writes eight sites of them and two
+    // of a literal whose shape never changes. A failed site turns off the
+    // field operations of the sites that saw its shapes (design-jsir.md
+    // §14.16), not one recompilation per site (which ran into
+    // `MAX_RECOMPILES` and left the function unoptimized) and not every
+    // named load of the code.
+    let src = "function run(k) { function P(a) { this.a = a; this.b = a + 1; this.c = a + 2; this.d = 3; } \
+           function f(ps, q) { var s = 0; for (var i = 0; i < ps.length; i++) { var p = ps[i]; \
+             s += p.a + p.b * p.c - p.d + q.u; p.d = p.a + p.b + p.c + p.d; s += p.a * 2 + p.b + p.c + p.d + q.v; } return s; } \
+           var ps = []; for (var i = 0; i < 8; i++) ps.push(new P(i + k)); return f(ps, {u: 1, v: 2}); } \
+         var out = []; for (var r = 0; r < 40; r++) out.push(run(r)); out.join()";
+    let (r, _) = check_jsir(src);
+    assert!(r.starts_with("string "), "{r}");
+    let (mut vm, jit) = vm(3, 20);
+    let before = jit.opt_stats().1;
+    assert_eq!(eval(&mut vm, src), r);
+    let deopts = jit.opt_stats().1 - before;
+    if crate::ir::deopt_mode().is_none() {
+        assert!(deopts <= 3, "{deopts} deopts");
+    }
+}
+
+#[test]
 fn loop_invariant_registers_stay_in_their_slots() {
     // A register the loop does not write is stored once on the way into
     // the loop (home-slot store elision), not before each bridge or dense

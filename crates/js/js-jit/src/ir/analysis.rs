@@ -839,6 +839,13 @@ pub(crate) fn in_loop(code: &Source) -> Vec<bool> {
     l
 }
 
+/// Whether a failed named site turns off the field operations of the
+/// sites that saw its shapes (`OXJS_IR_NAMED_GROUPS=0`: only its own).
+fn named_groups() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_NAMED_GROUPS").map_or(true, |v| v.trim() != "0"))
+}
+
 /// Analyses `code`; `failed`: deopt reasons recorded so far.
 pub(crate) fn analyze(
     code: &Source,
@@ -1068,11 +1075,16 @@ pub(crate) fn analyze(
     // Deopts by kind of speculation: a kind that failed at two places of
     // the code is turned off for the whole code (neighbouring instructions
     // usually fail the same way, one recompilation at a time otherwise).
+    // Not for named property accesses (design-jsir.md §14.16): a site
+    // whose field operation failed reads the site at run time instead
+    // (`LoadNamedSiteOrHole`, the bridge for stores), and so does every
+    // site that saw one of its shapes (below); the other sites keep their
+    // field operations.
     let mut kinds = [0u32; 4];
     for (pc, &f) in failed_pc.iter().enumerate() {
         if f {
             let k = match insns[pc] {
-                Insn::GetNamed { .. } => 0,
+                Insn::GetNamed { .. } | Insn::SetNamed { .. } => 0,
                 Insn::Star(_) | Insn::Mov { .. } => 1,
                 Insn::GetKeyed { .. } | Insn::SetKeyed { .. } => 2,
                 _ => 3,
@@ -1080,7 +1092,31 @@ pub(crate) fn analyze(
             kinds[k] += 1;
         }
     }
-    let no_named = kinds[0] >= 2;
+    if kinds[0] > 0 && named_groups() {
+        // The receiver shapes of the failed named sites (the sites hold
+        // the shapes seen since the deopt): objects of those shapes are
+        // churning (constructors created again, prototypes replaced), so
+        // the other sites that saw them would fail next, one
+        // recompilation each.
+        let mut bad: Vec<u32> = Vec::new();
+        for (pc, insn) in insns.iter().enumerate() {
+            if let Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. } = *insn
+                && failed_pc[pc]
+            {
+                bad.extend(code.site_shapes(ic));
+            }
+        }
+        if !bad.is_empty() {
+            for (pc, insn) in insns.iter().enumerate() {
+                if let Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. } = *insn
+                    && !failed_pc[pc]
+                    && code.site_shapes(ic).iter().any(|s| bad.contains(s))
+                {
+                    failed_pc[pc] = true;
+                }
+            }
+        }
+    }
     let no_star = kinds[1] >= 2;
     let no_typed = kinds[2] >= 2;
     let no_operands = kinds[3] >= 2;
@@ -1148,7 +1184,6 @@ pub(crate) fn analyze(
         .map(|pc| match (insns[pc], insns.get(pc + 1)) {
             (Insn::GetNamed { ic, .. }, Some(&Insn::Star(r))) => {
                 !conservative
-                    && !no_named
                     && inline
                     && !failed_pc[pc]
                     && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
@@ -1167,7 +1202,6 @@ pub(crate) fn analyze(
         .map(|pc| match insns[pc] {
             Insn::GetNamed { ic, .. } => {
                 !conservative
-                    && !no_named
                     && inline
                     && !failed_pc[pc]
                     && !named_num[pc]

@@ -252,6 +252,18 @@ impl Source {
         v
     }
 
+    /// The receiver shapes site `i` held when the code was submitted (its
+    /// head's, and its polymorphic entries' for an own data property).
+    pub(crate) fn site_shapes(&self, i: u32) -> Vec<u32> {
+        use oxide_js_vm::ic::{head_kind, head_shape, kind};
+        let head = self.ic_head(i);
+        match head_kind(head) {
+            kind::OWN_DATA => self.own_data_cases(i).into_iter().map(|c| c.0).collect(),
+            kind::PROTO_DATA | kind::MISSING | kind::ADD => vec![head_shape(head)],
+            _ => Vec::new(),
+        }
+    }
+
     /// The address of inline-cache site `i`.
     pub(crate) fn ic_addr(&self, i: u32) -> Option<i64> {
         let i = i as usize;
