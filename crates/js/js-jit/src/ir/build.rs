@@ -78,6 +78,9 @@ struct Builder<'a> {
     g: Graph,
     /// The block starting at each pc (and at the end), if reachable.
     block_at: Vec<Option<BlockId>>,
+    /// The preheader of the loop whose header is at each pc (see
+    /// [`super::graph::Loop`]): forward edges and the entry go there.
+    pre_at: Vec<Option<BlockId>>,
     /// Blocks with parameters: entry points and blocks with several
     /// predecessors (their environment is rebuilt from the parameters).
     joins: Vec<bool>,
@@ -152,6 +155,15 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
             }
         }
     }
+    // Loop headers: targets of back-edges.
+    let mut is_loop = vec![false; n + 1];
+    for pc in (0..n).filter(|&pc| reach[pc]) {
+        if let Some(t) = crate::codegen::target(&insns[pc])
+            && t as usize <= pc
+        {
+            is_loop[t as usize] = true;
+        }
+    }
     let mut preds = vec![0u32; n + 1];
     for pc in (0..n).filter(|&pc| reach[pc]) {
         for s in succs(pc) {
@@ -168,6 +180,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
             ..Graph::default()
         },
         block_at: vec![None; n + 1],
+        pre_at: vec![None; n + 1],
         joins: vec![false; n + 1],
         param_regs: vec![Vec::new(); n + 1],
         incoming: vec![None; n + 1],
@@ -208,10 +221,20 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
                 let rep = b.reg_rep(r);
                 b.g.add_param(blk, rep, rep_type(rep));
             }
+            if is_loop[pc] {
+                let pre = b.g.add_block(BlockKind::Normal, pc as u32);
+                for &r in &regs {
+                    let rep = b.reg_rep(r);
+                    b.g.add_param(pre, rep, rep_type(rep));
+                }
+                b.pre_at[pc] = Some(pre);
+            }
             b.param_regs[pc] = regs;
         }
     }
-    let first = b.block_at[0].ok_or("pc 0 unreachable")?;
+    let first = b.pre_at[0]
+        .or(b.block_at[0])
+        .ok_or("pc 0 unreachable")?;
     // Registers live at pc 0 (read before written: `undefined`) are the
     // entry's arguments, loaded from the frame (unboxed ones are never
     // defined there).
@@ -274,7 +297,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         if !plan.entry[pc] {
             continue;
         }
-        let Some(target) = b.block_at[pc] else {
+        let Some(target) = b.pre_at[pc].or(b.block_at[pc]) else {
             continue;
         };
         let blk = b.g.add_block(BlockKind::PcEntry(pc as u32), pc as u32);
@@ -323,6 +346,31 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         b.terminate(Term::Jump(Edge { to: target, args }));
         b.g.entries.push((pc as u32, blk));
     }
+    // ------------------------------------------------------ preheaders
+    for pc in 0..n {
+        let (Some(pre), Some(header)) = (b.pre_at[pc], b.block_at[pc]) else {
+            continue;
+        };
+        let params = b.g.block(pre).params.clone();
+        let regs = b.param_regs[pc].clone();
+        let state_regs = b
+            .plan
+            .exit_regs(pc)
+            .into_iter()
+            .filter_map(|r| regs.iter().position(|&x| x == r).map(|k| (r, params[k])))
+            .collect();
+        b.g.block_mut(pre).term = Term::Jump(Edge {
+            to: header,
+            args: params,
+        });
+        b.g.loops.push(super::graph::Loop {
+            pc: pc as u32,
+            header,
+            pre,
+            state_regs,
+        });
+    }
+    b.g.no_hoist = plan.no_hoist.clone();
     Ok(b.g)
 }
 
@@ -557,7 +605,7 @@ impl Builder<'_> {
     /// it is live; a join takes the unboxed registers as arguments; a
     /// back-edge goes through a block with the budget check.
     fn edge(&mut self, t: usize) -> Result<Edge, Refusal> {
-        let to = self.block_at[t].ok_or_else(|| format!("edge to unreachable {t}"))?;
+        let mut to = self.block_at[t].ok_or_else(|| format!("edge to unreachable {t}"))?;
         if !self.joins[t] {
             if self.incoming[t].is_some() {
                 return Err(format!("second edge into {t}"));
@@ -583,6 +631,10 @@ impl Builder<'_> {
             })
             .collect();
         if t > self.pc {
+            // Forward edges into a loop go through its preheader.
+            if let Some(p) = self.pre_at[t] {
+                to = p;
+            }
             return Ok(Edge { to, args });
         }
         // A back-edge: the safepoint check in a block of its own (it

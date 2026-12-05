@@ -23,13 +23,13 @@ use super::types::Rep;
 
 /// A set of blocks (one bit each).
 #[derive(Clone, PartialEq, Eq)]
-struct Bits(Vec<u64>);
+pub(crate) struct Bits(Vec<u64>);
 
 impl Bits {
     fn new(n: usize, full: bool) -> Bits {
         Bits(vec![if full { u64::MAX } else { 0 }; n.div_ceil(64)])
     }
-    fn has(&self, i: usize) -> bool {
+    pub(crate) fn has(&self, i: usize) -> bool {
         self.0[i / 64] & (1 << (i % 64)) != 0
     }
     fn set(&mut self, i: usize) {
@@ -44,7 +44,7 @@ impl Bits {
 
 /// Dominator sets of the blocks (entries are dominated only by
 /// themselves; blocks not reached from an entry by nothing).
-fn dominators(g: &Graph) -> Vec<Bits> {
+pub(crate) fn dominators(g: &Graph) -> Vec<Bits> {
     let n = g.blocks.len();
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for b in 0..n {

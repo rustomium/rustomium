@@ -60,7 +60,8 @@ fn int32_overflow_and_negative_zero_deopt() {
          out.push(f(1e5, 1e5), f(0, -1), 1 / f(0, -1), f(-7, 0)); out.join()",
     );
     assert!(r.contains("100000000000000000000,0,-Infinity"), "{r}");
-    assert!(deopts > 0, "no deopt");
+    // Forced exits (`OXJS_IR_DEOPT`) record no deopt.
+    assert!(deopts > 0 || crate::ir::deopt_mode().is_some(), "no deopt");
 }
 
 #[test]
@@ -203,7 +204,10 @@ fn inlined_calls_bail_out_through_their_frame() {
     // calls are inlined.
     let (mut vm, jit) = vm(3, 20);
     assert_eq!(eval(&mut vm, src), r);
-    assert!(jit.opt_stats().1 > 0, "no bail-out");
+    assert!(
+        jit.opt_stats().1 > 0 || crate::ir::deopt_mode().is_some(),
+        "no bail-out"
+    );
 }
 
 #[test]
@@ -244,5 +248,26 @@ fn redundant_parameters_around_loops() {
          function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { if (i & 1) s += o.v; else s -= o.w; s += o.v * o.w; } return s; } \
          var o = new P(), out = []; for (var k = 0; k < 30; k++) out.push(f(o, k)); \
          var o2 = new P(); o2.extra = 1; out.push(f(o2, 5), f({w: 2, v: 3}, 4)); out.join()",
+    );
+}
+
+#[test]
+fn shape_checks_hoisted_out_of_loops() {
+    // Invariant objects read in loops without calls: their checks move to
+    // the preheader. `g` reads `q` only on a branch the loop rarely takes:
+    // the hoisted check fails for an object of another shape that the
+    // branch never reads (a deopt, then no hoisting there). `h` changes a
+    // shape in the loop (nothing is hoisted). `k` nests loops (entries
+    // into the inner loop bypass the outer preheader).
+    check_jsir(
+        "function P(x, y) { this.x = x; this.y = y; } \
+         function f(p, n) { var s = 0; for (var i = 0; i < n; i++) s += p.x * i + p.y; return s; } \
+         function g(p, q, n) { var s = 0; for (var i = 0; i < n; i++) { s += p.x; if (i == 1000) s += q.y; } return s; } \
+         function h(p, n) { var s = 0; for (var i = 0; i < n; i++) { s += p.x; if (i == 3) p.z = i; } return s; } \
+         function k(p, n) { var s = 0; for (var i = 0; i < n; i++) { for (var j = 0; j < n; j++) s += p.x * j; s += p.y; } return s; } \
+         var out = [], p = new P(2, 3); \
+         for (var r = 0; r < 30; r++) out.push(f(p, 20), g(p, p, 20), h(new P(1, 1), 6), k(p, 5)); \
+         out.push(f({y: 1, x: 2}, 5), g(p, {a: 1, y: 2}, 10), g(p, {a: 1, y: 2}, 1001), h({x: 4}, 5), k(new P(1.5, 'a'), 3)); \
+         out.join()",
     );
 }

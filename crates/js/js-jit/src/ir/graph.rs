@@ -523,6 +523,27 @@ pub(crate) struct Graph {
     /// Shape sets of [`Op::CheckShape`] and [`Op::LoadFieldPoly`]: 1-4
     /// `(shape, slot word)` pairs, distinct shapes.
     pub(crate) shape_sets: Vec<Vec<(u32, u64)>>,
+    /// The loops, by header.
+    pub(crate) loops: Vec<Loop>,
+    /// Bytecode instructions whose checks are not hoisted (a hoisted one
+    /// failed before: `REASON_HOISTED`).
+    pub(crate) no_hoist: Vec<bool>,
+}
+
+/// A loop of the bytecode (a header with back-edges into it).
+#[derive(Debug, Clone)]
+pub(crate) struct Loop {
+    /// The header's pc.
+    pub(crate) pc: u32,
+    /// The header block: its predecessors are the preheader and the
+    /// back-edge blocks.
+    pub(crate) header: BlockId,
+    /// The preheader: the join of the forward edges into the loop and of
+    /// its entry block; jumps to the header.
+    pub(crate) pre: BlockId,
+    /// The values a deopt at the end of the preheader writes back (`Before`
+    /// the header): its unboxed registers.
+    pub(crate) state_regs: Vec<(u32, ValueId)>,
 }
 
 impl Graph {
@@ -698,6 +719,11 @@ impl Graph {
                 for a in e.args.iter_mut() {
                     *a = f(*a);
                 }
+            }
+        }
+        for l in self.loops.iter_mut() {
+            for (_, v) in l.state_regs.iter_mut() {
+                *v = f(*v);
             }
         }
         for s in self.states.iter_mut() {

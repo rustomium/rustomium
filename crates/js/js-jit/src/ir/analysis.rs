@@ -554,6 +554,10 @@ pub(crate) const REASON_ENTRY: u32 = 1 << 24;
 /// Deopt reason of a bail-out of the call at the pc (in the low bits)
 /// that optimized code ran inline (see `crate::inline`).
 pub(crate) const REASON_INLINE: u32 = 1 << 25;
+/// Deopt reason of a check that `ir::passes::licm` hoisted out of a loop,
+/// for the instruction at the pc (in the low bits): the next compilation
+/// hoists none of its checks.
+pub(crate) const REASON_HOISTED: u32 = 1 << 26;
 
 /// What the optimizing tier knows about a code block.
 #[derive(Debug)]
@@ -580,6 +584,8 @@ pub(crate) struct Plan {
     /// Registers whose entry check failed before (`REASON_ENTRY`): not
     /// speculated at entries again.
     pub(crate) entry_failed: Vec<bool>,
+    /// Instructions whose hoisted checks failed (see [`REASON_HOISTED`]).
+    pub(crate) no_hoist: Vec<bool>,
     /// Unboxed registers read by each instruction (to flush before a
     /// generic instruction).
     pub(crate) reads: Vec<Vec<u32>>,
@@ -846,8 +852,15 @@ pub(crate) fn analyze(
     let insns = &code.insns;
     let mut failed_pc = vec![false; n];
     let mut force_boxed = vec![false; nr];
+    let mut no_hoist = vec![false; n];
     for &f in failed {
         if f & REASON_INLINE != 0 {
+            continue;
+        }
+        if f & REASON_HOISTED != 0 {
+            if let Some(b) = no_hoist.get_mut((f & 0xff_ffff) as usize) {
+                *b = true;
+            }
             continue;
         }
         if f & REASON_ENTRY != 0 {
@@ -1363,6 +1376,7 @@ pub(crate) fn analyze(
         entry_loads,
         mustdef,
         live,
+        no_hoist,
         entry_failed: (0..nr as u32)
             .map(|r| {
                 failed

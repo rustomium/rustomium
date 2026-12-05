@@ -27,9 +27,10 @@
 //!
 //! At a join the shape sets of the values known on every incoming edge are
 //! united (dropped above four shapes); a block parameter gets the union of
-//! its arguments' sets; available fields are intersected. A block with an
-//! incoming back-edge (a loop header) or that is an entry starts with no
-//! facts.
+//! its arguments' sets; available fields are intersected. An entry starts
+//! with no facts; a loop header with the shape sets its preheader has for
+//! values defined outside the loop, if nothing in the loop may change a
+//! shape ([`super::licm::changes_shapes`]), else with none.
 
 use std::collections::HashMap;
 
@@ -76,6 +77,12 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     for &(_, b) in &g.entries {
         is_entry[b.index()] = true;
     }
+    let bodies = super::licm::bodies(g);
+    let kills: Vec<bool> = bodies.iter().map(|b| super::licm::changes_shapes(g, b)).collect();
+    let mut header_of: Vec<Option<usize>> = vec![None; n];
+    for (li, l) in g.loops.iter().enumerate() {
+        header_of[l.header.index()] = Some(li);
+    }
     let mut out: Vec<Option<Facts>> = vec![None; n];
     let mut subst: Vec<Option<ValueId>> = vec![None; g.insts.len()];
     let resolve = |s: &[Option<ValueId>], mut v: ValueId| {
@@ -89,7 +96,26 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         let bi = b.index();
         // ----------------------------------------------------- meet
         let back = preds[bi].iter().any(|&(p, _)| rank[p.index()] >= rank[bi]);
-        let mut f = if is_entry[bi] || back || preds[bi].is_empty() {
+        let mut f = if let Some(li) = header_of[bi].filter(|_| back && !is_entry[bi]) {
+            // A loop header: the preheader's shape facts about values
+            // defined outside the loop, if the loop changes no shape.
+            let l = &g.loops[li];
+            let forward_only_pre = preds[bi]
+                .iter()
+                .all(|&(p, _)| p == l.pre || rank[p.index()] >= rank[bi]);
+            let mut f = Facts::default();
+            if forward_only_pre
+                && !kills[li]
+                && let Some(o) = out[l.pre.index()].as_ref()
+            {
+                for (&v, s) in &o.shapes {
+                    if !bodies[li][g.inst(v).block.index()] {
+                        f.shapes.insert(v, s.clone());
+                    }
+                }
+            }
+            f
+        } else if is_entry[bi] || back || preds[bi].is_empty() {
             Facts::default()
         } else {
             let ins: Vec<(&Facts, BlockId, usize)> = preds[bi]
