@@ -80,6 +80,40 @@ fn performance_time_origin_is_unix_time_of_the_browsing_context() {
     );
 }
 
+/// A frame's `requestAnimationFrame` callbacks get the frame's start time
+/// on the frame's own clock (its time origin is when it was created), as
+/// its `performance.now()` does: the top document's time stamp minus the
+/// frame's origin.
+#[test]
+fn animation_frame_time_stamps_are_relative_to_each_document() {
+    let mut p = page("https://a.test/", &[], &[]);
+    p.load(
+        r#"<!doctype html>
+        <script>
+          setTimeout(() => {
+            const f = document.createElement('iframe');
+            f.srcdoc = `<script>
+              requestAnimationFrame(t => parent.console.log('frame', t <= performance.now(),
+                Math.abs(performance.now() - t - parent.behind) < 5, performance.timeOrigin > parent.performance.timeOrigin + 200));
+            <\/script>`;
+            document.body.appendChild(f);
+          }, 300);
+          requestAnimationFrame(function wait(t) {
+            if (!frames[0] || !frames[0].document.scripts.length) { requestAnimationFrame(wait); return; }
+            // How far the clock is past the frame's start (both documents
+            // see the same).
+            window.behind = performance.now() - t;
+            console.log('top', t <= performance.now(), t > 300);
+          });
+        </script>"#,
+        1000.0,
+    );
+    let now = p.time();
+    p.run_animation_frame(now + 16.0);
+    p.run_animation_frame(now + 32.0);
+    assert_eq!(log(&mut p), ["top true true", "frame true true true"]);
+}
+
 #[test]
 fn srcdoc_scripts_run_in_the_frame_realm_and_post_messages() {
     let mut p = page("https://a.test/", &[], &[]);

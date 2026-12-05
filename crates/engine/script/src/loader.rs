@@ -1924,7 +1924,19 @@ pub(crate) fn run_animation_frame(vm: &mut Vm, s: &Rc<Shared>, now: f64) -> JsRe
         vm.root(cb);
     }
     for (_, cb) in callbacks {
-        if let Err(e) = vm.call(&cb, Value::Undefined, &[Value::Number(now)]) {
+        // The frame's start time, the same for every callback, relative to
+        // the time origin of the callback's document (a nested document's
+        // `performance.now()` counts from its creation; `now` is on the
+        // top-level document's clock).
+        let origin = match &cb {
+            Value::Object(f) => vm
+                .get_function_realm(*f)
+                .ok()
+                .and_then(|realm| s.env.state.borrow().time_origins.get(&realm).copied())
+                .unwrap_or(0.0),
+            _ => 0.0,
+        };
+        if let Err(e) = vm.call(&cb, Value::Undefined, &[Value::Number(now - origin)]) {
             events::report_exception(vm, e)?;
         }
     }
