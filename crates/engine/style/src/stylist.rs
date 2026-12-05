@@ -2386,6 +2386,17 @@ impl Stylist {
         }
     }
 
+    /// The parsed block of the presentational hints `css` (kept by their
+    /// text; a hit neither copies the text nor parses it).
+    fn hint_block(&mut self, css: String) -> Arc<DeclarationBlock> {
+        if let Some(b) = self.hint_cache.get(css.as_str()) {
+            return b.clone();
+        }
+        let b = Arc::new(DeclarationBlock::parse_style_attribute(&css));
+        self.hint_cache.insert(css, b.clone());
+        b
+    }
+
     /// Resolves styles for the whole document.
     pub fn resolve_with(
         &mut self,
@@ -7268,13 +7279,7 @@ impl<'a> Resolver<'a, '_> {
             if css.is_empty() {
                 return None;
             }
-            return Some(
-                self.stylist
-                    .hint_cache
-                    .entry(css.clone())
-                    .or_insert_with(|| Arc::new(DeclarationBlock::parse_style_attribute(&css)))
-                    .clone(),
-            );
+            return Some(self.stylist.hint_block(css));
         }
         if e.namespace != Some(Namespace::Html)
             || (e.attributes.is_empty()
@@ -7487,12 +7492,6 @@ impl<'a> Resolver<'a, '_> {
         if css.is_empty() {
             return None;
         }
-        Some(
-            self.stylist
-                .hint_cache
-                .entry(css.clone())
-                .or_insert_with(|| Arc::new(DeclarationBlock::parse_style_attribute(&css)))
-                .clone(),
-        )
+        Some(self.stylist.hint_block(css))
     }
 }
