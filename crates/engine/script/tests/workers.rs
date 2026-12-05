@@ -62,6 +62,25 @@ fn dedicated_worker_echoes_messages() {
     assert!(out.contains(&"got 42".to_owned()), "{}", lines(&out));
 }
 
+/// A worker's `performance.timeOrigin` is the Unix time of its creation:
+/// not before its owner's, and `timeOrigin + now()` is about `Date.now()`.
+#[test]
+fn worker_performance_time_origin_is_unix_time() {
+    let (mut page, _env) = page_with(&[(
+        "t.js",
+        "postMessage([performance.timeOrigin, Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 2000]);",
+    )]);
+    let out = run(
+        &mut page,
+        "<script>const t0 = performance.timeOrigin; const w = new Worker('t.js'); w.onmessage = (e) => { const [t, near] = e.data; console.log(String([t0 > 1.6e12, t >= t0, t - t0 < 20000, near])); console.log('DONE'); };</script>",
+    );
+    assert!(
+        out.contains(&"true,true,true,true".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
 #[test]
 fn worker_global_scope_has_no_dom() {
     let (mut page, _env) = page_with(&[(

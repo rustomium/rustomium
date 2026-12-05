@@ -912,6 +912,14 @@ impl Page {
             // stays monotonic by itself, see `events::now`).
             st.now = now;
             st.now_set_at = Some(std::time::Instant::now());
+            // The first host time fixes where the clock's zero is in Unix
+            // time (`performance.timeOrigin`).
+            if st.clock_unix_zero.is_none() {
+                let unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+                st.clock_unix_zero = Some(unix - now);
+            }
         }
     }
 

@@ -188,7 +188,34 @@ pub fn clock(vm: &Vm) -> f64 {
     // `now_offset` holds the last value returned.
     let t = (st.now + elapsed).max(st.now_offset);
     st.now_offset = t;
+    if st.clock_unix_zero.is_none() {
+        st.clock_unix_zero = Some(unix_now_ms() - t);
+    }
     t
+}
+
+/// The current Unix time in ms, with its fraction.
+fn unix_now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// `performance.timeOrigin` of the current realm: the Unix time (ms) of
+/// its time origin — the navigation that created its browsing context
+/// (for a worker, its creation) — coarsened like `performance.now()`. The
+/// event loop's clock is mapped to Unix time once, at its first reading,
+/// so this stays constant and `timeOrigin + now()` tracks `Date.now()`
+/// as long as the clock runs in real time.
+/// <https://w3c.github.io/hr-time/#dom-performance-timeorigin>
+pub fn time_origin(vm: &Vm) -> f64 {
+    const RESOLUTION_MS: f64 = 0.1;
+    let shared = clock(vm);
+    let env = env(vm);
+    let st = env.state.borrow();
+    let origin = st.time_origins.get(&vm.realm).copied().unwrap_or(0.0);
+    let zero = st.clock_unix_zero.unwrap_or_else(|| unix_now_ms() - shared);
+    ((zero + origin) / RESOLUTION_MS).floor() * RESOLUTION_MS
 }
 
 /// Creates an event object of `class` with prototype `proto`.

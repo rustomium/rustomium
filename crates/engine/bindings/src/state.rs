@@ -213,6 +213,10 @@ pub struct LoopState {
     /// time from there (scripts measure their own work, also on a
     /// virtual clock).
     pub now_set_at: Option<std::time::Instant>,
+    /// Unix time in ms (fractional) of the high-resolution clock's zero,
+    /// fixed at its first reading (`performance.timeOrigin` is this plus
+    /// the realm's time origin; see `events::time_origin`).
+    pub clock_unix_zero: Option<f64>,
     /// The time origin of each nested browsing context's realm, on the
     /// high-resolution clock (a frame's `performance.now()` counts from
     /// its creation; the top-level realm's origin is 0).

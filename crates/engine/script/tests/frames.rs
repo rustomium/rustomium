@@ -55,6 +55,31 @@ fn log(page: &mut Page) -> Vec<String> {
         .collect()
 }
 
+/// `performance.timeOrigin` is the Unix time of the browsing context's
+/// creation (high resolution, constant); a frame's is not before its
+/// parent's, and `timeOrigin + now()` is about `Date.now()`.
+#[test]
+fn performance_time_origin_is_unix_time_of_the_browsing_context() {
+    let mut p = page("https://a.test/", &[], &[]);
+    p.load(
+        r#"<!doctype html>
+        <script>
+          const t0 = performance.timeOrigin;
+          console.log('top', t0 > 1.6e12, t0 === performance.timeOrigin, performance.toJSON().timeOrigin === t0,
+            Math.abs(t0 + performance.now() - Date.now()) < 1000);
+        </script>
+        <iframe id=f srcdoc="<script>
+            const p = parent.performance.timeOrigin, t = performance.timeOrigin;
+            parent.console.log('frame', t >= p, t - p < 1000, Math.abs(t + performance.now() - Date.now()) < 1000);
+          </script>"></iframe>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        ["top true true true true", "frame true true true"]
+    );
+}
+
 #[test]
 fn srcdoc_scripts_run_in_the_frame_realm_and_post_messages() {
     let mut p = page("https://a.test/", &[], &[]);

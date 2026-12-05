@@ -988,8 +988,8 @@ impl NavigatorMethods for Imp {
 }
 
 impl PerformanceMethods for Imp {
-    fn time_origin(_vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
-        Ok(0.0)
+    fn time_origin(vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
+        Ok(crate::dom::events::time_origin(vm))
     }
     fn now(vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
         Ok(crate::dom::events::now(vm))

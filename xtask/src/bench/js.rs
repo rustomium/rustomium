@@ -55,7 +55,7 @@ pub(crate) const SUITES: &[Suite] = &[
             const values = {};
             for (const [k, m] of Object.entries(c._metrics))
                 if (!/^(Geomean$|Score$)/.test(k) && Array.isArray(m.values)) values[k] = m.values.map(v => Math.round(v * 10) / 10);
-            const t0 = performance.timeOrigin || (Date.now() - performance.now());
+            const t0 = performance.timeOrigin;
             const marks = performance.getEntriesByType('measure').filter(e => /^(iteration-|suite-)/.test(e.name))
                 .map(e => [e.name, Math.round(t0 + e.startTime), Math.round(e.duration * 10) / 10]);
             return {state: 'done', score: s.mean, delta: s.delta, subtests, values, marks};
