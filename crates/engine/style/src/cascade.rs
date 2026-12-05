@@ -105,16 +105,12 @@ impl CustomProperties {
         self.base = Arc::new(base);
     }
 
-    /// Makes `name` what it is in `parent` (which `self` was cloned from).
-    fn restore(&mut self, parent: &CustomProperties, name: &str) {
-        match parent.overlay.get(name) {
-            Some(v) => {
-                self.overlay.insert(name.into(), v.clone());
-            }
-            None => {
-                self.overlay.remove(name);
-            }
+    /// The map's own `Arc` of `name`, to share it when inserting.
+    fn key(&self, name: &str) -> Option<Arc<str>> {
+        if let Some((k, _)) = self.overlay.get_key_value(name) {
+            return Some(k.clone());
         }
+        self.base.get_key_value(name).map(|(k, _)| k.clone())
     }
 
     /// Every property (in no particular order).
@@ -478,13 +474,41 @@ fn resolve_slot(slot: Slot<'_>, custom: &CustomProperties) -> Option<Resolved> {
     }
 }
 
+/// Looks up custom properties by name (for `var()` substitution).
+pub(crate) trait VarLookup {
+    fn var(&self, name: &str) -> Option<&Arc<[ComponentValue]>>;
+}
+
+impl VarLookup for CustomProperties {
+    fn var(&self, name: &str) -> Option<&Arc<[ComponentValue]>> {
+        self.get(name)
+    }
+}
+
+/// The parent's custom properties seen through an element's own
+/// declarations (`None`: removed), while they are being resolved: nothing
+/// of the parent is copied unless the result differs from it.
+struct CustomView<'p, 'a> {
+    parent: &'p CustomProperties,
+    local: FxHashMap<&'a str, Option<Arc<[ComponentValue]>>>,
+}
+
+impl VarLookup for CustomView<'_, '_> {
+    fn var(&self, name: &str) -> Option<&Arc<[ComponentValue]>> {
+        match self.local.get(name) {
+            Some(v) => v.as_ref(),
+            None => self.parent.get(name),
+        }
+    }
+}
+
 /// Resolves the element's custom properties: inherited ones overridden by
 /// declared ones, with `var()` references substituted and cycles made
-/// invalid (removed).
+/// invalid (removed). `None` if they are the parent's.
 ///
 /// <https://www.w3.org/TR/css-variables-1/#cycles>
-fn resolve_custom_properties(
-    slots: &FxHashMap<&str, CustomSlot<'_>>,
+fn resolve_custom_properties<'a>(
+    slots: &FxHashMap<&'a str, CustomSlot<'a>>,
     parent: &CustomProperties,
 ) -> Option<CustomProperties> {
     let same = |a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>| match (a, b) {
@@ -492,117 +516,117 @@ fn resolve_custom_properties(
         (None, None) => true,
         _ => false,
     };
-    // (The parent's map is copied once something differs from it: elements
+    // The element's declarations are resolved in a view over the parent's
+    // map; the map is copied only if the result differs from it (elements
     // that re-declare inherited values, such as a design system's tokens
-    // set again on every component, keep sharing it without a copy.)
-    let mut changes: Option<CustomProperties> = None;
-    let mut pending: FxHashMap<Arc<str>, Arc<[ComponentValue]>> = FxHashMap::default();
-    for (&name, slot) in slots {
+    // set again on every component, keep sharing it without a copy).
+    let mut view = CustomView {
+        parent,
+        local: FxHashMap::default(),
+    };
+    let mut pending: FxHashMap<&'a str, &'a [ComponentValue]> = FxHashMap::default();
+    for (&name, &slot) in slots {
         match slot {
             CustomSlot::Won(CustomValue::Tokens(t)) => {
                 if crate::input::contains_var(t) {
-                    pending.insert(name.into(), t.clone());
-                } else if !same(parent.get(name), Some(t)) {
-                    changes
-                        .get_or_insert_with(|| parent.clone())
-                        .insert(name.into(), t.clone());
+                    pending.insert(name, t);
+                    // Pending names are unset until resolved, so lookups
+                    // during resolution see only resolved or inherited
+                    // values.
+                    view.local.insert(name, None);
+                } else {
+                    view.local.insert(name, Some(t.clone()));
                 }
             }
-            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial))
-                if parent.get(name).is_some() =>
-            {
-                changes.get_or_insert_with(|| parent.clone()).remove(name);
+            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial)) => {
+                view.local.insert(name, None);
             }
             // `inherit`, `unset` (custom properties inherit) and reverted
             // properties keep the inherited value.
             _ => {}
         }
     }
-    if pending.is_empty() {
-        return changes.map(|mut out| {
-            out.compact();
-            out
-        });
-    }
-    let mut changed = changes.is_some();
-    let mut out = changes.unwrap_or_else(|| parent.clone());
-    // Remove pending names so lookups during resolution see only resolved
-    // or inherited values; then resolve each with DFS for cycles.
-    for name in pending.keys() {
-        out.remove(name);
-    }
-    #[derive(Clone, Copy, PartialEq)]
-    enum State {
-        Visiting,
-        Done,
-    }
-    let mut state: FxHashMap<Arc<str>, State> = FxHashMap::default();
-    fn visit(
-        name: &Arc<str>,
-        pending: &FxHashMap<Arc<str>, Arc<[ComponentValue]>>,
-        out: &mut CustomProperties,
-        state: &mut FxHashMap<Arc<str>, State>,
-        depth: u32,
-    ) {
-        match state.get(name) {
-            Some(State::Done) => return,
-            Some(State::Visiting) => return,
-            None => {}
+    if !pending.is_empty() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State {
+            Visiting,
+            Done,
         }
-        let Some(tokens) = pending.get(name) else {
-            return;
-        };
-        if depth > 256 {
-            state.insert(name.clone(), State::Done);
-            return;
-        }
-        state.insert(name.clone(), State::Visiting);
-        // Resolve dependencies first.
-        let mut deps = Vec::new();
-        collect_var_names(tokens, &mut deps);
-        let mut cyclic = false;
-        for d in &deps {
-            if pending.contains_key(d) {
-                if state.get(d) == Some(&State::Visiting) {
-                    cyclic = true;
-                    continue;
-                }
-                visit(d, pending, out, state, depth + 1);
-                if state.get(d) == Some(&State::Visiting) {
-                    cyclic = true;
+        fn visit<'a>(
+            name: &'a str,
+            pending: &FxHashMap<&'a str, &'a [ComponentValue]>,
+            view: &mut CustomView<'_, 'a>,
+            state: &mut FxHashMap<&'a str, State>,
+            depth: u32,
+        ) {
+            if state.contains_key(name) {
+                return;
+            }
+            let Some(&tokens) = pending.get(name) else {
+                return;
+            };
+            if depth > 256 {
+                state.insert(name, State::Done);
+                return;
+            }
+            state.insert(name, State::Visiting);
+            // Resolve dependencies first.
+            let mut deps = Vec::new();
+            collect_var_names(tokens, &mut deps);
+            let mut cyclic = false;
+            for d in deps {
+                if let Some((&d, _)) = pending.get_key_value(d) {
+                    if state.get(d) == Some(&State::Visiting) {
+                        cyclic = true;
+                        continue;
+                    }
+                    visit(d, pending, view, state, depth + 1);
+                    if state.get(d) == Some(&State::Visiting) {
+                        cyclic = true;
+                    }
                 }
             }
+            // Properties in a cycle stay unset; so do properties
+            // referencing them without a fallback (failed substitution).
+            if !cyclic && let Some(v) = substitute(tokens, view) {
+                view.local.insert(name, Some(v.into()));
+            }
+            state.insert(name, State::Done);
         }
-        if !cyclic && let Some(v) = substitute(tokens, out) {
-            out.insert(name.clone(), v.into());
-        }
-        state.insert(name.clone(), State::Done);
-    }
-    let names: Vec<Arc<str>> = pending.keys().cloned().collect();
-    for name in &names {
-        visit(name, &pending, &mut out, &mut state, 0);
-    }
-    // Properties in a cycle were not inserted; properties referencing them
-    // without a fallback failed substitution and were not inserted either.
-    for name in &names {
-        if same(out.get(name), parent.get(name)) {
-            out.restore(parent, name);
-        } else {
-            changed = true;
+        let mut state: FxHashMap<&'a str, State> = FxHashMap::default();
+        for &name in pending.keys() {
+            visit(name, &pending, &mut view, &mut state, 0);
         }
     }
-    out.compact();
-    changed.then_some(out)
+    let mut out: Option<CustomProperties> = None;
+    for (name, v) in view.local {
+        let inherited = parent.get(name);
+        if same(v.as_ref(), inherited) {
+            continue;
+        }
+        let out = out.get_or_insert_with(|| parent.clone());
+        match v {
+            Some(v) => {
+                let key = parent.key(name).unwrap_or_else(|| name.into());
+                out.insert(key, v);
+            }
+            None => out.remove(name),
+        }
+    }
+    out.map(|mut out| {
+        out.compact();
+        out
+    })
 }
 
-fn collect_var_names(values: &[ComponentValue], out: &mut Vec<Arc<str>>) {
+fn collect_var_names<'a>(values: &'a [ComponentValue], out: &mut Vec<&'a str>) {
     for v in values {
         match v {
             ComponentValue::Function(f) => {
                 if f.name.eq_ignore_ascii_case("var")
                     && let Some(name) = Input::new(&f.arguments).ident()
                 {
-                    out.push(name.into());
+                    out.push(name);
                 }
                 collect_var_names(&f.arguments, out);
             }
@@ -617,7 +641,7 @@ fn collect_var_names(values: &[ComponentValue], out: &mut Vec<Arc<str>>) {
 /// <https://www.w3.org/TR/css-variables-1/#substitute-a-var>
 pub(crate) fn substitute(
     values: &[ComponentValue],
-    custom: &CustomProperties,
+    custom: &impl VarLookup,
 ) -> Option<Vec<ComponentValue>> {
     let mut out = Vec::with_capacity(values.len());
     let mut budget = MAX_SUBSTITUTION_TOKENS;
@@ -627,7 +651,7 @@ pub(crate) fn substitute(
 
 fn substitute_into(
     values: &[ComponentValue],
-    custom: &CustomProperties,
+    custom: &impl VarLookup,
     out: &mut Vec<ComponentValue>,
     budget: &mut usize,
     depth: u32,
@@ -651,7 +675,7 @@ fn substitute_into(
                     if !name.starts_with("--") {
                         return None;
                     }
-                    custom.get(name).cloned()
+                    custom.var(name).cloned()
                 } else {
                     env_value(name)
                 };
