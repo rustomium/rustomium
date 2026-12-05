@@ -492,25 +492,26 @@ fn resolve_custom_properties(
         (None, None) => true,
         _ => false,
     };
-    let mut changed = false;
-    let mut out: CustomProperties = parent.clone();
+    // (The parent's map is copied once something differs from it: elements
+    // that re-declare inherited values, such as a design system's tokens
+    // set again on every component, keep sharing it without a copy.)
+    let mut changes: Option<CustomProperties> = None;
     let mut pending: FxHashMap<Arc<str>, Arc<[ComponentValue]>> = FxHashMap::default();
     for (&name, slot) in slots {
-        let name: Arc<str> = name.into();
         match slot {
             CustomSlot::Won(CustomValue::Tokens(t)) => {
                 if crate::input::contains_var(t) {
-                    pending.insert(name, t.clone());
-                } else if !same(parent.get(&name), Some(t)) {
-                    out.insert(name, t.clone());
-                    changed = true;
+                    pending.insert(name.into(), t.clone());
+                } else if !same(parent.get(name), Some(t)) {
+                    changes
+                        .get_or_insert_with(|| parent.clone())
+                        .insert(name.into(), t.clone());
                 }
             }
             CustomSlot::Won(CustomValue::CssWide(CssWide::Initial))
-                if parent.get(&name).is_some() =>
+                if parent.get(name).is_some() =>
             {
-                out.remove(&name);
-                changed = true;
+                changes.get_or_insert_with(|| parent.clone()).remove(name);
             }
             // `inherit`, `unset` (custom properties inherit) and reverted
             // properties keep the inherited value.
@@ -518,9 +519,13 @@ fn resolve_custom_properties(
         }
     }
     if pending.is_empty() {
-        out.compact();
-        return changed.then_some(out);
+        return changes.map(|mut out| {
+            out.compact();
+            out
+        });
     }
+    let mut changed = changes.is_some();
+    let mut out = changes.unwrap_or_else(|| parent.clone());
     // Remove pending names so lookups during resolution see only resolved
     // or inherited values; then resolve each with DFS for cycles.
     for name in pending.keys() {
