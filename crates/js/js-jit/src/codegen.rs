@@ -109,6 +109,10 @@ pub(crate) struct Source {
     /// without a check (stable shapes, design-jsir.md §7.4; set by the
     /// optimizing tier, which records them as the code's dependencies).
     pub(crate) stable: Vec<u32>,
+    /// The layouts of the receiver shapes of the own-data sites (shape,
+    /// layout; set by the optimizing tier): JSIR's field operations accept
+    /// any shape of those layouts (design-jsir.md §14.17).
+    pub(crate) layouts: Vec<(u32, u32)>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -163,6 +167,7 @@ impl Source {
                 code.jit.feedback()
             },
             stable: Vec::new(),
+            layouts: Vec::new(),
         }
     }
 
@@ -183,6 +188,7 @@ impl Source {
             ic_chain: Vec::new(),
             feedback: None,
             stable: Vec::new(),
+            layouts: Vec::new(),
         }
     }
 

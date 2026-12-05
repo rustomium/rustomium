@@ -689,6 +689,20 @@ impl Vm {
         self.shapes.stable_epoch()
     }
 
+    /// The layout of shape `shape` (the canonical shape with its
+    /// properties: shapes with one layout differ only in their prototype).
+    pub fn jit_shape_layout(&self, shape: u32) -> Option<u32> {
+        ((shape as usize) < self.shapes.len()).then(|| self.shapes.layout(shape))
+    }
+
+    /// Offset within `Vm` of the address (a `usize`) of the dense table of
+    /// shape layouts (entry `i`, a `u32`, is the layout of shape `i`), for
+    /// compiled code that accepts any shape of a layout
+    /// (`docs/design-jsir.md` §14.17).
+    pub fn jit_shape_layouts_offset() -> usize {
+        std::mem::offset_of!(Vm, shapes) + crate::shape::Shapes::layouts_offset()
+    }
+
     /// Offset within `Vm` of the stable-shape epoch (a `u64`), for
     /// compiled code that depends on stable shapes.
     pub fn jit_stable_epoch_offset() -> usize {

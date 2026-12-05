@@ -197,6 +197,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         plan,
         g: Graph {
             num_insns: n as u32,
+            layouts: src.layouts.clone(),
             ..Graph::default()
         },
         block_at: vec![None; n + 1],
@@ -1175,7 +1176,8 @@ impl Builder<'_> {
                 let cases = self.src.own_data_cases(ic);
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
-                self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
+                let lay = self.g.set_layouts(set).is_some();
+                self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
             }
             // `SetNamed` of a tagged value into the own data property the site
@@ -1195,7 +1197,8 @@ impl Builder<'_> {
                 let cases = self.src.own_data_cases(ic);
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
-                self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
+                let lay = self.g.set_layouts(set).is_some();
+                self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreField { slot }, vec![o, x], Rep::Tagged, st);
             }
             // opt1's numeric `SetNamed`: an own data property through the
@@ -2099,7 +2102,10 @@ impl Builder<'_> {
         let slot = cases[0].1;
         let same = cases.iter().all(|c| c.1 == slot);
         let set = self.g.add_shape_set(cases);
-        self.push_state(Op::CheckShape { set, plain: true }, vec![o], Rep::Tagged, st);
+        // One slot: any shape of the sites' layouts has the property there
+        // (design-jsir.md §14.17); several slots are selected by shape.
+        let lay = same && self.g.set_layouts(set).is_some();
+        self.push_state(Op::CheckShape { set, plain: true, lay }, vec![o], Rep::Tagged, st);
         let op = if same {
             Op::LoadField { slot: slot as u32 }
         } else {
@@ -2131,7 +2137,7 @@ impl Builder<'_> {
         let chain = self.src.proto_chain(ic).unwrap_or_default();
         let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
         self.push_state(
-            Op::CheckShape { set, plain: true },
+            Op::CheckShape { set, plain: true, lay: false },
             vec![o],
             Rep::Tagged,
             st,
@@ -2147,7 +2153,7 @@ impl Builder<'_> {
             }
             let set = self.g.add_shape_set(vec![(shape, slot)]);
             self.push_state(
-                Op::CheckShape { set, plain: false },
+                Op::CheckShape { set, plain: false, lay: false },
                 vec![c],
                 Rep::Tagged,
                 st,

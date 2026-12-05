@@ -106,14 +106,14 @@ pub(crate) fn run(g: &mut Graph) -> usize {
             continue;
         }
         let l = g.loops[li].clone();
-        let mut cands: Vec<(u32, bool, ValueId, Option<u64>, u32)> = Vec::new();
+        let mut cands: Vec<(u32, bool, bool, ValueId, Option<u64>, u32)> = Vec::new();
         for (bi, b) in g.blocks.iter().enumerate() {
             if !body[bi] || !dom[bi].has(l.pre.index()) {
                 continue;
             }
             for &v in &b.insts {
                 let d = g.inst(v);
-                let Op::CheckShape { set, plain } = d.op else {
+                let Op::CheckShape { set, plain, lay } = d.op else {
                     continue;
                 };
                 let o = d.args[0];
@@ -125,18 +125,18 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 };
                 if (konst.is_none() && body[g.inst(o).block.index()])
                     || g.no_hoist.get(d.pc as usize).copied().unwrap_or(true)
-                    || cands.iter().any(|&(s, p, x, k, _)| {
-                        s == set && p == plain && (x == o || (k.is_some() && k == konst))
+                    || cands.iter().any(|&(s, p, y, x, k, _)| {
+                        s == set && p == plain && y == lay && (x == o || (k.is_some() && k == konst))
                     })
                 {
                     continue;
                 }
-                cands.push((set, plain, o, konst, d.pc));
+                cands.push((set, plain, lay, o, konst, d.pc));
             }
         }
         let stores = stored_slots(g, body);
         let mut loads: Vec<(ValueId, u32)> = Vec::new();
-        for (set, plain, o, konst, pc) in cands {
+        for (set, plain, lay, o, konst, pc) in cands {
             let orig = o;
             let st = g.add_state(FrameState {
                 pc: l.pc,
@@ -160,7 +160,7 @@ pub(crate) fn run(g: &mut Graph) -> usize {
             };
             g.push(
                 l.pre,
-                Op::CheckShape { set, plain },
+                Op::CheckShape { set, plain, lay },
                 vec![o],
                 Rep::Tagged,
                 Type::BOT,

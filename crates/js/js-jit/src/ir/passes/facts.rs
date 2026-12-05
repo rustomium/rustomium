@@ -45,9 +45,11 @@ pub(crate) struct Stats {
 
 #[derive(Clone, Default, PartialEq)]
 struct Facts {
-    /// Sorted, distinct shapes, and whether the value was checked to be
-    /// an ordinary object or a function (a `plain` check).
-    shapes: HashMap<ValueId, (Vec<u32>, bool)>,
+    /// Sorted, distinct shapes, whether the value was checked to be an
+    /// ordinary object or a function (a `plain` check), and whether the
+    /// ids are layouts (only `CheckShape { lay: true }` proved it: the
+    /// shape has one of those layouts, its prototype is not known).
+    shapes: HashMap<ValueId, (Vec<u32>, bool, bool)>,
     fields: HashMap<(ValueId, u32), ValueId>,
 }
 
@@ -65,8 +67,11 @@ fn union(a: &[u32], b: &[u32]) -> Option<Vec<u32>> {
 }
 
 /// The fact of a value that has fact `a` on one path and `b` on another.
-fn join(a: &(Vec<u32>, bool), b: &(Vec<u32>, bool)) -> Option<(Vec<u32>, bool)> {
-    union(&a.0, &b.0).map(|u| (u, a.1 && b.1))
+fn join(a: &(Vec<u32>, bool, bool), b: &(Vec<u32>, bool, bool)) -> Option<(Vec<u32>, bool, bool)> {
+    if a.2 != b.2 {
+        return None;
+    }
+    union(&a.0, &b.0).map(|u| (u, a.1 && b.1, a.2))
 }
 
 /// Runs the pass on `g`.
@@ -155,7 +160,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
             // Block parameters: the union of their arguments' sets.
             let params = g.block(b).params.clone();
             for (i, &p) in params.iter().enumerate() {
-                let mut acc: Option<(Vec<u32>, bool)> = None;
+                let mut acc: Option<(Vec<u32>, bool, bool)> = None;
                 let mut ok = true;
                 for &(o, from, ei) in &ins {
                     let a = resolve(&subst, g.block(from).term.edges()[ei].args[i]);
@@ -184,24 +189,55 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         for v in insts {
             let op = g.inst(v).op;
             match op {
-                Op::CheckShape { set, plain } => {
+                Op::CheckShape { set, plain, lay } => {
                     let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
                     let mut want: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                     want.sort_unstable();
-                    match f.shapes.get(&o) {
-                        Some((have, p)) if have.iter().all(|s| want.contains(s)) && (*p || !plain) => {
+                    let want_l = if lay { g.set_layouts(set) } else { None };
+                    // The facts in the check's terms: shapes for a shape
+                    // check; layouts for a layout check (a shape fact gives
+                    // its shapes' layouts, unknown ones make it useless).
+                    let have = f.shapes.get(&o).and_then(|(h, p, hl)| match (&want_l, *hl) {
+                        (None, false) => Some((h.clone(), *p, false)),
+                        (None, true) => None,
+                        (Some(_), true) => Some((h.clone(), *p, true)),
+                        (Some(_), false) => h
+                            .iter()
+                            .map(|&s| g.layout_of(s))
+                            .collect::<Option<Vec<u32>>>()
+                            .map(|mut l| {
+                                l.sort_unstable();
+                                l.dedup();
+                                (l, *p, false)
+                            }),
+                    });
+                    let target = want_l.clone().unwrap_or_else(|| want.clone());
+                    match have {
+                        Some((h, p, _)) if h.iter().all(|s| target.contains(s)) && (p || !plain) => {
                             dead[v.index()] = true;
                             stats.checks += 1;
                         }
-                        Some((have, p)) => {
+                        Some((h, p, hl)) if want_l.is_none() || hl => {
+                            // Same terms: the intersection.
                             let both: Vec<u32> =
-                                have.iter().copied().filter(|s| want.contains(s)).collect();
-                            let p = *p || plain;
-                            f.shapes
-                                .insert(o, (if both.is_empty() { want } else { both }, p));
+                                h.iter().copied().filter(|s| target.contains(s)).collect();
+                            let p = p || plain;
+                            f.shapes.insert(
+                                o,
+                                (if both.is_empty() { target } else { both }, p, want_l.is_some()),
+                            );
+                        }
+                        Some((_, p, _)) => {
+                            // A shape fact the layout check does not cover:
+                            // the object now has one of the layouts (the
+                            // shape fact is dropped, which is weaker).
+                            f.shapes.insert(o, (target, p || plain, true));
                         }
                         None => {
-                            f.shapes.insert(o, (want, plain));
+                            // No fact, or a layout fact before a shape check
+                            // (which proves more): the check's own.
+                            let p = plain || f.shapes.get(&o).is_some_and(|x| x.1);
+                            f.shapes.insert(o, (target, p, want_l.is_some()));
                         }
                     }
                 }
@@ -212,7 +248,9 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                         Op::LoadFieldPoly { set } => {
                             // One slot for every shape known.
                             let cases = &g.shape_sets[set as usize];
-                            let slots: Option<Vec<u64>> = f.shapes.get(&o).map(|have| {
+                            // (Shape facts only: a layout fact's ids are not
+                            // the cases' shapes.)
+                            let slots: Option<Vec<u64>> = f.shapes.get(&o).filter(|h| !h.2).map(|have| {
                                 have.0
                                     .iter()
                                     .filter_map(|s| cases.iter().find(|c| c.0 == *s).map(|c| c.1))

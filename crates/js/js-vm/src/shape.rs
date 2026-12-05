@@ -354,6 +354,12 @@ pub struct Shapes {
     /// Incremented whenever a stable shape breaks (compiled code compares
     /// it with the epoch its dependencies were validated at).
     stable_epoch: std::cell::Cell<u64>,
+    /// The layout of each shape, by id (`Shape::layout`), as a dense table
+    /// for compiled code (`docs/design-jsir.md` §14.17).
+    layouts: Vec<ShapeId>,
+    /// The address of `layouts`' buffer (updated when it grows; read by
+    /// compiled code at [`Shapes::layouts_offset`]).
+    layouts_ptr: std::cell::Cell<usize>,
 }
 
 /// [`Shape::proto`] of a null prototype (never the bits of a handle: a
@@ -397,7 +403,7 @@ impl std::fmt::Debug for Shapes {
 
 impl Default for Shapes {
     fn default() -> Self {
-        Shapes {
+        let s = Shapes {
             shapes: vec![Shape {
                 chain: 0,
                 len: 0,
@@ -424,7 +430,11 @@ impl Default for Shapes {
             dead_proto_shapes: 0,
             broken: Default::default(),
             stable_epoch: std::cell::Cell::new(0),
-        }
+            layouts: vec![0],
+            layouts_ptr: std::cell::Cell::new(0),
+        };
+        s.layouts_ptr.set(s.layouts.as_ptr() as usize);
+        s
     }
 }
 
@@ -618,6 +628,7 @@ impl Shapes {
             enum_keys: Default::default(),
             stable: Default::default(),
         });
+        self.note_layout();
         self.leave(from);
         let base = &mut self.shapes[from as usize];
         if base.first.is_none() {
@@ -677,6 +688,21 @@ impl Shapes {
         self.stable_epoch.get()
     }
 
+    /// Records the layout of the shape just pushed in the dense table.
+    #[inline]
+    fn note_layout(&mut self) {
+        let l = self.shapes.last().map_or(0, |s| s.layout);
+        self.layouts.push(l);
+        self.layouts_ptr.set(self.layouts.as_ptr() as usize);
+    }
+
+    /// Offset within `Shapes` of the address of the dense layout table
+    /// (a `usize`; entry `i`, a `u32`, is the layout of shape `i`), for
+    /// compiled code.
+    pub(crate) fn layouts_offset() -> usize {
+        std::mem::offset_of!(Shapes, layouts_ptr)
+    }
+
     /// Offset of the stable epoch (a `u64`) within `Shapes`, for compiled
     /// code.
     pub(crate) fn stable_epoch_offset() -> usize {
@@ -717,6 +743,7 @@ impl Shapes {
             stable: Default::default(),
         };
         self.shapes.push(sh);
+        self.note_layout();
         self.proto_shape(id, proto)
     }
 
@@ -799,6 +826,7 @@ impl Shapes {
             stable: Default::default(),
         };
         self.shapes.push(sh);
+        self.note_layout();
         self.by_proto.insert((layout, bits), id);
         id
     }
@@ -881,6 +909,7 @@ impl Shapes {
         use std::mem::size_of;
         let mut bytes = self.shapes.capacity() * size_of::<Shape>()
             + self.chains.capacity() * size_of::<Chain>()
+            + self.layouts.capacity() * size_of::<ShapeId>()
             + LOOKUP_CACHE * size_of::<LookupEntry>()
             + TRANSITION_CACHE * size_of::<TransitionEntry>()
             + PROTO_CACHE * size_of::<(ShapeId, u64, ShapeId)>()

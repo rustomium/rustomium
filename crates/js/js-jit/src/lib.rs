@@ -374,6 +374,33 @@ fn stable_candidates(src: &codegen::Source, vm: &Vm) -> Vec<u32> {
     out
 }
 
+/// Whether JSIR's own-data field operations accept any shape of the
+/// layouts their sites saw (design-jsir.md §14.17; `OXJS_IR_LAYOUT=0`: the
+/// shapes only).
+fn layout_checks_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_LAYOUT").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The layouts of the shapes `src`'s own-data sites hold (shape, layout).
+fn layout_candidates(src: &codegen::Source, vm: &Vm) -> Vec<(u32, u32)> {
+    use oxide_js_bytecode::code::Insn;
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for insn in &src.insns {
+        let (Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. }) = *insn else {
+            continue;
+        };
+        for (s, _) in src.own_data_cases(ic) {
+            if !out.iter().any(|c| c.0 == s)
+                && let Some(l) = vm.jit_shape_layout(s)
+            {
+                out.push((s, l));
+            }
+        }
+    }
+    out
+}
+
 fn inline_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("OXJS_OPT_INLINE").map_or(true, |v| v != "0"))
@@ -1287,6 +1314,9 @@ impl Inner {
                 data.deps = std::ptr::from_ref::<rt::Deps>(&rec) as usize;
                 deps.borrow_mut().push(rec);
             }
+        }
+        if inline && layout_checks_enabled() {
+            src.layouts = layout_candidates(&src, vm);
         }
         if self.background && !dump && !ir_dump {
             let entries = plan.code_entry.clone();

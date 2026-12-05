@@ -477,6 +477,38 @@ fn churned_shapes_recompile_a_bounded_number_of_times() {
 }
 
 #[test]
+fn own_data_field_operations_accept_shapes_of_the_same_layout() {
+    // Objects of a constructor created again on every run: new shapes
+    // (new prototypes) with the same layout each time, so the own-data
+    // loads and stores of `f` pass their layout checks without a deopt
+    // (design-jsir.md §14.17). Then receivers that must not pass as they
+    // did: a null-prototype object of the same layout (passes, same
+    // slots), a dictionary-mode one, an Array with the same properties, a
+    // different layout, a getter.
+    let src = "function f(bs) { var s = 0; for (var i = 0; i < bs.length; i++) { var b = bs[i]; b.y = b.y + 1; s += b.x * b.y; } return s; } \
+         function run(k) { function B(x) { this.x = x; this.y = 2; } B.prototype.m = function () { return this.x; }; \
+           var bs = []; for (var i = 0; i < 10; i++) bs.push(new B(i + k)); return f(bs) + bs[3].m(); } \
+         var out = []; for (var r = 0; r < 40; r++) out.push(run(r)); \
+         var n = Object.create(null); n.x = 5; n.y = 1; \
+         var d = {x: 1, y: 2, z: 3}; delete d.z; \
+         var a = []; a.x = 7; a.y = 3; \
+         var g = {get x() { return 100; }, y: 1}; \
+         out.push(f([n]), f([d]), f([a]), f([{y: 4, x: 2}]), f([g]), f([n, d, a, g])); out.join()";
+    let (r, _) = check_jsir(src);
+    assert!(r.ends_with(",1347,10,3,28,10,200,354"), "{r}");
+    // Only the runs, without prototype accesses (a fresh prototype's
+    // method or a lazy `prototype` property do deopt): no deopt at all.
+    let runs = "function f(bs) { var s = 0; for (var i = 0; i < bs.length; i++) { var b = bs[i]; b.y = b.y + 1; s += b.x * b.y; } return s; }          function run(k) { function B(x) { this.x = x; this.y = 2; }            var bs = new Array(10); for (var i = 0; i < 10; i++) bs[i] = new B(i + k); return f(bs); }          var out = []; for (var r = 0; r < 40; r++) out.push(run(r)); out.join()";
+    let (mut vm, jit) = vm(3, 20);
+    let before = jit.opt_stats().1;
+    let warm = eval(&mut vm, runs);
+    let deopts = jit.opt_stats().1 - before;
+    if crate::ir::deopt_mode().is_none() && std::env::var("OXJS_IR_LAYOUT").map_or(true, |v| v != "0") {
+        assert_eq!(deopts, 0, "{warm}");
+    }
+}
+
+#[test]
 fn loop_invariant_registers_stay_in_their_slots() {
     // A register the loop does not write is stored once on the way into
     // the loop (home-slot store elision), not before each bridge or dense

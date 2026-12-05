@@ -195,7 +195,11 @@ pub(crate) enum Op {
     /// (a receiver, `ic::receiver_ok`); without it only the shape is
     /// compared (a prototype-chain level the site names, whose kind the
     /// site's fill checked: the receiver's shape implies the object).
-    CheckShape { set: u32, plain: bool },
+    /// `lay`: any shape with the layout of one of the set's shapes passes
+    /// (design-jsir.md §14.17: an own data property's slot depends only on
+    /// the layout); proves nothing about the prototype, so it never
+    /// stands for a check without `lay`.
+    CheckShape { set: u32, plain: bool, lay: bool },
     /// Slot word `slot` of the object operand, which a dominating
     /// [`Op::CheckShape`] proved to have a shape whose word `slot` is a
     /// data property. Deopts only if an overflow word is missing (it
@@ -546,6 +550,9 @@ pub(crate) struct Graph {
     /// Shape sets of [`Op::CheckShape`] and [`Op::LoadFieldPoly`]: 1-4
     /// `(shape, slot word)` pairs, distinct shapes.
     pub(crate) shape_sets: Vec<Vec<(u32, u64)>>,
+    /// The layouts of the shapes of the sets (shape, layout; from
+    /// `Source::layouts`), for `CheckShape { lay: true }`.
+    pub(crate) layouts: Vec<(u32, u32)>,
     /// The loops, by header.
     pub(crate) loops: Vec<Loop>,
     /// Bytecode instructions whose checks are not hoisted (a hoisted one
@@ -708,6 +715,24 @@ impl Term {
 }
 
 impl Graph {
+    /// The layout of shape `s` ([`Graph::layouts`]).
+    pub(crate) fn layout_of(&self, s: u32) -> Option<u32> {
+        self.layouts.iter().find(|c| c.0 == s).map(|c| c.1)
+    }
+
+    /// The distinct layouts of shape set `set`, if all are known.
+    pub(crate) fn set_layouts(&self, set: u32) -> Option<Vec<u32>> {
+        let mut out: Vec<u32> = Vec::new();
+        for c in &self.shape_sets[set as usize] {
+            let l = self.layout_of(c.0)?;
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
     /// Adds a shape set (see [`Graph::shape_sets`]).
     pub(crate) fn add_shape_set(&mut self, cases: Vec<(u32, u64)>) -> u32 {
         if let Some(i) = self.shape_sets.iter().position(|s| *s == cases) {
