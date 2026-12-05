@@ -17,20 +17,20 @@
 //! a bridge ([`Op::Insn`], any instruction run by the VM: it may run
 //! JavaScript or change shapes) clears everything; stores of a field whose
 //! slot is not known clear the available fields; [`Op::StoreFieldNum`]
-//! kills the available fields of its slot; a [`Op::Safepoint`] clears the
-//! available fields (a forwarded value would live across the safepoint
-//! where the reload it replaces did not: stage (a)'s rooting keeps only
-//! the values assigned to registers in scanned storage), but not the shape
-//! sets (a collection changes no shape; the values the facts are about are
-//! in their registers' home slots). Element and typed-array stores, the
-//! built-ins' direct helpers and arithmetic change no named property.
+//! kills the available fields of its slot; a [`Op::Safepoint`] kills
+//! nothing (a collection changes no shape and no field; a forwarded value
+//! live across it gets an extra root slot, [`super::roots`]). Element and
+//! typed-array stores, the built-ins' direct helpers and arithmetic change
+//! no named property.
 //!
 //! At a join the shape sets of the values known on every incoming edge are
 //! united (dropped above four shapes); a block parameter gets the union of
 //! its arguments' sets; available fields are intersected. An entry starts
 //! with no facts; a loop header with the shape sets its preheader has for
 //! values defined outside the loop, if nothing in the loop may change a
-//! shape ([`super::licm::changes_shapes`]), else with none.
+//! shape ([`super::licm::changes_shapes`]), else with none; and with the
+//! preheader's available fields of such values whose slot no store in the
+//! loop may write ([`super::licm::stored_slots`]).
 
 use std::collections::HashMap;
 
@@ -85,6 +85,8 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
     }
     let bodies = super::licm::bodies(g);
     let kills: Vec<bool> = bodies.iter().map(|b| super::licm::changes_shapes(g, b)).collect();
+    let stored: Vec<Option<Vec<u32>>> =
+        bodies.iter().map(|b| super::licm::stored_slots(g, b)).collect();
     let mut header_of: Vec<Option<usize>> = vec![None; n];
     for (li, l) in g.loops.iter().enumerate() {
         header_of[l.header.index()] = Some(li);
@@ -117,9 +119,17 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 && !kills[li]
                 && let Some(o) = out[l.pre.index()].as_ref()
             {
+                let outside = |v: ValueId| is_const(g, v) || !bodies[li][g.inst(v).block.index()];
                 for (&v, s) in &o.shapes {
-                    if is_const(g, v) || !bodies[li][g.inst(v).block.index()] {
+                    if outside(v) {
                         f.shapes.insert(v, s.clone());
+                    }
+                }
+                if let Some(st) = &stored[li] {
+                    for (&(v, slot), &w) in &o.fields {
+                        if outside(v) && !st.contains(&slot) {
+                            f.fields.insert((v, slot), w);
+                        }
                     }
                 }
             }
@@ -244,7 +254,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     let x = resolve(&subst, g.inst(v).args[1]);
                     f.fields.insert((o, slot), x);
                 }
-                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } | Op::Safepoint(_) => {
+                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } => {
                     f.fields.clear();
                 }
                 Op::Insn(_) => f = Facts::default(),

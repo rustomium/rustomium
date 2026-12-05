@@ -164,6 +164,8 @@ pub(crate) struct Helpers {
     pub(crate) check_root: i64,
     /// [`h_array_push`]: `(ctx, this, value) -> length or -1`.
     pub(crate) array_push: i64,
+    /// [`h_reserve_roots`]: `(ctx, n) -> 0 or exit code`.
+    pub(crate) reserve_roots: i64,
 }
 
 impl Helpers {
@@ -206,6 +208,7 @@ impl Helpers {
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
+            reserve_roots: h_reserve_roots as *const () as i64,
         }
     }
 }
@@ -618,6 +621,21 @@ extern "C" fn h_check_root(ctx: *mut Ctx, word: u64, pc: u32) {
             "oxide-js: JSIR root check failed: stale value {word:#x} live after the safepoint at pc {pc}"
         );
         std::process::abort();
+    }
+}
+
+/// Extends the frame of JSIR code by `n` extra root slots
+/// ([`Vm::jit_reserve_roots`], design-jsir.md §6.2) at an entry; the stack
+/// may move, so the context's frame pointers are refreshed. Returns 0 or
+/// [`EXIT_PANIC`].
+extern "C" fn h_reserve_roots(ctx: *mut Ctx, n: u64) -> i64 {
+    // SAFETY: only called by JSIR code, with its context block, at an entry
+    // (its frame is the top frame).
+    unsafe {
+        with_vm(ctx, |vm| {
+            vm.jit_reserve_roots(n as usize);
+            0
+        })
     }
 }
 

@@ -541,6 +541,9 @@ pub(crate) struct Graph {
     /// Bytecode instructions whose checks are not hoisted (a hoisted one
     /// failed before: `REASON_HOISTED`).
     pub(crate) no_hoist: Vec<bool>,
+    /// The values stored in extra root slots at each safepoint (computed
+    /// last, [`super::passes::roots`]).
+    pub(crate) roots: super::passes::roots::Roots,
 }
 
 /// A loop of the bytecode (a header with back-edges into it).

@@ -16,6 +16,7 @@ use super::graph::Graph;
 pub(crate) mod facts;
 pub(crate) mod licm;
 pub(crate) mod phis;
+pub(crate) mod roots;
 
 /// Whether pass `name` runs (`OXJS_IR_PASSES`, default: all).
 pub(crate) fn enabled(name: &str) -> bool {

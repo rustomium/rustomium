@@ -17,6 +17,11 @@ fn vm(threshold: u32, opt: u32) -> (oxide_js_vm::Vm, Rc<Jit>) {
     jit.set_opt(Some(opt));
     jit.set_background(opt % 2 == 1 && threshold > 0);
     vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    // The root check (`OXJS_IR_ROOT_CHECK=1`) needs a collection at every
+    // safepoint (`crate::install` sets it for the shell).
+    if crate::ir::root_check() {
+        vm.set_gc_stress(true);
+    }
     (vm, jit)
 }
 
@@ -327,4 +332,60 @@ fn one_osr_entry_per_compilation() {
     let expected = eval(&mut new_vm(), src);
     assert_eq!(eval(&mut vm, src), expected);
     assert!(jit.jsir_stats().0 > 0, "JSIR compiled nothing");
+}
+
+/// [`check_jsir`] with the VM in GC stress mode (a collection at every
+/// safepoint, every back-edge reaching one): a reference compiled code
+/// holds across a safepoint without keeping it in scanned storage is freed
+/// there, and its next use deoptimizes or fails.
+fn check_jsir_gc_stress(src: &str) -> String {
+    let expected = eval(&mut new_vm(), src);
+    for (threshold, opt) in [(0, 0), (3, 20)] {
+        let (mut vm, jit) = vm(threshold, opt);
+        vm.set_gc_stress(true);
+        let got = eval(&mut vm, src);
+        assert_eq!(got, expected, "GC stress, threshold {threshold}, opt {opt}:\n{src}");
+        assert_eq!(jit.jsir_stats().1, 0, "JSIR refused a function:\n{src}");
+    }
+    expected
+}
+
+#[test]
+fn home_slot_stores_elided_and_rooted_at_safepoints() {
+    // `c = c.next` in a loop without bridges: the register's value is not
+    // stored to its home slot at the write (home-slot store elision); the
+    // node it holds is the only reference to the rest of the list (the head
+    // was dropped), so the back-edge safepoint must write it to the frame
+    // before it collects. Then the same with a deopt in the loop (the exit
+    // writes the dirty registers), a bridge in the loop (it stores them
+    // first), and a handler around the loop.
+    let r = check_jsir_gc_stress(
+        "function mk(n) { var h = null; for (var i = 0; i < n; i++) h = {v: i, next: h}; return {h: h}; } \
+         function sum(b) { var c = b.h; b.h = null; var s = 0; while (c) { s += c.v; c = c.next; } return s; } \
+         function sum2(b, k) { var c = b.h; b.h = null; var s = 0, d = c; \
+           while (c) { s += c.v; d = c; c = c.next; if (s > k) s = s + 0.5; } return s + ':' + d.v; } \
+         function sum3(b) { var c = b.h; b.h = null; var s = 0; while (c) { s += c.v; c = c.next; if (c && c.v % 7 == 0) s += String(c.v).length; } return s; } \
+         function sum4(b) { var c = b.h; b.h = null; var s = 0; try { while (c) { s += c.v; c = c.next; if (c && c.v == 3) throw c; } } catch (e) { s += e.v * 1000; } return s; } \
+         var out = []; for (var r = 0; r < 12; r++) { out.push(sum(mk(60)), sum2(mk(40), 500), sum3(mk(50)), sum4(mk(30))); } out.join()",
+    );
+    assert!(r.starts_with("string 1770,"), "{r}");
+}
+
+#[test]
+fn field_loads_forwarded_and_hoisted_across_safepoints() {
+    // Loads of fields no store in the loop writes are hoisted to the
+    // preheader (with their checks) and forwarded inside the loop, across
+    // its back-edge safepoint: the forwarded values are in no register's
+    // slot and get extra root slots. Then a store into the slot inside the
+    // loop (nothing hoisted), and an object whose shape differs (the
+    // hoisted check fails).
+    let r = check_jsir_gc_stress(
+        "function P(q) { this.q = q; this.w = 1; } \
+         function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.q.k + o.q.k * i; } return s; } \
+         function g(o, n) { var s = 0, t; for (var i = 0; i < n; i++) { t = o.q; s += t.k; if (i == 3) o.w = i; } return s + o.w; } \
+         function h(o, n) { var s = 0; for (var i = 0; i < n; i++) { s += o.q.k; if (i == 4) o.q = {k: 100}; } return s; } \
+         var out = []; for (var r = 0; r < 25; r++) { out.push(f(new P({k: r}), 30), g(new P({k: 2}), 10), h(new P({k: 1}), 8)); } \
+         out.push(f({q: {k: 3}, w: 2}, 5), f({w: 0, q: {k: 0.5}}, 4)); out.join()",
+    );
+    assert!(r.starts_with("string 0,"), "{r}");
 }

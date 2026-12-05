@@ -37,7 +37,8 @@ enum Val {
     Mem,
     /// Not defined yet (unboxed registers before their first write).
     Undef,
-    /// This SSA value; a tagged value is also in the frame slot.
+    /// This SSA value; a tagged register's value is also in the frame
+    /// slot unless [`Env::dirty`] says otherwise.
     V(ValueId),
 }
 
@@ -45,6 +46,12 @@ enum Val {
 struct Env {
     regs: Vec<Val>,
     acc: Val,
+    /// Tagged registers whose value ([`Val::V`]) may not be in the frame
+    /// slot yet (home-slot store elision, design-jsir.md §6.2): it is
+    /// stored where the slot is read ([`Builder::flush`]: bridges, the
+    /// native operations that read registers from the frame) and written by
+    /// the exits of the states made while it is dirty.
+    dirty: Vec<bool>,
 }
 
 /// An inline fast path split from its bridge (see [`Builder::split`]).
@@ -100,6 +107,8 @@ struct Builder<'a> {
     states: HashMap<FrameState, super::graph::StateId>,
     /// Whether compiled code reads objects in place (the object layout).
     objects: bool,
+    /// Home-slot store elision ([`super::home_elision`]).
+    elide: bool,
 }
 
 /// Builds the graph of `src` with opt1's `plan`.
@@ -189,11 +198,13 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         env: Env {
             regs: Vec::new(),
             acc: Val::Mem,
+            dirty: Vec::new(),
         },
         pc: 0,
         done: true,
         states: HashMap::new(),
         objects,
+        elide: super::home_elision(),
     };
     let entry = b.g.add_block(BlockKind::Entry, 0);
     let tagged_phis = super::tagged_phis();
@@ -353,12 +364,21 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         };
         let params = b.g.block(pre).params.clone();
         let regs = b.param_regs[pc].clone();
-        let state_regs = b
+        let mut state_regs: Vec<(u32, ValueId)> = b
             .plan
             .exit_regs(pc)
             .into_iter()
             .filter_map(|r| regs.iter().position(|&x| x == r).map(|k| (r, params[k])))
             .collect();
+        if b.elide {
+            // Tagged parameters may not be in their slots (home-slot store
+            // elision): a deopt there writes them.
+            for (k, &r) in regs.iter().enumerate() {
+                if !b.unboxed(r) {
+                    state_regs.push((r, params[k]));
+                }
+            }
+        }
         b.g.block_mut(pre).term = Term::Jump(Edge {
             to: header,
             args: params,
@@ -412,13 +432,17 @@ impl Builder<'_> {
                 })
                 .collect();
             let params = self.g.block(blk).params.clone();
+            let mut dirty = vec![false; nr];
             for (&r, v) in self.param_regs[pc].iter().zip(params) {
                 regs[r as usize] = Val::V(v);
+                // Not known to be in the slot on every incoming path.
+                dirty[r as usize] = self.elide && !self.unboxed(r);
             }
             self.env = Env {
                 regs,
                 acc: Val::Mem,
-                };
+                dirty,
+            };
         } else {
             self.env = self.incoming[pc]
                 .take()
@@ -498,6 +522,36 @@ impl Builder<'_> {
         self.push(Op::FrameStore(slot), vec![v], Rep::Tagged, Type::BOT);
     }
 
+    /// Sets tagged register `r` to `v`: stored to its home slot, or (with
+    /// home-slot store elision) marked dirty.
+    fn set_tagged_reg(&mut self, r: u32, v: ValueId) {
+        self.env.regs[r as usize] = Val::V(v);
+        if self.elide {
+            self.env.dirty[r as usize] = true;
+        } else {
+            self.store(Slot::Reg(r), v);
+        }
+    }
+
+    /// Stores tagged register `r`'s value to its slot if it is not there
+    /// (something reads the slot).
+    fn flush(&mut self, r: u32) {
+        if !std::mem::take(&mut self.env.dirty[r as usize]) {
+            return;
+        }
+        if let Val::V(v) = self.env.regs[r as usize] {
+            self.store(Slot::Reg(r), v);
+        }
+    }
+
+    /// Stores every dirty register (before a bridge: the VM reads the frame,
+    /// may leave it to a handler or the interpreter, and may collect).
+    fn flush_all(&mut self) {
+        for r in 0..self.env.dirty.len() as u32 {
+            self.flush(r);
+        }
+    }
+
     /// The tagged value of `v` (boxed if it is not tagged).
     fn boxed(&mut self, v: ValueId) -> ValueId {
         let (op, ty) = match self.rep(v) {
@@ -529,6 +583,7 @@ impl Builder<'_> {
                 let ty = Type::from_opt(self.plan.reg_ty(r));
                 let v = self.push(Op::FrameLoad(Slot::Reg(r)), Vec::new(), Rep::Tagged, ty);
                 self.env.regs[r as usize] = Val::V(v);
+                self.env.dirty[r as usize] = false;
                 v
             }
         }
@@ -571,7 +626,14 @@ impl Builder<'_> {
     fn state(&mut self, mode: Mode, reason: u32, acc: bool) -> super::graph::StateId {
         let pc = self.pc;
         let regs: Vec<u32> = self.plan.exit_regs(pc);
-        let regs = regs.into_iter().map(|r| (r, self.reg_value(r))).collect();
+        let mut regs: Vec<(u32, ValueId)> =
+            regs.into_iter().map(|r| (r, self.reg_value(r))).collect();
+        // Tagged registers not in their slots yet.
+        for (r, &d) in self.env.dirty.iter().enumerate() {
+            if let (true, Val::V(v)) = (d, self.env.regs[r]) {
+                regs.push((r as u32, v));
+            }
+        }
         let acc = match self.env.acc {
             Val::V(v) if acc && self.rep(v) != Rep::Tagged => Some(v),
             _ => None,
@@ -820,8 +882,7 @@ impl Builder<'_> {
                         Val::V(v) if self.rep(v) != Rep::Tagged => self.boxed(v),
                         _ => self.tagged_acc(),
                     };
-                    self.store(Slot::Reg(r), v);
-                    self.env.regs[r as usize] = Val::V(v);
+                    self.set_tagged_reg(r, v);
                 }
             }
             Insn::Mov { src, dst } => {
@@ -836,8 +897,7 @@ impl Builder<'_> {
                     } else {
                         self.tagged_reg(src)
                     };
-                    self.store(Slot::Reg(dst), v);
-                    self.env.regs[dst as usize] = Val::V(v);
+                    self.set_tagged_reg(dst, v);
                 }
             }
             Insn::Binary { op, lhs } => self.binary(pc, op, lhs, Rhs::Acc)?,
@@ -899,6 +959,8 @@ impl Builder<'_> {
                 let Some((op, f, off)) = self.plan.math[pc] else {
                     unreachable!("checked by math_ok")
                 };
+                // The built-in's identity is read from the frame.
+                self.flush(callee);
                 let st = self.deopt_state();
                 let mut xs = Vec::new();
                 for a in args..args + argc {
@@ -915,6 +977,11 @@ impl Builder<'_> {
                 let Some((op, f, off)) = self.plan.strcall[pc] else {
                     unreachable!("checked by strcall_ok")
                 };
+                // The callee, `this` and a pushed value are read from the
+                // frame.
+                self.flush(callee);
+                self.flush(this);
+                self.flush(args);
                 let st = self.deopt_state();
                 match op {
                     opt::StrOp::ArrayPush => {
@@ -963,6 +1030,7 @@ impl Builder<'_> {
                     && self.plan.acc_in[pc].is_num()
                     && !self.unboxed(obj) =>
             {
+                self.flush(obj);
                 let st = self.deopt_state();
                 let key = self.acc_num();
                 let int = self.plan.typed_int[pc];
@@ -978,6 +1046,7 @@ impl Builder<'_> {
                     && self.plan.reg_ty(key).is_num()
                     && !self.unboxed(obj) =>
             {
+                self.flush(obj);
                 let st = self.deopt_state();
                 let k = self.reg_num(key);
                 let x = self.acc_num();
@@ -993,6 +1062,7 @@ impl Builder<'_> {
                     && self.plan.acc_in[pc].is_num()
                     && !self.unboxed(obj) =>
             {
+                self.flush(obj);
                 let key = self.acc_num();
                 let w = self.push(
                     Op::LoadDenseElement { reg: obj },
@@ -1013,6 +1083,7 @@ impl Builder<'_> {
                     && self.plan.reg_ty(key).is_num()
                     && !self.unboxed(obj) =>
             {
+                self.flush(obj);
                 let k = self.reg_num(key);
                 let v = if self.acc_unboxed_num() {
                     self.acc_num().v
@@ -1076,6 +1147,7 @@ impl Builder<'_> {
                     && self.src.ic_addr(ic).is_some()
                     && self.src.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA =>
             {
+                self.flush(obj);
                 let x = self.acc_num();
                 let ok = self.push(
                     Op::StoreNamedOwnNum { reg: obj, ic },
@@ -1087,11 +1159,13 @@ impl Builder<'_> {
                 self.join(s, false);
             }
             Insn::GetNamed { obj, .. } if self.plan.str_length[pc] && !self.unboxed(obj) => {
+                self.flush(obj);
                 let st = self.deopt_state();
                 let v = self.push_state(Op::StrLength(obj), Vec::new(), Rep::Int32, st);
                 self.set_acc(v);
             }
             Insn::GetNamed { obj, .. } if self.plan.array_length[pc] && !self.unboxed(obj) => {
+                self.flush(obj);
                 let st = self.deopt_state();
                 let v = self.push_state(Op::ArrayLength(obj), Vec::new(), Rep::Int32, st);
                 self.set_acc(v);
@@ -1185,6 +1259,7 @@ impl Builder<'_> {
     /// for its results.
     fn bridge_insn(&mut self, pc: usize) -> super::graph::StateId {
         let insn = self.src.insns[pc];
+        self.flush_all();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)
@@ -1249,6 +1324,9 @@ impl Builder<'_> {
         argc: u32,
     ) -> Result<(), Refusal> {
         let pcu = pc as u32;
+        // The guards read the callee and `this` from the frame, the call's
+        // bridge everything.
+        self.flush_all();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)
@@ -1622,6 +1700,7 @@ impl Builder<'_> {
     /// emitter runs, its results are read back from the frame.
     fn bridge(&mut self, pc: usize) -> Result<(), Refusal> {
         let insn = self.src.insns[pc];
+        self.flush_all();
         self.materialize_acc();
         let regs = if self.plan.covered[pc] {
             self.plan.exit_regs(pc)

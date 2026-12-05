@@ -19,8 +19,8 @@
 //! * `OXJS_IR_PASSES=<list>`: only these passes after building
 //!   ([`passes`]);
 //! * `OXJS_IR_OSR=all`: every loop header an entry ([`all_osr_entries`]);
-//! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`: see [`tagged_phis`],
-//!   [`phi_reps`];
+//! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`: see
+//!   [`tagged_phis`], [`phi_reps`], [`home_elision`];
 //! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
 //!   `OXJS_IR_DEOPT=all|after-calls` with `OXJS_IR_DEOPT_AT=<n>`
 //!   ([`deopt_mode`]).
@@ -96,14 +96,20 @@ pub(crate) fn translate(
         }
     }
     let summary = passes::run(&mut g);
+    g.roots = passes::roots::compute(&g, &code.insns);
     if let Some(name) = dump {
-        eprintln!("; oxide-js-jsir: {name}: {summary}");
+        eprintln!(
+            "; oxide-js-jsir: {name}: {summary}; roots: {} slots, {} safepoints",
+            g.roots.slots,
+            g.roots.at.len() + g.roots.at_term.len()
+        );
     }
     if let Some(name) = dump {
         eprintln!("; oxide-js-jsir: {name} (graph)\n{}", text::write(&g, code));
     }
     if verify_enabled() {
         verify::verify(&g).map_err(|e| format!("verifier: {e}"))?;
+        passes::roots::check(&g, &code.insns, &g.roots).map_err(|e| format!("verifier: {e}"))?;
     }
     lower::lower(&g, func, fctx, code, data, helpers, cc, config);
     if verify_enabled() {
@@ -136,6 +142,17 @@ pub(crate) fn all_osr_entries() -> bool {
 pub(crate) fn tagged_phis() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| env_flag("OXJS_IR_TAGGED_PHIS").unwrap_or(true))
+}
+
+/// Home-slot store elision (design-jsir.md §6.2, stage (b)): a tagged
+/// register's value is stored to its frame slot only where the slot is read
+/// (bridges, native operations that read registers from the frame) or at
+/// the exits that need it, not at every write. `OXJS_IR_HOMES=0` (and
+/// `OXJS_IR_TAGGED_PHIS=0`, whose per-block reloads read the slots) stores
+/// at every write as stage (a) did.
+pub(crate) fn home_elision() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| tagged_phis() && env_flag("OXJS_IR_HOMES").unwrap_or(true))
 }
 
 /// Whether phi representations are selected per value (`reps`;

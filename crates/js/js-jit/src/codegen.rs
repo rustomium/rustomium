@@ -2855,6 +2855,44 @@ impl Tx<'_, '_> {
         self.call(sg, self.helpers.check_root, &[ctx, w, p]);
     }
 
+    /// Makes sure the frame has `n` extra root slots above its registers
+    /// (`rt::h_reserve_roots` when the value stack ends below them; with the
+    /// object layout the stack's length is compared inline). A failure
+    /// returns its exit code.
+    pub(crate) fn reserve_roots(&mut self, n: u32) {
+        let need = i64::from(self.code.num_regs + n) * L::SIZE as i64;
+        let slow = self.cold_block();
+        let cont = self.b.create_block();
+        if let Some(o) = self.obj {
+            let vm = self.vm_addr();
+            let sv = o.f.stack;
+            let slen = self.b.ins().load(types::I64, mem(), vm, (sv + o.vec_len as usize) as i32);
+            let sptr = self.b.ins().load(PTR, mem(), vm, (sv + o.vec_ptr as usize) as i32);
+            let sbytes = self.b.ins().imul_imm_s(slen, L::SIZE as i64);
+            let end = self.b.ins().iadd(sptr, sbytes);
+            let regs = self.regs();
+            let want = self.b.ins().iadd_imm_s(regs, need);
+            let short = self.b.ins().icmp(IntCC::UnsignedGreaterThan, want, end);
+            self.b.ins().brif(short, slow, &[], cont, &[]);
+        } else {
+            self.b.ins().jump(slow, &[]);
+        }
+        self.b.switch_to_block(slow);
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(cc, &[PTR, types::I64], Some(types::I64)));
+        let k = self.b.ins().iconst(types::I64, i64::from(n));
+        let ctx = self.ctx();
+        let r = self
+            .call(sg, self.helpers.reserve_roots, &[ctx, k])
+            .expect("reserve_roots returns a value");
+        let failed = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+        let out = self.cold_block();
+        self.b.ins().brif(failed, out, &[], cont, &[]);
+        self.b.switch_to_block(out);
+        self.b.ins().return_(&[r]);
+        self.b.switch_to_block(cont);
+    }
+
     /// Counts down `rt::DEOPT_TICK`: jumps to `forced` (setting it back to
     /// `n`) when it reaches 0, else continues in a new block.
     pub(crate) fn deopt_tick(&mut self, n: i64, forced: Block) {

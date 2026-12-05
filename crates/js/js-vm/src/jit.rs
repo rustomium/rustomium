@@ -658,6 +658,21 @@ impl Vm {
         }
     }
 
+    /// Extends the top frame by `n` words of the value stack above its
+    /// registers (`undefined` at first), unless it has them: the extra root
+    /// slots of optimized code (`docs/design-jsir.md` §6.2), which the
+    /// collector scans as part of the stack. Frames pushed later start above
+    /// them; popping the frame truncates the stack at its base.
+    pub fn jit_reserve_roots(&mut self, n: usize) {
+        let Some(f) = self.frames.last() else {
+            return;
+        };
+        let need = f.regs + f.code.num_regs as usize + n;
+        if self.stack.len() < need {
+            self.stack.resize(need, RawValue::Undefined);
+        }
+    }
+
     /// Pointers into the VM for the top frame (for compiled code).
     pub fn jit_frame(&mut self) -> JitFrame {
         let p = self.stack.as_mut_ptr();

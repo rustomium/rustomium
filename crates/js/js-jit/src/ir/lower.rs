@@ -65,6 +65,9 @@ pub(crate) fn lower(
     config: TargetFrontendConfig,
 ) {
     let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
+    if g.roots.slots > 0 {
+        tx.reserve_roots(g.roots.slots);
+    }
     let depth = tx.frame_depth();
     let dispatch = tx.dispatch;
     tx.b.ins().jump(dispatch, &[BlockArg::Value(entry_pc)]);
@@ -232,6 +235,12 @@ impl Lower<'_, '_, '_> {
         st.regs
             .iter()
             .filter_map(|&(reg, v)| {
+                // The bridge flushed every tagged register (`Builder::flush_all`):
+                // only unboxed values are written after it.
+                debug_assert!(
+                    self.g.inst(v).rep != Rep::Tagged,
+                    "a tagged register not in its slot at a bridge"
+                );
                 let boxing = boxing(self.g.inst(v).rep)?;
                 Some(ExitStore {
                     reg,
@@ -736,12 +745,15 @@ impl Lower<'_, '_, '_> {
             }
             Op::Safepoint(target) => {
                 let st = d.state.expect("safepoints have a state");
-                self.safepoint(target, st);
+                self.safepoint(target, st, v);
                 self.check_roots(v, d.pc);
                 None
             }
             Op::Insn(pc) => {
                 let st = d.state.expect("bridges have a state");
+                if let Some(r) = g.roots.at.get(&v) {
+                    self.store_roots(r);
+                }
                 let next = self.tx.b.create_block();
                 self.bridge(pc, next, None, st);
                 self.tx.drv = Driver::Pc;
@@ -1018,7 +1030,17 @@ impl Lower<'_, '_, '_> {
     /// The budget check of a back-edge to the header at `target`: the
     /// safepoint when the budget is used up; if it leaves compiled code
     /// (an interrupt, an exception), the state's values are written back.
-    fn safepoint(&mut self, target: u32, st: StateId) {
+    /// Stores `vals` in the extra root slots (design-jsir.md §6.2), in
+    /// order, before a safepoint.
+    fn store_roots(&mut self, vals: &[ValueId]) {
+        let base = self.tx.code.num_regs;
+        for (k, &x) in vals.iter().enumerate() {
+            let w = self.val(x);
+            self.tx.store_reg_word(base + k as u32, w);
+        }
+    }
+
+    fn safepoint(&mut self, target: u32, st: StateId, v: ValueId) {
         let tx = &mut self.tx;
         let left = tx.ctx_load(types::I64, rt::OFF_BUDGET);
         let out = tx.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, left, 0);
@@ -1026,12 +1048,20 @@ impl Lower<'_, '_, '_> {
         let cont = tx.b.create_block();
         tx.b.ins().brif(out, sp, &[], cont, &[]);
         tx.b.switch_to_block(sp);
+        // The state's values go to the frame before the call: tagged values
+        // not in their home slots must be scanned by a collection there
+        // (home-slot store elision), and the frame is complete if the
+        // safepoint leaves compiled code.
+        self.write_state(st);
+        if let Some(r) = self.g.roots.at.get(&v) {
+            self.store_roots(r);
+        }
+        let tx = &mut self.tx;
         let r = tx.call_safepoint(target);
         let failed = tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
         let leave = tx.cold_block();
         tx.b.ins().brif(failed, leave, &[], cont, &[]);
         tx.b.switch_to_block(leave);
-        self.write_state(st);
         self.tx.b.ins().return_(&[r]);
         self.tx.b.switch_to_block(cont);
     }
@@ -1071,6 +1101,9 @@ impl Lower<'_, '_, '_> {
                 target,
                 state,
             } => {
+                if let Some(r) = g.roots.at_term.get(&b) {
+                    self.store_roots(r);
+                }
                 let nb = self.tx.b.create_block();
                 let tb = target.as_ref().map(|_| self.tx.b.create_block());
                 self.bridge(*pc, nb, tb, *state);

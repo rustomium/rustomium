@@ -26,6 +26,12 @@
 //! The facts pass, which runs next, then finds the checks in the loop
 //! redundant (the loop's header keeps the preheader's shape facts when the
 //! loop changes no shape).
+//!
+//! With a hoisted check, the field load of its site ([`Op::LoadField`] of
+//! the same object and slot in the loop) is copied too when no store in the
+//! loop may write that slot ([`stored_slots`]); the facts pass forwards it
+//! to the loads in the loop. The copy runs where the check passed, so the
+//! slot is a data property of the object.
 
 use super::super::analysis::REASON_HOISTED;
 use super::super::graph::{BlockId, Graph, Op, Term, ValueId};
@@ -66,6 +72,25 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
             && (matches!(b.term, Term::Bridge { .. })
                 || b.insts.iter().any(|&v| matches!(g.inst(v).op, Op::Insn(_))))
     })
+}
+
+/// The slots field stores in `body` write (`None`: a store whose slot is
+/// not known, through an inline-cache site read at run time).
+pub(crate) fn stored_slots(g: &Graph, body: &[bool]) -> Option<Vec<u32>> {
+    let mut slots = Vec::new();
+    for (bi, b) in g.blocks.iter().enumerate() {
+        if !body[bi] {
+            continue;
+        }
+        for &v in &b.insts {
+            match g.inst(v).op {
+                Op::StoreField { slot } | Op::StoreFieldNum { slot } => slots.push(slot),
+                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } => return None,
+                _ => {}
+            }
+        }
+    }
+    Some(slots)
 }
 
 /// Hoists invariant shape checks; returns how many were copied.
@@ -109,7 +134,10 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 cands.push((set, plain, o, konst, d.pc));
             }
         }
+        let stores = stored_slots(g, body);
+        let mut loads: Vec<(ValueId, u32)> = Vec::new();
         for (set, plain, o, konst, pc) in cands {
+            let orig = o;
             let st = g.add_state(FrameState {
                 pc: l.pc,
                 mode: Mode::Before,
@@ -140,6 +168,42 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 l.pc,
             );
             hoisted += 1;
+            // The field the check's site reads, if no store in the loop may
+            // write its slot: loaded in the preheader too (the facts pass
+            // then forwards it to the loads in the loop; the value gets a
+            // root slot at the back-edge safepoint).
+            let cases = &g.shape_sets[set as usize];
+            let slot = cases[0].1;
+            if !cases.iter().all(|c| c.1 == slot)
+                || stores.as_ref().is_none_or(|s| s.contains(&(slot as u32)))
+            {
+                continue;
+            }
+            let slot = slot as u32;
+            let found = g.blocks.iter().enumerate().any(|(bi, b)| {
+                body[bi]
+                    && dom[bi].has(l.pre.index())
+                    && b.insts.iter().any(|&v| {
+                        let d = g.inst(v);
+                        d.op == Op::LoadField { slot }
+                            && (d.args[0] == orig
+                                || (konst.is_some()
+                                    && g.inst(d.args[0]).op == Op::ConstWord(konst.unwrap_or(0))))
+                    })
+            });
+            if found && !loads.contains(&(o, slot)) {
+                loads.push((o, slot));
+                g.push(
+                    l.pre,
+                    Op::LoadField { slot },
+                    vec![o],
+                    Rep::Tagged,
+                    Type::ANY,
+                    Some(st),
+                    l.pc,
+                );
+                hoisted += 1;
+            }
         }
     }
     hoisted
