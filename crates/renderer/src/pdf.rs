@@ -51,6 +51,20 @@ const MAX_TEXT_CHARS: usize = 2_000_000;
 const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 /// Pixels of page rasters kept per document.
 const MAX_CACHE_PIXELS: u64 = 48 * 1024 * 1024;
+/// Largest scale (device px per point) pages are recorded at as vectors.
+const MAX_VECTOR_SCALE: f32 = 16.0;
+/// Bytes of vector recordings kept per document.
+const MAX_VECTOR_BYTES: usize = 192 * 1024 * 1024;
+/// Decoded images kept for vector recordings, at most.
+const MAX_CACHED_IMAGES: usize = 256;
+
+/// Whether pages are drawn as vectors (`RUSTOMIUM_PDF_VECTOR=0` rasterizes
+/// every page with hayro instead).
+pub fn vector_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RUSTOMIUM_PDF_VECTOR").map_or(true, |v| v != "0"))
+}
+
 /// CSS px per PDF point.
 pub const PX_PER_PT: f32 = 4.0 / 3.0;
 /// Gap between pages and around them (CSS px).
@@ -218,6 +232,30 @@ impl PdfFile {
             height,
             data,
         })
+    }
+
+    /// Records page `i` as vectors at `scale` device pixels per point
+    /// (see [`crate::pdf_vector`]); `Err` when the page uses what the
+    /// display list cannot draw (it is rasterized instead).
+    pub fn record_page(
+        &self,
+        i: usize,
+        scale: f32,
+        images: &mut crate::pdf_vector::ImageCache,
+    ) -> Result<crate::pdf_vector::VectorPage, crate::pdf_vector::Unsupported> {
+        let page = self
+            .pdf
+            .pages()
+            .get(i)
+            .ok_or(crate::pdf_vector::Unsupported::Panic)?;
+        let size = self
+            .page_size(i)
+            .ok_or(crate::pdf_vector::Unsupported::Panic)?;
+        let mut scale = scale.max(0.01);
+        // (Hairline widths and sampled shadings are set by the scale; very
+        // large scales gain nothing.)
+        scale = scale.min(MAX_VECTOR_SCALE);
+        crate::pdf_vector::record(page, size, scale, images)
     }
 
     /// The text of page `i` as positioned runs (page points, origin top
@@ -572,9 +610,50 @@ impl Raster {
     }
 }
 
+/// A page recorded as vectors, and the list last wrapped for a box.
+struct Vector {
+    page: crate::pdf_vector::VectorPage,
+    wrapped: Option<(u32, u32, Arc<DisplayList>)>,
+}
+
+impl Vector {
+    fn list(&mut self, width: f32, height: f32, page_width: f32) -> Arc<DisplayList> {
+        let key = (width.to_bits(), height.to_bits());
+        if let Some((w, h, l)) = &self.wrapped
+            && (*w, *h) == key
+        {
+            return l.clone();
+        }
+        let mut l = DisplayList::new();
+        // Recorded device pixels to the box's CSS px.
+        l.push_transform(rustomium_gfx::Affine::scale(
+            width / (page_width * self.page.scale),
+        ));
+        l.push_list(self.page.list.clone());
+        l.pop();
+        let l = Arc::new(l);
+        self.wrapped = Some((key.0, key.1, l.clone()));
+        l
+    }
+}
+
+/// Whether a recording at `have` device px per point serves `want`.
+fn vector_serves(have: f32, want: f32) -> bool {
+    let want = want.min(MAX_VECTOR_SCALE);
+    have >= want * 0.5 && have <= want * 2.0
+}
+
 /// The viewer state of a PDF document, kept by its engine.
 pub struct PdfView {
     file: PdfFile,
+    /// Pages recorded as vectors.
+    vectors: RefCell<HashMap<usize, Vector>>,
+    vector_order: RefCell<VecDeque<usize>>,
+    /// Pages that cannot be recorded as vectors (rasterized).
+    raster_only: RefCell<HashSet<usize>>,
+    images: RefCell<crate::pdf_vector::ImageCache>,
+    /// Pages are drawn as vectors where they can be ([`vector_enabled`]).
+    vector: Cell<bool>,
     rasters: RefCell<HashMap<usize, Raster>>,
     order: RefCell<VecDeque<usize>>,
     /// Pages within reach of the viewport (set before each paint).
@@ -603,6 +682,11 @@ impl PdfView {
     pub fn new(file: PdfFile) -> PdfView {
         PdfView {
             file,
+            vectors: RefCell::default(),
+            vector_order: RefCell::default(),
+            raster_only: RefCell::default(),
+            images: RefCell::default(),
+            vector: Cell::new(vector_enabled()),
             rasters: RefCell::default(),
             order: RefCell::default(),
             near: RefCell::default(),
@@ -683,8 +767,15 @@ impl PdfView {
     /// `scale` device pixels per CSS px (a paint would render it).
     pub fn needs_render(&self, pages: &HashSet<usize>, scale: f32) -> bool {
         let rasters = self.rasters.borrow();
+        let vectors = self.vectors.borrow();
         let want = self.zoom.get() * PX_PER_PT * scale;
         pages.iter().any(|p| match rasters.get(p) {
+            _ if vectors
+                .get(p)
+                .is_some_and(|v| vector_serves(v.page.scale, want)) =>
+            {
+                false
+            }
             Some(r) => !same_scale(r.scale, want, self.file.page_size(*p)),
             None => *p < self.file.page_count(),
         })
@@ -777,6 +868,12 @@ impl PdfView {
         // Device pixels per point for this box.
         let want = width / w * scale;
         let near = self.near.borrow().contains(&page);
+        if self.vector.get()
+            && !self.raster_only.borrow().contains(&page)
+            && let Some(list) = self.vector_content(page, width, height, want, near)
+        {
+            return Some(list);
+        }
         {
             let mut rasters = self.rasters.borrow_mut();
             if let Some(r) = rasters.get_mut(&page)
@@ -801,6 +898,92 @@ impl PdfView {
         let list = r.list(width, height);
         self.insert(page, r);
         Some(list)
+    }
+
+    /// The page as vectors: a recording that serves `want` (recorded now
+    /// when the page is near), or any recording while the page is not
+    /// near. `None`: rasterize (the page cannot be recorded) or nothing
+    /// recorded yet.
+    fn vector_content(
+        &self,
+        page: usize,
+        width: f32,
+        height: f32,
+        want: f32,
+        near: bool,
+    ) -> Option<Arc<DisplayList>> {
+        let (w, _) = self.file.page_size(page)?;
+        {
+            let mut vectors = self.vectors.borrow_mut();
+            if let Some(v) = vectors.get_mut(&page)
+                && (!near || vector_serves(v.page.scale, want))
+            {
+                return Some(v.list(width, height, w));
+            }
+        }
+        if !near {
+            return None;
+        }
+        let recorded = {
+            let mut images = self.images.borrow_mut();
+            if images.len() > MAX_CACHED_IMAGES {
+                images.clear();
+            }
+            self.file.record_page(page, want, &mut images)
+        };
+        match recorded {
+            Ok(rec) => {
+                let mut v = Vector {
+                    page: rec,
+                    wrapped: None,
+                };
+                let list = v.list(width, height, w);
+                self.insert_vector(page, v);
+                Some(list)
+            }
+            Err(why) => {
+                if std::env::var_os("RUSTOMIUM_PDF_TRACE").is_some() {
+                    eprintln!(
+                        "rustomium-renderer: PDF page {} rasterized: {why:?}",
+                        page + 1
+                    );
+                }
+                self.raster_only.borrow_mut().insert(page);
+                None
+            }
+        }
+    }
+
+    fn insert_vector(&self, page: usize, v: Vector) {
+        let mut vectors = self.vectors.borrow_mut();
+        let mut order = self.vector_order.borrow_mut();
+        vectors.insert(page, v);
+        order.retain(|&p| p != page);
+        order.push_back(page);
+        let near = self.near.borrow();
+        let mut total: usize = vectors.values().map(|v| v.page.bytes).sum();
+        let mut i = 0;
+        while total > MAX_VECTOR_BYTES && i < order.len() {
+            let p = order[i];
+            if p == page || near.contains(&p) {
+                i += 1;
+                continue;
+            }
+            order.remove(i);
+            if let Some(v) = vectors.remove(&p) {
+                total -= v.page.bytes;
+            }
+        }
+    }
+
+    /// Draws pages as vectors (where they can be) or always rasterizes.
+    pub fn set_vector(&self, on: bool) {
+        self.vector.set(on);
+    }
+
+    /// Number of pages held as vector recordings.
+    pub fn vectors_held(&self) -> usize {
+        self.vectors.borrow().len()
     }
 
     fn insert(&self, page: usize, raster: Raster) {

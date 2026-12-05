@@ -293,6 +293,7 @@ fn builds_the_viewer_page() {
 fn renders_pages_near_the_viewport_only() {
     let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE, IMAGE_PAGE], "")).unwrap();
     let view = PdfView::new(file);
+    view.set_vector(false);
     let (w, h) = (816.0, 1056.0);
     // Nothing near: placeholders, nothing rendered.
     let a = view.page_content(0, w, h, 1.0).unwrap();
@@ -406,4 +407,195 @@ fn framed_views_bind_to_their_viewer_document_only() {
     frames.prune(&dom);
     assert_eq!(frames.bound_count(), 0);
     assert_ne!(new_token(), new_token());
+}
+
+/// A one-page US Letter PDF with `resources` (a dictionary body) and
+/// `content`.
+fn pdf_with_resources(content: &str, resources: &str) -> Vec<u8> {
+    pdf_with_objects(content, resources, &[])
+}
+
+/// [`pdf_with_resources`] with more objects (numbered from 5).
+fn pdf_with_objects(content: &str, resources: &str, extra: &[Vec<u8>]) -> Vec<u8> {
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << {resources} >> /Contents 4 0 R >>"
+        )
+        .into_bytes(),
+        stream("", content.as_bytes()),
+    ];
+    objects.extend_from_slice(extra);
+    write_pdf(&objects, "")
+}
+
+/// A page with a luminosity soft mask (a white-to-black gradient, object 5)
+/// over a red square and blue text.
+fn soft_mask_pdf() -> Vec<u8> {
+    pdf_with_objects(
+        "q /Masked gs 1 0 0 rg 100 400 400 300 re f 0 0 1 rg BT /F1 40 Tf 120 300 Td (Masked) Tj ET Q",
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>          /ExtGState << /Masked << /SMask << /S /Luminosity /G 5 0 R >> >> >>",
+        &[stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792]              /Group << /S /Transparency /CS /DeviceRGB >>              /Resources << /Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceGray /Coords [100 0 500 0]              /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> /Extend [true true] >> >> >>",
+            b"/Sh sh",
+        )],
+    )
+}
+
+const SHADING_RESOURCES: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+    /Shading << /Sh1 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [100 0 500 0] \
+    /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> \
+    /Sh2 << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [400 200 0 400 200 80] \
+    /Function << /FunctionType 2 /Domain [0 1] /C0 [1 1 0] /C1 [0 0.5 0] /N 1 >> /Extend [true true] >> >> \
+    /ExtGState << /Half << /ca 0.5 /CA 0.5 >> /Mul << /BM /Multiply >> >>";
+/// A clipped axial shading, a radial one, a half-transparent fill and a
+/// dashed stroke, and text.
+const SHADING_PAGE: &str = "q 50 450 300 300 re W n /Sh1 sh Q \
+    q 300 100 200 200 re W n /Sh2 sh Q \
+    q /Half gs 0 1 0 rg 200 300 200 100 re f Q \
+    q 0 0 0 RG 3 w [12 6] 0 d 50 80 m 560 80 l S Q \
+    BT /F1 30 Tf 60 400 Td (Vector text) Tj ET";
+
+/// The page as vectors drawn by our CPU renderer next to hayro's raster.
+fn vector_vs_raster(pdf: Vec<u8>, scale: f32) -> (RgbaImage, RgbaImage) {
+    let file = PdfFile::open(pdf).unwrap();
+    let raster = file.render_page(0, scale).unwrap();
+    let rec = file.record_page(0, scale, &mut Default::default()).unwrap();
+    let vector = rustomium_gfx::CpuRenderer::new().render(
+        &rec.list,
+        raster.width,
+        raster.height,
+        1.0,
+        Color::WHITE,
+    );
+    (raster, vector)
+}
+
+#[test]
+fn vector_pages_match_the_raster() {
+    for (what, pdf) in [
+        ("text", pdf_with_pages(&[TEXT_PAGE], "")),
+        ("vector", pdf_with_pages(&[VECTOR_PAGE], "")),
+        ("image", pdf_with_pages(&[IMAGE_PAGE], "")),
+        (
+            "shading",
+            pdf_with_resources(SHADING_PAGE, SHADING_RESOURCES),
+        ),
+        ("soft mask", soft_mask_pdf()),
+    ] {
+        for scale in [1.0, 2.0] {
+            let (raster, vector) = vector_vs_raster(pdf.clone(), scale);
+            let diff = raster.compare(&vector, 64).unwrap();
+            eprintln!(
+                "{what} at {scale}: {diff:?} ({:.4}%)",
+                diff.differing_fraction() * 100.0
+            );
+            assert!(
+                diff.differing_fraction() < 0.005,
+                "{what} at {scale}: {diff:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unsupported_features_fall_back_to_the_raster() {
+    let file = PdfFile::open(pdf_with_resources(
+        "/Mul gs 1 0 0 rg 0 0 100 100 re f",
+        SHADING_RESOURCES,
+    ))
+    .unwrap();
+    assert_eq!(
+        file.record_page(0, 1.0, &mut Default::default()).err(),
+        Some(crate::pdf_vector::Unsupported::BlendMode)
+    );
+    // The view rasterizes that page.
+    let view = PdfView::new(file);
+    view.set_near([0].into_iter().collect());
+    let list = view.page_content(0, 816.0, 1056.0, 1.0).unwrap();
+    assert!(
+        matches!(list.items(), [DisplayItem::Image { .. }]),
+        "{:?}",
+        list.items()
+    );
+    assert_eq!(view.vectors_held(), 0);
+}
+
+#[test]
+fn vector_pages_are_kept_across_nearby_zooms() {
+    let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE], "")).unwrap();
+    let view = PdfView::new(file);
+    let near: HashSet<usize> = [0].into_iter().collect();
+    view.set_near(near.clone());
+    let a = view.page_content(0, 816.0, 1056.0, 1.0).unwrap();
+    assert!(matches!(
+        a.items(),
+        [
+            DisplayItem::PushTransform(_),
+            DisplayItem::List(_),
+            DisplayItem::Pop
+        ]
+    ));
+    assert_eq!((view.vectors_held(), view.rasters_held()), (1, 0));
+    // 1.5× zoom: the same recording, scaled.
+    view.set_zoom(1.5);
+    assert!(!view.needs_render(&near, 1.0));
+    let b = view.page_content(0, 1224.0, 1584.0, 1.0).unwrap();
+    let (DisplayItem::List(la), DisplayItem::List(lb)) = (&a.items()[1], &b.items()[1]) else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(la, lb));
+    // 4×: recorded again.
+    view.set_zoom(4.0);
+    assert!(view.needs_render(&near, 1.0));
+}
+
+/// Time and memory per page, raster vs vector (numbers only; run with
+/// `--ignored --nocapture`, in release).
+#[test]
+#[ignore = "measurement"]
+fn measure_vector_vs_raster() {
+    let mut text = String::from("BT /F1 10 Tf 12 TL 40 760 Td ");
+    for i in 0..60 {
+        text.push_str(&format!(
+            "(Line {i:02}: the quick brown fox jumps over the lazy dog, 0123456789 ABCDEFGHIJKLMNOP) '"
+        ));
+    }
+    text.push_str(" ET");
+    for (what, pdf) in [
+        ("text (60 lines)", pdf_with_pages(&[&text], "")),
+        ("vector", pdf_with_pages(&[VECTOR_PAGE], "")),
+        ("image", pdf_with_pages(&[IMAGE_PAGE], "")),
+        (
+            "shading",
+            pdf_with_resources(SHADING_PAGE, SHADING_RESOURCES),
+        ),
+        ("soft mask", soft_mask_pdf()),
+    ] {
+        let file = PdfFile::open(pdf).unwrap();
+        for scale in [1.333_f32, 2.667] {
+            let n = 20;
+            let t = std::time::Instant::now();
+            let mut raster = None;
+            for _ in 0..n {
+                raster = file.render_page(0, scale);
+            }
+            let raster_ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+            let raster = raster.unwrap();
+            let t = std::time::Instant::now();
+            let mut rec = None;
+            for _ in 0..n {
+                rec = Some(file.record_page(0, scale, &mut Default::default()).unwrap());
+            }
+            let vector_ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+            let rec = rec.unwrap();
+            eprintln!(
+                "{what} @ {scale} px/pt: raster {raster_ms:.2} ms, {} KiB; vector {vector_ms:.2} ms, {} KiB, {} items",
+                raster.data.len() / 1024,
+                rec.bytes / 1024,
+                rec.list.len()
+            );
+        }
+    }
 }

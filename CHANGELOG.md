@@ -23,7 +23,11 @@ libraries have their own changelogs and versions.
   its own toolbar (previous/next page, page n / N, zoom out/in, fit to
   width, download); `navigator.pdfViewerEnabled` is true and
   `navigator.plugins` / `mimeTypes` list the HTML standard's fixed
-  "PDF Viewer" plugins.
+  "PDF Viewer" plugins. Pages are drawn as vectors by the compositor
+  (paths, glyph outlines, images, clips, gradients, opacity and soft
+  masks recorded as display lists), sharp at any zoom and reused across
+  zoom levels; pages with blend modes or tiling patterns are rasterized
+  as before (`RUSTOMIUM_PDF_VECTOR=0` rasterizes every page).
 - SVG filters: the `filter` property with `<filter>` elements (filter
   region and primitive subregions, `filterUnits`/`primitiveUnits`,
   `in`/`in2`/`result`, `SourceGraphic`/`SourceAlpha`, linearRGB and sRGB
