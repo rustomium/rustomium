@@ -525,6 +525,14 @@ to every realm: `Module`, `Instance`, `Memory`, `Table`, `Global`, `CompileError
 - `oxide_js_gc::Heap` slots and `oxide_js_vm` `Cell`, `ObjectKind` (tags in
   `object::kind_tags`), `shape::Slot`, `shape::Elements` and the named-property storage have
   defined (`repr`) layouts; `Heap::raw_layout` / `raw_base` and `Vm::jit_layout` describe them.
+- The prototype is part of the shape (`docs/design-jsir.md` §15): `JsObject::proto` is private
+  to the VM crate; read it with `JsObject::proto()` and change it with `Vm::set_proto_raw` (no
+  checks) or `Vm::ordinary_set_prototype_of`, which move the object to the shape for its new
+  prototype. `Shapes::layout`, `Shapes::proto`, `Shapes::with_proto` and
+  `PropertyMap::push_shaped_layout` are new. Inline caches and compiled code no longer compare
+  prototypes along a chain (each level's shape implies the next level), and the megamorphic
+  caches are keyed by shape alone. `OXJS_GC_STATS` prints an `oxjs-shapes` line (shapes,
+  prototype shapes, emptied ones, bytes).
 - `Vm::set_html_dda` gives an object `[[IsHTMLDDA]]` (use it instead of setting
   `JsObject::html_dda`: compiled code relies on the VM knowing whether such objects exist).
 - `GetPrototypeFromConstructor` reads a closure's `prototype` slot directly while the closure
