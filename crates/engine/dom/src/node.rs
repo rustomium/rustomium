@@ -2,6 +2,7 @@
 //!
 //! <https://dom.spec.whatwg.org/#nodes>
 
+use crate::local_name::LocalName;
 use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
@@ -221,7 +222,7 @@ pub struct Attribute {
     /// The attribute's namespace prefix.
     pub prefix: Option<Box<str>>,
     /// The attribute's local name.
-    pub local_name: Box<str>,
+    pub local_name: LocalName,
     /// The attribute's value.
     pub value: String,
 }
@@ -270,7 +271,7 @@ pub struct ElementData {
     /// The element's namespace prefix.
     pub prefix: Option<Box<str>>,
     /// The element's local name.
-    pub local_name: Box<str>,
+    pub local_name: LocalName,
     /// The attribute list, in order.
     pub attributes: Vec<Attribute>,
     /// For HTML `template` elements: the template contents fragment.
@@ -398,7 +399,7 @@ pub struct AttrData {
     /// The namespace prefix.
     pub prefix: Option<Box<str>>,
     /// The local name.
-    pub local_name: Box<str>,
+    pub local_name: LocalName,
     /// The value while the Attr has no owner element.
     pub value: String,
     /// The element whose attribute this is.

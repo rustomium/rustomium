@@ -27,6 +27,7 @@ pub mod forms;
 pub mod gc;
 mod html;
 mod html_elements;
+mod local_name;
 mod mutation;
 mod node;
 pub mod range;
@@ -43,6 +44,7 @@ pub use html::{
     DomHolder, DomSink, GenericDomSink, OwnedDomSink, ParseOptions, parse_document, parse_fragment,
     parse_fragment_with,
 };
+pub use local_name::LocalName;
 pub use mutation::DomException;
 pub use node::{
     Ancestors, AttrData, Attribute, Children, Descendants, DocumentData, DocumentMode, Dom,
