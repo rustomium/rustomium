@@ -467,25 +467,8 @@ impl Dependencies {
             _ => none,
         };
         self.hover = self.hover.union(hover);
-        match c {
-            Component::Checked
-            | Component::Indeterminate
-            | Component::Disabled
-            | Component::Enabled
-            | Component::Required
-            | Component::Optional
-            | Component::ReadOnly
-            | Component::ReadWrite
-            | Component::PlaceholderShown
-            | Component::Valid
-            | Component::Invalid
-            | Component::Default
-            | Component::Defined
-            | Component::Modal
-            | Component::PopoverOpen
-            | Component::Fullscreen
-            | Component::Open => self.state_anywhere = true,
-            _ => {}
+        if is_state(c) {
+            self.state_anywhere = true;
         }
         let targets: &[bool; 3] = match dirs {
             Dirs::Subject => &[false, false, true],
@@ -503,23 +486,7 @@ impl Dependencies {
                 _ => &mut self.subject,
             };
             match c {
-                Component::Checked
-                | Component::Indeterminate
-                | Component::Disabled
-                | Component::Enabled
-                | Component::Required
-                | Component::Optional
-                | Component::ReadOnly
-                | Component::ReadWrite
-                | Component::PlaceholderShown
-                | Component::Valid
-                | Component::Invalid
-                | Component::Default
-                | Component::Defined
-                | Component::Modal
-                | Component::PopoverOpen
-                | Component::Fullscreen
-                | Component::Open => t.state = true,
+                c if is_state(c) => t.state = true,
                 Component::Nth(n)
                     if n.of.is_none()
                         && n.a == 0
@@ -608,31 +575,34 @@ impl Dependencies {
     }
 
     /// Whether a change of `e` must restyle its whole subtree whatever its
-    /// signature: elements whose state is not in attributes when state
-    /// pseudo-classes are used, and elements whose attributes reach their
-    /// descendants through presentational hints (`<table cellpadding>`).
+    /// signature because its attributes reach its descendants through
+    /// presentational hints (`<table cellpadding>`).
     ///
     /// `old` are the element's tokens before the change: for elements
     /// whose attributes only reach their descendants through hints (tables
     /// and lists, SVG presentation attributes), only a change of those
     /// attributes counts (see [`hint_attributes`]; a class change of an
     /// `<li>` does not restyle its subtree whole and its later siblings).
-    pub(crate) fn reaches_descendants_anyway(&self, e: &ElementData, old: &[(u64, u64)]) -> bool {
+    pub(crate) fn hints_reach_descendants(&self, e: &ElementData, old: &[(u64, u64)]) -> bool {
         match hint_attributes(e) {
-            Hints::Always => return true,
-            Hints::Attributes => {
-                if crate::invalidation::hints_changed(old, e) {
-                    return true;
-                }
-            }
-            Hints::None => {}
+            Hints::Always => true,
+            Hints::Attributes => crate::invalidation::hints_changed(old, e),
+            Hints::None => false,
         }
+    }
+
+    /// Whether a change of `e` may be one of the state that state
+    /// pseudo-classes read (see [`is_state`]; elements whose state is not
+    /// in attributes): its subtree is restyled whole (descendants' state
+    /// may follow), and what references to state reach
+    /// ([`crate::invalidation::InvalidationMap::state_changed`]).
+    pub(crate) fn state_may_change(&self, e: &ElementData) -> bool {
         self.state_anywhere && stateful(e)
     }
 }
 
 /// How the attributes of an element may reach its descendants other than
-/// by inherited values (see [`Dependencies::reaches_descendants_anyway`]).
+/// by inherited values (see [`Dependencies::hints_reach_descendants`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hints {
     /// They do not.
@@ -658,6 +628,32 @@ pub(crate) fn hint_attributes(e: &ElementData) -> Hints {
         Some(Namespace::Svg) if &*e.local_name != "use" => Hints::Attributes,
         _ => Hints::Always,
     }
+}
+
+/// State pseudo-classes: what they read of an element changes without its
+/// attributes (form controls, `<details>`, `<dialog>`, popovers, custom
+/// elements: see [`stateful`]).
+pub(crate) fn is_state(c: &Component) -> bool {
+    matches!(
+        c,
+        Component::Checked
+            | Component::Indeterminate
+            | Component::Disabled
+            | Component::Enabled
+            | Component::Required
+            | Component::Optional
+            | Component::ReadOnly
+            | Component::ReadWrite
+            | Component::PlaceholderShown
+            | Component::Valid
+            | Component::Invalid
+            | Component::Default
+            | Component::Defined
+            | Component::Modal
+            | Component::PopoverOpen
+            | Component::Fullscreen
+            | Component::Open
+    )
 }
 
 /// Elements with state outside their attributes that pseudo-classes read

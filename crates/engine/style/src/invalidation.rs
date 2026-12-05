@@ -914,6 +914,9 @@ impl InvalidationMap {
             // Whether an element is empty: a pseudo-feature (see
             // `empty_changed`).
             Component::Empty => self.feature(b':', "empty", rel, subject),
+            // State pseudo-classes: one pseudo-feature for all (see
+            // `state_changed`).
+            c if crate::dependencies::is_state(c) => self.feature(b':', "state", rel, subject),
             Component::OnlyChild | Component::OnlyOfType => self.position(compound, rel, subject),
             Component::Nth(n) => {
                 self.position(compound, rel, subject);
@@ -953,6 +956,9 @@ impl InvalidationMap {
                                     features.push((b'@', a.lower_name.clone()));
                                 }
                                 Component::Empty => features.push((b':', "empty".into())),
+                                c if crate::dependencies::is_state(c) => {
+                                    features.push((b':', "state".into()));
+                                }
                                 // A change of whether a sibling matches it.
                                 Component::Has(_) => {
                                     let e = self.has.entry(compound_key(right)).or_default();
@@ -1365,6 +1371,7 @@ impl InvalidationMap {
                     out.push((b'@', a.lower_name.clone()));
                 }
                 Component::Empty => out.push((b':', "empty".into())),
+                c if crate::dependencies::is_state(c) => out.push((b':', "state".into())),
                 Component::AnyLink
                 | Component::Link
                 | Component::Visited
@@ -1413,6 +1420,14 @@ impl InvalidationMap {
     /// it, through references (`:empty + p`, `:nth-child(1 of :empty)`).
     pub(crate) fn empty_changed(&self) -> Option<&Invalidation> {
         self.by_key.get(&key(b':', "empty"))
+    }
+
+    /// What a change of the state of an element that state pseudo-classes
+    /// read (`:checked`, `:open`, ...; see
+    /// [`crate::dependencies::is_state`]) restyles besides it, through
+    /// references (`:checked ~ label span`, `:nth-child(1 of :checked)`).
+    pub(crate) fn state_changed(&self) -> Option<&Invalidation> {
+        self.by_key.get(&key(b':', "state"))
     }
 
     /// The invalidation of a `:has()` compound (its simple selectors, as

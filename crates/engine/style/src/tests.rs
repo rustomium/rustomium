@@ -3286,6 +3286,52 @@ fn own_changes_reach_siblings_and_state_as_selectors_say() {
 }
 
 #[test]
+fn state_changes_restyle_what_state_references_reach() {
+    // A checkbox's state read through `~` and descendant combinators (a
+    // CSS-only dropdown): its later siblings' subtrees are restyled where
+    // the subjects may be, not whole.
+    let mut html = String::from(
+        "<style>:checked ~ .menu { display: block } :checked ~ label div span span { color: red }\
+         input:checked { margin: 1px }</style>\
+         <div><input id=i type=checkbox><label>",
+    );
+    for _ in 0..40 {
+        html.push_str("<p><b>x</b><i>y</i></p>");
+    }
+    html.push_str("<div><span><span id=s>s</span></span></div></label><ul class=menu>");
+    for _ in 0..40 {
+        html.push_str("<li><a>z</a></li>");
+    }
+    html.push_str("</ul></div>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let i = by_id(dom, d, "i");
+        dom.control_state_mut(i).checked = Some(true);
+    });
+    // (The input, the menu, the spans and what they changed for.)
+    assert!(styled < 40, "{styled} elements restyled");
+    // The state of descendants follows (`:disabled` in a `<fieldset>`).
+    check_incremental(
+        "<style>input:disabled { color: red } fieldset:disabled + p b { color: blue }</style>\
+         <fieldset id=f><div><input id=i></div></fieldset><p><b>b</b></p>",
+        |dom, d| {
+            let f = by_id(dom, d, "f");
+            dom.set_attribute(f, "disabled", "");
+        },
+    );
+    // `:nth-child(… of :checked)` counts the siblings in that state.
+    check_incremental(
+        "<style>li:nth-child(1 of :checked) + li { color: red }</style>\
+         <ul><li><input id=a type=checkbox></li></ul>\
+         <div><input id=b type=checkbox><b>x</b><input id=c type=checkbox checked><b>y</b></div>\
+         <style>input:nth-child(1 of :checked) + b { color: green }</style>",
+        |dom, d| {
+            let b = by_id(dom, d, "b");
+            dom.control_state_mut(b).checked = Some(true);
+        },
+    );
+}
+
+#[test]
 fn incremental_restyles_skip_nodes_freed_since() {
     // A node inserted and removed again, then freed by the garbage
     // collector, is still in the change log (its id is stale).

@@ -96,6 +96,10 @@ fn compound(r: &mut Rng, depth: u32) -> String {
         };
         s.push_str(&p);
     }
+    // Form state (not in attributes).
+    if r.chance(8) {
+        s.push_str(r.pick(&[":checked", ":disabled", ":enabled"]));
+    }
     if s.is_empty() {
         s.push('*');
     }
@@ -180,7 +184,16 @@ fn tree(r: &mut Rng, depth: u32, budget: &mut usize, out: &mut String) {
             ));
             continue;
         }
-        let tag = r.pick(TAGS);
+        // Sometimes form controls (state outside attributes).
+        if r.chance(6) {
+            out.push_str(&format!(
+                "<input type=checkbox{}{}>",
+                attrs(r),
+                if r.chance(30) { " checked" } else { "" }
+            ));
+            continue;
+        }
+        let tag = if r.chance(3) { "fieldset" } else { r.pick(TAGS) };
         out.push_str(&format!("<{tag}{}>", attrs(r)));
         if r.chance(20) {
             out.push('t');
@@ -209,7 +222,33 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
     }
     let e = els[r.below(els.len())];
     let label = format!("{e:?}");
-    match r.below(13) {
+    match r.below(14) {
+        // Form state: a checkbox checked or not, a fieldset disabled.
+        13 => {
+            let inputs: Vec<NodeId> = els
+                .iter()
+                .copied()
+                .filter(|&n| dom.element(n).is_some_and(|x| &*x.local_name == "input"))
+                .collect();
+            if !inputs.is_empty() && r.chance(70) {
+                let i = inputs[r.below(inputs.len())];
+                let on = r.chance(50);
+                dom.control_state_mut(i).checked = Some(on);
+                format!("{i:?} checked={on}")
+            } else if let Some(&f) = els
+                .iter()
+                .find(|&&n| dom.element(n).is_some_and(|x| &*x.local_name == "fieldset"))
+            {
+                if r.chance(50) {
+                    dom.set_attribute(f, "disabled", "");
+                } else {
+                    dom.remove_attribute(f, "disabled");
+                }
+                format!("disabled toggled on {f:?}")
+            } else {
+                "nothing".into()
+            }
+        }
         // Custom properties on the root, the body or any element.
         10 => {
             let at = match r.below(3) {

@@ -2985,23 +2985,51 @@ impl Stylist {
                 invalidate_siblings(dom, previous, first, &gap, roots, soft);
             }
         };
+        // What a change of state restyles through references, of these
+        // and the old rule maps (see `InvalidationMap::state_changed`).
+        let no_invalidation = Invalidation::default();
+        let state_inv: Option<Invalidation> = {
+            let mut i = inv.state_changed().cloned();
+            if let Some(x) = old_any.and_then(|o| o.state_changed()) {
+                i.get_or_insert_with(Invalidation::default).union(x);
+            }
+            i
+        };
         // A change of element `n` itself: `None` when its subtree and later
         // siblings must be restyled whole; else what its changed features
-        // restyle besides itself (see `crate::invalidation`).
-        let own_change = |n: NodeId| -> Option<Option<Invalidation>> {
+        // restyle besides itself (see `crate::invalidation`), and whether
+        // its subtree is restyled whole (a change of state: the state of
+        // descendants may follow, as `:disabled` in a `<fieldset>`).
+        let own_change = |n: NodeId| -> Option<(Option<Invalidation>, bool)> {
             if !same_signatures && across.is_none() {
                 return None;
             }
             let (Some(e), Some(old)) = (dom.element(n), previous.tokens_of(n)) else {
                 return None;
             };
-            if deps.reaches_descendants_anyway(e, old)
-                || old_deps.is_some_and(|d| d.reaches_descendants_anyway(e, old))
+            if deps.hints_reach_descendants(e, old)
+                || old_deps.is_some_and(|d| d.hints_reach_descendants(e, old))
             {
                 return None;
             }
+            // Its state may have changed (no tokens tell): what references
+            // to state reach (`:checked ~ label span`), with the rest.
+            let state = (deps.state_may_change(e)
+                || old_deps.is_some_and(|d| d.state_may_change(e)))
+            .then(|| state_inv.as_ref().unwrap_or(&no_invalidation));
+            let with_state = |i: Option<Invalidation>| match (i, state) {
+                (i, None) => i,
+                (None, Some(s)) => Some(s.clone()),
+                (Some(mut i), Some(s)) => {
+                    i.union(s);
+                    Some(i)
+                }
+            };
             if let Some(o) = across {
-                return Some(inv.changed_across(o, old, e, attrs_across.as_ref()));
+                return Some((
+                    with_state(inv.changed_across(o, old, e, attrs_across.as_ref())),
+                    state.is_some(),
+                ));
             }
             let now = inv.tokens(e);
             if trace::enabled() {
@@ -3021,7 +3049,7 @@ impl Stylist {
             if let Some(x) = old_inv.and_then(|o| o.changed(old, &now)) {
                 i.get_or_insert_with(Invalidation::default).union(&x);
             }
-            Some(i)
+            Some((with_state(i), state.is_some()))
         };
         // (Counts for traces.)
         let mut invalidated = 0usize;
@@ -3543,7 +3571,10 @@ impl Stylist {
                                     roots.push(n);
                                     own_change_siblings(n, &mut roots);
                                 }
-                                Some(i) => {
+                                Some((i, subtree)) => {
+                                    if subtree {
+                                        roots.push(n);
+                                    }
                                     soft.push(n);
                                     // (Its tokens hold every feature of it
                                     // that selectors read: the same tokens,
