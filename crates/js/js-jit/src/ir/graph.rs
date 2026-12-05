@@ -205,6 +205,11 @@ pub(crate) enum Op {
     /// a writable data property there). Operands: the object word and the
     /// value. No result; Numbers need no write barrier.
     StoreFieldNum { slot: u32 },
+    /// Stores the tagged operand into slot word `slot` of the object operand
+    /// (a dominating [`Op::CheckShape`]: a writable data property there),
+    /// with the GC write barrier. Operands: the object word and the value.
+    /// No result.
+    StoreField { slot: u32 },
     /// An element of the typed array in register `reg` (opt1's typed-array
     /// loads): an int32 (`int`: int32 element kinds only) or a double, or a
     /// deopt (another receiver or kind, out of bounds, detached). Operand:
@@ -307,6 +312,7 @@ impl Op {
                 | Op::StoreNamedSite { .. }
                 | Op::CheckShape { .. }
                 | Op::StoreFieldNum { .. }
+                | Op::StoreField { .. }
         )
     }
 
@@ -331,6 +337,7 @@ impl Op {
                 | Op::LoadField { .. }
                 | Op::LoadFieldPoly { .. }
                 | Op::StoreFieldNum { .. }
+                | Op::StoreField { .. }
                 | Op::TypedLoad { .. }
                 | Op::TypedStore { .. }
                 | Op::LoadNamedSite { .. }
@@ -384,7 +391,8 @@ impl Op {
             | Op::StoreNamedSite { .. }
             | Op::CheckShape { .. }
             | Op::LoadField { .. }
-            | Op::LoadFieldPoly { .. } => Rep::Tagged,
+            | Op::LoadFieldPoly { .. }
+            | Op::StoreField { .. } => Rep::Tagged,
             _ => return None,
         })
     }
@@ -418,7 +426,8 @@ impl Op {
             | Op::TypedStore { .. }
             | Op::StoreDenseElement { .. }
             | Op::StoreNamedSite { .. }
-            | Op::StoreFieldNum { .. } => 2,
+            | Op::StoreFieldNum { .. }
+            | Op::StoreField { .. } => 2,
             _ => 1,
         })
     }

@@ -111,6 +111,13 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::HEAP,
             flags: 0,
         },
+        // The write barrier's helper allocates nothing and reaches no
+        // safepoint.
+        Op::StoreField { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::DEOPT,
+        },
         Op::StoreNamedSite { .. } | Op::StoreFieldNum { .. } => Effects {
             reads: loc::HEAP,
             writes: loc::HEAP,

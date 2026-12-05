@@ -1047,6 +1047,26 @@ impl Builder<'_> {
                 self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
                 self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
             }
+            // `SetNamed` of a tagged value into the own data property the site
+            // saw (one shape): checked shape, then the store with the write
+            // barrier; a deopt on a miss (after one, the bridge).
+            Insn::SetNamed { obj, ic, .. }
+                if self.objects
+                    && !self.unboxed(obj)
+                    && !self.acc_unboxed_num()
+                    && !self.plan.failed[pc]
+                    && self.src.ic_addr(ic).is_some()
+                    && self.src.own_data_cases(ic).len() == 1 =>
+            {
+                let st = self.deopt_state();
+                let x = self.tagged_acc();
+                let o = self.tagged_reg(obj);
+                let cases = self.src.own_data_cases(ic);
+                let slot = cases[0].1 as u32;
+                let set = self.g.add_shape_set(cases);
+                self.push_state(Op::CheckShape { set }, vec![o], Rep::Tagged, st);
+                self.push_state(Op::StoreField { slot }, vec![o, x], Rep::Tagged, st);
+            }
             // opt1's numeric `SetNamed`: an own data property through the
             // site, the bridge on a miss; the accumulator stays unboxed.
             Insn::SetNamed { obj, ic, .. }

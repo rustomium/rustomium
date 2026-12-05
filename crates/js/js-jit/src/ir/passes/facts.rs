@@ -224,6 +224,14 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 Op::StoreFieldNum { slot } => {
                     f.fields.retain(|&(_, k), _| k != slot);
                 }
+                Op::StoreField { slot } => {
+                    // Any object may be the one written; this one now holds
+                    // the value.
+                    f.fields.retain(|&(_, k), _| k != slot);
+                    let o = resolve(&subst, g.inst(v).args[0]);
+                    let x = resolve(&subst, g.inst(v).args[1]);
+                    f.fields.insert((o, slot), x);
+                }
                 Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } | Op::Safepoint(_) => {
                     f.fields.clear();
                 }

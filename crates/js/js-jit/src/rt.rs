@@ -158,6 +158,8 @@ pub(crate) struct Helpers {
     /// [`h_push_virtual`]: `(ctx, site, slot, reason) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
+    /// [`h_field_barrier`]: `(ctx, object, value)`.
+    pub(crate) field_barrier: i64,
     /// [`h_check_root`]: `(ctx, word, pc)`.
     pub(crate) check_root: i64,
     /// [`h_array_push`]: `(ctx, this, value) -> length or -1`.
@@ -201,6 +203,7 @@ impl Helpers {
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
+            field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
         }
@@ -1418,13 +1421,22 @@ fn named_ok(vm: &Vm, o: &ObjLayout, base: usize) -> bool {
 /// layout of its VM; `obj` must point to a valid value. No pointer into
 /// the heap may be held across the call (derive them afterwards).
 unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
+    // SAFETY: as documented (the accumulator is a valid value).
+    unsafe { write_barrier_of(ctx, o, obj, *(*ctx).acc) }
+}
+
+/// [`write_barrier`] for the store of value `stored`.
+///
+/// # Safety
+///
+/// As for [`write_barrier`].
+unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, stored: RawValue) {
     // SAFETY: as documented. A handle the VM handed out has an index below
     // the cell count, which is the length of the flag array.
     unsafe {
         let Some(r) = (*obj).as_object() else {
             return;
         };
-        let stored = *(*ctx).acc;
         if stored.prim().is_some() {
             (*(*ctx).vm).jit_escape(&stored);
         }
@@ -2005,4 +2017,19 @@ pub(crate) fn free(module: cranelift_jit::JITModule) {
     // running (running it borrows the backend) and no function pointer of
     // the module is used afterwards (they are owned by the backend).
     unsafe { module.free_memory() };
+}
+
+/// The GC write barrier for JSIR's in-place store (`StoreField`) of the
+/// value at `val` into the object referenced by the value at `obj` (see
+/// [`write_barrier`]); compiled code then stores the word. Not a safepoint.
+extern "C" fn h_field_barrier(ctx: *mut Ctx, obj: *const RawValue, val: *const RawValue) {
+    // SAFETY: only called by JSIR code, with its context block and two
+    // valid values in its scratch slot; the layout is the checked one of
+    // the context's VM; no heap pointer is held across the call.
+    unsafe {
+        let Some(o) = (*(*ctx).jit).layout() else {
+            return;
+        };
+        write_barrier_of(ctx, &o, obj, *val);
+    }
 }

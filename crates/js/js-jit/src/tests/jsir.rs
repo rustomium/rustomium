@@ -271,3 +271,22 @@ fn shape_checks_hoisted_out_of_loops() {
          out.join()",
     );
 }
+
+#[test]
+fn tagged_field_stores_with_barriers() {
+    // `SetNamed` of objects, strings and other words into existing data
+    // properties (the write barrier and the escape marking of strings),
+    // with misses on a frozen object, a setter and another shape; many
+    // allocations so that collections run between the stores.
+    check_jsir(
+        "function N(v) { this.v = v; this.next = null; this.s = ''; } \
+         function link(a, n) { var h = new N(0), c = h; for (var i = 1; i < n; i++) { var m = new N(i); c.next = m; c.s = 'n' + i; c.v = [i]; c = m; } return h; } \
+         function walk(h) { var s = 0, t = ''; while (h) { s += h.v.length || h.v; t = h.s; h = h.next; } return s + t; } \
+         var out = []; for (var k = 0; k < 40; k++) out.push(walk(link(null, 30))); \
+         function set(o, x) { o.next = x; o.s = x; return o.next === x; } \
+         var o = new N(1); for (var k = 0; k < 30; k++) out.push(set(o, k & 1 ? {} : 'q' + k)); \
+         out.push(set(Object.freeze(new N(2)), 1)); \
+         var w = {v: 0, s: '', set next(x) { out.push('setter'); }}; out.push(set(w, 3)); \
+         out.push(set({s: 1, next: 2, v: 3}, 'z')); out.join()",
+    );
+}

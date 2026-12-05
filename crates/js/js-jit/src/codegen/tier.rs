@@ -235,4 +235,60 @@ impl Tx<'_, '_> {
         }
         slot
     }
+
+    /// Stores tagged word `x` into slot word `slot` of the object `w` (a
+    /// word; a dominating shape check made the slot a writable data
+    /// property): the GC write barrier first (the target's flags tested
+    /// inline, `h_field_barrier` when the object is old and not remembered
+    /// and `x` is a young object or a string, symbol or BigInt), then the
+    /// store with the escape marking of primitive-table entries
+    /// ([`Tx::copy_raw_out`]). A missing overflow word jumps to `fail`.
+    pub(crate) fn store_field_tagged(
+        &mut self,
+        o: &ObjLayout,
+        w: V,
+        x: V,
+        slot: u64,
+        fail: Block,
+    ) {
+        let l = &o.l;
+        let wa = self.spill(w, 0);
+        let xa = self.spill(x, 1);
+        let vm = self.vm_addr();
+        let flags = self.b.ins().load(PTR, mem(), vm, l.heap_flags as i32);
+        let i = self.b.ins().band_imm_s(w, 0xFFFF_FFFF);
+        let fa = self.b.ins().iadd(flags, i);
+        let f = self.b.ins().uload8(types::I32, mem(), fa, 0);
+        let f = self.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
+        let needs = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
+        let is_obj = self.w_has_tag(x, L::TAG_OBJECT);
+        let si = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let si = self.b.ins().select(is_obj, si, zero);
+        let sa = self.b.ins().iadd(flags, si);
+        let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
+        let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
+        let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
+        let young_obj = self.b.ins().band(is_obj, young);
+        let prim = self.w_is_prim(x);
+        let dirty = self.b.ins().bor(young_obj, prim);
+        let dirty = self.b.ins().band(needs, dirty);
+        let slow = self.cold_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(dirty, slow, &[], cont, &[]);
+        self.b.switch_to_block(slow);
+        let ctx = self.ctx();
+        let (sig, addr) = (self.sig_assign, self.helpers.field_barrier);
+        self.call(sig, addr, &[ctx, wa, xa]);
+        self.forget_frame();
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+        // Heap addresses after the call.
+        let ob = self.word_known_object(o, w);
+        let va = self.data_slot_addr_const(o, ob, slot, fail);
+        self.copy_raw_out(va, xa);
+    }
 }

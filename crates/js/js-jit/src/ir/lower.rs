@@ -617,6 +617,14 @@ impl Lower<'_, '_, '_> {
                 let va = self.tx.data_slot_addr(&o, ob, slot, fail);
                 Some(self.tx.load_word(va))
             }
+            Op::StoreField { slot } => {
+                let fail = self.exit(d.state.expect("field stores have a state"));
+                let o = self.tx.obj_layout().expect("field stores need the layout");
+                let (w, x) = (a(self, 0), a(self, 1));
+                self.tx
+                    .store_field_tagged(&o, w, x, u64::from(slot), fail);
+                None
+            }
             Op::StoreFieldNum { slot } => {
                 let fail = self.exit(d.state.expect("field stores have a state"));
                 let o = self.tx.obj_layout().expect("field stores need the layout");
