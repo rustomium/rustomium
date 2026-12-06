@@ -1464,6 +1464,7 @@ impl Deps {
                 let e = d.entry.get();
                 if !e.is_null() && slot.entry.get() == e {
                     slot.entry.set(std::ptr::null());
+                    crate::opt_retired();
                     if slot.state.get() == OPT_INSTALLED {
                         slot.state.set(OPT_IDLE);
                         slot.counter.set(slot.retry);
@@ -1619,6 +1620,7 @@ extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
     }
     if !slot.entry.get().is_null() {
         slot.entry.set(std::ptr::null());
+        crate::opt_retired();
         let n = slot.invalidations.get() + 1;
         slot.invalidations.set(n);
         if n >= slot.max_recompiles {

@@ -213,6 +213,8 @@ struct Inner {
     /// Installed optimized code: function index, entry, bytes. Code whose
     /// slot no longer holds its entry is freed by `sweep`.
     opt_code: Vec<(u32, *const u8, usize)>,
+    /// [`opt_retired_count`] when `sweep` last scanned `opt_code`.
+    swept: u64,
     /// Whether `install_stubs` ran.
     stubs_tried: bool,
     /// The virtual-frames descriptors (shared with [`Jit`]).
@@ -353,6 +355,22 @@ impl JsirStats {
 thread_local! {
     /// Deoptimizations on this thread (statistics).
     pub(crate) static OPT_DEOPTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Optimized entries taken out of their slots on this thread, by any
+    /// JIT (see [`opt_retired`]): `Inner::sweep` scans its installed code
+    /// only when this moved since its last scan.
+    static OPT_RETIRED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes that an optimized entry left its slot (invalidated, dropped for a
+/// recompilation or replaced): the next `Inner::sweep` looks for code to
+/// free. Every write that takes an entry out of an `OptSlot` calls it.
+pub(crate) fn opt_retired() {
+    OPT_RETIRED.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The value of [`OPT_RETIRED`] on this thread.
+fn opt_retired_count() -> u64 {
+    OPT_RETIRED.with(std::cell::Cell::get)
 }
 
 /// A function's name and instruction count (statistics).
@@ -841,6 +859,7 @@ impl Jit {
                 mem: std::sync::Arc::new(rt::CodeMemStats::default()),
                 arena: None,
                 opt_code: Vec::new(),
+                swept: 0,
                 stubs_tried: false,
                 virtuals,
             })),
@@ -944,6 +963,7 @@ impl Jit {
                 slot.osr_miss.set(0);
                 slot.osr_recompiles.set(slot.osr_recompiles.get() + 1);
                 slot.entry.set(std::ptr::null());
+                opt_retired();
                 slot.state.set(rt::OPT_IDLE);
             }
             rt::OPT_DISABLED => {
@@ -1073,6 +1093,11 @@ impl Inner {
     /// on the stack (`running` is 0): an activation of replaced code may
     /// still be running below a helper. Nothing else holds the address
     /// (call sites and baseline code read the slot's entry when they call).
+    ///
+    /// Called before every compilation and readiness check, so it scans
+    /// `opt_code` only after an entry left its slot ([`opt_retired`]):
+    /// a scan per call cost 15 % of TodoMVC-Vue's time once a page
+    /// had ~800 functions in optimized code.
     fn sweep(&mut self, running: u32) {
         let Some(arena) = &self.arena else {
             return;
@@ -1080,6 +1105,11 @@ impl Inner {
         if running != 0 || self.opt_code.is_empty() {
             return;
         }
+        let retired = opt_retired_count();
+        if retired == self.swept {
+            return;
+        }
+        self.swept = retired;
         let slots = &self.slots;
         let jit_id = self.jit_id;
         self.opt_code.retain(|&(i, entry, len)| {
@@ -1619,6 +1649,9 @@ impl Inner {
         self.opt_code.push((slot.func, entry, bytes));
         jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
         slot.entries.replace(plan.code_entry.clone());
+        if !slot.entry.get().is_null() {
+            opt_retired();
+        }
         slot.entry.set(entry);
         rt::Deps::installed(data.deps, entry);
         self.opt_compiles += 1;
@@ -2231,6 +2264,9 @@ impl Inner {
             }
             self.opt_code.push((i as u32, entry, len));
             s.entries.replace(entries);
+            if !s.entry.get().is_null() {
+                opt_retired();
+            }
             s.entry.set(entry);
             // A stable shape that broke since the snapshot: the code's
             // entry check revalidates (the epoch moved on).

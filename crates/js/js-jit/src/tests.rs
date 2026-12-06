@@ -1276,6 +1276,36 @@ fn opt_int32_overflow_deopts() {
     assert!(st.1 > 0, "no deopt: {st:?}");
 }
 
+/// Optimized code that left its slot (a deopt) is still freed although
+/// `sweep` scans the installed code only after such an event: once the
+/// deopted function runs again, nothing stale is left in `opt_code`, and
+/// the scan is not repeated while nothing else is retired.
+#[test]
+fn opt_code_left_by_a_deopt_is_freed_and_sweeps_skip_otherwise() {
+    let (mut vm, jit) = opt_vm(0, 0);
+    let r = eval(
+        &mut vm,
+        "function f(n) { var x = 2147483600; for (var i = 0; i < n; i++) x = x + 1; return x; }          [f(10), f(100), f(10)].join()",
+    );
+    assert_eq!(r, "string 2147483610,2147483700,2147483610");
+    assert!(jit.opt_stats().1 > 0, "no deopt");
+    // Compilations and readiness checks of a new script sweep (no compiled
+    // code of this JIT is running between scripts).
+    eval(&mut vm, "function g(a) { return a + 1; } g(1) + g(2)");
+    let inner = jit.inner.borrow();
+    let inner = inner.as_ref().expect("JIT");
+    if inner.arena.is_some() {
+        assert!(
+            inner
+                .opt_code
+                .iter()
+                .all(|&(i, e, _)| inner.slots[i as usize].entry.get() == e),
+            "stale optimized code was not freed"
+        );
+        assert_eq!(inner.swept, crate::opt_retired_count());
+    }
+}
+
 #[test]
 fn opt_temporaries_holding_objects_do_not_deopt() {
     // Bytecode temporaries hold an object (`o.a`) in one expression and a
