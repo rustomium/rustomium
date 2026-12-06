@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--thread NAME]... [--out PREFIX]
-//!                   [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)
+//!                   [--jit-map PREFIX] [--windows FILE] (--pid PID | -- COMMAND ARGS...)
 //! ```
 //!
 //! Writes `PREFIX.txt` (summary: busy threads, top self and inclusive
@@ -19,6 +19,11 @@
 //! (folded stacks, root first, for flame graph tools). With `--jit-map`,
 //! addresses in compiled code are named from oxide-js's `OXJS_JIT_MAP`
 //! files (`PREFIX.<pid>.map`): `[jit base] name #jit.index Ni`.
+//!
+//! With `--windows FILE` (the engine's `RUSTOMIUM_STEP_MARKS` file: the
+//! timed step windows of a benchmark page), also writes `PREFIX.timed.txt`
+//! and `PREFIX.timed.folded` from the samples taken inside those windows
+//! (sample and mark times are both the system clock).
 //!
 //! Inlined functions are attributed to the function they were inlined
 //! into. Threads are sampled only when their cycle counter advanced since

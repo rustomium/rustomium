@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddrModeFlat, CONTEXT, GetThreadContext, ReadProcessMemory, STACKFRAME64, SYMBOL_INFOW,
-    SYMOPT_DEFERRED_LOADS, SYMOPT_UNDNAME, StackWalk64, IMAGEHLP_LINEW64, SYMOPT_LOAD_LINES, SymAddrIncludeInlineTrace, SymFromAddrW,
-    SymGetLineFromAddrW64, SymFromInlineContextW,
-    SymFunctionTableAccess64, SymQueryInlineTrace,
-    SymGetModuleBase64, SymInitializeW, SymLoadModuleExW, SymSetOptions, SymSetSearchPathW,
+    AddrModeFlat, CONTEXT, GetThreadContext, IMAGEHLP_LINEW64, ReadProcessMemory, STACKFRAME64,
+    SYMBOL_INFOW, SYMOPT_DEFERRED_LOADS, SYMOPT_LOAD_LINES, SYMOPT_UNDNAME, StackWalk64,
+    SymAddrIncludeInlineTrace, SymFromAddrW, SymFromInlineContextW, SymFunctionTableAccess64,
+    SymGetLineFromAddrW64, SymGetModuleBase64, SymInitializeW, SymLoadModuleExW,
+    SymQueryInlineTrace, SymSetOptions, SymSetSearchPathW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -56,9 +56,13 @@ struct Opts {
     threads: Vec<String>,
     /// `OXJS_JIT_MAP` prefix: names compiled code by tier and function.
     jit_map: Option<String>,
+    /// A step-window file (`RUSTOMIUM_STEP_MARKS` of the engine): also
+    /// write `PREFIX.timed.txt` / `.folded` from the samples taken inside
+    /// its windows.
+    windows: Option<String>,
 }
 
-const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--inline] [--lines] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] (--pid PID | -- COMMAND ARGS...)";
+const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--inline] [--lines] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] [--windows FILE] (--pid PID | -- COMMAND ARGS...)";
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
@@ -73,6 +77,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         command: Vec::new(),
         threads: Vec::new(),
         jit_map: None,
+        windows: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -97,6 +102,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--thread" => o.threads.push(value()?),
             "--out" => o.out = value()?,
             "--jit-map" => o.jit_map = Some(value()?),
+            "--windows" => o.windows = Some(value()?),
             "--pid" => o.pid = Some(value()?.parse().map_err(|_| "bad --pid")?),
             "--" => {
                 o.command = args[i + 1..].to_vec();
@@ -365,15 +371,7 @@ impl Proc {
             // SAFETY: as above; out-parameters are locals.
             let ok = n > 0
                 && unsafe {
-                    SymQueryInlineTrace(
-                        self.handle,
-                        addr,
-                        0,
-                        addr,
-                        addr,
-                        &mut context,
-                        &mut index,
-                    )
+                    SymQueryInlineTrace(self.handle, addr, 0, addr, addr, &mut context, &mut index)
                 } != 0;
             if ok {
                 for i in 0..n {
@@ -569,6 +567,11 @@ struct Stats {
     label_samples: Vec<u64>,
     label_cycles: Vec<u64>,
     stacks: HashMap<(u32, usize, Vec<u64>), u64>,
+    /// With `--windows`: each sample's time (Unix ns) and stack (an index
+    /// into `keys`).
+    times: Vec<(u128, u32)>,
+    key_ids: HashMap<(u32, usize, Vec<u64>), u32>,
+    keys: Vec<(u32, usize, Vec<u64>)>,
     total: u64,
     ticks: u64,
 }
@@ -781,6 +784,19 @@ pub(crate) fn main() -> ExitCode {
                 stats.total += 1;
                 stats.label_samples[label] += 1;
                 *stats.stacks.entry((pid, label, stack.clone())).or_insert(0) += 1;
+                if opts.windows.is_some() {
+                    let key = (pid, label, stack.clone());
+                    let id = match stats.key_ids.get(&key) {
+                        Some(&id) => id,
+                        None => {
+                            let id = stats.keys.len() as u32;
+                            stats.keys.push(key.clone());
+                            stats.key_ids.insert(key, id);
+                            id
+                        }
+                    };
+                    stats.times.push((unix_ns(), id));
+                }
             }
         }
         let spent = t0.elapsed();
@@ -815,7 +831,36 @@ pub(crate) fn main() -> ExitCode {
         started.elapsed().as_secs_f64(),
         sampling_time.as_secs_f64()
     );
-    match report(&opts, &procs, &stats) {
+    let mut result = report(&opts, &procs, &stats, &stats.stacks, &opts.out);
+    if let (Ok(()), Some(file)) = (&result, &opts.windows) {
+        match std::fs::read_to_string(file) {
+            Ok(text) => {
+                let windows = parse_windows(&text);
+                let mut timed: HashMap<(u32, usize, Vec<u64>), u64> = HashMap::new();
+                for &(t, id) in &stats.times {
+                    if in_windows(&windows, t) {
+                        *timed.entry(stats.keys[id as usize].clone()).or_insert(0) += 1;
+                    }
+                }
+                let total: u128 = windows.iter().map(|w| w.1 - w.0).sum();
+                eprintln!(
+                    "rustomium-sampler: {} step windows ({:.1}s), {} samples inside",
+                    windows.len(),
+                    total as f64 / 1e9,
+                    timed.values().sum::<u64>()
+                );
+                result = report(
+                    &opts,
+                    &procs,
+                    &stats,
+                    &timed,
+                    &format!("{}.timed", opts.out),
+                );
+            }
+            Err(e) => eprintln!("rustomium-sampler: cannot read {file}: {e}"),
+        }
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("rustomium-sampler: cannot write the report: {e}");
@@ -994,7 +1039,55 @@ fn table(out: &mut String, title: &str, rows: &HashMap<String, u64>, total: u64,
     }
 }
 
-fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Result<()> {
+fn unix_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
+/// The windows of a `RUSTOMIUM_STEP_MARKS` file (`<unix ns> open <step>`,
+/// `<unix ns> close`), as sorted `(start, end)` pairs in Unix ns.
+fn parse_windows(text: &str) -> Vec<(u128, u128)> {
+    let mut out = Vec::new();
+    let mut open: Option<u128> = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(t), Some(what)) = (
+            parts.next().and_then(|t| t.parse::<u128>().ok()),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        match what {
+            "open" => {
+                if let Some(s) = open.take() {
+                    out.push((s, t));
+                }
+                open = Some(t);
+            }
+            _ => {
+                if let Some(s) = open.take() {
+                    out.push((s, t));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn in_windows(windows: &[(u128, u128)], t: u128) -> bool {
+    let i = windows.partition_point(|w| w.0 <= t);
+    i > 0 && t < windows[i - 1].1
+}
+
+fn report(
+    opts: &Opts,
+    procs: &HashMap<u32, Proc>,
+    stats: &Stats,
+    stacks: &HashMap<(u32, usize, Vec<u64>), u64>,
+    out_prefix: &str,
+) -> std::io::Result<()> {
     let mut total = 0u64;
     let mut blocked = 0u64;
     let mut cache = HashMap::new();
@@ -1020,7 +1113,7 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
             }
         }
     }
-    for ((pid, label, addrs), &n) in &stats.stacks {
+    for ((pid, label, addrs), &n) in stacks {
         let Some(p) = procs.get(pid) else { continue };
         if !opts.threads.is_empty()
             && !opts
@@ -1130,15 +1223,15 @@ fn report(opts: &Opts, procs: &HashMap<u32, Proc>, stats: &Stats) -> std::io::Re
     table(&mut out, "Owner time by crate::module", &modules, total, 60);
     table(&mut out, "Self time by crate (leaf)", &crates, total, 40);
     table(&mut out, "Inclusive time by function", &incl, total, 150);
-    std::fs::write(format!("{}.txt", opts.out), out)?;
+    std::fs::write(format!("{out_prefix}.txt"), out)?;
     let mut f = String::new();
     let mut lines: Vec<(&String, &u64)> = folded.iter().collect();
     lines.sort();
     for (l, n) in lines {
         let _ = writeln!(f, "{l} {n}");
     }
-    std::fs::write(format!("{}.folded", opts.out), f)?;
-    eprintln!("rustomium-sampler: wrote {0}.txt and {0}.folded", opts.out);
+    std::fs::write(format!("{out_prefix}.folded"), f)?;
+    eprintln!("rustomium-sampler: wrote {out_prefix}.txt and {out_prefix}.folded");
     Ok(())
 }
 
@@ -1185,7 +1278,11 @@ impl JitMap {
                     else {
                         continue;
                     };
-                    raw.push((start, start + bytes.max(1), format!("[jit stub] {name} #{jit}")));
+                    raw.push((
+                        start,
+                        start + bytes.max(1),
+                        format!("[jit stub] {name} #{jit}"),
+                    ));
                 }
                 _ => {}
             }
@@ -1335,6 +1432,25 @@ fn is_wait(leaf: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_windows_keep_samples_inside() {
+        let w = parse_windows(
+            "100 open A.x
+200 close
+300 open A.y
+350 open A.z
+400 close
+junk
+",
+        );
+        assert_eq!(w, vec![(100, 200), (300, 350), (350, 400)]);
+        assert!(!in_windows(&w, 99));
+        assert!(in_windows(&w, 100));
+        assert!(!in_windows(&w, 200));
+        assert!(in_windows(&w, 399));
+        assert!(!in_windows(&w, 400));
+    }
 
     #[test]
     fn jit_map_names_regions_and_later_regions_win() {
