@@ -77,6 +77,10 @@ pub(crate) struct InlineCall {
     /// The callee's calls inlined in turn: (callee pc, address of the
     /// callee's call site for it, the call).
     pub(crate) nested: Vec<(usize, i64, std::sync::Arc<InlineCall>)>,
+    /// A `new` run inline (`ConstructKnown`, design-jsir.md §14.24): the
+    /// address of the call site the backend made for the `New` (its
+    /// operands, for materialized construct frames); 0 for a call.
+    pub(crate) new_site: i64,
 }
 
 impl InlineCall {
@@ -109,11 +113,11 @@ impl InlineCall {
     pub(crate) fn generic(&self) -> usize {
         let own = (0..self.src.insns.len())
             .filter(|&p| {
-                (matches!(rule(&self.src, p, self.soft, self.leaf), Rule::Generic)
-                    || (matches!(self.src.insns[p], Insn::Call { .. })
-                        && self.nested_at(p).is_none()
-                        && self.math_at(p).is_none()))
-                    && !cold(&self.src, p)
+                (match rule(&self.src, p, self.soft, self.leaf) {
+                    Rule::Generic => true,
+                    Rule::Call => self.nested_at(p).is_none() && self.math_at(p).is_none(),
+                    _ => false,
+                }) && !cold(&self.src, p)
             })
             .count();
         own + self.nested.iter().map(|n| n.2.generic()).sum::<usize>()
@@ -127,15 +131,10 @@ impl InlineCall {
                 continue;
             }
             let insn = &self.src.insns[p];
-            let k = if matches!(insn, Insn::Call { .. }) {
-                if self.nested_at(p).is_some() || self.math_at(p).is_some() {
-                    continue;
-                }
-                "vm Call"
-            } else if matches!(rule(&self.src, p, self.soft, self.leaf), Rule::Generic) {
-                vm_kind(insn)
-            } else {
-                continue;
+            let k = match rule(&self.src, p, self.soft, self.leaf) {
+                Rule::Call if self.nested_at(p).is_some() || self.math_at(p).is_some() => continue,
+                Rule::Call | Rule::Generic => vm_kind(insn),
+                _ => continue,
             };
             if !out.contains(&k) {
                 out.push(k);
@@ -147,13 +146,24 @@ impl InlineCall {
     }
 }
 
+/// Interning of statistics names (one per instruction variant).
+trait LeakInterned {
+    fn leak_interned(self) -> &'static str;
+}
+
+impl LeakInterned for String {
+    fn leak_interned(self) -> &'static str {
+        thread_local! {
+            static NAMES: std::cell::RefCell<std::collections::HashMap<String, &'static str>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
+        }
+        NAMES.with(|n| *n.borrow_mut().entry(self.clone()).or_insert_with(|| Box::leak(self.into_boxed_str())))
+    }
+}
+
 /// `"vm <variant>"` for an instruction run by the VM in inlined code
 /// (statistics), with the operator for unary and binary operators.
 pub(crate) fn vm_kind(insn: &Insn) -> &'static str {
-    thread_local! {
-        static NAMES: std::cell::RefCell<std::collections::HashMap<String, &'static str>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
     let d = format!("{insn:?}");
     let variant: String = d.chars().take_while(char::is_ascii_alphanumeric).collect();
     let key = match insn {
@@ -165,18 +175,19 @@ pub(crate) fn vm_kind(insn: &Insn) -> &'static str {
         _ => format!("vm {variant}"),
     };
     // Bounded: one name per instruction variant and operator.
-    NAMES.with(|n| *n.borrow_mut().entry(key.clone()).or_insert_with(|| Box::leak(key.into_boxed_str())))
+    key.leak_interned()
 }
 
 impl std::fmt::Debug for InlineCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "inline({} insns, this object {}, soft {}, {} nested)",
+            "inline({} insns, this object {}, soft {}, {} nested, construct {})",
             self.src.insns.len(),
             self.this_object,
             self.soft,
-            self.nested.len()
+            self.nested.len(),
+            self.new_site != 0
         )
     }
 }
@@ -207,18 +218,42 @@ pub(crate) fn saw_non_number(s: &Source, pc: usize) -> bool {
 
 /// Whether instruction `pc` of `s` provably never ran while the callee was
 /// watched: an instruction kind that records [`JitInfo::SEEN`] whenever it
-/// runs (calls, keyed accesses), without the bit, in recorded feedback.
+/// runs (calls, keyed accesses), without the bit, in recorded feedback; a
+/// `new` without a recorded target; a global load with an empty site.
 pub(crate) fn cold(s: &Source, pc: usize) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // `OXJS_IR_INLINE_COLD=0`: every such instruction counts as one that runs.
-    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE_COLD").map_or(true, |v| v.trim() != "0"))
-        && matches!(
+    if !*ON.get_or_init(|| std::env::var("OXJS_IR_INLINE_COLD").map_or(true, |v| v.trim() != "0")) {
+        return false;
+    }
+    // A `new` that never ran (its target is recorded at every run, design-
+    // jsir.md §14.24) and a global load whose site was never filled.
+    match s.insns[pc] {
+        Insn::New { .. } if value_ops() => return !s.new_ran.contains(&(pc as u32)),
+        Insn::LdaGlobal { ic, .. } if value_ops() => return s.ic_kind(ic) == kind::EMPTY,
+        _ => {}
+    }
+    matches!(
         s.insns[pc],
         Insn::Call { .. } | Insn::GetKeyed { .. } | Insn::SetKeyed { .. }
     ) && s
         .feedback
         .as_ref()
         .is_some_and(|f| f.get(pc).is_some_and(|&b| b & JitInfo::SEEN == 0))
+}
+
+/// An equality operator (`==`, `!=`, `===`, `!==`).
+pub(crate) fn is_eq(op: BinOp) -> bool {
+    matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq)
+}
+
+/// Value operations for the instructions of stage (c)'s inlined callees
+/// that used to run in the VM (`OXJS_IR_INLINE_OPS`, default on;
+/// design-jsir.md §14.24): keyed access, equality of words, environment
+/// slots, closures, `ThrowIfHole`.
+pub(crate) fn value_ops() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE_OPS").map_or(true, |v| v.trim() != "0"))
 }
 
 fn numeric_op(op: BinOp) -> bool {
@@ -287,9 +322,11 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
                 Rule::Native
             }
             kind::MISSING if !soft && s.proto_chain(ic).is_some() => Rule::Native,
+            _ if !leaf && value_ops() && s.ic_addr(ic).is_some() => Rule::Native,
             _ => Rule::Generic,
         },
         Insn::SetNamed { ic, .. } if !soft && s.own_data_cases(ic).len() == 1 => Rule::Native,
+        Insn::SetNamed { ic, .. } if !leaf && value_ops() && s.ic_addr(ic).is_some() => Rule::Native,
         Insn::LdaGlobal { ic, .. }
             if matches!(
                 s.ic_kind(ic),
@@ -298,12 +335,32 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
         {
             Rule::Native
         }
-        Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. } => {
+        Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } => {
+            if binary_native(s, pc, op, leaf) || (!leaf && is_eq(op) && value_ops()) {
+                Rule::Native
+            } else {
+                Rule::Generic
+            }
+        }
+        Insn::BinaryInt { op, .. } => {
             if binary_native(s, pc, op, leaf) {
                 Rule::Native
             } else {
                 Rule::Generic
             }
+        }
+        // Value operations of stage (c) (design-jsir.md §14.24): a fast
+        // path, the VM in the materialized frames on a miss.
+        Insn::GetKeyed { .. }
+        | Insn::SetKeyed { .. }
+        | Insn::LdaEnv { .. }
+        | Insn::StaEnv { .. }
+        | Insn::CreateClosure(_)
+        | Insn::ThrowIfHole(_)
+        | Insn::InitFields { .. }
+            if !leaf && value_ops() =>
+        {
+            Rule::Native
         }
         Insn::Unary(UnOp::Not) => Rule::Native,
         Insn::Unary(UnOp::Inc | UnOp::Dec | UnOp::Neg) if !saw_non_number(s, pc) => Rule::Native,
@@ -322,6 +379,9 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
             }
         }
         Insn::Call { .. } => Rule::Call,
+        // A `new` of a constructor the snapshot proved: inlined as
+        // `ConstructKnown` (design-jsir.md §14.24), else run by the VM.
+        Insn::New { .. } if !leaf && value_ops() => Rule::Call,
         Insn::Throw => Rule::Throw,
         _ => {
             if !generic_ok(&insn) {
@@ -404,7 +464,8 @@ fn insn_name(insn: &Insn) -> &'static str {
         | Insn::LdaNameOrUndef { .. }
         | Insn::StaName { .. } => "dynamic scope",
         Insn::JumpIfObject(_) | Insn::JumpIfNotHole(_) | Insn::JumpIfIntEq { .. } => "jump kind",
-        _ => "instruction",
+        // "instruction <variant>" (statistics), interned as `vm_kind` does.
+        _ => vm_kind(insn).replacen("vm ", "instruction ", 1).leak_interned(),
     }
 }
 
@@ -416,7 +477,8 @@ pub(crate) struct Class {
 
 /// Whether `code` can be inlined (`soft`: without deopting field
 /// operations), or why not.
-pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool) -> Result<Class, &'static str> {
+/// `construct`: for a `new` (class constructors of base classes qualify).
+pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bool) -> Result<Class, &'static str> {
     let insns = &code.insns;
     let n = insns.len();
     if n == 0 {
@@ -438,7 +500,12 @@ pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool) -> Result<Cla
     if !code.handlers.is_empty() {
         return Err("handlers");
     }
-    if !matches!(code.kind, CodeKind::Normal | CodeKind::Method) {
+    let kind_ok = if construct {
+        matches!(code.kind, CodeKind::Normal | CodeKind::ClassConstructor) && code.is_constructor
+    } else {
+        matches!(code.kind, CodeKind::Normal | CodeKind::Method)
+    };
+    if !kind_ok {
         return Err("kind");
     }
     let nr = code.num_regs as usize;
@@ -463,7 +530,7 @@ pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool) -> Result<Cla
         }
     }
     Ok(Class {
-        this_object: uses_this && !code.strict,
+        this_object: uses_this && !code.strict && !construct,
     })
 }
 

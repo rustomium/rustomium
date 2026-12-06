@@ -1847,6 +1847,10 @@ impl Vm {
             }
             Insn::New { callee, args, argc } => {
                 let c = self.reg(rb, callee);
+                if let Value::Object(o) = &c {
+                    let f = &self.frames[fi];
+                    f.code.jit.note_new(f.pc.wrapping_sub(1), o.to_bits());
+                }
                 return self.construct_value(c, ArgSrc::Stack(rb + args as usize, argc as usize));
             }
             Insn::NewSpread { callee, args } => {

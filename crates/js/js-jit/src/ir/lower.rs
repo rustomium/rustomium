@@ -750,6 +750,64 @@ impl Lower<'_, '_, '_> {
                 let a = self.tx.b.ins().iconst(types::I64, at);
                 Some(self.tx.load_word(a))
             }
+            Op::EqWords { op } => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                Some(self.eq_words(op, x, y))
+            }
+            Op::LoadElementV { site } => {
+                let (o, k) = (a(self, 0), a(self, 1));
+                Some(self.load_element_v(o, k, site))
+            }
+            Op::StoreElementV => {
+                let (o, k, x) = (a(self, 0), a(self, 1), a(self, 2));
+                Some(self.store_element_v(o, k, x))
+            }
+            Op::EnvLoad { depth, slot } | Op::EnvStore { depth, slot } => {
+                let f = a(self, 0);
+                let fa = self.tx.spill(f, 0);
+                let (op, xa) = if let Op::EnvStore { .. } = d.op {
+                    let x = a(self, 1);
+                    (rt::value_op::ENV_SET, self.tx.spill(x, 1))
+                } else {
+                    (rt::value_op::ENV_GET, fa)
+                };
+                let imm = (u64::from(depth) << 32) | u64::from(slot);
+                let w = self.tx.call_value_op(op, imm, fa, xa);
+                matches!(d.op, Op::EnvLoad { .. }).then_some(w)
+            }
+            Op::NamedGetV { site, name } => {
+                let o = a(self, 0);
+                let oa = self.tx.spill(o, 0);
+                let na = self.tx.b.ins().iconst(types::I64, name);
+                Some(self.tx.call_named_v(false, oa, site, na))
+            }
+            Op::NamedSetV { site } => {
+                let (o, x) = (a(self, 0), a(self, 1));
+                let oa = self.tx.spill(o, 0);
+                let xa = self.tx.spill(x, 1);
+                let r = self.tx.call_named_v(true, oa, site, xa);
+                Some(self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0))
+            }
+            Op::NewThis => {
+                let f = a(self, 0);
+                let fa = self.tx.spill(f, 0);
+                Some(self.tx.call_value_op(rt::value_op::NEW_THIS, 0, fa, fa))
+            }
+            Op::NoFields => {
+                let f = a(self, 0);
+                let fa = self.tx.spill(f, 0);
+                let w = self.tx.call_value_op(rt::value_op::NO_FIELDS, 0, fa, fa);
+                Some(self.tx.b.ins().icmp_imm_s(IntCC::Equal, w, L::TRUE as i64))
+            }
+            Op::IsObject => {
+                let w = a(self, 0);
+                Some(self.tx.word_is_object(w))
+            }
+            Op::ClosureV { c } => {
+                let f = a(self, 0);
+                let fa = self.tx.spill(f, 0);
+                Some(self.tx.call_value_op(rt::value_op::CLOSURE, u64::from(c), fa, fa))
+            }
             Op::LoadNamedSiteOrHole { site, depth } => {
                 let w = a(self, 0);
                 let done = self.tx.b.create_block();
@@ -1144,10 +1202,112 @@ impl Lower<'_, '_, '_> {
     /// opt1's dense element load: the present element at `idx` of the
     /// ordinary object or Array in register `reg`, or the hole word.
     fn load_dense(&mut self, reg: u32, idx: ValueId) -> V {
-        let o = self.tx.obj_layout().expect("elements need the layout");
         let (done, miss, r) = self.hit_miss(types::I64);
         let i = self.index_i64(idx, miss);
         let ra = self.tx.reg_addr(reg);
+        self.load_dense_at(ra, i, done, miss);
+        r
+    }
+
+    /// `Op::LoadElementV`: the present dense element of object word `ob`
+    /// at key word `k` (an index Number), or the hole word.
+    fn load_element_v(&mut self, ob: V, k: V, site: i64) -> V {
+        let (done, miss, r) = self.hit_miss(types::I64);
+        let f = self.tx.word_to_number(k, Some(miss));
+        let i = self.f64_index(f, miss);
+        let ra = self.tx.spill(ob, 0);
+        self.load_dense_at(ra, i, done, miss);
+        // A miss: the frame-free helper (holes, indexes past the elements,
+        // string keys).
+        let hit = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, L::EMPTY as i64);
+        let slow = self.tx.cold_block();
+        let fin = self.tx.b.create_block();
+        let out = self.tx.b.append_block_param(fin, types::I64);
+        self.tx.b.ins().brif(hit, fin, &[BlockArg::Value(r)], slow, &[]);
+        self.tx.b.switch_to_block(slow);
+        let oa = self.tx.spill(ob, 0);
+        let ka = self.tx.spill(k, 1);
+        let s = self.tx.b.ins().iconst(types::I64, site);
+        let w = self.tx.call_keyed_v(false, oa, ka, s);
+        self.tx.b.ins().jump(fin, &[BlockArg::Value(w)]);
+        self.tx.b.switch_to_block(fin);
+        out
+    }
+
+    /// `Op::StoreElementV`: [`Lower::store_dense`] of value word `x` into
+    /// object word `ob` at key word `k`: 1 if it stored, 0 on a miss.
+    fn store_element_v(&mut self, ob: V, k: V, x: V) -> V {
+        let (done, miss, r) = self.hit_miss(types::I8);
+        let f = self.tx.word_to_number(k, Some(miss));
+        let i = self.f64_index(f, miss);
+        let ra = self.tx.spill(ob, 0);
+        let xa = self.tx.spill(x, 1);
+        self.store_dense_at(ra, i, None, xa, done, miss);
+        // A miss: the frame-free helper (appends).
+        let slow = self.tx.cold_block();
+        let fin = self.tx.b.create_block();
+        let out = self.tx.b.append_block_param(fin, types::I8);
+        self.tx.b.ins().brif(r, fin, &[BlockArg::Value(r)], slow, &[]);
+        self.tx.b.switch_to_block(slow);
+        let oa = self.tx.spill(ob, 0);
+        let xa = self.tx.spill(x, 1);
+        let ka = self.tx.spill(k, 2);
+        let w = self.tx.call_keyed_v(true, oa, ka, xa);
+        let ok = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, w, 0);
+        self.tx.b.ins().jump(fin, &[BlockArg::Value(ok)]);
+        self.tx.b.switch_to_block(fin);
+        out
+    }
+
+    /// Equality operator `op` of words `x` and `y` (`Op::EqWords`): the
+    /// Boolean word, or the hole for the cases the VM decides.
+    fn eq_words(&mut self, op: BinOp, x: V, y: V) -> V {
+        let neg = matches!(op, BinOp::NotEq | BinOp::StrictNotEq);
+        let xa = self.tx.spill(x, 0);
+        let ya = self.tx.spill(y, 1);
+        let res = self.tx.b.create_block();
+        let r = self.tx.b.append_block_param(res, types::I64);
+        let done = self.tx.b.create_block();
+        let c = self.tx.b.append_block_param(done, types::I8);
+        let generic = self.tx.b.create_block();
+        let slow = self.tx.cold_block();
+        // Two Numbers: a float compare (NaN is unequal to itself).
+        let xf = self.tx.checked_number(xa, generic);
+        let yf = self.tx.checked_number(ya, generic);
+        let cc = if neg { FloatCC::NotEqual } else { FloatCC::Equal };
+        let c0 = self.tx.b.ins().fcmp(cc, xf, yf);
+        self.tx.b.ins().jump(done, &[BlockArg::Value(c0)]);
+        self.tx.b.switch_to_block(generic);
+        self.tx.eq_generic(op, xa, ya, done, slow);
+        self.tx.b.switch_to_block(slow);
+        let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+        self.tx.b.ins().jump(res, &[BlockArg::Value(hole)]);
+        self.tx.b.switch_to_block(done);
+        let w = self.tx.b.ins().uextend(types::I64, c);
+        let w = self.tx.b.ins().bor_imm_s(w, L::FALSE as i64);
+        self.tx.b.ins().jump(res, &[BlockArg::Value(w)]);
+        self.tx.b.switch_to_block(res);
+        r
+    }
+
+    /// The array index `f` (an `f64`) as an `i64`, or a jump to `fail`
+    /// (negative, not integral).
+    fn f64_index(&mut self, f: V, fail: Block) -> V {
+        let b = &mut self.tx;
+        let i = b.b.ins().fcvt_to_sint_sat(types::I64, f);
+        let back = b.b.ins().fcvt_from_sint(types::F64, i);
+        let exact = b.b.ins().fcmp(FloatCC::Equal, back, f);
+        let nonneg = b.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
+        let ok = b.b.ins().band(exact, nonneg);
+        b.guard(ok, fail);
+        i
+    }
+
+    /// The dense element load of [`Lower::load_dense`] of the object at
+    /// address `ra` at index `i`: jumps to `done` with the element, or with
+    /// the hole from `miss` (filled here).
+    fn load_dense_at(&mut self, ra: V, i: V, done: Block, miss: Block) {
+        let o = self.tx.obj_layout().expect("elements need the layout");
         let ob = self.tx.value_object(&o, ra, miss, None);
         let k = self
             .tx
@@ -1173,7 +1333,6 @@ impl Lower<'_, '_, '_> {
         let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
         self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
         self.tx.b.switch_to_block(done);
-        r
     }
 
     /// opt1's dense element store into an existing element below an
@@ -1181,13 +1340,22 @@ impl Lower<'_, '_, '_> {
     /// value is the accumulator in `Vm::acc` (the write barrier is checked
     /// against it).
     fn store_dense(&mut self, reg: u32, idx: ValueId, x: ValueId) -> V {
-        let o = self.tx.obj_layout().expect("elements need the layout");
         let (done, miss, r) = self.hit_miss(types::I8);
         let i = self.index_i64(idx, miss);
-        let bx = boxing(self.g.inst(x).rep);
+        let bx = boxing(self.g.inst(x).rep).map(|b| (self.val(x), b));
         let acc = self.tx.acc_addr();
-        let stored = bx.is_none().then_some(acc);
         let ra = self.tx.reg_addr(reg);
+        self.store_dense_at(ra, i, bx, acc, done, miss);
+        r
+    }
+
+    /// The dense element store of [`Lower::store_dense`] into the object
+    /// at address `ra` at index `i` of the unboxed Number `bx`, or else the
+    /// value at address `xa`: jumps to `done` with 1, or with 0 from `miss`
+    /// (filled here).
+    fn store_dense_at(&mut self, ra: V, i: V, bx: Option<(V, Boxing)>, xa: V, done: Block, miss: Block) {
+        let o = self.tx.obj_layout().expect("elements need the layout");
+        let stored = bx.is_none().then_some(xa);
         let ob = self.tx.value_object(&o, ra, miss, stored);
         let k = self
             .tx
@@ -1217,11 +1385,8 @@ impl Lower<'_, '_, '_> {
         self.tx.guard(ok, miss);
         let e = self.tx.dense_element(&o, ob, i, miss);
         match bx {
-            Some(bx) => {
-                let v = self.val(x);
-                self.tx.store_boxed(e, v, bx);
-            }
-            None => self.tx.copy_raw_out(e, acc),
+            Some((v, bx)) => self.tx.store_boxed(e, v, bx),
+            None => self.tx.copy_raw_out(e, xa),
         }
         let one = self.tx.b.ins().iconst(types::I8, 1);
         self.tx.b.ins().jump(done, &[BlockArg::Value(one)]);
@@ -1229,7 +1394,6 @@ impl Lower<'_, '_, '_> {
         let zero = self.tx.b.ins().iconst(types::I8, 0);
         self.tx.b.ins().jump(done, &[BlockArg::Value(zero)]);
         self.tx.b.switch_to_block(done);
-        r
     }
 
     /// The budget check of a back-edge to the header at `target`: the
@@ -1400,7 +1564,11 @@ impl Lower<'_, '_, '_> {
             } else {
                 (crate::rt::FORCED_EXIT, 0)
             };
-            let depth = self.tx.call_push_virtual(site, r, c);
+            let this = f.construct.map(|t| {
+                let w = self.val(t);
+                self.tx.spill(w, 0)
+            });
+            let depth = self.tx.call_push_virtual(site, r, c, this);
             let failed = self.tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
             let out = self.tx.cold_block();
             let pushed = self.tx.b.create_block();

@@ -297,6 +297,54 @@ pub(crate) enum Op {
     },
     /// The word at a fixed address (an inlined callee's constant pool).
     PoolWord(i64),
+    /// Equality operator `op` (`==`, `!=`, `===` or `!==`) of two words
+    /// (design-jsir.md §14.24: an inlined callee's operator whose feedback
+    /// saw other values than Numbers): the Boolean word, or the hole when
+    /// the VM must decide (`==` with conversions, `[[IsHTMLDDA]]`
+    /// objects). Operands: the two words.
+    EqWords { op: BinOp },
+    /// [`Op::LoadDenseElement`] on words (an inlined callee's `GetKeyed`):
+    /// the present dense element of the ordinary object or Array; on a miss
+    /// `rt::h_keyed_get_v` (holes and indexes past the elements, string
+    /// keys through the keyed site at `site`, 0: none); the hole if that
+    /// misses too. Operands: the object and key words.
+    LoadElementV { site: i64 },
+    /// [`Op::StoreDenseElement`] on words (an inlined callee's
+    /// `SetKeyed`): stores into an existing element below an extensible
+    /// Array's length, with the write barrier; on a miss
+    /// `rt::h_keyed_set_v` (appends). Operands: the object, key and value
+    /// words. Result: whether it stored.
+    StoreElementV,
+    /// `LdaEnv { depth, slot }` of an inlined callee (`rt::h_value_op`):
+    /// the slot of its function's environment. Operand: the function word.
+    EnvLoad { depth: u32, slot: u32 },
+    /// `StaEnv { depth, slot }` of an inlined callee. Operands: the
+    /// function word and the value. No result.
+    EnvStore { depth: u32, slot: u32 },
+    /// `CreateClosure(c)` of an inlined callee: the new closure over its
+    /// function's environment, or the hole. Allocates (no safepoint).
+    /// Operand: the function word.
+    ClosureV { c: u32 },
+    /// `GetNamed` of an inlined callee through its site at `site`
+    /// (`rt::h_named_get_v`: the site's fast path, then the megamorphic
+    /// cache with the name at pool address `name`, 0: none): the
+    /// property's word, or the hole for a miss. Operand: the object word.
+    NamedGetV { site: i64, name: i64 },
+    /// `SetNamed` of an inlined callee through its site at `site`
+    /// (`rt::h_named_set_v`: an own data property or a cached transition,
+    /// which changes the object's shape). Operands: the object word and
+    /// the value. Result: whether it stored.
+    NamedSetV { site: i64 },
+    /// The receiver of a `new` run inline (`ConstructKnown`, design-jsir.md
+    /// §14.24; `Vm::jit_construct_this` through `rt::h_value_op`): an
+    /// ordinary object whose prototype is the constructor's `prototype`,
+    /// or the hole. Allocates (no safepoint). Operand: the constructor.
+    NewThis,
+    /// Whether a word is an object.
+    IsObject,
+    /// Whether `InitFields` of the class constructor operand has nothing
+    /// to do (`rt::value_op::NO_FIELDS`).
+    NoFields,
     /// A named load through the inline-cache site at address `site`, read
     /// at run time (an own data property at `depth` 0, with the site's
     /// polymorphic entries, or a prototype data property `depth` levels
@@ -359,6 +407,7 @@ impl Op {
                 | Op::CheckShape { .. }
                 | Op::StoreFieldNum { .. }
                 | Op::StoreField { .. }
+                | Op::EnvStore { .. }
         )
     }
 
@@ -444,7 +493,18 @@ impl Op {
             | Op::LoadFieldPoly { .. }
             | Op::StoreField { .. }
             | Op::InlineGuardV { .. }
-            | Op::ExecInlined { .. } => Rep::Tagged,
+            | Op::ExecInlined { .. }
+            | Op::EqWords { .. }
+            | Op::LoadElementV { .. }
+            | Op::StoreElementV
+            | Op::EnvLoad { .. }
+            | Op::EnvStore { .. }
+            | Op::ClosureV { .. }
+            | Op::NamedGetV { .. }
+            | Op::NamedSetV { .. }
+            | Op::NewThis
+            | Op::IsObject
+            | Op::NoFields => Rep::Tagged,
             _ => return None,
         })
     }
@@ -479,7 +539,12 @@ impl Op {
             | Op::StoreDenseElement { .. }
             | Op::StoreFieldNum { .. }
             | Op::StoreField { .. }
-            | Op::InlineGuardV { .. } => 2,
+            | Op::InlineGuardV { .. }
+            | Op::EqWords { .. }
+            | Op::LoadElementV { .. }
+            | Op::EnvStore { .. }
+            | Op::NamedSetV { .. } => 2,
+            Op::StoreElementV => 3,
             _ => 1,
         })
     }

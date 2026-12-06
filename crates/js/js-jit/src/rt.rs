@@ -166,7 +166,7 @@ pub(crate) struct Helpers {
     pub(crate) str_length: i64,
     /// [`h_exec_inlined`]: `(ctx, pc, levels) -> 0 or exit code`.
     pub(crate) exec_inlined: i64,
-    /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot) -> frames or exit
+    /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
     /// [`h_field_barrier`]: `(ctx, object, value)`.
@@ -179,6 +179,16 @@ pub(crate) struct Helpers {
     pub(crate) reserve_roots: i64,
     /// [`h_revalidate`]: `(ctx, deps) -> 1 valid / 0`.
     pub(crate) revalidate: i64,
+    /// [`h_value_op`]: `(ctx, op, imm, ptr, ptr) -> word`.
+    pub(crate) value_op: i64,
+    /// [`h_named_get_v`], [`h_named_set_v`]: `(ctx, object ptr, site,
+    /// layout, name or value ptr) -> word / 1 if done`.
+    pub(crate) named_get_v: i64,
+    pub(crate) named_set_v: i64,
+    /// [`h_keyed_get_v`], [`h_keyed_set_v`]: `(ctx, object ptr, key ptr,
+    /// keyed site or value ptr) -> word / 1 if done`.
+    pub(crate) keyed_get_v: i64,
+    pub(crate) keyed_set_v: i64,
     /// The JIT's shared stubs (`codegen::stubs`; all 0 while it has none).
     pub(crate) stubs: crate::codegen::stubs::StubTable,
 }
@@ -229,6 +239,11 @@ impl Helpers {
             array_push: h_array_push as *const () as i64,
             reserve_roots: h_reserve_roots as *const () as i64,
             revalidate: h_revalidate as *const () as i64,
+            value_op: h_value_op as *const () as i64,
+            named_get_v: h_named_get_v as *const () as i64,
+            named_set_v: h_named_set_v as *const () as i64,
+            keyed_get_v: h_keyed_get_v as *const () as i64,
+            keyed_set_v: h_keyed_set_v as *const () as i64,
             stubs: crate::codegen::stubs::StubTable::default(),
         }
     }
@@ -614,19 +629,23 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
 /// call each; the first records the reason, the others pass
 /// [`FORCED_EXIT`]. Also used without a deopt (`FORCED_EXIT`) to
 /// materialize inlined frames around an instruction the VM runs
-/// ([`h_exec_inlined`]).
+/// ([`h_exec_inlined`]). `this`: for a `new` run inline (the site is the
+/// `New`'s, `docs/design-jsir.md` §14.24), the receiver: the frame is a
+/// construct frame; null for a call.
 extern "C" fn h_push_virtual(
     ctx: *mut Ctx,
     site: *const CallSite,
     slot: *const OptSlot,
     reason: u32,
     callee: *const OptSlot,
+    this: *const RawValue,
 ) -> i64 {
     // SAFETY: only called by JSIR code, with its context block, one of its
     // call sites (of its own code or of an inlined callee's baseline code:
     // the backend keeps every function's sites as long as any code) and
     // its function's slot and an inlined callee's (boxed by the backend
-    // for as long as any code), or null.
+    // for as long as any code), or null; `this` is null or a scratch word
+    // of its machine frame holding a valid raw value.
     unsafe {
         // A forced exit (`OXJS_IR_DEOPT`) records nothing.
         if reason != FORCED_EXIT {
@@ -639,7 +658,11 @@ extern "C" fn h_push_virtual(
             FRAMES_MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let op = &(*site).op;
-        with_vm(ctx, |vm| vm.jit_push_inlined(op, &[]))
+        // A `new` run inline: a construct frame with its receiver.
+        match this.as_ref() {
+            Some(&t) => with_vm(ctx, |vm| vm.jit_push_inlined_construct(op, t)),
+            None => with_vm(ctx, |vm| vm.jit_push_inlined(op, &[])),
+        }
     }
 }
 
@@ -654,6 +677,12 @@ extern "C" fn h_push_virtual(
 extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
     if crate::stats_enabled() {
         EXEC_INLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the context block is live; the VM is only read.
+        let code = unsafe { (*(*ctx).vm).jit_top_code() };
+        if let Some(insn) = code.as_ref().and_then(|c| c.insns.get(pc as usize)) {
+            let k = crate::inline::vm_kind(insn);
+            EXEC_KINDS.with(|m| *m.borrow_mut().entry(k).or_insert(0) += 1);
+        }
     }
     // SAFETY: only called by JSIR code, with its context block, right after
     // it pushed `levels` inlined frames (the top one runs `pc`).
@@ -696,6 +725,21 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
 
 /// Instructions of inlined code run by the VM (`OXJS_JIT_STATS`).
 pub(crate) static EXEC_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// [`EXEC_INLINED`] by instruction kind (`OXJS_JIT_STATS`).
+    pub(crate) static EXEC_KINDS: std::cell::RefCell<std::collections::HashMap<&'static str, u64>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The most frequent kinds of [`EXEC_KINDS`], as text.
+pub(crate) fn exec_kinds() -> String {
+    EXEC_KINDS.with(|m| {
+        let mut v: Vec<(&str, u64)> = m.borrow().iter().map(|(k, n)| (*k, *n)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+    })
+}
 /// Inlined frames pushed by JSIR code (`OXJS_JIT_STATS`).
 pub(crate) static FRAMES_MATERIALIZED: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
@@ -973,6 +1017,161 @@ extern "C" fn h_strict_eq(ctx: *mut Ctx, a: *const RawValue, b: *const RawValue)
     // raw values in the value stack or the accumulator; they are only read.
     let (a, b) = unsafe { (raw_val(ctx, a), raw_val(ctx, b)) };
     u32::from(oxide_js_vm::conv::strict_equals(&a, &b))
+}
+
+/// The word a function object's code field (and a frame's) holds for
+/// `code`: what the inlining guards compare (`fn_code`). Used for a
+/// constructor found through `new` feedback, which has no frame template
+/// to read the word from (design-jsir.md §14.24).
+pub(crate) fn code_word(code: &std::rc::Rc<oxide_js_bytecode::code::CodeBlock>) -> u64 {
+    // SAFETY: an `Rc` is a single non-null pointer (to its allocation),
+    // the same bits the VM's `FunctionData::code` and `ActiveFrame::code`
+    // fields hold for this code block (`layout_ok` checks the fields are
+    // `Rc`s); the `Rc` is only read, its count is not touched.
+    unsafe { std::mem::transmute_copy::<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>, u64>(code) }
+}
+
+/// [`h_value_op`] operations (design-jsir.md §14.24: instructions of
+/// inlined callees that need the callee's function, without a frame).
+pub(crate) mod value_op {
+    /// `LdaEnv`: `imm` = depth << 32 | slot, `a` the callee function.
+    pub(crate) const ENV_GET: u32 = 0;
+    /// `StaEnv`: as [`ENV_GET`], `b` the value. Returns `undefined`.
+    pub(crate) const ENV_SET: u32 = 1;
+    /// `CreateClosure`: `imm` the constant, `a` the callee function.
+    pub(crate) const CLOSURE: u32 = 2;
+    /// The receiver of a `new` run inline (`Vm::jit_construct_this`): `a`
+    /// the constructor. Allocates.
+    pub(crate) const NEW_THIS: u32 = 3;
+    /// `InitFields` with nothing to do (`Vm::jit_no_instance_elements`):
+    /// `a` the class constructor. Returns 1 / 0.
+    pub(crate) const NO_FIELDS: u32 = 4;
+}
+
+/// An operation of an inlined callee that needs its function object but
+/// no frame ([`value_op`]): the result word. Reaches no safepoint (closure
+/// creation allocates; allocation never collects).
+extern "C" fn h_value_op(
+    ctx: *mut Ctx,
+    op: u32,
+    imm: u64,
+    a: *const RawValue,
+    b: *const RawValue,
+) -> u64 {
+    // SAFETY: only called by JSIR code, with its context block and pointers
+    // to valid raw values (scratch words of its machine frame; `b` only for
+    // `ENV_SET`); they are only read.
+    unsafe {
+        let func = *a;
+        let (depth, slot) = ((imm >> 32) as u32, imm as u32);
+        let mut out = RawValue::Undefined;
+        // No JavaScript runs and the stacks keep their size: the light
+        // path (no frame refresh, no budget synchronization).
+        let r = with_vm_light(ctx, |vm| {
+            out = match op {
+                value_op::ENV_GET => vm.jit_inlined_env_get(&func, depth, slot),
+                value_op::ENV_SET => {
+                    vm.jit_inlined_env_set(&func, depth, slot, *b);
+                    RawValue::Undefined
+                }
+                value_op::NEW_THIS => vm.jit_construct_this(&func),
+                value_op::NO_FIELDS => RawValue::Bool(vm.jit_no_instance_elements(&func)),
+                _ => vm.jit_inlined_closure(&func, imm as u32),
+            };
+            0
+        });
+        if r == EXIT_PANIC {
+            // The panic is resumed when compiled code returns; the hole
+            // sends the instruction to the VM meanwhile.
+            return raw_layout::EMPTY;
+        }
+        out.bits()
+    }
+}
+
+/// `GetNamed` of an inlined callee whose site is not one the field
+/// operations take (design-jsir.md §14.24): [`h_get_named_fast`], then
+/// [`h_get_named_mega`] if `name` is not null; the property's word, or
+/// the hole (the VM then runs the instruction in the materialized frames).
+/// The VM's accumulator is left as it was.
+extern "C" fn h_named_get_v(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const InlineCache,
+    layout: *const ObjLayout,
+    name: *const RawValue,
+) -> u64 {
+    // SAFETY: only called by JSIR code, with its context block, a scratch
+    // word of its machine frame, a site of an inlined callee's code block,
+    // the backend's checked layout and the name's entry in that callee's
+    // constant pool, or null (all live as long as the code). The
+    // accumulator is a valid raw value of the VM, restored before return.
+    unsafe {
+        let saved = *(*ctx).acc;
+        let hit = h_get_named_fast(ctx, obj, site, layout) != 0
+            || (!name.is_null() && h_get_named_mega(ctx, obj, site, name) != 0);
+        let r = if hit { (*(*ctx).acc).bits() } else { raw_layout::EMPTY };
+        (*ctx).acc.write(saved);
+        r
+    }
+}
+
+/// `GetKeyed` of an inlined callee after a miss of the inline dense path
+/// (`Vm::jit_inlined_get_keyed`; `site`: the keyed site, or null): the
+/// value's word, or the hole (the VM then runs the instruction).
+extern "C" fn h_keyed_get_v(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    key: *const RawValue,
+    site: *const oxide_js_bytecode::code::KeyedCache,
+) -> u64 {
+    // SAFETY: only called by JSIR code, with its context block, scratch
+    // words of its machine frame holding valid raw values and a keyed site
+    // of an inlined callee's code block (live as long as the code) or null.
+    unsafe {
+        let (recv, key, site) = (*obj, *key, site.as_ref());
+        let mut out = raw_layout::EMPTY;
+        with_vm_light(ctx, |vm| {
+            if let Some(v) = vm.jit_inlined_get_keyed(site, recv, key) {
+                out = v.bits();
+            }
+            0
+        });
+        out
+    }
+}
+
+/// `SetKeyed` of `*v` by an inlined callee after a miss of the inline
+/// dense path (`Vm::jit_inlined_set_keyed`): 1 if stored, 0 (the VM then
+/// runs the instruction).
+extern "C" fn h_keyed_set_v(ctx: *mut Ctx, obj: *const RawValue, key: *const RawValue, v: *const RawValue) -> u64 {
+    // SAFETY: as for `h_keyed_get_v`.
+    unsafe {
+        let (recv, key, v) = (*obj, *key, *v);
+        let r = with_vm_light(ctx, |vm| i64::from(vm.jit_inlined_set_keyed(recv, key, v)));
+        u64::from(r == 1)
+    }
+}
+
+/// `SetNamed` of value `*v` by an inlined callee ([`h_set_named_fast`]:
+/// an own data property or a cached transition): 1 if done, 0 (the VM
+/// then runs the instruction). The VM's accumulator is left as it was.
+extern "C" fn h_named_set_v(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const InlineCache,
+    layout: *const ObjLayout,
+    v: *const RawValue,
+) -> u64 {
+    // SAFETY: as for `h_named_get_v`; `v` is a scratch word of the machine
+    // frame holding a valid raw value.
+    unsafe {
+        let saved = *(*ctx).acc;
+        (*ctx).acc.write(*v);
+        let r = h_set_named_fast(ctx, obj, site, layout);
+        (*ctx).acc.write(saved);
+        u64::from(r)
+    }
 }
 
 /// `*dst = *src` for a string, symbol or BigInt stored into raw heap

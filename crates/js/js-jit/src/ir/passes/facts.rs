@@ -295,7 +295,8 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 Op::StoreNamedOwnNum { .. } => {
                     f.fields.clear();
                 }
-                Op::Insn(_) | Op::ExecInlined { .. } => f = Facts::default(),
+                // A store through a site may change the object's shape.
+                Op::Insn(_) | Op::ExecInlined { .. } | Op::NamedSetV { .. } => f = Facts::default(),
                 _ => {}
             }
         }

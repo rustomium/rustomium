@@ -178,6 +178,12 @@ struct Inner {
     /// Code blocks of inlined callees (optimized code embeds the addresses
     /// of their inline-cache sites).
     inlined: Vec<Rc<CodeBlock>>,
+    /// Call sites made for `New` instructions that optimized code runs
+    /// inline (`ConstructKnown`, design-jsir.md §14.24), by function index
+    /// and pc: their operands, for materialized construct frames
+    /// (optimized code embeds their addresses; kept for the backend's
+    /// life).
+    new_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::CallSite>>>,
     /// JSIR compilations: compiled, and refused with their reasons
     /// (statistics).
     jsir: JsirStats,
@@ -311,8 +317,9 @@ impl JsirStats {
         ));
         let ld = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
         stats_line(&format!(
-            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames, {} inlined frames pushed, {} compilations over the IR budget with their inlined calls",
+            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames ({}), {} inlined frames pushed, {} compilations over the IR budget with their inlined calls",
             ld(&rt::EXEC_INLINED),
+            rt::exec_kinds(),
             ld(&rt::FRAMES_MATERIALIZED),
             ld(&ir::INLINE_OVER_BUDGET)
         ));
@@ -801,6 +808,7 @@ impl Jit {
                 opt_inlined: 0,
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
+                new_sites: RefCell::new(std::collections::HashMap::new()),
                 jsir: JsirStats::default(),
                 phases: Phases::default(),
                 submitted: Vec::new(),
@@ -1621,6 +1629,8 @@ impl Inner {
             if matches!(*insn, Insn::Call { .. }) {
                 calls.push((pc, k));
                 k += 1;
+            } else if matches!(*insn, Insn::New { .. }) && stage_c && inline::value_ops() {
+                calls.push((pc, usize::MAX));
             }
         }
         calls.sort_by_key(|&(pc, _)| !in_loop[pc]);
@@ -1630,10 +1640,13 @@ impl Inner {
         let mut why = InlineRefusals::default();
         let mut out = Vec::new();
         for (pc, k) in calls {
-            let site = self.calls.get(i).and_then(|c| c.get(k));
-            if let Some(c) =
+            let c = if k == usize::MAX {
+                self.inline_new(code, i, pc, &o, vm, 1, &mut chain, &mut budget, &mut keep, &mut why)
+            } else {
+                let site = self.calls.get(i).and_then(|c| c.get(k));
                 self.inline_one(site, &o, vm, 1, &mut chain, &mut budget, &mut keep, &mut why)
-            {
+            };
+            if let Some(c) = c {
                 out.push((pc, c));
             }
         }
@@ -1643,12 +1656,13 @@ impl Inner {
             let size: usize = out.iter().map(|c| c.1.size()).sum();
             let generic: usize = out.iter().map(|c| c.1.generic()).sum();
             stats_line(&format!(
-                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed",
+                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed ({})",
                 code.name,
                 out.len(),
                 why.describe(),
                 rt::EXEC_INLINED.load(std::sync::atomic::Ordering::Relaxed),
-                rt::FRAMES_MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed)
+                rt::FRAMES_MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed),
+                rt::exec_kinds()
             ));
         }
         self.inlined.extend(keep);
@@ -1673,7 +1687,6 @@ impl Inner {
         keep: &mut Vec<Rc<CodeBlock>>,
         why: &mut InlineRefusals,
     ) -> Option<std::sync::Arc<inline::InlineCall>> {
-        use oxide_js_bytecode::code::Insn;
         let site = site?;
         if !site.is_ready() || site.captures.get() != 1 {
             why.add(if site.is_ready() { "polymorphic" } else { "no template" });
@@ -1681,6 +1694,89 @@ impl Inner {
         }
         let callee = site.callee.borrow().clone()?;
         let func = site.func.get() as usize;
+        let code_word = site.template_word(o.f.frame_code / 8);
+        self.inline_code(callee, func, code_word, 0, o, vm, depth, chain, budget, keep, why)
+    }
+
+    /// The `New` at `pc` of `code` (function index `func`) run inline at
+    /// `depth` (`ConstructKnown`, design-jsir.md §14.24), if the code's
+    /// feedback recorded one constructor that qualifies; see
+    /// [`Inner::inline_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn inline_new(
+        &self,
+        code: &CodeBlock,
+        func: usize,
+        pc: usize,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        use oxide_js_bytecode::code::{Insn, JitInfo};
+        let Insn::New { callee, args, argc } = code.insns[pc] else {
+            return None;
+        };
+        let bits = match code.jit.new_target(pc) {
+            None => {
+                why.add("new: no target");
+                return None;
+            }
+            Some(JitInfo::NEW_POLY) => {
+                why.add("new: polymorphic");
+                return None;
+            }
+            Some(b) => b,
+        };
+        let Some(ctor) = vm.jit_new_target_code(bits) else {
+            why.add("new: not a constructor");
+            return None;
+        };
+        let state = ctor.jit.state.get();
+        if state == 0 || state == JitInfo::FAILED || (state >> 32) as u32 != self.jit_id {
+            why.add("no template");
+            return None;
+        }
+        let code_word = rt::code_word(&ctor);
+        let site = {
+            let mut m = self.new_sites.borrow_mut();
+            let s = m.entry((func as u32, pc as u32)).or_insert_with(|| {
+                Box::new(rt::CallSite::new(oxide_js_vm::jit::JitCallOp {
+                    pc: pc as u32,
+                    callee,
+                    this: callee,
+                    args,
+                    argc,
+                }))
+            });
+            std::ptr::from_ref::<rt::CallSite>(s) as i64
+        };
+        self.inline_code(ctor, state as u32 as usize, code_word, site, o, vm, depth, chain, budget, keep, why)
+    }
+
+    /// Callee `callee` (backend function index `func`, code pointer
+    /// `code_word`; `new_site`: the `New`'s site of a `new`, 0 for a call)
+    /// inlined at `depth` with its own calls in turn; see
+    /// [`Inner::inline_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn inline_code(
+        &self,
+        callee: Rc<CodeBlock>,
+        func: usize,
+        code_word: u64,
+        new_site: i64,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        use oxide_js_bytecode::code::Insn;
         let (Some(pool), Some(slot)) = (self.pools.get(func), self.slots.get(func)) else {
             why.add("no slot");
             return None;
@@ -1701,7 +1797,7 @@ impl Inner {
         if layout_checks_enabled() {
             src.layouts = layout_candidates(&src, vm);
         }
-        let class = match inline::classify(&callee, &src, soft) {
+        let class = match inline::classify(&callee, &src, soft, new_site != 0) {
             Ok(c) => c,
             Err(w) => {
                 why.add(w);
@@ -1723,6 +1819,12 @@ impl Inner {
             let sites = self.calls.get(func);
             let mut k = 0;
             for (p, insn) in callee.insns.iter().enumerate() {
+                if matches!(*insn, Insn::New { .. }) && inline::value_ops() {
+                    if let Some(nc) = self.inline_new(&callee, func, p, o, vm, depth + 1, chain, budget, keep, why) {
+                        nested.push((p, nc.new_site, nc));
+                    }
+                    continue;
+                }
                 if !matches!(*insn, Insn::Call { .. }) {
                     continue;
                 }
@@ -1744,7 +1846,8 @@ impl Inner {
             .collect();
         let ic = inline::InlineCall {
             src,
-            code_word: site.template_word(o.f.frame_code / 8),
+            code_word,
+            new_site,
             pool: pool.as_ptr() as i64,
             this_object: class.this_object,
             slot: std::ptr::from_ref::<rt::OptSlot>(slot) as i64,

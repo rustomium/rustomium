@@ -72,7 +72,7 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
             && (matches!(b.term, Term::Bridge { .. })
                 || b.insts
                     .iter()
-                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. })))
+                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. } | Op::NamedSetV { .. })))
     })
 }
 
@@ -87,7 +87,7 @@ pub(crate) fn stored_slots(g: &Graph, body: &[bool]) -> Option<Vec<u32>> {
         for &v in &b.insts {
             match g.inst(v).op {
                 Op::StoreField { slot } | Op::StoreFieldNum { slot } => slots.push(slot),
-                Op::StoreNamedOwnNum { .. } => return None,
+                Op::StoreNamedOwnNum { .. } | Op::NamedSetV { .. } => return None,
                 _ => {}
             }
         }

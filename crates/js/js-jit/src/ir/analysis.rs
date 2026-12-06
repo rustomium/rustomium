@@ -1820,7 +1820,7 @@ pub(crate) fn analyze(
         inline: {
             let mut v = vec![None; n];
             for (pc, c) in inlines {
-                if *pc < n && matches!(insns[*pc], Insn::Call { .. }) {
+                if *pc < n && matches!(insns[*pc], Insn::Call { .. } | Insn::New { .. }) {
                     v[*pc] = Some(c.clone());
                 }
             }

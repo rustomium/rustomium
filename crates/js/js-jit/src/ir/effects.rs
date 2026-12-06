@@ -141,6 +141,29 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
+        // Strings are compared by `h_strict_eq`, environment slots read by
+        // `h_value_op`: neither reaches a safepoint.
+        Op::EqWords { .. } | Op::LoadElementV { .. } | Op::EnvLoad { .. } | Op::NamedGetV { .. } | Op::NoFields => Effects {
+            reads: loc::HEAP,
+            ..Effects::PURE
+        },
+        Op::StoreElementV | Op::EnvStore { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: 0,
+        },
+        // A cached transition changes a shape and may grow the slots.
+        Op::NamedSetV { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::ALLOC,
+        },
+        // Allocation never collects (design-jsir.md §5.4).
+        Op::ClosureV { .. } | Op::NewThis => Effects {
+            reads: loc::HEAP,
+            flags: flag::ALLOC,
+            ..Effects::PURE
+        },
         Op::TypedStore { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             writes: loc::HEAP,

@@ -479,6 +479,233 @@ impl Vm {
         self.frames.len() as i64
     }
 
+    /// The environment an inlined callee's frame would have (its closure's
+    /// environment, `depth` levels up), if `func` is a bytecode function.
+    fn jit_fn_env(&self, func: &RawValue, depth: u32) -> Option<crate::value::EnvRef> {
+        let o = func.as_object()?;
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
+            return None;
+        };
+        let mut e = fd.env;
+        for _ in 0..depth {
+            e = self.env(e).parent.unwrap_or(e);
+        }
+        Some(e)
+    }
+
+    /// `LdaEnv { depth, slot }` of an inlined callee whose function is
+    /// `func` (design-jsir.md §14.24: the callee pushes no environment of
+    /// its own, so its frame's environment is the closure's).
+    pub fn jit_inlined_env_get(&self, func: &RawValue, depth: u32, slot: u32) -> RawValue {
+        match self.jit_fn_env(func, depth) {
+            Some(e) => self.env_slot_raw(e, slot),
+            None => RawValue::Undefined,
+        }
+    }
+
+    /// `StaEnv { depth, slot }` of value `v` (a valid raw value of a
+    /// register) for an inlined callee whose function is `func`.
+    pub fn jit_inlined_env_set(&mut self, func: &RawValue, depth: u32, slot: u32, v: RawValue) {
+        if let Some(e) = self.jit_fn_env(func, depth) {
+            self.env_slot_set_raw(e, slot, v);
+        }
+    }
+
+    /// `CreateClosure(c)` of an inlined callee whose function is `func`:
+    /// the new closure, or the hole if the constant is not a function.
+    pub fn jit_inlined_closure(&mut self, func: &RawValue, c: u32) -> RawValue {
+        let Some(o) = func.as_object() else {
+            return RawValue::Empty;
+        };
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
+            return RawValue::Empty;
+        };
+        let (env, sm) = (fd.env, fd.script_or_module);
+        let Some(oxide_js_bytecode::code::Constant::Function(code)) = fd.code.consts.get(c as usize) else {
+            return RawValue::Empty;
+        };
+        let code = code.clone();
+        RawValue::Object(self.create_closure(code, env, sm))
+    }
+
+    /// The code of the constructor whose handle bits a `New` recorded
+    /// (`JitInfo::note_new`), if the object is still a live bytecode
+    /// function that `new` runs as a frame (a constructor, not derived).
+    pub fn jit_new_target_code(&self, bits: u64) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+        let o = crate::value::ObjRef::from_bits(bits);
+        if !self.is_live_object(o) {
+            return None;
+        }
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
+            return None;
+        };
+        (fd.code.is_constructor && fd.code.kind != CodeKind::DerivedConstructor).then(|| fd.code.clone())
+    }
+
+    /// The receiver `new func(...)` creates (`OrdinaryCreateFromConstructor`
+    /// with `%Object.prototype%` as the default) for a constructor that
+    /// optimized code runs inline. `func` is a bytecode constructor (the
+    /// code checked it), whose `prototype` is a data property, so no
+    /// JavaScript runs.
+    pub fn jit_construct_this(&mut self, func: &RawValue) -> RawValue {
+        let Some(o) = func.as_object() else {
+            return RawValue::Empty;
+        };
+        match self.ordinary_create_from_constructor(o, |i| i.object_prototype) {
+            Ok(t) => RawValue::Object(t),
+            Err(_) => RawValue::Empty,
+        }
+    }
+
+    /// [`Vm::jit_push_inlined`] for a `new` that optimized code ran inline:
+    /// pushes the constructor's frame for the `New` at `op` (`op.this`
+    /// unused) as a construct frame with receiver `this` and `new.target`
+    /// the constructor.
+    pub fn jit_push_inlined_construct(&mut self, op: &JitCallOp, this: RawValue) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let Some(o) = self.stack[rb + op.callee as usize].as_object() else {
+            let e = self.type_error("internal error: inlined constructor is not a function");
+            return self.jit_throw(e);
+        };
+        if !matches!(self.obj_for_kind(o).kind, ObjectKind::Function(_)) {
+            let e = self.type_error("internal error: inlined constructor is not a function");
+            return self.jit_throw(e);
+        }
+        self.frames[fi].pc = op.pc as usize + 1;
+        self.jit_push_frame(rb, op, o, this);
+        let top = self.frames.len() - 1;
+        self.frames[top].construct = true;
+        self.frames[top].new_target = RawValue::Object(o);
+        self.frames.len() as i64
+    }
+
+    /// Whether nothing on `o`'s prototype chain can have indexed
+    /// properties (ordinary objects and Arrays with no elements).
+    fn jit_protos_without_elements(&self, o: crate::value::ObjRef) -> bool {
+        let mut cur = self.obj(o).proto;
+        let mut depth = 0;
+        while let Some(c) = cur {
+            depth += 1;
+            let ob = self.obj(c);
+            if depth > 100
+                || !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                || !ob.props.dense().is_some_and(Vec::is_empty)
+            {
+                return false;
+            }
+            cur = ob.proto;
+        }
+        true
+    }
+
+    /// `GetKeyed` of an inlined callee after a miss of compiled code's
+    /// dense path, without a frame (design-jsir.md §14.24): an index of an
+    /// ordinary object or Array with dense elements (a hole or an index past
+    /// them is `undefined` when no prototype can have indexed properties),
+    /// or a string key the keyed site `site` or the keyed megamorphic cache
+    /// answers. `None`: the VM must run the instruction (getters, exotic
+    /// objects, other keys). Runs no JavaScript and allocates nothing.
+    pub fn jit_inlined_get_keyed(&mut self, site: Option<&KeyedCache>, recv: RawValue, key: RawValue) -> Option<RawValue> {
+        let o = recv.as_object()?;
+        if let Some(n) = key.as_number() {
+            let i = n as usize;
+            if i as f64 != n || n < 0.0 {
+                return None;
+            }
+            let ob = self.obj(o);
+            if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
+                return None;
+            }
+            let d = ob.props.dense()?;
+            return match d.get(i) {
+                Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
+                _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
+            };
+        }
+        let saved = self.acc;
+        let hit = site.is_some_and(|s| self.jit_keyed_string_load(s, recv, key));
+        let v = self.acc;
+        self.acc = saved;
+        hit.then_some(v)
+    }
+
+    /// `SetKeyed` of value `v` by an inlined callee after a miss of
+    /// compiled code's dense path, without a frame: an existing dense
+    /// element or a hole below the `length` of an extensible Array, or an append at the `length` of an extensible Array with
+    /// dense elements and a writable `length` when no prototype can have
+    /// indexed properties. Returns whether it stored (else the VM runs the
+    /// instruction). Runs no JavaScript.
+    pub fn jit_inlined_set_keyed(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {
+        let (Some(o), Some(n)) = (recv.as_object(), key.as_number()) else {
+            return false;
+        };
+        let i = n as usize;
+        if i as f64 != n || n < 0.0 || i >= i32::MAX as usize {
+            return false;
+        }
+        let ob = self.obj(o);
+        if !ob.extensible {
+            return false;
+        }
+        let Some(d) = ob.props.dense() else {
+            return false;
+        };
+        let (len, append) = match ob.kind {
+            ObjectKind::Array {
+                length,
+                length_writable,
+            } => (length as usize, length_writable && i == length as usize && d.len() == i),
+            // Elements of other objects may have attributes (as the inline
+            // path, Arrays only).
+            _ => return false,
+        };
+        let present = i < len && d.get(i).is_some_and(|x| !matches!(*x, RawValue::Empty));
+        // A hole below `length` (`new Array(n)`), filled like an append.
+        let hole = i < len && !present && i < d.len() + 1024;
+        if !present && !((append || hole) && self.jit_protos_without_elements(o)) {
+            return false;
+        }
+        let val = self.shapes.prims.val(&v);
+        let r = self.shapes.prims.raw_heap(&val);
+        let ob = self.obj_mut_storing(o, &val);
+        let Some(d) = ob.props.dense_mut() else {
+            return false;
+        };
+        if i < d.len() {
+            d[i] = r;
+            return true;
+        }
+        if hole {
+            // Below `length`: the elements up to it are holes.
+            d.resize(i, RawValue::Empty);
+            d.push(r);
+            return true;
+        }
+        d.push(r);
+        let new_len = d.len() as u32;
+        if let ObjectKind::Array { length, .. } = &mut ob.kind {
+            *length = new_len;
+        }
+        true
+    }
+
+    /// Whether `InitFields` of class constructor `func` does nothing (the
+    /// class has neither instance fields nor private methods): optimized
+    /// code running the constructor inline skips it.
+    pub fn jit_no_instance_elements(&self, func: &RawValue) -> bool {
+        let Some(o) = func.as_object() else {
+            return false;
+        };
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Function(fd) => fd
+                .class
+                .as_ref()
+                .is_none_or(|c| c.private_methods.is_empty() && c.fields.is_none()),
+            _ => false,
+        }
+    }
+
     /// Sets the top frame's pc (compiled code that materialized inlined
     /// frames leaves with `EXIT_FRAMES` instead of a pc of its own frame).
     pub fn jit_set_top_pc(&mut self, pc: usize) {

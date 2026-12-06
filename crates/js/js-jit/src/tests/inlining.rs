@@ -218,3 +218,75 @@ fn deopt_two_levels_down_in_code_entered_from_the_vm() {
     );
     assert!(inlined >= 2 || !crate::inline::stage_c(), "not nested ({inlined}): {r}");
 }
+
+#[test]
+fn value_operations_in_inlined_callees() {
+    // Under the default budget (no instruction may run in the VM): keyed
+    // loads and stores, equality of objects, `null` and strings, closure
+    // variables read and written, a closure created, a `let` binding
+    // checked for its temporal dead zone, a load and a store through
+    // polymorphic sites (the site's fast path, then the VM); then misses
+    // of each (holes, string keys, a getter, a frozen object) run by the
+    // VM in the materialized frames.
+    let (r, inlined, _) = inl_default(
+        "var hits = 0; \
+         var cl = (function () { let base = 10; return function (o, k) { hits = hits + 1; return o.a[k] + base; }; })(); \
+         function put(a, k, v) { a[k] = v; return a[k]; } \
+         function same(x, y) { return x === y ? 1 : (x == null ? 2 : 3); } \
+         function mk(n) { return function () { return n; }; } \
+         function px(o) { return o.p; } \
+         function setp(o, v) { o.q = v; return o.q; } \
+         function run(os, n) { var s = 0; for (var i = 0; i < n; i++) { var o = os[i % os.length]; \
+           s += cl(o, i % 3) + put(o.a, i % 3, i) + same(o, os[0]) + same(o.n, null) + same('a' + i, 'a' + i) + mk(i)() + px(o) + setp(o, i); } return s + ':' + hits; } \
+         var os = [{ a: [1, 2, 3], n: null, p: 1, q: 0 }, { p: 2, a: [4, 5, 6], n: 0, q: 1 }, { n: 1, p: 3, q: 2, a: [7, 8, 9] }]; \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(os, 6)); \
+         r.push(run([{ a: [1, , 3], n: undefined, p: 1, q: 0 }], 3)); \
+         var g = { a: { 0: 'x', 1: 'y', 2: 'z' }, n: null, q: 0 }; Object.defineProperty(g, 'p', { get: function () { return 5; } }); r.push(run([g], 3)); \
+         r.push(run([Object.freeze({ a: [1, 2, 3], n: null, p: 1, q: 0 })], 3)); \
+         for (var k = 0; k < 20; k++) r.push(run(os, 6)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
+fn construct_known_plain_and_object_returning_constructors() {
+    // `new V(...)` in an inlined callee and in the compiled function: the
+    // receiver from `NewObject` with the constructor's prototype, the body
+    // inlined; a constructor returning an object gives that object, one
+    // returning a primitive the receiver; `new.target` is the constructor.
+    let (r, inlined, _) = inl_default(
+        "function V(x, y) { this.x = x; this.y = y; } V.prototype.len = function () { return this.x + this.y; }; \
+         function W(x) { this.x = x; if (x > 1000) return { boxed: x }; return 7; } \
+         function NT() { this.ok = new.target === NT; } \
+         function add(a, b) { return new V(a.x + b.x, a.y + b.y); } \
+         function run(n) { var p = new V(1, 2), s = 0; for (var i = 0; i < n; i++) { p = add(p, new V(i, 1)); var w = new W(i); s += p.len() + w.x + (new NT().ok ? 1 : 0); } \
+           return s + ':' + (p instanceof V) + ':' + Object.getPrototypeOf(p).len.length; } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(6)); \
+         r.push(JSON.stringify(new W(2000))); \
+         V.prototype = { len: function () { return -1; } }; r.push(run(3)); \
+         for (var k = 0; k < 20; k++) r.push(run(6)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
+fn construct_known_derived_classes_and_throwing_constructors() {
+    // A base class constructor runs inline; a derived class's `new` is not
+    // inlined (its `this` comes from `super`); a constructor that throws
+    // leaves through its construct frame (the stack trace shows it); a
+    // constructor whose body deopts finishes in the interpreter with the
+    // receiver it was given.
+    let (r, inlined, _) = inl_default(
+        "class B { constructor(x) { this.x = x; } } class D extends B { constructor(x) { super(x); this.d = 1; } } \
+         function P(o) { this.v = o.v * 2; if (o.v > 999) throw new RangeError('big ' + o.v); } \
+         function mkB(i) { return new B(i); } function mkD(i) { return new D(i); } function mkP(o) { return new P(o); } \
+         function run(n, o) { var s = 0; for (var i = 0; i < n; i++) s += mkB(i).x + mkD(i).d + mkP(o).v; return s; } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(6, { v: 1 })); \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         try { run(2, { v: 5000 }); } catch (e) { r.push(show(e)); } \
+         r.push(run(2, { v: 'x' })); r.push(run(2, { q: 0, v: 3 })); \
+         for (var k = 0; k < 20; k++) r.push(run(6, { v: 1 })); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("RangeError: big 5000"), "{r}");
+}

@@ -807,6 +807,11 @@ pub struct JitInfo {
     feedback: std::cell::OnceCell<Box<[Cell<u8>]>>,
     /// The receivers `new` created for this function (see [`AllocSite`]).
     pub receivers: AllocSite,
+    /// The constructor each `New` of this code called: `(pc, the
+    /// function's handle bits)`, the bits
+    /// [`JitInfo::NEW_POLY`] after two different ones (the optimizing tier
+    /// inlines monomorphic `new`, docs/design-jsir.md §14.24).
+    new_targets: std::cell::RefCell<Vec<(u32, u64)>>,
 }
 
 impl JitInfo {
@@ -848,6 +853,32 @@ impl JitInfo {
         if let Some(c) = self.feedback.get().and_then(|f| f.get(pc)) {
             c.set(c.get() | bit);
         }
+    }
+
+    /// [`JitInfo::new_target`] of a `New` that called several constructors.
+    pub const NEW_POLY: u64 = u64::MAX;
+
+    /// Records that the `New` at `pc` called the constructor whose handle
+    /// bits are `bits` (always: a `new` allocates anyway, and code
+    /// compiled at low thresholds is never watched).
+    #[inline]
+    pub fn note_new(&self, pc: usize, bits: u64) {
+        let mut t = self.new_targets.borrow_mut();
+        match t.iter_mut().find(|e| e.0 as usize == pc) {
+            Some(e) if e.1 != bits => e.1 = Self::NEW_POLY,
+            Some(_) => {}
+            None => t.push((pc as u32, bits)),
+        }
+    }
+
+    /// The constructor the `New` at `pc` called (handle bits), if it was
+    /// recorded ([`JitInfo::NEW_POLY`]: several).
+    pub fn new_target(&self, pc: usize) -> Option<u64> {
+        self.new_targets
+            .borrow()
+            .iter()
+            .find(|e| e.0 as usize == pc)
+            .map(|e| e.1)
     }
 
     /// The feedback recorded per instruction, if the code is watched.

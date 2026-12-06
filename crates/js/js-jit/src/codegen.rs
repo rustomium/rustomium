@@ -120,6 +120,9 @@ pub(crate) struct Source {
     /// a compact object fails every inline guard (correct, slower), and
     /// no code for them is emitted.
     pub(crate) compact: bool,
+    /// The `New` instructions that called a function object so far (the
+    /// others never ran: `crate::inline::cold`).
+    pub(crate) new_ran: Vec<u32>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -176,6 +179,10 @@ impl Source {
             stable: Vec::new(),
             layouts: Vec::new(),
             compact: true,
+            new_ran: (0..code.insns.len())
+                .filter(|&pc| matches!(code.insns[pc], Insn::New { .. }) && code.jit.new_target(pc).is_some())
+                .map(|pc| pc as u32)
+                .collect(),
         }
     }
 
@@ -198,6 +205,7 @@ impl Source {
             stable: Vec::new(),
             layouts: Vec::new(),
             compact: true,
+            new_ran: Vec::new(),
         }
     }
 
@@ -1921,7 +1929,7 @@ impl Tx<'_, '_> {
     /// and `ra`, which are not both Numbers: jumps to `done` with the
     /// result (an `i8`), or to `slow` for the cases left to the VM
     /// (conversions, `[[IsHTMLDDA]]` objects).
-    fn eq_generic(&mut self, op: BinOp, la: V, ra: V, done: Block, slow: Block) {
+    pub(crate) fn eq_generic(&mut self, op: BinOp, la: V, ra: V, done: Block, slow: Block) {
         let neg = matches!(op, BinOp::NotEq | BinOp::StrictNotEq);
         let strict = matches!(op, BinOp::StrictEq | BinOp::StrictNotEq);
         let yes = self.b.ins().iconst(types::I8, i64::from(!neg));
@@ -3019,8 +3027,13 @@ impl Tx<'_, '_> {
         self.w_is_nullish(w)
     }
 
+    /// Whether word `w` is an object (an `i8`).
+    pub(crate) fn word_is_object(&mut self, w: V) -> V {
+        self.w_has_tag(w, L::TAG_OBJECT)
+    }
+
     /// The address of a scratch word of the machine frame holding `w`
-    /// (`k`: 0 or 1), for emitters that read a value at an address.
+    /// (`k`: 0, 1 or 2), for emitters that read a value at an address.
     pub(crate) fn spill(&mut self, w: V, k: usize) -> V {
         let ss = match self.scratch {
             Some(s) => s,
@@ -3028,7 +3041,7 @@ impl Tx<'_, '_> {
                 let s = self.b.create_sized_stack_slot(
                     cranelift_codegen::ir::StackSlotData::new(
                         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                        2 * L::SIZE as u32,
+                        3 * L::SIZE as u32,
                         3,
                     ),
                 );
@@ -3046,14 +3059,16 @@ impl Tx<'_, '_> {
     /// exit code.
     /// `callee`: the address of the slot of the inlined function whose
     /// check failed (0: none).
-    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32, callee: i64) -> V {
+    /// `this`: the address of the receiver of a `new` run inline (a
+    /// construct frame), or `None` for a call.
+    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32, callee: i64, this: Option<V>) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = match self.sig_push_virtual {
             Some(s) => s,
             None => {
                 let s = self.b.import_signature(sig(
                     cc,
-                    &[PTR, PTR, PTR, types::I32, PTR],
+                    &[PTR, PTR, PTR, types::I32, PTR, PTR],
                     Some(types::I64),
                 ));
                 self.sig_push_virtual = Some(s);
@@ -3064,8 +3079,12 @@ impl Tx<'_, '_> {
         let slot = self.b.ins().iconst(PTR, self.slot);
         let r = self.iconst32(i64::from(reason));
         let c = self.b.ins().iconst(PTR, callee);
+        let t = match this {
+            Some(t) => t,
+            None => self.b.ins().iconst(PTR, 0),
+        };
         let ctx = self.ctx();
-        self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r, c])
+        self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r, c, t])
             .expect("push_virtual returns a value")
     }
 
@@ -3081,6 +3100,59 @@ impl Tx<'_, '_> {
         let ctx = self.ctx();
         self.call(sg, self.helpers.exec_inlined, &[ctx, p, n])
             .expect("exec_inlined returns a value")
+    }
+
+    /// `h_value_op` (`rt::value_op`) with immediate `imm` and the values at
+    /// addresses `a` and `b`: the result word.
+    pub(crate) fn call_value_op(&mut self, op: u32, imm: u64, a: V, b: V) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, types::I32, types::I64, PTR, PTR],
+            Some(types::I64),
+        ));
+        let o = self.iconst32(i64::from(op));
+        let k = self.b.ins().iconst(types::I64, imm as i64);
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.value_op, &[ctx, o, k, a, b])
+            .expect("value_op returns a value")
+    }
+
+    /// `h_named_get_v` (`set`: `h_named_set_v`) of the object at address
+    /// `oa` through site `site`, with the name (or 0) or the value at `x`.
+    pub(crate) fn call_named_v(&mut self, set: bool, oa: V, site: i64, x: V) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, PTR, PTR, PTR, PTR], Some(types::I64)));
+        let s = self.b.ins().iconst(PTR, site);
+        let layout = self.b.ins().iconst(PTR, self.obj_addr);
+        let ctx = self.ctx();
+        let addr = if set {
+            self.helpers.named_set_v
+        } else {
+            self.helpers.named_get_v
+        };
+        self.call(sg, addr, &[ctx, oa, s, layout, x])
+            .expect("named helpers return a value")
+    }
+
+    /// `h_keyed_get_v` (`set`: `h_keyed_set_v`) of the object and key at
+    /// addresses `oa` and `ka`, with the keyed site (or null) or the value
+    /// at `x`.
+    pub(crate) fn call_keyed_v(&mut self, set: bool, oa: V, ka: V, x: V) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I64)));
+        let ctx = self.ctx();
+        let addr = if set {
+            self.helpers.keyed_set_v
+        } else {
+            self.helpers.keyed_get_v
+        };
+        self.call(sg, addr, &[ctx, oa, ka, x])
+            .expect("keyed helpers return a value")
     }
 
     /// `h_finish` of the call at site `site` whose callee's frame (frame

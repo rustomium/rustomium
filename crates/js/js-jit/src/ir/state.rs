@@ -63,6 +63,9 @@ pub(crate) struct InlinedFrame {
     pub(crate) acc: Option<ValueId>,
     /// Every callee register (tagged).
     pub(crate) regs: Vec<ValueId>,
+    /// For a `new` run inline (`site` is the `New`'s, design-jsir.md
+    /// §14.24): the receiver; the frame is pushed as a construct frame.
+    pub(crate) construct: Option<ValueId>,
 }
 
 impl InlinedFrame {
@@ -81,7 +84,7 @@ impl FrameState {
         let inl = self
             .inlined
             .iter()
-            .flat_map(|f| f.acc.iter().copied().chain(f.regs.iter().copied()));
+            .flat_map(|f| f.acc.iter().copied().chain(f.regs.iter().copied()).chain(f.construct));
         self.acc
             .iter()
             .copied()
