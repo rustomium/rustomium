@@ -115,6 +115,9 @@ pub(crate) struct Helpers {
     /// [`h_get_named_mega`]: `(ctx, object ptr, site, name constant ptr)
     /// -> 1 if done / 0`.
     pub(crate) get_named_mega: i64,
+    /// [`h_get_keyed_str`]: `(ctx, object ptr, keyed site, key ptr) -> 1 if
+    /// done / 0`.
+    pub(crate) get_keyed_str: i64,
     /// [`h_get_named_accessor`]: as [`h_get_named`].
     pub(crate) get_named_accessor: i64,
     pub(crate) set_named_fast: i64,
@@ -191,6 +194,7 @@ impl Helpers {
             get_named_fast: h_get_named_fast as *const () as i64,
             get_named_accessor: h_get_named_accessor as *const () as i64,
             get_named_mega: h_get_named_mega as *const () as i64,
+            get_keyed_str: h_get_keyed_str as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
             define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
@@ -2052,6 +2056,27 @@ extern "C" fn h_get_named_mega(
         let (recv, name) = (*obj, *name);
         let site = self::site(site);
         let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_mega_load(site, recv, name)));
+        u32::from(hit == 1)
+    }
+}
+
+/// `GetKeyed` with a string key after the inline element paths: a data
+/// property the keyed site or the keyed megamorphic cache answers
+/// (`Vm::jit_keyed_string_load`, design-js-perf-plan.md V2). No
+/// JavaScript runs and nothing is allocated.
+extern "C" fn h_get_keyed_str(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const oxide_js_bytecode::code::KeyedCache,
+    key: *const RawValue,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block, a
+    // register of the frame, a keyed site of its code block and the
+    // accumulator (read before the helper writes it).
+    unsafe {
+        let (recv, key) = (*obj, *key);
+        let site = &*site;
+        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_keyed_string_load(site, recv, key)));
         u32::from(hit == 1)
     }
 }

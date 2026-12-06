@@ -151,6 +151,8 @@ counters! {
     KeyedGetIndexHost => "keyed_get_index_host",
     KeyedGetIndexString => "keyed_get_index_string",
     KeyedGetStringFast => "keyed_get_string_fast",
+    // String-key data hits answered by compiled code's fast helper.
+    KeyedGetStringJit => "keyed_get_string_jit",
     KeyedGetSite => "keyed_get_site",
     KeyedGetMega => "keyed_get_mega",
     KeyedGetString => "keyed_get_string",

@@ -2289,7 +2289,19 @@ impl Tx<'_, '_> {
                 // arrays) goes to the VM, with the keyed site.
                 self.get_keyed_paths(pc, obj);
                 match self.code.keyed_addr(ic) {
-                    Some(site) => self.operand_call(pc, self.helpers.get_keyed, obj, ic, site),
+                    Some(site) => {
+                        if self.obj.is_some() && keyed_fast() {
+                            // String keys through the site and the keyed
+                            // megamorphic cache before the VM (V2).
+                            let vm_path = self.cold_block();
+                            let ra = self.reg_addr(obj);
+                            let s = self.b.ins().iconst(PTR, site);
+                            let ka = self.acc_addr();
+                            self.fast_helper_with(pc, self.helpers.get_keyed_str, [ra, s, ka], vm_path);
+                            self.b.switch_to_block(vm_path);
+                        }
+                        self.operand_call(pc, self.helpers.get_keyed, obj, ic, site)
+                    }
                     None => self.exec(pc),
                 }
             }
@@ -3205,4 +3217,11 @@ impl Tx<'_, '_> {
         self.b.ins().jump(forced, &[]);
         self.b.switch_to_block(cont);
     }
+}
+
+/// Whether `GetKeyed` tries string keys in a fast helper before the VM
+/// (default; `OXJS_KEYED_FAST=0`: not, for A/B runs).
+fn keyed_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_KEYED_FAST").is_none_or(|v| v != "0"))
 }

@@ -674,6 +674,38 @@ impl Vm {
         true
     }
 
+    /// `GetKeyed` for compiled code after its inline element paths: a data
+    /// property that keyed site `site` or the keyed megamorphic cache
+    /// answers for receiver `recv` and string key `key` (not an array
+    /// index), into the accumulator. Returns false (nothing read) for
+    /// anything else. Runs no JavaScript and allocates nothing.
+    pub fn jit_keyed_string_load(&mut self, site: &KeyedCache, recv: RawValue, key: RawValue) -> bool {
+        let Some(o) = recv.as_object() else {
+            return false;
+        };
+        let Value::String(s) = self.shapes.prims.val(&key) else {
+            return false;
+        };
+        if !crate::icstats::knobs().keyed
+            || s.as_array_index().is_some()
+            || (matches!(self.obj(o).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
+        {
+            return false;
+        }
+        let Some(ic::LoadHit::Raw(v)) = self.keyed_site_load(site, o, &s) else {
+            return false;
+        };
+        if crate::icstats::on() {
+            crate::icstats::count(crate::icstats::C::KeyedGetStringJit);
+        }
+        if crate::icstats::verify() {
+            let key = crate::value::PropertyKey::String(s);
+            self.ic_verify_load(o, &key, &ic::LoadHit::Raw(v));
+        }
+        self.acc = v;
+        true
+    }
+
     /// `GetNamed` at a site that resolved to an accessor, for compiled
     /// code: what the site, its polymorphic entries or the megamorphic
     /// cache answer (DOM attributes of several interfaces share a site
