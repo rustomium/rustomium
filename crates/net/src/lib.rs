@@ -69,9 +69,9 @@ pub mod site_lock;
 pub mod websocket;
 
 pub use client::{
-    ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, HttpCacheStore,
-    NetClient, ObserverSink, Response, RtcHandle, RtcSink, SCRIPT_COOKIE_TIMEOUT, SchemeHandler,
-    WebSocketEvent, WebSocketHandle, WebSocketSink, fetch,
+    ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, FetchSink, FetchStream,
+    HttpCacheStore, NetClient, ObserverSink, Response, RtcHandle, RtcSink, SCRIPT_COOKIE_TIMEOUT,
+    SchemeHandler, WebSocketEvent, WebSocketHandle, WebSocketSink, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;

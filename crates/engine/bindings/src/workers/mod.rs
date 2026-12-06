@@ -141,6 +141,20 @@ pub trait WorkerEnvironment: Send + Sync + std::fmt::Debug {
     /// Performs a `fetch()` / `XMLHttpRequest` request of the worker whose
     /// script is at `client_url` (blocking; called on a helper thread).
     fn net(&self, client_url: &str, request: NetRequest) -> Result<NetResponse, String>;
+    /// Starts a streamed request of the worker whose script is at
+    /// `client_url` (see [`crate::ViewHost::net_stream`]). `None` (the
+    /// default): the embedder does not stream; the request runs with
+    /// [`WorkerEnvironment::net`] on a helper thread and its response is
+    /// delivered whole.
+    fn net_stream(
+        &self,
+        _client_url: &str,
+        _request: NetRequest,
+        _options: crate::netstream::StreamOptions,
+        _sink: crate::netstream::StreamSink,
+    ) -> Option<Result<Box<dyn crate::netstream::StreamHandle>, String>> {
+        None
+    }
     /// A storage backend for a runtime on the calling thread (IndexedDB,
     /// Cache API), if storage is available.
     /// Opens a WebSocket for a worker (see
@@ -693,10 +707,15 @@ pub fn attach_with(env: &Rc<Env>, cluster: Arc<Cluster>, inbox: Arc<Inbox>) -> R
 /// The agent context of `vm`'s runtime, if one is attached.
 pub fn agent(vm: &Vm) -> Option<Rc<AgentContext>> {
     let env = vm.embedder::<Env>()?;
+    agent_of_env(&env)
+}
+
+/// The agent of the runtime whose environment is `env`.
+pub(crate) fn agent_of_env(env: &Env) -> Option<Rc<AgentContext>> {
     AGENTS.with(|a| {
         a.borrow()
             .iter()
-            .filter(|(e, _)| std::ptr::eq(e.as_ptr(), Rc::as_ptr(&env)))
+            .filter(|(e, _)| std::ptr::eq(e.as_ptr(), std::ptr::from_ref(env)))
             .find_map(|(_, c)| c.upgrade())
     })
 }
@@ -1711,6 +1730,7 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
         }
         AgentMessage::Service(s) => service::handle_message(vm, agent, s),
         AgentMessage::WebSocket { socket, event } => crate::websocket::deliver(vm, socket, event),
+        AgentMessage::NetStream { stream, event } => crate::netstream::deliver(vm, stream, event),
         AgentMessage::Rtc { peer, event } => crate::webrtc::deliver(vm, peer, event),
         AgentMessage::WebAudio { context, event } => crate::webaudio::deliver(vm, context, event),
     }

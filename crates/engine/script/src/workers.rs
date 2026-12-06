@@ -147,6 +147,38 @@ impl ViewHost for WorkerView {
         self.environment.websocket_connect(request, sink)
     }
 
+    fn net_stream(
+        &self,
+        mut request: NetRequest,
+        options: rustomium_bindings::netstream::StreamOptions,
+        sink: rustomium_bindings::netstream::StreamSink,
+    ) -> Option<Result<Box<dyn rustomium_bindings::netstream::StreamHandle>, String>> {
+        use rustomium_bindings::netstream::{Finished, StreamEvent, send_whole};
+        if request.origin.is_empty() {
+            request.origin.clone_from(&self.origin);
+        }
+        if let Some(r) =
+            self.environment
+                .net_stream(&self.url, request.clone(), options, sink.clone())
+        {
+            return Some(r);
+        }
+        // The embedder does not stream: the whole response, from a helper
+        // thread (the events wake the worker through its inbox).
+        let environment = self.environment.clone();
+        let url = self.url.clone();
+        Some(
+            std::thread::Builder::new()
+                .name("rustomium-worker-net".into())
+                .spawn(move || match environment.net(&url, request) {
+                    Ok(r) => send_whole(&sink, r),
+                    Err(e) => sink(StreamEvent::fatal(e)),
+                })
+                .map(|_| Box::new(Finished) as Box<dyn rustomium_bindings::netstream::StreamHandle>)
+                .map_err(|e| e.to_string()),
+        )
+    }
+
     fn register_font(
         &self,
         family: &str,

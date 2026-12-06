@@ -201,6 +201,38 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         crate::netapi::finish(&prepared, response)
     }
 
+    fn net_stream(
+        &self,
+        client_url: &str,
+        request: NetRequest,
+        options: rustomium_bindings::netstream::StreamOptions,
+        sink: rustomium_bindings::netstream::StreamSink,
+    ) -> Option<Result<Box<dyn rustomium_bindings::netstream::StreamHandle>, String>> {
+        if let Some((content_type, body)) =
+            rustomium_bindings::workers::decode_data_url(&request.url)
+        {
+            rustomium_bindings::netstream::send_whole(
+                &sink,
+                NetResponse {
+                    status: 200,
+                    status_text: "OK".into(),
+                    url: request.url,
+                    headers: vec![("content-type".into(), content_type)],
+                    kind: "basic".into(),
+                    body,
+                    ..NetResponse::default()
+                },
+            );
+            return Some(Ok(Box::new(rustomium_bindings::netstream::Finished)));
+        }
+        let Ok(client) = Url::parse(client_url) else {
+            return Some(Err("invalid client URL".to_owned()));
+        };
+        Some(crate::netstream::start(
+            &self.net, &client, &request, options, sink, false,
+        ))
+    }
+
     fn storage(&self) -> Option<Rc<dyn StorageBackend>> {
         // Called on the worker thread: its events wake that worker.
         let router = self.storage.as_ref()?;
@@ -490,6 +522,29 @@ pub(crate) async fn fetch(
         }
     }
     net.fetch_async(request).await
+}
+
+/// Hands a request of the current page to its controlling service worker,
+/// if it has one: `answer` gets the worker's response, or `None` when the
+/// worker did not respond (the caller then fetches from the network).
+/// Returns `false` (and drops `answer`) when the page is not controlled.
+pub(crate) fn dispatch_to_controller(
+    request: &FetchRequest,
+    answer: rustomium_bindings::workers::service::FetchCallback,
+) -> bool {
+    let http = request.url.starts_with("http://") || request.url.starts_with("https://");
+    let Some(i) = interception().filter(|_| http) else {
+        return false;
+    };
+    let Some(generation) = lock(&i.current).as_ref().map(|c| c.0) else {
+        return false;
+    };
+    let Some((version, client)) = i.controller(generation) else {
+        return false;
+    };
+    i.registry
+        .dispatch_fetch(version, net_request(request), client, false, answer);
+    true
 }
 
 fn send_response(

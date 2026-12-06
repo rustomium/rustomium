@@ -541,7 +541,14 @@ impl WindowMethods for Imp {
     fn close(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
         Ok(())
     }
-    fn stop(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+    fn stop(vm: &mut Vm, this: ObjRef) -> JsResult<()> {
+        // "Stop document loading": the streamed requests of the window's
+        // scripts are aborted (`fetch()` bodies error, event sources fail).
+        let env = crate::state::env(vm);
+        let realm = crate::frames::window_for_global(&env, this).map(|w| w.realm);
+        if let Some(realm) = realm {
+            crate::netstream::abort_realm(&env, realm);
+        }
         Ok(())
     }
     fn focus(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {

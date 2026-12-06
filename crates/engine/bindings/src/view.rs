@@ -542,6 +542,22 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// Cancels a pending request.
     fn net_abort(&self, _id: u64) {}
+    /// Starts a streamed request (see [`crate::netstream`]): its head,
+    /// body chunks and end (or error) go to `sink` from any thread, with
+    /// at most `options.credit` unacknowledged body bytes
+    /// ([`crate::netstream::StreamHandle::consumed`]). The same request
+    /// policy as [`ViewHost::net_request`] applies. `Err`: the request
+    /// fails at once (an error event follows). `None` (the default): the
+    /// host does not stream; the request runs with
+    /// [`ViewHost::net_request`] and its response is delivered whole.
+    fn net_stream(
+        &self,
+        _request: NetRequest,
+        _options: crate::netstream::StreamOptions,
+        _sink: crate::netstream::StreamSink,
+    ) -> Option<Result<Box<dyn crate::netstream::StreamHandle>, String>> {
+        None
+    }
     /// Opens a WebSocket (`new WebSocket()`, see [`crate::websocket`]):
     /// its events go to `sink` from any thread. `Err`: the connection
     /// fails at once (an `error` and a `close` event follow).
@@ -1557,7 +1573,11 @@ fn headers_of(vm: &mut Vm, v: &Value) -> JsResult<Vec<(String, String)>> {
 }
 
 /// Reads the request arguments; the cache mode is argument `cache_arg`.
-fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>, cache_arg: usize) -> JsResult<NetRequest> {
+pub(crate) fn net_request_from_args(
+    vm: &mut Vm,
+    c: &CallCtx<'_>,
+    cache_arg: usize,
+) -> JsResult<NetRequest> {
     let method = string(vm, &c.arg(0))?;
     let url = string(vm, &c.arg(1))?;
     let headers = headers_of(vm, &c.arg(2))?;
@@ -1691,6 +1711,13 @@ pub fn deliver_net_response(
     id: u64,
     result: Result<NetResponse, String>,
 ) -> JsResult<()> {
+    let mut result = Some(result);
+    if crate::netstream::deliver_fallback(vm, id, &mut result) {
+        return Ok(());
+    }
+    let Some(result) = result else {
+        return Ok(());
+    };
     let env = env(vm);
     let cb = {
         let mut st = env.state.borrow_mut();
@@ -2058,6 +2085,9 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("net", 7, n_net),
     ("netSync", 6, n_net_sync),
     ("netAbort", 1, n_net_abort),
+    ("netStream", 10, crate::netstream::n_net_stream),
+    ("netStreamAck", 2, crate::netstream::n_net_stream_ack),
+    ("netStreamAbort", 1, crate::netstream::n_net_stream_abort),
     ("navigate", 2, n_navigate),
     ("reload", 0, n_reload),
     ("go", 1, n_go),
@@ -2107,6 +2137,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::EventSource);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
 }

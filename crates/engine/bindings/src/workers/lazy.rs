@@ -36,6 +36,8 @@ pub enum Lazy {
     WebAudio,
     /// `webrtc.js` (window realms).
     WebRtc,
+    /// `eventsource.js` (window and worker realms).
+    EventSource,
 }
 
 impl Lazy {
@@ -48,6 +50,7 @@ impl Lazy {
             Lazy::WebSocket => "websocket",
             Lazy::WebAudio => "webaudio",
             Lazy::WebRtc => "webrtc",
+            Lazy::EventSource => "eventsource",
         }
     }
 
@@ -60,6 +63,7 @@ impl Lazy {
             "websocket" => Lazy::WebSocket,
             "webaudio" => Lazy::WebAudio,
             "webrtc" => Lazy::WebRtc,
+            "eventsource" => Lazy::EventSource,
             _ => return None,
         })
     }
@@ -74,6 +78,7 @@ impl Lazy {
             Lazy::WebSocket => &["WebSocket", "CloseEvent"],
             Lazy::WebAudio => crate::webaudio::GLOBALS,
             Lazy::WebRtc => crate::webrtc::GLOBALS,
+            Lazy::EventSource => &["EventSource"],
         }
     }
 
@@ -87,6 +92,7 @@ impl Lazy {
             Lazy::WebSocket => &[],
             Lazy::WebAudio => &[],
             Lazy::WebRtc => &[],
+            Lazy::EventSource => &[],
         }
     }
 
@@ -108,6 +114,7 @@ impl Lazy {
             Lazy::WebSocket => crate::websocket::install_websocket_prelude(vm),
             Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
             Lazy::WebRtc => crate::webrtc::install_webrtc_prelude(vm),
+            Lazy::EventSource => crate::eventsource::install_eventsource_prelude(vm),
         }
     }
 }

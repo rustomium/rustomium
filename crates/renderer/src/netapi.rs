@@ -184,8 +184,8 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
     })
 }
 
-fn headers_of(r: &Response) -> Vec<(String, String)> {
-    r.headers
+fn headers_of(headers: &rustomium_net::Headers) -> Vec<(String, String)> {
+    headers
         .iter()
         .map(|(k, v)| {
             (
@@ -223,7 +223,29 @@ pub(crate) fn data_response(p: &Prepared) -> Option<Result<NetResponse, String>>
 }
 
 pub(crate) fn finish(p: &Prepared, r: Response) -> Result<NetResponse, String> {
-    let kind = match r.response_type {
+    let head = rustomium_net::protocol::ResponseHead {
+        url_list: r.url_list,
+        status: r.status,
+        status_text: r.status_text,
+        headers: r.headers,
+        http_version: r.http_version,
+        response_type: r.response_type,
+    };
+    let mut out = finish_head(p, &head);
+    if out.kind != "opaque" && out.kind != "opaqueredirect" {
+        out.body = r.body;
+    }
+    Ok(out)
+}
+
+/// What the script may see of a response head (the body is left empty; a
+/// streamed response's body follows only when it is not opaque, see
+/// [`is_opaque`]).
+pub(crate) fn finish_head(
+    p: &Prepared,
+    head: &rustomium_net::protocol::ResponseHead,
+) -> NetResponse {
+    let kind = match head.response_type {
         _ if p.local => "basic",
         ResponseType::Basic => "basic",
         ResponseType::Cors => "cors",
@@ -232,21 +254,26 @@ pub(crate) fn finish(p: &Prepared, r: Response) -> Result<NetResponse, String> {
     };
     if matches!(kind, "opaque" | "opaqueredirect") {
         // The service already withheld everything; never expose more.
-        return Ok(NetResponse {
+        return NetResponse {
             status: 0,
             kind: kind.into(),
             ..NetResponse::default()
-        });
+        };
     }
-    Ok(NetResponse {
-        status: r.status,
-        status_text: r.status_text.clone(),
-        redirected: r.url_list.len() > 1,
-        headers: headers_of(&r),
-        url: r.url,
+    NetResponse {
+        status: head.status,
+        status_text: head.status_text.clone(),
+        redirected: head.url_list.len() > 1,
+        headers: headers_of(&head.headers),
+        url: head.url_list.last().cloned().unwrap_or_default(),
         kind: kind.into(),
-        body: r.body,
-    })
+        body: Vec::new(),
+    }
+}
+
+/// Whether a response the script sees as `r` has a body it may read.
+pub(crate) fn is_opaque(r: &NetResponse) -> bool {
+    matches!(r.kind.as_str(), "opaque" | "opaqueredirect")
 }
 
 #[cfg(test)]

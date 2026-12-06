@@ -240,6 +240,9 @@ const TREES: &[&str] = &[
     // Origins: `document.domain`, cross-origin objects, origin inheritance
     // and origin-keyed agent clusters.
     "html/browsers/origin",
+    // Server-sent events (the Python handlers of `eventsource/resources`
+    // are emulated by `wpt_serve`).
+    "eventsource",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -304,6 +307,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "service-workers/service-worker",
     "wasm",
     "html/canvas/offscreen",
+    "eventsource",
 ];
 
 fn worker_variants(dir: &str) -> bool {

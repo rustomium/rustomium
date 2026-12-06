@@ -32,12 +32,14 @@ pub mod crypto;
 pub mod cssom_style;
 pub mod dom;
 pub mod editing;
+pub mod eventsource;
 pub mod fonts;
 pub mod frames;
 pub mod host_bridge;
 mod images;
 pub mod inspector;
 pub mod media;
+pub mod netstream;
 pub mod observers;
 pub mod oopif;
 pub mod rt;
@@ -145,6 +147,7 @@ fn install_with(
         webgl: Default::default(),
         media: std::cell::RefCell::new(Default::default()),
         websockets: std::cell::RefCell::new(Default::default()),
+        net_streams: std::cell::RefCell::new(Default::default()),
         webrtc: std::cell::RefCell::new(Default::default()),
         webaudio: std::cell::RefCell::new(Default::default()),
     });

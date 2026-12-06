@@ -1088,6 +1088,10 @@ impl Document {
         for id in std::mem::take(&mut self.net_inflight) {
             self.with_page(|p| p.net_response(id, Err("the load was stopped".into())));
         }
+        // Streamed `fetch()` bodies too (event sources stay open).
+        if let Tree::Scripted(p) = &self.tree {
+            rustomium_bindings::netstream::fail_busy(p.env(), "the load was stopped");
+        }
         self.after_script();
     }
 
@@ -1512,7 +1516,11 @@ impl Document {
         if p.is_halted() || self.script_crashed {
             return true;
         }
-        if p.has_tasks() || !self.net_inflight.is_empty() || p.has_animation_frame_callbacks() {
+        if p.has_tasks()
+            || !self.net_inflight.is_empty()
+            || rustomium_bindings::netstream::busy(p.env())
+            || p.has_animation_frame_callbacks()
+        {
             return false;
         }
         let t = self.page_time(now);

@@ -173,6 +173,7 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     super::lazy::install(vm, super::lazy::Lazy::Storage);
     super::lazy::install(vm, super::lazy::Lazy::Canvas);
     super::lazy::install(vm, super::lazy::Lazy::WebSocket);
+    super::lazy::install(vm, super::lazy::Lazy::EventSource);
     super::install_full_prelude(vm);
     vm.end_building();
     vm.realm = saved;

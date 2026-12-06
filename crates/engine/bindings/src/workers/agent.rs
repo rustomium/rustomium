@@ -205,6 +205,14 @@ pub enum AgentMessage {
         /// What happened.
         event: crate::websocket::SocketEvent,
     },
+    /// An event of a streamed request of the receiving agent (see
+    /// [`crate::netstream`]).
+    NetStream {
+        /// The stream id.
+        stream: u64,
+        /// What happened.
+        event: crate::netstream::StreamEvent,
+    },
     /// An event of a peer connection of the receiving agent (see
     /// [`crate::webrtc`]).
     Rtc {

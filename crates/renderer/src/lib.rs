@@ -86,6 +86,7 @@ mod layout_reuse;
 mod loader;
 mod memstats;
 mod netapi;
+mod netstream;
 mod observers;
 pub mod pages;
 pub mod pdf;

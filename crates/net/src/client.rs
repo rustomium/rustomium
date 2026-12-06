@@ -141,9 +141,34 @@ pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Where events of running fetches go; `closed` once the connection ended
 /// (later fetches fail at once instead of waiting for events that cannot
 /// come: over an OS pipe a send can succeed after the service is gone).
+/// Receives the events of a streamed fetch ([`NetClient::start_streaming`]),
+/// on the client's dispatcher thread, in order; the last one is terminal.
+pub type FetchSink = Arc<dyn Fn(FetchEvent) + Send + Sync>;
+
+/// Where a running fetch's events go.
+enum Route {
+    /// A [`FetchHandle`]'s queue.
+    Channel(mpsc::UnboundedSender<FetchEvent>),
+    /// A [`FetchStream`]'s sink.
+    Sink(FetchSink),
+}
+
+impl Route {
+    /// Delivers `event` (a sink is called after the routes are unlocked).
+    fn send(&self, event: FetchEvent) -> Option<(FetchSink, FetchEvent)> {
+        match self {
+            Route::Channel(tx) => {
+                let _ = tx.send(event);
+                None
+            }
+            Route::Sink(sink) => Some((sink.clone(), event)),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Routes {
-    map: HashMap<RequestId, mpsc::UnboundedSender<FetchEvent>>,
+    map: HashMap<RequestId, Route>,
     /// Open peer connections and certificates (see [`NetClient::open_rtc`]).
     rtc: HashMap<crate::rtc_protocol::RtcId, RtcSink>,
     /// Open WebSockets (see [`NetClient::open_websocket`]).
@@ -504,22 +529,29 @@ fn dispatch(
         };
         let terminal = event.is_terminal();
         let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tx) = routes.map.get(&id) {
-            let _ = tx.send(event);
-        }
+        let call = routes.map.get(&id).and_then(|route| route.send(event));
         if terminal {
             routes.map.remove(&id);
+        }
+        drop(routes);
+        if let Some((sink, event)) = call {
+            sink(event);
         }
     }
     let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
     routes.closed = true;
     routes.cookie_waiters.clear();
-    for (_, tx) in routes.map.drain() {
-        let _ = tx.send(FetchEvent::Failed(NetError::ServiceUnavailable));
-    }
+    let failed: Vec<(FetchSink, FetchEvent)> = routes
+        .map
+        .drain()
+        .filter_map(|(_, route)| route.send(FetchEvent::Failed(NetError::ServiceUnavailable)))
+        .collect();
     let sockets: Vec<WebSocketSink> = routes.sockets.drain().map(|(_, s)| s).collect();
     let peers: Vec<RtcSink> = routes.rtc.drain().map(|(_, s)| s).collect();
     drop(routes);
+    for (sink, event) in failed {
+        sink(event);
+    }
     for sink in sockets {
         sink(WebSocketEvent::Closed {
             code: 1006,
@@ -1022,15 +1054,15 @@ impl NetClient {
         self.inner.lock.get()
     }
 
-    /// Starts a fetch.
-    pub fn start(&self, mut request: FetchRequest) -> FetchHandle {
+    /// Sends `request` with its events going to `route`; returns its id and
+    /// whether it was sent (if not, the route was removed again).
+    fn begin(&self, mut request: FetchRequest, route: Route) -> (RequestId, bool) {
         if let (Some(lock), Some(origin)) = (self.inner.lock.get(), &request.origin)
             && !lock.allows_origin(origin)
         {
             request.origin = Some("null".to_owned());
         }
         let id = RequestId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = mpsc::unbounded_channel();
         let open = {
             let mut routes = self
                 .inner
@@ -1038,7 +1070,7 @@ impl NetClient {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if !routes.closed {
-                routes.map.insert(id, tx.clone());
+                routes.map.insert(id, route);
             }
             !routes.closed
         };
@@ -1058,6 +1090,15 @@ impl NetClient {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .remove(&id);
+        }
+        (id, sent)
+    }
+
+    /// Starts a fetch.
+    pub fn start(&self, request: FetchRequest) -> FetchHandle {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (id, sent) = self.begin(request, Route::Channel(tx.clone()));
+        if !sent {
             let _ = tx.send(FetchEvent::Failed(NetError::ServiceUnavailable));
         }
         FetchHandle {
@@ -1065,6 +1106,25 @@ impl NetClient {
             events: rx,
             client: self.clone(),
             finished: false,
+        }
+    }
+
+    /// Starts a fetch whose events go to `sink` as they arrive (on the
+    /// client's dispatcher thread, without a task or thread per fetch): the
+    /// head, body chunks, then `Done` or `Failed`. Dropping the returned
+    /// stream cancels the fetch (the service closes its connection); no
+    /// events follow then. If the request cannot be sent, `sink` gets
+    /// `Failed` before this returns.
+    pub fn start_streaming(&self, request: FetchRequest, sink: FetchSink) -> FetchStream {
+        let (id, sent) = self.begin(request, Route::Sink(sink.clone()));
+        if !sent {
+            sink(FetchEvent::Failed(NetError::ServiceUnavailable));
+        }
+        FetchStream {
+            control: FetchControl {
+                id,
+                client: self.clone(),
+            },
         }
     }
 
@@ -1399,6 +1459,43 @@ impl FetchControl {
             .inner
             .sender
             .send(ToNetwork::Cancel { id: self.id });
+    }
+}
+
+/// A fetch started with [`NetClient::start_streaming`]. Dropping it cancels
+/// the fetch unless it already ended.
+#[derive(Debug)]
+pub struct FetchStream {
+    control: FetchControl,
+}
+
+impl FetchStream {
+    /// Lets a flow-controlled fetch deliver `bytes` more of its body (see
+    /// [`FetchHandle::grant_credit`]).
+    pub fn grant_credit(&self, bytes: u64) {
+        if self.is_running() {
+            self.control.grant_credit(bytes);
+        }
+    }
+
+    /// Whether the fetch has not ended yet (no terminal event was routed).
+    pub fn is_running(&self) -> bool {
+        self.control
+            .client
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map
+            .contains_key(&self.control.id)
+    }
+}
+
+impl Drop for FetchStream {
+    fn drop(&mut self) {
+        if self.is_running() {
+            self.control.cancel();
+        }
     }
 }
 

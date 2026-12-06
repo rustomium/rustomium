@@ -326,6 +326,14 @@ fn build_request(
     set_default("user-agent", &ctx.config.user_agent);
     set_default("accept", default_accept(request.destination));
     set_default("accept-language", &ctx.config.accept_language);
+    // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch: requests
+    // that bypass the cache ask intermediaries not to answer from theirs
+    // (not author headers: no CORS preflight for them).
+    let preflight = cors_origin.is_some() && request.method == "OPTIONS";
+    if matches!(request.cache, CacheMode::NoStore | CacheMode::Reload) && !preflight {
+        set_default("pragma", "no-cache");
+        set_default("cache-control", "no-cache");
+    }
     headers.set("accept-encoding", ACCEPT_ENCODING);
     if let Some(referrer) = &request.referrer {
         headers.set("referer", referrer.as_bytes());
@@ -950,7 +958,9 @@ async fn deliver(
         }
     };
     // Downloads (browser connection only) are not limited.
-    let max = if request.download {
+    // So are long-lived streams whose consumer bounds its buffering with
+    // flow control (an `EventSource` stays open for days).
+    let max = if request.download || (request.long_lived && request.credit.is_some()) {
         u64::MAX
     } else {
         ctx.config.max_body_size
@@ -995,9 +1005,14 @@ async fn deliver(
                     // the consumer has no credit (TCP pushes back on the
                     // server); the idle timeout only runs while reading.
                     crate::flow::wait_for_credit().await;
-                    let frame = tokio::time::timeout(idle, body.frame())
-                        .await
-                        .map_err(|_| NetError::Timeout)?;
+                    // Long-lived streams may stay silent indefinitely.
+                    let frame = if request.long_lived {
+                        body.frame().await
+                    } else {
+                        tokio::time::timeout(idle, body.frame())
+                            .await
+                            .map_err(|_| NetError::Timeout)?
+                    };
                     let Some(frame) = frame else { break };
                     let frame = frame.map_err(|e| NetError::Http(e.to_string()))?;
                     let Ok(data) = frame.into_data() else {

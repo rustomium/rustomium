@@ -107,6 +107,10 @@ pub(crate) const WPT: Suite = Suite {
         "/webrtc/",
         // Media Capture and Streams (`getUserMedia`, WebRTC v3).
         "/mediacapture-streams/",
+        // Server-sent events and the Fetch API (`cargo xtask wpt
+        // eventsource/`, `fetch/api/`).
+        "/eventsource/",
+        "/fetch/api/",
     ],
 };
 

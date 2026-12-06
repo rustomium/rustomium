@@ -316,7 +316,9 @@ pub(crate) fn respond(root: &Path, client_url: &str, request: &NetRequest) -> Ne
         .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
     let same_origin =
         is_data || opaque_client || (client_origin.is_some() && client_origin == target_origin);
-    let Some(served) = serve(root, &request.url) else {
+    let emulated =
+        crate::wpt_py::handle(root, client_origin.as_deref().unwrap_or_default(), request);
+    let Some(served) = emulated.or_else(|| serve(root, &request.url)) else {
         if same_origin || request.mode == "no-cors" {
             return not_found();
         }

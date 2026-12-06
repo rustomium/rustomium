@@ -551,6 +551,24 @@ impl ViewHost for RendererView {
         crate::websocket::connect(&self.net, request, sink)
     }
 
+    fn net_stream(
+        &self,
+        request: NetRequest,
+        options: rustomium_bindings::netstream::StreamOptions,
+        sink: rustomium_bindings::netstream::StreamSink,
+    ) -> Option<Result<Box<dyn rustomium_bindings::netstream::StreamHandle>, String>> {
+        // The page's request policy is that of its document, as for
+        // `fetch()` (see `Renderer::flush_outbox`).
+        Some(crate::netstream::start(
+            &self.net,
+            &self.document,
+            &request,
+            options,
+            sink,
+            true,
+        ))
+    }
+
     fn rtc_open(
         &self,
         certificate: bool,

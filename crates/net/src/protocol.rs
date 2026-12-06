@@ -173,6 +173,12 @@ pub struct FetchRequest {
     /// body streams as fast as the network allows.
     #[serde(default)]
     pub credit: Option<u64>,
+    /// A stream that may stay open, and idle, indefinitely (`EventSource`):
+    /// the body has no idle timeout, and with flow control
+    /// ([`FetchRequest::credit`]) no total size limit (the consumer bounds
+    /// what is buffered by granting credit as it reads).
+    #[serde(default)]
+    pub long_lived: bool,
 }
 
 impl FetchRequest {
@@ -193,6 +199,7 @@ impl FetchRequest {
             cache: CacheMode::Default,
             download: false,
             credit: None,
+            long_lived: false,
         }
     }
 
@@ -269,6 +276,13 @@ impl FetchRequest {
     /// [`FetchRequest::credit`]).
     pub fn with_credit(mut self, bytes: u64) -> FetchRequest {
         self.credit = Some(bytes);
+        self
+    }
+
+    /// Marks the request as a long-lived stream (see
+    /// [`FetchRequest::long_lived`]).
+    pub fn with_long_lived(mut self) -> FetchRequest {
+        self.long_lived = true;
         self
     }
 }

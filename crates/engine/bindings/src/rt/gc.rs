@@ -334,6 +334,9 @@ impl GcHooks for DomGc {
         {
             marker.mark(cb);
         }
+        // Streamed requests (`fetch()` bodies, event sources): their
+        // callbacks live while the stream does.
+        crate::netstream::trace_roots(&env, marker);
         groups.push(("focused element", roots.len()));
         if let Some(f) = state.focused {
             roots.push(f);
