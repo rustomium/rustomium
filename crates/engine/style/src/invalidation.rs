@@ -411,8 +411,25 @@ impl Rel {
 /// `@`), lowercased.
 fn key(kind: u8, name: &str) -> u64 {
     let mut h = FxHasher::default();
-    (kind, &*lower(name)).hash(&mut h);
+    h.write_u8(kind);
+    write_lower(&mut h, name);
     h.finish()
+}
+
+/// Hashes `s` ASCII-lowercased (as `str`'s hash of the lowercased text
+/// would, in words: no lowercased copy is made; class names such as
+/// `spectrum-Button` have capitals).
+fn write_lower(h: &mut FxHasher, s: &str) {
+    let (chunks, rest) = s.as_bytes().as_chunks::<8>();
+    for c in chunks {
+        let mut w = *c;
+        w.make_ascii_lowercase();
+        h.write_u64(u64::from_le_bytes(w));
+    }
+    for &b in rest {
+        h.write_u8(b.to_ascii_lowercase());
+    }
+    h.write_u8(0xff);
 }
 
 /// The token of a class, ID or attribute value as written.
@@ -425,8 +442,65 @@ fn token(kind: u8, name: &str, value: &str) -> u64 {
 /// The token of an attribute by the attribute selectors it matches.
 fn token_mask(name: &str, mask: u64) -> u64 {
     let mut h = FxHasher::default();
-    (b'@', &*lower(name), mask, 0x5au8).hash(&mut h);
+    h.write_u8(b'@');
+    write_lower(&mut h, name);
+    (mask, 0x5au8).hash(&mut h);
     h.finish()
+}
+
+/// The tokens of an element while [`InvalidationMap::tokens`] collects
+/// them: on the stack up to [`TokenBuf::INLINE`], then in a vector.
+struct TokenBuf {
+    inline: [(u64, u64); TokenBuf::INLINE],
+    len: usize,
+    spill: Vec<(u64, u64)>,
+}
+
+impl Default for TokenBuf {
+    fn default() -> Self {
+        TokenBuf {
+            inline: [(0, 0); TokenBuf::INLINE],
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+}
+
+impl TokenBuf {
+    const INLINE: usize = 16;
+
+    fn push(&mut self, t: (u64, u64)) {
+        if self.len < Self::INLINE {
+            self.inline[self.len] = t;
+            self.len += 1;
+        } else {
+            if self.spill.is_empty() {
+                self.spill.extend_from_slice(&self.inline);
+            }
+            self.spill.push(t);
+        }
+    }
+
+    /// Sorted by token, without repeats.
+    fn finish(mut self) -> Tokens {
+        let list: &mut [(u64, u64)] = if self.spill.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.spill
+        };
+        if list.is_empty() {
+            return Box::default();
+        }
+        list.sort_unstable_by_key(|t| t.1);
+        let mut n = 1;
+        for i in 1..list.len() {
+            if list[i] != list[n - 1] {
+                list[n] = list[i];
+                n += 1;
+            }
+        }
+        Box::from(&list[..n])
+    }
 }
 
 /// Most attribute selectors of one attribute name told apart in tokens
@@ -1053,7 +1127,8 @@ impl InvalidationMap {
     /// rule maps with other features compare), and its attributes among
     /// the features.
     pub(crate) fn tokens(&self, e: &ElementData) -> Tokens {
-        let mut out: Vec<(u64, u64)> = Vec::new();
+        // (On the stack while few: one allocation, the result's.)
+        let mut out = TokenBuf::default();
         for a in &e.attributes {
             if self.any_attr {
                 let k = key(b'@', &a.local_name);
@@ -1103,12 +1178,7 @@ impl InvalidationMap {
         if crate::dependencies::hint_attributes(e) == crate::dependencies::Hints::Attributes {
             out.push((key(b'$', "hints"), hints_token(e)));
         }
-        if out.is_empty() {
-            return Box::default();
-        }
-        out.sort_unstable_by_key(|t| t.1);
-        out.dedup();
-        out.into_boxed_slice()
+        out.finish()
     }
 
     /// Whether tokens of attribute feature `k` computed with `self` and

@@ -2566,6 +2566,7 @@ impl Stylist {
             share_parent: None,
             known_revalidation: None,
             cascade_scratch: Default::default(),
+            blocks_buf: Vec::new(),
             style_hidden: options.style_hidden,
         };
         if let Some(t) = options.timeline {
@@ -5032,6 +5033,7 @@ impl Stylist {
             share_parent: None,
             known_revalidation: None,
             cascade_scratch: Default::default(),
+            blocks_buf: Vec::new(),
             style_hidden: false,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
@@ -6079,6 +6081,9 @@ struct Resolver<'a, 'd> {
     known_revalidation: Option<(Vec<(usize, u32)>, bool)>,
     /// The cascade's buffers.
     cascade_scratch: crate::cascade::CascadeScratch,
+    /// (The allocation of the blocks an element matched, empty between
+    /// elements.)
+    blocks_buf: Vec<ApplicableBlock<'static>>,
 }
 
 /// Most elements the style sharing cache keeps.
@@ -7419,7 +7424,8 @@ impl<'a> Resolver<'a, '_> {
             sh.recording = Some(Vec::new());
         }
         self.known_revalidation = new_entry.as_mut().and_then(|n| n.known.take());
-        let mut blocks: Vec<ApplicableBlock<'_>> = Vec::new();
+        // (In the allocation of the previous element's.)
+        let mut blocks: Vec<ApplicableBlock<'_>> = std::mem::take(&mut self.blocks_buf);
         // Presentational hints (author level, below all author rules).
         let hints = match (&reuse, &new_entry) {
             (Some(_), _) => None,
@@ -7766,7 +7772,11 @@ impl<'a> Resolver<'a, '_> {
                 custom = c;
             }
         }
-        drop(blocks);
+        blocks.clear();
+        self.blocks_buf = blocks
+            .into_iter()
+            .map(|_| -> ApplicableBlock<'static> { unreachable!("cleared") })
+            .collect();
 
         // Pseudo-elements (and the blocks they matched; `None`: not
         // collected).
