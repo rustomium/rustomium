@@ -242,6 +242,20 @@ pub(crate) fn cold(s: &Source, pc: usize) -> bool {
         .is_some_and(|f| f.get(pc).is_some_and(|&b| b & JitInfo::SEEN == 0))
 }
 
+/// Whether a named site's kind calls an accessor (a getter or setter,
+/// which the VM runs).
+fn accessor_kind(k: u8) -> bool {
+    matches!(
+        k,
+        kind::OWN_ACCESSOR
+            | kind::PROTO_ACCESSOR
+            | kind::SETTER
+            | kind::X_OWN_ACCESSOR
+            | kind::X_PROTO_ACCESSOR
+            | kind::X_SETTER
+    )
+}
+
 /// An equality operator (`==`, `!=`, `===`, `!==`).
 pub(crate) fn is_eq(op: BinOp) -> bool {
     matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq)
@@ -322,11 +336,17 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
                 Rule::Native
             }
             kind::MISSING if !soft && s.proto_chain(ic).is_some() => Rule::Native,
-            _ if !leaf && value_ops() && s.ic_addr(ic).is_some() => Rule::Native,
+            // A getter runs in the VM anyway (with the frames materialized):
+            // such a site counts as an instruction run by the VM.
+            k if !leaf && value_ops() && s.ic_addr(ic).is_some() && !accessor_kind(k) => Rule::Native,
             _ => Rule::Generic,
         },
         Insn::SetNamed { ic, .. } if !soft && s.own_data_cases(ic).len() == 1 => Rule::Native,
-        Insn::SetNamed { ic, .. } if !leaf && value_ops() && s.ic_addr(ic).is_some() => Rule::Native,
+        Insn::SetNamed { ic, .. }
+            if !leaf && value_ops() && s.ic_addr(ic).is_some() && !accessor_kind(s.ic_kind(ic)) =>
+        {
+            Rule::Native
+        }
         Insn::LdaGlobal { ic, .. }
             if matches!(
                 s.ic_kind(ic),
