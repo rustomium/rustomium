@@ -221,7 +221,9 @@ pub(crate) struct ComputeInputs<'a> {
 #[derive(Debug, Clone, Copy)]
 enum Slot<'a> {
     Empty,
-    Won(LonghandId, &'a DeclaredValue),
+    /// The winning declaration (as declared: a flow-relative longhand is
+    /// in the slot of its physical one) and the block it is in.
+    Won(LonghandId, &'a DeclaredValue, &'a Arc<DeclarationBlock>),
     /// `revert`: ignore declarations from this origin.
     SkipOrigin(u8),
     /// `revert-layer`: ignore declarations from this level and layer.
@@ -240,7 +242,9 @@ fn skip(slot: Slot<'_>, key: CascadeKey) -> bool {
 /// Resolved custom value state during the sweep.
 #[derive(Debug, Clone, Copy)]
 enum CustomSlot<'a> {
-    Won(&'a CustomValue),
+    /// The value, and the property's name as declared (shared by the map
+    /// when the property is new there).
+    Won(&'a CustomValue, &'a Arc<str>),
     SkipOrigin(u8),
     SkipLayer(u8, u32),
 }
@@ -248,15 +252,71 @@ enum CustomSlot<'a> {
 /// Iterates applicable declarations from highest to lowest priority.
 fn for_each_declaration<'a>(
     blocks: &[ApplicableBlock<'a>],
-    mut f: impl FnMut(CascadeKey, &'a PropertyDeclaration),
+    mut f: impl FnMut(CascadeKey, &'a PropertyDeclaration, &'a Arc<DeclarationBlock>),
 ) {
     for b in blocks.iter().rev() {
         b.block.for_each_rev(|d| {
             if d.important == b.important {
-                f(b.key, &d.decl);
+                f(b.key, &d.decl, b.block);
             }
         });
     }
+}
+
+/// Words of a set of longhands.
+const LONGHAND_WORDS: usize = LonghandId::COUNT.div_ceil(64);
+/// No slot (see [`compute_with`]'s index).
+const NO_SLOT: u8 = u8::MAX;
+const _: () = assert!(LonghandId::COUNT < NO_SLOT as usize);
+
+/// Buffers [`compute_with`] reuses from one call to the next (a resolver
+/// keeps one: each thread that styles needs its own). Empty between
+/// calls; only their allocations are kept.
+#[derive(Debug, Default)]
+pub(crate) struct CascadeScratch {
+    slots: Vec<(LonghandId, Slot<'static>)>,
+    resolved: Vec<(LonghandId, Resolved<'static>)>,
+    /// The blocks that declare custom properties, by index.
+    custom_blocks: Vec<usize>,
+    /// The key of a [`VarMemo`] look-up.
+    key: Vec<(usize, bool, CascadeKey)>,
+}
+
+/// An empty vector of borrowed slots in the allocation of `v` (given back
+/// by [`return_slots`], collected in place: the element types have the
+/// same layout).
+fn take_slots<'a>(v: &mut Vec<(LonghandId, Slot<'static>)>) -> Vec<(LonghandId, Slot<'a>)> {
+    let mut v = std::mem::take(v);
+    v.clear();
+    v
+}
+
+/// Gives the allocation of `v` back to `store` (see [`take_slots`]).
+fn return_slots(store: &mut Vec<(LonghandId, Slot<'static>)>, mut v: Vec<(LonghandId, Slot<'_>)>) {
+    v.clear();
+    *store = v
+        .into_iter()
+        .map(|_| -> (LonghandId, Slot<'static>) { unreachable!("cleared") })
+        .collect();
+}
+
+fn take_resolved<'a>(
+    v: &mut Vec<(LonghandId, Resolved<'static>)>,
+) -> Vec<(LonghandId, Resolved<'a>)> {
+    let mut v = std::mem::take(v);
+    v.clear();
+    v
+}
+
+fn return_resolved(
+    store: &mut Vec<(LonghandId, Resolved<'static>)>,
+    mut v: Vec<(LonghandId, Resolved<'_>)>,
+) {
+    v.clear();
+    *store = v
+        .into_iter()
+        .map(|_| -> (LonghandId, Resolved<'static>) { unreachable!("cleared") })
+        .collect();
 }
 
 /// Runs the cascade and computes values.
@@ -264,71 +324,133 @@ pub(crate) fn compute(
     blocks: &[ApplicableBlock<'_>],
     inputs: &ComputeInputs<'_>,
 ) -> (ComputedValues, Arc<CustomProperties>) {
-    // 1. Custom properties.
+    compute_with(blocks, inputs, &mut CascadeScratch::default(), None)
+}
+
+/// [`compute`] with buffers kept between calls and, unless `None`, the
+/// `var()` substitutions of earlier calls (see [`VarMemo`]).
+pub(crate) fn compute_with(
+    blocks: &[ApplicableBlock<'_>],
+    inputs: &ComputeInputs<'_>,
+    scratch: &mut CascadeScratch,
+    mut memo: Option<&mut VarMemo>,
+) -> (ComputedValues, Arc<CustomProperties>) {
+    // One sweep over the declarations, highest priority first: custom
+    // properties, `direction`, and the other longhands in the slots of
+    // their physical longhands for the parent's direction (the element's
+    // unless it declares another: then the longhands are swept again).
     let mut custom_slots: FxHashMap<&str, CustomSlot<'_>> = FxHashMap::default();
-    let mut any_custom = false;
-    for_each_declaration(blocks, |key, decl| {
-        if let PropertyDeclaration::Custom(name, value) = decl {
-            any_custom = true;
-            let slot = custom_slots.get(&**name).copied();
-            let skipped = match slot {
-                Some(CustomSlot::Won(_)) => true,
-                Some(CustomSlot::SkipOrigin(o)) => key.origin() == o,
-                Some(CustomSlot::SkipLayer(l, y)) => key.level == l && key.layer == y,
-                None => false,
-            };
-            if skipped {
+    let mut dir_slot = Slot::Empty;
+    // Per longhand: its position in `slots` (later in `resolved`).
+    let mut index = [NO_SLOT; LonghandId::COUNT];
+    let mut filled = [0u64; LONGHAND_WORDS];
+    let mut slots = take_slots(&mut scratch.slots);
+    let mut logical = false;
+    let assumed = inputs.parent.direction;
+    scratch.custom_blocks.clear();
+    for (bi, b) in blocks.iter().enumerate().rev() {
+        let key = b.key;
+        let mut declares_custom = false;
+        b.block.for_each_rev(|d| {
+            if d.important != b.important {
                 return;
             }
-            let new = match value {
-                CustomValue::CssWide(CssWide::Revert) => CustomSlot::SkipOrigin(key.origin()),
-                CustomValue::CssWide(CssWide::RevertLayer) => {
-                    CustomSlot::SkipLayer(key.level, key.layer)
+            match &d.decl {
+                PropertyDeclaration::Custom(name, value) => {
+                    declares_custom = true;
+                    let skipped = match custom_slots.get(&**name) {
+                        Some(CustomSlot::Won(..)) => true,
+                        Some(CustomSlot::SkipOrigin(o)) => key.origin() == *o,
+                        Some(CustomSlot::SkipLayer(l, y)) => key.level == *l && key.layer == *y,
+                        None => false,
+                    };
+                    if skipped {
+                        return;
+                    }
+                    let new = match value {
+                        CustomValue::CssWide(CssWide::Revert) => {
+                            CustomSlot::SkipOrigin(key.origin())
+                        }
+                        CustomValue::CssWide(CssWide::RevertLayer) => {
+                            CustomSlot::SkipLayer(key.level, key.layer)
+                        }
+                        v => CustomSlot::Won(v, name),
+                    };
+                    custom_slots.insert(name, new);
                 }
-                v => CustomSlot::Won(v),
-            };
-            custom_slots.insert(name, new);
+                PropertyDeclaration::Longhand(LonghandId::Direction, v) => {
+                    if !skip(dir_slot, key) {
+                        dir_slot = sweep_one(LonghandId::Direction, v, key, b.block);
+                    }
+                }
+                PropertyDeclaration::Longhand(id, v) => {
+                    logical |= id.is_logical();
+                    let phys = id.to_physical(assumed);
+                    let i = phys as usize;
+                    match index[i] {
+                        NO_SLOT => {
+                            index[i] = slots.len() as u8;
+                            filled[i / 64] |= 1u64 << (i % 64);
+                            slots.push((phys, sweep_one(*id, v, key, b.block)));
+                        }
+                        j => {
+                            let slot = &mut slots[j as usize].1;
+                            if !skip(*slot, key) {
+                                *slot = sweep_one(*id, v, key, b.block);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        if declares_custom {
+            scratch.custom_blocks.push(bi);
         }
-    });
-    let custom = if any_custom {
-        match resolve_custom_properties(&custom_slots, inputs.parent_custom) {
-            Some(c) => Arc::new(c),
-            // Declarations that repeat the inherited values (design-system
-            // tokens re-applied on nested theme containers) share the
-            // parent's map, which also keeps style sharing possible.
-            None => inputs.parent_custom.clone(),
-        }
-    } else {
+    }
+    let custom = if scratch.custom_blocks.is_empty() {
         inputs.parent_custom.clone()
+    } else {
+        custom_properties(blocks, &custom_slots, inputs, scratch, memo.as_deref_mut())
     };
 
-    // 2. `direction` first (flow-relative properties depend on it).
-    let mut dir_slot = Slot::Empty;
-    for_each_declaration(blocks, |key, decl| {
-        if let PropertyDeclaration::Longhand(LonghandId::Direction, v) = decl
-            && !skip(dir_slot, key)
-        {
-            dir_slot = sweep_one(LonghandId::Direction, v, key);
-        }
-    });
-    let direction = match resolve_slot(dir_slot, &custom) {
-        Some(Resolved::Value(SpecifiedValue::Direction(d))) => d,
+    let direction = match resolve_slot(dir_slot, &custom, memo.as_deref_mut()) {
+        Some(Resolved::Value(SpecifiedValue::Direction(d))) => *d,
+        Some(Resolved::Shared(v)) => match *v {
+            SpecifiedValue::Direction(d) => d,
+            _ => inputs.parent.direction,
+        },
         Some(Resolved::Initial) => Direction::Ltr,
         _ => inputs.parent.direction,
     };
-
-    // 3. All other longhands.
-    let mut slots: Vec<Slot<'_>> = vec![Slot::Empty; LonghandId::COUNT];
-    for_each_declaration(blocks, |key, decl| {
-        if let PropertyDeclaration::Longhand(id, v) = decl {
-            let phys = id.to_physical(direction);
-            let i = phys as usize;
-            if skip(slots[i], key) {
-                return;
-            }
-            slots[i] = sweep_one(*id, v, key);
+    if direction != assumed && logical {
+        // Flow-relative longhands map to other physical ones: swept again.
+        for &(id, _) in &slots {
+            index[id as usize] = NO_SLOT;
         }
-    });
+        slots.clear();
+        filled = [0; LONGHAND_WORDS];
+        for_each_declaration(blocks, |key, decl, block| {
+            if let PropertyDeclaration::Longhand(id, v) = decl
+                && *id != LonghandId::Direction
+            {
+                let phys = id.to_physical(direction);
+                let i = phys as usize;
+                match index[i] {
+                    NO_SLOT => {
+                        index[i] = slots.len() as u8;
+                        filled[i / 64] |= 1u64 << (i % 64);
+                        slots.push((phys, sweep_one(*id, v, key, block)));
+                    }
+                    j => {
+                        let slot = &mut slots[j as usize].1;
+                        if !skip(*slot, key) {
+                            *slot = sweep_one(*id, v, key, block);
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     let mut cv = ComputedValues::inherited_from(inputs.parent);
     cv.direction = direction;
@@ -346,16 +468,30 @@ pub(crate) fn compute(
         },
         scheme: inputs.device.color_scheme,
     };
-    let resolved: Vec<(LonghandId, Resolved)> = LonghandId::ALL
-        .iter()
-        .filter_map(|&id| {
-            if id == LonghandId::Direction {
-                return None;
+    // The winning values in longhand order; `index` now gives their
+    // positions here.
+    let mut resolved = take_resolved(&mut scratch.resolved);
+    for (w, &word) in filled.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let i = w * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let id = LonghandId::ALL[i];
+            let slot = slots[index[i] as usize].1;
+            match resolve_slot(slot, &custom, memo.as_deref_mut()) {
+                Some(r) => {
+                    index[i] = resolved.len() as u8;
+                    resolved.push((id, r));
+                }
+                None => index[i] = NO_SLOT,
             }
-            resolve_slot(slots[id as usize], &custom).map(|r| (id, r))
-        })
-        .collect();
-    let get = |id: LonghandId| resolved.iter().find(|(i, _)| *i == id).map(|(_, r)| r);
+        }
+    }
+    return_slots(&mut scratch.slots, slots);
+    let get = |id: LonghandId| match index[id as usize] {
+        NO_SLOT => None,
+        j => Some(&resolved[j as usize].1),
+    };
 
     // Fonts first (em units depend on font-size), then color, line-height, the rest.
     let font_ids = [
@@ -397,7 +533,15 @@ pub(crate) fn compute(
     ] {
         side.color = cv.color;
     }
+    let mut svg_specified = 0;
     for (id, r) in &resolved {
+        // Inherited SVG properties set on the element itself (for `<use>`).
+        if matches!(
+            r,
+            Resolved::Value(_) | Resolved::Shared(_) | Resolved::Initial
+        ) {
+            svg_specified |= crate::svg::specified_bit(*id);
+        }
         if font_ids.contains(id)
             || matches!(
                 id,
@@ -408,69 +552,345 @@ pub(crate) fn compute(
         }
         computer.apply(*id, r, &mut cv);
     }
-    // Inherited SVG properties set on the element itself (for `<use>`).
-    let svg_specified = resolved
-        .iter()
-        .filter(|(_, r)| matches!(r, Resolved::Value(_) | Resolved::Initial))
-        .fold(0, |m, (id, _)| m | crate::svg::specified_bit(*id));
+    return_resolved(&mut scratch.resolved, resolved);
     crate::svg::set_specified(svg_specified, &mut cv);
     fixup(&mut cv, inputs);
     (cv, custom)
 }
 
-fn sweep_one<'a>(id: LonghandId, v: &'a DeclaredValue, key: CascadeKey) -> Slot<'a> {
+/// The element's custom properties (with a [`VarMemo`]: those of an
+/// earlier element with the same parent map and the same blocks declaring
+/// custom properties, when there was one).
+fn custom_properties(
+    blocks: &[ApplicableBlock<'_>],
+    custom_slots: &FxHashMap<&str, CustomSlot<'_>>,
+    inputs: &ComputeInputs<'_>,
+    scratch: &mut CascadeScratch,
+    memo: Option<&mut VarMemo>,
+) -> Arc<CustomProperties> {
+    let run = |memo: Option<&mut VarMemo>| match resolve_custom_properties(
+        custom_slots,
+        inputs.parent_custom,
+        memo,
+    ) {
+        Some(c) => Arc::new(c),
+        // Declarations that repeat the inherited values (design-system
+        // tokens re-applied on nested theme containers) share the
+        // parent's map, which also keeps style sharing possible.
+        None => inputs.parent_custom.clone(),
+    };
+    let Some(memo) = memo else {
+        return run(None);
+    };
+    // (The parent's map first, with a key no block has.)
+    let key = &mut scratch.key;
+    key.clear();
+    key.push((
+        Arc::as_ptr(inputs.parent_custom) as *const () as usize,
+        false,
+        PARENT_MAP_KEY,
+    ));
+    key.extend(scratch.custom_blocks.iter().map(|&i| {
+        let b = &blocks[i];
+        (Arc::as_ptr(b.block) as usize, b.important, b.key)
+    }));
+    if let Some(e) = memo.customs.get(key.as_slice()) {
+        rustomium_base::stats::count("style.var.custom_kept");
+        let kept = e.result.clone();
+        if var_memo_checked() {
+            let fresh = run(None);
+            if !Arc::ptr_eq(&fresh, &kept) && !fresh.same_values(&kept) {
+                report_var_memo(inputs, "custom properties differ from a fresh resolve");
+            }
+        }
+        return kept;
+    }
+    rustomium_base::stats::count("style.var.custom_resolved");
+    let result = run(Some(&mut *memo));
+    memo.entries += 1;
+    memo.customs.insert(
+        key.clone(),
+        CustomEntry {
+            _blocks: scratch
+                .custom_blocks
+                .iter()
+                .map(|&i| blocks[i].block.clone())
+                .collect(),
+            _parent: inputs.parent_custom.clone(),
+            result: result.clone(),
+        },
+    );
+    result
+}
+
+/// The cascade key that stands for the parent's map in the key of
+/// [`VarMemo::customs`].
+const PARENT_MAP_KEY: CascadeKey = CascadeKey {
+    level: u8::MAX,
+    context: u8::MAX,
+    attached: true,
+    layer: u32::MAX,
+    specificity: u32::MAX,
+    order: u32::MAX,
+};
+
+/// `var()` substitutions kept from one [`compute_with`] to the next (kept
+/// by the [`crate::Stylist`], dropped with its rule maps; one `Stylist` is
+/// used by one thread at a time).
+///
+/// * The custom properties of an element, by its parent's map (by
+///   identity) and the blocks that declare custom properties (by address,
+///   importance and cascade key): nothing else enters
+///   `resolve_custom_properties` (`env()` values are constants). Elements
+///   that declare the same properties below the same map get the same map,
+///   by identity.
+/// * The value of a longhand declared with `var()`, by the declaration (the
+///   address of its unparsed value), the longhand, and the element's map
+///   (by identity): substitution reads the map only, and parsing depends
+///   on the longhand only. Elements below one theme container, which share
+///   one map, substitute a declaration once.
+///
+/// Every entry keeps what its key's addresses point to (the blocks and the
+/// maps), so that an address cannot be reused for something else while
+/// the entry lives.
+#[derive(Debug, Default)]
+pub(crate) struct VarMemo {
+    customs: FxHashMap<Vec<(usize, bool, CascadeKey)>, CustomEntry>,
+    /// By the unparsed value's address, the longhand, and the addresses of
+    /// the values it references.
+    longhands: FxHashMap<Vec<usize>, LonghandEntry>,
+    /// Custom properties with `var()` substituted, by the tokens' address
+    /// and the addresses of the values they reference.
+    values: FxHashMap<Vec<usize>, ValueEntry>,
+    entries: usize,
+    /// (The key of a look-up.)
+    key: Vec<usize>,
+}
+
+impl VarMemo {
+    /// Most entries kept (then all are dropped, between resolves).
+    pub(crate) const MAX_ENTRIES: usize = 16384;
+
+    /// Entries of both kinds.
+    pub(crate) fn len(&self) -> usize {
+        self.entries
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.customs.clear();
+        self.longhands.clear();
+        self.values.clear();
+        self.entries = 0;
+    }
+}
+
+#[derive(Debug)]
+struct CustomEntry {
+    _blocks: Vec<Arc<DeclarationBlock>>,
+    _parent: Arc<CustomProperties>,
+    result: Arc<CustomProperties>,
+}
+
+#[derive(Debug)]
+struct LonghandEntry {
+    _block: Arc<DeclarationBlock>,
+    _refs: Vec<Arc<[ComponentValue]>>,
+    value: Resolved<'static>,
+}
+
+#[derive(Debug)]
+struct ValueEntry {
+    _tokens: Arc<[ComponentValue]>,
+    _refs: Vec<Arc<[ComponentValue]>>,
+    value: Option<Arc<[ComponentValue]>>,
+}
+
+/// Calls `f` with the value of every custom property `values` reference
+/// through `var()` (fallbacks included, in order; `None`: not defined):
+/// all that [`substitute`] reads of `custom`.
+fn for_each_reference<'c>(
+    values: &[ComponentValue],
+    custom: &'c impl VarLookup,
+    f: &mut impl FnMut(Option<&'c Arc<[ComponentValue]>>),
+) {
+    for v in values {
+        match v {
+            ComponentValue::Function(fun) => {
+                if fun.name.eq_ignore_ascii_case("var")
+                    && let Some(name) = Input::new(&fun.arguments).ident()
+                {
+                    f(custom.var(name));
+                }
+                for_each_reference(&fun.arguments, custom, f);
+            }
+            ComponentValue::Block(b) => for_each_reference(&b.contents, custom, f),
+            ComponentValue::Token(..) => {}
+        }
+    }
+}
+
+/// Appends the addresses of the values `values` reference (0: none) to
+/// `key`.
+fn push_references(values: &[ComponentValue], custom: &impl VarLookup, key: &mut Vec<usize>) {
+    for_each_reference(values, custom, &mut |v| {
+        key.push(v.map_or(0, |v| Arc::as_ptr(v) as *const () as usize));
+    });
+}
+
+/// The values `values` reference (kept with a memo entry: their addresses
+/// are in its key).
+fn references(values: &[ComponentValue], custom: &impl VarLookup) -> Vec<Arc<[ComponentValue]>> {
+    let mut out = Vec::new();
+    for_each_reference(values, custom, &mut |v| out.extend(v.cloned()));
+    out
+}
+
+/// `RUSTOMIUM_VAR_MEMO=0` turns the [`VarMemo`] off (for bisecting).
+pub(crate) fn var_memo_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("RUSTOMIUM_VAR_MEMO").map_or(true, |v| v.trim() != "0")
+    });
+    *ON
+}
+
+/// Whether [`VarMemo`] hits are checked against a fresh substitution
+/// (`RUSTOMIUM_VERIFY_STYLE`; always in tests).
+fn var_memo_checked() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some());
+    cfg!(test) || *ON
+}
+
+fn report_var_memo(inputs: &ComputeInputs<'_>, what: &str) {
+    let line = format!(
+        "{}: var() memo: {what}",
+        crate::verify::element_path(inputs.dom, inputs.element)
+    );
+    if cfg!(test) {
+        panic!("{line}");
+    }
+    eprintln!("rustomium-verify: {line}");
+}
+
+fn sweep_one<'a>(
+    id: LonghandId,
+    v: &'a DeclaredValue,
+    key: CascadeKey,
+    block: &'a Arc<DeclarationBlock>,
+) -> Slot<'a> {
     match v {
         DeclaredValue::CssWide(CssWide::Revert) => Slot::SkipOrigin(key.origin()),
         DeclaredValue::CssWide(CssWide::RevertLayer) => Slot::SkipLayer(key.level, key.layer),
-        v => Slot::Won(id, v),
+        v => Slot::Won(id, v, block),
     }
 }
 
 /// A winning value after `var()` substitution.
-#[derive(Debug, Clone)]
-enum Resolved {
-    Value(SpecifiedValue),
+#[derive(Debug, Clone, PartialEq)]
+enum Resolved<'a> {
+    /// As declared.
+    Value(&'a SpecifiedValue),
+    /// Parsed after substitution.
+    Shared(Arc<SpecifiedValue>),
     Inherit,
     Initial,
     /// `unset` (or invalid at computed-value time).
     Unset,
 }
 
-fn resolve_slot(slot: Slot<'_>, custom: &CustomProperties) -> Option<Resolved> {
+impl Resolved<'_> {
+    fn value(&self) -> Option<&SpecifiedValue> {
+        match self {
+            Resolved::Value(v) => Some(v),
+            Resolved::Shared(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+fn resolve_slot<'a>(
+    slot: Slot<'a>,
+    custom: &Arc<CustomProperties>,
+    memo: Option<&mut VarMemo>,
+) -> Option<Resolved<'a>> {
     match slot {
         Slot::Empty => None,
         // Reverted past the UA origin: behaves like `unset`.
         Slot::SkipOrigin(_) | Slot::SkipLayer(..) => Some(Resolved::Unset),
-        Slot::Won(id, v) => Some(match v {
-            DeclaredValue::Value(v) => Resolved::Value(v.clone()),
+        Slot::Won(id, v, block) => Some(match v {
+            DeclaredValue::Value(v) => Resolved::Value(v),
             DeclaredValue::CssWide(CssWide::Inherit) => Resolved::Inherit,
             DeclaredValue::CssWide(CssWide::Initial) => Resolved::Initial,
             DeclaredValue::CssWide(_) => Resolved::Unset,
             DeclaredValue::Unparsed(u) => {
-                let Some(tokens) = substitute(&u.tokens, custom) else {
-                    return Some(Resolved::Unset);
+                let Some(memo) = memo else {
+                    return Some(substitute_longhand(id, u, custom));
                 };
-                let mut input = Input::new(&tokens);
-                if let Some(k) = input.ident().and_then(CssWide::from_ident)
-                    && input.is_exhausted()
-                {
-                    return Some(match k {
-                        CssWide::Inherit => Resolved::Inherit,
-                        CssWide::Initial => Resolved::Initial,
-                        _ => Resolved::Unset,
-                    });
+                let mut key = std::mem::take(&mut memo.key);
+                key.clear();
+                key.push(std::ptr::from_ref(u) as usize);
+                key.push(id as usize);
+                push_references(&u.tokens, &**custom, &mut key);
+                let kept = memo.longhands.get(key.as_slice()).map(|e| e.value.clone());
+                memo.key = key;
+                if let Some(kept) = kept {
+                    rustomium_base::stats::count("style.var.kept");
+                    if var_memo_checked() && substitute_longhand(id, u, custom) != kept {
+                        eprintln!(
+                            "rustomium-verify: var() memo: {} differs from a fresh substitution",
+                            id.name()
+                        );
+                        if cfg!(test) {
+                            panic!("var() memo: {} differs", id.name());
+                        }
+                    }
+                    return Some(kept);
                 }
-                let parsed = match u.shorthand {
-                    Some(sh) => parse_shorthand(sh, &tokens)
-                        .and_then(|vals| vals.into_iter().find(|(i, _)| *i == id).map(|(_, v)| v)),
-                    None => parse_longhand_value(id, &tokens),
-                };
-                match parsed {
-                    Some(v) => Resolved::Value(v),
-                    None => Resolved::Unset,
-                }
+                rustomium_base::stats::count("style.var.substituted");
+                let r = substitute_longhand(id, u, custom);
+                memo.entries += 1;
+                memo.longhands.insert(
+                    memo.key.clone(),
+                    LonghandEntry {
+                        _block: block.clone(),
+                        _refs: references(&u.tokens, &**custom),
+                        value: r.clone(),
+                    },
+                );
+                r
             }
         }),
+    }
+}
+
+/// The value of longhand `id` declared as `u` with the custom properties
+/// `custom`.
+fn substitute_longhand(
+    id: LonghandId,
+    u: &crate::properties::UnparsedValue,
+    custom: &CustomProperties,
+) -> Resolved<'static> {
+    let Some(tokens) = substitute(&u.tokens, custom) else {
+        return Resolved::Unset;
+    };
+    let mut input = Input::new(&tokens);
+    if let Some(k) = input.ident().and_then(CssWide::from_ident)
+        && input.is_exhausted()
+    {
+        return match k {
+            CssWide::Inherit => Resolved::Inherit,
+            CssWide::Initial => Resolved::Initial,
+            _ => Resolved::Unset,
+        };
+    }
+    let parsed = match u.shorthand {
+        Some(sh) => parse_shorthand(sh, &tokens)
+            .and_then(|vals| vals.into_iter().find(|(i, _)| *i == id).map(|(_, v)| v)),
+        None => parse_longhand_value(id, &tokens),
+    };
+    match parsed {
+        Some(v) => Resolved::Shared(Arc::new(v)),
+        None => Resolved::Unset,
     }
 }
 
@@ -510,6 +930,7 @@ impl VarLookup for CustomView<'_, '_> {
 fn resolve_custom_properties<'a>(
     slots: &FxHashMap<&'a str, CustomSlot<'a>>,
     parent: &CustomProperties,
+    mut memo: Option<&mut VarMemo>,
 ) -> Option<CustomProperties> {
     let same = |a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>| match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
@@ -524,10 +945,10 @@ fn resolve_custom_properties<'a>(
         parent,
         local: FxHashMap::default(),
     };
-    let mut pending: FxHashMap<&'a str, &'a [ComponentValue]> = FxHashMap::default();
+    let mut pending: FxHashMap<&'a str, &'a Arc<[ComponentValue]>> = FxHashMap::default();
     for (&name, &slot) in slots {
         match slot {
-            CustomSlot::Won(CustomValue::Tokens(t)) => {
+            CustomSlot::Won(CustomValue::Tokens(t), _) => {
                 if crate::input::contains_var(t) {
                     pending.insert(name, t);
                     // Pending names are unset until resolved, so lookups
@@ -538,7 +959,7 @@ fn resolve_custom_properties<'a>(
                     view.local.insert(name, Some(t.clone()));
                 }
             }
-            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial)) => {
+            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial), _) => {
                 view.local.insert(name, None);
             }
             // `inherit`, `unset` (custom properties inherit) and reverted
@@ -554,10 +975,12 @@ fn resolve_custom_properties<'a>(
         }
         fn visit<'a>(
             name: &'a str,
-            pending: &FxHashMap<&'a str, &'a [ComponentValue]>,
+            pending: &FxHashMap<&'a str, &'a Arc<[ComponentValue]>>,
             view: &mut CustomView<'_, 'a>,
             state: &mut FxHashMap<&'a str, State>,
             depth: u32,
+            memo: &mut Option<&mut VarMemo>,
+            deps: &mut Vec<&'a str>,
         ) {
             if state.contains_key(name) {
                 return;
@@ -570,32 +993,39 @@ fn resolve_custom_properties<'a>(
                 return;
             }
             state.insert(name, State::Visiting);
-            // Resolve dependencies first.
-            let mut deps = Vec::new();
-            collect_var_names(tokens, &mut deps);
+            // Resolve dependencies first (their names on `deps` above
+            // `start`, a stack shared by the recursion).
+            let start = deps.len();
+            collect_var_names(tokens, deps);
+            let end = deps.len();
             let mut cyclic = false;
-            for d in deps {
+            for i in start..end {
+                let d = deps[i];
                 if let Some((&d, _)) = pending.get_key_value(d) {
                     if state.get(d) == Some(&State::Visiting) {
                         cyclic = true;
                         continue;
                     }
-                    visit(d, pending, view, state, depth + 1);
+                    visit(d, pending, view, state, depth + 1, memo, deps);
                     if state.get(d) == Some(&State::Visiting) {
                         cyclic = true;
                     }
                 }
             }
+            deps.truncate(start);
             // Properties in a cycle stay unset; so do properties
             // referencing them without a fallback (failed substitution).
-            if !cyclic && let Some(v) = substitute(tokens, view) {
-                view.local.insert(name, Some(v.into()));
+            if !cyclic && let Some(v) = substitute_custom(tokens, view, memo.as_deref_mut()) {
+                view.local.insert(name, Some(v));
             }
             state.insert(name, State::Done);
         }
         let mut state: FxHashMap<&'a str, State> = FxHashMap::default();
+        let mut deps: Vec<&'a str> = Vec::new();
         for &name in pending.keys() {
-            visit(name, &pending, &mut view, &mut state, 0);
+            visit(
+                name, &pending, &mut view, &mut state, 0, &mut memo, &mut deps,
+            );
         }
     }
     let mut out: Option<CustomProperties> = None;
@@ -607,7 +1037,11 @@ fn resolve_custom_properties<'a>(
         let out = out.get_or_insert_with(|| parent.clone());
         match v {
             Some(v) => {
-                let key = parent.key(name).unwrap_or_else(|| name.into());
+                // (The map's own name, or the declaration's.)
+                let key = parent.key(name).unwrap_or_else(|| match slots.get(name) {
+                    Some(CustomSlot::Won(_, n)) => Arc::clone(n),
+                    _ => name.into(),
+                });
                 out.insert(key, v);
             }
             None => out.remove(name),
@@ -617,6 +1051,49 @@ fn resolve_custom_properties<'a>(
         out.compact();
         out
     })
+}
+
+/// `tokens`, the value of a custom property, with `var()` substituted from
+/// `view` (with a memo: the same allocation as an earlier substitution of
+/// these tokens with the same referenced values).
+fn substitute_custom(
+    tokens: &Arc<[ComponentValue]>,
+    view: &CustomView<'_, '_>,
+    memo: Option<&mut VarMemo>,
+) -> Option<Arc<[ComponentValue]>> {
+    let Some(memo) = memo else {
+        return substitute(tokens, view).map(Arc::from);
+    };
+    let mut key = std::mem::take(&mut memo.key);
+    key.clear();
+    key.push(Arc::as_ptr(tokens) as *const () as usize);
+    push_references(tokens, view, &mut key);
+    let kept = memo.values.get(key.as_slice()).map(|e| e.value.clone());
+    memo.key = key;
+    if let Some(kept) = kept {
+        rustomium_base::stats::count("style.var.custom_values_kept");
+        if var_memo_checked() && substitute(tokens, view).map(Arc::from) != kept {
+            eprintln!(
+                "rustomium-verify: var() memo: a custom property differs from a fresh substitution"
+            );
+            if cfg!(test) {
+                panic!("var() memo: a custom property differs");
+            }
+        }
+        return kept;
+    }
+    rustomium_base::stats::count("style.var.custom_values_substituted");
+    let value: Option<Arc<[ComponentValue]>> = substitute(tokens, view).map(Arc::from);
+    memo.entries += 1;
+    memo.values.insert(
+        memo.key.clone(),
+        ValueEntry {
+            _tokens: tokens.clone(),
+            _refs: references(tokens, view),
+            value: value.clone(),
+        },
+    );
+    value
 }
 
 fn collect_var_names<'a>(values: &'a [ComponentValue], out: &mut Vec<&'a str>) {
@@ -643,6 +1120,7 @@ pub(crate) fn substitute(
     values: &[ComponentValue],
     custom: &impl VarLookup,
 ) -> Option<Vec<ComponentValue>> {
+    rustomium_base::stats::count("style.var.substitutions");
     let mut out = Vec::with_capacity(values.len());
     let mut budget = MAX_SUBSTITUTION_TOKENS;
     substitute_into(values, custom, &mut out, &mut budget, 0)?;
@@ -816,13 +1294,14 @@ impl Computer<'_, '_> {
         self.inputs.parent
     }
 
-    fn apply_font(&mut self, id: LonghandId, r: &Resolved, font: &mut Font) {
+    fn apply_font(&mut self, id: LonghandId, r: &Resolved<'_>, font: &mut Font) {
         let parent = &self.inputs.parent.font;
         let initial = &ComputedValues::initial_ref().font;
         let inherit = match r {
             Resolved::Inherit | Resolved::Unset => true,
             Resolved::Initial => false,
-            Resolved::Value(v) => {
+            Resolved::Value(_) | Resolved::Shared(_) => {
+                let v = r.value().expect("a value");
                 match (id, v) {
                     (LonghandId::FontFamily, SpecifiedValue::FontFamily(f)) => {
                         font.family = f.clone();
@@ -876,12 +1355,13 @@ impl Computer<'_, '_> {
         c.to_rgba(current, self.scheme)
     }
 
-    fn apply(&mut self, id: LonghandId, r: &Resolved, cv: &mut ComputedValues) {
+    fn apply(&mut self, id: LonghandId, r: &Resolved<'_>, cv: &mut ComputedValues) {
         let inherit = match r {
             Resolved::Inherit => true,
             Resolved::Initial => false,
             Resolved::Unset => id.is_inherited(),
-            Resolved::Value(v) => {
+            Resolved::Value(_) | Resolved::Shared(_) => {
+                let v = r.value().expect("a value");
                 self.apply_value(id, v, cv);
                 return;
             }
@@ -1407,7 +1887,7 @@ pub(crate) fn patch(
     blocks: &[ApplicableBlock<'_>],
     inputs: &ComputeInputs<'_>,
     cv: &mut ComputedValues,
-    custom: &CustomProperties,
+    custom: &Arc<CustomProperties>,
     changed: &[LonghandId],
 ) {
     let direction = cv.direction;
@@ -1428,15 +1908,15 @@ pub(crate) fn patch(
     for &id in changed {
         debug_assert!(patchable(id));
         let mut slot = Slot::Empty;
-        for_each_declaration(blocks, |key, decl| {
+        for_each_declaration(blocks, |key, decl, block| {
             if let PropertyDeclaration::Longhand(d, v) = decl
                 && d.to_physical(direction) == id
                 && !skip(slot, key)
             {
-                slot = sweep_one(*d, v, key);
+                slot = sweep_one(*d, v, key, block);
             }
         });
-        match resolve_slot(slot, custom) {
+        match resolve_slot(slot, custom, None) {
             Some(r) => computer.apply(id, &r, cv),
             // (Not declared: what `ComputedValues::inherited_from` gives a
             // non-inherited property.)

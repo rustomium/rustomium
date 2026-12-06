@@ -117,7 +117,17 @@ fn selector(r: &mut Rng, depth: u32, max: usize) -> String {
 }
 
 fn declarations(r: &mut Rng, i: usize) -> String {
-    match r.below(14) {
+    match r.below(21) {
+        // `var()` chains, tokens declared again with the same values
+        // (theme containers), shorthands and flow-relative longhands
+        // with `var()`, `direction` changes.
+        14 => "--v: 3; --w: 3px".to_owned(),
+        15 => "--t: var(--w, 1px); --u: var(--t)".to_owned(),
+        16 => "margin: var(--t, 2px) var(--w, 5px)".to_owned(),
+        17 => format!("color: rgb(var(--v, {i}), 0, 0); --w: calc(var(--v, 1) * 2px)"),
+        18 => "direction: rtl; padding-inline-start: var(--w, 7px)".to_owned(),
+        19 => "direction: var(--d, ltr); --d: rtl".to_owned(),
+        20 => "--v: initial; border-inline-end: var(--w) solid".to_owned(),
         12 => "opacity: 0.75 !important".to_owned(),
         13 => format!("margin-inline-start: {i}px; left: {i}em"),
         9 => format!("--w: {i}px"),

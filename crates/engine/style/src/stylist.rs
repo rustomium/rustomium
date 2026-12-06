@@ -513,6 +513,9 @@ pub struct Stylist {
     /// last rebuild, to count the misses it would have answered
     /// (`style.memo.stale_hits`).
     stale_memo: Option<CascadeMemo>,
+    /// `var()` substitutions of earlier resolves (see
+    /// [`crate::cascade::VarMemo`]).
+    var_memo: crate::cascade::VarMemo,
     /// The rule maps of the last document resolve, reused while the same
     /// sheets apply in the same media environment (building them indexes
     /// every rule of every sheet; scripts that force a style flush after
@@ -1797,6 +1800,7 @@ impl Stylist {
             attr_cache: HashMap::new(),
             hint_cache: HashMap::new(),
             cascade_memo: CascadeMemo::default(),
+            var_memo: Default::default(),
             stale_memo: None,
             cascade_cache: None,
             shadow_cache: HashMap::new(),
@@ -2153,6 +2157,7 @@ impl Stylist {
             self.stale_memo = Some(std::mem::take(&mut self.cascade_memo));
         }
         self.cascade_memo.clear();
+        self.var_memo.clear();
         self.cascade_cache = Some(CachedCascade {
             sheets,
             media: *media,
@@ -2462,6 +2467,9 @@ impl Stylist {
         if self.cascade_memo.entries > CascadeMemo::MAX_ENTRIES {
             self.cascade_memo.clear();
         }
+        if self.var_memo.len() > crate::cascade::VarMemo::MAX_ENTRIES {
+            self.var_memo.clear();
+        }
     }
 
     /// The parsed block of the presentational hints `css` (kept by their
@@ -2548,6 +2556,7 @@ impl Stylist {
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
+            cascade_scratch: Default::default(),
             style_hidden: options.style_hidden,
         };
         if let Some(t) = options.timeline {
@@ -4955,6 +4964,7 @@ impl Stylist {
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
+            cascade_scratch: Default::default(),
             style_hidden: false,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
@@ -5942,6 +5952,8 @@ struct Resolver<'a, 'd> {
     /// see [`Resolver::revalidation_matches`]), when known, and whether
     /// only those between siblings.
     known_revalidation: Option<(Vec<(usize, u32)>, bool)>,
+    /// The cascade's buffers.
+    cascade_scratch: crate::cascade::CascadeScratch,
 }
 
 /// Most elements the style sharing cache keeps.
@@ -7182,6 +7194,18 @@ impl<'a> Resolver<'a, '_> {
         self.candidates = candidates;
     }
 
+    /// [`compute`] with this resolver's buffers and, unless this is a
+    /// reference resolve, the stylist's `var()` memo.
+    fn compute(
+        &mut self,
+        blocks: &[ApplicableBlock<'_>],
+        inputs: &ComputeInputs<'_>,
+    ) -> (ComputedValues, Arc<CustomProperties>) {
+        let memo = (!self.reference && crate::cascade::var_memo_enabled())
+            .then_some(&mut self.stylist.var_memo);
+        crate::cascade::compute_with(blocks, inputs, &mut self.cascade_scratch, memo)
+    }
+
     /// Styles `element`. With `reuse`, from the blocks it matched before
     /// (its selectors match as before; what it inherits or its `style`
     /// attribute changed, with `new_attr`: the attribute's blocks are
@@ -7523,7 +7547,7 @@ impl<'a> Resolver<'a, '_> {
                                 rustomium_base::stats::count("style.memo.stale_hits");
                             }
                         }
-                        let (cv, custom) = compute(&blocks, &inputs);
+                        let (cv, custom) = self.compute(&blocks, &inputs);
                         let v = (Arc::new(cv), custom);
                         if shareable && !self.reference {
                             self.stylist.cascade_memo.insert(
@@ -7596,7 +7620,7 @@ impl<'a> Resolver<'a, '_> {
                     });
                 }
                 blocks.sort_by_key(|b| b.key);
-                let (cv, c) = compute(&blocks, &inputs);
+                let (cv, c) = self.compute(&blocks, &inputs);
                 primary = Arc::new(cv);
                 custom = c;
             }
@@ -7698,7 +7722,7 @@ impl<'a> Resolver<'a, '_> {
             let cv = match me.pseudo_share.get(&key).filter(|_| !me.reference) {
                 Some(hit) => hit.values.clone(),
                 None => {
-                    let (cv, _) = compute(&pb, &inputs);
+                    let (cv, _) = me.compute(&pb, &inputs);
                     let cv = Arc::new(cv);
                     // (Not when it took an attribute of the element.)
                     let own = matches!(&cv.content, Content::Items(items)

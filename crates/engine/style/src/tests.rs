@@ -4537,3 +4537,40 @@ fn a_restyle_back_to_earlier_inputs_gets_the_earlier_values() {
         ));
     }
 }
+#[test]
+fn var_memo_shares_substitutions_below_one_theme() {
+    // Elements below one theme container share its custom properties (by
+    // identity), so a longhand with `var()` is substituted once per map.
+    let (dom, d) = doc(&format!(
+        "{STD}<style>.theme {{ --c: 255; --pad: 3px }} .alt {{ --c: 9 }}\
+         .item {{ --pad2: var(--pad); color: rgb(var(--c), 0, 0); padding-top: var(--pad2) }}\
+         .rtl {{ direction: rtl }} .ltr {{ direction: ltr; margin-inline-start: var(--pad) }}\
+         .end {{ margin-inline-end: 4px }}</style>\
+         <div class=theme><p class=item id=a></p><p class=item id=b></p>\
+         <div><p class=item id=c></p></div>\
+         <div class=alt><p class=item id=d></p></div>\
+         <div class=rtl><p class='ltr end' id=e></p><p class=end id=f></p></div></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id| {
+        st.element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
+    assert_eq!(get("a").color, rgb(255, 0, 0));
+    assert_eq!(get("c").color, rgb(255, 0, 0));
+    assert_eq!(get("d").color, rgb(9, 0, 0));
+    assert_eq!(get("c").padding.top, LengthPercentage::px(3.0));
+    assert_eq!(get("d").padding.top, LengthPercentage::px(3.0));
+    // Declared `ltr` below `rtl`: flow-relative longhands swept again.
+    assert_eq!(lp(get("e").margin.left), LengthPercentage::px(3.0));
+    assert_eq!(lp(get("e").margin.right), LengthPercentage::px(4.0));
+    assert_eq!(lp(get("f").margin.left), LengthPercentage::px(4.0));
+    let custom = |id| {
+        st.custom_of(by_id(&dom, d, id))
+            .map(|c| Arc::as_ptr(c) as *const () as usize)
+    };
+    assert_eq!(custom("a"), custom("c"), "one map below one theme");
+    assert_ne!(custom("a"), custom("d"));
+}
