@@ -175,6 +175,8 @@ pub(crate) struct Helpers {
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
+    /// [`h_materialize`]: `(ctx, descriptor, buffer, reason and mode) -> 0 or exit code`.
+    pub(crate) materialize: i64,
     /// [`h_field_barrier`]: `(ctx, object, value)`.
     pub(crate) field_barrier: i64,
     /// [`h_check_root`]: `(ctx, word, pc)`.
@@ -239,6 +241,7 @@ impl Helpers {
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
+            materialize: h_materialize as *const () as i64,
             exec_inlined: h_exec_inlined as *const () as i64,
             finish_lazy: h_finish_lazy as *const () as i64,
             call_lazy: h_call_lazy as *const () as i64,
@@ -787,6 +790,126 @@ extern "C" fn h_push_virtual(
             Some(&t) => with_vm(ctx, |vm| vm.jit_push_inlined_construct(op, t)),
             None => with_vm(ctx, |vm| vm.jit_push_inlined(op, &[])),
         }
+    }
+}
+
+/// Where a value of a frame [`h_materialize`] pushes comes from: a word of
+/// the buffer compiled code filled, or a constant word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatSrc {
+    Buf(u32),
+    Word(u64),
+}
+
+/// An inlined frame of a [`MatDesc`].
+#[derive(Debug)]
+pub(crate) struct MatFrame {
+    /// The call site pushing it (as for [`h_push_virtual`]).
+    pub(crate) site: i64,
+    /// A construct frame's receiver.
+    pub(crate) construct: Option<MatSrc>,
+    /// The frame's registers.
+    pub(crate) regs: Vec<MatSrc>,
+}
+
+/// The inlined frames of a frame state for [`h_materialize`] (design-
+/// jsir.md §14.26: one shared helper instead of materialization code at
+/// every exit of inlined code). Made by the lowering, kept by the backend
+/// as long as the code (compiled code embeds its address).
+#[derive(Debug)]
+pub(crate) struct MatDesc {
+    /// The compiled function's `OptSlot` (the deopt is recorded there).
+    pub(crate) slot: i64,
+    /// The innermost inlined callee's `OptSlot` (0: none).
+    pub(crate) inner_slot: i64,
+    /// Outermost first.
+    pub(crate) frames: Vec<MatFrame>,
+    /// The innermost frame's accumulator (`None`: the VM's holds it).
+    pub(crate) acc: Option<MatSrc>,
+    /// Where the innermost frame continues (an exit).
+    pub(crate) resume_pc: u32,
+}
+
+/// Materialization descriptors (boxed: compiled code embeds their
+/// addresses, which must not move when the vector grows).
+#[allow(clippy::vec_box)]
+pub(crate) type MatDescs = Vec<Box<MatDesc>>;
+
+thread_local! {
+    /// The descriptors the lowering made on this thread since the last
+    /// [`take_mat_descs`] (the backend keeps them with the code).
+    static MAT_DESCS: std::cell::RefCell<MatDescs> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keeps `d` until [`take_mat_descs`]; returns its address.
+pub(crate) fn add_mat_desc(d: MatDesc) -> i64 {
+    let b = Box::new(d);
+    let a = std::ptr::from_ref::<MatDesc>(&b) as i64;
+    MAT_DESCS.with(|m| m.borrow_mut().push(b));
+    a
+}
+
+/// The descriptors made on this thread since the last call.
+pub(crate) fn take_mat_descs() -> MatDescs {
+    MAT_DESCS.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+/// Mode bit of [`h_materialize`]: finish the innermost frame (an exit).
+pub(crate) const MAT_FINISH: u64 = 1 << 32;
+
+/// Materializes the inlined frames of descriptor `desc` (the compiled
+/// function's own values are already written): pushes each frame as
+/// [`h_push_virtual`] does (the first records `reason`), writes its
+/// registers from the descriptor's constants and the words of `buf`, then
+/// the innermost accumulator. With [`MAT_FINISH`] in `mode`, finishes the
+/// innermost frame from its resume pc as [`h_finish`] does (an exit of
+/// inlined code) and returns the exit code (`EXIT_FRAMES` instead of a pc
+/// for two or more levels); else returns 0 (the frames stay pushed, for
+/// [`h_exec_inlined`]) or a negative exit code.
+extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64, mode: u64) -> i64 {
+    // SAFETY: only called by JSIR code, with its context block, a
+    // descriptor the backend keeps as long as the code and a buffer of its
+    // machine frame holding the words the descriptor names.
+    unsafe {
+        let d = &*desc;
+        let reason = mode as u32;
+        let src = |s: MatSrc| match s {
+            MatSrc::Buf(k) => *buf.add(k as usize),
+            MatSrc::Word(w) => w,
+        };
+        let mut depth = 0;
+        for (k, f) in d.frames.iter().enumerate() {
+            let (r, c) = if k == 0 { (reason, d.inner_slot) } else { (FORCED_EXIT, 0) };
+            let this = f.construct.map(src);
+            let tp = this
+                .as_ref()
+                .map_or(std::ptr::null(), |w| std::ptr::from_ref(w).cast::<RawValue>());
+            let n = h_push_virtual(
+                ctx,
+                f.site as *const CallSite,
+                d.slot as *const OptSlot,
+                r,
+                c as *const OptSlot,
+                tp,
+            );
+            if n < 0 {
+                return n;
+            }
+            depth = n;
+            let regs = (*ctx).regs.cast::<u64>();
+            for (i, &s) in f.regs.iter().enumerate() {
+                regs.add(i).write(src(s));
+            }
+        }
+        if let Some(a) = d.acc {
+            (*ctx).acc.cast::<u64>().write(src(a));
+        }
+        if mode & MAT_FINISH == 0 {
+            return 0;
+        }
+        let site = d.frames.last().map_or(0, |f| f.site);
+        let r = h_finish(ctx, site as *const CallSite, depth as u64, i64::from(d.resume_pc));
+        if d.frames.len() > 1 && r >= 0 { EXIT_FRAMES } else { r }
     }
 }
 

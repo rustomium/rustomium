@@ -53,6 +53,9 @@ struct Lower<'g, 'a, 'b> {
     roots: Option<HashMap<ValueId, Vec<ValueId>>>,
     /// The address of the code's stable-shape dependency record (0: none).
     deps: i64,
+    /// Words of the materialization buffer (design-jsir.md §14.26): the
+    /// most any inlined frame state needs.
+    mat_words: u32,
 }
 
 /// Lowers `g` (built from `code`) into `func` (whose signature is set).
@@ -68,6 +71,8 @@ pub(crate) fn lower(
     config: TargetFrontendConfig,
 ) {
     let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
+    // Descriptors of an earlier lowering on this thread that was not kept.
+    drop(crate::rt::take_mat_descs());
     // Above the root slots: the slots of calls out of inlined code with
     // lazy inlined frames (design-jsir.md §14.25).
     let lazy = lazy_slots(g);
@@ -109,6 +114,18 @@ pub(crate) fn lower(
         roots: super::root_check().then(|| live_after_safepoints(g)),
         depth,
         deps: data.deps as i64,
+        mat_words: g
+            .states
+            .iter()
+            .map(|st| {
+                st.inlined
+                    .iter()
+                    .map(|f| f.regs.len() + usize::from(f.construct.is_some()))
+                    .sum::<usize>()
+                    + 1
+            })
+            .max()
+            .unwrap_or(1) as u32,
     };
     lo.dispatch();
     let exit = lo.tx.exit;
@@ -1551,6 +1568,11 @@ impl Lower<'_, '_, '_> {
     /// call finished from the callee's pc (`h_finish`); the exit code is
     /// the call's.
     fn inlined_exit(&mut self, s: StateId, reason: u32) {
+        if crate::inline::mat_stub() {
+            let r = self.materialize_stub(s, reason, None, true);
+            self.tx.b.ins().return_(&[r]);
+            return;
+        }
         let st = self.g.state(s).clone();
         let (site, depth) = self.materialize(s, reason, None);
         let inner = st.inlined.last().expect("an inlined state");
@@ -1615,6 +1637,77 @@ impl Lower<'_, '_, '_> {
         last.expect("an inlined state")
     }
 
+    /// [`Lower::materialize`] through the shared helper (`rt::h_materialize`,
+    /// design-jsir.md §14.26): state `s`'s outermost values written, its
+    /// inlined frames' values not known when compiling stored into the
+    /// materialization buffer, and one call with the frames' descriptor;
+    /// `finish`: an exit (the helper finishes the innermost frame and
+    /// returns the exit code), else 0 or an exit code with the frames
+    /// pushed. `acc`: the innermost accumulator if not the state's.
+    fn materialize_stub(&mut self, s: StateId, reason: u32, acc: Option<ValueId>, finish: bool) -> V {
+        use crate::rt::{MatFrame, MatSrc};
+        let st = self.g.state(s).clone();
+        self.write_state(s);
+        let mut buf: Vec<ValueId> = Vec::new();
+        let mut src = |g: &Graph, v: ValueId| -> MatSrc {
+            if let Op::ConstWord(w) = g.inst(v).op {
+                return MatSrc::Word(w);
+            }
+            let k = match buf.iter().position(|&x| x == v) {
+                Some(k) => k,
+                None => {
+                    buf.push(v);
+                    buf.len() - 1
+                }
+            };
+            MatSrc::Buf(k as u32)
+        };
+        let mut frames = Vec::new();
+        for f in &st.inlined {
+            let site = f
+                .site
+                .unwrap_or_else(|| self.tx.call_site_addr(st.pc as usize));
+            frames.push(MatFrame {
+                site,
+                construct: f.construct.map(|t| src(self.g, t)),
+                regs: f.regs.iter().map(|&r| src(self.g, r)).collect(),
+            });
+        }
+        let inner = st.inlined.last().expect("an inlined state");
+        let acc = acc.or(inner.acc).map(|a| src(self.g, a));
+        let desc = crate::rt::add_mat_desc(crate::rt::MatDesc {
+            slot: self.tx.fn_slot(),
+            inner_slot: inner.callee_slot,
+            frames,
+            acc,
+            resume_pc: inner.resume_pc(),
+        });
+        let words = self.mat_words;
+        for (k, &v) in buf.iter().enumerate() {
+            let a = self.tx.mat_buf_addr(words, k as u32);
+            self.store_at(a, v);
+        }
+        let b0 = self.tx.mat_buf_addr(words, 0);
+        let mode = u64::from(reason) | if finish { crate::rt::MAT_FINISH } else { 0 };
+        self.tx.call_materialize(desc, b0, mode)
+    }
+
+    /// Stores `v` (any representation) as a raw value at address `a`.
+    fn store_at(&mut self, a: V, v: ValueId) {
+        let d = self.g.inst(v);
+        let (x, boxing) = match d.op {
+            Op::BoxInt32 => (d.args[0], Some(Boxing::Int32)),
+            Op::BoxFloat64 => (d.args[0], Some(Boxing::Float64)),
+            Op::BoxBool => (d.args[0], Some(Boxing::Bool)),
+            _ => (v, boxing(d.rep)),
+        };
+        let xv = self.val(x);
+        match boxing {
+            None => self.tx.store_word(a, xv),
+            Some(bx) => self.tx.store_boxed(a, xv, bx),
+        }
+    }
+
     /// Callee instruction `pc` of the innermost inlined frame of state `s`
     /// run by the VM (`Op::ExecInlined`): the frames materialized with the
     /// callee's accumulator `acc`, the instruction run and the frames
@@ -1622,7 +1715,18 @@ impl Lower<'_, '_, '_> {
     /// leaves the function with its exit code (the frames stay).
     fn exec_inlined(&mut self, s: StateId, pc: u32, acc: ValueId) {
         let n = self.g.state(s).inlined.len();
-        self.materialize(s, crate::rt::FORCED_EXIT, Some(acc));
+        if crate::inline::mat_stub() {
+            let r = self.materialize_stub(s, crate::rt::FORCED_EXIT, Some(acc), false);
+            let bad = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+            let out = self.tx.cold_block();
+            let cont = self.tx.b.create_block();
+            self.tx.b.ins().brif(bad, out, &[], cont, &[]);
+            self.tx.b.switch_to_block(out);
+            self.tx.b.ins().return_(&[r]);
+            self.tx.b.switch_to_block(cont);
+        } else {
+            self.materialize(s, crate::rt::FORCED_EXIT, Some(acc));
+        }
         let r = self.tx.call_exec_inlined(pc, n);
         let bad = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
         let out = self.tx.cold_block();

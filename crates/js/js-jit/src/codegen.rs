@@ -483,6 +483,8 @@ pub(crate) struct Tx<'a, 'b> {
     /// Signatures imported on first use (JSIR only): `h_push_virtual`,
     /// `h_check_root`.
     sig_push_virtual: Option<SigRef>,
+    /// The materialization buffer of JSIR code (`Tx::mat_buf_addr`).
+    mat_buf: Option<cranelift_codegen::ir::StackSlot>,
     sig_check_root: Option<SigRef>,
 }
 
@@ -999,6 +1001,7 @@ impl<'a, 'b> Tx<'a, 'b> {
             drv: Driver::Pc,
         scratch: None,
         sig_push_virtual: None,
+        mat_buf: None,
         sig_check_root: None,
         };
         (tx, entry_pc)
@@ -3102,6 +3105,44 @@ impl Tx<'_, '_> {
         let ctx = self.ctx();
         self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r, c, t])
             .expect("push_virtual returns a value")
+    }
+
+    /// The address of the compiled function's `rt::OptSlot`.
+    pub(crate) fn fn_slot(&self) -> i64 {
+        self.slot
+    }
+
+    /// `h_materialize` of descriptor `desc` (an `rt::MatDesc`) with the
+    /// words at `buf` and `mode` (the deopt reason, `rt::MAT_FINISH`): 0 or
+    /// an exit code (design-jsir.md §14.26).
+    pub(crate) fn call_materialize(&mut self, desc: i64, buf: V, mode: u64) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, PTR, PTR, types::I64], Some(types::I64)));
+        let d = self.b.ins().iconst(PTR, desc);
+        let m = self.b.ins().iconst(types::I64, mode as i64);
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.materialize, &[ctx, d, buf, m])
+            .expect("materialize returns a value")
+    }
+
+    /// The address of word `k` of the materialization buffer of `words`
+    /// words (a stack slot of the machine frame, made on first use).
+    pub(crate) fn mat_buf_addr(&mut self, words: u32, k: u32) -> V {
+        let ss = match self.mat_buf {
+            Some(s) => s,
+            None => {
+                let s = self.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                    cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                    words.max(1) * 8,
+                    3,
+                ));
+                self.mat_buf = Some(s);
+                s
+            }
+        };
+        self.b.ins().stack_addr(PTR, ss, (k * 8) as i32)
     }
 
     /// `h_exec_inlined` of instruction `pc` of the innermost of `levels`

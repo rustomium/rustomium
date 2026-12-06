@@ -130,6 +130,9 @@ pub(crate) struct Done {
     pub(crate) clif: usize,
     /// What became of JSIR, for a JSIR job.
     pub(crate) jsir: Option<JsirOutcome>,
+    /// The materialization descriptors the code embeds (design-jsir.md
+    /// §14.26): kept with the code.
+    pub(crate) mats: crate::rt::MatDescs,
 }
 
 /// The pending jobs: baseline compilations go before optimized ones (an
@@ -227,8 +230,10 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
         let mut clif = 0;
         let mut jsir = None;
         let mut translate = std::time::Duration::ZERO;
+        let mut mats = Vec::new();
         let code = catch_unwind(AssertUnwindSafe(|| {
             let (func, j) = job.translate(&mut fctx);
+            mats = crate::rt::take_mat_descs();
             translate = start.elapsed();
             jsir = j;
             ctx.func = func?;
@@ -265,6 +270,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
             time: start.elapsed(),
             translate,
             clif,
+            mats,
         });
     }
 }

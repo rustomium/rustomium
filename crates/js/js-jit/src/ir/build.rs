@@ -191,6 +191,23 @@ struct Builder<'a> {
     /// edge built so far (all of them are forward edges); `None` before
     /// the first edge.
     clean_in: Vec<Option<Vec<bool>>>,
+    /// The last `Before` state of inlined code and where it was made (the
+    /// block and its instruction count then): a later `Before` state of
+    /// the same frames with the same registers, with no effect in between,
+    /// resumes there instead (design-jsir.md §14.26, [`exit_merge`]).
+    checkpoint: Option<(super::graph::StateId, BlockId, usize)>,
+}
+
+/// Exits of inlined code share states (`OXJS_IR_EXIT_MERGE`, design-jsir.md
+/// §14.26): a check in an inlined body whose frames and registers are those
+/// of an earlier check in the same block, with nothing but pure operations
+/// and checks between them, leaves through the earlier check's state (the
+/// interpreter runs the instructions in between again: they have no effect
+/// and see the same values), so the body has one exit per stretch of pure
+/// code rather than one per check.
+pub(crate) fn exit_merge() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_EXIT_MERGE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Builds the graph of `src` with opt1's `plan`.
@@ -299,6 +316,7 @@ pub(crate) fn build(
         inlining,
         elide: super::home_elision(),
         clean_in: vec![None; n + 1],
+        checkpoint: None,
     };
     for c in plan.inline.iter().flatten().filter(|_| inlining) {
         merge_layouts(&mut b.g, c);
@@ -1684,12 +1702,69 @@ impl Builder<'_> {
             regs: lv.caller_regs.clone(),
             inlined,
         };
-        if let Some(&id) = self.states.get(&s) {
+        if mode == Mode::Before
+            && exit_merge()
+            && let Some(id) = self.resumable(&s)
+        {
             return id;
         }
-        let id = self.g.add_state(s.clone());
-        self.states.insert(s, id);
+        let id = match self.states.get(&s) {
+            Some(&id) => id,
+            None => {
+                let id = self.g.add_state(s.clone());
+                self.states.insert(s, id);
+                id
+            }
+        };
+        if mode == Mode::Before {
+            self.checkpoint = Some((id, self.cur, self.g.block(self.cur).insts.len()));
+        }
         id
+    }
+
+    /// The checkpoint state ([`Builder::checkpoint`]) if state `s` (a
+    /// `Before` state of inlined code) may resume there instead: the same
+    /// frames, registers and caller values, the innermost frame at an
+    /// earlier pc, the same block, and no operation since then that has an
+    /// effect the interpreter could see twice (stores, calls, allocation,
+    /// anything that may throw or run JavaScript).
+    fn resumable(&self, s: &FrameState) -> Option<super::graph::StateId> {
+        let (id, blk, n0) = self.checkpoint?;
+        if blk != self.cur {
+            return None;
+        }
+        let c = self.g.state(id);
+        let (ci, si) = (c.inlined.last()?, s.inlined.last()?);
+        let same = c.pc == s.pc
+            && c.mode == Mode::Before
+            && c.regs == s.regs
+            && c.acc == s.acc
+            && c.inlined.len() == s.inlined.len()
+            && c.inlined[..c.inlined.len() - 1] == s.inlined[..s.inlined.len() - 1]
+            && ci.mode == Mode::Before
+            && ci.pc <= si.pc
+            && ci.site == si.site
+            && ci.callee_slot == si.callee_slot
+            && ci.regs == si.regs
+            && ci.construct == si.construct;
+        if !same {
+            return None;
+        }
+        let pure = self.g.block(blk).insts[n0..].iter().all(|&v| {
+            let op = self.g.inst(v).op;
+            if matches!(op, Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }) {
+                return false;
+            }
+            let e = super::effects::of(op, None);
+            e.writes & super::effects::loc::HEAP == 0
+                && e.flags
+                    & (super::effects::flag::THROW
+                        | super::effects::flag::ALLOC
+                        | super::effects::flag::SAFEPOINT
+                        | super::effects::flag::RUNS_JS)
+                    == 0
+        });
+        pure.then_some(id)
     }
 
     /// Callee instruction `p` of level `lv` run by the VM in the

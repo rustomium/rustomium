@@ -202,6 +202,9 @@ struct Inner {
     /// callee's function index and pc (shared by every compilation that
     /// inlines the callee; kept for the backend's life).
     lazy_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::LazySites>>>,
+    /// The materialization descriptors of installed JSIR code (design-
+    /// jsir.md §14.26; compiled code embeds their addresses).
+    mat_descs: rt::MatDescs,
     /// JSIR compilations: compiled, and refused with their reasons
     /// (statistics).
     jsir: JsirStats,
@@ -859,6 +862,7 @@ impl Jit {
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
                 lazy_sites: RefCell::new(std::collections::HashMap::new()),
+                mat_descs: Vec::new(),
                 jsir: JsirStats::default(),
                 phases: Phases::default(),
                 submitted: Vec::new(),
@@ -1612,6 +1616,7 @@ impl Inner {
             )
         });
         self.jsir.record(&r, &name, code.insns.len());
+        let mats = rt::take_mat_descs();
         r.ok()?;
         let clif = worker::ir_size(&func);
         self.ctx.func = func;
@@ -1652,6 +1657,7 @@ impl Inner {
             return None;
         }
         let entry = m.module.get_finalized_function(id);
+        self.mat_descs.extend(mats);
         self.opt_code.push((slot.func, entry, bytes));
         jitmap::code(self.jit_id, slot.func, tier, entry, bytes);
         slot.entries.replace(plan.code_entry.clone());
@@ -2227,6 +2233,9 @@ impl Inner {
                         .define_function_bytes(id, align, &bytes, &[])
                         .is_ok()
                 });
+                if ok {
+                    self.mat_descs.extend(done.mats);
+                }
                 match self.slots.get(i) {
                     Some(_) if ok => optimized.push((i, id, entries, len, tier, deps)),
                     Some(s) => s.state.set(rt::OPT_DISABLED),

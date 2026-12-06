@@ -722,6 +722,16 @@ pub(crate) fn lazy_call_through() -> bool {
     *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_CALL").map_or(true, |v| v.trim() != "0"))
 }
 
+/// Exits of inlined code through one shared helper (`OXJS_IR_MAT_STUB`,
+/// design-jsir.md §14.26): an exit stores the inlined frames' values into
+/// a buffer and calls `rt::h_materialize` with a descriptor of the frames
+/// (made by the lowering), instead of pushing each frame and writing each
+/// register in its own code.
+pub(crate) fn mat_stub() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_MAT_STUB").map_or(true, |v| v.trim() != "0"))
+}
+
 /// A descriptor's identity: per level the code block's address, pc,
 /// construct flag, argument count and slot.
 type VirtualKey = Vec<(usize, usize, bool, u32, u32)>;
