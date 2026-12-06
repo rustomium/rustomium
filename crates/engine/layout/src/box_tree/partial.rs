@@ -411,14 +411,23 @@ impl BoxTree {
         // The memos whose styles may have changed: from the styles'
         // journal when it reaches back to the styles of the last pass,
         // with the ones that are dirty by other means; else all of them.
-        let touched = self
-            .styles_epoch
-            .and_then(|e| styles.touched_since(e))
-            .map(|mut t| {
-                t.extend(self.watch.iter().copied());
-                t.extend(self.stale.iter().copied());
-                t
-            });
+        // (Replaced boxes are watched for the hook's sizes: not while it
+        // says they are the sizes of the last pass.)
+        let same_sizes = intrinsic
+            .and_then(IntrinsicSizes::epoch)
+            .is_some_and(|e| self.intrinsic_epoch == Some(e));
+        let touched =
+            self.styles_epoch
+                .and_then(|e| styles.touched_since(e))
+                .map(|mut t| {
+                    t.extend(
+                        self.watch.iter().copied().filter(|n| {
+                            !same_sizes || self.memo.get(n).is_some_and(|m| m.volatile)
+                        }),
+                    );
+                    t.extend(self.stale.iter().copied());
+                    t
+                });
         let scan = || {
             let mut out: Vec<NodeId> = self
                 .memo
@@ -623,6 +632,12 @@ impl BoxTree {
         self.root_element = root_element_of(dom, document);
         self.dom_version = dom.version();
         self.top_layer = !dom.top_layer().is_empty();
+    }
+
+    /// Notes the [`IntrinsicSizes::epoch`] of the hook the pass was built
+    /// with.
+    pub(crate) fn set_intrinsic_epoch(&mut self, epoch: Option<u64>) {
+        self.intrinsic_epoch = epoch;
     }
 
     /// Asks for a full build in the next pass.

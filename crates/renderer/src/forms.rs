@@ -295,6 +295,8 @@ pub(crate) struct WidgetCache {
     sizes: HashMap<NodeId, WidgetSize>,
     /// The values each widget was measured with.
     measured_with: HashMap<NodeId, std::sync::Arc<ComputedValues>>,
+    /// Bumped whenever a size changes, comes or goes.
+    version: u64,
 }
 
 impl WidgetCache {
@@ -314,6 +316,7 @@ impl WidgetCache {
         let dirty = self.dirty(dom, document, styles, generation);
         match dirty {
             None => {
+                self.version += 1;
                 self.sizes.clear();
                 self.measured_with.clear();
                 if dom.contains(document) {
@@ -330,11 +333,15 @@ impl WidgetCache {
                 for n in dirty {
                     match measure_widget(dom, n, styles, fonts) {
                         Some((size, values)) => {
-                            self.sizes.insert(n, size);
+                            if self.sizes.insert(n, size) != Some(size) {
+                                self.version += 1;
+                            }
                             self.measured_with.insert(n, values);
                         }
                         None => {
-                            self.sizes.remove(&n);
+                            if self.sizes.remove(&n).is_some() {
+                                self.version += 1;
+                            }
                             self.measured_with.remove(&n);
                         }
                     }
@@ -350,6 +357,11 @@ impl WidgetCache {
     /// The sizes of the last [`WidgetCache::update`].
     pub(crate) fn sizes(&self) -> &HashMap<NodeId, WidgetSize> {
         &self.sizes
+    }
+
+    /// Bumped whenever a size changes, comes or goes.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
     }
 
     /// The elements to measure again (`None`: all of them).
@@ -436,7 +448,9 @@ impl WidgetCache {
         let (keep, gone): (Vec<NodeId>, Vec<NodeId>) =
             out.into_iter().partition(|&n| in_document(n));
         for n in gone {
-            self.sizes.remove(&n);
+            if self.sizes.remove(&n).is_some() {
+                self.version += 1;
+            }
             self.measured_with.remove(&n);
         }
         Some(keep)
@@ -451,9 +465,15 @@ pub(crate) struct LayoutHooks<'a> {
     pub(crate) dom: &'a Dom,
     /// The frame elements showing a document (frame, document).
     pub(crate) frames: &'a [(NodeId, NodeId)],
+    /// See [`IntrinsicSizes::epoch`].
+    pub(crate) epoch: Option<u64>,
 }
 
 impl IntrinsicSizes for LayoutHooks<'_> {
+    fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
     fn natural_dimensions(&self, node: NodeId) -> Option<rustomium_layout::NaturalDimensions> {
         // A `<video>` (HTML §4.8.8): the poster frame's size while it
         // shows the poster (the engine's image for it), else the video's,
@@ -483,6 +503,21 @@ impl IntrinsicSizes for LayoutHooks<'_> {
     fn embeds_document(&self, node: NodeId) -> bool {
         self.frames.iter().any(|&(f, _)| f == node)
     }
+}
+
+/// The [`IntrinsicSizes::epoch`] of the layout hooks: image sizes change
+/// only with the engine's layout generation (`Engine::invalidate_layout`),
+/// widget sizes with the cache's version, videos' with their control
+/// state (a logged DOM change of the element).
+pub(crate) fn hooks_epoch(
+    layout_generation: u64,
+    widgets_version: u64,
+    frames: &[(NodeId, NodeId)],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (layout_generation, widgets_version, frames).hash(&mut h);
+    h.finish()
 }
 
 // ------------------------------------------------------------ videos

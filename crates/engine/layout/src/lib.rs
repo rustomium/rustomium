@@ -222,6 +222,7 @@ pub fn layout_incremental(
         incremental::update_tree(tree, root);
         let full = matches!(plan, box_tree::Plan::Full(_));
         tree.finish_pass(dom, document, full);
+        tree.set_intrinsic_epoch(hook.and_then(IntrinsicSizes::epoch));
         let dirty = match plan {
             box_tree::Plan::Partial(d) => Some(d),
             _ => None,

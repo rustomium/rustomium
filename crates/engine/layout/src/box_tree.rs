@@ -169,6 +169,15 @@ pub trait IntrinsicSizes {
     fn embeds_document(&self, _node: NodeId) -> bool {
         false
     }
+
+    /// An identity of every answer above: while it stays the same (and
+    /// the DOM gives no reason), a replaced box keeps its sizes, and an
+    /// incremental pass does not ask for them again. The embedder must
+    /// give a new one whenever any answer for any node may differ. `None`
+    /// (the default): always ask.
+    fn epoch(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A text decoration that applies to text in a box (propagated from the
@@ -396,6 +405,8 @@ pub struct BoxTree {
     styles_epoch: Option<u64>,
     watch: rustomium_dom::NodeSet,
     stale: rustomium_dom::NodeSet,
+    /// The [`IntrinsicSizes::epoch`] of the hook of the last pass.
+    intrinsic_epoch: Option<u64>,
 }
 
 impl BoxTree {
