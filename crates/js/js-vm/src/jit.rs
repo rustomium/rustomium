@@ -208,6 +208,25 @@ impl Vm {
         })
     }
 
+    /// `Call` through `op` of the top frame from inlined code with lazy
+    /// inlined frames (design-jsir.md §14.25), when compiled code could not
+    /// push the frame from its template: the frame's virtual-frames word is
+    /// set to `virt` and the frame limit lowered by `levels` (undone by
+    /// [`Vm::jit_lazy_done`]), then [`Vm::jit_call_op`]. `None` (nothing
+    /// done) when the callee is not callable: compiled code materializes the
+    /// inlined frames and lets the VM run the call there (for its error).
+    pub fn jit_call_lazy(&mut self, op: &JitCallOp, virt: u64, levels: usize) -> Option<i64> {
+        let fi = self.frames.len() - 1;
+        let f = self.stack[self.frames[fi].regs + op.callee as usize];
+        let callable = f.as_object().is_some_and(|o| self.obj_for_kind(o).is_callable());
+        if !callable {
+            return None;
+        }
+        self.frames[fi].virt = virt;
+        self.max_frames = self.max_frames.saturating_sub(levels);
+        Some(self.jit_call_op(op))
+    }
+
     /// Clears the virtual frames of frame `fi` (compiled code returned from
     /// a call out of inlined code another way than the direct return) and
     /// gives their `levels` back to the frame limit (compiled code lowers

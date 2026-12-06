@@ -1648,13 +1648,13 @@ impl Lower<'_, '_, '_> {
         }
         let slow = self.tx.cold_block();
         let done = self.tx.b.create_block();
+        let outer = self.g.state(s).pc;
+        let virt = (i64::from(base) << 32) | i64::from(desc);
+        let levels = self.g.state(s).inlined.len() as u32;
         if let Some(o) = self.tx.obj_layout() {
-            let outer = self.g.state(s).pc;
-            let virt = (i64::from(base) << 32) | i64::from(desc);
             if crate::stats_enabled() {
                 self.tx.count_lazy_call();
             }
-            let levels = self.g.state(s).inlined.len() as u32;
             let (finish, r, depth) = self.tx.call_lazy_fast(
                 &o,
                 site,
@@ -1680,7 +1680,23 @@ impl Lower<'_, '_, '_> {
         } else {
             self.tx.b.ins().jump(slow, &[]);
         }
+        // The template did not fit: the call through the VM (the site's
+        // template refreshed), still with lazy frames; a callee that is not
+        // callable gets the frames materialized (for the VM's error).
         self.tx.b.switch_to_block(slow);
+        let r = self.tx.call_call_lazy(site, s0, argc, outer, levels, virt);
+        let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+        let not_ok = self.tx.cold_block();
+        self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);
+        self.tx.b.switch_to_block(not_ok);
+        let unhandled = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
+        let mat = self.tx.cold_block();
+        let thrown = self.tx.cold_block();
+        self.tx.b.ins().brif(unhandled, mat, &[], thrown, &[]);
+        self.tx.b.switch_to_block(thrown);
+        self.write_state(s);
+        self.tx.b.ins().return_(&[r]);
+        self.tx.b.switch_to_block(mat);
         self.exec_inlined(s, pc, args[0]);
         self.tx.b.ins().jump(done, &[]);
         self.tx.b.switch_to_block(done);

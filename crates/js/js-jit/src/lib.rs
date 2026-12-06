@@ -1721,6 +1721,9 @@ impl Inner {
             self.register_lazy(nc, call_argc(&c.src.insns[*p]), path, keep);
             path.pop();
         }
+        for a in &c.alts {
+            self.register_lazy(a, argc, path, keep);
+        }
     }
 
     /// The call through call site `site` inlined at `depth` (1: a call of
@@ -1742,14 +1745,61 @@ impl Inner {
         why: &mut InlineRefusals,
     ) -> Option<std::sync::Arc<inline::InlineCall>> {
         let site = site?;
-        if !site.is_ready() || site.captures.get() != 1 {
-            why.add(if site.is_ready() { "polymorphic" } else { "no template" });
+        if !site.is_ready() {
+            why.add("no template");
             return None;
+        }
+        if site.captures.get() != 1 {
+            return self.inline_poly(site, o, vm, depth, chain, budget, keep, why);
         }
         let callee = site.callee.borrow().clone()?;
         let func = site.func.get() as usize;
         let code_word = site.template_word(o.f.frame_code / 8);
         self.inline_code(callee, func, code_word, 0, o, vm, depth, chain, budget, keep, why)
+    }
+
+    /// A polymorphic call site's callees inlined at `depth` (design-jsir.md
+    /// §5.3, [`inline::poly`]): those of its recorded targets that qualify
+    /// (at most [`inline::INLINE_POLY_MAX_INSNS`] instructions each), the
+    /// most frequent first, the others as its `alts`; see
+    /// [`Inner::inline_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn inline_poly(
+        &self,
+        site: &rt::CallSite,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        let mut targets = site.targets.borrow().clone();
+        if !(inline::stage_c() && inline::poly()) || site.poly_overflow.get() || targets.len() < 2 {
+            why.add("polymorphic");
+            return None;
+        }
+        targets.sort_by_key(|t| std::cmp::Reverse(t.count));
+        let mut arms = Vec::new();
+        for t in targets {
+            if t.code.insns.len() > inline::INLINE_POLY_MAX_INSNS {
+                why.add("polymorphic: size");
+                continue;
+            }
+            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why) {
+                arms.push(c);
+            }
+        }
+        let mut arms = arms.into_iter();
+        let first = arms.next()?;
+        // A tree just made: its only reference.
+        let mut first = std::sync::Arc::try_unwrap(first).ok()?;
+        first.alts = arms.collect();
+        if stats_enabled() {
+            why.add(if first.alts.is_empty() { "polymorphic: one arm inlined" } else { "polymorphic: arms inlined" });
+        }
+        Some(std::sync::Arc::new(first))
     }
 
     /// The `New` at `pc` of `code` (function index `func`) run inline at
@@ -1891,9 +1941,14 @@ impl Inner {
                 let Some(s) = s else {
                     continue;
                 };
-                if deeper && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
+                let inlined = if deeper && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
                     nested.push((p, std::ptr::from_ref(s) as i64, nc));
-                } else if inline::lazy_frames() && s.is_ready() && s.captures.get() == 1 {
+                    true
+                } else {
+                    false
+                };
+                // An inlined call's guard failing also calls with lazy frames.
+                if inline::lazy_frames() && s.is_ready() && (inlined || s.captures.get() == 1) {
                     // Not inlined: called with lazy inlined frames, from
                     // the site's frame template (design-jsir.md §14.25).
                     lazy.push(inline::LazyCall {
@@ -1923,6 +1978,7 @@ impl Inner {
             nested,
             lazy,
             code_addr: Rc::as_ptr(&callee) as usize,
+            alts: Vec::new(),
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");

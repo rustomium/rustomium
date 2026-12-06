@@ -96,6 +96,9 @@ fn merge_layouts(g: &mut Graph, c: &crate::inline::InlineCall) {
     for n in &c.nested {
         merge_layouts(g, &n.2);
     }
+    for a in &c.alts {
+        merge_layouts(g, a);
+    }
 }
 
 /// A slot's value in the builder's environment.
@@ -1570,27 +1573,38 @@ impl Builder<'_> {
                 self.store(Slot::Reg(r), b);
             }
         }
-        let ok = self.push(
-            Op::InlineGuard {
-                callee,
-                this: this.unwrap_or(callee),
-                code_word: c.code_word,
-                this_object: c.this_object,
-            },
-            Vec::new(),
-            Rep::Bool,
-            Type::BOOL,
-        );
-        let body = self.g.add_block(BlockKind::Normal, pcu);
+        // One guard per callee of the site (several for a polymorphic one,
+        // design-jsir.md §5.3), the call as a call when none holds.
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(c).chain(c.alts.iter().map(|a| &**a)).collect();
+        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
         let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
         let edge = |to, args| Edge { to, args };
-        self.terminate(Term::Branch {
-            cond: ok,
-            then: edge(body, Vec::new()),
-            else_: edge(generic, Vec::new()),
-        });
+        for (i, arm) in arms.iter().enumerate() {
+            if i > 0 {
+                self.cur = tests[i - 1];
+                self.done = false;
+            }
+            let ok = self.push(
+                Op::InlineGuard {
+                    callee,
+                    this: this.unwrap_or(callee),
+                    code_word: arm.code_word,
+                    this_object: arm.this_object,
+                },
+                Vec::new(),
+                Rep::Bool,
+                Type::BOOL,
+            );
+            let else_ = tests.get(i).copied().unwrap_or(generic);
+            self.terminate(Term::Branch {
+                cond: ok,
+                then: edge(bodies[i], Vec::new()),
+                else_: edge(else_, Vec::new()),
+            });
+        }
         let env = self.env.clone();
         // The call, as a call.
         self.cur = generic;
@@ -1598,37 +1612,40 @@ impl Builder<'_> {
         self.bridge_insn(pc);
         let w = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
         self.terminate(Term::Jump(edge(cont, vec![w])));
-        // The callee's body.
-        self.env = env.clone();
-        self.cur = body;
-        self.done = false;
-        let callee_v = self.tagged_reg(callee);
-        let args_v: Vec<ValueId> = (args..args + argc).map(|r| self.slot_word(r)).collect();
-        let this_v = match this {
-            Some(t) => self.slot_word(t),
-            // `new`: the receiver, or the `New`'s bridge.
-            None => self.new_receiver(callee_v, generic, pcu),
-        };
-        // The caller's part of every state in the body: its registers not
-        // in their slots (the unboxed ones; tagged ones were flushed).
-        let caller_regs: Vec<(u32, ValueId)> = self
-            .plan
-            .exit_regs(pc)
-            .into_iter()
-            .map(|r| (r, self.reg_value(r)))
-            .collect();
-        let lv = Level {
-            c,
-            call: pc,
-            caller_regs,
-            parents: Vec::new(),
-            site: (c.new_site != 0).then_some(c.new_site),
-            chain: vec![(callee_v, args_v.clone())],
-            callee_v,
-            this_v,
-            args_v,
-        };
-        self.inline_body(&lv, cont)?;
+        for (i, &arm) in arms.iter().enumerate() {
+            // The callee's body.
+            self.env = env.clone();
+            self.cur = bodies[i];
+            self.done = false;
+            let callee_v = self.tagged_reg(callee);
+            let args_v: Vec<ValueId> = (args..args + argc).map(|r| self.slot_word(r)).collect();
+            let this_v = match this {
+                Some(t) => self.slot_word(t),
+                // `new`: the receiver, or the `New`'s bridge.
+                None => self.new_receiver(callee_v, generic, pcu),
+            };
+            // The caller's part of every state in the body: its registers
+            // not in their slots (the unboxed ones; tagged ones were
+            // flushed).
+            let caller_regs: Vec<(u32, ValueId)> = self
+                .plan
+                .exit_regs(pc)
+                .into_iter()
+                .map(|r| (r, self.reg_value(r)))
+                .collect();
+            let lv = Level {
+                c: arm,
+                call: pc,
+                caller_regs,
+                parents: Vec::new(),
+                site: (arm.new_site != 0).then_some(arm.new_site),
+                chain: vec![(callee_v, args_v.clone())],
+                callee_v,
+                this_v,
+                args_v,
+            };
+            self.inline_body(&lv, cont)?;
+        }
         // After the call.
         self.cur = cont;
         self.done = false;
@@ -1857,35 +1874,44 @@ impl Builder<'_> {
         };
         let pcu = lv.call as u32;
         let callee_w = regs[callee as usize];
-        let ok = self.push(
-            Op::InlineGuardV {
-                code_word: nc.code_word,
-                this_object: nc.this_object,
-            },
-            vec![callee_w, this.map_or(callee_w, |t| regs[t as usize])],
-            Rep::Bool,
-            Type::BOOL,
-        );
-        let body = self.g.add_block(BlockKind::Normal, pcu);
+        let this_w = this.map_or(callee_w, |t| regs[t as usize]);
+        // One guard per callee (several for a polymorphic site), the call
+        // with lazy frames (or by the VM) when none holds.
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc).chain(nc.alts.iter().map(|a| &**a)).collect();
+        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
         let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
         let edge = |to, args| Edge { to, args };
-        self.terminate(Term::Branch {
-            cond: ok,
-            then: edge(body, Vec::new()),
-            else_: edge(generic, Vec::new()),
-        });
+        for (i, arm) in arms.iter().enumerate() {
+            if i > 0 {
+                self.cur = tests[i - 1];
+                self.done = false;
+            }
+            let ok = self.push(
+                Op::InlineGuardV {
+                    code_word: arm.code_word,
+                    this_object: arm.this_object,
+                },
+                vec![callee_w, this_w],
+                Rep::Bool,
+                Type::BOOL,
+            );
+            let else_ = tests.get(i).copied().unwrap_or(generic);
+            self.terminate(Term::Branch {
+                cond: ok,
+                then: edge(bodies[i], Vec::new()),
+                else_: edge(else_, Vec::new()),
+            });
+        }
         self.cur = generic;
         self.done = false;
-        let r = self.inl_exec(lv, p, regs, acc);
-        self.terminate(Term::Jump(edge(cont, vec![r])));
-        self.cur = body;
-        self.done = false;
-        let this_v = match this {
-            Some(t) => regs[t as usize],
-            None => self.new_receiver(callee_w, generic, pcu),
+        let r = match lv.c.lazy_at(p) {
+            Some(lz) if this.is_some() => self.inl_lazy(lv, p, regs, acc, lz),
+            _ => self.inl_exec(lv, p, regs, acc),
         };
+        self.terminate(Term::Jump(edge(cont, vec![r])));
         let mut parents = lv.parents.clone();
         parents.push(InlinedFrame {
             site: lv.site,
@@ -1896,22 +1922,31 @@ impl Builder<'_> {
             regs: regs.to_vec(),
             construct: lv.receiver(),
         });
-        let child = Level {
-            c: nc,
-            call: lv.call,
-            caller_regs: lv.caller_regs.clone(),
-            parents,
-            site: Some(site),
-            callee_v: callee_w,
-            this_v,
-            args_v: (args..args + argc).map(|r| regs[r as usize]).collect(),
-            chain: {
-                let mut ch = lv.chain.clone();
-                ch.push((callee_w, (args..args + argc).map(|r| regs[r as usize]).collect()));
-                ch
-            },
-        };
-        self.inline_body(&child, cont)?;
+        let args_v: Vec<ValueId> = (args..args + argc).map(|r| regs[r as usize]).collect();
+        for (i, &arm) in arms.iter().enumerate() {
+            self.cur = bodies[i];
+            self.done = false;
+            let this_v = match this {
+                Some(t) => regs[t as usize],
+                None => self.new_receiver(callee_w, generic, pcu),
+            };
+            let child = Level {
+                c: arm,
+                call: lv.call,
+                caller_regs: lv.caller_regs.clone(),
+                parents: parents.clone(),
+                site: Some(site),
+                callee_v: callee_w,
+                this_v,
+                args_v: args_v.clone(),
+                chain: {
+                    let mut ch = lv.chain.clone();
+                    ch.push((callee_w, args_v.clone()));
+                    ch
+                },
+            };
+            self.inline_body(&child, cont)?;
+        }
         self.cur = cont;
         self.done = false;
         Ok(result)

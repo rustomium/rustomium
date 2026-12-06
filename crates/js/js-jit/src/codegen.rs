@@ -3114,6 +3114,33 @@ impl Tx<'_, '_> {
         self.b.ins().store(mem(), c, at, 0);
     }
 
+    /// `h_call_lazy` of a call out of inlined code through call site
+    /// `site` (callee register `callee`, `argc` arguments, the compiled
+    /// function's call at `pc`, `levels` virtual frames with word `virt`):
+    /// 0, `rt::LAZY_UNHANDLED`, or an exit code.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_call_lazy(&mut self, site: i64, callee: u32, argc: u32, pc: u32, levels: u32, virt: i64) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, PTR, types::I64, types::I64, types::I64],
+            Some(types::I64),
+        ));
+        let s = self.b.ins().iconst(PTR, site);
+        let regs = self
+            .b
+            .ins()
+            .iconst(types::I64, (i64::from(argc) << 32) | i64::from(callee));
+        let pl = self
+            .b
+            .ins()
+            .iconst(types::I64, (i64::from(levels) << 32) | i64::from(pc));
+        let w = self.b.ins().iconst(types::I64, virt);
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.call_lazy, &[ctx, s, regs, pl, w])
+            .expect("call_lazy returns a value")
+    }
+
     /// `h_finish_lazy` of a call out of inlined code (exit code `r`, frame
     /// count `depth`, the compiled function's call at `pc`): 0, or an exit
     /// code.

@@ -379,3 +379,26 @@ fn callee_of_inlined_code_deopts() {
     );
     assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
 }
+
+#[test]
+fn polymorphic_call_sites_dispatch_with_a_fallback() {
+    // `area` sees three receiver classes (three callees inlined behind
+    // their guards, at the top and inside an inlined callee); later a
+    // fourth class and a redefined method take the fallback (a call), and
+    // one arm deopts on a string.
+    let (r, inlined, _) = inl_default(
+        "function Sq(s) { this.s = s; } Sq.prototype.area = function () { return this.s * this.s; }; \
+         function Ci(r) { this.r = r; } Ci.prototype.area = function () { return 3 * this.r * this.r; }; \
+         function Re(w, h) { this.w = w; this.h = h; } Re.prototype.area = function () { return this.w * this.h; }; \
+         function Tr(b) { this.b = b; } Tr.prototype.area = function () { return this.b / 2; }; \
+         function one(x) { return x.area() + 1; } \
+         function run(xs) { var s = 0; for (var i = 0; i < xs.length; i++) s += xs[i].area() + one(xs[i]); return s; } \
+         var xs = [new Sq(2), new Ci(1), new Re(2, 3), new Sq(3)]; var r = []; \
+         for (var k = 0; k < 200; k++) r.push(run(xs)); \
+         r.push(run([new Tr(4), new Sq(1)])); \
+         Ci.prototype.area = function () { return -1; }; r.push(run(xs)); \
+         r.push(run([new Sq('a'), new Re(1, 1)])); \
+         for (var k = 0; k < 20; k++) r.push(run(xs)); r.slice(198).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}

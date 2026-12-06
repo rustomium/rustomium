@@ -168,6 +168,8 @@ pub(crate) struct Helpers {
     pub(crate) exec_inlined: i64,
     /// [`h_finish_lazy`]: `(ctx, depth, exit code, pc, levels) -> 0 or exit code`.
     pub(crate) finish_lazy: i64,
+    /// [`h_call_lazy`]: `(ctx, site, regs, pc and levels, virt) -> 0 or exit code`.
+    pub(crate) call_lazy: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
@@ -237,6 +239,7 @@ impl Helpers {
             push_virtual: h_push_virtual as *const () as i64,
             exec_inlined: h_exec_inlined as *const () as i64,
             finish_lazy: h_finish_lazy as *const () as i64,
+            call_lazy: h_call_lazy as *const () as i64,
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
@@ -483,6 +486,26 @@ pub(crate) struct CallSite {
     /// monomorphic sites).
     pub(crate) callee: std::cell::RefCell<Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>>>,
     pub(crate) captures: std::cell::Cell<u32>,
+    /// The callees captured (up to [`POLY_TARGETS`], in order of first
+    /// capture) with their code words, function indexes and capture
+    /// counts, for polymorphic inlining (design-jsir.md §4.4, §14.25);
+    /// `poly_overflow` once another one was captured.
+    pub(crate) targets: std::cell::RefCell<Vec<CallTarget>>,
+    pub(crate) poly_overflow: std::cell::Cell<bool>,
+}
+
+/// Callees a call site records for polymorphic inlining.
+pub(crate) const POLY_TARGETS: usize = 4;
+
+/// A callee a call site captured a template for ([`CallSite::targets`]).
+#[derive(Debug, Clone)]
+pub(crate) struct CallTarget {
+    pub(crate) code: std::rc::Rc<oxide_js_bytecode::code::CodeBlock>,
+    /// What the callee function's `fn_code` holds.
+    pub(crate) code_word: u64,
+    /// The backend's function index of its code.
+    pub(crate) func: u32,
+    pub(crate) count: u32,
 }
 
 /// Field offsets of [`CallSite`] for the code generator.
@@ -516,6 +539,8 @@ impl CallSite {
             template: std::array::from_fn(|_| std::cell::Cell::new(0)),
             callee: std::cell::RefCell::new(None),
             captures: std::cell::Cell::new(0),
+            targets: std::cell::RefCell::new(Vec::new()),
+            poly_overflow: std::cell::Cell::new(false),
         }
     }
 
@@ -560,10 +585,32 @@ impl CallSite {
                 (&*self.callee.borrow(), &code),
                 (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a, b)
             );
+            if let Some(c) = &code {
+                self.note_target(c, self.template_word(f.frame_code / 8), self.func.get());
+            }
             if !same {
                 self.captures.set(self.captures.get().saturating_add(1));
                 *self.callee.borrow_mut() = code;
             }
+        }
+    }
+
+    /// Counts a capture of callee `code` ([`CallSite::targets`]).
+    fn note_target(&self, code: &std::rc::Rc<oxide_js_bytecode::code::CodeBlock>, code_word: u64, func: u32) {
+        let mut t = self.targets.borrow_mut();
+        if let Some(e) = t.iter_mut().find(|e| std::rc::Rc::ptr_eq(&e.code, code)) {
+            e.count = e.count.saturating_add(1);
+            e.code_word = code_word;
+            e.func = func;
+        } else if t.len() < POLY_TARGETS {
+            t.push(CallTarget {
+                code: code.clone(),
+                code_word,
+                func,
+                count: 1,
+            });
+        } else {
+            self.poly_overflow.set(true);
         }
     }
 
@@ -759,6 +806,84 @@ extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: 
         r
     }
 }
+
+/// The exit code of [`h_call_lazy`] for a callee it did not call (not
+/// callable): compiled code materializes the frames instead.
+pub(crate) const LAZY_UNHANDLED: i64 = 1;
+
+/// A call out of inlined code with lazy frames (design-jsir.md §14.25) when
+/// compiled code could not push the frame from the template of `site` (the
+/// inlined callee's own site of the call): the callee in register `regs &
+/// 0xffff_ffff` of the compiled frame, `this` and `argc = regs >> 32`
+/// arguments after it, the compiled function's call at `pc_levels &
+/// 0xffff_ffff`, `pc_levels >> 32` virtual frames described by `virt`.
+/// Runs the call as [`h_call`] does (refreshing the site's template), to
+/// completion, then clears the virtual frames. Returns 0 (the result in the
+/// accumulator), an exception's exit code, or [`LAZY_UNHANDLED`].
+extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_levels: u64, virt: u64) -> i64 {
+    let callee = regs as u32;
+    let op = JitCallOp {
+        pc: pc_levels as u32,
+        callee,
+        this: callee + 1,
+        args: callee + 2,
+        argc: (regs >> 32) as u32,
+    };
+    let levels = (pc_levels >> 32) as usize;
+    if crate::stats_enabled() {
+        LAZY_SLOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: only called by JSIR code, with its context block and a call
+    // site the backend keeps as long as any code (one of an inlined
+    // callee's baseline code), on its thread.
+    unsafe {
+        let site = &*site;
+        // SAFETY: the context block is live; no reference into the VM is
+        // held while this short borrow exists.
+        let depth = (*(*ctx).vm).jit_depth();
+        let mut r = with_vm(ctx, |vm| vm.jit_call_lazy(&op, virt, levels).unwrap_or(i64::MIN));
+        if r == i64::MIN {
+            return LAZY_UNHANDLED;
+        }
+        if r <= ENTER_BASE {
+            let func = (ENTER_BASE - r) as u32;
+            let jit = &*(*ctx).jit;
+            let entry = if site.func.get() == func {
+                Some(site.entry.get())
+            } else {
+                if jit.entry(func).is_none() {
+                    let _ = crate::JitBackend::ready(jit, func);
+                }
+                let e = jit.entry(func);
+                if let Some(e) = e {
+                    site.func.set(func);
+                    site.entry.set(e);
+                }
+                e
+            };
+            if let (Some(e), Some(o)) = (entry, jit.layout()) {
+                site.capture(ctx, &o, e, jit.opt_entry_addr(func));
+            }
+            r = enter_callee(ctx, op.pc, entry);
+        } else if r == EXIT_FRAMES && (*(*ctx).vm).jit_depth() > depth {
+            // A callee the interpreter runs: here, nested.
+            r = with_vm(ctx, Vm::jit_run_top_nested);
+        }
+        with_vm_light(ctx, |vm| {
+            vm.jit_lazy_done(depth.saturating_sub(1), levels);
+            0
+        });
+        if r == i64::from(op.pc) + 1 {
+            return 0;
+        }
+        debug_assert!(r < 0 && r != EXIT_FRAMES, "lazy call ended with exit code {r}");
+        r
+    }
+}
+
+/// Calls out of inlined code with lazy frames that took [`h_call_lazy`]
+/// (`OXJS_JIT_STATS`).
+pub(crate) static LAZY_SLOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Calls out of inlined code with lazy frames that compiled code started on
 /// the direct path (`OXJS_JIT_STATS`; counted by code compiled with

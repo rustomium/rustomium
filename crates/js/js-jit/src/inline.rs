@@ -87,6 +87,10 @@ pub(crate) struct InlineCall {
     /// The callee's code block (its address: the snapshot finds the `Rc`
     /// among the inlined code blocks it keeps).
     pub(crate) code_addr: usize,
+    /// The other callees of a polymorphic call site (design-jsir.md §5.3,
+    /// §14.25): tried in order after this one, each behind its own guard;
+    /// the call runs as a call when none matches.
+    pub(crate) alts: Vec<std::sync::Arc<InlineCall>>,
 }
 
 /// A call out of inlined code with lazy inlined frames (design-jsir.md
@@ -122,11 +126,14 @@ impl InlineCall {
     /// Calls inlined in this tree (this one included).
     pub(crate) fn count(&self) -> usize {
         1 + self.nested.iter().map(|n| n.2.count()).sum::<usize>()
+            + self.alts.iter().map(|a| a.count()).sum::<usize>()
     }
 
     /// Bytecode instructions inlined in this tree.
     pub(crate) fn size(&self) -> usize {
-        self.src.insns.len() + self.nested.iter().map(|n| n.2.size()).sum::<usize>()
+        self.src.insns.len()
+            + self.nested.iter().map(|n| n.2.size()).sum::<usize>()
+            + self.alts.iter().map(|a| a.size()).sum::<usize>()
     }
 
     /// Instructions run by the VM ([`Rule::Generic`], calls not inlined)
@@ -143,6 +150,7 @@ impl InlineCall {
             })
             .count();
         own + self.nested.iter().map(|n| n.2.generic()).sum::<usize>()
+            + self.alts.iter().map(|a| a.generic()).sum::<usize>()
     }
 
     /// The instruction kinds [`InlineCall::generic`] counts in this tree,
@@ -164,6 +172,9 @@ impl InlineCall {
         }
         for n in &self.nested {
             n.2.generic_kinds(out);
+        }
+        for a in &self.alts {
+            a.generic_kinds(out);
         }
     }
 }
@@ -699,4 +710,26 @@ impl Virtuals {
     pub(crate) fn len(&self) -> usize {
         self.list.borrow().len()
     }
+}
+
+/// Callees of a polymorphic call site larger than this are not inlined
+/// (design-jsir.md §5.3: code growth multiplies).
+pub(crate) const INLINE_POLY_MAX_INSNS: usize = 60;
+
+/// Polymorphic inlining (`OXJS_IR_POLY`, design-jsir.md §5.3, §14.25): a
+/// call site whose templates named two to [`crate::rt::POLY_TARGETS`]
+/// callees inlines those that qualify, each behind its own guard on the
+/// function's code, the call as a call when none matches.
+pub(crate) fn poly() -> bool {
+    if let Some(on) = POLY_OVERRIDE.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_POLY").map_or(true, |v| v.trim() != "0"))
+}
+
+thread_local! {
+    /// A test's choice of [`poly`] for its thread.
+    pub(crate) static POLY_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
