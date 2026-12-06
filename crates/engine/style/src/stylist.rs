@@ -531,6 +531,9 @@ pub struct Stylist {
     compiled: HashMap<usize, CachedSheet>,
     /// The text and sheet of each `<style>` element as last collected.
     owner_sheets: HashMap<NodeId, (String, Arc<Stylesheet>)>,
+    /// The size of `owner_sheets` after its last clean-up (see
+    /// [`Stylist::document_stylesheets`]).
+    owner_sheets_floor: usize,
     /// Whether a sheet owner changed between two DOM versions (see
     /// [`sheet_owners_changed`]).
     owner_changes: Option<(u64, u64, bool)>,
@@ -1801,6 +1804,7 @@ impl Stylist {
             owner_changes: None,
             compiled: HashMap::new(),
             owner_sheets: HashMap::new(),
+            owner_sheets_floor: 0,
         }
     }
 
@@ -1862,6 +1866,7 @@ impl Stylist {
     pub fn set_style_element_sheet(&mut self, text: &str, sheet: Arc<Stylesheet>) {
         self.sheet_lists.clear();
         self.owner_sheets.clear();
+        self.owner_sheets_floor = 0;
         self.style_cache.insert(hash_str(text), sheet);
     }
 
@@ -1936,9 +1941,15 @@ impl Stylist {
             }
         };
         drop(span);
-        if self.owner_sheets.len() > 4 * list.len() + 64 {
+        // (Owners that went away, once their number doubled: the lists
+        // of shadow roots and of frames' documents (collected by their
+        // embedder's stylist too) are short, the owners of all of them
+        // many, and the walk from each owner to its root is not short.)
+        if self.owner_sheets.len() > 2 * self.owner_sheets_floor + 64 {
+            rustomium_base::stats::count("sheets.owner_cleanups");
             self.owner_sheets
                 .retain(|n, _| dom.contains(*n) && dom.is_connected(*n));
+            self.owner_sheets_floor = self.owner_sheets.len();
         }
         if self.sheet_lists.len() > 64 {
             self.sheet_lists.retain(|r, _| dom.contains(*r));
