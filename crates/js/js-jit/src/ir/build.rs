@@ -1798,7 +1798,7 @@ impl Builder<'_> {
         regs: &[ValueId],
         acc: ValueId,
         lz: &crate::inline::LazyCall,
-    ) -> ValueId {
+    ) -> Result<ValueId, Refusal> {
         let Insn::Call {
             callee,
             this,
@@ -1806,7 +1806,7 @@ impl Builder<'_> {
             argc,
         } = lv.c.src.insns[p]
         else {
-            return self.inl_exec(lv, p, regs, acc);
+            return Ok(self.inl_exec(lv, p, regs, acc));
         };
         if let (Some((f, off)), true) = (lz.call_fn, argc > 0) {
             // `f.call(x, ...)` (design-jsir.md §14.26): when the callee is
@@ -1846,18 +1846,116 @@ impl Builder<'_> {
             self.done = false;
             let mut ops = vec![acc, regs[this as usize]];
             ops.extend((args..args + argc).map(|r| regs[r as usize]));
-            let y = self.push_lazy(lv, p, regs, ops, argc - 1, lz);
+            let fwd: Vec<ValueId> = (args + 1..args + argc).map(|r| regs[r as usize]).collect();
+            let y = self.forward(lv, p, regs, ops, argc - 1, lz, regs[this as usize], regs[args as usize], fwd)?;
             self.terminate(Term::Jump(Edge {
                 to: join,
                 args: vec![y],
             }));
             self.cur = join;
             self.done = false;
-            return r;
+            return Ok(r);
         }
         let mut ops = vec![acc, regs[callee as usize], regs[this as usize]];
         ops.extend((args..args + argc).map(|r| regs[r as usize]));
-        self.push_lazy(lv, p, regs, ops, argc, lz)
+        Ok(self.push_lazy(lv, p, regs, ops, argc, lz))
+    }
+
+    /// The call of `f` with `this` and arguments `args_v` that the `apply` or
+    /// `call` at callee instruction `p` of level `lv` forwards to: the
+    /// functions the snapshot inlined for it (design-jsir.md §14.26) behind
+    /// guards on `f`, their frames pushed from these values if they are
+    /// left; else (or when no guard holds) the call with lazy frames
+    /// (`ops`, `argc` as for [`Builder::push_lazy`]). Its result.
+    #[allow(clippy::too_many_arguments)]
+    fn forward(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        ops: Vec<ValueId>,
+        argc: u32,
+        lz: &crate::inline::LazyCall,
+        f: ValueId,
+        this: ValueId,
+        args_v: Vec<ValueId>,
+    ) -> Result<ValueId, Refusal> {
+        use crate::inline::Via;
+        let Some(nc) = lv.c.nested_via(p, |v| matches!(v, Via::Apply | Via::CallFn)) else {
+            return Ok(self.push_lazy(lv, p, regs, ops, argc, lz));
+        };
+        let pcu = lv.call as u32;
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc).chain(nc.alts.iter().map(|a| &**a)).collect();
+        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let generic = self.g.add_block(BlockKind::Normal, pcu);
+        let cont = self.g.add_block(BlockKind::Normal, pcu);
+        let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
+        for (i, arm) in arms.iter().enumerate() {
+            if i > 0 {
+                self.cur = tests[i - 1];
+                self.done = false;
+            }
+            let ok = self.push(
+                Op::InlineGuardV {
+                    code_word: arm.code_word,
+                    this_object: arm.this_object,
+                },
+                vec![f, this],
+                Rep::Bool,
+                Type::BOOL,
+            );
+            let else_ = tests.get(i).copied().unwrap_or(generic);
+            self.terminate(Term::Branch {
+                cond: ok,
+                then: Edge { to: bodies[i], args: Vec::new() },
+                else_: Edge { to: else_, args: Vec::new() },
+            });
+        }
+        self.cur = generic;
+        self.done = false;
+        let r = self.push_lazy(lv, p, regs, ops, argc, lz);
+        self.terminate(Term::Jump(Edge { to: cont, args: vec![r] }));
+        let mut parents = lv.parents.clone();
+        parents.push(InlinedFrame {
+            site: lv.site,
+            callee_slot: lv.c.slot,
+            pc: p as u32,
+            mode: Mode::Before,
+            acc: None,
+            regs: regs.to_vec(),
+            construct: lv.receiver(),
+            push: lv.push.clone(),
+        });
+        for (i, &arm) in arms.iter().enumerate() {
+            self.cur = bodies[i];
+            self.done = false;
+            let child = Level {
+                c: arm,
+                call: lv.call,
+                caller_regs: lv.caller_regs.clone(),
+                parents: parents.clone(),
+                site: None,
+                callee_v: f,
+                this_v: this,
+                args_v: args_v.clone(),
+                chain: {
+                    let mut ch = lv.chain.clone();
+                    ch.push((f, args_v.clone()));
+                    ch
+                },
+                push: Some(PushValues {
+                    func: f,
+                    this,
+                    args: args_v.clone(),
+                    setter: false,
+                }),
+            };
+            self.inline_body(&child, cont)?;
+        }
+        self.cur = cont;
+        self.done = false;
+        Ok(result)
     }
 
     /// An `Op::CallLazy` call at callee instruction `p` of level `lv` with
@@ -1911,9 +2009,9 @@ impl Builder<'_> {
         regs: &[ValueId],
         acc: ValueId,
         lz: &crate::inline::LazyCall,
-    ) -> ValueId {
+    ) -> Result<ValueId, Refusal> {
         let (Insn::CallApplyArgs { callee, this, args, .. }, Some((f, off))) = (lv.c.src.insns[p], lv.c.apply_fn) else {
-            return self.inl_exec(lv, p, regs, acc);
+            return Ok(self.inl_exec(lv, p, regs, acc));
         };
         let call = lv.call as u32;
         let ok = self.push(Op::IsBuiltin { f, off }, vec![regs[callee as usize]], Rep::Bool, Type::BOOL);
@@ -1938,38 +2036,16 @@ impl Builder<'_> {
         self.terminate(Term::Jump(Edge { to: join, args: vec![x] }));
         self.cur = fast;
         self.done = false;
-        let st = self.inl_state(lv, p, Mode::After, regs, None);
         // `apply`'s `this` is the function called, its first argument the
         // call's `this`.
         let mut ops = vec![acc, regs[this as usize], regs[args as usize]];
         ops.extend(lv.args_v.iter().copied());
-        for (f, a) in &lv.chain {
-            ops.push(*f);
-            ops.extend(a.iter().copied());
-        }
-        let desc = lz.desc.load(std::sync::atomic::Ordering::Relaxed);
-        self.g.push(
-            self.cur,
-            Op::CallLazy {
-                pc: p as u32,
-                site: lz.site,
-                desc,
-                argc: lv.args_v.len() as u32,
-                kind: super::graph::LAZY_CALL,
-                name: 0,
-                ways: lz.ways,
-            },
-            ops,
-            Rep::Tagged,
-            Type::BOT,
-            Some(st),
-            call,
-        );
-        let y = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
+        let argc = lv.args_v.len() as u32;
+        let y = self.forward(lv, p, regs, ops, argc, lz, regs[this as usize], regs[args as usize], lv.args_v.clone())?;
         self.terminate(Term::Jump(Edge { to: join, args: vec![y] }));
         self.cur = join;
         self.done = false;
-        r
+        Ok(r)
     }
 
     /// The `GetNamed` / `SetNamed` at callee instruction `p` of level `lv`
@@ -2243,9 +2319,9 @@ impl Builder<'_> {
             let v = self.push_state(Op::MathCallV { op, f, off }, xs, Rep::Float64, st);
             return Ok(self.boxed(v));
         }
-        let Some((site, nc)) = lv.c.nested_at(p) else {
+        let Some((site, nc)) = lv.c.nested_at(p).filter(|n| n.1.via == crate::inline::Via::Call) else {
             if let Some(lz) = lv.c.lazy_at(p) {
-                return Ok(self.inl_lazy(lv, p, regs, acc, lz));
+                return self.inl_lazy(lv, p, regs, acc, lz);
             }
             return Ok(self.inl_exec(lv, p, regs, acc));
         };
@@ -2285,7 +2361,7 @@ impl Builder<'_> {
         self.cur = generic;
         self.done = false;
         let r = match lv.c.lazy_at(p) {
-            Some(lz) if this.is_some() => self.inl_lazy(lv, p, regs, acc, lz),
+            Some(lz) if this.is_some() => self.inl_lazy(lv, p, regs, acc, lz)?,
             _ => self.inl_exec(lv, p, regs, acc),
         };
         self.terminate(Term::Jump(edge(cont, vec![r])));
@@ -2403,7 +2479,7 @@ impl Builder<'_> {
                     acc = match c.lazy_at(p) {
                         // An accessor site: the accessor runs with lazy frames.
                         Some(lz) if matches!(s.insns[p], Insn::CallApplyArgs { .. }) => {
-                            self.inl_apply(lv, p, &regs, acc, lz)
+                            self.inl_apply(lv, p, &regs, acc, lz)?
                         }
                         Some(lz) => self.inl_accessor(lv, p, &regs, acc, lz),
                         None => self.inl_exec(lv, p, &regs, acc),

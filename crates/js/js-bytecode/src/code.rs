@@ -792,6 +792,10 @@ impl KeyedCache {
     }
 }
 
+/// The targets [`JitInfo::note_apply`] recorded at one pc: the pc, the
+/// (code key, handle bits) pairs, whether there were more.
+type ApplyTargets = (u32, Vec<(usize, u64)>, bool);
+
 /// Baseline-JIT bookkeeping of a [`CodeBlock`], owned by the VM (all
 /// fields start at 0). The VM counts calls and loop back-edges in
 /// `hotness` and records the compiled function in `state`:
@@ -812,6 +816,11 @@ pub struct JitInfo {
     /// [`JitInfo::NEW_POLY`] after two different ones (the optimizing tier
     /// inlines monomorphic `new`, docs/design-jsir.md §14.24).
     new_targets: std::cell::RefCell<Vec<(u32, u64)>>,
+    /// Per `CallApplyArgs` pc: the bytecode functions it forwarded to (a
+    /// key of each one's code and the handle bits of a function with it),
+    /// up to [`JitInfo::MAX_TARGETS`], and whether more were seen
+    /// (design-jsir.md §14.26: the optimizing tier inlines them).
+    apply_targets: std::cell::RefCell<Vec<ApplyTargets>>,
 }
 
 impl JitInfo {
@@ -869,6 +878,39 @@ impl JitInfo {
             Some(_) => {}
             None => t.push((pc as u32, bits)),
         }
+    }
+
+    /// Targets [`JitInfo::note_apply`] keeps per instruction.
+    pub const MAX_TARGETS: usize = 4;
+
+    /// Records that the `CallApplyArgs` at `pc` forwarded to a function
+    /// with handle bits `bits` whose code is identified by `key`.
+    pub fn note_apply(&self, pc: usize, key: usize, bits: u64) {
+        let mut t = self.apply_targets.borrow_mut();
+        let e = match t.iter_mut().position(|e| e.0 as usize == pc) {
+            Some(i) => &mut t[i],
+            None => {
+                t.push((pc as u32, Vec::new(), false));
+                t.last_mut().expect("just pushed")
+            }
+        };
+        if let Some(x) = e.1.iter_mut().find(|x| x.0 == key) {
+            x.1 = bits;
+        } else if e.1.len() < Self::MAX_TARGETS {
+            e.1.push((key, bits));
+        } else {
+            e.2 = true;
+        }
+    }
+
+    /// The functions the `CallApplyArgs` at `pc` forwarded to (handle
+    /// bits) and whether there were more ([`JitInfo::note_apply`]).
+    pub fn apply_targets(&self, pc: usize) -> Option<(Vec<u64>, bool)> {
+        self.apply_targets
+            .borrow()
+            .iter()
+            .find(|e| e.0 as usize == pc)
+            .map(|e| (e.1.iter().map(|x| x.1).collect(), e.2))
     }
 
     /// The constructor the `New` at `pc` called (handle bits), if it was

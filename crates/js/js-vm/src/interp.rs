@@ -1338,6 +1338,10 @@ impl Vm {
                             CodeKind::ClassConstructor | CodeKind::DerivedConstructor
                         )
                     {
+                        // The optimizing tier inlines the functions an
+                        // `apply` forwards to (design-jsir.md §14.26).
+                        let key = std::rc::Rc::as_ptr(&fd.code) as usize;
+                        self.frames[fi].code.jit.note_apply(self.frames[fi].pc.saturating_sub(1), key, t.to_bits());
                         self.push_function_frame(
                             t,
                             new_this,

@@ -310,6 +310,39 @@ impl Vm {
         })
     }
 
+    /// The function `new ctor(...)`'s receivers inherit as property `name`
+    /// (a string raw value): a data property of `ctor.prototype` or of its
+    /// prototype chain (eight levels at most) holding an object, as handle
+    /// bits. What optimized code expects `this.initialize` to be in an
+    /// inlined `Class.create` constructor (design-jsir.md §14.26; a guard
+    /// on the function's code checks it). Runs no JavaScript.
+    pub fn jit_proto_method(&self, ctor_bits: u64, name: RawValue) -> Option<u64> {
+        use crate::value::{ObjRef, PropertyKey};
+        let ctor = ObjRef::from_bits(ctor_bits);
+        if !self.is_live_object(ctor) || self.proto_pending(ctor) {
+            return None;
+        }
+        let proto = self
+            .try_obj(ctor)?
+            .props
+            .get_data(&self.shapes, &PropertyKey::from_static("prototype"))?
+            .as_object()?;
+        let Value::String(s) = self.shapes.prims.val(&name) else {
+            return None;
+        };
+        let key = PropertyKey::from_str_value(s);
+        let mut cur = Some(proto);
+        for _ in 0..8 {
+            let o = cur?;
+            let ob = self.try_obj(o)?;
+            if ob.props.contains(&self.shapes, &key) {
+                return ob.props.get_data(&self.shapes, &key)?.as_object().map(ObjRef::to_bits);
+            }
+            cur = ob.proto;
+        }
+        None
+    }
+
     /// Clears the virtual frames of frame `fi` (compiled code returned from
     /// a call out of inlined code another way than the direct return) and
     /// gives their `levels` back to the frame limit (compiled code lowers

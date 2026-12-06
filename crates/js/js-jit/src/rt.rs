@@ -568,6 +568,27 @@ impl LazySites {
         self.next.set(self.next.get().wrapping_add(1));
         &ways[i]
     }
+
+    /// The callees captured in any way (polymorphic inlining of the call
+    /// at the next compilation, design-jsir.md §14.26), counts summed;
+    /// `overflow` when a way recorded more callees than it kept.
+    pub(crate) fn targets(&self) -> (Vec<CallTarget>, bool) {
+        let mut out: Vec<CallTarget> = Vec::new();
+        let mut overflow = false;
+        for w in &self.ways {
+            overflow |= w.poly_overflow.get();
+            for t in w.targets.borrow().iter() {
+                match out.iter_mut().find(|e| std::rc::Rc::ptr_eq(&e.code, &t.code)) {
+                    Some(e) => e.count = e.count.saturating_add(t.count),
+                    None => out.push(t.clone()),
+                }
+            }
+        }
+        if out.len() > POLY_TARGETS {
+            overflow = true;
+        }
+        (out, overflow)
+    }
 }
 
 /// A callee a call site captured a template for ([`CallSite::targets`]).

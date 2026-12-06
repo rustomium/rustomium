@@ -632,6 +632,19 @@ impl Vm {
         (fd.code.is_constructor && fd.code.kind != CodeKind::DerivedConstructor).then(|| fd.code.clone())
     }
 
+    /// The code of the live bytecode function with handle bits `bits`
+    /// (recorded feedback, [`oxide_js_bytecode::code::JitInfo::note_apply`]).
+    pub fn jit_function_code(&self, bits: u64) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+        let o = crate::value::ObjRef::from_bits(bits);
+        if !self.is_live_object(o) {
+            return None;
+        }
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Function(fd) => Some(fd.code.clone()),
+            _ => None,
+        }
+    }
+
     /// The receiver `new func(...)` creates (`OrdinaryCreateFromConstructor`
     /// with `%Object.prototype%` as the default) for a constructor that
     /// optimized code runs inline. `func` is a bytecode constructor (the

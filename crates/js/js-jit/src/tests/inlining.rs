@@ -554,3 +554,35 @@ fn getter_and_setter_bodies_inlined() {
     );
     assert!(r.contains("TypeError: bad 999|"), "{r}");
 }
+
+#[test]
+fn apply_and_call_targets_inlined() {
+    // prototype.js-style constructors forward to `initialize` through
+    // `apply` (three classes: polymorphic), and constructors chain to a
+    // superclass with `call`: the targets run inline (design-jsir.md
+    // §14.26). Later an `initialize` deopts on a string, one throws (its
+    // frame is in the stack trace), one is replaced, and a fourth class
+    // and a class with another argument count come in.
+    let (r, inlined, _) = inl_default(
+        "var Class = { create: function () { return function () { this.initialize.apply(this, arguments); }; } }; \
+         var A = Class.create(); A.prototype = { initialize: function (x, y) { this.x = x * 2; this.y = y; } }; \
+         var B = Class.create(); B.prototype = { initialize: function (x, y) { if (x === 999) throw new Error('B ' + x); this.x = x + 1; this.y = y; } }; \
+         var C = Class.create(); C.prototype = { initialize: function (x) { this.x = x; this.y = arguments.length; } }; \
+         function Base(a, b) { this.a = a; this.b = b * 2; } \
+         function Sub(a, b, c) { Base.call(this, a, b); this.c = c; } \
+         function Sub2(a) { Base.call(this, a, a + 1); this.c = 0; } \
+         function mk(K, i) { return new K(i, i + 1); } \
+         function sub(K, i) { var s = new K(i, i, 1); return s.a + s.b + s.c; } \
+         function run(Ks, n) { var s = 0; for (var i = 0; i < n; i++) { var v = mk(Ks[i % Ks.length], i); s += v.x + v.y + sub(i % 2 ? Sub : Sub2, i); } return s; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run([A, B, C], 6)); \
+         r.push(String(mk(A, 'a').x)); \
+         try { mk(B, 999); } catch (e) { r.push(show(e)); } \
+         B.prototype.initialize = function (x) { this.x = -x; this.y = 0; }; r.push(run([A, B], 4)); \
+         var D = Class.create(); D.prototype = { initialize: function () { this.x = 1; this.y = 2; } }; r.push(run([D, A, C], 5)); \
+         r.push(sub(Sub, 'q')); \
+         for (var k = 0; k < 20; k++) r.push(run([A, B, C], 6)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("Error: B 999|"), "{r}");
+}

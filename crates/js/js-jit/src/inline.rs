@@ -109,6 +109,10 @@ pub(crate) enum Via {
     Getter { site: i64, depth: u8 },
     /// The setter of a `SetNamed` (as for `Getter`).
     Setter { site: i64, depth: u8 },
+    /// The function `f.apply(x, arguments)` calls (design-jsir.md §14.26).
+    Apply,
+    /// The function `f.call(x, ...)` calls.
+    CallFn,
 }
 
 /// A call out of inlined code with lazy inlined frames (design-jsir.md
@@ -137,6 +141,12 @@ impl InlineCall {
             .iter()
             .find(|n| n.0 == pc)
             .map(|n| (n.1, &*n.2))
+    }
+
+    /// The nested call at callee pc `pc` entered as `via` says (`f` decides
+    /// which entries qualify).
+    pub(crate) fn nested_via(&self, pc: usize, f: impl Fn(Via) -> bool) -> Option<&InlineCall> {
+        self.nested.iter().find(|n| n.0 == pc && f(n.2.via)).map(|n| &*n.2)
     }
 
     /// The call at callee pc `pc` run with lazy inlined frames, if any.
@@ -756,6 +766,16 @@ thread_local! {
     /// A test's choice of [`inline_accessors`] for its thread.
     pub(crate) static ACCESSOR_INLINE_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Functions called through `apply` and `call` from inlined code inlined in
+/// turn (`OXJS_IR_APPLY_INLINE`, design-jsir.md §14.26): the callees the
+/// call's frame templates recorded (`rt::LazySites`), up to four behind
+/// guards on the function, the call with lazy frames as the fallback.
+/// Needs [`lazy_ways`].
+pub(crate) fn inline_forwarded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY_INLINE").map_or(true, |v| v.trim() != "0")) && lazy_ways() > 0
 }
 
 /// Exits of inlined code through one shared helper (`OXJS_IR_MAT_STUB`,

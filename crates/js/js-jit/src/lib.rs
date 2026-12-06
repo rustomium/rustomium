@@ -202,6 +202,11 @@ struct Inner {
     /// callee's function index and pc (shared by every compilation that
     /// inlines the callee; kept for the backend's life).
     lazy_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::LazySites>>>,
+    /// The constructor (handle bits) of the `new` whose callee
+    /// `Inner::inline_code` inlines next (`Inner::inline_new` sets it, the
+    /// callee takes it): its receivers' methods are the likely targets of
+    /// `this.m.apply(this, arguments)` (design-jsir.md §14.26).
+    ctor_hint: std::cell::Cell<Option<u64>>,
     /// The materialization descriptors of installed JSIR code (design-
     /// jsir.md §14.26; compiled code embeds their addresses).
     mat_descs: rt::MatDescs,
@@ -862,6 +867,7 @@ impl Jit {
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
                 lazy_sites: RefCell::new(std::collections::HashMap::new()),
+                ctor_hint: std::cell::Cell::new(None),
                 mat_descs: Vec::new(),
                 jsir: JsirStats::default(),
                 phases: Phases::default(),
@@ -1830,6 +1836,8 @@ impl Inner {
                 inline::Via::Call => call_argc(&c.src.insns[*p]),
                 inline::Via::Getter { .. } => 0,
                 inline::Via::Setter { .. } => 1,
+                inline::Via::Apply => argc,
+                inline::Via::CallFn => call_argc(&c.src.insns[*p]).saturating_sub(1),
             };
             self.register_lazy(nc, n, path, keep);
             path.pop();
@@ -1971,7 +1979,154 @@ impl Inner {
             });
             std::ptr::from_ref::<rt::CallSite>(s) as i64
         };
+        self.ctor_hint.set(Some(bits));
         self.inline_code(ctor, state as u32 as usize, code_word, site, o, vm, depth, chain, budget, keep, why, inline::Via::Call)
+    }
+
+    /// The functions the call out of inlined code at pc `pc` of function
+    /// `func` forwarded to through `apply` or `call` (design-jsir.md
+    /// §14.26): those its frame templates recorded (`rt::LazySites`), those
+    /// the inlined callee's own call site `site` captured (`call`) and
+    /// those the interpreter recorded (`apply`: handle bits), merged by
+    /// code; and whether there were more than [`rt::POLY_TARGETS`].
+    fn forward_targets(
+        &self,
+        func: usize,
+        pc: usize,
+        site: Option<&rt::CallSite>,
+        recorded: Option<(Vec<u64>, bool)>,
+        vm: &Vm,
+    ) -> (Vec<rt::CallTarget>, bool) {
+        use oxide_js_bytecode::code::JitInfo;
+        let (mut out, mut overflow) = self
+            .lazy_sites
+            .borrow()
+            .get(&(func as u32, pc as u32))
+            .map_or((Vec::new(), false), |g| g.targets());
+        let mut add = |t: rt::CallTarget| match out.iter_mut().find(|e| Rc::ptr_eq(&e.code, &t.code)) {
+            Some(e) => e.count = e.count.saturating_add(t.count),
+            None => out.push(t),
+        };
+        if let Some(s) = site {
+            overflow |= s.poly_overflow.get();
+            for t in s.targets.borrow().iter() {
+                add(t.clone());
+            }
+        }
+        if let Some((bits, more)) = recorded {
+            overflow |= more;
+            for b in bits {
+                let Some(code) = vm.jit_function_code(b) else {
+                    continue;
+                };
+                let state = code.jit.state.get();
+                if state == 0 || state == JitInfo::FAILED || (state >> 32) as u32 != self.jit_id {
+                    continue;
+                }
+                let code_word = rt::code_word(&code);
+                add(rt::CallTarget {
+                    code,
+                    code_word,
+                    func: state as u32,
+                    count: 1,
+                });
+            }
+        }
+        overflow |= out.len() > rt::POLY_TARGETS;
+        (out, overflow)
+    }
+
+    /// The function register `f` holds at the `CallApplyArgs` at pc `pc` of
+    /// `code` (function `func`) when it was loaded as `this.<name>` just
+    /// before (`LdaThisArg`, `Star`, `GetNamed`, `Star`) and the code runs
+    /// for `new ctor(...)` (`ctor`: handle bits): `ctor.prototype`'s `name`
+    /// (design-jsir.md §14.26), as a call target.
+    fn method_of_receivers(&self, code: &CodeBlock, func: usize, pc: usize, f: u32, ctor: u64, vm: &Vm) -> Option<rt::CallTarget> {
+        use oxide_js_bytecode::code::{Insn, JitInfo};
+        // The last write of `f` before `pc`: `GetNamed { obj, name }; Star f`.
+        let w = (0..pc).rev().find(|&q| {
+            let mut wr = Vec::new();
+            opt::writes(&code.insns[q], &mut wr);
+            wr.contains(&f)
+        })?;
+        if code.insns[w] != Insn::Star(f) || w == 0 {
+            return None;
+        }
+        let Insn::GetNamed { obj, name, .. } = code.insns[w - 1] else {
+            return None;
+        };
+        // `obj` holds `this`: its last write before is `LdaThisArg; Star obj`.
+        let d = (0..w - 1).rev().find(|&q| {
+            let mut wr = Vec::new();
+            opt::writes(&code.insns[q], &mut wr);
+            wr.contains(&obj)
+        })?;
+        if code.insns[d] != Insn::Star(obj) || d == 0 || code.insns[d - 1] != Insn::LdaThisArg {
+            return None;
+        }
+        // No jump between the loads and the call.
+        if code.insns[d..pc].iter().any(|i| codegen::target(i).is_some()) {
+            return None;
+        }
+        let name_word = *self.pools.get(func)?.get(name as usize)?;
+        let fb = vm.jit_proto_method(ctor, name_word)?;
+        let target = vm.jit_function_code(fb)?;
+        let state = target.jit.state.get();
+        if state == 0 || state == JitInfo::FAILED || (state >> 32) as u32 != self.jit_id {
+            return None;
+        }
+        let code_word = rt::code_word(&target);
+        Some(rt::CallTarget {
+            code: target,
+            code_word,
+            func: state as u32,
+            count: 1,
+        })
+    }
+
+    /// The functions a call out of inlined code forwarded to through
+    /// `apply` or `call` (`via`, [`Inner::forward_targets`]), inlined at
+    /// `depth` behind guards (design-jsir.md §14.26): the most frequent
+    /// first, the others as its `alts` (at most
+    /// [`inline::INLINE_POLY_MAX_INSNS`] instructions each when there are
+    /// several); see [`Inner::inline_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn inline_forward(
+        &self,
+        (mut targets, overflow): (Vec<rt::CallTarget>, bool),
+        via: inline::Via,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        if overflow || targets.is_empty() {
+            why.add("forwarded: no targets or more than four");
+            return None;
+        }
+        targets.sort_by_key(|t| std::cmp::Reverse(t.count));
+        let poly = targets.len() > 1;
+        let mut arms = Vec::new();
+        for t in targets {
+            if poly && t.code.insns.len() > inline::INLINE_POLY_MAX_INSNS {
+                why.add("forwarded: size");
+                continue;
+            }
+            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why, via) {
+                arms.push(c);
+            }
+        }
+        let mut arms = arms.into_iter();
+        let first = arms.next()?;
+        let mut first = std::sync::Arc::try_unwrap(first).ok()?;
+        first.alts = arms.collect();
+        if stats_enabled() {
+            why.add(if via == inline::Via::Apply { "apply target inlined" } else { "call target inlined" });
+        }
+        Some(std::sync::Arc::new(first))
     }
 
     /// The getter (`setter`: the setter) of the plain site `cache` at
@@ -2037,6 +2192,7 @@ impl Inner {
         via: inline::Via,
     ) -> Option<std::sync::Arc<inline::InlineCall>> {
         use oxide_js_bytecode::code::Insn;
+        let ctor_hint = self.ctor_hint.take();
         let (Some(pool), Some(slot)) = (self.pools.get(func), self.slots.get(func)) else {
             why.add("no slot");
             return None;
@@ -2103,7 +2259,12 @@ impl Inner {
                 let Some(s) = s else {
                     continue;
                 };
-                let inlined = if deeper && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
+                // A site that calls through `call` names the function called,
+                // not the callee register's: forwarded below instead.
+                let inlined = if deeper
+                    && !s.through.get()
+                    && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why)
+                {
                     nested.push((p, std::ptr::from_ref(s) as i64, nc));
                     true
                 } else {
@@ -2135,6 +2296,23 @@ impl Inner {
                     } else {
                         None
                     };
+                    if call_fn.is_some()
+                        && deeper
+                        && inline::inline_forwarded()
+                        && let Some(nc) = self.inline_forward(
+                            self.forward_targets(func, p, Some(s), None, vm),
+                            inline::Via::CallFn,
+                            o,
+                            vm,
+                            depth + 1,
+                            chain,
+                            budget,
+                            keep,
+                            why,
+                        )
+                    {
+                        nested.push((p, 0, nc));
+                    }
                     lazy.push(inline::LazyCall {
                         pc: p,
                         site,
@@ -2211,6 +2389,22 @@ impl Inner {
                     });
                     std::ptr::from_ref::<rt::CallSite>(s) as i64
                 };
+                if deeper && inline::inline_forwarded() {
+                    chain.push(Rc::as_ptr(&callee));
+                    let mut targets = self.forward_targets(func, p, None, callee.jit.apply_targets(p), vm);
+                    if (targets.1 || targets.0.is_empty())
+                        && let Some(bits) = ctor_hint
+                        && let Some(t) = self.method_of_receivers(&callee, func, p, this, bits, vm)
+                    {
+                        // A constructor run inline: `this.m.apply(this,
+                        // arguments)` most likely calls its prototype's `m`.
+                        targets = (vec![t], false);
+                    }
+                    if let Some(nc) = self.inline_forward(targets, inline::Via::Apply, o, vm, depth + 1, chain, budget, keep, why) {
+                        nested.push((p, 0, nc));
+                    }
+                    chain.pop();
+                }
                 lazy.push(inline::LazyCall {
                     pc: p,
                     site,
