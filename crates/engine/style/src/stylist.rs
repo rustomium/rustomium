@@ -509,6 +509,10 @@ pub struct Stylist {
     hint_cache: HashMap<String, Arc<DeclarationBlock>>,
     /// Computed values of earlier resolves (see [`CascadeMemo`]).
     cascade_memo: CascadeMemo,
+    /// With `RUSTOMIUM_STYLE_STATS`: the memo of the rule maps before the
+    /// last rebuild, to count the misses it would have answered
+    /// (`style.memo.stale_hits`).
+    stale_memo: Option<CascadeMemo>,
     /// The rule maps of the last document resolve, reused while the same
     /// sheets apply in the same media environment (building them indexes
     /// every rule of every sheet; scripts that force a style flush after
@@ -1781,6 +1785,7 @@ impl Stylist {
             attr_cache: HashMap::new(),
             hint_cache: HashMap::new(),
             cascade_memo: CascadeMemo::default(),
+            stale_memo: None,
             cascade_cache: None,
             shadow_cache: HashMap::new(),
             sheet_lists: HashMap::new(),
@@ -1880,12 +1885,14 @@ impl Stylist {
         // reuse the list while no change since can affect it.
         // (Whether a sheet owner changed is the same question for every
         // shadow root listed at the same version: answered once.)
+        rustomium_base::stats::count("sheets.lists");
         let owners_changed = match self.sheet_lists.get(&document) {
             Some((version, _)) => match self.owner_changes {
                 Some((since, now, changed)) if since == *version && now == dom.version() => {
                     Some(changed)
                 }
                 _ => {
+                    rustomium_base::stats::count("sheets.owner_scans");
                     let changed = sheet_owners_changed(dom, *version);
                     self.owner_changes = Some((*version, dom.version(), changed));
                     Some(changed)
@@ -1911,8 +1918,14 @@ impl Stylist {
             _ => None,
         };
         let list = match updated {
-            Some(list) => list,
-            None => self.collect_document_stylesheets(dom, document),
+            Some(list) => {
+                rustomium_base::stats::count("sheets.updated");
+                list
+            }
+            None => {
+                rustomium_base::stats::count("sheets.collected");
+                self.collect_document_stylesheets(dom, document)
+            }
         };
         drop(span);
         if self.owner_sheets.len() > 4 * list.len() + 64 {
@@ -2113,8 +2126,12 @@ impl Stylist {
                 ],
             );
         }
+        rustomium_base::stats::count("sheets.rule_maps_built");
         let data = Arc::new(self.build_cascade(&sheets, media, quirks));
         // (Values of the old rules' blocks would only be kept alive.)
+        if rustomium_base::stats::enabled() {
+            self.stale_memo = Some(std::mem::take(&mut self.cascade_memo));
+        }
         self.cascade_memo.clear();
         self.cascade_cache = Some(CachedCascade {
             sheets,
@@ -2780,20 +2797,100 @@ thread_local! {
     };
 }
 
+/// Whether the pass counters are kept: while tracing, or with
+/// `RUSTOMIUM_STYLE_STATS` (see [`rustomium_base::stats`]).
+fn counting() -> bool {
+    trace::enabled() || rustomium_base::stats::enabled()
+}
+
+/// Adds the counters of one matching and cascade pass (`pass`: its span
+/// name) to [`rustomium_base::stats`].
+fn count_pass(c: &MatchCounters, pass: &str) {
+    use rustomium_base::stats::{add, count};
+    let full = pass.contains("all elements");
+    count(if full {
+        "style.pass.full"
+    } else {
+        "style.pass.incremental"
+    });
+    if !full {
+        // (The size of incremental restyles: NewsSite's are mostly small.)
+        count(match c.elements {
+            0 => "style.pass.incremental.0",
+            1..=16 => "style.pass.incremental.1-16",
+            17..=256 => "style.pass.incremental.17-256",
+            _ => "style.pass.incremental.257+",
+        });
+    }
+    const NAMES: [[&str; 2]; 16] = [
+        ["style.full.elements", "style.incr.elements"],
+        ["style.full.candidates", "style.incr.candidates"],
+        ["style.full.filtered", "style.incr.filtered"],
+        ["style.full.matched", "style.incr.matched"],
+        ["style.full.reused_matches", "style.incr.reused_matches"],
+        ["style.full.style_shared", "style.incr.style_shared"],
+        ["style.full.key_shared", "style.incr.key_shared"],
+        ["style.full.memo_hits", "style.incr.memo_hits"],
+        ["style.full.kept_custom", "style.incr.kept_custom"],
+        ["style.full.pseudo_skipped", "style.incr.pseudo_skipped"],
+        ["style.full.alone_kept", "style.incr.alone_kept"],
+        [
+            "style.full.alone_changed_values",
+            "style.incr.alone_changed_values",
+        ],
+        [
+            "style.full.alone_changed_pseudo",
+            "style.incr.alone_changed_pseudo",
+        ],
+        [
+            "style.full.alone_changed_custom",
+            "style.incr.alone_changed_custom",
+        ],
+        ["style.full.alone_new", "style.incr.alone_new"],
+        ["style.full.alone_roots", "style.incr.alone_roots"],
+    ];
+    let values = [
+        c.elements,
+        c.candidates,
+        c.filtered,
+        c.matched,
+        c.reused,
+        c.style_shared,
+        c.shared,
+        c.memo_hits,
+        c.kept_custom,
+        c.pseudo_skipped,
+        c.alone_kept,
+        c.alone_primary,
+        c.alone_pseudo,
+        c.alone_custom,
+        c.alone_new,
+        c.alone_roots,
+    ];
+    for (names, n) in NAMES.iter().zip(values) {
+        if n > 0 {
+            add(names[usize::from(!full)], n);
+        }
+    }
+}
+
 /// A traced matching and cascade pass: its span carries the counters.
-struct MatchSpan(trace::Span);
+struct MatchSpan(trace::Span, &'static str);
 
 impl MatchSpan {
     fn start(name: &'static str) -> MatchSpan {
         let span = trace::span(Category::Style, name);
-        if span.is_recording() {
+        if span.is_recording() || rustomium_base::stats::enabled() {
             COUNTERS.set(MatchCounters::default());
             CHUNK_COPIES.set((0, 0));
         }
-        MatchSpan(span)
+        MatchSpan(span, name)
     }
 
     fn end(mut self, distinct: usize) {
+        if rustomium_base::stats::enabled() {
+            count_pass(&COUNTERS.get(), self.1);
+        }
         if self.0.is_recording() {
             let c = COUNTERS.get();
             self.0
@@ -2913,6 +3010,9 @@ impl Stylist {
             invalidation.arg("extra", extra.len());
         }
         invalidation.arg("dom_changes", changes.len());
+        rustomium_base::stats::count("style.incremental.restyles");
+        rustomium_base::stats::add("style.incremental.dom_changes", changes.len() as u64);
+        rustomium_base::stats::add("style.incremental.extra", extra.len() as u64);
         if changes.len() > MAX_INCREMENTAL_CHANGES {
             return fallback("too many changes or not a document");
         }
@@ -4328,6 +4428,8 @@ impl Stylist {
         }
         invalidation.arg("roots", roots.len());
         invalidation.arg("alone", soft.len());
+        rustomium_base::stats::add("style.incremental.root_marks", roots.len() as u64);
+        rustomium_base::stats::add("style.incremental.alone_marks", soft.len() as u64);
         invalidation.arg_with("alone_labels", || {
             let unique: crate::fxhash::FxHashSet<NodeId> = soft.iter().copied().collect();
             let mut count: std::collections::HashMap<String, usize> = Default::default();
@@ -4908,11 +5010,11 @@ impl Stylist {
             }
             resolver.restyle_subtree(r, &ancestors, &mut out, ctx_root, &prune);
         }
+        let mut span = span;
         if span.0.is_recording() {
-            let mut span = span;
             span.0.arg("subtrees", subtrees);
-            span.end(resolver.share.len());
         }
+        span.end(resolver.share.len());
         trace_has_work(&mctx, "restyled subtrees");
         out.distinct_styles = out.distinct_styles.max(resolver.share.len());
         // New rule maps: the tokens of the elements not restyled were
@@ -6193,7 +6295,7 @@ impl<'a> Resolver<'a, '_> {
             };
             let (styles, custom) = match kept {
                 Some(k) => {
-                    if trace::enabled() {
+                    if counting() {
                         let mut c = COUNTERS.get();
                         c.kept_custom += 1;
                         COUNTERS.set(c);
@@ -6246,7 +6348,7 @@ impl<'a> Resolver<'a, '_> {
                 let contents_inherits = styles.primary.display == Display::Contents
                     && matches!(visit, Visit::Inherit | Visit::CustomOnly);
                 custom_only = same_primary && !same_custom && !contents_inherits;
-                if trace::enabled() {
+                if counting() {
                     let mut c = COUNTERS.get();
                     if visit == Visit::Alone {
                         c.alone_roots += 1;
@@ -6497,7 +6599,7 @@ impl<'a> Resolver<'a, '_> {
         let is_root = self.mctx.dom.parent_element(element).is_none();
         self.fill_keys(element, e);
         let filtered = map.candidates(&self.keys.1, is_root, &self.filter, &mut self.candidates);
-        let counting = trace::enabled();
+        let counting = counting();
         let mut matched = 0u64;
         for &i in &self.candidates {
             let entry = &map.entries[i];
@@ -6824,6 +6926,7 @@ impl<'a> Resolver<'a, '_> {
         let Some(sh) = self.sharing.as_ref() else {
             return Err(None);
         };
+        rustomium_base::stats::count("style.share_lookups");
         let mut entry = Box::new(ShareEntry {
             element,
             ident: 0,
@@ -7182,7 +7285,7 @@ impl<'a> Resolver<'a, '_> {
             } else {
                 REUSED.set(REUSED.get() + 1);
             }
-            if trace::enabled() {
+            if counting() {
                 let mut c = COUNTERS.get();
                 if shared {
                     c.style_shared += 1;
@@ -7282,7 +7385,7 @@ impl<'a> Resolver<'a, '_> {
         };
         let matched = timed.map(|t| (t, std::time::Instant::now()));
         let hit = key.as_ref().and_then(|k| self.share.get(k));
-        let shared = matched.is_some() && hit.is_some();
+        let shared = hit.is_some();
         let (mut primary, mut custom) = if let Some(hit) = hit {
             hit.clone()
         } else {
@@ -7319,7 +7422,7 @@ impl<'a> Resolver<'a, '_> {
                     .flatten()
                 {
                     Some(v) => {
-                        if trace::enabled() {
+                        if counting() {
                             let mut c = COUNTERS.get();
                             c.memo_hits += 1;
                             COUNTERS.set(c);
@@ -7327,6 +7430,17 @@ impl<'a> Resolver<'a, '_> {
                         v
                     }
                     None => {
+                        if shareable && rustomium_base::stats::enabled() {
+                            rustomium_base::stats::count("style.memo.misses");
+                            if self
+                                .stylist
+                                .stale_memo
+                                .as_ref()
+                                .is_some_and(|m| m.get(&self.block_keys, &inputs).is_some())
+                            {
+                                rustomium_base::stats::count("style.memo.stale_hits");
+                            }
+                        }
                         let (cv, custom) = compute(&blocks, &inputs);
                         let v = (Arc::new(cv), custom);
                         if shareable {
@@ -7365,10 +7479,14 @@ impl<'a> Resolver<'a, '_> {
             });
         if let Some((start, matched)) = matched {
             let mut c = COUNTERS.get();
-            c.elements += 1;
-            c.shared += u64::from(shared);
             c.match_ns += (matched - start).as_nanos() as u64;
             c.cascade_ns += matched.elapsed().as_nanos() as u64;
+            COUNTERS.set(c);
+        }
+        if counting() {
+            let mut c = COUNTERS.get();
+            c.elements += 1;
+            c.shared += u64::from(shared);
             COUNTERS.set(c);
         }
         // CSS Animations and Transitions on the document timeline.
@@ -7468,7 +7586,7 @@ impl<'a> Resolver<'a, '_> {
                         })
                     }))
             {
-                if trace::enabled() {
+                if counting() {
                     let mut c = COUNTERS.get();
                     c.pseudo_skipped += 1;
                     COUNTERS.set(c);

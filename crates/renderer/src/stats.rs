@@ -144,6 +144,31 @@ pub(crate) fn count_preload(used: bool) {
 
 /// A layout pass with incremental relayout (see `rustomium_layout::layout_incremental`).
 pub(crate) fn count_incremental_layout(stats: &rustomium_layout::IncrementalStats) {
+    if rustomium_base::stats::enabled() {
+        use rustomium_base::stats::{add, count};
+        count("layout.passes");
+        // (NewsSite's forced passes lay out a few dozen boxes each.)
+        let small = stats.incremental && !stats.full_build && stats.laid_out <= 100;
+        if small {
+            count("layout.small_passes");
+            add(
+                "layout.small.replaced_queried",
+                stats.replaced_queried as u64,
+            );
+            add("layout.small.memos_looked_at", stats.memos_looked_at as u64);
+        }
+        if stats.full_build {
+            count("layout.full_builds");
+        }
+        add("layout.boxes_built", stats.built as u64);
+        add("layout.laid_out", stats.laid_out as u64);
+        add(
+            "layout.kept",
+            (stats.kept_contexts + stats.kept_blocks) as u64,
+        );
+        add("layout.memos_looked_at", stats.memos_looked_at as u64);
+        add("layout.replaced_queried", stats.replaced_queried as u64);
+    }
     STATS.with_borrow_mut(|s| {
         s.incremental_layouts += u64::from(stats.incremental);
         s.layout_reused += (stats.kept_contexts + stats.kept_blocks) as u64;

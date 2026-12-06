@@ -296,6 +296,8 @@ impl Dirty {
 pub(crate) struct PlanInfo {
     pub(crate) memos: usize,
     pub(crate) looked_at: usize,
+    /// Replaced boxes whose natural size was asked of the hook again.
+    pub(crate) replaced_queried: usize,
     pub(crate) check: Option<String>,
 }
 
@@ -369,7 +371,11 @@ impl BoxTree {
             // those of the elements between them and the subtree's root,
             // which is dirty, do not know).
             if shadows
-                && let DomChange::Removed { node: moved, parent, .. } = change
+                && let DomChange::Removed {
+                    node: moved,
+                    parent,
+                    ..
+                } = change
                 && dom.contains(moved)
                 && dom.is_connected(moved)
                 && (!dom.contains(parent) || dom.in_shadow_tree(parent))
@@ -396,10 +402,11 @@ impl BoxTree {
                 dirty.touch(dom, p, true, shadows, root);
             }
         }
+        let queried = std::cell::Cell::new(0);
         let memo_dirty = |node: NodeId, memo: &Memo| {
             memo.volatile
                 || !same_styles(memo.styles.as_ref(), styles.element_styles(node))
-                || self.replaced_changed(dom, node, memo, intrinsic)
+                || self.replaced_changed(dom, node, memo, intrinsic, &queried)
         };
         // The memos whose styles may have changed: from the styles'
         // journal when it reaches back to the styles of the last pass,
@@ -457,6 +464,7 @@ impl BoxTree {
         };
         info.memos = self.memo.len();
         info.looked_at = touched.as_ref().map_or(self.memo.len(), Vec::len);
+        info.replaced_queried = queried.get();
         for &node in &found {
             dirty.touch(dom, node, false, shadows, root);
         }
@@ -511,6 +519,7 @@ impl BoxTree {
         node: NodeId,
         memo: &Memo,
         intrinsic: Option<&dyn IntrinsicSizes>,
+        queried: &std::cell::Cell<usize>,
     ) -> bool {
         let [(item, born)] = memo.items.as_slice() else {
             return false;
@@ -523,7 +532,10 @@ impl BoxTree {
             return false;
         }
         match &self.boxes[id.index()].kind {
-            BoxKind::Replaced(old) => replaced_of(dom, intrinsic, node) != Some(*old),
+            BoxKind::Replaced(old) => {
+                queried.set(queried.get() + 1);
+                replaced_of(dom, intrinsic, node) != Some(*old)
+            }
             _ => false,
         }
     }

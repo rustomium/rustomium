@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod client_hints;
+pub mod stats;
 pub mod steps;
 pub mod trace;
 

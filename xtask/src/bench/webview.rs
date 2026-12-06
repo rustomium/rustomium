@@ -91,6 +91,7 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     out["engine_seconds"] = json!(start.elapsed().as_secs());
     out["power_throttling"] = json!(throttling);
     out["engine_times"] = engine_times(&rustomium_base::steps::summary());
+    rustomium_base::stats::write_all();
     if let Some(file) = trace_file {
         let traces = rustomium_base::trace::end(Duration::from_secs(10));
         let json = rustomium_base::trace::to_chrome_json(&traces, &[]);

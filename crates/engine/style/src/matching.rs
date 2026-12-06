@@ -296,8 +296,14 @@ fn id_matches(e: &ElementData, id: &str, quirks: bool) -> bool {
 }
 
 fn class_matches(e: &ElementData, class: &str, quirks: bool) -> bool {
-    e.attribute_ns(None, "class")
-        .is_some_and(|v| class_list_contains(v.as_bytes(), class.as_bytes(), quirks))
+    rustomium_base::stats::count("match.class");
+    let hit = e
+        .attribute_ns(None, "class")
+        .is_some_and(|v| class_list_contains(v.as_bytes(), class.as_bytes(), quirks));
+    if hit {
+        rustomium_base::stats::count("match.class.hit");
+    }
+    hit
 }
 
 /// Whether the whitespace-separated list `list` has the token `want`
@@ -1293,6 +1299,7 @@ impl AncestorFilter {
 
     /// Adds an element (when descending into its children).
     pub fn push(&mut self, e: &ElementData) {
+        rustomium_base::stats::count("filter.push");
         let counts = &mut self.counts;
         Self::element_hashes(e, |h| {
             for s in Self::slots(h) {

@@ -258,6 +258,7 @@ pub fn layout_incremental(
     pass.stats.kept_elements = kept_elements;
     pass.stats.memos = plan_info.memos;
     pass.stats.memos_looked_at = plan_info.looked_at;
+    pass.stats.replaced_queried = plan_info.replaced_queried;
     pass.stats.full_build = !partial;
     pass.stats.box_tree_checked = cache.box_tree_check.is_some();
     if let box_tree::Plan::Full(why) = &plan {

@@ -138,6 +138,9 @@ pub struct IncrementalStats {
     /// them without the styles' journal).
     pub memos: usize,
     pub memos_looked_at: usize,
+    /// Replaced boxes of the previous pass whose natural size the plan
+    /// asked the hook for again.
+    pub replaced_queried: usize,
     /// Text runs shaped by the pass, and those taken from the shaping
     /// cache.
     pub shaped: u64,

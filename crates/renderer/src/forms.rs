@@ -245,6 +245,7 @@ pub(crate) fn measure_widgets(
     if !dom.contains(document) {
         return out;
     }
+    rustomium_base::stats::count("layout.widget_walks");
     for n in dom.descendants(document) {
         let Some(w) = widget::widget_for(dom, n) else {
             continue;
@@ -256,6 +257,7 @@ pub(crate) fn measure_widgets(
         let Some(es) = styles.element_styles(n) else {
             continue;
         };
+        rustomium_base::stats::count("layout.widgets_measured");
         let m = widget::measure(dom, n, w, &es.primary, fonts);
         out.insert(
             n,
