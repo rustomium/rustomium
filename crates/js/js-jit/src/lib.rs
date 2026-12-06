@@ -1750,6 +1750,7 @@ impl Inner {
             slot: std::ptr::from_ref::<rt::OptSlot>(slot) as i64,
             soft,
             math,
+            leaf: !stage_c,
             nested,
         };
         if ic.generic() > inline::max_generic() {

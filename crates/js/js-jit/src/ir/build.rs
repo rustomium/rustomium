@@ -1814,7 +1814,7 @@ impl Builder<'_> {
                 }));
                 break;
             }
-            match crate::inline::rule(s, p, c.soft) {
+            match crate::inline::rule(s, p, c.soft, c.leaf) {
                 Rule::Refuse(why) => return Err(format!("not inlinable: {why}")),
                 Rule::Generic => {
                     acc = self.inl_exec(lv, p, &regs, acc);

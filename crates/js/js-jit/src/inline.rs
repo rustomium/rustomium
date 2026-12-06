@@ -65,6 +65,9 @@ pub(crate) struct InlineCall {
     /// The address of the callee's `rt::OptSlot` (deopts in its inlined
     /// code are recorded there).
     pub(crate) slot: i64,
+    /// Leaf inlining (stage (c) off, [`stage_c`]): the rules of stages (a)
+    /// and (b) (Number operators speculated without feedback).
+    pub(crate) leaf: bool,
     /// The callee deopted in inlined code before: its property accesses
     /// read the sites at run time, with the VM on a miss (no deopt).
     pub(crate) soft: bool,
@@ -106,7 +109,7 @@ impl InlineCall {
     pub(crate) fn generic(&self) -> usize {
         let own = (0..self.src.insns.len())
             .filter(|&p| {
-                (matches!(rule(&self.src, p, self.soft), Rule::Generic)
+                (matches!(rule(&self.src, p, self.soft, self.leaf), Rule::Generic)
                     || (matches!(self.src.insns[p], Insn::Call { .. })
                         && self.nested_at(p).is_none()
                         && self.math_at(p).is_none()))
@@ -179,19 +182,24 @@ fn numeric_op(op: BinOp) -> bool {
 
 /// Whether a binary operator of an inlined body at `pc` runs on Numbers
 /// (leaf inlining, [`stage_c`] off: always, as stage (a) did).
-pub(crate) fn binary_native(s: &Source, pc: usize, op: BinOp) -> bool {
-    numeric_op(op) && (!stage_c() || !saw_non_number(s, pc))
+pub(crate) fn binary_native(s: &Source, pc: usize, op: BinOp, leaf: bool) -> bool {
+    numeric_op(op) && (leaf || !saw_non_number(s, pc))
 }
 
 /// Stage (c) inlining (`OXJS_IR_INLINE`, design-jsir.md §5.3): callees
 /// that call, allocate and throw, nested inlining, per-callee deopt
-/// memory. Off (`OXJS_IR_INLINE=0`): the leaf inlining of stages (a) and
-/// (b) (callees of at most [`LEAF_MAX_INSNS`] instructions with value
-/// operations only, one level; a deopt in inlined code turns inlining off
-/// for the function). `OXJS_OPT_INLINE=0` turns all inlining off.
+/// memory; on with `OXJS_IR_INLINE=1`. Off (the default, design-jsir.md
+/// §14.23 says why): the leaf inlining of stages (a) and (b) (callees of
+/// at most [`LEAF_MAX_INSNS`] instructions with value operations only, one
+/// level; a deopt in inlined code turns inlining off for the function).
+/// `OXJS_OPT_INLINE=0` turns all inlining off. Read on the JavaScript
+/// thread only (each `InlineCall` records the mode it was chosen in).
 pub(crate) fn stage_c() -> bool {
+    if let Some(on) = STAGE_C_OVERRIDE.with(std::cell::Cell::get) {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE").is_ok_and(|v| !matches!(v.trim(), "" | "0")))
 }
 
 /// The callee size limit of leaf inlining ([`stage_c`] off).
@@ -201,7 +209,7 @@ const LEAF_MAX_REGS: u32 = 16;
 
 /// The rule for instruction `pc` of callee `s` (`soft`: no deopting field
 /// operations).
-pub(crate) fn rule(s: &Source, pc: usize, soft: bool) -> Rule {
+pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
     let n = s.insns.len();
     let insn = s.insns[pc];
     match insn {
@@ -243,7 +251,7 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool) -> Rule {
             Rule::Native
         }
         Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. } => {
-            if binary_native(s, pc, op) {
+            if binary_native(s, pc, op, leaf) {
                 Rule::Native
             } else {
                 Rule::Generic
@@ -388,7 +396,7 @@ pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool) -> Result<Cla
     let nr = code.num_regs as usize;
     let mut uses_this = false;
     for (pc, insn) in insns.iter().enumerate() {
-        match rule(src, pc, soft) {
+        match rule(src, pc, soft, leaf) {
             Rule::Refuse(why) => return Err(why),
             Rule::Generic | Rule::Call | Rule::Throw if leaf => return Err("not a leaf"),
             _ => {}
@@ -468,5 +476,11 @@ pub(crate) fn max_generic() -> usize {
 thread_local! {
     /// A test's choice of [`max_generic`] for its thread.
     pub(crate) static GENERIC_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// A test's choice of [`stage_c`] for its thread.
+    pub(crate) static STAGE_C_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
 }

@@ -2,12 +2,21 @@
 //! allocate and throw, nested inlining, frames materialized on deopts and
 //! exceptions. Each script runs in the interpreter and with the optimizing
 //! tier at three thresholds (`super::check_inline`); results must agree.
+//! Stage (c) is on for these tests (it is off by default) unless
+//! `OXJS_IR_INLINE=0` asks for leaf inlining.
 
 use super::{check_inline, eval, new_vm, opt_vm};
+
+/// Turns stage (c) on for this thread (unless `OXJS_IR_INLINE=0`).
+fn stage_c_on() {
+    let on = std::env::var("OXJS_IR_INLINE").map_or(true, |v| v.trim() != "0");
+    crate::inline::STAGE_C_OVERRIDE.with(|s| s.set(Some(on)));
+}
 
 /// Runs `src` with the optimizing tier warm; returns the result, the calls
 /// inlined and the deopts (with `check_inline`'s comparison).
 fn inl(src: &str) -> (String, usize, u64) {
+    stage_c_on();
     crate::inline::GENERIC_OVERRIDE.with(|g| g.set(Some(usize::MAX)));
     let r = check_inline(src);
     crate::inline::GENERIC_OVERRIDE.with(|g| g.set(None));
@@ -17,6 +26,7 @@ fn inl(src: &str) -> (String, usize, u64) {
 /// [`inl`] with the default budget of instructions run by the VM (0: only
 /// callees without any are inlined).
 fn inl_default(src: &str) -> (String, usize, u64) {
+    stage_c_on();
     check_inline(src)
 }
 
@@ -148,6 +158,7 @@ fn callee_that_deopts_inlined_stops_being_inlined() {
     let src = "function get(o) { return o.v; } \
                function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += get(os[i % os.length]); return s; } \
                var r = []; for (var k = 0; k < 400; k++) { var o = {}; o['k' + (k % 40)] = 1; o.v = k; r.push(run([o], 4)); } r.slice(395).join()";
+    stage_c_on();
     let expected = eval(&mut new_vm(), src);
     let (mut vm, jit) = opt_vm(2, 30);
     assert_eq!(eval(&mut vm, src), expected);
