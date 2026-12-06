@@ -212,6 +212,8 @@ pub(crate) struct Engine {
     /// The layout (`layout_count`) and `element_scroll_epoch` the offsets
     /// were last applied to.
     element_scroll_applied: Option<(u64, u64)>,
+    /// Whether that pass left a box scrolled (offsets were listed).
+    element_scroll_left: bool,
     /// The layout, `element_scroll_epoch` and document scroll offset the
     /// sticky offsets were last computed for (see
     /// [`rustomium_layout::apply_sticky_offsets`]).
@@ -509,6 +511,7 @@ impl Engine {
             element_scroll: HashMap::new(),
             element_scroll_epoch: 0,
             element_scroll_applied: None,
+            element_scroll_left: false,
             sticky_applied: None,
             no_sticky_layout: None,
             style_generation: 0,
@@ -942,8 +945,13 @@ impl Engine {
         let current = (self.layout_count, self.element_scroll_epoch);
         if self.element_scroll_applied != Some(current) {
             self.element_scroll.retain(|&n, _| dom.contains(n));
-            let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
-            rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
+            // (No offsets now, and none left by the last pass: the boxes
+            // of the new layout, and those it kept, are at the origin.)
+            if !self.element_scroll.is_empty() || self.element_scroll_left {
+                let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+                rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
+                self.element_scroll_left = !self.element_scroll.is_empty();
+            }
             self.element_scroll_applied = Some(current);
             self.reset_metrics();
         }
