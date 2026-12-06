@@ -268,16 +268,39 @@ pub(crate) enum Op {
         code_word: u64,
         this_object: bool,
     },
+    /// [`Op::InlineGuard`] on values (a call inside an inlined callee,
+    /// design-jsir.md §5.3's `CheckFunction`): operands the callee and
+    /// `this` words. Result: whether the callee is the function with code
+    /// `code_word` of the running frame's realm, with room for the frames
+    /// a bail-out pushes, and `this` an object if `this_object`.
+    InlineGuardV { code_word: u64, this_object: bool },
+    /// Instruction `pc` of the innermost inlined callee of the operation's
+    /// state run by the VM (stage (c): calls, allocations and anything
+    /// else inlined code has no operation for): the outermost frame's
+    /// values written, the inlined frames pushed and written
+    /// (`h_push_virtual`), the instruction run in the innermost one
+    /// (`rt::h_exec_inlined`: a call runs to completion), the frames
+    /// popped again; its result is in `Vm::acc` (the instruction writes no
+    /// register). Operand: the innermost callee's accumulator before the
+    /// instruction. The state (`After`, innermost frame's accumulator
+    /// `None`) is where compiled code leaves if the instruction does not
+    /// complete (an exception: the frames stay, so handlers and stack
+    /// traces see them) or the code was invalidated meanwhile.
+    ExecInlined { pc: u32 },
+    /// [`Op::MathCall`] in an inlined callee: operands the callee word
+    /// (which must be the built-in with behaviour `f`), then the arguments
+    /// as `f64`s; a deopt otherwise.
+    MathCallV {
+        op: super::analysis::MathOp,
+        f: usize,
+        off: usize,
+    },
     /// The word at a fixed address (an inlined callee's constant pool).
     PoolWord(i64),
     /// A named load through the inline-cache site at address `site`, read
-    /// at run time: an own data property (`depth` 0) or a prototype data
-    /// property `depth` levels up. Operand: the object word. Deopts.
-    LoadNamedSite {
-        site: i64,
-        depth: u8,
-    },
-    /// [`Op::LoadNamedSite`] without the deopt: the hole word on any miss
+    /// at run time (an own data property at `depth` 0, with the site's
+    /// polymorphic entries, or a prototype data property `depth` levels
+    /// up): the hole word on any miss
     /// (the caller then runs the bridge, which updates the site). For sites
     /// whose shapes changed after the code was compiled (a field operation
     /// deopted there), so later hits follow the site. Operand: the object
@@ -298,20 +321,12 @@ pub(crate) enum Op {
         site: i64,
         depth: u8,
     },
-    /// A store into the own data property the site at `site` holds.
-    /// Operands: the object word and the value word. Deopts; no result.
-    StoreNamedSite {
-        site: i64,
-    },
     /// A global variable through the site at `site` of kind `kind`
     /// (`oxide_js_vm::ic::kind::GLOBAL_*`). Deopts.
     LoadGlobalSite {
         site: i64,
         kind: u8,
     },
-    /// The truth of a word, or a deopt for strings, BigInts, symbols and
-    /// (when `document.all` exists) objects.
-    CheckedTruthy,
     /// Whether a word is `undefined` or `null`.
     IsNullish,
     /// Whether a word is `undefined`.
@@ -338,9 +353,9 @@ impl Op {
                 | Op::Charge(_)
                 | Op::Safepoint(_)
                 | Op::Insn(_)
+                | Op::ExecInlined { .. }
                 | Op::FromCharCode { .. }
                 | Op::TypedStore { .. }
-                | Op::StoreNamedSite { .. }
                 | Op::CheckShape { .. }
                 | Op::StoreFieldNum { .. }
                 | Op::StoreField { .. }
@@ -359,6 +374,7 @@ impl Op {
                 | Op::CheckedInt32Step(_)
                 | Op::CheckedInt32Neg
                 | Op::MathCall { .. }
+                | Op::MathCallV { .. }
                 | Op::CharCodeAt { .. }
                 | Op::FromCharCode { .. }
                 | Op::ArrayPush { .. }
@@ -371,17 +387,21 @@ impl Op {
                 | Op::StoreField { .. }
                 | Op::TypedLoad { .. }
                 | Op::TypedStore { .. }
-                | Op::LoadNamedSite { .. }
-                | Op::StoreNamedSite { .. }
                 | Op::LoadGlobalSite { .. }
-                | Op::CheckedTruthy
         )
     }
 
     /// Whether the operation needs a state (a deopt, or an exit that
     /// writes the frame back).
     pub(crate) fn needs_state(self) -> bool {
-        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_))
+        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. })
+    }
+
+    /// Whether the operation is a safepoint at which compiled code calls
+    /// into the VM (it may collect, run JavaScript and leave compiled
+    /// code): a back-edge's budget check or a bridge.
+    pub(crate) fn is_safepoint(self) -> bool {
+        matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. })
     }
 
     /// The representations of the operands, if fixed (`None`: any, as for
@@ -415,17 +435,16 @@ impl Op {
             | Op::CheckedUnboxNumber
             | Op::BoolWordTruth
             | Op::IsNotHole
-            | Op::CheckedTruthy
             | Op::IsNullish
             | Op::IsUndefined
-            | Op::LoadNamedSite { .. }
             | Op::LoadNamedSiteOrHole { .. }
             | Op::LoadNamedSoft { .. }
-            | Op::StoreNamedSite { .. }
             | Op::CheckShape { .. }
             | Op::LoadField { .. }
             | Op::LoadFieldPoly { .. }
-            | Op::StoreField { .. } => Rep::Tagged,
+            | Op::StoreField { .. }
+            | Op::InlineGuardV { .. }
+            | Op::ExecInlined { .. } => Rep::Tagged,
             _ => return None,
         })
     }
@@ -449,7 +468,7 @@ impl Op {
             | Op::InlineGuard { .. }
             | Op::PoolWord(_)
             | Op::LoadGlobalSite { .. } => 0,
-            Op::MathCall { .. } => return None,
+            Op::MathCall { .. } | Op::MathCallV { .. } => return None,
             Op::CheckedInt32Arith(_)
             | Op::CheckedInt32Rem
             | Op::Int32Bits(_)
@@ -458,9 +477,9 @@ impl Op {
             | Op::Float64Compare(_)
             | Op::TypedStore { .. }
             | Op::StoreDenseElement { .. }
-            | Op::StoreNamedSite { .. }
             | Op::StoreFieldNum { .. }
-            | Op::StoreField { .. } => 2,
+            | Op::StoreField { .. }
+            | Op::InlineGuardV { .. } => 2,
             _ => 1,
         })
     }
@@ -512,13 +531,18 @@ pub(crate) enum Term {
     Return {
         pc: u32,
     },
+    /// Leaves compiled code through the state's exit without recording a
+    /// deopt reason (the code stays): the interpreter runs the state's
+    /// instruction (an inlined callee's `throw`, from its materialized
+    /// frame, so handlers and stack traces see the inlined frames).
+    Leave(StateId),
 }
 
 impl Term {
     /// The edges of the terminator.
     pub(crate) fn edges(&self) -> Vec<&Edge> {
         match self {
-            Term::Unset | Term::Return { .. } => Vec::new(),
+            Term::Unset | Term::Return { .. } | Term::Leave(_) => Vec::new(),
             Term::Jump(e) => vec![e],
             Term::Branch { then, else_, .. } => vec![then, else_],
             Term::Bridge { next, target, .. } => next.iter().chain(target.iter()).collect(),
@@ -765,7 +789,7 @@ impl Term {
     /// The edges of the terminator, mutable.
     pub(crate) fn edges_mut(&mut self) -> Vec<&mut Edge> {
         match self {
-            Term::Unset | Term::Return { .. } => Vec::new(),
+            Term::Unset | Term::Return { .. } | Term::Leave(_) => Vec::new(),
             Term::Jump(e) => vec![e],
             Term::Branch { then, else_, .. } => vec![then, else_],
             Term::Bridge { next, target, .. } => next.iter_mut().chain(target.iter_mut()).collect(),
@@ -843,8 +867,10 @@ impl Graph {
             for (_, v) in s.regs.iter_mut() {
                 *v = f(*v);
             }
-            if let Some(fr) = s.inlined.as_mut() {
-                fr.acc = f(fr.acc);
+            for fr in s.inlined.iter_mut() {
+                if let Some(a) = fr.acc.as_mut() {
+                    *a = f(*a);
+                }
                 for v in fr.regs.iter_mut() {
                     *v = f(*v);
                 }

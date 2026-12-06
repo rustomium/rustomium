@@ -85,6 +85,7 @@ pub(crate) fn write(g: &Graph, code: &Source) -> String {
                 format!("branch {cond:?}, {}, {}", edge(then), edge(else_))
             }
             Term::Return { pc } => format!("return  @{pc}"),
+            Term::Leave(st) => format!("leave {st:?}"),
             Term::Bridge {
                 pc,
                 next,
@@ -119,6 +120,18 @@ pub(crate) fn write(g: &Graph, code: &Source) -> String {
             st.acc.map(|a| format!(" acc={a:?}")).unwrap_or_default(),
             regs.join(" ")
         );
+        for f in &st.inlined {
+            let _ = writeln!(
+                s,
+                "    inlined @{} {:?} site {:?} slot {:#x}{} [{}]",
+                f.pc,
+                f.mode,
+                f.site,
+                f.callee_slot,
+                f.acc.map(|a| format!(" acc={a:?}")).unwrap_or_default(),
+                f.regs.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+            );
+        }
     }
     s
 }

@@ -309,6 +309,13 @@ impl JsirStats {
             "oxjs-jit-stats: jsir phases (process, us): {}",
             ir::phase_summary()
         ));
+        let ld = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
+        stats_line(&format!(
+            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames, {} inlined frames pushed, {} compilations over the IR budget with their inlined calls",
+            ld(&rt::EXEC_INLINED),
+            ld(&rt::FRAMES_MATERIALIZED),
+            ld(&ir::INLINE_OVER_BUDGET)
+        ));
         let mut r: Vec<_> = self.reasons.iter().collect();
         r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         for (k, n) in r.iter().take(10) {
@@ -399,6 +406,43 @@ fn layout_candidates(src: &codegen::Source, vm: &Vm) -> Vec<(u32, u32)> {
         }
     }
     out
+}
+
+/// Adds the stable shapes inlined callees assume (their prototype-chain
+/// loads, marked when the calls were chosen) to `out`: the compiled code
+/// depends on them.
+fn inline_stable(c: &inline::InlineCall, out: &mut Vec<u32>) {
+    for &s in &c.src.stable {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    for n in &c.nested {
+        inline_stable(&n.2, out);
+    }
+}
+
+/// Why calls were not inlined, for `OXJS_JIT_STATS`.
+#[derive(Default)]
+struct InlineRefusals {
+    counts: Vec<(&'static str, usize)>,
+}
+
+impl InlineRefusals {
+    fn add(&mut self, why: &'static str) {
+        match self.counts.iter_mut().find(|c| c.0 == why) {
+            Some(c) => c.1 += 1,
+            None => self.counts.push((why, 1)),
+        }
+    }
+
+    fn describe(&self) -> String {
+        self.counts
+            .iter()
+            .map(|(w, n)| format!("{w} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 fn inline_enabled() -> bool {
@@ -1292,7 +1336,7 @@ impl Inner {
             })
             .collect();
         let inlines = if inline && inline_enabled() {
-            self.inline_candidates(i, code, &failed)
+            self.inline_candidates(i, code, vm, &failed)
         } else {
             Vec::new()
         };
@@ -1364,7 +1408,7 @@ impl Inner {
             };
             plan = p;
         }
-        self.opt_inlined += plan.inline.iter().filter(|c| c.is_some()).count();
+        self.opt_inlined += plan.inline.iter().flatten().map(|c| c.count()).sum::<usize>();
         let name = code.name.to_rust_string();
         let weights = if stats_enabled() {
             plan.weight_profile(&src)
@@ -1402,7 +1446,11 @@ impl Inner {
         // without a check while they stay stable; the code depends on them.
         let mut data = data;
         if inline && stable_shapes_enabled() {
-            src.stable = stable_candidates(&src, vm);
+            let mut stable = stable_candidates(&src, vm);
+            for c in plan.inline.iter().flatten() {
+                inline_stable(c, &mut stable);
+            }
+            src.stable = stable;
             if !src.stable.is_empty() {
                 let rec = Box::new(rt::Deps::new(
                     src.stable.clone(),
@@ -1533,57 +1581,182 @@ impl Inner {
     }
 
     /// The calls of function `i` (code `code`) to inline (see
-    /// [`inline`]): monomorphic sites whose callee qualifies, except those
-    /// that bailed out before.
+    /// [`inline`], design-jsir.md §5.3): monomorphic sites whose callee
+    /// qualifies, within the budgets (callees in loops first), each with
+    /// the callee's own calls inlined in turn.
     fn inline_candidates(
         &mut self,
         i: usize,
         code: &CodeBlock,
+        vm: &Vm,
         failed: &[u32],
     ) -> Vec<(usize, std::sync::Arc<inline::InlineCall>)> {
+        use oxide_js_bytecode::code::Insn;
         let Some(o) = self.layout.as_deref().copied() else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let stage_c = inline::stage_c();
+        // Leaf inlining: after a bail-out, nothing is inlined (neighbouring
+        // calls usually see the same receivers; one recompilation per call
+        // otherwise). Stage (c) remembers the deopts per callee instead.
+        if !stage_c && failed.iter().any(|f| f & opt::REASON_INLINE != 0) {
+            return Vec::new();
+        }
+        // The calls, those in loops first (design-jsir.md §5.3's budget
+        // order), each with its call site index.
+        let n = code.insns.len();
+        let mut in_loop = vec![false; n];
+        for (pc, insn) in code.insns.iter().enumerate() {
+            if let Some(t) = codegen::target(insn)
+                && (t as usize) <= pc
+            {
+                for l in &mut in_loop[t as usize..=pc] {
+                    *l = true;
+                }
+            }
+        }
+        let mut calls: Vec<(usize, usize)> = Vec::new();
         let mut k = 0;
         for (pc, insn) in code.insns.iter().enumerate() {
-            let oxide_js_bytecode::code::Insn::Call { .. } = *insn else {
-                continue;
-            };
-            let Some(site) = self.calls.get(i).and_then(|c| c.get(k)) else {
-                break;
-            };
-            k += 1;
-            // After a bail-out, nothing is inlined: neighbouring calls
-            // usually see the same receivers (one recompilation per call
-            // otherwise).
-            if failed.iter().any(|f| f & opt::REASON_INLINE != 0)
-                || !site.is_ready()
-                || site.captures.get() != 1
-            {
-                continue;
+            if matches!(*insn, Insn::Call { .. }) {
+                calls.push((pc, k));
+                k += 1;
             }
-            let Some(callee) = site.callee.borrow().clone() else {
-                continue;
-            };
-            let Some(pool) = self.pools.get(site.func.get() as usize) else {
-                continue;
-            };
-            let Some(this_object) = inline::classify(&callee) else {
-                continue;
-            };
-            out.push((
-                pc,
-                std::sync::Arc::new(inline::InlineCall {
-                    src: codegen::Source::new(&callee),
-                    code_word: site.template_word(o.f.frame_code / 8),
-                    pool: pool.as_ptr() as i64,
-                    this_object,
-                }),
-            ));
-            self.inlined.push(callee);
         }
+        calls.sort_by_key(|&(pc, _)| !in_loop[pc]);
+        let mut budget = inline::total_budget(n);
+        let mut chain = vec![std::ptr::from_ref(code)];
+        let mut keep = Vec::new();
+        let mut why = InlineRefusals::default();
+        let mut out = Vec::new();
+        for (pc, k) in calls {
+            let site = self.calls.get(i).and_then(|c| c.get(k));
+            if let Some(c) =
+                self.inline_one(site, &o, vm, 1, &mut chain, &mut budget, &mut keep, &mut why)
+            {
+                out.push((pc, c));
+            }
+        }
+        out.sort_by_key(|c| c.0);
+        if stats_enabled() && (!out.is_empty() || !why.counts.is_empty()) {
+            let calls: usize = out.iter().map(|c| c.1.count()).sum();
+            let size: usize = out.iter().map(|c| c.1.size()).sum();
+            let generic: usize = out.iter().map(|c| c.1.generic()).sum();
+            stats_line(&format!(
+                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}",
+                code.name,
+                out.len(),
+                why.describe()
+            ));
+        }
+        self.inlined.extend(keep);
         out
+    }
+
+    /// The call through call site `site` inlined at `depth` (1: a call of
+    /// the compiled function), with its callee's calls in turn, if the
+    /// callee qualifies and fits `budget`; `chain` holds the code blocks
+    /// of the calls around it (no recursion), `keep` receives the callee
+    /// code blocks (compiled code embeds their addresses), `why` the
+    /// reasons of refusals.
+    #[allow(clippy::too_many_arguments)]
+    fn inline_one(
+        &self,
+        site: Option<&rt::CallSite>,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        use oxide_js_bytecode::code::Insn;
+        let site = site?;
+        if !site.is_ready() || site.captures.get() != 1 {
+            why.add(if site.is_ready() { "polymorphic" } else { "no template" });
+            return None;
+        }
+        let callee = site.callee.borrow().clone()?;
+        let func = site.func.get() as usize;
+        let (Some(pool), Some(slot)) = (self.pools.get(func), self.slots.get(func)) else {
+            why.add("no slot");
+            return None;
+        };
+        let stage_c = inline::stage_c();
+        let deopts = if stage_c { slot.inline_deopts.get() } else { 0 };
+        if deopts >= inline::max_inline_deopts() {
+            why.add("deopted");
+            return None;
+        }
+        if chain.contains(&Rc::as_ptr(&callee)) {
+            why.add("recursive");
+            return None;
+        }
+        let soft = deopts > 0;
+        let mut src = codegen::Source::new(&callee);
+        src.compact = vm.jit_compact_objects();
+        if layout_checks_enabled() {
+            src.layouts = layout_candidates(&src, vm);
+        }
+        let class = match inline::classify(&callee, &src, soft) {
+            Ok(c) => c,
+            Err(w) => {
+                why.add(w);
+                return None;
+            }
+        };
+        let size = callee.insns.len();
+        if size > *budget {
+            why.add("budget");
+            return None;
+        }
+        *budget -= size;
+        if stable_shapes_enabled() && !soft {
+            src.stable = stable_candidates(&src, vm);
+        }
+        let mut nested = Vec::new();
+        if stage_c && depth < inline::max_depth() {
+            chain.push(Rc::as_ptr(&callee));
+            let sites = self.calls.get(func);
+            let mut k = 0;
+            for (p, insn) in callee.insns.iter().enumerate() {
+                if !matches!(*insn, Insn::Call { .. }) {
+                    continue;
+                }
+                let s = sites.and_then(|c| c.get(k));
+                k += 1;
+                let Some(s) = s else {
+                    continue;
+                };
+                if let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
+                    nested.push((p, std::ptr::from_ref(s) as i64, nc));
+                }
+            }
+            chain.pop();
+        }
+        let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
+            .into_iter()
+            .filter(|&(p, _)| !nested.iter().any(|n| n.0 == p))
+            .filter_map(|(p, op)| vm.jit_builtin("Math", op.name()).map(|(f, off)| (p, (op, f, off))))
+            .collect();
+        let ic = inline::InlineCall {
+            src,
+            code_word: site.template_word(o.f.frame_code / 8),
+            pool: pool.as_ptr() as i64,
+            this_object: class.this_object,
+            slot: std::ptr::from_ref::<rt::OptSlot>(slot) as i64,
+            soft,
+            math,
+            nested,
+        };
+        if ic.generic() > inline::max_generic() {
+            why.add("run by the VM");
+            *budget += ic.size();
+            return None;
+        }
+        keep.push(callee);
+        Some(std::sync::Arc::new(ic))
     }
 
     /// Installs the background compilations that finished.

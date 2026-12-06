@@ -122,7 +122,18 @@ pub(crate) fn translate(
     if !code.compilable() {
         return Err("not compilable".into());
     }
-    let mut g = timed(0, || build::build(code, plan, data.obj.is_some()))?;
+    // The size budget is in IR instructions after inlining (design-jsir.md
+    // §8): a graph over it is built again without the inlined calls, and
+    // refused if it is still over.
+    let objects = data.obj.is_some();
+    let mut g = timed(0, || build::build(code, plan, objects, true))?;
+    if g.insts.len() > max_ir_insts() && plan.inline.iter().any(Option::is_some) {
+        INLINE_OVER_BUDGET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        g = timed(0, || build::build(code, plan, objects, false))?;
+    }
+    if g.insts.len() > max_ir_insts() {
+        return Err(format!("IR budget ({} instructions)", g.insts.len()));
+    }
     if phi_reps() {
         let entry_ok = |r: u32| !plan.entry_failed.get(r as usize).copied().unwrap_or(true);
         let n = timed(1, || reps::select(&mut g, &entry_ok));
@@ -163,6 +174,23 @@ pub(crate) fn translate(
     }
     Ok(g.size())
 }
+
+/// The IR size budget of one compilation, in instructions after inlining
+/// (`OXJS_IR_MAX_INSTS`, design-jsir.md §8.2's `IR_MAX_INSTS`).
+pub(crate) fn max_ir_insts() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_MAX_INSTS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(60_000)
+    })
+}
+
+/// Compilations built again without their inlined calls (over the IR
+/// budget with them), for `OXJS_JIT_STATS`.
+pub(crate) static INLINE_OVER_BUDGET: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// `OXJS_IR_OSR=all`: every loop header is an entry of the compiled code
 /// (stage (a)); by default only the loop whose back-edge asked for the

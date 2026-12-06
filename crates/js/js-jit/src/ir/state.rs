@@ -1,13 +1,13 @@
 //! Frame states (design-jsir.md §3.6): how to rebuild the interpreter's
-//! frame where compiled code leaves.
+//! frames where compiled code leaves.
 //!
-//! Stage (a) form. Inlined frames are one level deep (a leaf callee, see
-//! [`InlinedFrame`]) and there are no sunk allocations. A state lists only
-//! the caller's values that are *not* already in their frame slot: with stage (a)'s rooting every tagged value assigned
-//! to a register or the accumulator is stored there when it is defined
-//! (design-jsir.md §6.2, "stage (a) simplification"), so the values listed
-//! are the unboxed ones (opt1's unboxed registers and an unboxed
-//! accumulator). Every other live slot already holds its word.
+//! A state lists the outermost frame's values that are *not* already in
+//! their frame slot (the unboxed registers and accumulator, and with
+//! home-slot store elision the dirty tagged registers), and the frames of
+//! the calls the code runs inline at that point ([`InlinedFrame`],
+//! design-jsir.md §3.6's `parent` chain, outermost first; stage (c): up to
+//! `crate::inline::INLINE_MAX_DEPTH` levels). There are no sunk
+//! allocations yet.
 
 use super::graph::ValueId;
 
@@ -33,23 +33,46 @@ pub(crate) struct FrameState {
     pub(crate) acc: Option<ValueId>,
     /// Registers that are not in their frame slot, with their values.
     pub(crate) regs: Vec<(u32, ValueId)>,
-    /// The frame of a call run inline at `pc` (stage (a): one level, a
-    /// leaf callee): leaving compiled code pushes it (`h_push_virtual`),
-    /// writes its registers and accumulator, and runs it from its pc.
-    pub(crate) inlined: Option<Box<InlinedFrame>>,
+    /// The frames of the calls run inline at `pc` (outermost first; the
+    /// first one is the callee of the `Call` at `pc`): leaving compiled
+    /// code pushes them in order (`h_push_virtual`), writes each one's
+    /// registers, and runs the innermost from its pc. The outermost
+    /// frame's `mode` does not matter then: it continues after the call.
+    pub(crate) inlined: Vec<InlinedFrame>,
 }
 
-/// An inlined callee's frame in a [`FrameState`] (design-jsir.md §3.6's
-/// `parent` chain, one level): the caller's part is the state itself, at
-/// the call (its pc names the call site).
+/// An inlined callee's frame in a [`FrameState`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InlinedFrame {
-    /// The callee instruction the interpreter runs again.
+    /// The address of the call site (`rt::CallSite`) of the call that
+    /// pushes this frame, in the code of the frame below; `None` for the
+    /// first inlined frame (the site of the state's `Call` at `pc`).
+    pub(crate) site: Option<i64>,
+    /// The address of the callee's `rt::OptSlot` (0: none): a deopt in
+    /// this frame (the innermost) is recorded against the callee
+    /// (design-jsir.md §7.2), which then stops being inlined.
+    pub(crate) callee_slot: i64,
+    /// This frame's instruction: the call of the next frame, or for the
+    /// innermost frame where the interpreter continues (`mode`).
     pub(crate) pc: u32,
-    /// The callee's accumulator (tagged).
-    pub(crate) acc: ValueId,
+    pub(crate) mode: Mode,
+    /// The callee's accumulator (tagged); `None`: the VM's accumulator
+    /// holds it (the innermost frame after an instruction the VM ran).
+    /// Only the innermost frame's matters (a frame below continues with
+    /// the result of its call).
+    pub(crate) acc: Option<ValueId>,
     /// Every callee register (tagged).
     pub(crate) regs: Vec<ValueId>,
+}
+
+impl InlinedFrame {
+    /// The pc the interpreter continues this (innermost) frame at.
+    pub(crate) fn resume_pc(&self) -> u32 {
+        match self.mode {
+            Mode::Before => self.pc,
+            Mode::After => self.pc + 1,
+        }
+    }
 }
 
 impl FrameState {
@@ -58,7 +81,7 @@ impl FrameState {
         let inl = self
             .inlined
             .iter()
-            .flat_map(|f| std::iter::once(f.acc).chain(f.regs.iter().copied()));
+            .flat_map(|f| f.acc.iter().copied().chain(f.regs.iter().copied()));
         self.acc
             .iter()
             .copied()

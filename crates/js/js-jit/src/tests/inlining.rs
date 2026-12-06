@@ -1,0 +1,190 @@
+//! Stage (c) inlining (design-jsir.md §5.3, §7.1): callees that call,
+//! allocate and throw, nested inlining, frames materialized on deopts and
+//! exceptions. Each script runs in the interpreter and with the optimizing
+//! tier at three thresholds (`super::check_inline`); results must agree.
+
+use super::{check_inline, eval, new_vm, opt_vm};
+
+/// Runs `src` with the optimizing tier warm; returns the result, the calls
+/// inlined and the deopts (with `check_inline`'s comparison).
+fn inl(src: &str) -> (String, usize, u64) {
+    crate::inline::GENERIC_OVERRIDE.with(|g| g.set(Some(usize::MAX)));
+    let r = check_inline(src);
+    crate::inline::GENERIC_OVERRIDE.with(|g| g.set(None));
+    r
+}
+
+/// [`inl`] with the default budget of instructions run by the VM (0: only
+/// callees without any are inlined).
+fn inl_default(src: &str) -> (String, usize, u64) {
+    check_inline(src)
+}
+
+#[test]
+fn nested_inlining_with_calls_and_allocations() {
+    // `len` calls `sq` (inlined at depth 2) and `add` allocates (`new V`,
+    // run by the VM in the materialized frames).
+    let (r, inlined, _) = inl(
+        "function V(x, y) { this.x = x; this.y = y; } \
+         function sq(a) { return a * a; } \
+         function len(v) { return Math.sqrt(sq(v.x) + sq(v.y)); } \
+         function add(a, b) { return new V(a.x + b.x, a.y + b.y); } \
+         function run(n) { var p = new V(1, 2), s = 0; for (var i = 0; i < n; i++) { p = add(p, new V(i, 1)); s += len(p); } return s.toFixed(3) + ':' + p.x; } \
+         var r = []; for (var k = 0; k < 120; k++) r.push(run(8)); r.slice(115).join()",
+    );
+    assert!(inlined > 2 || !crate::inline::stage_c(), "nothing nested inlined ({inlined}): {r}");
+}
+
+#[test]
+fn deopt_in_inlined_callees_at_depth_1_and_2() {
+    // `inner` runs inlined two levels down (run -> mid -> inner); the late
+    // calls give it a string (a Number check fails at depth 2), then a
+    // receiver of another shape (`mid`'s own load fails at depth 1).
+    let (r, inlined, deopts) = inl(
+        "function inner(o) { return o.v * 2 + 1; } \
+         function mid(o) { var t = o.w; return inner(o) + t; } \
+         function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += mid(os[i % os.length]); return s; } \
+         var os = [{ v: 1, w: 2 }, { v: 3, w: 4 }]; var r = []; \
+         for (var k = 0; k < 150; k++) r.push(run(os, 6)); \
+         r.push(run([{ v: 'x', w: 1 }], 2)); \
+         r.push(run([{ q: 0, w: 5, v: 7 }], 3)); \
+         r.push(run([{ v: 2, w: 'z' }], 2)); \
+         for (var k = 0; k < 50; k++) r.push(run(os, 6)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(deopts > 0 || crate::ir::deopt_mode().is_some(), "no deopt: {r}");
+}
+
+#[test]
+fn throws_through_inlined_frames_keep_stack_traces() {
+    // A `throw` in an inlined callee, a TypeError of an instruction the VM
+    // runs in inlined code, and an error from a call the inlined callee
+    // makes: the stack traces show the inlined functions as for calls that
+    // were not inlined (the expected text is the interpreter's).
+    let (r, inlined, _) = inl(
+        "function boom(x) { if (x > 1000) throw new RangeError('big ' + x); return x + 1; } \
+         function deep(x) { return boom(x) * 2; } \
+         function nul(o) { return o.k.z; } \
+         function callsOut(f, x) { return f(x) + 1; } \
+         function run(n, f, o) { var s = 0; for (var i = 0; i < n; i++) { s += deep(i); s += nul(o); s += callsOut(f, i); } return s; } \
+         function id(x) { return x; } \
+         function thrower(x) { if (x === 3) throw new Error('out ' + x); return x; } \
+         var o = { k: { z: 1 } }; var r = []; \
+         for (var k = 0; k < 150; k++) r.push(run(5, id, o)); \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         try { deep(5000); } catch (e) { r.push(show(e)); } \
+         try { run(3, id, { k: null }); } catch (e) { r.push(show(e)); } \
+         try { run(5, thrower, o); } catch (e) { r.push(show(e)); } \
+         try { (function () { for (var j = 0; j < 3; j++) deep(j * 2000); })(); } catch (e) { r.push(show(e)); } \
+         r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("RangeError: big 2000"), "{r}");
+}
+
+#[test]
+fn arguments_and_new_target_in_callees() {
+    // `arguments.length` and `arguments[i]` (no object), an `arguments`
+    // object that escapes (strict: unmapped, created by the VM in the
+    // materialized frame), a sloppy callee with parameters and `arguments`
+    // (mapped: not inlined), `new.target` in a plain call.
+    let (r, inlined, _) = inl(
+        "function cnt() { return arguments.length + (arguments[1] === undefined ? 0 : arguments[1]); } \
+         function esc(a, b) { 'use strict'; var x = arguments; return x.length + ':' + x[0]; } \
+         function mapped(a) { arguments[0] = 9; return a; } \
+         function nt() { return new.target === undefined ? 'u' : 'n'; } \
+         function run(n) { var s = ''; for (var i = 0; i < n; i++) s = cnt(i) + cnt(i, 2) + '/' + esc(i, 1) + '/' + mapped(i) + nt(); return s; } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(4)); r.push(new nt()); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
+fn recursive_calls_are_not_inlined_recursively() {
+    let (r, _, _) = inl(
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } \
+         function ev(n) { return n === 0 ? true : od(n - 1); } \
+         function od(n) { return n === 0 ? false : ev(n - 1); } \
+         function run(n) { var s = 0; for (var i = 0; i < n; i++) s += fib(i % 12) + (ev(i % 9) ? 1 : 0); return s; } \
+         var r = []; for (var k = 0; k < 60; k++) r.push(run(14)); r.slice(55).join()",
+    );
+    assert!(!r.is_empty());
+}
+
+#[test]
+fn redefined_callees_fail_their_guard() {
+    // The callee of a nested call is replaced after compilation: its
+    // `CheckFunction` fails and the call runs as a call (no deopt needed);
+    // then the outer callee is replaced too.
+    let (r, inlined, _) = inl(
+        "var g = function (x) { return x + 1; }; \
+         var h = function (x) { return g(x) * 2; }; \
+         function run(n) { var s = 0; for (var i = 0; i < n; i++) s += h(i); return s; } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(5)); \
+         g = function (x) { return x - 1; }; r.push(run(5)); r.push(run(5)); \
+         h = function (x) { return 'h' + x; }; r.push(run(3)); \
+         for (var k = 0; k < 20; k++) r.push(run(5)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
+fn inlined_callees_with_closures_globals_and_keyed_access() {
+    // Closure variables, global stores, keyed loads and stores, object and
+    // array literals, closures created in inlined code.
+    let (r, inlined, _) = inl(
+        "var total = 0; var mk = (function () { var base = 10; return function (o, k) { total += 1; o[k] = base + o.n; return { a: [o[k], k], f: function () { return base; } }; }; })(); \
+         function run(n) { var s = 0; for (var i = 0; i < n; i++) { var x = mk({ n: i }, 'p' + (i % 3)); s += x.a[0] + x.f(); } return s + ':' + total; } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(5)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
+fn callee_that_deopts_inlined_stops_being_inlined() {
+    // Every new shape makes the inlined load fail: after the callee's
+    // deopts in inlined form it is inlined without deopting loads, then not
+    // at all; the deopts stay bounded.
+    let src = "function get(o) { return o.v; } \
+               function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += get(os[i % os.length]); return s; } \
+               var r = []; for (var k = 0; k < 400; k++) { var o = {}; o['k' + (k % 40)] = 1; o.v = k; r.push(run([o], 4)); } r.slice(395).join()";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, jit) = opt_vm(2, 30);
+    assert_eq!(eval(&mut vm, src), expected);
+    let deopts = jit.opt_stats().1;
+    assert!(deopts <= 8 || !crate::inline::stage_c(), "{deopts} deopts");
+}
+
+#[test]
+fn callees_without_vm_instructions_nest_three_levels_by_default() {
+    // run -> area -> w -> get: no instruction of the chain runs in the VM,
+    // so the default budget inlines all of it; then a receiver without the
+    // field (a deopt at depth 3) and one with a string.
+    let (r, inlined, _) = inl_default(
+        "function get(o, k) { return k ? o.a : o.b; } \
+         function w(o) { return get(o, true) + 1; } \
+         function area(o) { return w(o) * get(o, false); } \
+         function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += area(os[i % os.length]); return s; } \
+         var os = [{ a: 1, b: 2 }, { a: 3, b: 4 }]; var r = []; \
+         for (var k = 0; k < 150; k++) r.push(run(os, 6)); \
+         r.push(run([{ b: 1 }], 2)); r.push(run([{ a: 's', b: 2 }], 2)); \
+         for (var k = 0; k < 30; k++) r.push(run(os, 6)); r.slice(148).join()",
+    );
+    assert!(inlined >= 3 || !crate::inline::stage_c(), "not nested ({inlined}): {r}");
+}
+
+#[test]
+fn math_builtins_in_inlined_callees() {
+    // `Math.sqrt` / `Math.max` in an inlined callee run inline; then
+    // `Math.sqrt` is replaced (the identity check deopts) and a string
+    // argument reaches the callee.
+    let (r, inlined, _) = inl_default(
+        "function mag(v) { return Math.sqrt(v.x * v.x + v.y * v.y) + Math.max(v.x, v.y); } \
+         function run(vs, n) { var s = 0; for (var i = 0; i < n; i++) s += mag(vs[i % vs.length]); return s; } \
+         var vs = [{ x: 3, y: 4 }, { x: 1, y: 1 }]; var r = []; \
+         for (var k = 0; k < 150; k++) r.push(run(vs, 6)); \
+         var old = Math.sqrt; Math.sqrt = function (q) { return -q; }; r.push(run(vs, 4)); Math.sqrt = old; \
+         r.push(run([{ x: '3', y: 4 }], 2)); for (var k = 0; k < 30; k++) r.push(run(vs, 6)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}

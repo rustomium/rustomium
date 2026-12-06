@@ -70,7 +70,9 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
     g.blocks.iter().enumerate().any(|(bi, b)| {
         body[bi]
             && (matches!(b.term, Term::Bridge { .. })
-                || b.insts.iter().any(|&v| matches!(g.inst(v).op, Op::Insn(_))))
+                || b.insts
+                    .iter()
+                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. })))
     })
 }
 
@@ -85,7 +87,7 @@ pub(crate) fn stored_slots(g: &Graph, body: &[bool]) -> Option<Vec<u32>> {
         for &v in &b.insts {
             match g.inst(v).op {
                 Op::StoreField { slot } | Op::StoreFieldNum { slot } => slots.push(slot),
-                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } => return None,
+                Op::StoreNamedOwnNum { .. } => return None,
                 _ => {}
             }
         }
@@ -144,7 +146,7 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 reason: REASON_HOISTED | pc,
                 acc: None,
                 regs: l.state_regs.clone(),
-                inlined: None,
+                inlined: Vec::new(),
             });
             let o = match konst {
                 Some(w) => g.push(
@@ -250,7 +252,7 @@ fn hoist_unboxes(g: &mut Graph, bodies: &[Vec<bool>], dom: &[super::super::verif
                 reason: REASON_HOISTED | pc,
                 acc: None,
                 regs: l.state_regs.clone(),
-                inlined: None,
+                inlined: Vec::new(),
             });
             let c = g.push(
                 l.pre,

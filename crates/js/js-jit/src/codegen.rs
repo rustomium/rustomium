@@ -2945,11 +2945,25 @@ impl Tx<'_, '_> {
         code_word: u64,
         this_object: bool,
     ) -> V {
+        let ca = self.reg_addr(callee);
+        let ta = self.reg_addr(this);
+        self.inline_guard_at(o, ca, ta, code_word, this_object)
+    }
+
+    /// [`Tx::inline_guard`] with the callee and `this` at addresses `ca`
+    /// and `ta`.
+    pub(crate) fn inline_guard_at(
+        &mut self,
+        o: &ObjLayout,
+        ca: V,
+        ta: V,
+        code_word: u64,
+        this_object: bool,
+    ) -> V {
         let (l, f) = (o.l, o.f);
         let done = self.b.create_block();
         let r = self.b.append_block_param(done, types::I8);
         let no = self.cold_block();
-        let ca = self.reg_addr(callee);
         let ob = self.value_object(o, ca, no, None);
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
         let is_fn = self
@@ -2988,7 +3002,6 @@ impl Tx<'_, '_> {
         let ok = self.b.ins().band(a, b2);
         self.guard(ok, no);
         if this_object {
-            let ta = self.reg_addr(this);
             let is_obj = self.has_tag(ta, L::TAG_OBJECT);
             self.guard(is_obj, no);
         }
@@ -2999,67 +3012,6 @@ impl Tx<'_, '_> {
         self.b.ins().jump(done, &[BlockArg::Value(zero)]);
         self.b.switch_to_block(done);
         r
-    }
-
-    /// The truth of word `w` (an `i8`), or a jump to `fail` for strings,
-    /// BigInts, symbols and (when `document.all` exists) objects: opt1's
-    /// inlined truthiness.
-    pub(crate) fn word_truth(&mut self, w: V, fail: Block) -> V {
-        let done = self.b.create_block();
-        let res = self.b.append_block_param(done, types::I8);
-        let not_num = self.b.create_block();
-        let not_special = self.b.create_block();
-        let num_blk = self.b.create_block();
-        let special_blk = self.b.create_block();
-        let is_num = self.w_is_double(w);
-        self.b.ins().brif(is_num, num_blk, &[], not_num, &[]);
-        self.b.switch_to_block(num_blk);
-        let x = self.b.ins().bitcast(types::F64, MemFlagsData::new(), w);
-        let z = self.b.ins().f64const(0.0);
-        let c = self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z);
-        self.b.ins().jump(done, &[BlockArg::Value(c)]);
-        self.b.switch_to_block(not_num);
-        let is_special = self.w_has_tag(w, L::TAG_SPECIAL);
-        self.b
-            .ins()
-            .brif(is_special, special_blk, &[], not_special, &[]);
-        // undefined, null, false, true, empty: only `true` is truthy.
-        self.b.switch_to_block(special_blk);
-        let c = self.w_is(w, L::TRUE);
-        self.b.ins().jump(done, &[BlockArg::Value(c)]);
-        self.b.switch_to_block(not_special);
-        let is_obj = self.w_has_tag(w, L::TAG_OBJECT);
-        let dda = self.html_dda_used();
-        let no_dda = self.b.ins().icmp_imm_s(IntCC::Equal, dda, 0);
-        let ok = self.b.ins().band(is_obj, no_dda);
-        let t1 = self.b.ins().iconst(types::I8, 1);
-        let not_obj = self.b.create_block();
-        self.b
-            .ins()
-            .brif(ok, done, &[BlockArg::Value(t1)], not_obj, &[]);
-        // A string: truthy unless it is the empty string's entry.
-        self.b.switch_to_block(not_obj);
-        let is_str = self.w_has_tag(w, L::TAG_STRING);
-        let str_blk = self.b.create_block();
-        let not_str = self.b.create_block();
-        self.b.ins().brif(is_str, str_blk, &[], not_str, &[]);
-        // An int32 word: truthy unless 0.
-        self.b.switch_to_block(not_str);
-        let is_int = self.w_is_int32(w);
-        let int_blk = self.b.create_block();
-        self.b.ins().brif(is_int, int_blk, &[], fail, &[]);
-        self.b.switch_to_block(int_blk);
-        let low = self.b.ins().ireduce(types::I32, w);
-        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
-        self.b.ins().jump(done, &[BlockArg::Value(c)]);
-        self.b.switch_to_block(str_blk);
-        let c = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, w, L::EMPTY_STRING as i64);
-        self.b.ins().jump(done, &[BlockArg::Value(c)]);
-        self.b.switch_to_block(done);
-        res
     }
 
     /// Whether word `w` is `undefined` or `null` (an `i8`).
@@ -3092,14 +3044,18 @@ impl Tx<'_, '_> {
     /// `h_push_virtual` for the call at site `site` with deopt `reason`:
     /// the frame count after pushing the callee's frame, or a negative
     /// exit code.
-    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32) -> V {
+    /// `callee`: the address of the slot of the inlined function whose
+    /// check failed (0: none).
+    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32, callee: i64) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = match self.sig_push_virtual {
             Some(s) => s,
             None => {
-                let s = self
-                    .b
-                    .import_signature(sig(cc, &[PTR, PTR, PTR, types::I32], Some(types::I64)));
+                let s = self.b.import_signature(sig(
+                    cc,
+                    &[PTR, PTR, PTR, types::I32, PTR],
+                    Some(types::I64),
+                ));
                 self.sig_push_virtual = Some(s);
                 s
             }
@@ -3107,9 +3063,24 @@ impl Tx<'_, '_> {
         let s = self.b.ins().iconst(PTR, site);
         let slot = self.b.ins().iconst(PTR, self.slot);
         let r = self.iconst32(i64::from(reason));
+        let c = self.b.ins().iconst(PTR, callee);
         let ctx = self.ctx();
-        self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r])
+        self.call(sg, self.helpers.push_virtual, &[ctx, s, slot, r, c])
             .expect("push_virtual returns a value")
+    }
+
+    /// `h_exec_inlined` of instruction `pc` of the innermost of `levels`
+    /// inlined frames just materialized: 0, or an exit code.
+    pub(crate) fn call_exec_inlined(&mut self, pc: u32, levels: usize) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, types::I32, types::I64], Some(types::I64)));
+        let p = self.iconst32(i64::from(pc));
+        let n = self.b.ins().iconst(types::I64, levels as i64);
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.exec_inlined, &[ctx, p, n])
+            .expect("exec_inlined returns a value")
     }
 
     /// `h_finish` of the call at site `site` whose callee's frame (frame

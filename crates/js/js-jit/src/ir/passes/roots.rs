@@ -176,7 +176,7 @@ impl Refs {
     /// never a reference).
     fn add_term_uses(&self, g: &Graph, set: &mut Bits, b: BlockId) {
         let bd = g.block(b);
-        if let Term::Bridge { state, .. } = &bd.term {
+        if let Term::Bridge { state, .. } | Term::Leave(state) = &bd.term {
             for x in g.state(*state).values() {
                 self.add(set, x);
             }
@@ -196,7 +196,7 @@ fn has_safepoint(g: &Graph, b: BlockId) -> bool {
         || bd
             .insts
             .iter()
-            .any(|&v| matches!(g.inst(v).op, Op::Safepoint(_) | Op::Insn(_)))
+            .any(|&v| g.inst(v).op.is_safepoint())
 }
 
 /// Computes the roots of `g` (whose bytecode is `insns`).
@@ -232,7 +232,7 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
         let mut after: HashMap<ValueId, Bits> = HashMap::new();
         for &v in bd.insts.iter().rev() {
             let d = g.inst(v);
-            if matches!(d.op, Op::Safepoint(_) | Op::Insn(_)) {
+            if d.op.is_safepoint() {
                 let mut l = live.clone();
                 if let Some(s) = d.state {
                     for x in g.state(s).values() {
@@ -266,6 +266,23 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
                     let insn = insns[pc as usize];
                     forget(&mut held, &insn);
                     let need = needs(&refs, &after[&v], &held, &[]);
+                    if !need.is_empty() {
+                        roots.slots = roots.slots.max(need.len() as u32);
+                        roots.at.insert(v, need);
+                    }
+                }
+                Op::ExecInlined { .. } => {
+                    // The state's values and the callee's accumulator are
+                    // written into the materialized frames before the VM
+                    // runs (scanned while it does); the VM's accumulator
+                    // receives the result.
+                    held.remove(&Slot::Acc);
+                    let mut written: Vec<ValueId> = d
+                        .state
+                        .map(|s| g.state(s).values().collect())
+                        .unwrap_or_default();
+                    written.extend(d.args.iter().copied());
+                    let need = needs(&refs, &after[&v], &held, &written);
                     if !need.is_empty() {
                         roots.slots = roots.slots.max(need.len() as u32);
                         roots.at.insert(v, need);
@@ -381,6 +398,9 @@ fn slot_contents(g: &Graph, refs: &Refs, insns: &[Insn], order: &[BlockId]) -> V
         for &v in &g.block(b).insts {
             match g.inst(v).op {
                 Op::Insn(pc) => forget(&mut h, &insns[pc as usize]),
+                Op::ExecInlined { .. } => {
+                    h.remove(&Slot::Acc);
+                }
                 _ => transfer(g, refs, &mut h, v),
             }
         }

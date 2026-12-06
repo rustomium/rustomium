@@ -479,6 +479,23 @@ impl Vm {
         self.frames.len() as i64
     }
 
+    /// Pops the `levels` frames [`Vm::jit_push_inlined`] pushed for an
+    /// instruction of inlined code the VM ran (`rt::h_exec_inlined`), with
+    /// the values they left on the value stack; the accumulator (the
+    /// instruction's result) stays. The frame below continues in its
+    /// compiled code as if the inlined calls were still running.
+    pub fn jit_pop_inlined(&mut self, levels: usize) {
+        for _ in 0..levels {
+            let Some(f) = self.frames.pop() else {
+                return;
+            };
+            self.stack.truncate(f.base);
+        }
+        if let Some(caller) = self.frames.last() {
+            self.realm = caller.realm;
+        }
+    }
+
     /// Finishes a direct call whose callee's compiled code returned (exit
     /// code with [`RETURN_BIT`]): pops the callee's frame (the top one) and
     /// leaves the result in the accumulator.

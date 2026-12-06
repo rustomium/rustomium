@@ -122,6 +122,11 @@ impl Tx<'_, '_> {
         d: Block,
     ) {
         let ca = self.reg_addr(callee);
+        self.guard_builtin_at(o, ca, f, off, d);
+    }
+
+    /// [`Tx::guard_builtin`] with the callee at address `ca`.
+    pub(crate) fn guard_builtin_at(&mut self, o: &ObjLayout, ca: V, f: usize, off: usize, d: Block) {
         let ob = self.value_object(o, ca, d, None);
         let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
         let native = self

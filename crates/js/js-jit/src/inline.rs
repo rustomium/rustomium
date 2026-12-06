@@ -1,26 +1,56 @@
-//! Inlining of small monomorphic callees in optimized code (see
-//! `docs/design-optjit.md` §15 and design-jsir.md §5.3; JSIR builds the
-//! callee's body into the caller's graph, `ir::build`).
+//! Inlining in optimized code (design-jsir.md §5.3, stage (c); JSIR builds
+//! the callee's body into the caller's graph, `ir::build`).
 //!
 //! A `Call` whose site always called the same bytecode function (the
-//! site's frame template, captured by the baseline's call path) is inlined
-//! when the callee is a small loop-free function of instructions JSIR's
-//! inline builder knows: register moves, constants, arguments, `this`,
-//! own / prototype data property loads, own data property stores, global
-//! loads, arithmetic and comparisons on Numbers, forward jumps and
-//! `Return`. A failed check of the inlined body leaves through an inlined
-//! frame state: the callee's frame is pushed as the call would have
-//! pushed it and the interpreter continues the callee there.
+//! site's frame template, captured by the baseline's call path: one
+//! capture, `rt::CallSite::captures`) is inlined when the callee qualifies
+//! ([`classify`]) and the budgets allow it (`Inner::inline_candidates`).
+//! Callees may branch forward, call, allocate and throw:
+//!
+//! * the instructions JSIR has value operations for run as such, with the
+//!   caller's facts: register moves, constants, arguments, `this`, own and
+//!   prototype data property loads and own data property stores (field
+//!   operations of the callee's sites), global loads, arithmetic and
+//!   comparisons on Numbers (unless the callee's feedback saw something
+//!   else), truthiness, forward jumps, `Return`;
+//! * a `Call` whose own site is monomorphic is inlined in turn, up to
+//!   [`INLINE_MAX_DEPTH`] levels;
+//! * every other instruction that writes only the accumulator runs in the
+//!   VM with the inlined frames materialized around it (`Op::ExecInlined`:
+//!   calls, `new`, literals, closures, keyed and generic named accesses,
+//!   operators on other values); a `throw` leaves compiled code from the
+//!   materialized frames (`Term::Leave`).
+//!
+//! A failed check in an inlined body leaves through an inlined frame
+//! state: the callees' frames are pushed as the calls would have pushed
+//! them and the interpreter continues the innermost there. The deopt is
+//! also recorded against the callee (`rt::OptSlot::inline_deopts`): after
+//! one, it is inlined without deopting field operations; after
+//! [`max_inline_deopts`], not at all.
+//!
+//! Not inlined: callees with loops (back-edges), handlers, environments of
+//! their own (`PushEnv` and friends), mapped `arguments`, dynamic scope
+//! (`with`, sloppy direct `eval`), `super`, class fields, generators, async
+//! functions, arrows and class constructors; recursive calls (a code block
+//! appears at most once in an inlining chain).
 
-use oxide_js_bytecode::code::{BinOp, CodeBlock, CodeKind, Insn, UnOp};
+use oxide_js_bytecode::code::{BinOp, CodeBlock, CodeKind, Insn, JitInfo, UnOp};
 use oxide_js_vm::ic::kind;
 
 use crate::codegen::{ConstKind, Source};
 
-/// Callees larger than this are not inlined.
-pub(crate) const INLINE_MAX_INSNS: usize = 32;
-/// Callees with more registers than this are not inlined.
-const INLINE_MAX_REGS: u32 = 16;
+/// Callees larger than this are not inlined (monomorphic sites).
+pub(crate) const INLINE_MAX_INSNS: usize = 120;
+/// Callees with more registers than this are not inlined (every register
+/// is written at a frame materialization).
+pub(crate) const INLINE_MAX_REGS: u32 = 48;
+/// Inlining levels below the compiled function.
+pub(crate) const INLINE_MAX_DEPTH: usize = 3;
+/// Bytecode instructions inlined into one function at most (and at most
+/// twice the function's own, but always [`INLINE_SMALL_ROOT`]).
+pub(crate) const INLINE_TOTAL_MAX: usize = 600;
+/// The inlining budget of a small function.
+pub(crate) const INLINE_SMALL_ROOT: usize = 160;
 
 /// A call the optimized code runs inline.
 pub(crate) struct InlineCall {
@@ -32,17 +62,109 @@ pub(crate) struct InlineCall {
     pub(crate) pool: i64,
     /// Whether `this` must be an object (a sloppy callee reading `this`).
     pub(crate) this_object: bool,
+    /// The address of the callee's `rt::OptSlot` (deopts in its inlined
+    /// code are recorded there).
+    pub(crate) slot: i64,
+    /// The callee deopted in inlined code before: its property accesses
+    /// read the sites at run time, with the VM on a miss (no deopt).
+    pub(crate) soft: bool,
+    /// The callee's `Math` calls run inline (callee pc, the built-in), as
+    /// the compiled function's are.
+    pub(crate) math: Vec<(usize, crate::opt::MathCall)>,
+    /// The callee's calls inlined in turn: (callee pc, address of the
+    /// callee's call site for it, the call).
+    pub(crate) nested: Vec<(usize, i64, std::sync::Arc<InlineCall>)>,
+}
+
+impl InlineCall {
+    /// The nested call inlined at callee pc `pc`.
+    pub(crate) fn nested_at(&self, pc: usize) -> Option<(i64, &InlineCall)> {
+        self.nested
+            .iter()
+            .find(|n| n.0 == pc)
+            .map(|n| (n.1, &*n.2))
+    }
+
+    /// The `Math` built-in called at callee pc `pc`, if run inline.
+    pub(crate) fn math_at(&self, pc: usize) -> Option<crate::opt::MathCall> {
+        self.math.iter().find(|m| m.0 == pc).map(|m| m.1)
+    }
+
+    /// Calls inlined in this tree (this one included).
+    pub(crate) fn count(&self) -> usize {
+        1 + self.nested.iter().map(|n| n.2.count()).sum::<usize>()
+    }
+
+    /// Bytecode instructions inlined in this tree.
+    pub(crate) fn size(&self) -> usize {
+        self.src.insns.len() + self.nested.iter().map(|n| n.2.size()).sum::<usize>()
+    }
+
+    /// Instructions run by the VM ([`Rule::Generic`], calls not inlined)
+    /// in this tree that may run: the callee's feedback does not show them
+    /// as never executed ([`cold`]).
+    pub(crate) fn generic(&self) -> usize {
+        let own = (0..self.src.insns.len())
+            .filter(|&p| {
+                (matches!(rule(&self.src, p, self.soft), Rule::Generic)
+                    || (matches!(self.src.insns[p], Insn::Call { .. })
+                        && self.nested_at(p).is_none()
+                        && self.math_at(p).is_none()))
+                    && !cold(&self.src, p)
+            })
+            .count();
+        own + self.nested.iter().map(|n| n.2.generic()).sum::<usize>()
+    }
 }
 
 impl std::fmt::Debug for InlineCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "inline({} insns, this object {})",
+            "inline({} insns, this object {}, soft {}, {} nested)",
             self.src.insns.len(),
-            self.this_object
+            self.this_object,
+            self.soft,
+            self.nested.len()
         )
     }
+}
+
+/// How the inline builder translates a callee instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// A value operation of JSIR (or nothing).
+    Native,
+    /// Run by the VM in the materialized inlined frames
+    /// (`Op::ExecInlined`); the instruction writes only the accumulator.
+    Generic,
+    /// A `Call`: inlined in turn when its site allows it, else generic.
+    Call,
+    /// Always throws: compiled code leaves from the materialized frames.
+    Throw,
+    /// The callee is not inlined.
+    Refuse(&'static str),
+}
+
+/// Whether the callee's feedback saw a value other than a Number at `pc`.
+pub(crate) fn saw_non_number(s: &Source, pc: usize) -> bool {
+    s.feedback.as_ref().is_some_and(|f| {
+        f.get(pc)
+            .is_some_and(|&b| b & JitInfo::SEEN != 0 && b & JitInfo::SEEN_NON_NUMBER != 0)
+    })
+}
+
+/// Whether instruction `pc` of `s` provably never ran while the callee was
+/// watched: an instruction kind that records [`JitInfo::SEEN`] whenever it
+/// runs (calls, keyed accesses), without the bit, in recorded feedback.
+pub(crate) fn cold(s: &Source, pc: usize) -> bool {
+    matches!(
+        s.insns[pc],
+        Insn::Call { .. } | Insn::GetKeyed { .. } | Insn::SetKeyed { .. }
+    ) && s
+        .feedback
+        .as_ref()
+        .is_some_and(|f| f.get(pc).is_some_and(|&b| b & JitInfo::SEEN == 0))
 }
 
 fn numeric_op(op: BinOp) -> bool {
@@ -52,80 +174,224 @@ fn numeric_op(op: BinOp) -> bool {
     )
 }
 
-/// Whether `code` can be inlined: `Some(this_object)` (whether `this` must
-/// be an object: a sloppy callee reading `this`).
-pub(crate) fn classify(code: &CodeBlock) -> Option<bool> {
+/// Whether a binary operator of an inlined body at `pc` runs on Numbers
+/// (leaf inlining, [`stage_c`] off: always, as stage (a) did).
+pub(crate) fn binary_native(s: &Source, pc: usize, op: BinOp) -> bool {
+    numeric_op(op) && (!stage_c() || !saw_non_number(s, pc))
+}
+
+/// Stage (c) inlining (`OXJS_IR_INLINE`, design-jsir.md §5.3): callees
+/// that call, allocate and throw, nested inlining, per-callee deopt
+/// memory. Off (`OXJS_IR_INLINE=0`): the leaf inlining of stages (a) and
+/// (b) (callees of at most [`LEAF_MAX_INSNS`] instructions with value
+/// operations only, one level; a deopt in inlined code turns inlining off
+/// for the function). `OXJS_OPT_INLINE=0` turns all inlining off.
+pub(crate) fn stage_c() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The callee size limit of leaf inlining ([`stage_c`] off).
+pub(crate) const LEAF_MAX_INSNS: usize = 32;
+/// The callee register limit of leaf inlining.
+const LEAF_MAX_REGS: u32 = 16;
+
+/// The rule for instruction `pc` of callee `s` (`soft`: no deopting field
+/// operations).
+pub(crate) fn rule(s: &Source, pc: usize, soft: bool) -> Rule {
+    let n = s.insns.len();
+    let insn = s.insns[pc];
+    match insn {
+        Insn::LdaUndefined
+        | Insn::LdaNull
+        | Insn::LdaTrue
+        | Insn::LdaFalse
+        | Insn::LdaHole
+        | Insn::LdaInt(_)
+        | Insn::LdaFunc
+        | Insn::LdaArg(_)
+        | Insn::LdaArgc
+        | Insn::LdaNewTarget
+        | Insn::LdaThisArg
+        | Insn::Ldar(_)
+        | Insn::Star(_)
+        | Insn::Mov { .. }
+        | Insn::Nop
+        | Insn::Return => Rule::Native,
+        Insn::LdaConst(c) => match s.consts.get(c as usize) {
+            Some(ConstKind::Number(_) | ConstKind::String) => Rule::Native,
+            _ => Rule::Generic,
+        },
+        Insn::GetNamed { ic, .. } => match s.ic_kind(ic) {
+            kind::OWN_DATA => Rule::Native,
+            kind::PROTO_DATA if (1..=4).contains(&oxide_js_vm::ic::head_depth(s.ic_head(ic))) => {
+                Rule::Native
+            }
+            kind::MISSING if !soft && s.proto_chain(ic).is_some() => Rule::Native,
+            _ => Rule::Generic,
+        },
+        Insn::SetNamed { ic, .. } if !soft && s.own_data_cases(ic).len() == 1 => Rule::Native,
+        Insn::LdaGlobal { ic, .. }
+            if matches!(
+                s.ic_kind(ic),
+                kind::GLOBAL_LEX | kind::GLOBAL_SHAPED | kind::GLOBAL_DICT
+            ) =>
+        {
+            Rule::Native
+        }
+        Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. } => {
+            if binary_native(s, pc, op) {
+                Rule::Native
+            } else {
+                Rule::Generic
+            }
+        }
+        Insn::Unary(UnOp::Not) => Rule::Native,
+        Insn::Unary(UnOp::Inc | UnOp::Dec | UnOp::Neg) if !saw_non_number(s, pc) => Rule::Native,
+        Insn::Jump(t)
+        | Insn::JumpIfTrue(t)
+        | Insn::JumpIfFalse(t)
+        | Insn::JumpIfNullish(t)
+        | Insn::JumpIfNotNullish(t)
+        | Insn::JumpIfUndefined(t)
+        | Insn::JumpIfNotUndefined(t) => {
+            // Forward only: no loops in inlined code.
+            if (t as usize) <= pc || t as usize > n {
+                Rule::Refuse("loop")
+            } else {
+                Rule::Native
+            }
+        }
+        Insn::Call { .. } => Rule::Call,
+        Insn::Throw => Rule::Throw,
+        _ => {
+            if !generic_ok(&insn) {
+                return Rule::Refuse(insn_name(&insn));
+            }
+            let mut wr = Vec::new();
+            crate::opt::writes(&insn, &mut wr);
+            if !wr.is_empty()
+                || crate::codegen::target(&insn).is_some()
+                || !crate::opt::falls_through(&insn)
+            {
+                return Rule::Refuse(insn_name(&insn));
+            }
+            Rule::Generic
+        }
+    }
+}
+
+/// Instructions an inlined body may leave to the VM (in the materialized
+/// frames): they depend on nothing of the frame but its registers,
+/// arguments, `this`, function and the function's environment, which the
+/// materialized frame has as a call's frame would.
+fn generic_ok(insn: &Insn) -> bool {
+    matches!(
+        insn,
+        Insn::LdaConst(_)
+            | Insn::LdaGlobalThis
+            | Insn::CreateUnmappedArguments
+            | Insn::GetArgKeyed { .. }
+            | Insn::CallApplyArgs { .. }
+            | Insn::CreateRest(_)
+            | Insn::LdaEnv { .. }
+            | Insn::StaEnv { .. }
+            | Insn::LdaGlobal { .. }
+            | Insn::LdaGlobalOrUndef { .. }
+            | Insn::StaGlobal { .. }
+            | Insn::ThrowIfHole(_)
+            | Insn::ThrowIfNotHole
+            | Insn::ThrowConstAssign(_)
+            | Insn::CreateClosure(_)
+            | Insn::SetFunctionName { .. }
+            | Insn::CreateObject { .. }
+            | Insn::CreateArray
+            | Insn::ArrayPush(_)
+            | Insn::ArrayHole(_)
+            | Insn::ArraySpread(_)
+            | Insn::DefineOwn { .. }
+            | Insn::DefineNamed { .. }
+            | Insn::DefineMethod { .. }
+            | Insn::SetProtoLiteral { .. }
+            | Insn::CopyDataProperties { .. }
+            | Insn::GetTemplateObject(_)
+            | Insn::CreateRegExp(_)
+            | Insn::GetNamed { .. }
+            | Insn::GetKeyed { .. }
+            | Insn::SetNamed { .. }
+            | Insn::SetKeyed { .. }
+            | Insn::DeleteKeyed { .. }
+            | Insn::GetMethod { .. }
+            | Insn::Call { .. }
+            | Insn::CallSpread { .. }
+            | Insn::New { .. }
+            | Insn::NewSpread { .. }
+            | Insn::Binary { .. }
+            | Insn::BinaryReg { .. }
+            | Insn::BinaryInt { .. }
+            | Insn::Unary(_)
+            | Insn::ThrowIfNotObject(_)
+            | Insn::RequireObjectCoercible
+    )
+}
+
+/// The instruction's name (statistics of refusals).
+fn insn_name(insn: &Insn) -> &'static str {
+    match insn {
+        Insn::PushEnv(_) | Insn::PopEnv | Insn::CopyEnv | Insn::PushWith => "environment",
+        Insn::CreateMappedArguments(_) => "mapped arguments",
+        Insn::CallEval { .. }
+        | Insn::LdaName { .. }
+        | Insn::LdaNameOrUndef { .. }
+        | Insn::StaName { .. } => "dynamic scope",
+        Insn::JumpIfObject(_) | Insn::JumpIfNotHole(_) | Insn::JumpIfIntEq { .. } => "jump kind",
+        _ => "instruction",
+    }
+}
+
+/// What [`classify`] found.
+pub(crate) struct Class {
+    /// Whether `this` must be an object (a sloppy callee reading `this`).
+    pub(crate) this_object: bool,
+}
+
+/// Whether `code` can be inlined (`soft`: without deopting field
+/// operations), or why not.
+pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool) -> Result<Class, &'static str> {
     let insns = &code.insns;
     let n = insns.len();
-    if n == 0
-        || n > INLINE_MAX_INSNS
-        || code.num_regs > INLINE_MAX_REGS
-        || code.is_async
-        || code.is_generator
-        || code.lazy.is_some()
-        || code.has_fields
-        || !code.handlers.is_empty()
-        || !matches!(code.kind, CodeKind::Normal | CodeKind::Method)
-    {
-        return None;
+    if n == 0 {
+        return Err("empty");
     }
-    let src = Source::new(code);
+    let leaf = !stage_c();
+    if n > if leaf { LEAF_MAX_INSNS } else { INLINE_MAX_INSNS } {
+        return Err("size");
+    }
+    if code.num_regs > if leaf { LEAF_MAX_REGS } else { INLINE_MAX_REGS } {
+        return Err("registers");
+    }
+    if code.is_async || code.is_generator {
+        return Err("generator or async");
+    }
+    if code.lazy.is_some() || code.has_fields {
+        return Err("lazy or fields");
+    }
+    if !code.handlers.is_empty() {
+        return Err("handlers");
+    }
+    if !matches!(code.kind, CodeKind::Normal | CodeKind::Method) {
+        return Err("kind");
+    }
     let nr = code.num_regs as usize;
-    let mut target = vec![false; n + 1];
     let mut uses_this = false;
     for (pc, insn) in insns.iter().enumerate() {
-        let ok = match *insn {
-            Insn::LdaUndefined
-            | Insn::LdaNull
-            | Insn::LdaTrue
-            | Insn::LdaFalse
-            | Insn::LdaInt(_)
-            | Insn::LdaFunc
-            | Insn::LdaArg(_)
-            | Insn::Ldar(_)
-            | Insn::Star(_)
-            | Insn::Mov { .. }
-            | Insn::Return => true,
-            Insn::LdaThisArg => {
-                uses_this = true;
-                true
-            }
-            Insn::LdaConst(c) => matches!(
-                src.consts.get(c as usize),
-                Some(ConstKind::Number(_) | ConstKind::String)
-            ),
-            Insn::GetNamed { ic, .. } => match src.ic_kind(ic) {
-                kind::OWN_DATA => true,
-                kind::PROTO_DATA => (1..=4).contains(&oxide_js_vm::ic::head_depth(src.ic_head(ic))),
-                _ => false,
-            },
-            Insn::SetNamed { ic, .. } => src.ic_kind(ic) == kind::OWN_DATA,
-            Insn::LdaGlobal { ic, .. } => matches!(
-                src.ic_kind(ic),
-                kind::GLOBAL_LEX | kind::GLOBAL_SHAPED | kind::GLOBAL_DICT
-            ),
-            Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. } => {
-                numeric_op(op)
-            }
-            Insn::Unary(op) => matches!(op, UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Not),
-            Insn::Jump(t)
-            | Insn::JumpIfTrue(t)
-            | Insn::JumpIfFalse(t)
-            | Insn::JumpIfNullish(t)
-            | Insn::JumpIfNotNullish(t)
-            | Insn::JumpIfUndefined(t)
-            | Insn::JumpIfNotUndefined(t) => {
-                // Forward only: no loops in inlined code.
-                if (t as usize) <= pc || t as usize > n {
-                    return None;
-                }
-                target[t as usize] = true;
-                true
-            }
-            _ => false,
-        };
-        if !ok {
-            return None;
+        match rule(src, pc, soft) {
+            Rule::Refuse(why) => return Err(why),
+            Rule::Generic | Rule::Call | Rule::Throw if leaf => return Err("not a leaf"),
+            _ => {}
+        }
+        if matches!(insn, Insn::LdaThisArg) {
+            uses_this = true;
         }
     }
     // Every register read or written is one of the callee's.
@@ -134,8 +400,70 @@ pub(crate) fn classify(code: &CodeBlock) -> Option<bool> {
         crate::opt::reads(insn, &mut rd);
         crate::opt::writes(insn, &mut wr);
         if rd.iter().chain(&wr).any(|&r| r as usize >= nr) {
-            return None;
+            return Err("registers");
         }
     }
-    Some(uses_this && !code.strict)
+    Ok(Class {
+        this_object: uses_this && !code.strict,
+    })
+}
+
+/// The deopts in inlined code after which a callee is no longer inlined
+/// (`OXJS_IR_INLINE_DEOPTS`, default 2; the first one turns its deopting
+/// field operations off).
+pub(crate) fn max_inline_deopts() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_DEOPTS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(2)
+    })
+}
+
+/// The inlining budget in bytecode instructions (`OXJS_IR_INLINE_MAX`):
+/// for a function of `root` instructions.
+pub(crate) fn total_budget(root: usize) -> usize {
+    static N: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let fixed = *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    });
+    fixed.unwrap_or_else(|| (2 * root).clamp(INLINE_SMALL_ROOT, INLINE_TOTAL_MAX))
+}
+
+/// The inlining depth (`OXJS_IR_INLINE_DEPTH`, 1 to [`INLINE_MAX_DEPTH`]):
+/// 1 inlines only the compiled function's own calls.
+pub(crate) fn max_depth() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_DEPTH")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(INLINE_MAX_DEPTH)
+            .clamp(1, INLINE_MAX_DEPTH)
+    })
+}
+
+/// Instructions run by the VM that may run (not [`cold`]) a callee tree
+/// may have to be inlined (`OXJS_IR_INLINE_GENERIC`, default 0: each costs
+/// a frame materialization when it runs, more than the call it saves).
+pub(crate) fn max_generic() -> usize {
+    if let Some(n) = GENERIC_OVERRIDE.with(std::cell::Cell::get) {
+        return n;
+    }
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_GENERIC")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+thread_local! {
+    /// A test's choice of [`max_generic`] for its thread.
+    pub(crate) static GENERIC_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }

@@ -223,7 +223,7 @@ pub(crate) fn verify(g: &Graph) -> Result<(), String> {
                     return Err(format!("{b:?}: branch on a non-Bool {cond:?}"));
                 }
             }
-            Term::Bridge { state, .. } => check_state(*state, b, i64::MAX)?,
+            Term::Bridge { state, .. } | Term::Leave(state) => check_state(*state, b, i64::MAX)?,
             Term::Jump(_) | Term::Return { .. } => {}
         }
         for e in bd.term.edges() {

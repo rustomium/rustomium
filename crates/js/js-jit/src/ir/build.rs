@@ -28,9 +28,63 @@ use super::analysis::{
 use super::graph::{
     Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term, ValueId, recv_kinds,
 };
-use super::state::{FrameState, Mode};
+use super::state::{FrameState, InlinedFrame, Mode};
 use super::types::{Rep, Type};
 use crate::codegen::{ConstKind, Source};
+
+/// An inlined callee being built (design-jsir.md §5.3, stage (c)): its
+/// call, the inlined frames below it and its incoming values.
+struct Level<'c> {
+    c: &'c crate::inline::InlineCall,
+    /// The compiled function's `Call` the inlining chain starts at.
+    call: usize,
+    /// The compiled function's values at that call that are not in their
+    /// slots (the outermost part of every state of the chain).
+    caller_regs: Vec<(u32, ValueId)>,
+    /// The inlined frames below this one, at their calls.
+    parents: Vec<InlinedFrame>,
+    /// The call site of the call that pushes this frame (`None`: the
+    /// compiled function's `Call` at `call`).
+    site: Option<i64>,
+    callee_v: ValueId,
+    this_v: ValueId,
+    args_v: Vec<ValueId>,
+}
+
+/// The receiver kinds of a field operation of site `ic` of `s`
+/// ([`recv_kinds`]: Arrays too unless the key is `length`).
+fn recv_kinds_in(s: &Source, ic: u32) -> u32 {
+    recv_kinds(s.ic_head(ic) & oxide_js_vm::ic::FLAG_LENGTH != 0)
+}
+
+/// The prototype depth of named-load site `ic` of `s` if compiled code
+/// can read it in place: 0 for an own data property, 1-4 for a prototype
+/// data property (the site is checked again at run time).
+fn site_depth_in(s: &Source, ic: u32) -> Option<u8> {
+    use oxide_js_vm::ic::{head_depth, kind};
+    let head = s.ic_head(ic);
+    match s.ic_kind(ic) {
+        kind::OWN_DATA => Some(0),
+        kind::PROTO_DATA => {
+            let d = head_depth(head);
+            (1..=4).contains(&d).then_some(d as u8)
+        }
+        _ => None,
+    }
+}
+
+/// Adds the layouts the inlined callees' sites know to `g`'s
+/// (design-jsir.md §14.17).
+fn merge_layouts(g: &mut Graph, c: &crate::inline::InlineCall) {
+    for &l in &c.src.layouts {
+        if !g.layouts.contains(&l) {
+            g.layouts.push(l);
+        }
+    }
+    for n in &c.nested {
+        merge_layouts(g, &n.2);
+    }
+}
 
 /// A slot's value in the builder's environment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,6 +163,9 @@ struct Builder<'a> {
     states: HashMap<FrameState, super::graph::StateId>,
     /// Whether compiled code reads objects in place (the object layout).
     objects: bool,
+    /// Whether the plan's inlined calls are inlined (off: the IR budget
+    /// was exceeded with them, see `super::max_ir_insts`).
+    inlining: bool,
     /// Home-slot store elision ([`super::home_elision`]).
     elide: bool,
     /// Per join, per parameter: whether the tagged register is in its slot
@@ -122,7 +179,13 @@ struct Builder<'a> {
 }
 
 /// Builds the graph of `src` with opt1's `plan`.
-pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, Refusal> {
+/// `inlining`: whether the plan's inlined calls are built inline.
+pub(crate) fn build(
+    src: &Source,
+    plan: &Plan,
+    objects: bool,
+    inlining: bool,
+) -> Result<Graph, Refusal> {
     let n = src.insns.len();
     if n == 0 || plan.entry.len() != n {
         return Err("empty".into());
@@ -218,9 +281,13 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
         done: true,
         states: HashMap::new(),
         objects,
+        inlining,
         elide: super::home_elision(),
         clean_in: vec![None; n + 1],
     };
+    for c in plan.inline.iter().flatten().filter(|_| inlining) {
+        merge_layouts(&mut b.g, c);
+    }
     let entry = b.g.add_block(BlockKind::Entry, 0);
     let tagged_phis = super::tagged_phis();
     for pc in 0..=n {
@@ -375,7 +442,7 @@ pub(crate) fn build(src: &Source, plan: &Plan, objects: bool) -> Result<Graph, R
                     reason: REASON_ENTRY | r,
                     acc: None,
                     regs: Vec::new(),
-                    inlined: None,
+                    inlined: Vec::new(),
                 });
                 let w = b.push(
                     Op::FrameLoad(Slot::Reg(r)),
@@ -687,7 +754,7 @@ impl Builder<'_> {
             reason,
             acc,
             regs,
-            inlined: None,
+            inlined: Vec::new(),
         };
         if let Some(&id) = self.states.get(&s) {
             return id;
@@ -1010,6 +1077,7 @@ impl Builder<'_> {
                 args,
                 argc,
             } if self.objects
+                && self.inlining
                 && !self.unboxed(callee)
                 && self.plan.inline.get(pc).is_some_and(Option::is_some) =>
             {
@@ -1448,12 +1516,12 @@ impl Builder<'_> {
         }
     }
 
-    /// The `Call` at `pc` run inline (opt1's leaf inlining, design-jsir.md
-    /// §5.3 in stage (a) form): the operands go to the frame as for a call;
-    /// the inlining guards branch to the callee's body or to the call's
-    /// bridge; both continue with the result in the accumulator. A check
-    /// in the body that fails leaves through an inlined frame state: the
-    /// callee's frame is pushed and the interpreter runs it from there.
+    /// The `Call` at `pc` run inline (design-jsir.md §5.3): the operands go
+    /// to the frame as for a call; the inlining guards branch to the
+    /// callee's body or to the call's bridge; both continue with the result
+    /// in the accumulator. A check in the body that fails leaves through an
+    /// inlined frame state: the callees' frames are pushed and the
+    /// interpreter runs the innermost from there.
     fn inline_call(
         &mut self,
         pc: usize,
@@ -1514,7 +1582,25 @@ impl Builder<'_> {
         let callee_v = self.tagged_reg(callee);
         let this_v = self.slot_word(this);
         let args_v: Vec<ValueId> = (args..args + argc).map(|r| self.slot_word(r)).collect();
-        self.inline_body(pc, c, callee_v, this_v, &args_v, cont)?;
+        // The caller's part of every state in the body: its registers not
+        // in their slots (the unboxed ones; tagged ones were flushed).
+        let caller_regs: Vec<(u32, ValueId)> = self
+            .plan
+            .exit_regs(pc)
+            .into_iter()
+            .map(|r| (r, self.reg_value(r)))
+            .collect();
+        let lv = Level {
+            c,
+            call: pc,
+            caller_regs,
+            parents: Vec::new(),
+            site: None,
+            callee_v,
+            this_v,
+            args_v,
+        };
+        self.inline_body(&lv, cont)?;
         // After the call.
         self.cur = cont;
         self.done = false;
@@ -1523,24 +1609,164 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Builds the body of inlined callee `c` (called at `call`) ending in
-    /// jumps to `cont` with the result. Callee registers and the callee's
-    /// accumulator are tagged SSA values; joins (forward jump targets) take
-    /// them all as parameters.
-    #[allow(clippy::too_many_arguments)]
-    fn inline_body(
+    /// The state of an inlined body at callee instruction `p` of level
+    /// `lv` with the callee's registers `regs` and accumulator `acc`
+    /// (`None`: in the VM's accumulator, after an instruction it ran).
+    fn inl_state(
         &mut self,
-        call: usize,
-        c: &crate::inline::InlineCall,
-        callee_v: ValueId,
-        this_v: ValueId,
-        args_v: &[ValueId],
-        cont: BlockId,
-    ) -> Result<(), Refusal> {
-        use oxide_js_vm::ic::kind;
+        lv: &Level<'_>,
+        p: usize,
+        mode: Mode,
+        regs: &[ValueId],
+        acc: Option<ValueId>,
+    ) -> super::graph::StateId {
+        let mut inlined = lv.parents.clone();
+        inlined.push(InlinedFrame {
+            site: lv.site,
+            callee_slot: lv.c.slot,
+            pc: p as u32,
+            mode,
+            acc,
+            regs: regs.to_vec(),
+        });
+        let call = lv.call as u32;
+        let s = FrameState {
+            pc: call,
+            mode,
+            reason: opt::REASON_INLINE | call,
+            acc: None,
+            regs: lv.caller_regs.clone(),
+            inlined,
+        };
+        if let Some(&id) = self.states.get(&s) {
+            return id;
+        }
+        let id = self.g.add_state(s.clone());
+        self.states.insert(s, id);
+        id
+    }
+
+    /// Callee instruction `p` of level `lv` run by the VM in the
+    /// materialized inlined frames (`Op::ExecInlined`): its result.
+    fn inl_exec(&mut self, lv: &Level<'_>, p: usize, regs: &[ValueId], acc: ValueId) -> ValueId {
+        let st = self.inl_state(lv, p, Mode::After, regs, None);
+        self.g.push(
+            self.cur,
+            Op::ExecInlined { pc: p as u32 },
+            vec![acc],
+            Rep::Tagged,
+            Type::BOT,
+            Some(st),
+            lv.call as u32,
+        );
+        self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+    }
+
+    /// The truth of word `w` without a deopt (`ToBoolean` of the VM's
+    /// accumulator, which an inlined body may use: the call it runs in
+    /// overwrites it).
+    fn inl_truth(&mut self, w: ValueId) -> ValueId {
+        self.store(Slot::Acc, w);
+        self.push(Op::TruthyAcc, Vec::new(), Rep::Bool, Type::BOOL)
+    }
+
+    /// The `Call` at callee instruction `p` of level `lv`: the call's
+    /// callee inlined in turn behind its guard (`CheckFunction`, with the
+    /// call run by the VM when it fails), or run by the VM. Its result.
+    fn inl_call(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+    ) -> Result<ValueId, Refusal> {
+        let Insn::Call {
+            callee,
+            this,
+            args,
+            argc,
+        } = lv.c.src.insns[p]
+        else {
+            return Err("not a call".into());
+        };
+        if let Some((op, f, off)) = lv.c.math_at(p) {
+            // A `Math` built-in proven by identity, on Numbers (deopts
+            // otherwise, as the compiled function's own `Math` calls).
+            let st = self.inl_state(lv, p, Mode::Before, regs, Some(acc));
+            let mut xs = vec![regs[callee as usize]];
+            for r in args..args + argc {
+                let x = self.push_state(Op::CheckedUnboxNumber, vec![regs[r as usize]], Rep::Float64, st);
+                xs.push(x);
+            }
+            let v = self.push_state(Op::MathCallV { op, f, off }, xs, Rep::Float64, st);
+            return Ok(self.boxed(v));
+        }
+        let Some((site, nc)) = lv.c.nested_at(p) else {
+            return Ok(self.inl_exec(lv, p, regs, acc));
+        };
+        let pcu = lv.call as u32;
+        let ok = self.push(
+            Op::InlineGuardV {
+                code_word: nc.code_word,
+                this_object: nc.this_object,
+            },
+            vec![regs[callee as usize], regs[this as usize]],
+            Rep::Bool,
+            Type::BOOL,
+        );
+        let body = self.g.add_block(BlockKind::Normal, pcu);
+        let generic = self.g.add_block(BlockKind::Normal, pcu);
+        let cont = self.g.add_block(BlockKind::Normal, pcu);
+        let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
+        let edge = |to, args| Edge { to, args };
+        self.terminate(Term::Branch {
+            cond: ok,
+            then: edge(body, Vec::new()),
+            else_: edge(generic, Vec::new()),
+        });
+        self.cur = generic;
+        self.done = false;
+        let r = self.inl_exec(lv, p, regs, acc);
+        self.terminate(Term::Jump(edge(cont, vec![r])));
+        self.cur = body;
+        self.done = false;
+        let mut parents = lv.parents.clone();
+        parents.push(InlinedFrame {
+            site: lv.site,
+            callee_slot: lv.c.slot,
+            pc: p as u32,
+            mode: Mode::Before,
+            acc: None,
+            regs: regs.to_vec(),
+        });
+        let child = Level {
+            c: nc,
+            call: lv.call,
+            caller_regs: lv.caller_regs.clone(),
+            parents,
+            site: Some(site),
+            callee_v: regs[callee as usize],
+            this_v: regs[this as usize],
+            args_v: (args..args + argc).map(|r| regs[r as usize]).collect(),
+        };
+        self.inline_body(&child, cont)?;
+        self.cur = cont;
+        self.done = false;
+        Ok(result)
+    }
+
+    /// Builds the body of inlined callee `lv.c` ending in jumps to `cont`
+    /// with the result. Callee registers and the callee's accumulator are
+    /// tagged SSA values; joins (forward jump targets) take them all as
+    /// parameters. Each instruction follows `crate::inline::rule`, which
+    /// the snapshot's [`crate::inline::classify`] checked.
+    fn inline_body(&mut self, lv: &Level<'_>, cont: BlockId) -> Result<(), Refusal> {
+        use crate::inline::Rule;
+        let c = lv.c;
         let s = &c.src;
         let n = s.insns.len();
         let nr = s.num_regs as usize;
+        let call = lv.call as u32;
         let mut target = vec![false; n + 1];
         for (p, insn) in s.insns.iter().enumerate() {
             if let Some(t) = crate::codegen::target(insn) {
@@ -1552,7 +1778,7 @@ impl Builder<'_> {
         let mut joins: Vec<Option<BlockId>> = vec![None; n + 1];
         for (p, &t) in target.iter().enumerate() {
             if t {
-                let b = self.g.add_block(BlockKind::Normal, call as u32);
+                let b = self.g.add_block(BlockKind::Normal, call);
                 for _ in 0..=nr {
                     self.g.add_param(b, Rep::Tagged, Type::ANY);
                 }
@@ -1562,13 +1788,6 @@ impl Builder<'_> {
         let undef = self.word(L::UNDEFINED);
         let mut regs = vec![undef; nr];
         let mut acc = undef;
-        let caller_regs: Vec<(u32, ValueId)> = self
-            .plan
-            .exit_regs(call)
-            .into_iter()
-            .map(|r| (r, self.reg_value(r)))
-            .collect();
-        let call_u = call as u32;
         let jump_args = |regs: &[ValueId], acc: ValueId| {
             let mut a = regs.to_vec();
             a.push(acc);
@@ -1595,33 +1814,39 @@ impl Builder<'_> {
                 }));
                 break;
             }
-            // The state of a check at callee pc `p`.
-            let st = |b: &mut Self, regs: &[ValueId], acc: ValueId| {
-                let s = FrameState {
-                    pc: call_u,
-                    mode: Mode::Before,
-                    reason: opt::REASON_INLINE | call_u,
-                    acc: None,
-                    regs: caller_regs.clone(),
-                    inlined: Some(Box::new(super::state::InlinedFrame {
-                        pc: p as u32,
-                        acc,
-                        regs: regs.to_vec(),
-                    })),
-                };
-                b.g.add_state(s)
-            };
+            match crate::inline::rule(s, p, c.soft) {
+                Rule::Refuse(why) => return Err(format!("not inlinable: {why}")),
+                Rule::Generic => {
+                    acc = self.inl_exec(lv, p, &regs, acc);
+                    continue;
+                }
+                Rule::Throw => {
+                    let st = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
+                    self.terminate(Term::Leave(st));
+                    continue;
+                }
+                Rule::Call => {
+                    acc = self.inl_call(lv, p, &regs, acc)?;
+                    continue;
+                }
+                Rule::Native => {}
+            }
             let num = |b: &mut Self, w: ValueId, st: super::graph::StateId| {
                 b.push_state(Op::CheckedUnboxNumber, vec![w], Rep::Float64, st)
             };
             let insn = s.insns[p];
             match insn {
-                Insn::LdaUndefined => acc = self.word(L::UNDEFINED),
+                Insn::LdaUndefined | Insn::LdaNewTarget => acc = self.word(L::UNDEFINED),
                 Insn::LdaNull => acc = self.word(L::NULL),
+                Insn::LdaHole => acc = self.word(L::EMPTY),
                 Insn::LdaTrue => acc = self.word(RawValue::Bool(true).bits()),
                 Insn::LdaFalse => acc = self.word(RawValue::Bool(false).bits()),
                 Insn::LdaInt(i) => {
                     let v = self.c_i32(i);
+                    acc = self.boxed(v);
+                }
+                Insn::LdaArgc => {
+                    let v = self.c_i32(lv.args_v.len() as i32);
                     acc = self.boxed(v);
                 }
                 Insn::LdaConst(k) => match s.consts.get(k as usize) {
@@ -1634,43 +1859,82 @@ impl Builder<'_> {
                         acc = self.push(Op::PoolWord(at), Vec::new(), Rep::Tagged, Type::ANY);
                     }
                 },
-                Insn::LdaThisArg => acc = this_v,
-                Insn::LdaFunc => acc = callee_v,
-                Insn::LdaArg(i) => acc = args_v.get(i as usize).copied().unwrap_or(undef),
+                Insn::LdaThisArg => acc = lv.this_v,
+                Insn::LdaFunc => acc = lv.callee_v,
+                Insn::LdaArg(i) => acc = lv.args_v.get(i as usize).copied().unwrap_or(undef),
                 Insn::Ldar(r) => acc = regs[r as usize],
                 Insn::Star(r) => regs[r as usize] = acc,
                 Insn::Mov { src, dst } => regs[dst as usize] = regs[src as usize],
+                Insn::Nop => {}
                 Insn::GetNamed { obj, ic, .. } => {
-                    let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
-                    let depth = if s.ic_kind(ic) == kind::PROTO_DATA {
-                        oxide_js_vm::ic::head_depth(s.ic_head(ic)) as u8
+                    let o = regs[obj as usize];
+                    let own = s.own_data_cases(ic);
+                    if !c.soft && (1..=4).contains(&own.len()) {
+                        let st = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
+                        acc = self.load_field_in(s, o, ic, st);
+                    } else if !c.soft && s.proto_chain(ic).is_some() {
+                        let st = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
+                        acc = self.load_proto_in(s, o, ic, st);
+                    } else if let (Some(site), Some(depth)) = (s.ic_addr(ic), site_depth_in(s, ic)) {
+                        // The site read at run time; the VM on a miss.
+                        let w = self.push(
+                            Op::LoadNamedSiteOrHole { site, depth },
+                            vec![o],
+                            Rep::Tagged,
+                            Type::ANY,
+                        );
+                        let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
+                        let hit = self.g.add_block(BlockKind::Normal, call);
+                        let miss = self.g.add_block(BlockKind::Normal, call);
+                        let join = self.g.add_block(BlockKind::Normal, call);
+                        let r = self.g.add_param(join, Rep::Tagged, Type::ANY);
+                        self.terminate(Term::Branch {
+                            cond: ok,
+                            then: Edge {
+                                to: hit,
+                                args: Vec::new(),
+                            },
+                            else_: Edge {
+                                to: miss,
+                                args: Vec::new(),
+                            },
+                        });
+                        self.cur = miss;
+                        self.done = false;
+                        let x = self.inl_exec(lv, p, &regs, acc);
+                        self.terminate(Term::Jump(Edge {
+                            to: join,
+                            args: vec![x],
+                        }));
+                        self.cur = hit;
+                        self.done = false;
+                        self.terminate(Term::Jump(Edge {
+                            to: join,
+                            args: vec![w],
+                        }));
+                        self.cur = join;
+                        self.done = false;
+                        acc = r;
                     } else {
-                        0
-                    };
-                    let stv = st(self, &regs, acc);
-                    acc = self.push_state(
-                        Op::LoadNamedSite {
-                            site: site_addr,
-                            depth,
-                        },
-                        vec![regs[obj as usize]],
-                        Rep::Tagged,
-                        stv,
-                    );
+                        acc = self.inl_exec(lv, p, &regs, acc);
+                    }
                 }
                 Insn::SetNamed { obj, ic, .. } => {
-                    let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
-                    let stv = st(self, &regs, acc);
-                    self.push_state(
-                        Op::StoreNamedSite { site: site_addr },
-                        vec![regs[obj as usize], acc],
-                        Rep::Tagged,
-                        stv,
-                    );
+                    // One own data shape (the rule): checked shape, then the
+                    // store with the write barrier.
+                    let o = regs[obj as usize];
+                    let st = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
+                    let cases = s.own_data_cases(ic);
+                    let slot = cases[0].1 as u32;
+                    let set = self.g.add_shape_set(cases);
+                    let lay = self.g.set_layouts(set).is_some();
+                    let kinds = recv_kinds_in(s, ic);
+                    self.push_state(Op::CheckShape { set, kinds, lay }, vec![o], Rep::Tagged, st);
+                    self.push_state(Op::StoreField { slot }, vec![o, acc], Rep::Tagged, st);
                 }
                 Insn::LdaGlobal { ic, .. } => {
                     let site_addr = s.ic_addr(ic).ok_or("inlined site out of range")?;
-                    let stv = st(self, &regs, acc);
+                    let stv = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
                     let k = s.ic_kind(ic);
                     acc = self.push_state(
                         Op::LoadGlobalSite {
@@ -1685,7 +1949,7 @@ impl Builder<'_> {
                 Insn::Binary { op, .. }
                 | Insn::BinaryReg { op, .. }
                 | Insn::BinaryInt { op, .. } => {
-                    let stv = st(self, &regs, acc);
+                    let stv = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
                     let (l, r) = match insn {
                         Insn::Binary { lhs, .. } => (regs[lhs as usize], Ok(acc)),
                         Insn::BinaryReg { lhs, rhs, .. } => {
@@ -1702,13 +1966,12 @@ impl Builder<'_> {
                     acc = self.inline_binary(op, x, y)?;
                 }
                 Insn::Unary(UnOp::Not) => {
-                    let stv = st(self, &regs, acc);
-                    let t = self.push_state(Op::CheckedTruthy, vec![acc], Rep::Bool, stv);
+                    let t = self.inl_truth(acc);
                     let n = self.push(Op::BoolNot, vec![t], Rep::Bool, Type::BOOL);
                     acc = self.boxed(n);
                 }
                 Insn::Unary(op @ (UnOp::Inc | UnOp::Dec | UnOp::Neg)) => {
-                    let stv = st(self, &regs, acc);
+                    let stv = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
                     let x = num(self, acc, stv);
                     let r = if op == UnOp::Neg {
                         self.push(Op::Float64Neg, vec![x], Rep::Float64, Type::NUMBER)
@@ -1734,11 +1997,8 @@ impl Builder<'_> {
                 | Insn::JumpIfNotNullish(t)
                 | Insn::JumpIfUndefined(t)
                 | Insn::JumpIfNotUndefined(t) => {
-                    let c = match insn {
-                        Insn::JumpIfTrue(_) | Insn::JumpIfFalse(_) => {
-                            let stv = st(self, &regs, acc);
-                            self.push_state(Op::CheckedTruthy, vec![acc], Rep::Bool, stv)
-                        }
+                    let cnd = match insn {
+                        Insn::JumpIfTrue(_) | Insn::JumpIfFalse(_) => self.inl_truth(acc),
                         Insn::JumpIfNullish(_) | Insn::JumpIfNotNullish(_) => {
                             self.push(Op::IsNullish, vec![acc], Rep::Bool, Type::BOOL)
                         }
@@ -1753,7 +2013,7 @@ impl Builder<'_> {
                     let a = jump_args(&regs, acc);
                     let (yes, no) = if taken { (j, next) } else { (next, j) };
                     self.terminate(Term::Branch {
-                        cond: c,
+                        cond: cnd,
                         then: Edge {
                             to: yes,
                             args: a.clone(),
@@ -2179,14 +2439,22 @@ impl Builder<'_> {
     /// (1-4 shapes): `CheckShape` with the site's shapes, then the field
     /// load (one slot, or selected by the shape); both deopt with `st`.
     fn load_field(&mut self, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
-        let cases = self.src.own_data_cases(ic);
+        let src = self.src;
+        self.load_field_in(src, o, ic, st)
+    }
+
+    /// [`Self::load_field`] for site `ic` of code `s` (the compiled
+    /// function's or an inlined callee's).
+    fn load_field_in(&mut self, s: &Source, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+        let cases = s.own_data_cases(ic);
         let slot = cases[0].1;
         let same = cases.iter().all(|c| c.1 == slot);
         let set = self.g.add_shape_set(cases);
         // One slot: any shape of the sites' layouts has the property there
         // (design-jsir.md §14.17); several slots are selected by shape.
         let lay = same && self.g.set_layouts(set).is_some();
-        self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
+        let kinds = recv_kinds_in(s, ic);
+        self.push_state(Op::CheckShape { set, kinds, lay }, vec![o], Rep::Tagged, st);
         let op = if same {
             Op::LoadField { slot: slot as u32 }
         } else {
@@ -2212,13 +2480,22 @@ impl Builder<'_> {
     /// then `LoadField` of the holder's slot or `undefined`. All deopt with
     /// `st`.
     fn load_proto(&mut self, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+        let src = self.src;
+        self.load_proto_in(src, o, ic, st)
+    }
+
+    /// [`Self::load_proto`] for site `ic` of code `s` (the compiled
+    /// function's or an inlined callee's; its stable shapes are among the
+    /// compiled code's dependencies).
+    fn load_proto_in(&mut self, s: &Source, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
         use oxide_js_vm::ic::{head_kind, head_shape, kind};
-        let head = self.src.ic_head(ic);
+        let head = s.ic_head(ic);
         let slot = head >> 48;
-        let chain = self.src.proto_chain(ic).unwrap_or_default();
+        let chain = s.proto_chain(ic).unwrap_or_default();
         let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
+        let kinds = recv_kinds_in(s, ic);
         self.push_state(
-            Op::CheckShape { set, kinds: self.recv_kinds(ic), lay: false },
+            Op::CheckShape { set, kinds, lay: false },
             vec![o],
             Rep::Tagged,
             st,
@@ -2227,7 +2504,7 @@ impl Builder<'_> {
         for (obj, shape) in chain {
             let c = self.push(Op::ConstWord(obj), Vec::new(), Rep::Tagged, Type::ANY);
             holder = c;
-            if self.src.stable.contains(&shape) {
+            if s.stable.contains(&shape) {
                 // A stable shape (design-jsir.md §7.4): the object keeps it
                 // while the code is valid (the code depends on it).
                 continue;

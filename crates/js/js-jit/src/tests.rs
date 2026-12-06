@@ -14,6 +14,7 @@ use crate::{Jit, JitBackend, JitStats};
 
 mod frames;
 mod ic;
+mod inlining;
 mod jsir;
 mod slots;
 

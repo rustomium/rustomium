@@ -292,10 +292,10 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     let x = resolve(&subst, g.inst(v).args[1]);
                     f.fields.insert((o, slot), x);
                 }
-                Op::StoreNamedOwnNum { .. } | Op::StoreNamedSite { .. } => {
+                Op::StoreNamedOwnNum { .. } => {
                     f.fields.clear();
                 }
-                Op::Insn(_) => f = Facts::default(),
+                Op::Insn(_) | Op::ExecInlined { .. } => f = Facts::default(),
                 _ => {}
             }
         }

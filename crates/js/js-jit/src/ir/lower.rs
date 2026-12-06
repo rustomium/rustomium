@@ -298,7 +298,7 @@ impl Lower<'_, '_, '_> {
                 let to = insts.iter().position(|&i| i == user)?;
                 let stored = insts[from..to].iter().any(|&i| {
                     let o = self.g.inst(i).op;
-                    o == Op::FrameStore(s) || matches!(o, Op::Insn(_))
+                    o == Op::FrameStore(s) || o.is_safepoint()
                 });
                 (!stored).then_some(s)
             }
@@ -496,15 +496,28 @@ impl Lower<'_, '_, '_> {
                 let z = self.tx.b.ins().f64const(0.0);
                 Some(self.tx.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z))
             }
-            Op::MathCall { op, callee, f, off } => {
+            Op::MathCall { op, .. } | Op::MathCallV { op, .. } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self
                     .tx
                     .obj_layout()
                     .expect("Math calls need the object layout");
-                self.tx.guard_builtin(&o, callee, f, off, fail);
-                let x = a(self, 0);
-                let y = if d.args.len() > 1 { a(self, 1) } else { x };
+                // `MathCallV`: the callee is the first operand.
+                let k = match d.op {
+                    Op::MathCall { callee, f, off, .. } => {
+                        self.tx.guard_builtin(&o, callee, f, off, fail);
+                        0
+                    }
+                    Op::MathCallV { f, off, .. } => {
+                        let c = a(self, 0);
+                        let ca = self.tx.spill(c, 0);
+                        self.tx.guard_builtin_at(&o, ca, f, off, fail);
+                        1
+                    }
+                    _ => unreachable!("a Math call"),
+                };
+                let x = a(self, k);
+                let y = if d.args.len() > k + 1 { a(self, k + 1) } else { x };
                 let i = self.tx.b.ins();
                 Some(match op {
                     MathOp::Sqrt => i.sqrt(x),
@@ -710,22 +723,32 @@ impl Lower<'_, '_, '_> {
                         .inline_guard(&o, callee, this, code_word, this_object),
                 )
             }
+            Op::InlineGuardV {
+                code_word,
+                this_object,
+            } => {
+                let o = self.tx.obj_layout().expect("inlining needs the layout");
+                let (c, t) = (a(self, 0), a(self, 1));
+                let ca = self.tx.spill(c, 0);
+                let ta = self.tx.spill(t, 1);
+                Some(self.tx.inline_guard_at(&o, ca, ta, code_word, this_object))
+            }
+            Op::ExecInlined { pc } => {
+                let st = d.state.expect("inlined instructions have a state");
+                if let Some(r) = g.roots.at.get(&v) {
+                    self.store_roots(r);
+                }
+                self.exec_inlined(st, pc, d.args[0]);
+                self.after_js_inlined(st);
+                self.check_roots(v, d.pc);
+                if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
+                    self.tick(st);
+                }
+                None
+            }
             Op::PoolWord(at) => {
                 let a = self.tx.b.ins().iconst(types::I64, at);
                 Some(self.tx.load_word(a))
-            }
-            Op::LoadNamedSite { site, depth } => {
-                let fail = self.exit(d.state.expect("checks have a state"));
-                let o = self.tx.obj_layout().expect("field loads need the layout");
-                let w = a(self, 0);
-                let ra = self.tx.spill(w, 0);
-                let sv = self.tx.b.ins().iconst(types::I64, site);
-                let va = if depth > 0 {
-                    self.tx.proto_data_slot(&o, ra, sv, depth as usize, fail)
-                } else {
-                    self.tx.own_data_slot(&o, ra, sv, fail, None)
-                };
-                Some(self.tx.load_word(va))
             }
             Op::LoadNamedSiteOrHole { site, depth } => {
                 let w = a(self, 0);
@@ -794,17 +817,6 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.switch_to_block(done);
                 Some(r)
             }
-            Op::StoreNamedSite { site } => {
-                let fail = self.exit(d.state.expect("checks have a state"));
-                let o = self.tx.obj_layout().expect("field stores need the layout");
-                let (w, x) = (a(self, 0), a(self, 1));
-                let ra = self.tx.spill(w, 0);
-                let xa = self.tx.spill(x, 1);
-                let sv = self.tx.b.ins().iconst(types::I64, site);
-                let slot = self.tx.own_data_slot(&o, ra, sv, fail, Some(xa));
-                self.tx.copy_raw_out(slot, xa);
-                None
-            }
             Op::LoadGlobalSite { site, kind } => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("globals need the layout");
@@ -812,11 +824,6 @@ impl Lower<'_, '_, '_> {
                 let sv = self.tx.b.ins().iconst(types::I64, site);
                 let va = self.tx.global_slot(&o, &icl, sv, kind, false, fail);
                 Some(self.tx.load_word(va))
-            }
-            Op::CheckedTruthy => {
-                let fail = self.exit(d.state.expect("checks have a state"));
-                let w = a(self, 0);
-                Some(self.tx.word_truth(w, fail))
             }
             Op::IsNullish => {
                 let w = a(self, 0);
@@ -1310,6 +1317,10 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.ins().brif(c, tb, &ta, eb, &ea);
             }
             Term::Return { pc } => self.tx.exit_return(*pc as usize),
+            Term::Leave(s) => {
+                let f = self.forced_exit(*s);
+                self.tx.b.ins().jump(f, &[]);
+            }
             Term::Bridge {
                 pc,
                 next,
@@ -1349,25 +1360,88 @@ impl Lower<'_, '_, '_> {
     /// records the reason), its registers and accumulator written, and the
     /// call finished from the callee's pc (`h_finish`); the exit code is
     /// the call's.
-    fn inlined_exit(&mut self, s: StateId, f: &super::state::InlinedFrame, reason: u32) {
+    fn inlined_exit(&mut self, s: StateId, reason: u32) {
+        let st = self.g.state(s).clone();
+        let (site, depth) = self.materialize(s, reason, None);
+        let inner = st.inlined.last().expect("an inlined state");
+        let r = self.tx.call_finish(site, depth, inner.resume_pc());
+        self.tx.b.ins().return_(&[r]);
+    }
+
+    /// Writes state `s`'s outermost values to the frame and pushes its
+    /// inlined frames in order (`h_push_virtual`; the first push records
+    /// `reason` against the function and the innermost callee), writing
+    /// each one's registers and the innermost one's accumulator (`acc`, or
+    /// the state's; neither: it is in the VM's accumulator). Returns the
+    /// innermost frame's call site and the frame count; a failure to push
+    /// returns its exit code from the function.
+    fn materialize(&mut self, s: StateId, reason: u32, acc: Option<ValueId>) -> (i64, V) {
         let st = self.g.state(s).clone();
         self.write_state(s);
-        let site = self.tx.call_site_addr(st.pc as usize);
-        let depth = self.tx.call_push_virtual(site, reason);
-        let failed = self.tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
-        let out = self.tx.cold_block();
-        let pushed = self.tx.cold_block();
-        self.tx.b.ins().brif(failed, out, &[], pushed, &[]);
-        self.tx.b.switch_to_block(out);
-        self.tx.b.ins().return_(&[depth]);
-        self.tx.b.switch_to_block(pushed);
-        // The context block points at the callee's frame now.
-        for (r, &v) in f.regs.iter().enumerate() {
-            self.store_slot(Slot::Reg(r as u32), v);
+        let inner_slot = st.inlined.last().map_or(0, |f| f.callee_slot);
+        let mut last = None;
+        for (k, f) in st.inlined.iter().enumerate() {
+            let site = f
+                .site
+                .unwrap_or_else(|| self.tx.call_site_addr(st.pc as usize));
+            let (r, c) = if k == 0 {
+                (reason, inner_slot)
+            } else {
+                (crate::rt::FORCED_EXIT, 0)
+            };
+            let depth = self.tx.call_push_virtual(site, r, c);
+            let failed = self.tx.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
+            let out = self.tx.cold_block();
+            let pushed = self.tx.b.create_block();
+            self.tx.b.ins().brif(failed, out, &[], pushed, &[]);
+            self.tx.b.switch_to_block(out);
+            self.tx.b.ins().return_(&[depth]);
+            self.tx.b.switch_to_block(pushed);
+            // The context block points at the callee's frame now.
+            for (r, &v) in f.regs.iter().enumerate() {
+                self.store_slot(Slot::Reg(r as u32), v);
+            }
+            last = Some((site, depth));
         }
-        self.store_slot(Slot::Acc, f.acc);
-        let r = self.tx.call_finish(site, depth, f.pc);
+        let inner = st.inlined.last().expect("an inlined state");
+        if let Some(a) = acc.or(inner.acc) {
+            self.store_slot(Slot::Acc, a);
+        }
+        last.expect("an inlined state")
+    }
+
+    /// Callee instruction `pc` of the innermost inlined frame of state `s`
+    /// run by the VM (`Op::ExecInlined`): the frames materialized with the
+    /// callee's accumulator `acc`, the instruction run and the frames
+    /// popped (`h_exec_inlined`); anything but a completed instruction
+    /// leaves the function with its exit code (the frames stay).
+    fn exec_inlined(&mut self, s: StateId, pc: u32, acc: ValueId) {
+        let n = self.g.state(s).inlined.len();
+        self.materialize(s, crate::rt::FORCED_EXIT, Some(acc));
+        let r = self.tx.call_exec_inlined(pc, n);
+        let bad = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+        let out = self.tx.cold_block();
+        let cont = self.tx.b.create_block();
+        self.tx.b.ins().brif(bad, out, &[], cont, &[]);
+        self.tx.b.switch_to_block(out);
         self.tx.b.ins().return_(&[r]);
+        self.tx.b.switch_to_block(cont);
+    }
+
+    /// After an instruction of inlined code the VM ran (state `s`), if the
+    /// code depends on stable shapes: the dependency check (design-jsir.md
+    /// §7.4); if the code is no longer valid, it leaves through `s` (the
+    /// frames materialized again, the innermost continuing after the
+    /// instruction; nothing recorded: the code is already invalidated).
+    fn after_js_inlined(&mut self, s: StateId) {
+        if self.deps == 0 {
+            return;
+        }
+        let out = self.tx.check_deps(self.deps);
+        let cont = self.tx.b.current_block().expect("in a block");
+        self.tx.b.switch_to_block(out);
+        self.inlined_exit(s, crate::rt::FORCED_EXIT);
+        self.tx.b.switch_to_block(cont);
     }
 
     /// Fills the deopt exits: the state's values to the frame, the reason,
@@ -1404,8 +1478,8 @@ impl Lower<'_, '_, '_> {
         } else {
             st.reason
         };
-        if let Some(f) = st.inlined.clone() {
-            self.inlined_exit(s, &f, reason);
+        if !st.inlined.is_empty() {
+            self.inlined_exit(s, reason);
             return;
         }
         self.write_state(s);
@@ -1455,7 +1529,7 @@ fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
         let mut u = Vec::new();
         match &b.term {
             Term::Branch { cond, .. } => u.push(*cond),
-            Term::Bridge { state, .. } => u.extend(g.state(*state).values()),
+            Term::Bridge { state, .. } | Term::Leave(state) => u.extend(g.state(*state).values()),
             _ => {}
         }
         for e in b.term.edges() {
@@ -1504,7 +1578,7 @@ fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
         }
         live.extend(term_uses(bd));
         for &v in bd.insts.iter().rev() {
-            if matches!(g.inst(v).op, Op::Safepoint(_) | Op::Insn(_)) {
+            if g.inst(v).op.is_safepoint() {
                 let mut l: Vec<ValueId> = live
                     .iter()
                     .copied()

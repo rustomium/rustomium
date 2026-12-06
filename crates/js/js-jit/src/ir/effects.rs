@@ -118,17 +118,18 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::HEAP,
             flags: flag::DEOPT,
         },
-        Op::StoreNamedSite { .. } | Op::StoreFieldNum { .. } => Effects {
+        Op::StoreFieldNum { .. } => Effects {
             reads: loc::HEAP,
             writes: loc::HEAP,
             flags: flag::DEOPT,
         },
-        Op::LoadNamedSite { .. } | Op::LoadGlobalSite { .. } => Effects {
+        Op::LoadGlobalSite { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             flags: flag::DEOPT,
             ..Effects::PURE
         },
-        Op::InlineGuard { .. } | Op::PoolWord(_) => Effects {
+        Op::ExecInlined { .. } => Effects::ALL,
+        Op::InlineGuard { .. } | Op::InlineGuardV { .. } | Op::PoolWord(_) => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
@@ -146,6 +147,7 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             flags: flag::DEOPT,
         },
         Op::MathCall { .. }
+        | Op::MathCallV { .. }
         | Op::TypedLoad { .. }
         | Op::CharCodeAt { .. }
         | Op::ArrayLength(_)

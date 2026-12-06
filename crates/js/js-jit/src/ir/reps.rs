@@ -222,7 +222,7 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
                     reason: REASON_ENTRY | r,
                     acc: None,
                     regs: Vec::new(),
-                    inlined: None,
+                    inlined: Vec::new(),
                 });
                 let w = edge_arg(g, i.from, i.edge, i.arg);
                 g.push(
@@ -352,8 +352,10 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
         for (_, v) in s.regs.iter_mut() {
             *v = resolve(*v);
         }
-        if let Some(f) = s.inlined.as_mut() {
-            f.acc = resolve(f.acc);
+        for f in s.inlined.iter_mut() {
+            if let Some(a) = f.acc.as_mut() {
+                *a = resolve(*a);
+            }
             for v in f.regs.iter_mut() {
                 *v = resolve(*v);
             }
@@ -367,12 +369,7 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
 }
 
 fn edges_mut(t: &mut Term) -> Vec<&mut super::graph::Edge> {
-    match t {
-        Term::Unset | Term::Return { .. } => Vec::new(),
-        Term::Jump(e) => vec![e],
-        Term::Branch { then, else_, .. } => vec![then, else_],
-        Term::Bridge { next, target, .. } => next.iter_mut().chain(target.iter_mut()).collect(),
-    }
+    t.edges_mut()
 }
 
 fn edge_arg(g: &Graph, b: BlockId, edge: usize, arg: usize) -> ValueId {

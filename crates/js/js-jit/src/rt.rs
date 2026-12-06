@@ -40,7 +40,7 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::compact_header;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
-    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
+    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXIT_FRAMES, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
 };
 use oxide_js_vm::object::kind_tags;
 
@@ -164,7 +164,9 @@ pub(crate) struct Helpers {
     pub(crate) from_char_code: i64,
     /// [`h_str_length`]: `(ctx, string) -> i32`.
     pub(crate) str_length: i64,
-    /// [`h_push_virtual`]: `(ctx, site, slot, reason) -> frames or exit
+    /// [`h_exec_inlined`]: `(ctx, pc, levels) -> 0 or exit code`.
+    pub(crate) exec_inlined: i64,
+    /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
     /// [`h_field_barrier`]: `(ctx, object, value)`.
@@ -221,6 +223,7 @@ impl Helpers {
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
+            exec_inlined: h_exec_inlined as *const () as i64,
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
@@ -604,23 +607,79 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
 /// number of frames or a negative exit code; compiled code then writes the
 /// callee's registers and accumulator into the new frame and finishes the
 /// call with [`h_finish`] from the callee's pc.
+///
+/// `callee`: the slot of the function whose inlined code failed the check
+/// (null: none), which records it too (design-jsir.md §7.2: the optimizing
+/// tier stops inlining it). Frames of several inlined levels are pushed one
+/// call each; the first records the reason, the others pass
+/// [`FORCED_EXIT`]. Also used without a deopt (`FORCED_EXIT`) to
+/// materialize inlined frames around an instruction the VM runs
+/// ([`h_exec_inlined`]).
 extern "C" fn h_push_virtual(
     ctx: *mut Ctx,
     site: *const CallSite,
     slot: *const OptSlot,
     reason: u32,
+    callee: *const OptSlot,
 ) -> i64 {
     // SAFETY: only called by JSIR code, with its context block, one of its
-    // call sites and its function's slot.
+    // call sites (of its own code or of an inlined callee's baseline code:
+    // the backend keeps every function's sites as long as any code) and
+    // its function's slot and an inlined callee's (boxed by the backend
+    // for as long as any code), or null.
     unsafe {
         // A forced exit (`OXJS_IR_DEOPT`) records nothing.
         if reason != FORCED_EXIT {
             h_deopt(ctx, slot, reason);
+            if let Some(c) = callee.as_ref() {
+                c.inline_deopts.set(c.inline_deopts.get().saturating_add(1));
+            }
+        }
+        if crate::stats_enabled() {
+            FRAMES_MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let op = &(*site).op;
         with_vm(ctx, |vm| vm.jit_push_inlined(op, &[]))
     }
 }
+
+/// Runs instruction `pc` of the top frame, the innermost of `levels`
+/// inlined frames JSIR code just materialized ([`h_push_virtual`]), as
+/// the baseline's bridge does ([`h_exec`]; a call or a frame the
+/// instruction pushed runs to completion), then pops the inlined frames
+/// ([`Vm::jit_pop_inlined`]): 0, with the result in the accumulator. Any
+/// other result (an exception, a frame that continues in the interpreter
+/// on its own) is the exit code; the frames stay, so the interpreter
+/// unwinds and stack traces see them as for calls that were not inlined.
+extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
+    if crate::stats_enabled() {
+        EXEC_INLINED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: only called by JSIR code, with its context block, right after
+    // it pushed `levels` inlined frames (the top one runs `pc`).
+    unsafe {
+        let mut r = vm_call(ctx, pc, |vm| vm.jit_exec(pc));
+        if r == EXIT_FRAMES {
+            // A frame pushed by the instruction that its caller would leave
+            // to the interpreter (deep native stack, another backend):
+            // finished here, nested, as `Vm::jit_return` does.
+            r = with_vm(ctx, Vm::jit_run_top_nested);
+        }
+        if r != i64::from(pc) + 1 {
+            return if r == 0 { EXIT_FRAMES } else { r };
+        }
+        with_vm(ctx, |vm| {
+            vm.jit_pop_inlined(levels as usize);
+            0
+        })
+    }
+}
+
+/// Instructions of inlined code run by the VM (`OXJS_JIT_STATS`).
+pub(crate) static EXEC_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Inlined frames pushed by JSIR code (`OXJS_JIT_STATS`).
+pub(crate) static FRAMES_MATERIALIZED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// The reason of a forced exit of the deopt-everywhere test mode
 /// (`OXJS_IR_DEOPT`, design-jsir.md §9.5): nothing is recorded.
@@ -1040,6 +1099,11 @@ pub(crate) struct OptSlot {
     /// Whether the function waited for more heat once (generic code,
     /// `opt::generic_heat`).
     pub(crate) waited: std::cell::Cell<bool>,
+    /// Deopts of this function's code while it ran inline in another
+    /// function's optimized code (design-jsir.md §7.2: a deopt is recorded
+    /// against the code block that contains the failed check); see
+    /// `crate::inline` for what the optimizing tier does with them.
+    pub(crate) inline_deopts: std::cell::Cell<u32>,
 }
 
 pub(crate) const OPT_IDLE: u8 = 0;
@@ -1067,6 +1131,7 @@ impl OptSlot {
             osr_recompiles: std::cell::Cell::new(0),
             max_recompiles: crate::opt::MAX_RECOMPILES,
             waited: std::cell::Cell::new(false),
+            inline_deopts: std::cell::Cell::new(0),
         }
     }
 
