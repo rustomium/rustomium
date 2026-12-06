@@ -2108,7 +2108,7 @@ impl Builder<'_> {
                     self.push(Op::EnvStore { depth, slot }, vec![lv.callee_v, acc], Rep::Tagged, Type::BOT);
                 }
                 Insn::CreateClosure(k) => {
-                    let w = self.push(Op::ClosureV { c: u32::from(k) }, vec![lv.callee_v], Rep::Tagged, Type::ANY);
+                    let w = self.push(Op::ClosureV { c: k }, vec![lv.callee_v], Rep::Tagged, Type::ANY);
                     acc = self.inl_fast(lv, p, &regs, acc, w);
                 }
                 Insn::InitFields { func } => {

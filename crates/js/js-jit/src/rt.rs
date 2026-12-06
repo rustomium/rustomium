@@ -736,7 +736,7 @@ thread_local! {
 pub(crate) fn exec_kinds() -> String {
     EXEC_KINDS.with(|m| {
         let mut v: Vec<(&str, u64)> = m.borrow().iter().map(|(k, n)| (*k, *n)).collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.sort_by_key(|a| std::cmp::Reverse(a.1));
         v.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
     })
 }
