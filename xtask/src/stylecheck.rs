@@ -237,10 +237,11 @@ impl<'a> StyleChecker<'a> {
         let mut use_styles = None;
         let changes = self.journal.describe(dom, document);
         let device = self.device;
-        // (Every element matched: the style sharing cache is checked too.)
+        // (Every element matched and every value computed: the style
+        // sharing cache and the memos are checked too.)
         let opts = ResolveOptions {
             container_sizes: Some(&self.container_sizes),
-            no_style_sharing: true,
+            reference: true,
             ..ResolveOptions::default()
         };
         let full = self.stylist.resolve_with(dom, document, &device, opts);
