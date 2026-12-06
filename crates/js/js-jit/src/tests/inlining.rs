@@ -471,3 +471,52 @@ fn not_callable_callees_of_inlined_code_name_the_inlined_call() {
     assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
     assert!(r.contains("h.work is not a function|"), "{r}");
 }
+
+#[test]
+fn calls_out_of_inlined_code_keep_a_template_per_callee() {
+    // `mid` is inlined into `run`; its call `f(n)` runs with lazy frames.
+    // The site names one callee while `run` is compiled, then alternates
+    // between five (more than `rt::LAZY_WAYS` templates: ways are reused in
+    // turn), a native function and a callee that throws (design-jsir.md
+    // §14.26).
+    let (r, inlined, _) = inl_default(
+        "function w1(n) { var s = 0; for (var i = 0; i < 2; i++) s += i; return s + n; } \
+         function w2(n) { var s = 1; for (var i = 0; i < 2; i++) s *= 2; return s - n; } \
+         function w3(n) { var s = ''; for (var i = 0; i < 2; i++) s += i; return s + n; } \
+         function w4(n) { for (var i = 0; i < 2; i++) n = n + 1; if (n === 1000) throw new Error('w4 ' + n); return n; } \
+         function w5(n) { var a = []; for (var i = 0; i < 2; i++) a.push(n); return a.length; } \
+         function mid(o, f, n) { var a = o.x; return f(n) + a; } \
+         function run(o, fs, n) { var r = 0; for (var i = 0; i < n; i++) r = mid(o, fs[i % fs.length], i) + r; return r; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var o = { x: 1 }; var r = []; for (var k = 0; k < 150; k++) r.push(run(o, [w1], 6)); \
+         for (var k = 0; k < 30; k++) r.push(run(o, [w1, w2, w3], 7)); \
+         for (var k = 0; k < 30; k++) r.push(run(o, [w1, w2, w3, w4, w5, Math.abs], 13)); \
+         try { run(o, [w4], 999); } catch (e) { r.push(show(e)); } \
+         for (var k = 0; k < 10; k++) r.push(run(o, [w5, w4], 5)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert!(r.contains("Error: w4 1000|"), "{r}");
+}
+
+#[test]
+fn function_call_out_of_inlined_code_is_forwarded() {
+    // `mid` (inlined) calls `F.call(o, n)`: forwarded to `F` with `this` =
+    // `o` (design-jsir.md §14.26). Then `call` is replaced, `F` changes,
+    // a callee throws and `call` gets no arguments.
+    let (r, inlined, _) = inl_default(
+        "function A(n) { var s = 0; for (var i = 0; i < 2; i++) s += i; this.v = n + s; return this.v; } \
+         function B(n) { for (var i = 0; i < 2; i++) n = n * 2; if (n === 4000) throw new Error('B ' + n); return n + (this === undefined ? 0 : 1); } \
+         function mid(o, F, n) { var a = o.x; return F.call(o, n) + a; } \
+         function none(F) { return F.call(); } \
+         function run(o, Fs, n) { var r = 0; for (var i = 0; i < n; i++) r = mid(o, Fs[i % Fs.length], i) + r; return r; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var o = { x: 1, v: 0 }; var r = []; for (var k = 0; k < 150; k++) r.push(run(o, [A], 6)); \
+         for (var k = 0; k < 30; k++) r.push(run(o, [A, B], 7)); \
+         try { run(o, [B], 1001); } catch (e) { r.push(show(e)); } \
+         var c = Function.prototype.call; Function.prototype.call = function (t, n) { return -n; }; r.push(run(o, [A], 4)); Function.prototype.call = c; \
+         r.push(String(none(function () { 'use strict'; return this; }))); \
+         for (var k = 0; k < 10; k++) r.push(run(o, [B, A], 5)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert!(r.contains("Error: B 4000|"), "{r}");
+}

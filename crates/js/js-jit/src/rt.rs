@@ -495,10 +495,77 @@ pub(crate) struct CallSite {
     /// `poly_overflow` once another one was captured.
     pub(crate) targets: std::cell::RefCell<Vec<CallTarget>>,
     pub(crate) poly_overflow: std::cell::Cell<bool>,
+    /// The site called a function through another (`f.call(...)`: the
+    /// frame pushed is not the callee register's function's; design-
+    /// jsir.md §14.26): calls out of inlined code forward `call`.
+    pub(crate) through: std::cell::Cell<bool>,
 }
 
 /// Callees a call site records for polymorphic inlining.
 pub(crate) const POLY_TARGETS: usize = 4;
+
+/// Frame templates a call out of inlined code with lazy frames keeps
+/// (design-jsir.md §14.26, `inline::lazy_ways`).
+pub(crate) const LAZY_WAYS: usize = 4;
+
+/// The frame templates of a call out of inlined code with lazy inlined
+/// frames (design-jsir.md §14.26): up to [`LAZY_WAYS`] call sites of its
+/// own, one per callee, instead of the inlined callee's site, which its
+/// baseline code and the lazy call refreshed in turn whenever the site saw
+/// several callees. Compiled code picks the way whose template has the
+/// callee's code (`codegen::calls`); [`h_call_lazy`] captures a missing
+/// callee into a free way, else into the next one in turn. Kept for the
+/// backend's life (compiled code embeds the address).
+#[repr(C)]
+pub(crate) struct LazySites {
+    pub(crate) ways: [CallSite; LAZY_WAYS],
+    next: std::cell::Cell<u32>,
+}
+
+/// The distance between two ways of a [`LazySites`].
+pub(crate) const LAZY_WAY_STRIDE: i64 = std::mem::size_of::<CallSite>() as i64;
+
+impl LazySites {
+    pub(crate) fn new() -> LazySites {
+        let op = JitCallOp {
+            pc: 0,
+            callee: 0,
+            this: 0,
+            args: 0,
+            argc: 0,
+        };
+        LazySites {
+            ways: std::array::from_fn(|_| CallSite::new(op)),
+            next: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The way to capture callee `code` into: the one holding it, else a
+    /// free one, else the next in turn.
+    fn way_for(
+        &self,
+        code: Option<&std::rc::Rc<oxide_js_bytecode::code::CodeBlock>>,
+        n: usize,
+    ) -> &CallSite {
+        let ways = &self.ways[..n.clamp(1, LAZY_WAYS)];
+        if let Some(c) = code
+            && let Some(w) = ways.iter().find(|w| {
+                w.callee
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|k| std::rc::Rc::ptr_eq(k, c))
+            })
+        {
+            return w;
+        }
+        if let Some(w) = ways.iter().find(|w| !w.is_ready()) {
+            return w;
+        }
+        let i = self.next.get() as usize % ways.len();
+        self.next.set(self.next.get().wrapping_add(1));
+        &ways[i]
+    }
+}
 
 /// A callee a call site captured a template for ([`CallSite::targets`]).
 #[derive(Debug, Clone)]
@@ -544,6 +611,7 @@ impl CallSite {
             captures: std::cell::Cell::new(0),
             targets: std::cell::RefCell::new(Vec::new()),
             poly_overflow: std::cell::Cell::new(false),
+            through: std::cell::Cell::new(false),
         }
     }
 
@@ -645,6 +713,9 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         }
         let func = (ENTER_BASE - r) as u32;
         let jit = &*(*ctx).jit;
+        if !site.through.get() && (*(*ctx).vm).jit_called_through(site.op.callee) {
+            site.through.set(true);
+        }
         let entry = if site.func.get() == func {
             Some(site.entry.get())
         } else {
@@ -819,10 +890,12 @@ pub(crate) const LAZY_UNHANDLED: i64 = 1;
 /// inlined callee's own site of the call): the callee in register `regs &
 /// 0xffff_ffff` of the compiled frame, `this` and `argc = regs >> 32`
 /// arguments after it, the compiled function's call at `pc_levels &
-/// 0xffff_ffff`, `pc_levels >> 32` virtual frames described by `virt`.
-/// Runs the call as [`h_call`] does (refreshing the site's template), to
-/// completion, then clears the virtual frames. Returns 0 (the result in the
-/// accumulator) or an exception's exit code.
+/// 0xffff_ffff`, `(pc_levels >> 32) & 0xffff` virtual frames described by
+/// `virt`; `pc_levels >> 48` ways: `site` is then a [`LazySites`] (0: the
+/// inlined callee's own site).
+/// Runs the call as [`h_call`] does (refreshing the template of the site
+/// or of a way), to completion, then clears the virtual frames. Returns 0
+/// (the result in the accumulator) or an exception's exit code.
 extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_levels: u64, virt: u64) -> i64 {
     let callee = regs as u32;
     let op = JitCallOp {
@@ -832,7 +905,8 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
         args: callee + 2,
         argc: (regs >> 32) as u32,
     };
-    let levels = (pc_levels >> 32) as usize;
+    let levels = ((pc_levels >> 32) & 0xffff) as usize;
+    let ways = (pc_levels >> 48) as usize;
     if crate::stats_enabled() {
         LAZY_SLOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -840,7 +914,6 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
     // site the backend keeps as long as any code (one of an inlined
     // callee's baseline code), on its thread.
     unsafe {
-        let site = &*site;
         // SAFETY: the context block is live; no reference into the VM is
         // held while this short borrow exists.
         let depth = (*(*ctx).vm).jit_depth();
@@ -848,6 +921,17 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
         if r <= ENTER_BASE {
             let func = (ENTER_BASE - r) as u32;
             let jit = &*(*ctx).jit;
+            if (*(*ctx).vm).jit_called_through(op.callee) {
+                (*site).through.set(true);
+            }
+            let site = if ways > 0 {
+                // SAFETY: compiled code passes a `LazySites` with `ways`.
+                let g = &*site.cast::<LazySites>();
+                // The callee's frame was just pushed (the top frame).
+                g.way_for((*(*ctx).vm).jit_top_code().as_ref(), ways)
+            } else {
+                &*site
+            };
             let entry = if site.func.get() == func {
                 Some(site.entry.get())
             } else {

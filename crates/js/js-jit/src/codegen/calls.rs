@@ -152,7 +152,7 @@ impl Tx<'_, '_> {
                 pc,
             }
         };
-        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, None);
+        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, None, 0);
         let finish = self.cold_block();
         self.direct_pop(o, r, flen, flen1, finish, None);
         self.next(pc);
@@ -176,12 +176,15 @@ impl Tx<'_, '_> {
     /// word to `virt` while the callee runs. Guard failures go to `slow`.
     /// Returns the block finishing anything but a direct return (the
     /// callee's exit code and the frame count are its operands), and
-    /// continues after a direct return.
+    /// continues after a direct return. `ways` > 0: `site_addr` is an
+    /// `rt::LazySites` of that many ways (design-jsir.md §14.26), the
+    /// template of the way holding the callee's code is used.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_lazy_fast(
         &mut self,
         o: &rt::ObjLayout,
         site_addr: i64,
+        ways: usize,
         callee: u32,
         this: u32,
         args: u32,
@@ -199,7 +202,7 @@ impl Tx<'_, '_> {
             argc,
             pc: outer_pc,
         };
-        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, Some((virt, levels)));
+        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, Some((virt, levels)), ways);
         let finish = self.cold_block();
         self.direct_pop(o, r, flen, flen1, finish, Some(levels));
         (finish, r, flen1)
@@ -208,6 +211,9 @@ impl Tx<'_, '_> {
     /// The guards, the push and the call of [`Tx::call_inline`]: returns the
     /// callee's exit code and the frame counts before and after the push.
     /// `virt`: the caller frame's virtual-frames word during the call.
+    /// `ways` > 0: `site` is the first of that many ways of an
+    /// `rt::LazySites`; the one whose template has the callee's code is
+    /// used (the first when none has: its guard then fails).
     fn direct_call(
         &mut self,
         site: V,
@@ -215,6 +221,7 @@ impl Tx<'_, '_> {
         o: &rt::ObjLayout,
         slow: cranelift_codegen::ir::Block,
         virt: Option<(i64, i64)>,
+        ways: usize,
     ) -> (V, V, V) {
         let (callee, this, argc) = match ops {
             Ops::Const {
@@ -233,9 +240,11 @@ impl Tx<'_, '_> {
         let tpl = rt::SITE_TEMPLATE as usize;
 
         // ---------------------------------------------------------- guards
-        let ready = self.load64(site, rt::SITE_READY as usize);
-        let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
-        self.guard(c, slow);
+        if ways == 0 {
+            let ready = self.load64(site, rt::SITE_READY as usize);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
+            self.guard(c, slow);
+        }
         let ca = self.op_reg(callee, dyn_callee);
         let ob = self.value_object(o, ca, slow, None);
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
@@ -249,6 +258,28 @@ impl Tx<'_, '_> {
             .ins()
             .load(PTR, mem(), ob, (l.kind + f.kind_box) as i32);
         let code = self.load64(fd, f.fn_code);
+        // The way whose template has the callee's code (a way not ready has
+        // a zero code word, which no function has).
+        let site = if ways > 1 {
+            let mut s = site;
+            for k in (1..ways).rev() {
+                let wk = self
+                    .b
+                    .ins()
+                    .iadd_imm_s(site, k as i64 * rt::LAZY_WAY_STRIDE);
+                let tk = self.load64(wk, tpl + f.frame_code);
+                let hit = self.b.ins().icmp(IntCC::Equal, code, tk);
+                s = self.b.ins().select(hit, wk, s);
+            }
+            s
+        } else {
+            site
+        };
+        if ways > 0 {
+            let ready = self.load64(site, rt::SITE_READY as usize);
+            let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, ready, 0);
+            self.guard(c, slow);
+        }
         let tcode = self.load64(site, tpl + f.frame_code);
         let c1 = self.b.ins().icmp(IntCC::Equal, code, tcode);
         let realm = self.load32(fd, f.fn_realm);

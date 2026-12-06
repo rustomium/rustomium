@@ -197,6 +197,11 @@ struct Inner {
     /// (optimized code embeds their addresses; kept for the backend's
     /// life).
     new_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::CallSite>>>,
+    /// The frame templates of calls out of inlined code with lazy frames
+    /// (design-jsir.md §14.26, `inline::lazy_ways`), by the inlined
+    /// callee's function index and pc (shared by every compilation that
+    /// inlines the callee; kept for the backend's life).
+    lazy_sites: RefCell<std::collections::HashMap<(u32, u32), Box<rt::LazySites>>>,
     /// JSIR compilations: compiled, and refused with their reasons
     /// (statistics).
     jsir: JsirStats,
@@ -853,6 +858,7 @@ impl Jit {
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
+                lazy_sites: RefCell::new(std::collections::HashMap::new()),
                 jsir: JsirStats::default(),
                 phases: Phases::default(),
                 submitted: Vec::new(),
@@ -2044,13 +2050,37 @@ impl Inner {
                     false
                 };
                 // An inlined call's guard failing also calls with lazy frames.
-                if inline::lazy_frames() && s.is_ready() && (inlined || s.captures.get() == 1) {
+                let ways = inline::lazy_ways();
+                if inline::lazy_frames()
+                    && s.is_ready()
+                    && (inlined || ways > 0 || s.captures.get() == 1)
+                {
                     // Not inlined: called with lazy inlined frames, from
-                    // the site's frame template (design-jsir.md §14.25).
+                    // the site's frame template (design-jsir.md §14.25) or
+                    // from templates of its own (§14.26).
+                    let (site, group_through) = if ways > 0 {
+                        self.lazy_group(func, p)
+                    } else {
+                        (std::ptr::from_ref(s) as i64, false)
+                    };
+                    // `f.call(x, ...)`: forwarded to `f` (design-jsir.md
+                    // §14.26), the callee's frame from a template of its own.
+                    let through = s.through.get() || group_through;
+                    let call_fn = if through
+                        && ways > 0
+                        && inline::lazy_call_through()
+                        && call_argc(insn) > 0
+                    {
+                        vm.jit_builtin("Function.prototype", "call")
+                    } else {
+                        None
+                    };
                     lazy.push(inline::LazyCall {
                         pc: p,
-                        site: std::ptr::from_ref(s) as i64,
+                        site,
                         desc: std::sync::atomic::AtomicU32::new(0),
+                        ways: ways as u8,
+                        call_fn,
                     });
                 }
             }
@@ -2073,6 +2103,8 @@ impl Inner {
                         pc: p,
                         site,
                         desc: std::sync::atomic::AtomicU32::new(0),
+                        ways: 0,
+                        call_fn: None,
                     });
                 }
             }
@@ -2089,20 +2121,28 @@ impl Inner {
                 let Insn::CallApplyArgs { callee: cr, this, args, .. } = *insn else {
                     continue;
                 };
-                let mut m = self.new_sites.borrow_mut();
-                let s = m.entry((func as u32, p as u32)).or_insert_with(|| {
-                    Box::new(rt::CallSite::new(oxide_js_vm::jit::JitCallOp {
-                        pc: p as u32,
-                        callee: cr,
-                        this,
-                        args,
-                        argc: 0,
-                    }))
-                });
+                let ways = inline::lazy_ways();
+                let site = if ways > 0 {
+                    self.lazy_group(func, p).0
+                } else {
+                    let mut m = self.new_sites.borrow_mut();
+                    let s = m.entry((func as u32, p as u32)).or_insert_with(|| {
+                        Box::new(rt::CallSite::new(oxide_js_vm::jit::JitCallOp {
+                            pc: p as u32,
+                            callee: cr,
+                            this,
+                            args,
+                            argc: 0,
+                        }))
+                    });
+                    std::ptr::from_ref::<rt::CallSite>(s) as i64
+                };
                 lazy.push(inline::LazyCall {
                     pc: p,
-                    site: std::ptr::from_ref::<rt::CallSite>(s) as i64,
+                    site,
                     desc: std::sync::atomic::AtomicU32::new(0),
+                    ways: ways as u8,
+                    call_fn: None,
                 });
             }
         }
@@ -2141,6 +2181,21 @@ impl Inner {
         }
         keep.push(callee);
         Some(std::sync::Arc::new(ic))
+    }
+
+    /// The address of the frame templates of the call out of inlined code
+    /// at pc `pc` of function `func` (`rt::LazySites`, design-jsir.md
+    /// §14.26), made on first use, and whether it called through another
+    /// function (`rt::CallSite::through`).
+    fn lazy_group(&self, func: usize, pc: usize) -> (i64, bool) {
+        let mut m = self.lazy_sites.borrow_mut();
+        let g = m
+            .entry((func as u32, pc as u32))
+            .or_insert_with(|| Box::new(rt::LazySites::new()));
+        (
+            std::ptr::from_ref::<rt::LazySites>(g) as i64,
+            g.ways[0].through.get(),
+        )
     }
 
     /// Installs the background compilations that finished.

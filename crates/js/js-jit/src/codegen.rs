@@ -3135,7 +3135,7 @@ impl Tx<'_, '_> {
     /// function's call at `pc`, `levels` virtual frames with word `virt`):
     /// 0, `rt::LAZY_UNHANDLED`, or an exit code.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn call_call_lazy(&mut self, site: i64, callee: u32, argc: u32, pc: u32, levels: u32, virt: i64) -> V {
+    pub(crate) fn call_call_lazy(&mut self, site: i64, ways: usize, callee: u32, argc: u32, pc: u32, levels: u32, virt: i64) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(
             cc,
@@ -3150,7 +3150,7 @@ impl Tx<'_, '_> {
         let pl = self
             .b
             .ins()
-            .iconst(types::I64, (i64::from(levels) << 32) | i64::from(pc));
+            .iconst(types::I64, ((ways as i64) << 48) | (i64::from(levels) << 32) | i64::from(pc));
         let w = self.b.ins().iconst(types::I64, virt);
         let ctx = self.ctx();
         self.call(sg, self.helpers.call_lazy, &[ctx, s, regs, pl, w])

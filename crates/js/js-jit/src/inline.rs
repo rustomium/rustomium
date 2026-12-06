@@ -106,6 +106,14 @@ pub(crate) struct LazyCall {
     pub(crate) pc: usize,
     pub(crate) site: i64,
     pub(crate) desc: std::sync::atomic::AtomicU32,
+    /// Nonzero: `site` is an `rt::LazySites` of that many frame templates
+    /// (design-jsir.md §14.26, [`lazy_ways`]).
+    pub(crate) ways: u8,
+    /// `Function.prototype.call` of the callee's realm (its native
+    /// behaviour and the behaviour's offset) when the site called through
+    /// it (`f.call(x, ...)`, `rt::CallSite::through`): such a call forwards
+    /// to `f` with lazy frames (design-jsir.md §14.26).
+    pub(crate) call_fn: Option<(usize, usize)>,
 }
 
 impl InlineCall {
@@ -676,6 +684,42 @@ thread_local! {
     /// A test's choice of [`lazy_frames`] for its thread.
     pub(crate) static LAZY_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Frame templates per call out of inlined code with lazy frames
+/// (`OXJS_IR_LAZY_WAYS`, 0 to `rt::LAZY_WAYS`, default 4; design-jsir.md
+/// §14.26): each such call keeps templates of its own, one per callee
+/// (`rt::LazySites`), so a call whose callee varies no longer goes through
+/// the VM whenever the callee changes, and calls whose site saw several
+/// callees qualify too. 0: the inlined callee's own call site's template
+/// (design-jsir.md §14.25), monomorphic sites only.
+pub(crate) fn lazy_ways() -> usize {
+    if let Some(n) = WAYS_OVERRIDE.with(std::cell::Cell::get) {
+        return n;
+    }
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_LAZY_WAYS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(crate::rt::LAZY_WAYS)
+            .min(crate::rt::LAZY_WAYS)
+    })
+}
+
+thread_local! {
+    /// A test's choice of [`lazy_ways`] for its thread.
+    pub(crate) static WAYS_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Calls out of inlined code through `Function.prototype.call` forwarded
+/// to the function called (`OXJS_IR_LAZY_CALL`, design-jsir.md §14.26):
+/// `f.call(x, a)` pushes `f`'s frame from a template of its own instead of
+/// going through the VM every time. Needs [`lazy_ways`].
+pub(crate) fn lazy_call_through() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_CALL").map_or(true, |v| v.trim() != "0"))
 }
 
 /// A descriptor's identity: per level the code block's address, pc,

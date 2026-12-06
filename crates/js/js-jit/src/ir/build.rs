@@ -1727,9 +1727,71 @@ impl Builder<'_> {
         else {
             return self.inl_exec(lv, p, regs, acc);
         };
-        let st = self.inl_state(lv, p, Mode::After, regs, None);
+        if let (Some((f, off)), true) = (lz.call_fn, argc > 0) {
+            // `f.call(x, ...)` (design-jsir.md §14.26): when the callee is
+            // `Function.prototype.call`, a call of `f` with `this` = `x`.
+            let call = lv.call as u32;
+            let ok = self.push(
+                Op::IsBuiltin { f, off },
+                vec![regs[callee as usize]],
+                Rep::Bool,
+                Type::BOOL,
+            );
+            let fast = self.g.add_block(BlockKind::Normal, call);
+            let slow = self.g.add_block(BlockKind::Normal, call);
+            let join = self.g.add_block(BlockKind::Normal, call);
+            let r = self.g.add_param(join, Rep::Tagged, Type::ANY);
+            self.terminate(Term::Branch {
+                cond: ok,
+                then: Edge {
+                    to: fast,
+                    args: Vec::new(),
+                },
+                else_: Edge {
+                    to: slow,
+                    args: Vec::new(),
+                },
+            });
+            self.cur = slow;
+            self.done = false;
+            let mut ops = vec![acc, regs[callee as usize], regs[this as usize]];
+            ops.extend((args..args + argc).map(|r| regs[r as usize]));
+            let x = self.push_lazy(lv, p, regs, ops, argc, lz);
+            self.terminate(Term::Jump(Edge {
+                to: join,
+                args: vec![x],
+            }));
+            self.cur = fast;
+            self.done = false;
+            let mut ops = vec![acc, regs[this as usize]];
+            ops.extend((args..args + argc).map(|r| regs[r as usize]));
+            let y = self.push_lazy(lv, p, regs, ops, argc - 1, lz);
+            self.terminate(Term::Jump(Edge {
+                to: join,
+                args: vec![y],
+            }));
+            self.cur = join;
+            self.done = false;
+            return r;
+        }
         let mut ops = vec![acc, regs[callee as usize], regs[this as usize]];
         ops.extend((args..args + argc).map(|r| regs[r as usize]));
+        self.push_lazy(lv, p, regs, ops, argc, lz)
+    }
+
+    /// An `Op::CallLazy` call at callee instruction `p` of level `lv` with
+    /// operands `ops` (the accumulator, callee, `this` and `argc`
+    /// arguments; the inlined frames' values are added): its result.
+    fn push_lazy(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        mut ops: Vec<ValueId>,
+        argc: u32,
+        lz: &crate::inline::LazyCall,
+    ) -> ValueId {
+        let st = self.inl_state(lv, p, Mode::After, regs, None);
         for (f, a) in &lv.chain {
             ops.push(*f);
             ops.extend(a.iter().copied());
@@ -1744,6 +1806,7 @@ impl Builder<'_> {
                 argc,
                 kind: super::graph::LAZY_CALL,
                 name: 0,
+                ways: lz.ways,
             },
             ops,
             Rep::Tagged,
@@ -1813,6 +1876,7 @@ impl Builder<'_> {
                 argc: lv.args_v.len() as u32,
                 kind: super::graph::LAZY_CALL,
                 name: 0,
+                ways: lz.ways,
             },
             ops,
             Rep::Tagged,
@@ -1861,6 +1925,7 @@ impl Builder<'_> {
                 argc: 0,
                 kind,
                 name,
+                ways: 0,
             },
             ops,
             Rep::Tagged,

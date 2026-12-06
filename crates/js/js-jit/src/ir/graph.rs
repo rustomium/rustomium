@@ -308,7 +308,9 @@ pub(crate) enum Op {
     /// value), the receiver, the receiver again, then the frames' values.
     /// `name`: the address of a load's property name in the callee's constant
     /// pool (0: none), for `[[Get]]` when the site does not apply.
-    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8, name: i64 },
+    /// `ways` (a call): nonzero, `site` is an `rt::LazySites` of that many
+    /// frame templates (design-jsir.md §14.26).
+    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8, name: i64, ways: u8 },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.

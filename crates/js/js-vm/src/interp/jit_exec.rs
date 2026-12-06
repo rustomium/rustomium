@@ -64,6 +64,29 @@ impl Vm {
         self.frames.last().map(|f| f.code.clone())
     }
 
+    /// Whether the top frame was pushed by a call through a function other
+    /// than its own (`f.call(...)`, a bound function, `Reflect.apply`): the
+    /// frame below's register `reg` (the call's callee) holds something
+    /// other than a function with the top frame's code.
+    pub fn jit_called_through(&self, reg: u32) -> bool {
+        let n = self.frames.len();
+        if n < 2 {
+            return false;
+        }
+        let below = &self.frames[n - 2];
+        let Some(o) = self
+            .stack
+            .get(below.regs + reg as usize)
+            .and_then(RawValue::as_object)
+        else {
+            return true;
+        };
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Function(fd) => !std::rc::Rc::ptr_eq(&fd.code, &self.frames[n - 1].code),
+            _ => true,
+        }
+    }
+
     fn jit_exec_insn(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
             Insn::LdaUndefined => self.acc = RawValue::Undefined,

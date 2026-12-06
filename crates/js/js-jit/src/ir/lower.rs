@@ -755,13 +755,13 @@ impl Lower<'_, '_, '_> {
                 }
                 None
             }
-            Op::CallLazy { pc, site, desc, argc, kind, name } => {
+            Op::CallLazy { pc, site, desc, argc, kind, name, ways } => {
                 let st = d.state.expect("inlined instructions have a state");
                 if let Some(r) = g.roots.at.get(&v) {
                     self.store_roots(r);
                 }
                 if kind == super::graph::LAZY_CALL {
-                    self.call_lazy(st, site, desc, argc, &d.args);
+                    self.call_lazy(st, site, ways as usize, desc, argc, &d.args);
                 } else {
                     self.accessor_lazy(st, pc, site, desc, kind == super::graph::LAZY_SET, name, &d.args);
                 }
@@ -1643,7 +1643,16 @@ impl Lower<'_, '_, '_> {
     /// frames still described (`rt::h_call_lazy`); an exception leaves the
     /// function from the compiled frame (the inlined callees have no
     /// handlers). Continues with the result in the VM's accumulator.
-    fn call_lazy(&mut self, s: StateId, site: i64, desc: u32, argc: u32, args: &[ValueId]) {
+    /// `ways` > 0: `site` is an `rt::LazySites` (design-jsir.md §14.26).
+    fn call_lazy(
+        &mut self,
+        s: StateId,
+        site: i64,
+        ways: usize,
+        desc: u32,
+        argc: u32,
+        args: &[ValueId],
+    ) {
         let base = self.tx.code.num_regs + self.g.roots.slots;
         let n = argc as usize;
         let levels = &args[3 + n..];
@@ -1668,6 +1677,7 @@ impl Lower<'_, '_, '_> {
             let (finish, r, depth) = self.tx.call_lazy_fast(
                 &o,
                 site,
+                ways,
                 s0,
                 s0 + 1,
                 s0 + 2,
@@ -1694,7 +1704,9 @@ impl Lower<'_, '_, '_> {
         // template refreshed), still with lazy frames; a callee that is not
         // callable gets the frames materialized (for the VM's error).
         self.tx.b.switch_to_block(slow);
-        let r = self.tx.call_call_lazy(site, s0, argc, outer, levels, virt);
+        let r = self
+            .tx
+            .call_call_lazy(site, ways, s0, argc, outer, levels, virt);
         let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
         let not_ok = self.tx.cold_block();
         self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);
