@@ -66,6 +66,37 @@ const SIZED_AFTER: u32 = 8;
 /// nodes get `left` and `right`; then rounded up to a size class).
 const RECEIVER_SLACK: usize = 2;
 
+/// Prototypes whose receivers are sized per prototype at most (the table
+/// is emptied when it is full: sizing is only a hint).
+const RECV_SIZES_MAX: usize = 1 << 16;
+
+/// Receiver sizing per prototype for constructors whose receivers end in
+/// different shapes, and for prototypes whose compact objects outgrew
+/// their capacity (`Vm::new_receiver`): the prototype's handle bits to
+/// (receivers observed, the most slot words one had when its constructor
+/// returned, the most slot words a compact object of the prototype
+/// needed). A stale handle only sizes another prototype's receivers.
+pub(crate) type RecvSizes =
+    std::collections::HashMap<u64, (u32, u8, u8), std::hash::BuildHasherDefault<WordHasher>>;
+
+/// A hasher for handle bits (one multiplication).
+#[derive(Default)]
+pub(crate) struct WordHasher(u64);
+
+impl std::hash::Hasher for WordHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (x ^ (x >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
 /// A read-only view of an object: the slot-table cell's [`JsObject`], or a
 /// snapshot of a compact object (see the module docs). Dereferences to a
 /// [`JsObject`].
@@ -204,11 +235,29 @@ impl Vm {
         let s = &code.jit.receivers;
         s.count.set(s.count.get().wrapping_add(1));
         if self.compact_on {
-            let cap = if s.observed.get() >= SIZED_AFTER {
+            let per_proto = if self.recv_sizes.is_empty() {
+                None
+            } else {
+                self.recv_sizes.get(&proto.to_bits()).copied()
+            };
+            let mut cap = if s.poly.get() {
+                // A site whose receivers end in different shapes (a class
+                // factory's constructor serving every class): sized per
+                // prototype instead.
+                match per_proto {
+                    Some(e) if e.0 >= SIZED_AFTER => usize::from(e.1) + RECEIVER_SLACK,
+                    _ => DEFAULT_CAPACITY,
+                }
+            } else if s.observed.get() >= SIZED_AFTER {
                 usize::from(s.slots.get()) + RECEIVER_SLACK
             } else {
                 DEFAULT_CAPACITY
             };
+            if let Some(e) = per_proto {
+                // Receivers of this prototype outgrew their capacity
+                // (properties added after the constructor).
+                cap = cap.max(usize::from(e.2) + RECEIVER_SLACK);
+            }
             if let Some(o) = self.c_alloc(Some(proto), cap) {
                 self.compact_counters.receivers += 1;
                 return o;
@@ -220,9 +269,21 @@ impl Vm {
     /// A receiver `this` that a construct frame of `code` returned: its
     /// final state is recorded in the code's receiver site.
     #[inline]
-    pub(crate) fn observe_receiver(&self, code: &CodeBlock, this: ObjRef) {
+    pub(crate) fn observe_receiver(&mut self, code: &CodeBlock, this: ObjRef) {
         let (slots, shape) = self.named_state(this);
-        code.jit.receivers.observe(slots, shape);
+        let site = &code.jit.receivers;
+        site.observe(slots, shape);
+        if site.poly.get()
+            && self.compact_on
+            && let Some(p) = self.proto_raw(this)
+        {
+            if self.recv_sizes.len() >= RECV_SIZES_MAX {
+                self.recv_sizes.clear();
+            }
+            let e = self.recv_sizes.entry(p.to_bits()).or_insert((0, 0, 0));
+            e.0 = e.0.saturating_add(1);
+            e.1 = e.1.max(u8::try_from(slots).unwrap_or(u8::MAX));
+        }
     }
 
     /// Records that the instruction frame `fi` is at (its `pc` is past
@@ -438,7 +499,7 @@ impl Vm {
         let n = self.shapes.nslots(to);
         if n as usize > header::capacity(h) || n != self.shapes.nslots(from) + 1 {
             if n as usize > header::capacity(h) {
-                self.compact_counters.forwarded_capacity += 1;
+                self.c_overflow(w, n);
             }
             return false;
         }
@@ -511,7 +572,7 @@ impl Vm {
         }
         let n = self.shapes.nslots(shape);
         if n as usize >= header::capacity(h) {
-            self.compact_counters.forwarded_capacity += 1;
+            self.c_overflow(w, n + 1);
             return None;
         }
         let proto = self.c_proto(w);
@@ -574,7 +635,7 @@ impl Vm {
         }
         let n = self.shapes.nslots(shape);
         if n as usize >= header::capacity(h) {
-            self.compact_counters.forwarded_capacity += 1;
+            self.c_overflow(w, n + 1);
             return None;
         }
         let to = self.shapes.add_shape(shape, key, attrs::WEC)?;
@@ -586,6 +647,22 @@ impl Vm {
         space.set_word(w, header::with_shape(hd, to));
         self.compact_counters.adds += 1;
         Some(true)
+    }
+
+    /// The compact object at word `w` needs `need` slot words, more than
+    /// its capacity (the caller forwards it): counted, and its prototype's
+    /// receivers sized for that many from now on where they are sized per
+    /// prototype (properties added after the constructor).
+    #[cold]
+    fn c_overflow(&mut self, w: usize, need: u32) {
+        self.compact_counters.forwarded_capacity += 1;
+        if let Some(p) = self.c_proto(w) {
+            if self.recv_sizes.len() >= RECV_SIZES_MAX {
+                self.recv_sizes.clear();
+            }
+            let e = self.recv_sizes.entry(p.to_bits()).or_insert((0, 0, 0));
+            e.2 = e.2.max(u8::try_from(need).unwrap_or(u8::MAX));
+        }
     }
 
     /// The prototype of compact object (first word `w`).

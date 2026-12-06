@@ -488,6 +488,8 @@ pub struct Vm {
     pub(crate) compact_on: bool,
     /// Counters of compact objects.
     pub(crate) compact_counters: crate::compact::CompactCounters,
+    /// Receiver sizing per prototype (see `Vm::new_receiver`).
+    pub(crate) recv_sizes: crate::compact::RecvSizes,
     /// What [`Vm::obj_for_kind`] answers for a compact object: an ordinary
     /// object (only its kind is meaningful).
     pub(crate) kind_template: JsObject,
@@ -650,6 +652,7 @@ impl Vm {
             gc_verify: false,
             compact_on: false,
             compact_counters: Default::default(),
+            recv_sizes: Default::default(),
             kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
             script_path: String::new(),
