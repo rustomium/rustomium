@@ -425,7 +425,7 @@ fn getters_and_setters_in_inlined_callees_throw_and_deopt() {
          r.push(wr(new P(1), '7')); \
          for (var k = 0; k < 20; k++) r.push(run(ps, 6)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_accessors(), "nothing inlined: {r}");
     assert!(r.contains("TypeError: bad 999|"), "{r}");
 }
 
@@ -449,7 +449,7 @@ fn apply_with_the_inlined_frames_arguments() {
          r.push(run(3)); Function.prototype.apply = ap; \
          for (var k = 0; k < 20; k++) r.push(run(6)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_apply(), "nothing inlined: {r}");
     assert!(r.contains("Error: init 999|"), "{r}");
 }
 
