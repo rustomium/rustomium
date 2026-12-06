@@ -643,6 +643,80 @@ impl Vm {
         self.jit_flow(pc, r)
     }
 
+    /// `GetNamed` for compiled code after its site missed: a data property
+    /// (own, prototype or missing) the megamorphic cache answers for
+    /// receiver `recv` and name `name` (a string constant), into the
+    /// accumulator; the entry is installed in the site as by the VM's
+    /// lookup. Returns false (nothing read) for anything else. Runs no
+    /// JavaScript and allocates nothing.
+    pub fn jit_mega_load(&mut self, site: &InlineCache, recv: RawValue, name: RawValue) -> bool {
+        let Some(o) = recv.as_object() else {
+            return false;
+        };
+        let Value::String(nm) = self.shapes.prims.val(&name) else {
+            return false;
+        };
+        let (ob, guard) = self.recv_view(o);
+        if guard == crate::shape::DICT_GUARD {
+            return false;
+        }
+        let Some(ic::LoadHit::Raw(v)) = self.mega_load(site, o, &ob, guard, &nm, false) else {
+            return false;
+        };
+        if crate::icstats::on() {
+            crate::icstats::count(crate::icstats::C::LoadMegaFast);
+        }
+        if crate::icstats::verify() {
+            let key = crate::value::PropertyKey::String(nm);
+            self.ic_verify_load(o, &key, &ic::LoadHit::Raw(v));
+        }
+        self.acc = v;
+        true
+    }
+
+    /// `GetNamed` at a site that resolved to an accessor, for compiled
+    /// code: what the site, its polymorphic entries or the megamorphic
+    /// cache answer (DOM attributes of several interfaces share a site
+    /// through the latter), a native getter (a WebIDL attribute) called
+    /// directly, a data property read; otherwise as [`Vm::jit_get_named`].
+    pub fn jit_get_accessor(&mut self, pc: u32, obj: u32, name: u32, site: &InlineCache) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let Some(o) = self.stack[rb + obj as usize].as_object() else {
+            return self.jit_get_named(pc, obj, name, site);
+        };
+        let hit = self.site_load(fi, o, name, site, false);
+        if let Some(ic::LoadHit::Raw(v)) = hit {
+            self.acc = v;
+            return pc as i64 + 1;
+        }
+        if let Some(ic::LoadHit::Getter(Some(g))) = hit
+            && crate::icstats::knobs().native_accessor
+            && let ObjectKind::Native(n) = &self.obj(g).kind
+        {
+            let (f, realm) = (n.f, n.realm);
+            if crate::icstats::on() {
+                crate::icstats::count(crate::icstats::C::GetterNativeDirect);
+            }
+            self.frames[fi].pc = pc as usize + 1;
+            // As in `call_getter`: the getter stays alive if it redefines
+            // its own property; the receiver stays in its register.
+            self.roots.push(Value::Object(g));
+            let r = self.call_native_rooted(g, f, realm, Value::Object(o), &[]);
+            return match r {
+                Ok(v) => {
+                    self.set_acc(&v);
+                    pc as i64 + 1
+                }
+                Err(e) => {
+                    self.jit_pending = Some(e);
+                    EXIT_THROW
+                }
+            };
+        }
+        self.jit_get_named(pc, obj, name, site)
+    }
+
     /// `SetNamed` (see [`Vm::jit_get_named`]).
     pub fn jit_set_named(&mut self, pc: u32, obj: u32, name: u32, site: &InlineCache) -> i64 {
         let fi = self.frames.len() - 1;

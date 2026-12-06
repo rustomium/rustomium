@@ -380,13 +380,19 @@ impl Tx<'_, '_> {
     /// and continues with the next instruction if it did the work, else
     /// with `miss`.
     pub(super) fn fast_helper(&mut self, pc: usize, addr: i64, obj: V, arg: V, miss: Block) {
-        let ctx = self.ctx();
         let layout = self.b.ins().iconst(PTR, self.obj_addr);
+        self.fast_helper_with(pc, addr, [obj, arg, layout], miss);
+    }
+
+    /// [`Self::fast_helper`] with the three arguments after the context
+    /// given.
+    pub(super) fn fast_helper_with(&mut self, pc: usize, addr: i64, args: [V; 3], miss: Block) {
+        let ctx = self.ctx();
         let callee = self.b.ins().iconst(PTR, addr);
         let inst = self
             .b
             .ins()
-            .call_indirect(self.sig_fast, callee, &[ctx, obj, arg, layout]);
+            .call_indirect(self.sig_fast, callee, &[ctx, args[0], args[1], args[2]]);
         self.forget_frame();
         let done = self.b.inst_results(inst)[0];
         let next = self.next_block(pc);
@@ -420,6 +426,12 @@ impl Tx<'_, '_> {
             return false;
         };
         let k = self.code.ic_kind(ic);
+        if !store && matches!(k & !kind::X, kind::PROTO_ACCESSOR | kind::OWN_ACCESSOR) && getter_direct() {
+            // A getter (a DOM attribute's, say): the VM calls a native one
+            // straight from the site's head (design-js-perf-plan.md J5).
+            self.prop(pc, self.helpers.get_named_accessor, obj, name, ic);
+            return true;
+        }
         if matches!(k, kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::SETTER)
             || (store && k == kind::MISSING)
             || k & kind::X != 0
@@ -467,6 +479,15 @@ impl Tx<'_, '_> {
         };
         self.fast_helper(pc, fast, ra, site, vm_path);
         self.b.switch_to_block(vm_path);
+        if !store && mega_fast() {
+            // The megamorphic cache before the VM (V1).
+            let vm_path = self.cold_block();
+            let ra = self.reg_addr(obj);
+            let site = self.b.ins().iconst(PTR, site_addr);
+            let nm = self.pool_addr(name as usize);
+            self.fast_helper_with(pc, self.helpers.get_named_mega, [ra, site, nm], vm_path);
+            self.b.switch_to_block(vm_path);
+        }
         self.prop(pc, slow, obj, name, ic);
         true
     }
@@ -518,4 +539,18 @@ impl Tx<'_, '_> {
         self.operand_call(pc, self.helpers.set_keyed, obj, key, 0);
         true
     }
+}
+
+/// Whether loads at accessor sites go to `h_get_named_accessor` (default;
+/// `OXJS_GETTER_DIRECT=0`: to `h_get_named`, for A/B runs).
+fn getter_direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_GETTER_DIRECT").is_none_or(|v| v != "0"))
+}
+
+/// Whether loads try the megamorphic cache in a fast helper before the VM
+/// (default; `OXJS_MEGA_FAST=0`: not, for A/B runs).
+fn mega_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_MEGA_FAST").is_none_or(|v| v != "0"))
 }

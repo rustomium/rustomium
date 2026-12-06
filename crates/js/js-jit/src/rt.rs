@@ -112,6 +112,11 @@ pub(crate) struct Helpers {
     /// [`h_set_keyed_fast`]: `(ctx, object ptr, site or key ptr, layout) ->
     /// 1 if done / 0`.
     pub(crate) get_named_fast: i64,
+    /// [`h_get_named_mega`]: `(ctx, object ptr, site, name constant ptr)
+    /// -> 1 if done / 0`.
+    pub(crate) get_named_mega: i64,
+    /// [`h_get_named_accessor`]: as [`h_get_named`].
+    pub(crate) get_named_accessor: i64,
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
@@ -184,6 +189,8 @@ impl Helpers {
             escape: h_escape as *const () as i64,
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
+            get_named_accessor: h_get_named_accessor as *const () as i64,
+            get_named_mega: h_get_named_mega as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
             define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
@@ -732,6 +739,22 @@ extern "C" fn h_get_named(
     unsafe {
         let ic = site(ic);
         vm_call(ctx, pc, |vm| vm.jit_get_named(pc, obj, name, ic))
+    }
+}
+
+/// `GetNamed` at a site that resolved to an accessor
+/// ([`Vm::jit_get_accessor`]: a native getter is called directly).
+extern "C" fn h_get_named_accessor(
+    ctx: *mut Ctx,
+    obj: u32,
+    name: u32,
+    ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: as for `h_get_named`.
+    unsafe {
+        let ic = site(ic);
+        vm_call(ctx, pc, |vm| vm.jit_get_accessor(pc, obj, name, ic))
     }
 }
 
@@ -2008,6 +2031,28 @@ extern "C" fn h_get_named_fast(
         };
         (*ctx).acc.write(v);
         1
+    }
+}
+
+/// `GetNamed` after a miss of [`h_get_named_fast`]: a data property (own,
+/// prototype or missing) the megamorphic cache answers for the receiver
+/// and the name (`Vm::jit_mega_load`, design-js-perf-plan.md V1). No
+/// JavaScript runs and nothing is allocated.
+extern "C" fn h_get_named_mega(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const InlineCache,
+    name: *const RawValue,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block, a
+    // register of the frame, a site of its code block and the address of
+    // the name's entry in its constant pool (both live as long as the
+    // code).
+    unsafe {
+        let (recv, name) = (*obj, *name);
+        let site = self::site(site);
+        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_mega_load(site, recv, name)));
+        u32::from(hit == 1)
     }
 }
 

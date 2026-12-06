@@ -89,6 +89,8 @@ counters! {
     LoadXProtoAccessor => "load_x_proto_accessor",
     LoadXMissing => "load_x_missing",
     LoadMega => "load_mega",
+    // Megamorphic data hits answered by compiled code's fast helper.
+    LoadMegaFast => "load_mega_fast",
     LoadSlowFilled => "load_slow_filled",
     LoadSlowUncacheable => "load_slow_uncacheable",
     // Why a generic load was not cacheable.
@@ -128,6 +130,7 @@ counters! {
     GetterBytecode => "getter_bytecode",
     GetterNative => "getter_native",
     GetterNativeFast => "getter_native_fast",
+    GetterNativeDirect => "getter_native_direct",
     GetterOther => "getter_other",
     SetterBytecode => "setter_bytecode",
     SetterNative => "setter_native",
@@ -139,12 +142,12 @@ counters! {
     CallNativeFast => "call_native_fast",
     CallSpecial => "call_special",
     CallOther => "call_other",
-    // Keyed access out of the element fast paths.
-    KeyedGetIndex => "keyed_get_index_slow",
-    KeyedGetIndexArguments => "keyed_get_index_arguments",
     // `f.apply(x, arguments)` with the arguments object elided, answered
     // without it.
     CallApplyArgs => "call_apply_args",
+    // Keyed access out of the element fast paths.
+    KeyedGetIndex => "keyed_get_index_slow",
+    KeyedGetIndexArguments => "keyed_get_index_arguments",
     KeyedGetIndexHost => "keyed_get_index_host",
     KeyedGetIndexString => "keyed_get_index_string",
     KeyedGetStringFast => "keyed_get_string_fast",
