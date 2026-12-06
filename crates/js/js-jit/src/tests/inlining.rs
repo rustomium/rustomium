@@ -287,6 +287,11 @@ fn construct_known_derived_classes_and_throwing_constructors() {
          r.push(run(2, { v: 'x' })); r.push(run(2, { q: 0, v: 3 })); \
          for (var k = 0; k < 20; k++) r.push(run(6, { v: 1 })); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    // Only the constructors can be inlined here (`OXJS_IR_INLINE_OPS=0`:
+    // no `ConstructKnown`).
+    assert!(
+        inlined > 0 || !crate::inline::stage_c() || !crate::inline::value_ops(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("RangeError: big 5000"), "{r}");
 }
