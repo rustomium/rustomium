@@ -5173,6 +5173,7 @@ dependencies = [
  "bytes",
  "dimpl",
  "flate2",
+ "h2",
  "http",
  "http-body-util",
  "hyper",
@@ -5193,6 +5194,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tower-service",
 ]
 
 [[package]]

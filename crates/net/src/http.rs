@@ -3,22 +3,257 @@
 //! from hyper-util. NET-001 (HTTP/3 comes later) and NET-002.
 
 use std::error::Error as _;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
+use hyper::body::Incoming;
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::{
+    Connected, Connection, HttpConnector, capture_connection,
+};
 use hyper_util::rt::TokioExecutor;
 use rustls::pki_types::CertificateDer;
 
 use crate::config::NetConfig;
 use crate::error::NetError;
 
-/// The pooled HTTP(S) client.
-pub(crate) type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+type Inner = Client<UseCounting<HttpsConnector<HttpConnector>>, Full<Bytes>>;
+
+/// The HTTP(S) client: a connection pool, and a pool-less client for the
+/// one retry of a request that a stale pooled connection lost (see
+/// [`HttpClient::request`]).
+#[derive(Clone)]
+pub(crate) struct HttpClient {
+    pooled: Inner,
+    fresh: Inner,
+}
+
+impl HttpClient {
+    /// Sends `req`. A request that fails on a reused connection before any
+    /// response arrives is sent once more on a new connection when that is
+    /// safe ([`should_resend`]): servers close idle keep-alive connections
+    /// whenever they like, and a request can cross the close on the wire.
+    /// Request bodies are always buffered here, so every body can be
+    /// replayed. Retries of requests that never left (an idle connection
+    /// found closed at dispatch) are hyper-util's own.
+    pub(crate) async fn request(
+        &self,
+        mut req: http::Request<Full<Bytes>>,
+    ) -> Result<http::Response<Incoming>, hyper_util::client::legacy::Error> {
+        let replay = replica(&req);
+        let capture = capture_connection(&mut req);
+        let result = self.pooled.request(req).await;
+        let uses = capture.connection_metadata().as_ref().and_then(|c| {
+            let mut extensions = http::Extensions::new();
+            c.get_extras(&mut extensions);
+            extensions.get::<ConnUses>().cloned()
+        });
+        let error = match result {
+            Ok(response) => {
+                if let Some(u) = uses {
+                    u.0.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(response);
+            }
+            Err(e) => e,
+        };
+        let reused = uses.is_some_and(|u| u.0.load(Ordering::Relaxed) > 0);
+        if !should_resend(&error, replay.method(), reused) {
+            return Err(error);
+        }
+        if crate::fetch::net_log() {
+            eprintln!(
+                "rustomium: net: resending {} {} on a new connection: {}",
+                replay.method(),
+                replay.uri(),
+                classify(&error)
+            );
+        }
+        self.fresh.request(replay).await
+    }
+}
+
+/// A copy of `req` to send again (no extensions: none are set on requests).
+fn replica(req: &http::Request<Full<Bytes>>) -> http::Request<Full<Bytes>> {
+    let mut r = http::Request::new(req.body().clone());
+    *r.method_mut() = req.method().clone();
+    *r.uri_mut() = req.uri().clone();
+    *r.version_mut() = req.version();
+    *r.headers_mut() = req.headers().clone();
+    r
+}
+
+/// Why a request failed before its response head, as far as resending goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Lost {
+    /// The connection was closed or reset (or ended) under the request.
+    /// The server may or may not have seen the request.
+    Closed,
+    /// HTTP/2 GOAWAY: the server is going away. Streams above its last
+    /// stream id were not processed, but a GOAWAY can also come with a
+    /// connection error, so this is treated like `Closed` minus the reuse
+    /// condition.
+    GoAway,
+    /// HTTP/2 `REFUSED_STREAM`: the server guarantees it did no processing
+    /// (RFC 9113 §8.7).
+    Refused,
+}
+
+/// What, in the error chain of `e`, lost the request (`None`: something
+/// else, such as a connect, TLS or protocol error).
+fn lost(e: &hyper_util::client::legacy::Error) -> Option<Lost> {
+    if e.is_connect() {
+        return None;
+    }
+    let io_lost = |io: &std::io::Error| {
+        use std::io::ErrorKind::*;
+        matches!(
+            io.kind(),
+            ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected | UnexpectedEof
+        )
+    };
+    let mut source = e.source();
+    while let Some(s) = source {
+        if let Some(h2) = s.downcast_ref::<h2::Error>() {
+            if h2.is_remote() && h2.is_reset() && h2.reason() == Some(h2::Reason::REFUSED_STREAM) {
+                return Some(Lost::Refused);
+            }
+            if h2.is_remote() && h2.is_go_away() {
+                return Some(Lost::GoAway);
+            }
+            if h2.get_io().is_some_and(io_lost) {
+                return Some(Lost::Closed);
+            }
+        } else if let Some(h) = s.downcast_ref::<hyper::Error>() {
+            if h.is_incomplete_message() {
+                return Some(Lost::Closed);
+            }
+        } else if let Some(io) = s.downcast_ref::<std::io::Error>()
+            && io_lost(io)
+        {
+            return Some(Lost::Closed);
+        }
+        source = s.source();
+    }
+    None
+}
+
+/// Whether a request that failed with `e` (before any response head) is
+/// sent again, following Chromium's `HttpNetworkTransaction`
+/// (`ShouldResendRequest` and the HTTP/2 cases of `HandleIOError`), but
+/// stricter for non-idempotent methods, as RFC 9110 §9.2.2 asks:
+/// - connection closed/reset/aborted, or ended with no (complete) response
+///   head (Chromium's `ERR_CONNECTION_RESET`/`CLOSED`/`ABORTED`,
+///   `ERR_EMPTY_RESPONSE`, `ERR_SOCKET_NOT_CONNECTED`): only on a reused
+///   connection (a new one failing means the server is broken, not idle),
+///   and only for idempotent methods (Chromium resends a POST too; we do
+///   not, since the server may have processed it);
+/// - HTTP/2 GOAWAY: idempotent methods;
+/// - HTTP/2 `REFUSED_STREAM`: any method (provably unprocessed).
+fn should_resend(
+    e: &hyper_util::client::legacy::Error,
+    method: &http::Method,
+    reused: bool,
+) -> bool {
+    match lost(e) {
+        Some(Lost::Refused) => true,
+        Some(Lost::GoAway) => method.is_idempotent(),
+        Some(Lost::Closed) => reused && method.is_idempotent(),
+        None => false,
+    }
+}
+
+/// How many requests got a response head on a connection: a connection
+/// with none is fresh. Rides on the connection's [`Connected`] extras.
+#[derive(Clone, Default)]
+struct ConnUses(Arc<AtomicU32>);
+
+/// A connector that gives every connection a [`ConnUses`] counter.
+#[derive(Clone)]
+pub(crate) struct UseCounting<C>(C);
+
+impl<C> tower_service::Service<http::Uri> for UseCounting<C>
+where
+    C: tower_service::Service<http::Uri>,
+    C::Future: Send + 'static,
+{
+    type Response = Counted<C::Response>;
+    type Error = C::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, C::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), C::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        let connecting = self.0.call(uri);
+        Box::pin(async move {
+            Ok(Counted {
+                io: connecting.await?,
+                uses: ConnUses::default(),
+            })
+        })
+    }
+}
+
+/// A connection made by [`UseCounting`].
+pub(crate) struct Counted<T> {
+    io: T,
+    uses: ConnUses,
+}
+
+impl<T: Connection> Connection for Counted<T> {
+    fn connected(&self) -> Connected {
+        self.io.connected().extra(self.uses.clone())
+    }
+}
+
+impl<T: hyper::rt::Read + Unpin> hyper::rt::Read for Counted<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for Counted<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+}
 
 fn tls_error(e: impl std::fmt::Display) -> NetError {
     NetError::Tls(e.to_string())
@@ -72,10 +307,16 @@ pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
         .enable_http1()
         .enable_http2()
         .wrap_connector(http);
-    Ok(Client::builder(TokioExecutor::new())
-        .pool_idle_timeout(Duration::from_secs(90))
-        .pool_max_idle_per_host(6)
-        .build(https))
+    let connector = UseCounting(https);
+    Ok(HttpClient {
+        pooled: Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(6)
+            .build(connector.clone()),
+        fresh: Client::builder(TokioExecutor::new())
+            .pool_max_idle_per_host(0)
+            .build(connector),
+    })
 }
 
 /// Builds the client for WebSocket handshakes: HTTP/1.1 only (ALPN
@@ -93,9 +334,14 @@ pub(crate) fn build_ws_client(config: &NetConfig) -> Result<HttpClient, NetError
         .https_or_http()
         .enable_http1()
         .wrap_connector(http);
-    Ok(Client::builder(TokioExecutor::new())
+    // Without pooling no connection is reused, so nothing is resent.
+    let client = Client::builder(TokioExecutor::new())
         .pool_max_idle_per_host(0)
-        .build(https))
+        .build(UseCounting(https));
+    Ok(HttpClient {
+        pooled: client.clone(),
+        fresh: client,
+    })
 }
 
 /// Whether `e` or anything it wraps is a rustls error. I/O errors are

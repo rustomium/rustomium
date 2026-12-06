@@ -177,7 +177,7 @@ pub(crate) async fn fetch(
 }
 
 /// Whether `RUSTOMIUM_NET_LOG` asks for a log of fetches (standard error).
-fn net_log() -> bool {
+pub(crate) fn net_log() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_NET_LOG").is_some_and(|v| !v.is_empty()))
 }
