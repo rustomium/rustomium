@@ -1234,14 +1234,6 @@ pub(crate) fn analyze(
             *b = true;
         }
     }
-    // Instructions that saw a compact object (design-nursery.md stage
-    // 4a): compiled code does not read those in place yet (stage 4b), so
-    // they are taken like instructions that deopted.
-    if let Some(f) = code.feedback.as_deref() {
-        for (b, &x) in failed_pc.iter_mut().zip(f) {
-            *b |= x & JitInfo::SEEN_COMPACT != 0;
-        }
-    }
 
     // ---------------------------------------------------- CFG, entries
     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];

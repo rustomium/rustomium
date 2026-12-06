@@ -169,8 +169,11 @@ fn compact_objects() {
          var wm = new WeakMap(); var key = { z: 1 }; wm.set(key, { v: 2 });
          var wr = new WeakRef(keep[1]);
          print(s, t.length, t.slice(0, 80), wm.get(key).v, wr.deref().a, keep[2] instanceof Object, String({}), 'x' in keep[3]);";
-    let run = |compact: bool, stress: bool, verify: bool| {
+    let run_jit = |compact: bool, stress: bool, verify: bool, jit: Option<u32>| {
         let mut rt = Runtime::new();
+        if let Some(t) = jit {
+            rt.set_jit(true, t);
+        }
         rt.vm_mut().set_compact(compact);
         rt.set_gc_stress(stress);
         rt.vm_mut().set_gc_verify(verify);
@@ -184,10 +187,16 @@ fn compact_objects() {
         }
         rt.take_printed()
     };
+    let run = |compact, stress, verify| run_jit(compact, stress, verify, None);
     let expected = run(false, false, false);
     assert_eq!(run(true, false, false), expected);
     assert_eq!(run(true, true, false), expected);
     assert_eq!(run(true, false, true), expected);
+    // Compiled code reading and writing compact objects in place (stage
+    // 4b): compiled at once (no feedback) and after some runs.
+    assert_eq!(run_jit(true, false, true, Some(0)), expected);
+    assert_eq!(run_jit(true, false, true, Some(20)), expected);
+    assert_eq!(run_jit(true, true, false, Some(20)), expected);
 }
 
 /// Strings, symbols and BigInts in registers, arguments, `this` and

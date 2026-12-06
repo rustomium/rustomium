@@ -37,6 +37,7 @@ use std::ptr::null_mut;
 
 use oxide_js_bytecode::code::InlineCache;
 use oxide_js_vm::Vm;
+use oxide_js_vm::compact_header;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
     CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
@@ -1492,6 +1493,16 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
     if len != vm.jit_heap_len() {
         return false;
     }
+    // SAFETY: as above, for the compact space's chunk table and length.
+    let table = unsafe {
+        (
+            vm_addr.add(l.compact_table).cast::<usize>().read(),
+            vm_addr.add(l.compact_len).cast::<usize>().read(),
+        )
+    };
+    if table != vm.jit_compact_table() {
+        return false;
+    }
     let bits = global.to_bits();
     let (index, generation) = (bits as u32 as usize, (bits >> 32) as u32);
     let slot = (base + index * l.stride) as *const u8;
@@ -1604,7 +1615,9 @@ unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue) {
 /// As for [`write_barrier`].
 unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, stored: RawValue) {
     // SAFETY: as documented. A handle the VM handed out has an index below
-    // the cell count, which is the length of the flag array.
+    // the cell count, which is the length of the flag array; a compact
+    // handle names a cell in the chunk table (`Raw::compact` checks the
+    // chunk index), whose header is read only.
     unsafe {
         let Some(r) = (*obj).as_object() else {
             return;
@@ -1618,23 +1631,43 @@ unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, s
             .add(o.l.heap_flags)
             .cast::<*const u8>()
             .read();
-        // A compact object (index bit 31, no flag byte here): the VM
-        // runs its barrier.
-        if r.is_compact() {
-            with_vm_light(ctx, |vm| {
-                vm.jit_write_barrier(r);
-                0
-            });
-            return;
+        let raw = Raw::new(ctx, o);
+        let mut r = r;
+        if r.is_compact()
+            && let Some(c) = raw.compact(r.to_bits())
+            && c.read() as u32 == oxide_js_vm::COMPACT_FORWARDED
+        {
+            // A forwarded compact object: the store goes to its slot-table
+            // cell (`Raw::obj`), which gets the barrier.
+            match c.add(1).cast::<RawValue>().read().as_object() {
+                Some(fat) => r = fat,
+                None => return,
+            }
         }
-        let f = flags.add(r.to_bits() as u32 as usize).read();
-        if f & o.l.barrier_mask != o.l.barrier_value {
-            return;
-        }
-        let needed = match stored.as_object() {
-            Some(v) if v.is_compact() => true,
-            Some(v) => flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0,
-            None => stored.prim().is_some(),
+        let needed = if r.is_compact() {
+            // A compact object (stage 4b): its header's flags; any object
+            // or primitive-table entry then (`Vm::c_store`).
+            match raw.compact(r.to_bits()) {
+                Some(c) => {
+                    let f = (c.read() >> compact_header::FLAGS_SHIFT) as u8;
+                    f & (compact_header::OLD | compact_header::REMEMBERED) == compact_header::OLD
+                        && (stored.as_object().is_some() || stored.prim().is_some())
+                }
+                None => true,
+            }
+        } else {
+            let f = flags.add(r.to_bits() as u32 as usize).read();
+            if f & o.l.barrier_mask != o.l.barrier_value {
+                return;
+            }
+            match stored.as_object() {
+                // A compact value is young unless its header says old.
+                Some(v) if v.is_compact() => raw.compact(v.to_bits()).is_none_or(|c| {
+                    (c.read() >> compact_header::FLAGS_SHIFT) as u8 & compact_header::OLD == 0
+                }),
+                Some(v) => flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0,
+                None => stored.prim().is_some(),
+            }
         };
         if needed {
             with_vm_light(ctx, |vm| {
@@ -1645,6 +1678,15 @@ unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, s
     }
 }
 
+/// An object read in place by the fast helpers: a slot-table object (its
+/// `JsObject`) or a compact cell (its header word; stage 4b, see
+/// [`JitLayout`]).
+#[derive(Clone, Copy)]
+enum Obj {
+    Fat(*mut u8),
+    Compact(*mut u64),
+}
+
 /// A view of the VM's heap for the property and element fast paths: the
 /// helpers below read objects in place like compiled code does (see
 /// [`ObjLayout`]) and leave everything else to the VM.
@@ -1653,6 +1695,9 @@ struct Raw<'a> {
     base: *const u8,
     /// The number of cell slots at `base`.
     len: usize,
+    /// The compact space's chunk table and its number of entries.
+    table: *const usize,
+    tlen: usize,
 }
 
 impl Raw<'_> {
@@ -1664,15 +1709,139 @@ impl Raw<'_> {
     /// shrinks when a collection releases slots).
     unsafe fn new(ctx: *mut Ctx, o: &ObjLayout) -> Raw<'_> {
         // SAFETY: see the function docs: `heap_base` and `heap_len` are the
-        // offsets of the cell array's address and length within the VM.
-        let (base, len) = unsafe {
+        // offsets of the cell array's address and length within the VM,
+        // `compact_table` and `compact_len` those of the chunk table.
+        let (base, len, table, tlen) = unsafe {
             let vm = (*ctx).vm.cast::<u8>();
             (
                 vm.add(o.l.heap_base).cast::<*const u8>().read(),
                 vm.add(o.l.heap_len).cast::<usize>().read(),
+                vm.add(o.l.compact_table).cast::<*const usize>().read(),
+                vm.add(o.l.compact_len).cast::<usize>().read(),
             )
         };
-        Raw { o, base, len }
+        Raw {
+            o,
+            base,
+            len,
+            table,
+            tlen,
+        }
+    }
+
+    /// The compact cell named by handle bits `bits` (index with
+    /// `COMPACT_BIT`), if its chunk exists.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::new`] (the view is current).
+    unsafe fn compact(&self, bits: u64) -> Option<*mut u64> {
+        let w = (bits as u32 & !oxide_js_vm::COMPACT_BIT) as usize;
+        let c = w >> oxide_js_vm::CHUNK_SHIFT;
+        if c >= self.tlen {
+            return None;
+        }
+        // SAFETY: entry `c` of the chunk table exists (checked above) and
+        // is the address of a live chunk of `CHUNK_WORDS` words, which the
+        // offset stays within.
+        unsafe {
+            let chunk = self.table.add(c).read() as *mut u64;
+            Some(chunk.add(w & (oxide_js_vm::CHUNK_WORDS - 1)))
+        }
+    }
+
+    /// The object named by handle bits `bits` (`ObjRef::to_bits`) if it is
+    /// live: a slot-table cell of the generation, or a compact cell (with
+    /// `epoch`, of the handle's epoch: for handles nothing keeps alive).
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::new`].
+    unsafe fn obj(&self, bits: u64, epoch: bool) -> Option<Obj> {
+        // SAFETY: as documented; `compact` and `object` check the handle.
+        unsafe {
+            if bits as u32 & oxide_js_vm::COMPACT_BIT != 0 {
+                let c = self.compact(bits)?;
+                if epoch
+                    && (c.read() >> compact_header::EPOCH_SHIFT) & 0xFFFF != (bits >> 32) & 0xFFFF
+                {
+                    return None;
+                }
+                if c.read() as u32 == oxide_js_vm::COMPACT_FORWARDED {
+                    // A forwarded compact object: its slot-table cell
+                    // (an object value in word 1) holds it.
+                    let fat = c.add(1).cast::<RawValue>().read().as_object()?.to_bits();
+                    return self.object(fat as u32, (fat >> 32) as u32).map(Obj::Fat);
+                }
+                return Some(Obj::Compact(c));
+            }
+            self.object(bits as u32, (bits >> 32) as u32).map(Obj::Fat)
+        }
+    }
+
+    /// The object referenced by the value at `v`, if it is a live object
+    /// (either representation).
+    ///
+    /// # Safety
+    ///
+    /// `v` must point to a valid value.
+    unsafe fn value_obj(&self, v: *const RawValue) -> Option<Obj> {
+        // SAFETY: as documented.
+        unsafe { self.obj((*v).as_object()?.to_bits(), false) }
+    }
+
+    /// The kind tag of object `ob` (a compact object is ordinary).
+    ///
+    /// # Safety
+    ///
+    /// `ob` must come from this view in this helper call.
+    unsafe fn kind_of(&self, ob: Obj) -> u8 {
+        match ob {
+            // SAFETY: as documented.
+            Obj::Fat(p) => unsafe { self.kind(p) },
+            Obj::Compact(_) => kind_tags::ORDINARY,
+        }
+    }
+
+    /// The shape of object `ob` in shaped mode (a forwarded or dead
+    /// compact cell has none).
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind_of`].
+    unsafe fn shape_of(&self, ob: Obj) -> Option<u32> {
+        match ob {
+            // SAFETY: as documented.
+            Obj::Fat(p) => unsafe { self.shape(p) },
+            Obj::Compact(c) => {
+                // SAFETY: as documented: the header word.
+                let s = unsafe { c.read() } as u32;
+                (s < oxide_js_vm::COMPACT_FORWARDED).then_some(s)
+            }
+        }
+    }
+
+    /// Slot word `slot` of shaped object `ob` (see [`Raw::data_slot`]); for
+    /// a compact cell, a word below its capacity (the caller's site says
+    /// that the shape has it).
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind_of`], and `ob` must be in shaped mode.
+    unsafe fn slot_of(&self, ob: Obj, slot: usize) -> Option<*mut RawValue> {
+        match ob {
+            // SAFETY: as documented.
+            Obj::Fat(p) => unsafe { self.data_slot(p, slot) },
+            Obj::Compact(c) => {
+                // SAFETY: the header's capacity is the number of slot
+                // words of the cell, which follow the header and the
+                // prototype word.
+                unsafe {
+                    let cap = (c.read() >> compact_header::CAP_SHIFT) as usize;
+                    (slot < cap).then(|| c.add(2 + slot).cast::<RawValue>())
+                }
+            }
+        }
     }
 
     /// The object of handle `(index, generation)` if the handle is live.
@@ -1791,18 +1960,19 @@ impl Raw<'_> {
     /// # Safety
     ///
     /// As for [`Raw::kind`].
-    unsafe fn proto_step(&self, w: &[std::cell::Cell<u64>; 8], i: usize) -> Option<*mut u8> {
-        // SAFETY: as documented; `object` checks the handle.
+    unsafe fn proto_step(&self, w: &[std::cell::Cell<u64>; 8], i: usize) -> Option<Obj> {
+        // SAFETY: as documented; `obj` checks the handle (a compact
+        // level's epoch too).
         unsafe {
             let bits = w[1 + i].get();
-            let po = self.object(bits as u32, (bits >> 32) as u32)?;
+            let po = self.obj(bits, true)?;
             let shapes = w[5 + i / 2].get();
             let want = if i.is_multiple_of(2) {
                 shapes as u32
             } else {
                 (shapes >> 32) as u32
             };
-            (self.shape(po)? == want).then_some(po)
+            (self.shape_of(po)? == want).then_some(po)
         }
     }
 
@@ -1822,11 +1992,16 @@ impl Raw<'_> {
         &self,
         ctx: *mut Ctx,
         value: *const RawValue,
-        obj: *mut u8,
+        ob: Obj,
         w: &[std::cell::Cell<u64>; 8],
         h: u64,
         chain: bool,
     ) -> bool {
+        let obj = match ob {
+            Obj::Fat(p) => p,
+            // SAFETY: as documented.
+            Obj::Compact(c) => return unsafe { self.add_compact(ctx, c, w, h, chain) },
+        };
         let l = &self.o.l;
         // SAFETY: as documented. The new word is word `named_len` of the
         // object's shaped storage (checked by `shape`): an inline word, or
@@ -1907,6 +2082,52 @@ impl Raw<'_> {
         }
     }
 
+    /// [`Raw::add_property`] of compact cell `c` (stage 4b, see
+    /// [`JitLayout`]): the new slot (the site's, the word after the last
+    /// one of the shape it guards on) must be below the cell's capacity;
+    /// the value goes there, then the new shape into the header. The old
+    /// shape has the cached transition, so it is not a stable shape
+    /// (`Shapes::mark_stable` refuses shapes with transitions, and a new
+    /// transition breaks one): nothing else is due (as `Vm::c_add`, whose
+    /// `Shapes::leave` is then a no-op). A compact object is ordinary and
+    /// extensible.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::add_property`]; the barrier for the accumulator ran.
+    unsafe fn add_compact(
+        &self,
+        ctx: *mut Ctx,
+        c: *mut u64,
+        w: &[std::cell::Cell<u64>; 8],
+        h: u64,
+        chain: bool,
+    ) -> bool {
+        // SAFETY: as documented; `c` is a compact cell of this view, its
+        // slot words below the header's capacity.
+        unsafe {
+            if self.shape_of(Obj::Compact(c)) != Some(ic::head_shape(h)) {
+                return false;
+            }
+            if chain {
+                for i in 0..ic::head_depth(h) {
+                    if self.proto_step(w, i).is_none() {
+                        return false;
+                    }
+                }
+            }
+            let slot = ic::head_slot(h) as usize;
+            let head = c.read();
+            if slot >= (head >> compact_header::CAP_SHIFT) as usize {
+                return false;
+            }
+            c.add(2 + slot).cast::<RawValue>().write(*(*ctx).acc);
+            let to = u64::from(w[7].get() as u32);
+            c.write((head & !compact_header::SHAPE_MASK) | to);
+            true
+        }
+    }
+
     /// The dense elements of object `obj`: buffer and length.
     ///
     /// # Safety
@@ -1969,14 +2190,10 @@ extern "C" fn h_get_named_fast(
     // cloned out of the heap before the accumulator is overwritten.
     unsafe {
         let raw = Raw::new(ctx, &*layout);
-        let Some(ob) = raw.value_object(obj) else {
+        let Some(ob) = raw.value_obj(obj) else {
             let recv = *obj;
-            // A compact object (design-nursery.md stage 4a): not read in
-            // place yet; the VM answers from the site without a lookup.
-            if recv.as_object().is_some_and(|o| o.is_compact()) {
-                let site = self::site(site);
-                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 0)));
-                return u32::from(hit == 1);
+            if recv.as_object().is_some() {
+                return 0;
             }
             // A primitive receiver: the VM's site check, without a lookup
             // and without a JavaScript call.
@@ -1986,51 +2203,55 @@ extern "C" fn h_get_named_fast(
         };
         let w = &(*site).0;
         let h = w[0].get();
-        let k = raw.kind(ob);
-        let v = if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && k == kind_tags::ARRAY {
-            RawValue::uint(raw.array_length(ob))
-        } else {
-            // The head, or a polymorphic own-data entry for the shape.
-            let h = match raw.shape(ob) {
-                Some(s) if s == ic::head_shape(h) => h,
-                Some(s) => match ic::pic_find(&*site, s) {
-                    Some(e) => e,
-                    None => return 0,
-                },
-                None => return 0,
-            };
-            if !receiver_ok(k, h) {
-                return 0;
+        let k = raw.kind_of(ob);
+        let v = match ob {
+            Obj::Fat(p) if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && k == kind_tags::ARRAY => {
+                RawValue::uint(raw.array_length(p))
             }
-            let holder = match ic::head_kind(h) {
-                ic::kind::OWN_DATA => ob,
-                ic::kind::MISSING => {
-                    // Not on the receiver nor on its `depth` prototypes, the
-                    // last of which has no prototype (guards as for
-                    // `PROTO_DATA`; the last level's shape implies the end).
-                    for i in 0..ic::head_depth(h) {
-                        if raw.proto_step(w, i).is_none() {
-                            return 0;
-                        }
-                    }
-                    (*ctx).acc.write(RawValue::Undefined);
-                    return 1;
+            _ => {
+                // The head, or a polymorphic own-data entry for the shape.
+                let h = match raw.shape_of(ob) {
+                    Some(s) if s == ic::head_shape(h) => h,
+                    Some(s) => match ic::pic_find(&*site, s) {
+                        Some(e) => e,
+                        None => return 0,
+                    },
+                    None => return 0,
+                };
+                if !receiver_ok(k, h) {
+                    return 0;
                 }
-                ic::kind::PROTO_DATA => {
-                    let mut cur = ob;
-                    for i in 0..ic::head_depth(h) {
-                        match raw.proto_step(w, i) {
-                            Some(p) => cur = p,
-                            None => return 0,
+                let holder = match ic::head_kind(h) {
+                    ic::kind::OWN_DATA => ob,
+                    ic::kind::MISSING => {
+                        // Not on the receiver nor on its `depth` prototypes,
+                        // the last of which has no prototype (guards as for
+                        // `PROTO_DATA`; the last level's shape implies the
+                        // end).
+                        for i in 0..ic::head_depth(h) {
+                            if raw.proto_step(w, i).is_none() {
+                                return 0;
+                            }
                         }
+                        (*ctx).acc.write(RawValue::Undefined);
+                        return 1;
                     }
-                    cur
+                    ic::kind::PROTO_DATA => {
+                        let mut cur = ob;
+                        for i in 0..ic::head_depth(h) {
+                            match raw.proto_step(w, i) {
+                                Some(p) => cur = p,
+                                None => return 0,
+                            }
+                        }
+                        cur
+                    }
+                    _ => return 0,
+                };
+                match raw.slot_of(holder, ic::head_slot(h) as usize) {
+                    Some(p) => *p,
+                    None => return 0,
                 }
-                _ => return 0,
-            };
-            match raw.data_slot(holder, ic::head_slot(h) as usize) {
-                Some(p) => *p,
-                None => return 0,
             }
         };
         (*ctx).acc.write(v);
@@ -2096,14 +2317,7 @@ extern "C" fn h_set_named_fast(
     unsafe {
         write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
-        let Some(ob) = raw.value_object(obj) else {
-            // A compact object: the VM's site check (stage 4a).
-            let recv = *obj;
-            if recv.as_object().is_some_and(|o| o.is_compact()) {
-                let site = self::site(site);
-                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 1)));
-                return u32::from(hit == 1);
-            }
+        let Some(ob) = raw.value_obj(obj) else {
             return 0;
         };
         let w = &(*site).0;
@@ -2111,7 +2325,7 @@ extern "C" fn h_set_named_fast(
         if ic::head_kind(h) == ic::kind::ADD {
             return u32::from(raw.add_property(ctx, obj, ob, w, h, true));
         }
-        let h = match raw.shape(ob) {
+        let h = match raw.shape_of(ob) {
             Some(s) if s == ic::head_shape(h) => h,
             Some(s) => match ic::pic_find(&*site, s) {
                 Some(e) => e,
@@ -2119,10 +2333,10 @@ extern "C" fn h_set_named_fast(
             },
             None => return 0,
         };
-        if ic::head_kind(h) != ic::kind::OWN_DATA || !receiver_ok(raw.kind(ob), h) {
+        if ic::head_kind(h) != ic::kind::OWN_DATA || !receiver_ok(raw.kind_of(ob), h) {
             return 0;
         }
-        match raw.data_slot(ob, ic::head_slot(h) as usize) {
+        match raw.slot_of(ob, ic::head_slot(h) as usize) {
             Some(p) => {
                 // Escaped and through the barrier (`write_barrier`).
                 *p = *(*ctx).acc;
@@ -2148,14 +2362,7 @@ extern "C" fn h_define_named_fast(
     unsafe {
         write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
-        let Some(ob) = raw.value_object(obj) else {
-            // A compact object: the VM's site check (stage 4a).
-            let recv = *obj;
-            if recv.as_object().is_some_and(|o| o.is_compact()) {
-                let site = self::site(site);
-                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 2)));
-                return u32::from(hit == 1);
-            }
+        let Some(ob) = raw.value_obj(obj) else {
             return 0;
         };
         let w = &(*site).0;

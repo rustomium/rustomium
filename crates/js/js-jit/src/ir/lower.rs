@@ -29,6 +29,7 @@ use super::analysis::MathOp;
 use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, StateId, Term, ValueId};
 use super::state::Mode;
 use super::types::Rep;
+use crate::codegen::compact::ORef;
 use crate::codegen::elements::{KINDS, UINT8_CLAMPED, raw};
 use crate::codegen::{Boxing, Cont, Data, Driver, ExitStore, Source, Tx, mem};
 use crate::rt::{self, Helpers};
@@ -154,6 +155,15 @@ fn float_cc(c: Cmp) -> FloatCC {
 impl Lower<'_, '_, '_> {
     fn val(&self, v: ValueId) -> V {
         self.vals[v.index()].unwrap_or_else(|| panic!("{v:?} used before it is lowered"))
+    }
+
+    /// Whether object word `v` is known to be a compact object when the
+    /// code is compiled (a constant: a prototype-chain level), or not.
+    fn known_compact(&self, v: ValueId) -> Option<bool> {
+        match self.g.inst(v).op {
+            Op::ConstWord(w) => Some(w as u32 & oxide_js_vm::COMPACT_BIT != 0),
+            _ => None,
+        }
     }
 
     /// The entry dispatch: the entry blocks by pc, any other pc returns.
@@ -615,16 +625,17 @@ impl Lower<'_, '_, '_> {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let o = self.tx.obj_layout().expect("shape checks need the layout");
                 let w = a(self, 0);
-                let ob = self.tx.word_object(&o, w, fail);
+                let known = self.known_compact(d.args[0]);
+                let ob = self.tx.word_oref(&o, w, fail, known, None);
                 let shapes: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                 match g.set_layouts(set).filter(|_| lay) {
-                    None => self.tx.guard_shapes(&o, ob, &shapes, kinds, fail),
+                    None => self.tx.guard_shapes_ref(&o, ob, &shapes, kinds, fail),
                     Some(layouts) => {
                         // The shapes first; on a miss, the shape's layout
                         // (design-jsir.md §14.17), then the exit.
                         let by_layout = self.tx.b.create_block();
                         let cont = self.tx.b.create_block();
-                        self.tx.guard_shapes(&o, ob, &shapes, kinds, by_layout);
+                        self.tx.guard_shapes_ref(&o, ob, &shapes, kinds, by_layout);
                         self.tx.b.ins().jump(cont, &[]);
                         self.tx.b.switch_to_block(by_layout);
                         self.guard_layouts(&o, ob, &layouts, kinds, fail);
@@ -638,27 +649,29 @@ impl Lower<'_, '_, '_> {
                 let fail = self.exit(d.state.expect("field loads have a state"));
                 let o = self.tx.obj_layout().expect("field loads need the layout");
                 let w = a(self, 0);
-                let ob = self.tx.word_known_object(&o, w);
+                let known = self.known_compact(d.args[0]);
                 let va = self
                     .tx
-                    .data_slot_addr_const(&o, ob, u64::from(slot), fail);
+                    .known_slot_const(&o, w, known, u64::from(slot), fail);
                 Some(self.tx.load_word(va))
             }
             Op::LoadFieldPoly { set } => {
                 let fail = self.exit(d.state.expect("field loads have a state"));
                 let o = self.tx.obj_layout().expect("field loads need the layout");
                 let w = a(self, 0);
-                let ob = self.tx.word_known_object(&o, w);
-                let slot = self.tx.select_slot(&o, ob, &g.shape_sets[set as usize]);
-                let va = self.tx.data_slot_addr(&o, ob, slot, fail);
+                let known = self.known_compact(d.args[0]);
+                let ob = self.tx.word_known_oref(&o, w, known);
+                let slot = self.tx.select_slot_ref(&o, ob, &g.shape_sets[set as usize]);
+                let va = self.tx.oref_slot(&o, ob, slot, fail);
                 Some(self.tx.load_word(va))
             }
             Op::StoreField { slot } => {
                 let fail = self.exit(d.state.expect("field stores have a state"));
                 let o = self.tx.obj_layout().expect("field stores need the layout");
                 let (w, x) = (a(self, 0), a(self, 1));
+                let known = self.known_compact(d.args[0]);
                 self.tx
-                    .store_field_tagged(&o, w, x, u64::from(slot), fail);
+                    .store_field_tagged(&o, w, known, x, u64::from(slot), fail);
                 None
             }
             Op::StoreFieldNum { slot } => {
@@ -667,10 +680,10 @@ impl Lower<'_, '_, '_> {
                 let w = a(self, 0);
                 let x = a(self, 1);
                 let bx = boxing(g.inst(d.args[1]).rep).expect("a Number");
-                let ob = self.tx.word_known_object(&o, w);
+                let known = self.known_compact(d.args[0]);
                 let va = self
                     .tx
-                    .data_slot_addr_const(&o, ob, u64::from(slot), fail);
+                    .known_slot_const(&o, w, known, u64::from(slot), fail);
                 self.tx.store_boxed(va, x, bx);
                 None
             }
@@ -727,16 +740,17 @@ impl Lower<'_, '_, '_> {
                 let sl = g.soft_loads[load as usize].clone();
                 let w = a(self, 0);
                 let (done, miss, r) = self.hit_miss(types::I64);
-                let ob = self.tx.word_object(&o, w, miss);
+                let ob = self.tx.word_oref(&o, w, miss, None, None);
                 let cases = &g.shape_sets[sl.set as usize];
                 let shapes: Vec<u32> = cases.iter().map(|c| c.0).collect();
                 let x = if sl.own {
                     match g.set_layouts(sl.set).filter(|_| sl.lay) {
-                        None => self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, miss),
+                        None => self.tx.guard_shapes_ref(&o, ob, &shapes, sl.kinds, miss),
                         Some(layouts) => {
                             let by_layout = self.tx.b.create_block();
                             let cont = self.tx.b.create_block();
-                            self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, by_layout);
+                            self.tx
+                                .guard_shapes_ref(&o, ob, &shapes, sl.kinds, by_layout);
                             self.tx.b.ins().jump(cont, &[]);
                             self.tx.b.switch_to_block(by_layout);
                             self.guard_layouts(&o, ob, &layouts, sl.kinds, miss);
@@ -745,26 +759,27 @@ impl Lower<'_, '_, '_> {
                         }
                     }
                     let va = if cases.iter().all(|c| c.1 == sl.slot) {
-                        self.tx.data_slot_addr_const(&o, ob, sl.slot, miss)
+                        self.tx.oref_slot_const(&o, ob, sl.slot, miss)
                     } else {
-                        let slot = self.tx.select_slot(&o, ob, cases);
-                        self.tx.data_slot_addr(&o, ob, slot, miss)
+                        let slot = self.tx.select_slot_ref(&o, ob, cases);
+                        self.tx.oref_slot(&o, ob, slot, miss)
                     };
                     self.tx.load_word(va)
                 } else {
-                    self.tx.guard_shapes(&o, ob, &shapes, sl.kinds, miss);
+                    self.tx.guard_shapes_ref(&o, ob, &shapes, sl.kinds, miss);
                     let mut holder = ob;
                     for &(obj, shape) in &sl.chain {
                         let c = self.tx.b.ins().iconst(types::I64, obj as i64);
-                        holder = self.tx.word_object(&o, c, miss);
+                        let known = Some(obj as u32 & oxide_js_vm::COMPACT_BIT != 0);
+                        holder = self.tx.word_oref(&o, c, miss, known, None);
                         if let Some(s) = shape {
-                            self.tx.guard_shapes(&o, holder, &[s], KINDS_ANY, miss);
+                            self.tx.guard_shapes_ref(&o, holder, &[s], KINDS_ANY, miss);
                         }
                     }
                     if sl.missing {
                         self.tx.b.ins().iconst(types::I64, L::UNDEFINED as i64)
                     } else {
-                        let va = self.tx.data_slot_addr_const(&o, holder, sl.slot, miss);
+                        let va = self.tx.oref_slot_const(&o, holder, sl.slot, miss);
                         self.tx.load_word(va)
                     }
                 };
@@ -867,26 +882,23 @@ impl Lower<'_, '_, '_> {
     /// in `kinds` (`Tx::kind_in`) and its shape's layout, read from the VM's
     /// dense table, is one of `layouts`
     /// (`CheckShape { lay: true }`, design-jsir.md §14.17).
-    fn guard_layouts(&mut self, o: &rt::ObjLayout, ob: V, layouts: &[u32], kinds: u32, fail: Block) {
-        let l = &o.l;
-        let ntag = self.tx.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
-        let mut ok = self
-            .tx
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ntag, i64::from(oxide_js_vm::jit::NAMED_SHAPED));
-        if let Some(k) = self.tx.kind_in(o, ob, kinds) {
-            ok = self.tx.b.ins().band(ok, k);
-        }
+    fn guard_layouts(
+        &mut self,
+        o: &rt::ObjLayout,
+        ob: ORef,
+        layouts: &[u32],
+        kinds: u32,
+        fail: Block,
+    ) {
+        // Not shaped (or not of the kinds, or a forwarded compact cell):
+        // -1, which is not an index of the table (a slot-table object's
+        // shape word may be a dictionary version then).
+        let shape = self.tx.oref_shape(o, ob, kinds);
         let b = &mut self.tx.b;
-        // Not shaped: the shape word may be a dictionary version, which is
-        // not an index of the table.
+        let ok = b.ins().icmp_imm_s(IntCC::NotEqual, shape, -1);
         let go = b.create_block();
         b.ins().brif(ok, go, &[], fail, &[]);
         b.switch_to_block(go);
-        let shape = b
-            .ins()
-            .load(types::I32, mem(), ob, (l.named + l.named_shape) as i32);
         let vm = self.tx.vm_addr();
         let b = &mut self.tx.b;
         let off = oxide_js_vm::Vm::jit_shape_layouts_offset() as i32;

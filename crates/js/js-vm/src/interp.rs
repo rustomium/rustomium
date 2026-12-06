@@ -1565,11 +1565,18 @@ impl Vm {
                     let site = &code.ics[ic as usize];
                     if !self.ic_define(site, o, &v) {
                         let k = self.key_const(fi, name);
-                        let before = self.obj(o).props.shape();
-                        self.shapes.named_store.set(true);
-                        let r = self.create_data_property_or_throw(o, k.clone(), v);
-                        self.shapes.named_store.set(false);
-                        r?;
+                        let before = self.shape_of(o);
+                        // A compact object: in place (no forward).
+                        let done = match self.c_unforwarded(o) {
+                            Some((w, h)) => self.c_define(w, h, &k, &v).is_some(),
+                            None => false,
+                        };
+                        if !done {
+                            self.shapes.named_store.set(true);
+                            let r = self.create_data_property_or_throw(o, k.clone(), v);
+                            self.shapes.named_store.set(false);
+                            r?;
+                        }
                         self.ic_fill_define(site, o, &k, before);
                     }
                 }
@@ -2102,7 +2109,7 @@ impl Vm {
     /// ToBoolean with the IsHTMLDDA special case.
     pub fn truthy(&self, v: &Value) -> bool {
         match v {
-            Value::Object(o) => !self.obj(*o).html_dda,
+            Value::Object(o) => self.c_unforwarded(*o).is_some() || !self.obj(*o).html_dda,
             v => v.to_boolean(),
         }
     }

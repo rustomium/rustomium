@@ -1067,7 +1067,8 @@ impl Inner {
     fn compile(&mut self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
         self.install_stubs();
         let t0 = std::time::Instant::now();
-        let src = codegen::Source::new(code);
+        let mut src = codegen::Source::new(code);
+        src.compact = vm.jit_compact_objects();
         if !src.compilable() {
             return None;
         }
@@ -1267,7 +1268,8 @@ impl Inner {
             return None;
         }
         let analysis_start = std::time::Instant::now();
-        let src = codegen::Source::new(code);
+        let mut src = codegen::Source::new(code);
+        src.compact = vm.jit_compact_objects();
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
         let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
@@ -1398,7 +1400,6 @@ impl Inner {
         // Stable shapes (design-jsir.md §7.4): the prototype-chain objects
         // of the sites JSIR loads through, whose shapes may be assumed
         // without a check while they stay stable; the code depends on them.
-        let mut src = src;
         let mut data = data;
         if inline && stable_shapes_enabled() {
             src.stable = stable_candidates(&src, vm);

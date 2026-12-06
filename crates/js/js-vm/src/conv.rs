@@ -367,7 +367,7 @@ impl Vm {
 
     /// Whether the object has `[[IsHTMLDDA]]`.
     pub fn is_html_dda(&self, v: &Value) -> bool {
-        matches!(v, Value::Object(o) if self.obj(*o).html_dda)
+        matches!(v, Value::Object(o) if self.c_unforwarded(*o).is_none() && self.obj(*o).html_dda)
     }
 
     /// `typeof v`.

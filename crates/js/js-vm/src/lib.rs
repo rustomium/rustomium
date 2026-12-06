@@ -54,14 +54,14 @@ pub mod typed;
 pub mod value;
 pub mod vm;
 
+pub use compact::{FORWARDED as COMPACT_FORWARDED, ObjView};
 pub use object::{
     CallCtx, HostClass, HostData, HostExotic, HostNamed, HostPayload, JsObject, NativeFn,
     ObjectKind, RealmId, SlotValues,
 };
+pub use oxide_js_gc::{CHUNK_SHIFT, CHUNK_WORDS, COMPACT_BIT, header as compact_header};
 pub use props::PropertyDescriptor;
 pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
-pub use compact::ObjView;
-pub use oxide_js_gc::COMPACT_BIT;
 pub use vm::{DenseElems, ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
 
 /// Maximum string length in code units.

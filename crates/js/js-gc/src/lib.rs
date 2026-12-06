@@ -88,8 +88,8 @@ use std::fmt;
 mod compact;
 
 pub use compact::{
-    BLOCK_WORDS, CHUNK_WORDS, CLASS_WORDS, COMPACT_BIT, CompactSpace, CompactStats, MAX_CAPACITY,
-    class_capacity, class_for, header,
+    BLOCK_WORDS, CHUNK_SHIFT, CHUNK_WORDS, CLASS_WORDS, COMPACT_BIT, CompactSpace, CompactStats,
+    MAX_CAPACITY, class_capacity, class_for, header,
 };
 
 /// A reference to a cell in a [`Heap`]. Copyable and stable across
@@ -536,6 +536,11 @@ pub struct RawLayout {
     /// The flag bit of old cells: storing a cell with this bit never needs
     /// the barrier.
     pub old_flag: u8,
+    /// Offset within the heap of the compact space's chunk table address
+    /// (a `usize`; see [`CompactSpace::table_offsets`]).
+    pub compact_table_offset: usize,
+    /// Offset within the heap of the chunk table's length (a `usize`).
+    pub compact_len_offset: usize,
 }
 
 /// Statistics about the heap.
@@ -1148,6 +1153,10 @@ impl<T: Trace> Heap<T> {
             barrier_mask: OLD | REMEMBERED,
             barrier_value: OLD,
             old_flag: OLD,
+            compact_table_offset: std::mem::offset_of!(Self, compact)
+                + CompactSpace::table_offsets().0,
+            compact_len_offset: std::mem::offset_of!(Self, compact)
+                + CompactSpace::table_offsets().1,
         })
     }
 

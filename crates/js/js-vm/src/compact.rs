@@ -37,9 +37,8 @@
 //! property adds through caches, object literals) read and write the words
 //! in place.
 //!
-//! Compiled code never sees a compact object in place: its inline paths
-//! check that a handle's index is below the slot table's length, which a
-//! compact handle never is, and fall back to the VM's helpers.
+//! Compiled code reads and writes compact objects in place (stage 4b):
+//! see `oxide_js_vm::jit::JitLayout` for what it relies on.
 
 use oxide_js_bytecode::CodeBlock;
 use oxide_js_gc::{COMPACT_BIT, Handle, class_capacity, class_for, header};
@@ -51,8 +50,9 @@ use crate::value::{ObjRef, Raw, RawValue, Value};
 use crate::vm::Vm;
 
 /// The header shape of a forwarded compact object (no real shape id gets
-/// this large: see `DICT_GUARD`).
-pub(crate) const FORWARDED: u32 = u32::MAX - 1;
+/// this large: see `DICT_GUARD`). [`header::POISON`] is the only larger
+/// id, so compiled code reads a header shape at or above this as "none".
+pub const FORWARDED: u32 = u32::MAX - 1;
 
 /// The capacity given to a constructor's receivers before its site has
 /// seen enough of them, and to literals of unknown size.
@@ -225,69 +225,6 @@ impl Vm {
         code.jit.receivers.observe(slots, shape);
     }
 
-    /// Compiled code's named-access fast path for a compact receiver
-    /// `recv` (compiled code does not read compact objects in place before
-    /// stage 4b): `mode` 0 a `GetNamed` (the value goes to the
-    /// accumulator), 1 a `SetNamed`, 2 a `DefineNamed` (the value is the
-    /// accumulator, escaped). Only site hits: no lookup, no call, no
-    /// allocation. Returns whether it was done.
-    pub fn jit_compact_named(
-        &mut self,
-        site: &oxide_js_bytecode::code::InlineCache,
-        recv: RawValue,
-        mode: u8,
-    ) -> bool {
-        use crate::ic;
-        let Some(o) = recv.as_object() else {
-            return false;
-        };
-        let Some((_, hd)) = self.c_unforwarded(o) else {
-            return false;
-        };
-        let guard = header::shape(hd);
-        let h = site.0[0].get();
-        match mode {
-            0 => {
-                let hit = if guard == ic::head_shape(h) {
-                    self.ic_load_hit(site, o, &self.kind_template, h)
-                } else {
-                    ic::pic_find(site, guard)
-                        .and_then(|e| self.slot_of(o, ic::head_slot(e)))
-                        .map(crate::ic::LoadHit::Raw)
-                };
-                match hit {
-                    Some(crate::ic::LoadHit::Raw(v)) => {
-                        self.acc = v;
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            1 => {
-                let r = self.acc;
-                if guard == ic::head_shape(h) {
-                    match ic::head_kind(h) {
-                        ic::kind::OWN_DATA => self.obj_set_slot_raw(o, ic::head_slot(h), r),
-                        ic::kind::ADD => {
-                            let v = self.shapes.prims.val(&r);
-                            self.ic_store_add(site, o, h, &v)
-                        }
-                        _ => false,
-                    }
-                } else {
-                    match ic::pic_find(site, guard) {
-                        Some(e) => self.obj_set_slot_raw(o, ic::head_slot(e), r),
-                        None => false,
-                    }
-                }
-            }
-            _ => {
-                let v = self.shapes.prims.val(&self.acc);
-                self.ic_define(site, o, &v)
-            }
-        }
-    }
-
     /// Records that the instruction frame `fi` is at (its `pc` is past
     /// it) had a compact receiver (`JitInfo::SEEN_COMPACT`: the optimizing
     /// tier does not compile field operations for it yet).
@@ -423,6 +360,10 @@ impl Vm {
         let mut ob = JsObject::new(proto, ObjectKind::Ordinary);
         ob.props = props;
         let fat = self.heap.alloc(Cell::Object(ob));
+        // Compiled code may read the compact cell's words as an object of
+        // this shape (a stable prototype level): they move, so the shape
+        // breaks.
+        self.shapes.leave(shape);
         // The compact cell now only refers to its cell (an old compact
         // cell must be traced by the next minor collection to keep a young
         // cell alive).
@@ -575,6 +516,65 @@ impl Vm {
         }
         let proto = self.c_proto(w);
         if !self.chain_allows_add(proto, key) {
+            return None;
+        }
+        let to = self.shapes.add_shape(shape, key, attrs::WEC)?;
+        debug_assert_eq!(self.shapes.nslots(to), n + 1);
+        let r = self.shapes.prims.raw_heap(v);
+        self.c_store(w, n, r);
+        let space = self.heap.compact_mut();
+        let hd = space.word(w);
+        space.set_word(w, header::with_shape(hd, to));
+        self.compact_counters.adds += 1;
+        Some(true)
+    }
+
+    /// The shape of `o` if it is a compact object that is not forwarded
+    /// (ordinary, shaped, without elements: its own keys are its shape's).
+    pub fn compact_shape(&self, o: ObjRef) -> Option<ShapeId> {
+        self.c_unforwarded(o).map(|(_, h)| header::shape(h))
+    }
+
+    /// The prototype of object `o` (of a compact object without a
+    /// snapshot).
+    #[inline]
+    pub(crate) fn proto_raw(&self, o: ObjRef) -> Option<ObjRef> {
+        match self.c_unforwarded(o) {
+            Some((w, _)) => self.c_proto(w),
+            None => self.obj(o).proto,
+        }
+    }
+
+    /// CreateDataProperty of a named key on a compact object (first word
+    /// `w`, header `h`), in place: `Some(true)` when done (a new property
+    /// with room for it, or an existing writable, enumerable, configurable
+    /// data property), `None` when the generic path must handle it (it
+    /// forwards the object where needed). Object literals define their
+    /// properties this way when their site has no transition yet (the
+    /// first object of a shape, a prototype literal run once).
+    pub(crate) fn c_define(
+        &mut self,
+        w: usize,
+        h: u64,
+        key: &crate::value::PropertyKey,
+        v: &Value,
+    ) -> Option<bool> {
+        use crate::shape::attrs;
+        if matches!(key, crate::value::PropertyKey::Index(_)) {
+            return None;
+        }
+        let shape = header::shape(h);
+        if let Some((i, a)) = self.shapes.own_slot(shape, key) {
+            if a != attrs::WEC {
+                return None;
+            }
+            let r = self.shapes.prims.raw_heap(v);
+            self.c_store(w, i, r);
+            return Some(true);
+        }
+        let n = self.shapes.nslots(shape);
+        if n as usize >= header::capacity(h) {
+            self.compact_counters.forwarded_capacity += 1;
             return None;
         }
         let to = self.shapes.add_shape(shape, key, attrs::WEC)?;

@@ -6,7 +6,6 @@
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, Value as V, types};
-use oxide_js_vm::jit::CELL_OBJECT;
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
@@ -98,7 +97,6 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(cont);
     }
 
-
     /// `(f is an int32 other than -0, its value)`.
     pub(crate) fn f64_to_i32_exact(&mut self, f: V) -> (V, V) {
         let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
@@ -140,17 +138,6 @@ impl Tx<'_, '_> {
         self.guard(same, d);
     }
 
-    /// The address of the object referenced by word `w` (an SSA value, not
-    /// a frame slot), or a jump to `slow` if it is not an object or its
-    /// handle is not live (as [`Tx::value_object`]).
-    pub(crate) fn word_object(&mut self, o: &ObjLayout, w: V, slow: Block) -> V {
-        let t = self.b.ins().ushr_imm_s(w, i64::from(L::TAG_SHIFT));
-        let is_obj = self.b.ins().icmp_imm_s(IntCC::Equal, t, L::TAG_OBJECT as i64);
-        self.guard(is_obj, slow);
-        let (index, generation) = self.word_handle(w);
-        self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, None)
-    }
-
     /// The address of the object referenced by word `w`, known to be a
     /// live object (a dominating check of the same value, which a frame
     /// slot keeps alive: handles stay valid and cells do not move). Only
@@ -167,7 +154,7 @@ impl Tx<'_, '_> {
     }
 
     /// The slot index and generation (`i32`s) of object word `w`.
-    fn word_handle(&mut self, w: V) -> (V, V) {
+    pub(crate) fn word_handle(&mut self, w: V) -> (V, V) {
         let index = self.b.ins().ireduce(types::I32, w);
         let g = self.b.ins().ushr_imm_s(w, 32);
         let g = self.b.ins().band_imm_s(g, 0xFFFF);
@@ -261,45 +248,73 @@ impl Tx<'_, '_> {
     /// word; a dominating shape check made the slot a writable data
     /// property): the GC write barrier first (the target's flags tested
     /// inline, `h_field_barrier` when the object is old and not remembered
-    /// and `x` is a young object or a string, symbol or BigInt), then the
+    /// and `x` is a young object or a string, symbol or BigInt; for a
+    /// compact target, its header flags and any object or entry), then the
     /// store with the escape marking of primitive-table entries
     /// ([`Tx::copy_raw_out`]). A missing overflow word jumps to `fail`.
     pub(crate) fn store_field_tagged(
         &mut self,
         o: &ObjLayout,
         w: V,
+        known: Option<bool>,
         x: V,
         slot: u64,
         fail: Block,
     ) {
-        let l = &o.l;
         let wa = self.spill(w, 0);
         let xa = self.spill(x, 1);
-        let vm = self.vm_addr();
-        let flags = self.b.ins().load(PTR, mem(), vm, l.heap_flags as i32);
-        let i = self.b.ins().band_imm_s(w, 0xFFFF_FFFF);
-        let fa = self.b.ins().iadd(flags, i);
-        let f = self.b.ins().uload8(types::I32, mem(), fa, 0);
-        let f = self.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
-        let needs = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
-        let is_obj = self.w_has_tag(x, L::TAG_OBJECT);
-        let (is_cell, compact) = self.split_compact(x, is_obj);
-        let si = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
-        let zero = self.b.ins().iconst(types::I64, 0);
-        let si = self.b.ins().select(is_cell, si, zero);
-        let sa = self.b.ins().iadd(flags, si);
-        let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
-        let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
-        let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
-        let young_obj = self.b.ins().band(is_cell, young);
-        // A compact object (no flag byte here): the helper decides.
-        let young_obj = self.b.ins().bor(young_obj, compact);
-        let prim = self.w_is_prim(x);
-        let dirty = self.b.ins().bor(young_obj, prim);
-        let dirty = self.b.ins().band(needs, dirty);
+        let repr = self.repr_of(w, known);
+        let va = self.split_repr(
+            repr,
+            PTR,
+            |t| {
+                let l = &o.l;
+                let vm = t.vm_addr();
+                let flags = t.b.ins().load(PTR, mem(), vm, l.heap_flags as i32);
+                let i = t.b.ins().band_imm_s(w, 0xFFFF_FFFF);
+                let fa = t.b.ins().iadd(flags, i);
+                let f = t.b.ins().uload8(types::I32, mem(), fa, 0);
+                let f = t.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
+                let needs =
+                    t.b.ins()
+                        .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
+                let is_obj = t.w_has_tag(x, L::TAG_OBJECT);
+                let (is_cell, compact) = t.split_compact(x, is_obj);
+                let si = t.b.ins().band_imm_s(x, 0xFFFF_FFFF);
+                let zero = t.b.ins().iconst(types::I64, 0);
+                let si = t.b.ins().select(is_cell, si, zero);
+                let sa = t.b.ins().iadd(flags, si);
+                let sf = t.b.ins().uload8(types::I32, mem(), sa, 0);
+                let sf = t.b.ins().band_imm_s(sf, i64::from(l.old_flag));
+                let young = t.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
+                let young_obj = t.b.ins().band(is_cell, young);
+                // A compact object (no flag byte here): the helper decides.
+                let young_obj = t.b.ins().bor(young_obj, compact);
+                let prim = t.w_is_prim(x);
+                let dirty = t.b.ins().bor(young_obj, prim);
+                let dirty = t.b.ins().band(needs, dirty);
+                t.field_barrier_if(dirty, wa, xa);
+                // Heap addresses after the call.
+                let ob = t.word_known_object(o, w);
+                t.data_slot_addr_const(o, ob, slot, fail)
+            },
+            |t| {
+                // The cell does not move: its address survives the call.
+                let cell = t.compact_cell(o, w, None);
+                let needs = t.compact_needs_barrier(cell);
+                let tr = t.w_needs_trace(x);
+                let dirty = t.b.ins().band(needs, tr);
+                t.field_barrier_if(dirty, wa, xa);
+                t.b.ins()
+                    .iadd_imm_s(cell, super::compact::SLOTS + 8 * slot as i64)
+            },
+        );
+        self.copy_raw_out(va, xa);
+    }
+
+    /// Calls `h_field_barrier` for the object at `wa` and the value at
+    /// `xa` (spilled words) if `dirty`.
+    fn field_barrier_if(&mut self, dirty: V, wa: V, xa: V) {
         let slow = self.cold_block();
         let cont = self.b.create_block();
         self.b.ins().brif(dirty, slow, &[], cont, &[]);
@@ -310,9 +325,5 @@ impl Tx<'_, '_> {
         self.forget_frame();
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
-        // Heap addresses after the call.
-        let ob = self.word_known_object(o, w);
-        let va = self.data_slot_addr_const(o, ob, slot, fail);
-        self.copy_raw_out(va, xa);
     }
 }

@@ -27,9 +27,9 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, Value as V, types};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::{CELL_OBJECT, NAMED_SHAPED};
-use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
+use super::compact::PLAIN_KINDS;
 use super::{PTR, Tx, mem};
 use crate::rt::ObjLayout;
 
@@ -151,7 +151,8 @@ impl Tx<'_, '_> {
 
     /// Inline monomorphic own-data-property access through the site at
     /// `site`: the address of the property's value in the receiver (the
-    /// value at register address `ra`), or a jump to `slow`.
+    /// value at register address `ra`), or a jump to `slow`. A compact
+    /// receiver (stage 4b) is read in place like a slot-table one.
     pub(crate) fn own_data_slot(
         &mut self,
         o: &ObjLayout,
@@ -160,33 +161,18 @@ impl Tx<'_, '_> {
         slow: Block,
         stored: Option<V>,
     ) -> V {
-        let l = &o.l;
-        let ob = self.value_object(o, ra, slow, stored);
+        let is_obj = self.has_tag(ra, L::TAG_OBJECT);
+        self.guard(is_obj, slow);
+        let w = self.word(ra);
+        let index = self.object_index(ra);
+        let generation = self.object_generation(ra);
+        let r = self.handle_oref(o, w, Some((index, generation)), slow, None, stored, false);
         let head = self.b.ins().load(types::I64, mem(), site, 0);
-        // Shaped storage with the site's shape (the shape word is only
-        // meaningful in shaped mode, but reading it is harmless).
-        let ntag = self.b.ins().uload8(types::I32, mem(), ob, off(l.named));
-        let shape = self
-            .b
-            .ins()
-            .load(types::I32, mem(), ob, off(l.named + l.named_shape));
+        // Shaped storage with the site's shape, of an ordinary object or a
+        // function (`ic::receiver_ok`).
+        let shape = self.oref_shape(o, r, PLAIN_KINDS);
         let want = self.b.ins().ireduce(types::I32, head);
-        let shaped = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ntag, i64::from(NAMED_SHAPED));
         let same = self.b.ins().icmp(IntCC::Equal, shape, want);
-        // An ordinary object or a function (`ic::receiver_ok`).
-        let ktag = self.b.ins().uload8(types::I32, mem(), ob, off(l.kind));
-        let ord = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-        let func = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-        let plain = self.b.ins().bor(ord, func);
         // An own data property: the site's slot is then a data property's
         // word in objects of the site's shape.
         let k = self.b.ins().ushr_imm_s(head, 32);
@@ -196,11 +182,9 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, k, i64::from(kind::OWN_DATA));
         let slot = self.b.ins().ushr_imm_s(head, 48);
-        let c1 = self.b.ins().band(shaped, same);
-        let c2 = self.b.ins().band(plain, own);
-        let ok = self.b.ins().band(c1, c2);
+        let ok = self.b.ins().band(same, own);
         self.guard(ok, slow);
-        self.data_slot_addr(o, ob, slot, slow)
+        self.oref_slot(o, r, slot, slow)
     }
 
     /// The address of slot word `slot` (an `i64`) of the shaped object
@@ -310,7 +294,7 @@ impl Tx<'_, '_> {
     /// implies the prototype (`docs/design-jsir.md` §15), so the
     /// receiver's shape proves that level 1 is the site's object, whose
     /// shape proves level 2, and so on: no prototype is loaded or compared
-    /// (see `oxide_js_vm::ic`).
+    /// (see `oxide_js_vm::ic`). Receiver and levels may be compact objects.
     pub(crate) fn proto_data_slot(
         &mut self,
         o: &ObjLayout,
@@ -319,21 +303,16 @@ impl Tx<'_, '_> {
         depth: usize,
         slow: Block,
     ) -> V {
-        let l = &o.l;
-        let ob = self.value_object(o, ra, slow, None);
+        let is_obj = self.has_tag(ra, L::TAG_OBJECT);
+        self.guard(is_obj, slow);
+        let w = self.word(ra);
+        let index = self.object_index(ra);
+        let generation = self.object_generation(ra);
+        let r = self.handle_oref(o, w, Some((index, generation)), slow, None, None, false);
         let head = self.b.ins().load(types::I64, mem(), site, 0);
         let want = self.b.ins().ireduce(types::I32, head);
-        let c1 = self.has_shape(o, ob, want);
-        let ktag = self.b.ins().uload8(types::I32, mem(), ob, off(l.kind));
-        let ord = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-        let func = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
-        let plain = self.b.ins().bor(ord, func);
+        let shape = self.oref_shape(o, r, PLAIN_KINDS);
+        let c1 = self.b.ins().icmp(IntCC::Equal, shape, want);
         // Kind (bits 32..40) and depth (40..44).
         let kd = self.b.ins().ushr_imm_s(head, 32);
         let kd = self.b.ins().band_imm_s(kd, 0xfff);
@@ -342,13 +321,17 @@ impl Tx<'_, '_> {
             kd,
             i64::from(kind::PROTO_DATA) | ((depth as i64) << 8),
         );
-        let a = self.b.ins().band(c1, plain);
-        let ok = self.b.ins().band(a, c2);
+        let ok = self.b.ins().band(c1, c2);
         self.guard(ok, slow);
-        let mut cur = ob;
+        let mut cur = r;
         for i in 0..depth {
             // The site's object for this level (`ObjRef::to_bits`: index,
-            // then generation); `cell_at` checks the generation.
+            // then generation); `cell_at` checks the generation, a compact
+            // level its epoch.
+            let bits = self
+                .b
+                .ins()
+                .load(types::I64, mem(), site, (8 * (1 + i)) as i32);
             let index = self
                 .b
                 .ins()
@@ -357,7 +340,7 @@ impl Tx<'_, '_> {
                 .b
                 .ins()
                 .load(types::I32, mem(), site, (8 * (1 + i) + 4) as i32);
-            let po = self.cell_at(o, index, generation, CELL_OBJECT, l.object, slow, None);
+            let po = self.handle_oref(o, bits, Some((index, generation)), slow, None, None, true);
             let shapes = self
                 .b
                 .ins()
@@ -368,12 +351,13 @@ impl Tx<'_, '_> {
                 self.b.ins().ushr_imm_s(shapes, 32)
             };
             let want = self.b.ins().ireduce(types::I32, shapes);
-            let ok = self.has_shape(o, po, want);
+            let ps = self.oref_shape(o, po, u32::MAX);
+            let ok = self.b.ins().icmp(IntCC::Equal, ps, want);
             self.guard(ok, slow);
             cur = po;
         }
         let slot = self.b.ins().ushr_imm_s(head, 48);
-        self.data_slot_addr(o, cur, slot, slow)
+        self.oref_slot(o, cur, slot, slow)
     }
 
     /// Calls fast helper `addr` (`(ctx, obj ptr, ptr, layout) -> 1 / 0`)

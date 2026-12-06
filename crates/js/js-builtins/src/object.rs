@@ -432,6 +432,9 @@ fn has_own_property(vm: &mut Vm, o: ObjRef, k: &PropertyKey) -> JsResult<Value> 
 /// An ordinary object in shaped mode without elements: its shape (whose
 /// enum cache then lists its enumerable own keys, in order).
 fn plain_shape(vm: &Vm, o: ObjRef) -> Option<oxide_js_vm::shape::ShapeId> {
+    if let Some(s) = vm.compact_shape(o) {
+        return Some(s);
+    }
     let ob = vm.obj(o);
     if !matches!(ob.kind, ObjectKind::Ordinary) || !ob.props.dense().is_some_and(Vec::is_empty) {
         return None;

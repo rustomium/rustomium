@@ -188,6 +188,14 @@ impl Vm {
         let mut depth = 0;
         while let Some(o) = p {
             depth += 1;
+            if let Some(s) = self.compact_shape(o) {
+                // A compact prototype: its shape's keys.
+                if depth > 64 || !self.shapes.enum_cache(s).0.is_empty() {
+                    return false;
+                }
+                p = self.proto_raw(o);
+                continue;
+            }
             let ob = self.obj(o);
             if depth > 64
                 || !matches!(
@@ -299,6 +307,10 @@ impl Vm {
     /// is enumerable and `o` is an ordinary object in shaped mode: its
     /// index keys and its shape's enum cache.
     fn for_in_fast_keys(&self, o: ObjRef) -> Option<(VecDeque<Value>, Rc<[Value]>, ShapeId)> {
+        if let Some(shape) = self.compact_shape(o) {
+            // A compact object: no elements, its shape's keys.
+            return Some((VecDeque::new(), self.shapes.enum_keys(shape), shape));
+        }
         let ob = self.obj(o);
         if !matches!(ob.kind, ObjectKind::Ordinary) {
             return None;
@@ -331,7 +343,7 @@ impl Vm {
             if !state.fetched {
                 // (Keys visited on an earlier object could be shadowed.)
                 let last =
-                    state.visited.is_empty() && self.no_enumerable_in_chain(self.obj(o).proto);
+                    state.visited.is_empty() && self.no_enumerable_in_chain(self.proto_raw(o));
                 let fast = if last { self.for_in_fast_keys(o) } else { None };
                 if let Some((index, named, shape)) = fast {
                     let state = self.for_in_state(it).expect("for-in state");
@@ -370,7 +382,7 @@ impl Vm {
                         };
                         state.pos += 1;
                         let shape = state.shape;
-                        if self.obj(o).props.shape() == Some(shape) {
+                        if self.shape_of(o) == Some(shape) {
                             // Same shape: the key still exists and is
                             // enumerable.
                             return Ok(Some(k));

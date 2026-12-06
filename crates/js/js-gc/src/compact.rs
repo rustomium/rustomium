@@ -44,8 +44,8 @@
 /// Bit 31 of a handle index: the handle names a compact cell.
 pub const COMPACT_BIT: u32 = 1 << 31;
 
-/// Words per chunk (1 MiB).
-pub(crate) const CHUNK_SHIFT: u32 = 17;
+/// Log2 of the words per chunk (1 MiB).
+pub const CHUNK_SHIFT: u32 = 17;
 /// Words per chunk.
 pub const CHUNK_WORDS: usize = 1 << CHUNK_SHIFT;
 /// Words per block (16 KiB).
@@ -176,6 +176,15 @@ struct Cursor {
 #[derive(Debug)]
 pub struct CompactSpace {
     chunks: Vec<Box<[u64]>>,
+    /// The chunks' addresses, for compiled code (see
+    /// [`CompactSpace::table_offsets`]): `table[c]` is the address of chunk
+    /// `c`'s first word. It only grows while the space lives (chunks never
+    /// move or go away before [`CompactSpace::clear`]).
+    table: Vec<usize>,
+    /// The address of `table`'s buffer (re-published when it grows).
+    table_base: usize,
+    /// The number of entries of `table`.
+    table_len: usize,
     /// Size class of every block (`NO_CLASS`: in the pool).
     block_class: Vec<u8>,
     /// Per class, the blocks holding its cells.
@@ -214,6 +223,9 @@ impl CompactSpace {
     pub fn new() -> CompactSpace {
         CompactSpace {
             chunks: Vec::new(),
+            table: Vec::new(),
+            table_base: 0,
+            table_len: 0,
             block_class: Vec::new(),
             class_blocks: vec![Vec::new(); CLASS_WORDS.len()],
             pool: Vec::new(),
@@ -361,6 +373,9 @@ impl CompactSpace {
                 "oxide-js-gc: compact space exhausted"
             );
             self.chunks.push(vec![0u64; CHUNK_WORDS].into_boxed_slice());
+            self.table.push(self.chunks[c].as_ptr() as usize);
+            self.table_base = self.table.as_ptr() as usize;
+            self.table_len = self.table.len();
             self.block_class
                 .resize((c + 1) * BLOCKS_PER_CHUNK, NO_CLASS);
             let words = (c + 1) * CHUNK_WORDS / 64;
@@ -451,6 +466,27 @@ impl CompactSpace {
     /// place; they never move).
     pub fn chunk_addresses(&self) -> Vec<usize> {
         self.chunks.iter().map(|c| c.as_ptr() as usize).collect()
+    }
+
+    /// Offsets within the space of the chunk table's address and of its
+    /// number of entries (two `usize`s), for compiled code: the cell at
+    /// word `w` (a handle index without [`COMPACT_BIT`]) starts at
+    /// `table[w >> 17] + (w & 0x1FFFF) * 8`, where `table` is the address
+    /// stored at the first offset (it changes when a chunk is added, so it
+    /// must be re-read after anything that may allocate) and `w >> 17` is
+    /// below the number stored at the second (always true for a live
+    /// handle; it falls to 0 when the heap is reset).
+    pub fn table_offsets() -> (usize, usize) {
+        (
+            std::mem::offset_of!(CompactSpace, table_base),
+            std::mem::offset_of!(CompactSpace, table_len),
+        )
+    }
+
+    /// The address of the chunk table and its length (see
+    /// [`CompactSpace::table_offsets`]).
+    pub fn table_raw(&self) -> (usize, usize) {
+        (self.table_base, self.table_len)
     }
 
     /// Ends a collection whose marks are in `mark` (given back by the

@@ -170,6 +170,29 @@ pub struct JitFrame {
 /// object (its own flag byte has no `old_flag` bit) call
 /// [`Vm::jit_write_barrier`] for the object (or leave the store to the
 /// VM).
+///
+/// **Compact objects** (`docs/design-nursery.md` §3.3, stage 4b): an
+/// object handle whose index has [`COMPACT_BIT`](crate::COMPACT_BIT) set
+/// names a compact cell, never a slot of the cell table. Its index without
+/// the bit is a word `w` of the compact space; the cell starts at
+/// `table[w >> CHUNK_SHIFT] + (w & (CHUNK_WORDS - 1)) * 8`, where `table`
+/// is the `usize` at offset `compact_table` of the `Vm` (re-read like
+/// `heap_base`) and `w >> CHUNK_SHIFT` is below the `usize` at offset
+/// `compact_len` (true for every live handle). Word 0 is the header (see
+/// [`compact_header`](crate::compact_header): the shape id in the low 32
+/// bits, the flags at bits 48..56, the capacity at 56..64), word 1 the
+/// prototype, words 2.. the slots: slot `i` of the shape is at
+/// `cell + 16 + 8 * i`, and a shape's slot count never exceeds the cell's
+/// capacity. A forwarded or dead cell has a reserved shape id no inline
+/// cache records. A compact object is ordinary, extensible, shaped and
+/// has no elements. **Its barrier**: before compiled code stores into it
+/// in place, if its flags `& (OLD | REMEMBERED) == OLD` and the value is
+/// an object or a primitive-table entry, it calls
+/// [`Vm::jit_write_barrier`] (or leaves the store to the VM). Adding a
+/// property in place by a cached transition from shape `s` to `t` (one
+/// more slot, below the capacity) writes the new slot, then the shape in
+/// the header (32 bits at offset 0); `s` has a transition, so it is not a
+/// stable shape and nothing else is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct JitLayout {
@@ -202,6 +225,10 @@ pub struct JitLayout {
     /// within the VM: compiled code skips the escape helper for entries
     /// whose bit is set.
     pub escaped: usize,
+    /// Offsets within `Vm` of the compact space's chunk table address and
+    /// length (see above).
+    pub compact_table: usize,
+    pub compact_len: usize,
 }
 
 /// Where compiled code finds the frame stack, for calls between compiled
@@ -434,6 +461,8 @@ impl Vm {
             escaped: std::mem::offset_of!(Vm, shapes)
                 + crate::shape::Shapes::prims_offset()
                 + crate::prims::Prims::escaped_offset(),
+            compact_table: std::mem::offset_of!(Vm, heap) + heap.compact_table_offset,
+            compact_len: std::mem::offset_of!(Vm, heap) + heap.compact_len_offset,
         })
     }
 
@@ -598,6 +627,19 @@ impl Vm {
         self.heap.raw_base()
     }
 
+    /// The address and length of the compact space's chunk table (for
+    /// checking the backend's view of [`JitLayout::compact_table`]).
+    pub fn jit_compact_table(&self) -> (usize, usize) {
+        self.heap.compact().table_raw()
+    }
+
+    /// Whether compiled code should handle compact objects in place: they
+    /// are being allocated, or some exist. Code compiled while this is
+    /// false treats a compact receiver as a miss (correct, slower).
+    pub fn jit_compact_objects(&self) -> bool {
+        self.compact_on || self.heap.compact().table_raw().1 > 0
+    }
+
     /// The address of the GC heap's cell flag array (for checking the
     /// backend's view of [`JitLayout::heap_flags`]).
     pub fn jit_heap_flags(&self) -> usize {
@@ -668,8 +710,11 @@ impl Vm {
         let Raw::Object(o) = RawValue::from_word(obj).unpack() else {
             return false;
         };
+        // A forwarded compact object: compiled code would read the
+        // compact cell's words, which moved.
         self.is_live_object(o)
-            && self.obj(o).props.shape() == Some(shape)
+            && (!o.is_compact() || self.c_unforwarded(o).is_some())
+            && self.shape_of(o) == Some(shape)
             && self.shapes.mark_stable(shape)
     }
 

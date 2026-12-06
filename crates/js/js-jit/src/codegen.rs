@@ -39,6 +39,7 @@ use oxide_js_vm::value::{RawValue, Value, raw_layout as L};
 use crate::rt::{self, Helpers, ObjLayout};
 
 mod calls;
+pub(crate) mod compact;
 pub(crate) mod elements;
 mod globals;
 mod objects;
@@ -113,6 +114,12 @@ pub(crate) struct Source {
     /// layout; set by the optimizing tier): JSIR's field operations accept
     /// any shape of those layouts (design-jsir.md §14.17).
     pub(crate) layouts: Vec<(u32, u32)>,
+    /// Whether compiled code reads and writes compact objects in place
+    /// (`docs/design-nursery.md` stage 4b; set from
+    /// `Vm::jit_compact_objects` when the code is submitted). Without it,
+    /// a compact object fails every inline guard (correct, slower), and
+    /// no code for them is emitted.
+    pub(crate) compact: bool,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -168,6 +175,7 @@ impl Source {
             },
             stable: Vec::new(),
             layouts: Vec::new(),
+            compact: true,
         }
     }
 
@@ -189,6 +197,7 @@ impl Source {
             feedback: None,
             stable: Vec::new(),
             layouts: Vec::new(),
+            compact: true,
         }
     }
 
@@ -221,9 +230,13 @@ impl Source {
         let p = self.ic_pics.get(i as usize)?;
         let c = self.ic_chain.get(i as usize)?;
         let w = [p[0], p[1], p[2], c[0], c[1], c[2]];
-        // Compact prototypes (design-nursery.md stage 4a) are not read in
-        // place by compiled code yet (stage 4b): no chain.
-        if w[..d].iter().any(|&x| x as u32 & oxide_js_vm::COMPACT_BIT != 0) {
+        // Compact prototypes (design-nursery.md stage 4b) are read in
+        // place only by code that handles compact objects.
+        if !self.compact
+            && w[..d]
+                .iter()
+                .any(|&x| x as u32 & oxide_js_vm::COMPACT_BIT != 0)
+        {
             return None;
         }
         Some(
