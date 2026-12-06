@@ -550,6 +550,7 @@ fn vector_pages_match_the_raster() {
         ("soft mask", soft_mask_pdf()),
         ("even-odd clip", pdf_with_pages(&[EVEN_ODD_CLIP_PAGE], "")),
         ("blend modes", blend_pdf()),
+        ("tiling patterns", tiling_pdf()),
     ] {
         for scale in [1.0, 2.0] {
             let (raster, vector) = vector_vs_raster(pdf.clone(), scale);
@@ -625,16 +626,42 @@ fn blend_modes_are_recorded() {
     assert!(near(pixel(&img, 290, 170), [255, 255, 0]));
 }
 
+/// Tiling patterns are recorded as their cell's image tiled under the
+/// pattern matrix, coloured and uncoloured.
+#[test]
+fn tiling_patterns_are_recorded() {
+    let file = PdfFile::open(tiling_pdf()).unwrap();
+    for scale in [1.0, 2.5] {
+        let rec = file.record_page(0, scale, &mut Default::default()).unwrap();
+        let tiles = rec
+            .list
+            .items()
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::TiledImage { .. }))
+            .count();
+        assert_eq!(tiles, 5, "at {scale}");
+        let (w, h) = ((612.0 * scale) as u32, (792.0 * scale) as u32);
+        let img = rustomium_gfx::CpuRenderer::new().render(&rec.list, w, h, 1.0, Color::WHITE);
+        let at = |x: f32, y: f32| pixel(&img, (x * scale) as u32, (y * scale) as u32);
+        // The coloured cell: blue at (15, 15) in a cell, red at (5, 5),
+        // white at (15, 5) (page points from the top left).
+        assert!(near(at(55.5, 336.5), [0, 0, 255]), "{:?}", at(55.5, 336.5));
+        assert!(near(at(65.5, 326.5), [255, 0, 0]), "{:?}", at(65.5, 326.5));
+        assert!(near(at(55.5, 326.5), [255, 255, 255]));
+        // The uncoloured cell is painted green.
+        let green = (100..340)
+            .flat_map(|y| (330..550).map(move |x| (x, y)))
+            .filter(|&(x, y)| near(at(x as f32, y as f32), [0, 153, 0]))
+            .count();
+        assert!(green > 5_000, "{green}");
+    }
+}
+
 #[test]
 fn unsupported_features_fall_back_to_the_raster() {
-    let file = PdfFile::open(tiling_pdf()).unwrap();
+    let file = PdfFile::open(pattern_stencil_pdf()).unwrap();
     assert_eq!(
         file.record_page(0, 1.0, &mut Default::default()).err(),
-        Some(crate::pdf_vector::Unsupported::TilingPattern)
-    );
-    let stencils = PdfFile::open(pattern_stencil_pdf()).unwrap();
-    assert_eq!(
-        stencils.record_page(0, 1.0, &mut Default::default()).err(),
         Some(crate::pdf_vector::Unsupported::PatternStencil)
     );
     // The view rasterizes that page.

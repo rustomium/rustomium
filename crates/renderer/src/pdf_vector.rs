@@ -15,8 +15,10 @@
 //!
 //! What the display list cannot express makes the recording fail with a
 //! reason, and the page is rasterized by `hayro` instead (see
-//! [`Unsupported`]): tiling patterns and stencil masks painted with a
-//! pattern.
+//! [`Unsupported`]): stencil masks painted with a pattern.
+//!
+//! Tiling patterns are recorded too: their cell is drawn by the CPU
+//! renderer into an image that the list tiles under the pattern matrix.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,8 +27,8 @@ use std::sync::Arc;
 use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::gradient::SvgGradientKind;
-use hayro::hayro_interpret::pattern::Pattern;
-use hayro::hayro_interpret::util::RectExt as _;
+use hayro::hayro_interpret::pattern::{Pattern, TilingPattern};
+use hayro::hayro_interpret::util::{RectExt as _, x_y_advances};
 use hayro::hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, FillRule as PdfFillRule,
     Image as PdfImage, ImageData, ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData,
@@ -44,8 +46,6 @@ use rustomium_gfx::{
 /// Why a page could not be recorded as vectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A tiling pattern.
-    TilingPattern,
     /// A stencil mask painted with a pattern.
     PatternStencil,
     /// Too large a recording (items).
@@ -61,6 +61,14 @@ const MAX_ITEMS: usize = 400_000;
 const MAX_TEXTURE_SIDE: u32 = 4096;
 /// Most pixels of a soft mask image (larger pages get a coarser mask).
 const MAX_MASK_PIXELS: f64 = 4.0 * 1024.0 * 1024.0;
+/// Most pixels of a tiling pattern's cell image (larger cells are drawn
+/// at a lower resolution and scaled up).
+const MAX_CELL_PIXELS: f64 = 4.0 * 1024.0 * 1024.0;
+/// Largest side of a tiling pattern's cell image (px).
+const MAX_CELL_SIDE: f64 = 4096.0;
+/// Most copies of a pattern cell drawn into its image, per axis (a cell
+/// much larger than its step overlaps that many neighbours).
+const MAX_CELL_COPIES: i64 = 64;
 
 /// Decoded images kept across recordings of a page (by hayro's cache
 /// key and the size they were decoded at).
@@ -107,6 +115,7 @@ pub fn record(
             in_pattern_or_type3: 0,
             masks: HashMap::new(),
             groups: Vec::new(),
+            cells: HashMap::new(),
         };
         // Pages are white; clip to the crop box (the media box beyond it
         // is not shown).
@@ -152,6 +161,64 @@ struct Recorder<'c> {
     /// The open transparency groups: their masks, and whether they are
     /// blended (a `PushBlend` around their `PushOpacity`).
     groups: Vec<(Option<Image>, bool)>,
+    /// Tiling pattern cells drawn, by [`CellKey`].
+    cells: HashMap<CellKey, Image>,
+}
+
+/// A tiling pattern's cell image: the pattern (its cache key covers the
+/// matrix and an uncoloured pattern's colour), stroke or fill, and the
+/// image's placement in pattern space (start and pixels per unit, bits)
+/// and size.
+type CellKey = (u128, bool, [u64; 4], (u32, u32));
+
+/// How a tiling pattern's cell maps to its image along one axis (as hayro
+/// does it): when the painted area spans at least one step, the image is
+/// one step long (a whole number of pixels) and repeats; otherwise it
+/// covers just the area.
+struct TileAxis {
+    /// Where the image starts, in pattern space.
+    start: f64,
+    /// Image pixels per pattern space unit.
+    scale: f64,
+    /// Image pixels.
+    size: u32,
+    /// The step between cells (pattern space).
+    step: f64,
+    /// The steps at which the cell is drawn into the image.
+    copies: std::ops::RangeInclusive<i64>,
+}
+
+impl TileAxis {
+    /// The axis for a cell spanning `cell` with `step`, drawn at `scale`
+    /// device pixels per unit over `area` (pattern space).
+    fn new(scale: f64, cell: (f64, f64), step: f32, area: (f64, f64)) -> TileAxis {
+        let step = f64::from(step.abs());
+        let width = cell.1 - cell.0;
+        let visible = (area.1 - area.0).max(0.0);
+        let scale = (step * scale).round().max(1.0) / step;
+        let clamp = |lo: i64, hi: i64| lo.max(hi - MAX_CELL_COPIES + 1)..=hi;
+        if visible >= step {
+            TileAxis {
+                start: cell.0,
+                scale,
+                size: (step * scale).round() as u32,
+                step,
+                copies: clamp((-width / step).floor() as i64 + 1, 0),
+            }
+        } else {
+            let start = cell.0 + ((area.0 - cell.0) * scale).floor() / scale;
+            TileAxis {
+                start,
+                scale,
+                size: ((area.1 - start) * scale).ceil().max(1.0) as u32,
+                step,
+                copies: clamp(
+                    ((area.0 - cell.1) / step).ceil() as i64,
+                    ((area.1 - cell.0) / step).floor() as i64,
+                ),
+            }
+        }
+    }
 }
 
 fn rect(r: KRect) -> Rect {
@@ -265,6 +332,22 @@ impl Recorder<'_> {
         self.list.pop();
     }
 
+    /// A recorder for a part drawn separately (a soft mask, a pattern
+    /// cell) over `target`.
+    fn child(&mut self, target: KRect, in_pattern_or_type3: u32) -> Recorder<'_> {
+        Recorder {
+            list: DisplayList::new(),
+            failed: None,
+            target,
+            images: &mut *self.images,
+            bytes: 0,
+            in_pattern_or_type3,
+            masks: HashMap::new(),
+            groups: Vec::new(),
+            cells: HashMap::new(),
+        }
+    }
+
     /// The soft mask `mask` as an alpha image over the page (device
     /// pixels): its group recorded, drawn by our CPU renderer (over the
     /// backdrop colour for a luminosity mask), its luminance or alpha put
@@ -274,16 +357,7 @@ impl Recorder<'_> {
         if let Some(m) = self.masks.get(&key) {
             return m.clone();
         }
-        let mut sub = Recorder {
-            list: DisplayList::new(),
-            failed: None,
-            target: self.target,
-            images: &mut *self.images,
-            bytes: 0,
-            in_pattern_or_type3: 0,
-            masks: HashMap::new(),
-            groups: Vec::new(),
-        };
+        let mut sub = self.child(self.target, 0);
         mask.interpret(&mut sub);
         if let Some(why) = sub.failed {
             self.fail(why);
@@ -371,7 +445,13 @@ impl Recorder<'_> {
     }
 
     /// Fills `device_path` (device pixels) with `paint`.
-    fn fill_device_path(&mut self, device_path: &BezPath, paint: &Paint<'_>, rule: FillRule) {
+    fn fill_device_path(
+        &mut self,
+        device_path: &BezPath,
+        paint: &Paint<'_>,
+        rule: FillRule,
+        is_stroke: bool,
+    ) {
         if device_path.elements().is_empty() {
             return;
         }
@@ -405,9 +485,156 @@ impl Recorder<'_> {
                         self.push(DisplayItem::Pop);
                     }
                 }
-                Pattern::Tiling(_) => self.fail(Unsupported::TilingPattern),
+                Pattern::Tiling(t) => self.tiling(device_path, rule, t, bbox, is_stroke),
             },
         }
+    }
+
+    /// Fills `device_path` (bounds `bbox`) with a tiling pattern: its cell
+    /// recorded, drawn by our CPU renderer into an image of one step (the
+    /// copies that overlap it included) at about device resolution, and
+    /// that image tiled under the pattern matrix. When the area is smaller
+    /// than a step, the image covers just the area.
+    fn tiling(
+        &mut self,
+        device_path: &BezPath,
+        rule: FillRule,
+        t: &TilingPattern<'_>,
+        bbox: KRect,
+        is_stroke: bool,
+    ) {
+        let area = bbox.intersect(self.target);
+        let det = t.matrix.determinant();
+        if area.width() <= 0.0 || area.height() <= 0.0 || !(det.is_finite() && det.abs() > 1e-12) {
+            return;
+        }
+        let area = t.matrix.inverse().transform_rect_bbox(area);
+        let (xa, ya) = x_y_advances(&t.matrix);
+        let axes = |k: f64| {
+            (
+                TileAxis::new(
+                    xa.length() * k,
+                    (t.bbox.x0, t.bbox.x1),
+                    t.x_step,
+                    (area.x0, area.x1),
+                ),
+                TileAxis::new(
+                    ya.length() * k,
+                    (t.bbox.y0, t.bbox.y1),
+                    t.y_step,
+                    (area.y0, area.y1),
+                ),
+            )
+        };
+        // Large cells (or areas, without repetition) at a lower resolution.
+        let mut k = 1.0;
+        let (mut x, mut y) = axes(k);
+        for _ in 0..4 {
+            let (w, h) = (f64::from(x.size), f64::from(y.size));
+            let shrink = (MAX_CELL_SIDE / w.max(h)).min((MAX_CELL_PIXELS / (w * h)).sqrt());
+            if shrink >= 1.0 {
+                break;
+            }
+            k *= shrink * 0.95;
+            (x, y) = axes(k);
+        }
+        let (w, h) = (f64::from(x.size), f64::from(y.size));
+        if w.max(h) > MAX_CELL_SIDE || w * h > MAX_CELL_PIXELS {
+            return;
+        }
+        let key: CellKey = (
+            t.cache_key(),
+            is_stroke,
+            [
+                x.start.to_bits(),
+                y.start.to_bits(),
+                x.scale.to_bits(),
+                y.scale.to_bits(),
+            ],
+            (x.size, y.size),
+        );
+        let image = match self.cells.get(&key) {
+            Some(image) => image.clone(),
+            None => {
+                let Some(image) = self.cell_image(t, &x, &y, is_stroke) else {
+                    return;
+                };
+                self.bytes += x.size as usize * y.size as usize * 4;
+                self.cells.insert(key, image.clone());
+                image
+            }
+        };
+        // Image pixels to device pixels, and the area in image pixels.
+        let to_device = t.matrix
+            * KAffine::translate((x.start, y.start))
+            * KAffine::scale_non_uniform(1.0 / x.scale, 1.0 / y.scale);
+        let local = KRect::new(
+            (area.x0 - x.start) * x.scale,
+            (area.y0 - y.start) * y.scale,
+            (area.x1 - x.start) * x.scale,
+            (area.y1 - y.start) * y.scale,
+        );
+        let fade = t.opacity < 1.0;
+        self.push(DisplayItem::PushClip(Shape::Path(path(device_path)), rule));
+        if fade {
+            self.push(DisplayItem::PushOpacity(t.opacity.max(0.0)));
+        }
+        self.push(DisplayItem::PushTransform(affine(to_device)));
+        self.push(DisplayItem::TiledImage {
+            image,
+            tile: Rect::new(0.0, 0.0, x.size as f32, y.size as f32),
+            area: rect(local),
+            smoothing: ImageSmoothing::Smooth,
+        });
+        self.push(DisplayItem::Pop);
+        if fade {
+            self.push(DisplayItem::Pop);
+        }
+        self.push(DisplayItem::Pop);
+    }
+
+    /// The image of a tiling pattern's cell along `x` and `y` (see
+    /// [`TileAxis`]); an uncoloured pattern is drawn in its paint's colour.
+    fn cell_image(
+        &mut self,
+        t: &TilingPattern<'_>,
+        x: &TileAxis,
+        y: &TileAxis,
+        is_stroke: bool,
+    ) -> Option<Image> {
+        let to_image =
+            KAffine::scale_non_uniform(x.scale, y.scale) * KAffine::translate((-x.start, -y.start));
+        // The cell is recorded once and drawn at each step.
+        let mut sub = self.child(to_image.transform_rect_bbox(t.bbox), 1);
+        t.interpret(&mut sub, to_image, is_stroke);
+        let (failed, mut cell) = (sub.failed, sub.list);
+        if let Some(why) = failed {
+            self.fail(why);
+            return None;
+        }
+        while cell.depth() > 0 {
+            cell.pop();
+        }
+        let cell = Arc::new(cell);
+        let mut list = DisplayList::new();
+        for j in y.copies.clone() {
+            for i in x.copies.clone() {
+                list.push_transform(Affine::translate(
+                    (i as f64 * x.step * x.scale) as f32,
+                    (j as f64 * y.step * y.scale) as f32,
+                ));
+                list.push_list(cell.clone());
+                list.pop();
+            }
+        }
+        let drawn = rustomium_gfx::CpuRenderer::new().render(
+            &list,
+            x.size,
+            y.size,
+            1.0,
+            Color::TRANSPARENT,
+        );
+        Some(Image::from_rgba(drawn))
     }
 
     /// Fills `device_path` with a shading: a native gradient when hayro
@@ -573,7 +800,7 @@ impl Recorder<'_> {
                     &kurbo::StrokeOpts::default(),
                     0.05 / max_factor(&transform).max(1e-9),
                 );
-                self.fill_device_path(&(transform * outline), paint, FillRule::NonZero);
+                self.fill_device_path(&(transform * outline), paint, FillRule::NonZero, true);
             }
         }
     }
@@ -798,6 +1025,7 @@ impl<'a> Device<'a> for Recorder<'_> {
                         &(props.transform * p.clone()),
                         &props.paint,
                         fill_rule(rule),
+                        false,
                     );
                 });
             });
@@ -920,7 +1148,7 @@ impl Recorder<'_> {
             }
         }
         if fill {
-            self.fill_device_path(&filled, &props.paint, FillRule::NonZero);
+            self.fill_device_path(&filled, &props.paint, FillRule::NonZero, false);
         }
         if let Some(s) = stroke
             && !stroked.elements().is_empty()
