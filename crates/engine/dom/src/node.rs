@@ -309,6 +309,45 @@ impl PartialEq for ClassWord {
 
 impl Eq for ClassWord {}
 
+/// The Attr nodes of an element (see [`ElementData::attr_nodes`]): one
+/// pointer, nothing allocated until the bindings create the first (few
+/// elements ever have one; the element's size counts for every node of
+/// the arena).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttrNodes(Option<Box<Vec<NodeId>>>);
+
+impl AttrNodes {
+    /// Adds `n`.
+    pub fn push(&mut self, n: NodeId) {
+        self.0.get_or_insert_with(Default::default).push(n);
+    }
+
+    /// Keeps the nodes for which `keep` holds.
+    pub fn retain(&mut self, keep: impl FnMut(&NodeId) -> bool) {
+        if let Some(v) = &mut self.0 {
+            v.retain(keep);
+            if v.is_empty() {
+                self.0 = None;
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for AttrNodes {
+    type Target = [NodeId];
+    fn deref(&self) -> &[NodeId] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl<'a> IntoIterator for &'a AttrNodes {
+    type Item = &'a NodeId;
+    type IntoIter = std::slice::Iter<'a, NodeId>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Element-specific data.
 ///
 /// <https://dom.spec.whatwg.org/#concept-element>
@@ -329,7 +368,7 @@ pub struct ElementData {
     /// Attr nodes created for this element's attributes (lazily, by the
     /// bindings), kept so that the same attribute always yields the same
     /// Attr node. The attribute list stays authoritative for values.
-    pub attr_nodes: Vec<NodeId>,
+    pub attr_nodes: AttrNodes,
     /// Its class word, cached (see [`ElementData::class_word`]).
     pub class_bits: ClassWord,
 }
@@ -1063,7 +1102,7 @@ impl Dom {
                 local_name: local_name.into(),
                 attributes,
                 template_contents: None,
-                attr_nodes: Vec::new(),
+                attr_nodes: AttrNodes::default(),
                 class_bits: ClassWord::default(),
             }),
         );

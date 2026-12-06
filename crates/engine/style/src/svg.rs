@@ -1602,7 +1602,7 @@ mod tests {
                     local_name: "svg".into(),
                     attributes: Vec::new(),
                     template_contents: None,
-                    attr_nodes: Vec::new(),
+                    attr_nodes: Default::default(),
                     class_bits: Default::default(),
                 },
                 true,
