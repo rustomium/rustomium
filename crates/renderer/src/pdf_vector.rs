@@ -18,25 +18,26 @@
 //! (stencil masks painted with a pattern mask that pattern).
 //!
 //! A recording fails (see [`Unsupported`]) only when it grows too large
-//! or hayro panics; the page is then rasterized by `hayro` instead.
+//! or hayro panics. A page too large to keep as vectors is drawn into an
+//! image by our CPU renderer instead ([`record_prefix`], `pdf.rs`).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use hayro::hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
-use hayro::hayro_interpret::font::{Glyph, GlyphRun};
-use hayro::hayro_interpret::gradient::SvgGradientKind;
-use hayro::hayro_interpret::pattern::{Pattern, TilingPattern};
-use hayro::hayro_interpret::util::{RectExt as _, x_y_advances};
-use hayro::hayro_interpret::{
+use hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
+use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::gradient::SvgGradientKind;
+use hayro_interpret::hayro_syntax::page::Page;
+use hayro_interpret::kurbo::{
+    self, Affine as KAffine, BezPath, PathEl as KEl, Point as KPoint, Rect as KRect, Shape as _,
+};
+use hayro_interpret::pattern::{Pattern, TilingPattern};
+use hayro_interpret::util::{RectExt as _, x_y_advances};
+use hayro_interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, DrawMode, DrawProps, FillRule as PdfFillRule,
     Image as PdfImage, ImageData, ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData,
     MaskType, Paint, SoftMask, StrokeProps, TransformExt, interpret_page,
-};
-use hayro::hayro_syntax::page::Page;
-use hayro::kurbo::{
-    self, Affine as KAffine, BezPath, PathEl as KEl, Point as KPoint, Rect as KRect, Shape as _,
 };
 use rustomium_gfx::{
     Affine, BlendMode as Blend, Brush, Color, DisplayItem, DisplayList, FillRule, GradientStop,
@@ -93,6 +94,25 @@ pub fn record(
     images: &mut ImageCache,
     max_items: usize,
 ) -> Result<VectorPage, Unsupported> {
+    let (page, complete) = record_prefix(page, size, scale, images, max_items)?;
+    if complete {
+        Ok(page)
+    } else {
+        Err(Unsupported::TooLarge)
+    }
+}
+
+/// Like [`record`], but a page that needs more than `max_items` items is
+/// cut short (what it draws after them is left out) instead of failing;
+/// the flag says whether the page is complete. `Err` only when hayro
+/// panicked.
+pub fn record_prefix(
+    page: &Page<'_>,
+    size: (f32, f32),
+    scale: f32,
+    images: &mut ImageCache,
+    max_items: usize,
+) -> Result<(VectorPage, bool), Unsupported> {
     let (w, h) = size;
     let target = KRect::new(0.0, 0.0, f64::from(w * scale), f64::from(h * scale));
     let recorded = catch_unwind(AssertUnwindSafe(|| {
@@ -132,19 +152,17 @@ pub fn record(
         (device.list, device.failed, device.bytes)
     }));
     let (mut list, failed, bytes) = recorded.map_err(|_| Unsupported::Panic)?;
-    if let Some(why) = failed {
-        return Err(why);
-    }
-    // (hayro balances its pushes and pops; a broken content stream could
-    // leave some open.)
+    // (hayro balances its pushes and pops; a broken content stream, or a
+    // recording cut short, could leave some open.)
     while list.depth() > 0 {
         list.pop();
     }
-    Ok(VectorPage {
+    let page = VectorPage {
         bytes: bytes + list.len() * std::mem::size_of::<DisplayItem>(),
         list: Arc::new(list),
         scale,
-    })
+    };
+    Ok((page, failed.is_none()))
 }
 
 struct Recorder<'c> {
@@ -646,7 +664,7 @@ impl Recorder<'_> {
         &mut self,
         device_path: &BezPath,
         rule: FillRule,
-        s: &hayro::hayro_interpret::pattern::ShadingPattern,
+        s: &hayro_interpret::pattern::ShadingPattern,
         bbox: KRect,
     ) {
         let bbox = bbox.intersect(self.target);
@@ -1140,9 +1158,10 @@ impl<'a> Device<'a> for Recorder<'_> {
         if let Some(mask) = mask {
             self.apply_mask(mask);
         }
-        self.list.pop();
-        if blended {
-            self.list.pop();
+        for _ in 0..1 + usize::from(blended) {
+            if self.list.depth() > 1 {
+                self.list.pop();
+            }
         }
     }
 }

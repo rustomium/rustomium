@@ -79,8 +79,10 @@ skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 vello = { version = "0.12.0", default-features = false }
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "text", "u8_pipeline"] }
-# PDF viewer (FEA-010, docs/design-pdf.md): parsing, interpretation and CPU rasterization
-# of PDF pages, in the renderer process only. Pure Rust, MIT OR Apache-2.0.
+# PDF viewer (FEA-010, docs/design-pdf.md): parsing and interpretation of PDF pages, in the
+# renderer process only (drawn through our display list). Pure Rust, MIT OR Apache-2.0.
+hayro-interpret = { version = "0.9.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+# hayro's CPU rasterizer: the reference the PDF tests compare our rendering with (tests only).
 hayro = { version = "0.9.0", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 # WGSL frontend and validator (dev-dependency of rustomium-webgl: checks translated shaders;

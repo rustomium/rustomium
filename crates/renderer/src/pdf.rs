@@ -10,8 +10,10 @@
 //! find-in-page, selection and copy work as on any page.
 //!
 //! Paint asks [`PdfView::page_content`] for each page box: pages near the
-//! viewport are rasterized by `hayro` at the device scale and cached
-//! (bounded); the others draw a white placeholder until scrolling brings
+//! viewport are recorded as vectors (`hayro-interpret` driving our display
+//! list device, [`crate::pdf_vector`]) and cached (bounded); a page too
+//! large for that is drawn into an image at the device scale by our CPU
+//! renderer. The others draw a white placeholder until scrolling brings
 //! them close ([`PdfView::needs_render`] then asks for a repaint).
 
 use std::cell::{Cell, RefCell};
@@ -21,15 +23,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hayro::hayro_interpret::TransformExt;
-use hayro::hayro_interpret::font::GlyphRun;
-use hayro::hayro_interpret::hayro_cmap::BfString;
-use hayro::hayro_interpret::{
+use hayro_interpret::TransformExt;
+use hayro_interpret::font::GlyphRun;
+use hayro_interpret::hayro_cmap::BfString;
+use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf};
+use hayro_interpret::kurbo::{BezPath, Point, Rect as KRect};
+use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image as PdfImage, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
 };
-use hayro::hayro_syntax::{LoadPdfError, Pdf};
-use hayro::kurbo::{BezPath, Point, Rect as KRect};
 use rustomium_gfx::{
     Brush, Color, DisplayItem, DisplayList, FillRule, Image, Rect, RgbaImage, Shape,
 };
@@ -49,6 +51,9 @@ const MAX_TEXT_CHARS: usize = 2_000_000;
 /// Largest raster of one page (pixels); larger pages render at a lower
 /// scale and are upscaled.
 const MAX_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
+/// Most display items of a page drawn as a raster (a page too large to
+/// keep as vectors); what such a page draws after them is left out.
+const MAX_RASTER_ITEMS: usize = 2_000_000;
 /// Pixels of page rasters kept per document.
 const MAX_CACHE_PIXELS: u64 = 48 * 1024 * 1024;
 /// Largest scale (device px per point) pages are recorded at as vectors.
@@ -59,7 +64,7 @@ const MAX_VECTOR_BYTES: usize = 192 * 1024 * 1024;
 const MAX_CACHED_IMAGES: usize = 256;
 
 /// Whether pages are drawn as vectors (`RUSTOMIUM_PDF_VECTOR=0` rasterizes
-/// every page with hayro instead).
+/// every page instead: the recording drawn by our CPU renderer).
 pub fn vector_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("RUSTOMIUM_PDF_VECTOR").map_or(true, |v| v != "0"))
@@ -192,8 +197,9 @@ impl PdfFile {
         self.title.as_deref()
     }
 
-    /// Renders page `i` at `scale` device pixels per point over white
-    /// (`None`: no such page, or hayro failed).
+    /// Renders page `i` at `scale` device pixels per point over white:
+    /// its recording (cut short past [`MAX_RASTER_ITEMS`]) drawn by our
+    /// CPU renderer (`None`: no such page, or hayro panicked).
     pub fn render_page(&self, i: usize, scale: f32) -> Option<RgbaImage> {
         let page = self.pdf.pages().get(i)?;
         let (w, h) = self.page_size(i)?;
@@ -202,41 +208,35 @@ impl PdfFile {
         if px(scale) > MAX_RASTER_PIXELS {
             scale *= (MAX_RASTER_PIXELS as f32 / px(scale) as f32).sqrt();
         }
-        // hayro's pixmaps are at most u16::MAX on a side.
+        // The CPU renderer's targets are at most u16::MAX on a side.
         scale = scale.min(65_000.0 / w.max(h));
-        let rendered = catch_unwind(AssertUnwindSafe(|| {
-            let cache = hayro::RenderCache::new();
-            let settings = InterpreterSettings::default();
-            let pixmap = hayro::render(
-                page,
-                &cache,
-                &settings,
-                &hayro::RenderSettings::default(),
-                &hayro::PixmapSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-                },
+        let (width, height) = (
+            ((w * scale).ceil() as u32).max(1),
+            ((h * scale).ceil() as u32).max(1),
+        );
+        let (rec, complete) = crate::pdf_vector::record_prefix(
+            page,
+            (w, h),
+            scale,
+            &mut crate::pdf_vector::ImageCache::new(),
+            MAX_RASTER_ITEMS,
+        )
+        .ok()?;
+        if !complete && std::env::var_os("RUSTOMIUM_PDF_TRACE").is_some() {
+            eprintln!(
+                "rustomium-renderer: PDF page {} cut short at {MAX_RASTER_ITEMS} items",
+                i + 1
             );
-            let (pw, ph) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-            let data =
-                pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
-            (pw, ph, data)
-        }));
-        let (width, height, data) = rendered.ok()?;
-        if width == 0 || height == 0 || data.len() != (width * height * 4) as usize {
-            return None;
         }
-        Some(RgbaImage {
-            width,
-            height,
-            data,
-        })
+        catch_unwind(AssertUnwindSafe(|| {
+            rustomium_gfx::CpuRenderer::new().render(&rec.list, width, height, 1.0, Color::WHITE)
+        }))
+        .ok()
     }
 
     /// Records page `i` as vectors at `scale` device pixels per point
     /// (see [`crate::pdf_vector`]); `Err` when the recording is too large
-    /// or hayro panicked (the page is rasterized instead).
+    /// (the page is rasterized instead) or hayro panicked.
     pub fn record_page(
         &self,
         i: usize,
@@ -296,8 +296,8 @@ impl PdfFile {
     }
 }
 
-fn classify_decryption(e: hayro::hayro_syntax::DecryptionError) -> PdfError {
-    use hayro::hayro_syntax::DecryptionError as D;
+fn classify_decryption(e: hayro_interpret::hayro_syntax::DecryptionError) -> PdfError {
+    use hayro_interpret::hayro_syntax::DecryptionError as D;
     match e {
         D::PasswordProtected => PdfError::PasswordProtected,
         D::MissingIDEntry | D::InvalidEncryption | D::UnsupportedAlgorithm => {
@@ -905,7 +905,7 @@ impl PdfView {
         let pixels = u64::from(raster.width) * u64::from(raster.height);
         let mut r = Raster {
             scale: want,
-            image: Image::from_premultiplied_rgba(raster),
+            image: Image::from_rgba(raster),
             wrapped: None,
             pixels,
         };
@@ -959,7 +959,7 @@ impl PdfView {
             Err(why) => {
                 if std::env::var_os("RUSTOMIUM_PDF_TRACE").is_some() {
                     eprintln!(
-                        "rustomium-renderer: PDF page {} rasterized: {why:?}",
+                        "rustomium-renderer: PDF page {} drawn as a raster: {why:?}",
                         page + 1
                     );
                 }

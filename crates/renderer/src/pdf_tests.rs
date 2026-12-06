@@ -522,10 +522,34 @@ fn pattern_stencil_pdf() -> Vec<u8> {
     )
 }
 
+/// Page `i` rasterized by hayro (the reference our rendering is compared
+/// with; hayro is a dev-dependency only).
+fn hayro_raster(file: &PdfFile, i: usize, scale: f32) -> RgbaImage {
+    let page = &file.pdf.pages()[i];
+    let cache = hayro::RenderCache::new();
+    let pixmap = hayro::render(
+        page,
+        &cache,
+        &InterpreterSettings::default(),
+        &hayro::RenderSettings::default(),
+        &hayro::PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+        },
+    );
+    let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+    RgbaImage {
+        width,
+        height,
+        data: pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied),
+    }
+}
+
 /// The page as vectors drawn by our CPU renderer next to hayro's raster.
 fn vector_vs_raster(pdf: Vec<u8>, scale: f32) -> (RgbaImage, RgbaImage) {
     let file = PdfFile::open(pdf).unwrap();
-    let raster = file.render_page(0, scale).unwrap();
+    let raster = hayro_raster(&file, 0, scale);
     let rec = file.record_page(0, scale, &mut Default::default()).unwrap();
     let vector = rustomium_gfx::CpuRenderer::new().render(
         &rec.list,
@@ -684,6 +708,34 @@ fn pattern_stencils_are_recorded() {
     assert!(near(pixel(&img, 430, 212), [255, 255, 255]));
 }
 
+/// Our raster (a recording drawn by the CPU renderer, for pages too large
+/// to keep as vectors) matches hayro's; a recording cut short keeps what
+/// it drew first.
+#[test]
+fn our_raster_matches_hayro() {
+    for pdf in [
+        pdf_with_resources(SHADING_PAGE, SHADING_RESOURCES),
+        tiling_pdf(),
+        blend_pdf(),
+    ] {
+        let file = PdfFile::open(pdf).unwrap();
+        let ours = file.render_page(0, 1.5).unwrap();
+        let reference = hayro_raster(&file, 0, 1.5);
+        let diff = reference.compare(&ours, 64).unwrap();
+        assert!(diff.differing_fraction() < 0.005, "{diff:?}");
+    }
+    let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE], "")).unwrap();
+    let page = &file.pdf.pages()[0];
+    let (rec, complete) =
+        crate::pdf_vector::record_prefix(page, (612.0, 792.0), 1.0, &mut Default::default(), 3)
+            .unwrap();
+    assert!(!complete);
+    // The page's white, its clip, and the red square of the two shapes.
+    assert!(rec.list.len() <= 4, "{:?}", rec.list.items());
+    let img = rustomium_gfx::CpuRenderer::new().render(&rec.list, 612, 792, 1.0, Color::WHITE);
+    assert!(near(pixel(&img, 150, 150), [255, 0, 0]));
+}
+
 #[test]
 fn oversize_recordings_fall_back_to_the_raster() {
     let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE], "")).unwrap();
@@ -762,7 +814,7 @@ fn measure_vector_vs_raster() {
             let t = std::time::Instant::now();
             let mut raster = None;
             for _ in 0..n {
-                raster = file.render_page(0, scale);
+                raster = Some(hayro_raster(&file, 0, scale));
             }
             let raster_ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
             let raster = raster.unwrap();

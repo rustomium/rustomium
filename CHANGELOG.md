@@ -9,8 +9,8 @@ libraries have their own changelogs and versions.
 
 - A built-in PDF viewer (FEA-010): `application/pdf` responses (and `.pdf`
   files) open in the tab instead of downloading, unless the server sends
-  them as attachments. PDFs are parsed and rasterized in the sandboxed
-  renderer process with [hayro](https://github.com/LaurenzV/hayro) 0.9
+  them as attachments. PDFs are parsed and interpreted in the sandboxed
+  renderer process with [hayro](https://github.com/LaurenzV/hayro)-interpret 0.9
   (pure Rust; embedded Type 1/CFF/TrueType/Type 3 fonts, the 14 standard
   fonts, CJK CMaps, JPEG/JPEG 2000/JBIG2/CCITT images): pages near the
   viewport are rendered at the device scale as they scroll into view.
@@ -25,9 +25,12 @@ libraries have their own changelogs and versions.
   `navigator.plugins` / `mimeTypes` list the HTML standard's fixed
   "PDF Viewer" plugins. Pages are drawn as vectors by the compositor
   (paths, glyph outlines, images, clips, gradients, opacity and soft
-  masks recorded as display lists), sharp at any zoom and reused across
-  zoom levels; pages with blend modes or tiling patterns are rasterized
-  as before (`RUSTOMIUM_PDF_VECTOR=0` rasterizes every page).
+  masks, even-odd clips, the sixteen blend modes, tiling patterns and
+  pattern-painted stencils recorded as display lists), sharp at any zoom
+  and reused across zoom levels; only pages too large to keep as vectors
+  are drawn into an image by our CPU renderer (`RUSTOMIUM_PDF_VECTOR=0`
+  does that for every page). hayro's own rasterizer, and the crates only
+  it used, are no longer linked into the browser.
 - SVG filters: the `filter` property with `<filter>` elements (filter
   region and primitive subregions, `filterUnits`/`primitiveUnits`,
   `in`/`in2`/`result`, `SourceGraphic`/`SourceAlpha`, linearRGB and sRGB

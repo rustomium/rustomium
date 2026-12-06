@@ -5213,6 +5213,7 @@ dependencies = [
  "encoding_rs",
  "gif",
  "hayro",
+ "hayro-interpret",
  "image-webp",
  "oxide-js",
  "png",
