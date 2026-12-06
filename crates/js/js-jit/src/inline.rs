@@ -158,7 +158,10 @@ pub(crate) fn saw_non_number(s: &Source, pc: usize) -> bool {
 /// watched: an instruction kind that records [`JitInfo::SEEN`] whenever it
 /// runs (calls, keyed accesses), without the bit, in recorded feedback.
 pub(crate) fn cold(s: &Source, pc: usize) -> bool {
-    matches!(
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // `OXJS_IR_INLINE_COLD=0`: every such instruction counts as one that runs.
+    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE_COLD").map_or(true, |v| v.trim() != "0"))
+        && matches!(
         s.insns[pc],
         Insn::Call { .. } | Insn::GetKeyed { .. } | Insn::SetKeyed { .. }
     ) && s

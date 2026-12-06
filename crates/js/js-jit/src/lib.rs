@@ -1643,10 +1643,12 @@ impl Inner {
             let size: usize = out.iter().map(|c| c.1.size()).sum();
             let generic: usize = out.iter().map(|c| c.1.generic()).sum();
             stats_line(&format!(
-                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}",
+                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed",
                 code.name,
                 out.len(),
-                why.describe()
+                why.describe(),
+                rt::EXEC_INLINED.load(std::sync::atomic::Ordering::Relaxed),
+                rt::FRAMES_MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed)
             ));
         }
         self.inlined.extend(keep);
