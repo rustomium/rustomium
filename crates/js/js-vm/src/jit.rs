@@ -212,19 +212,13 @@ impl Vm {
     /// inlined frames (design-jsir.md §14.25), when compiled code could not
     /// push the frame from its template: the frame's virtual-frames word is
     /// set to `virt` and the frame limit lowered by `levels` (undone by
-    /// [`Vm::jit_lazy_done`]), then [`Vm::jit_call_op`]. `None` (nothing
-    /// done) when the callee is not callable: compiled code materializes the
-    /// inlined frames and lets the VM run the call there (for its error).
-    pub fn jit_call_lazy(&mut self, op: &JitCallOp, virt: u64, levels: usize) -> Option<i64> {
+    /// [`Vm::jit_lazy_done`]), then [`Vm::jit_call_op`] (a callee that is not
+    /// callable gets the error text of the innermost virtual frame's call).
+    pub fn jit_call_lazy(&mut self, op: &JitCallOp, virt: u64, levels: usize) -> i64 {
         let fi = self.frames.len() - 1;
-        let f = self.stack[self.frames[fi].regs + op.callee as usize];
-        let callable = f.as_object().is_some_and(|o| self.obj_for_kind(o).is_callable());
-        if !callable {
-            return None;
-        }
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
-        Some(self.jit_call_op(op))
+        self.jit_call_op(op)
     }
 
     /// `GetNamed` (`set`: `SetNamed` of `value`) of an inlined callee
@@ -249,38 +243,39 @@ impl Vm {
         levels: usize,
     ) -> Option<i64> {
         use crate::ic::{self, LoadHit, StoreHit};
-        let o = recv.as_object()?;
         let h = site.0[0].get();
-        let (ob, guard) = self.recv_view(o);
-        let applies = guard == ic::head_shape(h)
-            && if set {
-                ic::store_ok(h, &ob)
-            } else {
-                ic::load_ok(h, &ob, false)
-            };
-        let hit = if !applies {
-            None
-        } else if set {
-            drop(ob);
-            let v = self.shapes.prims.val(&value);
-            match self.ic_store_hit(site, o, h, &v) {
-                StoreHit::Done => return Some(0),
-                StoreHit::Setter(s) => Some((Some(s), vec![v])),
-                StoreHit::Miss => return None,
-            }
-        } else {
-            let hit = self.ic_load_hit(site, o, &ob, h);
-            drop(ob);
-            match hit {
-                Some(LoadHit::Raw(v)) => {
-                    self.acc = v;
-                    return Some(0);
+        let mut hit = None;
+        if let Some(o) = recv.as_object() {
+            let (ob, guard) = self.recv_view(o);
+            let applies = guard == ic::head_shape(h)
+                && if set {
+                    ic::store_ok(h, &ob)
+                } else {
+                    ic::load_ok(h, &ob, false)
+                };
+            if applies && set {
+                drop(ob);
+                let v = self.shapes.prims.val(&value);
+                match self.ic_store_hit(site, o, h, &v) {
+                    StoreHit::Done => return Some(0),
+                    StoreHit::Setter(s) => hit = Some((Some(s), vec![v])),
+                    StoreHit::Miss => {}
                 }
-                Some(LoadHit::Getter(g)) => Some((g, Vec::new())),
-                None => None,
+            } else if applies {
+                let h2 = self.ic_load_hit(site, o, &ob, h);
+                drop(ob);
+                match h2 {
+                    Some(LoadHit::Raw(v)) => {
+                        self.acc = v;
+                        return Some(0);
+                    }
+                    Some(LoadHit::Getter(g)) => hit = Some((g, Vec::new())),
+                    None => {}
+                }
             }
-        };
-        // Neither: a load of a named property of an object, as `[[Get]]`.
+        }
+        // Neither: a load of a named property, as `[[Get]]` (any receiver:
+        // its errors do not depend on the frame).
         let key = match (&hit, self.shapes.prims.val(&name)) {
             (None, Value::String(s)) if !set => Some(crate::value::PropertyKey::from_str_value(s)),
             (None, _) => return None,
@@ -290,12 +285,13 @@ impl Vm {
             self.acc = RawValue::Undefined;
             return Some(0);
         }
+        let recv_v = self.shapes.prims.val(&recv);
         let fi = self.frames.len() - 1;
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
         let r = match (hit, key) {
-            (Some((Some(f), args)), _) => self.call(&Value::Object(f), Value::Object(o), &args),
-            (_, Some(k)) => self.get_v(&Value::Object(o), &k),
+            (Some((Some(f), args)), _) => self.call(&Value::Object(f), recv_v, &args),
+            (_, Some(k)) => self.get_v(&recv_v, &k),
             _ => Ok(Value::Undefined),
         };
         self.frames[fi].virt = 0;

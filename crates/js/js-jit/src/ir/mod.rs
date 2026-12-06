@@ -147,6 +147,7 @@ pub(crate) fn translate(
         }
     }
     let summary = passes::run(&mut g);
+    g.lazy_states = data.deps != 0 || matches!(deopt_mode(), Some((DeoptMode::AfterCalls, _)));
     g.roots = timed(5, || passes::roots::compute(&g, &code.insns));
     if let Some(name) = dump {
         eprintln!(

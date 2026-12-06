@@ -2492,7 +2492,9 @@ impl Vm {
     /// after the callee's source text as V8 does (`a.b is not a function`).
     fn not_callable_error(&mut self, construct: bool) -> Throw {
         let what = if construct { "constructor" } else { "function" };
-        let text = self.frames.last().and_then(|fr| {
+        // The innermost frame, virtual frames of optimized code included
+        // (design-jsir.md §14.25: a call out of inlined code).
+        let text = self.frames_top_down().next().and_then(|fr| {
             let at = fr.code.position_at(fr.pc.saturating_sub(1));
             crate::stack::callee_text(&fr.code.source, at as usize, construct)
         });

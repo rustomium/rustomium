@@ -810,8 +810,8 @@ extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: 
     }
 }
 
-/// The exit code of [`h_call_lazy`] for a callee it did not call (not
-/// callable): compiled code materializes the frames instead.
+/// The exit code of [`h_accessor_lazy`] for a store whose site does not
+/// apply: compiled code materializes the frames instead.
 pub(crate) const LAZY_UNHANDLED: i64 = 1;
 
 /// A call out of inlined code with lazy frames (design-jsir.md §14.25) when
@@ -822,7 +822,7 @@ pub(crate) const LAZY_UNHANDLED: i64 = 1;
 /// 0xffff_ffff`, `pc_levels >> 32` virtual frames described by `virt`.
 /// Runs the call as [`h_call`] does (refreshing the site's template), to
 /// completion, then clears the virtual frames. Returns 0 (the result in the
-/// accumulator), an exception's exit code, or [`LAZY_UNHANDLED`].
+/// accumulator) or an exception's exit code.
 extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_levels: u64, virt: u64) -> i64 {
     let callee = regs as u32;
     let op = JitCallOp {
@@ -844,10 +844,7 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
         // SAFETY: the context block is live; no reference into the VM is
         // held while this short borrow exists.
         let depth = (*(*ctx).vm).jit_depth();
-        let mut r = with_vm(ctx, |vm| vm.jit_call_lazy(&op, virt, levels).unwrap_or(i64::MIN));
-        if r == i64::MIN {
-            return LAZY_UNHANDLED;
-        }
+        let mut r = with_vm(ctx, |vm| vm.jit_call_lazy(&op, virt, levels));
         if r <= ENTER_BASE {
             let func = (ENTER_BASE - r) as u32;
             let jit = &*(*ctx).jit;

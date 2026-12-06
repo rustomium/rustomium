@@ -234,10 +234,8 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
             let d = g.inst(v);
             if d.op.is_safepoint() {
                 let mut l = live.clone();
-                if let Some(s) = d.state {
-                    for x in g.state(s).values() {
-                        refs.add(&mut l, x);
-                    }
+                for x in g.state_values_after(v) {
+                    refs.add(&mut l, x);
                 }
                 after.insert(v, l);
             }

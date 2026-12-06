@@ -697,6 +697,11 @@ pub(crate) struct Graph {
     /// The values stored in extra root slots at each safepoint (computed
     /// last, [`super::passes::roots`]).
     pub(crate) roots: super::passes::roots::Roots,
+    /// Whether code may leave through an `Op::CallLazy`'s state after the
+    /// call (a dependency check, the after-calls test mode): if not, only
+    /// the outermost part of those states (written on an exception) needs
+    /// to survive the call (design-jsir.md §14.25).
+    pub(crate) lazy_states: bool,
 }
 
 /// The fast path of an [`Op::LoadNamedSoft`]: the receiver's check
@@ -834,6 +839,21 @@ impl Graph {
 
     pub(crate) fn state(&self, s: StateId) -> &FrameState {
         &self.states[s.index()]
+    }
+
+    /// The values of instruction `v`'s state that code may still write after
+    /// it (a safepoint's state: all of them, except for an `Op::CallLazy`
+    /// without [`Graph::lazy_states`], whose outermost part only).
+    pub(crate) fn state_values_after(&self, v: ValueId) -> Vec<ValueId> {
+        let d = self.inst(v);
+        let Some(s) = d.state else {
+            return Vec::new();
+        };
+        let st = self.state(s);
+        if matches!(d.op, Op::CallLazy { .. }) && !self.lazy_states {
+            return st.acc.iter().copied().chain(st.regs.iter().map(|r| r.1)).collect();
+        }
+        st.values().collect()
     }
 
     /// The successors of `b`.

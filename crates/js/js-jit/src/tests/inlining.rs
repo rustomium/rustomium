@@ -452,3 +452,22 @@ fn apply_with_the_inlined_frames_arguments() {
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
     assert!(r.contains("Error: init 999|"), "{r}");
 }
+
+#[test]
+fn not_callable_callees_of_inlined_code_name_the_inlined_call() {
+    // A call out of inlined code whose callee becomes something that is not
+    // callable: the TypeError is named after the inlined callee's call
+    // expression (as the interpreter names it) and its stack shows the
+    // inlined frame.
+    let (r, inlined, _) = inl_default(
+        "var h = { work: function (n) { var s = 0; for (var i = 0; i < 2; i++) s += i; return s + n; } }; \
+         function mid(o, n) { var a = o.x; return h.work(n) + a; } \
+         function run(o, n) { var r = 0; for (var i = 0; i < n; i++) r = mid(o, i); return r; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var o = { x: 1 }; var r = []; for (var k = 0; k < 150; k++) r.push(run(o, 6)); \
+         h.work = 7; try { run(o, 2); } catch (e) { r.push(show(e)); } \
+         h.work = function (n) { return -n; }; for (var k = 0; k < 20; k++) r.push(run(o, 6)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert!(r.contains("h.work is not a function|"), "{r}");
+}

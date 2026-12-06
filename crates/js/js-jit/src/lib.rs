@@ -171,6 +171,16 @@ struct Inner {
     opt_compiles: usize,
     /// Calls inlined by the optimized compilations so far.
     opt_inlined: usize,
+    /// Bytecode instructions of the functions JSIR compilations inlined into
+    /// so far, and the instructions they inlined (`inline::budget_ratio`).
+    inline_root: usize,
+    inline_spent: usize,
+    /// Compilations whose inlining the ratio budget restricted (statistics).
+    inline_throttled: usize,
+    /// JSIR compilations useful only through their inlined calls, and those
+    /// refused by `inline::driven_share`.
+    inline_driven: usize,
+    inline_driven_refused: usize,
     /// Optimized compilations in the background: baseline function index
     /// -> module id and entry points.
     /// The name and size of the function go with it for statistics.
@@ -817,6 +827,11 @@ impl Jit {
                 opt_threshold: None,
                 opt_compiles: 0,
                 opt_inlined: 0,
+                inline_root: 0,
+                inline_spent: 0,
+                inline_throttled: 0,
+                inline_driven: 0,
+                inline_driven_refused: 0,
                 opt_pending: std::collections::HashMap::new(),
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
@@ -1389,11 +1404,29 @@ impl Inner {
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
-        if !(if forced {
-            plan.unboxes()
-        } else {
-            plan.useful(&src)
-        }) {
+        let mut useful = if forced { plan.unboxes() } else { plan.useful(&src) };
+        // A compilation useful only through its inlined calls is
+        // "inlining-driven" (design-jsir.md §14.25): their share of the
+        // JSIR compilations is bounded (`inline::driven_share`).
+        if useful && !forced && inline::stage_c() && plan.inline.iter().any(Option::is_some) {
+            let inl = std::mem::take(&mut plan.inline);
+            plan.inline = vec![None; inl.len()];
+            let bare = plan.useful(&src);
+            plan.inline = inl;
+            if !bare {
+                let share = inline::driven_share();
+                if share > 0
+                    && self.inline_driven >= inline::DRIVEN_SLACK
+                    && self.inline_driven * 100 >= share * self.opt_compiles.max(1)
+                {
+                    useful = false;
+                    self.inline_driven_refused += 1;
+                } else {
+                    self.inline_driven += 1;
+                }
+            }
+        }
+        if !useful {
             jitmap::line(format_args!("useless\t{}\t{i}", self.jit_id));
             if stats_enabled() {
                 stats_line(&format!(
@@ -1646,7 +1679,22 @@ impl Inner {
             }
         }
         calls.sort_by_key(|&(pc, _)| !in_loop[pc]);
-        let mut budget = inline::total_budget(n);
+        // The process-wide budget (design-jsir.md §14.25): once inlining has
+        // added more than the ratio of the inlined-into functions' own
+        // instructions, further compilations inline half as much, without
+        // polymorphic arms or calls with lazy frames.
+        let ratio = inline::budget_ratio();
+        let throttled = stage_c
+            && ratio > 0
+            && self.inline_spent > inline::BUDGET_SLACK
+            && self.inline_spent * 100 > ratio * self.inline_root;
+        let mut budget = if throttled { inline::total_budget(n) / 2 } else { inline::total_budget(n) };
+        let saved = (inline::POLY_OVERRIDE.with(std::cell::Cell::get), inline::LAZY_OVERRIDE.with(std::cell::Cell::get));
+        if throttled {
+            self.inline_throttled += 1;
+            inline::POLY_OVERRIDE.with(|o| o.set(Some(false)));
+            inline::LAZY_OVERRIDE.with(|o| o.set(Some(false)));
+        }
         let mut chain = vec![std::ptr::from_ref(code)];
         let mut keep = Vec::new();
         let mut why = InlineRefusals::default();
@@ -1662,7 +1710,15 @@ impl Inner {
                 out.push((pc, c));
             }
         }
+        if throttled {
+            inline::POLY_OVERRIDE.with(|o| o.set(saved.0));
+            inline::LAZY_OVERRIDE.with(|o| o.set(saved.1));
+        }
         out.sort_by_key(|c| c.0);
+        if stage_c {
+            self.inline_root += n;
+            self.inline_spent += out.iter().map(|c| c.1.size()).sum::<usize>();
+        }
         // The virtual-frames descriptors of the calls out of inlined code
         // (design-jsir.md §14.25), now that the trees are final.
         for (pc, c) in &out {
@@ -1673,7 +1729,7 @@ impl Inner {
             let size: usize = out.iter().map(|c| c.1.size()).sum();
             let generic: usize = out.iter().map(|c| c.1.generic()).sum();
             stats_line(&format!(
-                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed ({}); {} calls with lazy frames ({} finished by the VM), {} descriptors",
+                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed ({}); {} calls with lazy frames ({} finished by the VM), {} descriptors; ratio budget {}/{} insns, {} compilations throttled; {} compilations driven by inlining, {} refused",
                 code.name,
                 out.len(),
                 why.describe(),
@@ -1682,7 +1738,12 @@ impl Inner {
                 rt::exec_kinds(),
                 rt::LAZY_CALLS.load(std::sync::atomic::Ordering::Relaxed),
                 rt::LAZY_FINISHED.load(std::sync::atomic::Ordering::Relaxed),
-                self.virtuals.len()
+                self.virtuals.len(),
+                self.inline_spent,
+                self.inline_root,
+                self.inline_throttled,
+                self.inline_driven,
+                self.inline_driven_refused
             ));
         }
         self.inlined.extend(keep);

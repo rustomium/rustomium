@@ -761,7 +761,7 @@ impl Lower<'_, '_, '_> {
                     self.store_roots(r);
                 }
                 if kind == super::graph::LAZY_CALL {
-                    self.call_lazy(st, pc, site, desc, argc, &d.args);
+                    self.call_lazy(st, site, desc, argc, &d.args);
                 } else {
                     self.accessor_lazy(st, pc, site, desc, kind == super::graph::LAZY_SET, name, &d.args);
                 }
@@ -1639,11 +1639,11 @@ impl Lower<'_, '_, '_> {
     /// the root slots (descriptor `desc` says where), the call's operands
     /// after them; the callee's frame is pushed from call site `site`'s
     /// template and entered directly, with the frame's virtual-frames word
-    /// set. When the template's guards fail, the frames are materialized
-    /// and the VM runs the call ([`Lower::exec_inlined`]); an exception
-    /// leaves the function from the compiled frame (the inlined callees have
-    /// no handlers). Continues with the result in the VM's accumulator.
-    fn call_lazy(&mut self, s: StateId, pc: u32, site: i64, desc: u32, argc: u32, args: &[ValueId]) {
+    /// set. When the template's guards fail, the VM runs the call with the
+    /// frames still described (`rt::h_call_lazy`); an exception leaves the
+    /// function from the compiled frame (the inlined callees have no
+    /// handlers). Continues with the result in the VM's accumulator.
+    fn call_lazy(&mut self, s: StateId, site: i64, desc: u32, argc: u32, args: &[ValueId]) {
         let base = self.tx.code.num_regs + self.g.roots.slots;
         let n = argc as usize;
         let levels = &args[3 + n..];
@@ -1698,17 +1698,11 @@ impl Lower<'_, '_, '_> {
         let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
         let not_ok = self.tx.cold_block();
         self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);
+        // An exception (a callee that is not callable included: the VM
+        // names it after the innermost virtual frame's call).
         self.tx.b.switch_to_block(not_ok);
-        let unhandled = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
-        let mat = self.tx.cold_block();
-        let thrown = self.tx.cold_block();
-        self.tx.b.ins().brif(unhandled, mat, &[], thrown, &[]);
-        self.tx.b.switch_to_block(thrown);
         self.write_state(s);
         self.tx.b.ins().return_(&[r]);
-        self.tx.b.switch_to_block(mat);
-        self.exec_inlined(s, pc, args[0]);
-        self.tx.b.ins().jump(done, &[]);
         self.tx.b.switch_to_block(done);
     }
 
@@ -1736,6 +1730,13 @@ impl Lower<'_, '_, '_> {
         let not_ok = self.tx.cold_block();
         self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);
         self.tx.b.switch_to_block(not_ok);
+        if !set {
+            // Loads are always done (`[[Get]]` at worst): an exception.
+            self.write_state(s);
+            self.tx.b.ins().return_(&[r]);
+            self.tx.b.switch_to_block(done);
+            return;
+        }
         let unhandled = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
         let mat = self.tx.cold_block();
         let thrown = self.tx.cold_block();

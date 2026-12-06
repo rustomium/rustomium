@@ -768,3 +768,42 @@ pub(crate) fn lazy_apply() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY").map_or(true, |v| v.trim() != "0")) && lazy_frames()
 }
+
+/// Inlined instructions a process may add before [`budget_ratio`] applies.
+pub(crate) const BUDGET_SLACK: usize = 3000;
+
+/// The process-wide inlining budget (`OXJS_IR_INLINE_RATIO`, percent; 0:
+/// none; design-jsir.md §14.25): once the instructions inlined by JSIR
+/// compilations exceed this share of the compiled functions' own (after
+/// [`BUDGET_SLACK`]), further compilations get half the instruction budget
+/// and neither polymorphic arms nor calls with lazy frames. It bounds the
+/// compile time and code growth inlining causes on large programs, where
+/// the functions compiled late are the less hot ones.
+pub(crate) fn budget_ratio() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_RATIO")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(150)
+    })
+}
+
+/// Inlining-driven compilations a process may make before
+/// [`driven_share`] applies.
+pub(crate) const DRIVEN_SLACK: usize = 16;
+
+/// The share of JSIR compilations (percent) that may be inlining-driven
+/// (`OXJS_IR_INLINE_DRIVEN`; 0: no limit; design-jsir.md §14.25): a
+/// function whose plan is useful only through its inlined calls is not
+/// compiled once such compilations exceed this share (after
+/// [`DRIVEN_SLACK`]).
+pub(crate) fn driven_share() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_INLINE_DRIVEN")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
