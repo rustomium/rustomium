@@ -27,8 +27,8 @@ use rustomium_text::{Blob, Font};
 use serde::{Deserialize, Serialize};
 
 use crate::display_list::{
-    Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun, ImageSmoothing,
-    Shape, StrokeStyle,
+    BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun,
+    ImageSmoothing, Shape, StrokeStyle,
 };
 use crate::geom::{Affine, Point, Rect, Vec2};
 use crate::image::{Image, RgbaImage};
@@ -113,6 +113,7 @@ pub enum WireItem {
     PushClip(Shape, FillRule),
     PushMask(Shape),
     PushOpacity(f32),
+    PushBlend(BlendMode),
     PushTransform(Affine),
     PushScrollOffset(Vec2),
     PushSticky(Box<StickyConstraint>),
@@ -454,6 +455,7 @@ impl ListEncoder {
                     DisplayItem::PushClip(s, r) => WireItem::PushClip(s.clone(), *r),
                     DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
                     DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
+                    DisplayItem::PushBlend(m) => WireItem::PushBlend(*m),
                     DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
                     DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
                     DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
@@ -974,6 +976,7 @@ impl ListDecoder {
             WireItem::PushClip(s, r) => DisplayItem::PushClip(s, r),
             WireItem::PushMask(s) => DisplayItem::PushMask(s),
             WireItem::PushOpacity(o) => DisplayItem::PushOpacity(o),
+            WireItem::PushBlend(m) => DisplayItem::PushBlend(m),
             WireItem::PushTransform(t) => DisplayItem::PushTransform(t),
             WireItem::PushScrollOffset(v) => DisplayItem::PushScrollOffset(v),
             WireItem::PushSticky(c) => DisplayItem::PushSticky(c),

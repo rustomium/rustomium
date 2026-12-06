@@ -49,8 +49,8 @@ mod window;
 
 pub use cpu::CpuRenderer;
 pub use display_list::{
-    Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun, Gradient,
-    GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
+    BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun,
+    Gradient, GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
 };
 #[cfg(feature = "gpu")]
 pub use dx12::{dx12_fxc_fallback, dx12_shader_compiler};

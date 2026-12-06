@@ -6,7 +6,7 @@
 //! which share one encoder so both paths produce the same picture.
 //!
 //! Coordinates are logical pixels; the renderer applies the device scale factor.
-//! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushTransform`,
+//! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushBlend`, `PushTransform`,
 //! `PushScrollOffset`, `PushSticky`, `PushFixed`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
@@ -153,6 +153,45 @@ pub enum FillRule {
     NonZero,
     /// Even-odd.
     EvenOdd,
+}
+
+/// How a group's colours combine with what is under it: the blend modes
+/// of Compositing and Blending Level 1 (the same sixteen as PDF's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlendMode {
+    /// The group's colour (plain source-over).
+    #[default]
+    Normal,
+    /// Multiply.
+    Multiply,
+    /// Screen.
+    Screen,
+    /// Overlay.
+    Overlay,
+    /// Darken.
+    Darken,
+    /// Lighten.
+    Lighten,
+    /// Colour dodge.
+    ColorDodge,
+    /// Colour burn.
+    ColorBurn,
+    /// Hard light.
+    HardLight,
+    /// Soft light.
+    SoftLight,
+    /// Difference.
+    Difference,
+    /// Exclusion.
+    Exclusion,
+    /// Hue of the group, saturation and luminosity of the backdrop.
+    Hue,
+    /// Saturation of the group.
+    Saturation,
+    /// Hue and saturation of the group.
+    Color,
+    /// Luminosity of the group.
+    Luminosity,
 }
 
 /// Line cap style.
@@ -372,6 +411,10 @@ pub enum DisplayItem {
     PushMask(Shape),
     /// Start a group composited with the given opacity.
     PushOpacity(f32),
+    /// Start an isolated group (drawn into a transparent layer) blended
+    /// with what was drawn before it in the enclosing group with the
+    /// mode.
+    PushBlend(BlendMode),
     /// Apply a transform to subsequent items.
     PushTransform(Affine),
     /// The document scroll offset that the items up to the matching `Pop`
@@ -443,6 +486,7 @@ impl DisplayList {
             DisplayItem::PushClip(..)
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushBlend(_)
             | DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
             | DisplayItem::PushSticky(_)
@@ -699,6 +743,12 @@ impl DisplayList {
     /// Composites subsequent items as a group with `opacity`.
     pub fn push_opacity(&mut self, opacity: f32) {
         self.push(DisplayItem::PushOpacity(opacity));
+    }
+
+    /// Blends subsequent items, as a group, with what is under them (see
+    /// [`DisplayItem::PushBlend`]).
+    pub fn push_blend(&mut self, mode: BlendMode) {
+        self.push(DisplayItem::PushBlend(mode));
     }
 
     /// Transforms subsequent items.

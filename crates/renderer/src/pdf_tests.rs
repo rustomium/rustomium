@@ -461,6 +461,67 @@ const SHADING_PAGE: &str = "q 50 450 300 300 re W n /Sh1 sh Q \
 const EVEN_ODD_CLIP_PAGE: &str =
     "q 100 400 300 300 re 150 450 200 200 re W* n 1 0 0 rg 0 0 612 792 re f Q";
 
+/// Separable and non-separable blend modes on fills, a stroke, text and
+/// a transparency group (object 5) blended as a whole.
+fn blend_pdf() -> Vec<u8> {
+    pdf_with_objects(
+        "0 1 0 rg 50 450 500 100 re f 0 0 1 rg 50 250 500 100 re f          q /Mul gs 1 0 0 rg 100 200 60 450 re f Q          q /Scr gs 1 0 0 rg 180 200 60 450 re f Q          q /Dif gs 1 1 0 rg 260 200 60 450 re f Q          q /Lum gs 0.9 0.8 0.2 rg 340 200 60 450 re f Q          q /Hue gs 1 0 1 rg 420 200 60 450 re f Q          q /Half gs 1 0.5 0 RG 10 w 60 150 m 540 150 l S Q          q /Ovl gs 0.5 0.5 0.5 rg BT /F1 60 Tf 60 470 Td (Blend) Tj ET Q          q /Mul gs /G Do Q",
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>          /XObject << /G 5 0 R >>          /ExtGState << /Mul << /BM /Multiply >> /Scr << /BM /Screen >> /Dif << /BM /Difference >>          /Lum << /BM /Luminosity >> /Hue << /BM /Hue >> /Ovl << /BM /Overlay >>          /Half << /CA 0.5 /BM /ColorBurn >> >>",
+        &[stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency >>",
+            b"1 0 0 rg 450 300 100 100 re f 0 0 1 rg 500 350 100 100 re f",
+        )],
+    )
+}
+
+/// Tiling patterns (objects 5–7): a coloured 20 pt cell (red and blue
+/// squares) filling a rectangle, a stroke and an area smaller than a cell;
+/// an uncoloured (`PaintType` 2) rotated triangle cell painted green; a
+/// coloured cell scaled up 3× with a gap between cells.
+fn tiling_pdf() -> Vec<u8> {
+    pdf_with_objects(
+        "/Pattern cs /P1 scn 50 450 250 250 re f          /PCS cs 0 0.6 0 /P2 scn 320 450 240 250 re f          /Pattern CS /P1 SCN 12 w 60 120 m 540 320 l S          /Pattern cs /P1 scn 300 60 15 15 re f          /Pattern cs /P3 scn 60 340 480 90 re f",
+        "/Pattern << /P1 5 0 R /P2 6 0 R /P3 7 0 R >> /ColorSpace << /PCS [/Pattern /DeviceRGB] >>",
+        &tiling_patterns(),
+    )
+}
+
+fn tiling_patterns() -> [Vec<u8>; 3] {
+    [
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20]              /XStep 20 /YStep 20 /Resources << >>",
+            b"1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 10 10 10 re f",
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 12 12]              /XStep 16 /YStep 16 /Matrix [0.866 0.5 -0.5 0.866 0 0] /Resources << >>",
+            b"0 0 m 12 6 l 0 12 l f",
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8]              /XStep 10 /YStep 10 /Matrix [3 0 0 3 0 0] /Resources << >>",
+            b"1 0.5 0 rg 4 4 m 8 4 l 4 8 l h f 0 0.5 1 rg 0 0 4 4 re f",
+        ),
+    ]
+}
+
+/// Stencil masks (an 8×8 ring, object 8) painted with a tiling pattern
+/// and with an axial shading pattern.
+fn pattern_stencil_pdf() -> Vec<u8> {
+    let [p1, p2, p3] = tiling_patterns();
+    pdf_with_objects(
+        "/Pattern cs /P1 scn q 200 0 0 200 80 480 cm /M Do Q          /Pattern cs /S1 scn q 200 0 0 200 330 480 cm /M Do Q          /PCS cs 0.8 0 0.4 /P2 scn q 300 0 0 150 150 200 cm /M Do Q",
+        "/Pattern << /P1 5 0 R /P2 6 0 R /P3 7 0 R /S1 << /PatternType 2 /Shading << /ShadingType 2          /ColorSpace /DeviceRGB /Coords [330 0 530 0] /Function << /FunctionType 2 /Domain [0 1]          /C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> >> >>          /ColorSpace << /PCS [/Pattern /DeviceRGB] >> /XObject << /M 8 0 R >>",
+        &[
+            p1,
+            p2,
+            p3,
+            stream(
+                "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ImageMask true                  /BitsPerComponent 1 /Decode [1 0] /Filter /ASCIIHexDecode",
+                b"FF81BDA5A5BD81FF>",
+            ),
+        ],
+    )
+}
+
 /// The page as vectors drawn by our CPU renderer next to hayro's raster.
 fn vector_vs_raster(pdf: Vec<u8>, scale: f32) -> (RgbaImage, RgbaImage) {
     let file = PdfFile::open(pdf).unwrap();
@@ -488,6 +549,7 @@ fn vector_pages_match_the_raster() {
         ),
         ("soft mask", soft_mask_pdf()),
         ("even-odd clip", pdf_with_pages(&[EVEN_ODD_CLIP_PAGE], "")),
+        ("blend modes", blend_pdf()),
     ] {
         for scale in [1.0, 2.0] {
             let (raster, vector) = vector_vs_raster(pdf.clone(), scale);
@@ -522,16 +584,58 @@ fn even_odd_clips_are_recorded() {
     assert!(near(pixel(&img, 50, 50), [255, 255, 255]));
 }
 
+/// Blend modes are recorded as blend groups (one per fill or stroke,
+/// around a transparency group's opacity group).
+#[test]
+fn blend_modes_are_recorded() {
+    let file = PdfFile::open(blend_pdf()).unwrap();
+    let rec = file.record_page(0, 1.0, &mut Default::default()).unwrap();
+    let modes: Vec<rustomium_gfx::BlendMode> = rec
+        .list
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::PushBlend(m) => Some(*m),
+            _ => None,
+        })
+        .collect();
+    use rustomium_gfx::BlendMode as B;
+    assert_eq!(
+        modes,
+        [
+            B::Multiply,
+            B::Screen,
+            B::Difference,
+            B::Luminosity,
+            B::Hue,
+            B::ColorBurn,
+            B::Overlay,
+            B::Multiply
+        ]
+    );
+    let img = rustomium_gfx::CpuRenderer::new().render(&rec.list, 612, 792, 1.0, Color::WHITE);
+    // Multiply: red over white stays red, over green turns black.
+    assert!(near(pixel(&img, 130, 170), [255, 0, 0]));
+    assert!(near(pixel(&img, 130, 330), [0, 0, 0]));
+    // Screen over blue: magenta. Difference of yellow and green: red.
+    assert!(near(pixel(&img, 210, 490), [255, 0, 255]));
+    assert!(near(pixel(&img, 290, 300), [255, 0, 0]));
+    // The page group is isolated (PDF 11.4.7): blank paper is not blended
+    // with, the yellow stays yellow.
+    assert!(near(pixel(&img, 290, 170), [255, 255, 0]));
+}
+
 #[test]
 fn unsupported_features_fall_back_to_the_raster() {
-    let file = PdfFile::open(pdf_with_resources(
-        "/Mul gs 1 0 0 rg 0 0 100 100 re f",
-        SHADING_RESOURCES,
-    ))
-    .unwrap();
+    let file = PdfFile::open(tiling_pdf()).unwrap();
     assert_eq!(
         file.record_page(0, 1.0, &mut Default::default()).err(),
-        Some(crate::pdf_vector::Unsupported::BlendMode)
+        Some(crate::pdf_vector::Unsupported::TilingPattern)
+    );
+    let stencils = PdfFile::open(pattern_stencil_pdf()).unwrap();
+    assert_eq!(
+        stencils.record_page(0, 1.0, &mut Default::default()).err(),
+        Some(crate::pdf_vector::Unsupported::PatternStencil)
     );
     // The view rasterizes that page.
     let view = PdfView::new(file);

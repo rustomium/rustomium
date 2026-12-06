@@ -2,11 +2,11 @@
 //! GPU (Vello) and CPU (Vello CPU) backends, so both paths draw the same thing.
 
 use vello::kurbo::{self, BezPath, Cap, Join, Shape as _, Stroke};
-use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient};
+use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient, Mix};
 
 use crate::display_list::{
-    Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, GlyphRun, GradientKind,
-    ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
+    BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, GlyphRun,
+    GradientKind, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
 };
 use crate::geom::{Affine, Color, CornerRadii, Point, Rect, Vec2};
 use crate::image::Image;
@@ -68,6 +68,9 @@ pub(crate) trait Backend {
     /// Starts a destination-in (alpha mask) layer clipped to `clip`.
     fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine);
     fn push_layer(&mut self, clip: &BezPath, rule: Fill, opacity: f32, transform: kurbo::Affine);
+    /// Starts a layer clipped to `clip` that is blended with what is under
+    /// it with `mix` when popped.
+    fn push_blend_layer(&mut self, clip: &BezPath, mix: Mix, transform: kurbo::Affine);
     fn pop_layer(&mut self);
 }
 
@@ -237,6 +240,28 @@ fn to_stroke(style: &StrokeStyle) -> Stroke {
         s = s.with_dashes(offset, style.dashes.iter().map(|&d| f64::from(d)));
     }
     s
+}
+
+/// Vello's mix of a blend mode (the same sixteen).
+pub(crate) fn mix(m: BlendMode) -> Mix {
+    match m {
+        BlendMode::Normal => Mix::Normal,
+        BlendMode::Multiply => Mix::Multiply,
+        BlendMode::Screen => Mix::Screen,
+        BlendMode::Overlay => Mix::Overlay,
+        BlendMode::Darken => Mix::Darken,
+        BlendMode::Lighten => Mix::Lighten,
+        BlendMode::ColorDodge => Mix::ColorDodge,
+        BlendMode::ColorBurn => Mix::ColorBurn,
+        BlendMode::HardLight => Mix::HardLight,
+        BlendMode::SoftLight => Mix::SoftLight,
+        BlendMode::Difference => Mix::Difference,
+        BlendMode::Exclusion => Mix::Exclusion,
+        BlendMode::Hue => Mix::Hue,
+        BlendMode::Saturation => Mix::Saturation,
+        BlendMode::Color => Mix::Color,
+        BlendMode::Luminosity => Mix::Luminosity,
+    }
 }
 
 fn rule(r: FillRule) -> Fill {
@@ -417,6 +442,7 @@ fn group_bounds(
             DisplayItem::PushClip(..)
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushBlend(_)
             | DisplayItem::PushScrollOffset(_) => {
                 stack.push(None);
             }
@@ -449,25 +475,47 @@ fn group_bounds(
 
 /// `view`: the device area that can still show (the target, narrowed by
 /// the clips open around `list`).
-/// The indices of the `PushClip` and `PushOpacity` items whose group
-/// directly contains a `PushMask`: they isolate what the mask applies to,
-/// so they need a layer even when they clip or fade nothing.
+/// The indices of the `PushClip`, `PushOpacity` and `PushBlend` items
+/// whose group directly contains a `PushMask`, or a `PushBlend` that is not
+/// normal (with only transforms in between): they isolate what the mask
+/// applies to, or what the blend group blends with, so they need a layer
+/// even when they clip or fade nothing (and the picture does not depend on
+/// whether a clip happens to cover the view).
 fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        /// Clips, opacity and blend groups.
+        Isolating,
+        /// Transforms and scroll groups.
+        Moving,
+        Mask,
+    }
     let mut out = Vec::new();
-    let mut stack: Vec<(usize, bool)> = Vec::new();
+    let mut stack: Vec<(usize, Kind)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         match item {
             DisplayItem::PushMask(_) => {
-                if let Some(&(host, true)) = stack.last() {
+                if let Some(&(host, Kind::Isolating)) = stack.last() {
                     out.push(host);
                 }
-                stack.push((i, false));
+                stack.push((i, Kind::Mask));
             }
-            DisplayItem::PushClip(..) | DisplayItem::PushOpacity(_) => stack.push((i, true)),
+            DisplayItem::PushBlend(mode) => {
+                if *mode != BlendMode::Normal
+                    && let Some(&(host, Kind::Isolating)) =
+                        stack.iter().rev().find(|(_, k)| *k != Kind::Moving)
+                {
+                    out.push(host);
+                }
+                stack.push((i, Kind::Isolating));
+            }
+            DisplayItem::PushClip(..) | DisplayItem::PushOpacity(_) => {
+                stack.push((i, Kind::Isolating));
+            }
             DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
             | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_) => stack.push((i, false)),
+            | DisplayItem::PushFixed(_) => stack.push((i, Kind::Moving)),
             DisplayItem::Pop => {
                 stack.pop();
             }
@@ -502,6 +550,7 @@ fn encode_list(
                 DisplayItem::PushClip(..)
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushOpacity(_)
+                | DisplayItem::PushBlend(_)
                 | DisplayItem::PushTransform(_)
                 | DisplayItem::PushScrollOffset(_)
                 | DisplayItem::PushSticky(_)
@@ -552,6 +601,28 @@ fn encode_list(
                         opacity.clamp(0.0, 1.0),
                         kurbo::Affine::IDENTITY,
                     );
+                    stack.push(Frame::Layer(view));
+                }
+            }
+            continue;
+        }
+        // A blend group, like an opacity group, gets a layer as large as
+        // what it draws (none for normal blending: an isolated group in
+        // source-over draws the same as its items).
+        if let DisplayItem::PushBlend(mode) = item {
+            match group_bounds(&items[index + 1..], transform, view, nesting) {
+                None => skip_depth = 1,
+                Some(_)
+                    if *mode == BlendMode::Normal
+                        && mask_hosts
+                            .get_or_insert_with(|| clips_hosting_masks(items))
+                            .binary_search(&index)
+                            .is_err() =>
+                {
+                    stack.push(Frame::Plain(view));
+                }
+                Some(b) => {
+                    backend.push_blend_layer(&b.to_path(0.1), mix(*mode), kurbo::Affine::IDENTITY);
                     stack.push(Frame::Layer(view));
                 }
             }
@@ -680,7 +751,9 @@ fn encode_list(
                 stack.push(Frame::Layer(view));
                 view = narrow(view, path.bounding_box(), transform);
             }
-            DisplayItem::PushOpacity(_) => unreachable!("handled above"),
+            DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) => {
+                unreachable!("handled above")
+            }
             DisplayItem::PushTransform(t) => {
                 stack.push(Frame::Transform(transform));
                 transform *= to_kurbo_affine(*t);
@@ -1065,6 +1138,10 @@ impl<B: Backend> Backend for Counting<'_, B> {
         self.layer(clip, transform);
         self.inner.push_layer(clip, rule, opacity, transform);
     }
+    fn push_blend_layer(&mut self, clip: &BezPath, mix: Mix, transform: kurbo::Affine) {
+        self.layer(clip, transform);
+        self.inner.push_blend_layer(clip, mix, transform);
+    }
     fn pop_layer(&mut self) {
         self.depth = self.depth.saturating_sub(1);
         self.inner.pop_layer();
@@ -1111,6 +1188,7 @@ impl Backend for Nothing {
     }
     fn push_mask_layer(&mut self, _: &BezPath, _: kurbo::Affine) {}
     fn push_layer(&mut self, _: &BezPath, _: Fill, _: f32, _: kurbo::Affine) {}
+    fn push_blend_layer(&mut self, _: &BezPath, _: Mix, _: kurbo::Affine) {}
     fn pop_layer(&mut self) {}
 }
 
@@ -1181,6 +1259,9 @@ mod tests {
             self.layers += 1;
         }
         fn push_layer(&mut self, _: &BezPath, _: Fill, _: f32, _: kurbo::Affine) {
+            self.layers += 1;
+        }
+        fn push_blend_layer(&mut self, _: &BezPath, _: Mix, _: kurbo::Affine) {
             self.layers += 1;
         }
         fn pop_layer(&mut self) {

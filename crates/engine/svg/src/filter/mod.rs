@@ -1463,6 +1463,7 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Rect> {
                 DisplayItem::PushClip(..)
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushOpacity(_)
+                | DisplayItem::PushBlend(_)
                 | DisplayItem::PushScrollOffset(_)
                 | DisplayItem::PushSticky(_)
                 | DisplayItem::PushFixed(_) => {

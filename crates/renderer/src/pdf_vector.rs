@@ -15,8 +15,8 @@
 //!
 //! What the display list cannot express makes the recording fail with a
 //! reason, and the page is rasterized by `hayro` instead (see
-//! [`Unsupported`]): blend modes other than normal, tiling patterns,
-//! and stencil masks painted with a pattern.
+//! [`Unsupported`]): tiling patterns and stencil masks painted with a
+//! pattern.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,15 +37,13 @@ use hayro::kurbo::{
     self, Affine as KAffine, BezPath, PathEl as KEl, Point as KPoint, Rect as KRect, Shape as _,
 };
 use rustomium_gfx::{
-    Affine, Brush, Color, DisplayItem, DisplayList, FillRule, GradientStop, Image, ImageSmoothing,
-    LineCap, LineJoin, Path, Point, Rect, RgbaImage, Shape, StrokeStyle,
+    Affine, BlendMode as Blend, Brush, Color, DisplayItem, DisplayList, FillRule, GradientStop,
+    Image, ImageSmoothing, LineCap, LineJoin, Path, Point, Rect, RgbaImage, Shape, StrokeStyle,
 };
 
 /// Why a page could not be recorded as vectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A blend mode other than normal.
-    BlendMode,
     /// A tiling pattern.
     TilingPattern,
     /// A stencil mask painted with a pattern.
@@ -151,8 +149,9 @@ struct Recorder<'c> {
     in_pattern_or_type3: u32,
     /// Soft masks drawn, by hayro's cache key.
     masks: HashMap<u128, Option<Image>>,
-    /// The masks of the open transparency groups.
-    groups: Vec<Option<Image>>,
+    /// The open transparency groups: their masks, and whether they are
+    /// blended (a `PushBlend` around their `PushOpacity`).
+    groups: Vec<(Option<Image>, bool)>,
 }
 
 fn rect(r: KRect) -> Rect {
@@ -196,6 +195,27 @@ fn fill_rule(r: PdfFillRule) -> FillRule {
     }
 }
 
+fn blend_mode(b: BlendMode) -> Blend {
+    match b {
+        BlendMode::Normal => Blend::Normal,
+        BlendMode::Multiply => Blend::Multiply,
+        BlendMode::Screen => Blend::Screen,
+        BlendMode::Overlay => Blend::Overlay,
+        BlendMode::Darken => Blend::Darken,
+        BlendMode::Lighten => Blend::Lighten,
+        BlendMode::ColorDodge => Blend::ColorDodge,
+        BlendMode::ColorBurn => Blend::ColorBurn,
+        BlendMode::HardLight => Blend::HardLight,
+        BlendMode::SoftLight => Blend::SoftLight,
+        BlendMode::Difference => Blend::Difference,
+        BlendMode::Exclusion => Blend::Exclusion,
+        BlendMode::Hue => Blend::Hue,
+        BlendMode::Saturation => Blend::Saturation,
+        BlendMode::Color => Blend::Color,
+        BlendMode::Luminosity => Blend::Luminosity,
+    }
+}
+
 fn color(c: [u8; 4]) -> Color {
     Color::rgba(c[0], c[1], c[2], c[3])
 }
@@ -233,12 +253,16 @@ impl Recorder<'_> {
         self.list.push(item);
     }
 
-    /// Whether drawing with `blend` can be recorded.
-    fn plain(&mut self, blend: BlendMode) -> bool {
-        if blend != BlendMode::Normal {
-            self.fail(Unsupported::BlendMode);
+    /// Runs `draw` inside a group blended with `blend` (no group for
+    /// normal blending).
+    fn blended(&mut self, blend: BlendMode, draw: impl FnOnce(&mut Self)) {
+        if blend == BlendMode::Normal {
+            draw(self);
+            return;
         }
-        self.failed.is_none()
+        self.list.push(DisplayItem::PushBlend(blend_mode(blend)));
+        draw(self);
+        self.list.pop();
     }
 
     /// The soft mask `mask` as an alpha image over the page (device
@@ -755,25 +779,36 @@ fn downscale(img: RgbaImage, want: (u32, u32)) -> RgbaImage {
 
 impl<'a> Device<'a> for Recorder<'_> {
     fn draw_path(&mut self, p: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-        if self.failed.is_some() || !self.plain(props.blend_mode) {
+        if self.failed.is_some() {
             return;
         }
-        let fill = |me: &mut Self, rule: PdfFillRule| {
-            me.fill_device_path(
-                &(props.transform * p.clone()),
-                &props.paint,
-                fill_rule(rule),
-            );
+        let (fill, stroke) = match mode {
+            DrawMode::Fill(rule) => (Some(*rule), None),
+            DrawMode::Stroke(s) => (None, Some(s)),
+            DrawMode::FillAndStroke(rule, s) => (Some(*rule), Some(s)),
+            DrawMode::Invisible => (None, None),
         };
-        self.masked(props.soft_mask.as_ref(), |me| match mode {
-            DrawMode::Fill(rule) => fill(me, *rule),
-            DrawMode::Stroke(s) => me.stroke(p, props.transform, &props.paint, s, false),
-            DrawMode::FillAndStroke(rule, s) => {
-                fill(me, *rule);
-                me.stroke(p, props.transform, &props.paint, s, false);
-            }
-            DrawMode::Invisible => {}
-        });
+        let mask = props.soft_mask.as_ref();
+        // The fill and the stroke are blended (and masked) one after the
+        // other.
+        if let Some(rule) = fill {
+            self.blended(props.blend_mode, |me| {
+                me.masked(mask, |me| {
+                    me.fill_device_path(
+                        &(props.transform * p.clone()),
+                        &props.paint,
+                        fill_rule(rule),
+                    );
+                });
+            });
+        }
+        if let Some(s) = stroke {
+            self.blended(props.blend_mode, |me| {
+                me.masked(mask, |me| {
+                    me.stroke(p, props.transform, &props.paint, s, false);
+                });
+            });
+        }
     }
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
@@ -797,33 +832,40 @@ impl<'a> Device<'a> for Recorder<'_> {
         mask: Option<SoftMask<'a>>,
         blend: BlendMode,
     ) {
-        self.plain(blend);
         let image = match &mask {
             Some(m) if self.failed.is_none() => self.mask_image(m),
             _ => None,
         };
-        self.groups.push(image);
+        let blended = blend != BlendMode::Normal;
+        if blended {
+            self.list.push(DisplayItem::PushBlend(blend_mode(blend)));
+        }
+        self.groups.push((image, blended));
         self.list
             .push(DisplayItem::PushOpacity(opacity.clamp(0.0, 1.0)));
     }
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        if self.failed.is_some() || !self.plain(props.blend_mode) {
+        if self.failed.is_some() {
             return;
         }
         if matches!(mode, DrawMode::Invisible) {
             return;
         }
         let mask = props.soft_mask.clone();
-        self.masked(mask.as_ref(), |me| me.glyph_run(run, &props, mode));
+        self.blended(props.blend_mode, |me| {
+            me.masked(mask.as_ref(), |me| me.glyph_run(run, &props, mode));
+        });
     }
 
     fn draw_image(&mut self, image: PdfImage<'a, '_>, props: ImageDrawProps<'a>) {
-        if self.failed.is_some() || !self.plain(props.blend_mode) {
+        if self.failed.is_some() {
             return;
         }
         let mask = props.soft_mask.clone();
-        self.masked(mask.as_ref(), |me| me.image(image, &props));
+        self.blended(props.blend_mode, |me| {
+            me.masked(mask.as_ref(), |me| me.image(image, &props));
+        });
     }
 
     fn pop_clip(&mut self) {
@@ -833,10 +875,14 @@ impl<'a> Device<'a> for Recorder<'_> {
     }
 
     fn pop_transparency_group(&mut self) {
-        if self.list.depth() > 1 {
-            if let Some(Some(mask)) = self.groups.pop() {
-                self.apply_mask(mask);
-            }
+        let Some((mask, blended)) = self.groups.pop() else {
+            return;
+        };
+        if let Some(mask) = mask {
+            self.apply_mask(mask);
+        }
+        self.list.pop();
+        if blended {
             self.list.pop();
         }
     }

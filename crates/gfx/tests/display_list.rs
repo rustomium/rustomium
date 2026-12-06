@@ -1,8 +1,9 @@
 //! Display-list tests rendered with the CPU backend (no GPU needed).
 
 use rustomium_gfx::{
-    Affine, Border, BoxShadow, Brush, Color, CornerRadii, CpuRenderer, DisplayItem, DisplayList,
-    FillRule, GradientStop, Image, Insets, Path, Point, Rect, RgbaImage, Shape, StrokeStyle, Vec2,
+    Affine, BlendMode, Border, BoxShadow, Brush, Color, CornerRadii, CpuRenderer, DisplayItem,
+    DisplayList, FillRule, GradientStop, Image, Insets, Path, Point, Rect, RgbaImage, Shape,
+    StrokeStyle, Vec2,
 };
 use rustomium_text::{FontContext, TextStyle};
 
@@ -120,6 +121,65 @@ fn clip_fill_rules() {
         let img = render(&dl, 20, 20);
         assert_px(&img, 2, 2, RED);
         assert_px(&img, 10, 10, centre);
+    }
+}
+
+/// Blend groups combine with what is under them; normal blending needs
+/// no layer.
+#[test]
+fn blend_groups() {
+    let cases = [
+        (BlendMode::Multiply, RED, Color::BLACK),
+        (BlendMode::Screen, Color::WHITE, Color::rgb(255, 255, 0)),
+        (
+            BlendMode::Difference,
+            Color::rgb(0, 255, 255),
+            Color::rgb(255, 255, 0),
+        ),
+        (BlendMode::Darken, RED, Color::BLACK),
+        (BlendMode::Lighten, Color::WHITE, Color::rgb(255, 255, 0)),
+        (BlendMode::Normal, RED, RED),
+    ];
+    for (mode, over_white, over_green) in cases {
+        // (The backdrop is what the list draws: the target's clear colour
+        // is not blended with.)
+        let mut dl = DisplayList::new();
+        dl.fill_rect(Rect::new(0.0, 0.0, 20.0, 10.0), Color::WHITE);
+        dl.fill_rect(Rect::new(10.0, 0.0, 20.0, 10.0), GREEN);
+        dl.push_blend(mode);
+        dl.fill_rect(Rect::new(0.0, 0.0, 20.0, 10.0), RED);
+        dl.pop();
+        let img = render(&dl, 20, 10);
+        assert_px(&img, 5, 5, over_white);
+        assert_px(&img, 15, 5, over_green);
+        let layers = rustomium_gfx::scene_stats(&dl, 1.0, (20, 10)).layers;
+        assert_eq!(layers, u32::from(mode != BlendMode::Normal), "{mode:?}");
+    }
+    // A non-separable mode: the hue of green with the backdrop's
+    // saturation and luminosity (red's) is a green of red's luminosity.
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), RED);
+    dl.push_blend(BlendMode::Hue);
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), GREEN);
+    dl.pop();
+    let px = render(&dl, 10, 10).pixel(5, 5);
+    assert!(px[1] > px[0] && px[1] > px[2], "{px:?}");
+    // A clip isolates the blend groups in it, even one covering the view:
+    // white below the clip is not blended with.
+    for clip in [
+        Rect::new(0.0, 0.0, 10.0, 10.0),
+        Rect::new(-50.0, -50.0, 50.0, 50.0),
+    ] {
+        let mut dl = DisplayList::new();
+        dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        dl.push_clip(Shape::Rect(clip));
+        dl.push_transform(Affine::translate(1.0, 0.0));
+        dl.push_blend(BlendMode::Difference);
+        dl.fill_rect(Rect::new(-1.0, 0.0, 9.0, 10.0), Color::rgb(255, 255, 0));
+        dl.pop();
+        dl.pop();
+        dl.pop();
+        assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(255, 255, 0));
     }
 }
 

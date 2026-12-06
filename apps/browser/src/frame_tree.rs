@@ -246,8 +246,10 @@ impl Composer<'_> {
                     }
                 }
                 DisplayItem::PushOpacity(_)
+                | DisplayItem::PushBlend(_)
                 | DisplayItem::PushScrollOffset(_)
-                | DisplayItem::PushSticky(_) => stack.push((transform, clip)),
+                | DisplayItem::PushSticky(_)
+                | DisplayItem::PushFixed(_) => stack.push((transform, clip)),
                 DisplayItem::Pop => {
                     if let Some((t, c)) = stack.pop() {
                         transform = t;
