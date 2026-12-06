@@ -479,6 +479,14 @@ impl Vm {
         self.frames.len() as i64
     }
 
+    /// Sets the top frame's pc (compiled code that materialized inlined
+    /// frames leaves with `EXIT_FRAMES` instead of a pc of its own frame).
+    pub fn jit_set_top_pc(&mut self, pc: usize) {
+        if let Some(f) = self.frames.last_mut() {
+            f.pc = pc;
+        }
+    }
+
     /// Pops the `levels` frames [`Vm::jit_push_inlined`] pushed for an
     /// instruction of inlined code the VM ran (`rt::h_exec_inlined`), with
     /// the values they left on the value stack; the accumulator (the

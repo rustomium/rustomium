@@ -199,3 +199,22 @@ fn math_builtins_in_inlined_callees() {
     );
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
 }
+
+#[test]
+fn deopt_two_levels_down_in_code_entered_from_the_vm() {
+    // `area` is entered from the VM (`Function.prototype.call`, a native
+    // call), so its exit code goes to the interpreter: an exit two inlined
+    // levels down must report the changed frame stack, not a pc (the pc
+    // names the frame below the innermost, which is not `area`'s).
+    let (r, inlined, _) = inl_default(
+        "function get(o, k) { return k ? o.a : o.b; } \
+         function w(o) { return get(o, true) + 1; } \
+         function area(o) { return w(o) * get(o, false); } \
+         function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += area.call(null, os[i % os.length]); return s; } \
+         var os = [{ a: 1, b: 2 }, { a: 3, b: 4 }]; var r = []; \
+         for (var k = 0; k < 200; k++) r.push(run(os, 6)); \
+         r.push(run([{ z: 0, a: 5, b: 1 }], 2)); r.push(run([{ b: 1 }], 2)); r.push(run([{ a: 's', b: 2 }], 2)); \
+         for (var k = 0; k < 30; k++) r.push(run(os, 6)); r.slice(198).join()",
+    );
+    assert!(inlined >= 2 || !crate::inline::stage_c(), "not nested ({inlined}): {r}");
+}

@@ -666,7 +666,17 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
             r = with_vm(ctx, Vm::jit_run_top_nested);
         }
         if r != i64::from(pc) + 1 {
-            return if r == 0 { EXIT_FRAMES } else { r };
+            if r >= 0 {
+                // A pc of the innermost inlined frame (the top frame), not
+                // of the function's own: the frame stack changed.
+                let at = (r & !RETURN_BIT) as usize;
+                with_vm(ctx, |vm| {
+                    vm.jit_set_top_pc(at);
+                    0
+                });
+                return EXIT_FRAMES;
+            }
+            return r;
         }
         with_vm(ctx, |vm| {
             vm.jit_pop_inlined(levels as usize);

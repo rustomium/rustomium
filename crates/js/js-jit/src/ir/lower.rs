@@ -1365,6 +1365,17 @@ impl Lower<'_, '_, '_> {
         let (site, depth) = self.materialize(s, reason, None);
         let inner = st.inlined.last().expect("an inlined state");
         let r = self.tx.call_finish(site, depth, inner.resume_pc());
+        let r = if st.inlined.len() > 1 {
+            // A pc names where the frame below the innermost continues (its
+            // pc is already that): not this function's frame, so the frame
+            // stack changed (`EXIT_FRAMES`) for whoever runs this function.
+            let b = &mut self.tx.b;
+            let pc = b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, r, 0);
+            let frames = b.ins().iconst(types::I64, oxide_js_vm::jit::EXIT_FRAMES);
+            b.ins().select(pc, frames, r)
+        } else {
+            r
+        };
         self.tx.b.ins().return_(&[r]);
     }
 
