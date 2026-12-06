@@ -343,10 +343,18 @@ impl<'p> PassState<'p> {
     /// The state of a pass over `tree`, which was updated
     /// ([`update_tree`]) from the tree `prev` was recorded with.
     pub(crate) fn new(prev: Option<&'p PreviousPass>, tree: &'p BoxTree) -> PassState<'p> {
+        // (Sized like the previous pass's: most of it is carried over, and
+        // growing the tables entry by entry was a visible part of small
+        // passes.)
+        let rec = prev.map_or_else(Recorded::default, |p| Recorded {
+            fc: HashMap::with_capacity(p.0.fc.len()),
+            block: HashMap::with_capacity(p.0.block.len()),
+            intrinsic: HashMap::with_capacity(p.0.intrinsic.len()),
+        });
         let mut s = PassState {
             prev: prev.map(|p| &p.0),
             tree,
-            rec: Recorded::default(),
+            rec,
             stats: IncrementalStats::default(),
         };
         s.stats.boxes = tree.len();
