@@ -1248,15 +1248,25 @@ fn lang_matches(lang: &str, range: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct AncestorFilter {
     counts: Vec<u8>,
+    /// The hashes added by each push, in order, and where each push's
+    /// start (pushes and pops nest): a pop takes them off without hashing
+    /// the element again.
+    pushed: Vec<u32>,
+    marks: Vec<u32>,
 }
 
 const FILTER_BITS: usize = 4096;
 
 /// Hashes a selector key (case-folded) for the [`AncestorFilter`].
 pub fn filter_hash(kind: u8, s: &str) -> u32 {
+    filter_hash_bytes(kind, s.as_bytes())
+}
+
+/// [`filter_hash`] of bytes.
+fn filter_hash_bytes(kind: u8, s: &[u8]) -> u32 {
     // FNV-1a over a kind byte and the ASCII-lowercased string.
     let mut h: u32 = 0x811c_9dc5;
-    for b in std::iter::once(kind).chain(s.bytes().map(|b| b.to_ascii_lowercase())) {
+    for b in std::iter::once(kind).chain(s.iter().map(|b| b.to_ascii_lowercase())) {
         h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
@@ -1274,6 +1284,8 @@ impl AncestorFilter {
     pub fn new() -> Self {
         AncestorFilter {
             counts: vec![0; FILTER_BITS],
+            pushed: Vec::new(),
+            marks: Vec::new(),
         }
     }
 
@@ -1292,8 +1304,13 @@ impl AncestorFilter {
         if e.class_word() != 0
             && let Some(class) = e.attribute_ns(None, "class")
         {
-            for c in class.split(is_ascii_ws).filter(|c| !c.is_empty()) {
-                out(filter_hash(b'.', c));
+            // (By bytes: the separators are ASCII.)
+            for c in class
+                .as_bytes()
+                .split(u8::is_ascii_whitespace)
+                .filter(|c| !c.is_empty())
+            {
+                out(filter_hash_bytes(b'.', c));
             }
         }
         // Attribute names: ancestor compounds such as UA's
@@ -1308,24 +1325,42 @@ impl AncestorFilter {
     pub fn push(&mut self, e: &ElementData) {
         rustomium_base::stats::count("filter.push");
         let counts = &mut self.counts;
+        let pushed = &mut self.pushed;
+        self.marks.push(pushed.len() as u32);
         Self::element_hashes(e, |h| {
+            pushed.push(h);
             for s in Self::slots(h) {
                 counts[s] = counts[s].saturating_add(1);
             }
         });
     }
 
-    /// Removes an element previously pushed.
+    /// Removes the element pushed last (`e`).
     pub fn pop(&mut self, e: &ElementData) {
         let counts = &mut self.counts;
-        Self::element_hashes(e, |h| {
+        let mut remove = |h: u32| {
             for s in Self::slots(h) {
                 // Saturated counters stay (never cause false negatives).
                 if counts[s] != u8::MAX {
                     counts[s] = counts[s].saturating_sub(1);
                 }
             }
-        });
+        };
+        match self.marks.pop() {
+            Some(m) => {
+                let from = m as usize;
+                #[cfg(debug_assertions)]
+                {
+                    let mut again = Vec::new();
+                    Self::element_hashes(e, |h| again.push(h));
+                    debug_assert_eq!(again, self.pushed[from..], "pops must undo the last push");
+                }
+                for h in self.pushed.drain(from..) {
+                    remove(h);
+                }
+            }
+            None => Self::element_hashes(e, remove),
+        }
     }
 
     /// The counters (for checks that pushes and pops balance).
