@@ -44,7 +44,7 @@ use crate::code::{
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
 
-const MAGIC: &[u8; 8] = b"OXJSIMG3";
+const MAGIC: &[u8; 8] = b"OXJSIMG4";
 
 /// A deterministic hash of a source text (FNV-style over 8-byte words;
 /// not the per-thread seeded [`crate::hash::FastHasher`]).
