@@ -64,31 +64,51 @@ const MIN_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// Shortest interval between frames while the HTML is still being parsed.
 const PARSE_FRAME_INTERVAL: Duration = Duration::from_millis(300);
 
+/// A rendering opportunity later than this after it was due starts a new
+/// frame grid (the page was idle, nothing was due): the grid of an old
+/// animation has no meaning for a new one.
+const GRID_REANCHOR_AFTER: Duration = Duration::from_millis(100);
+
+/// The first tick at or after `t` of the frame grid through `tick` (ticks
+/// one [`MIN_FRAME_INTERVAL`] apart).
+fn grid_tick_at_or_after(tick: Instant, t: Instant) -> Instant {
+    if t <= tick {
+        return tick;
+    }
+    let interval = MIN_FRAME_INTERVAL.as_nanos();
+    let skipped = (t - tick).as_nanos().div_ceil(interval);
+    // (Bounded: `t - tick` is at most a few frames in practice.)
+    let skipped = u32::try_from(skipped).unwrap_or(u32::MAX);
+    tick + MIN_FRAME_INTERVAL * skipped
+}
+
 /// When the rendering opportunity after one that was due at `due` and
-/// started at `now` is due: one frame interval after `due` if this one
-/// started within an interval of it (a late wake-up does not shift the
-/// cadence), else one interval after `now` (frames were skipped).
+/// started at `now` is due: the next tick after `now` of the 60 Hz grid
+/// through `due`, like vsync. A late wake-up or a long task does not
+/// shift the grid (skipped ticks are skipped); an opportunity that comes
+/// long after it was due (the page was idle) starts a new grid at `now`.
 fn frame_cadence(due: Instant, now: Instant) -> Instant {
     let late = now.saturating_duration_since(due);
-    if late < MIN_FRAME_INTERVAL {
-        due + MIN_FRAME_INTERVAL
-    } else {
-        now + MIN_FRAME_INTERVAL
+    if late >= GRID_REANCHOR_AFTER {
+        return now + MIN_FRAME_INTERVAL;
     }
+    grid_tick_at_or_after(due + MIN_FRAME_INTERVAL, now + Duration::from_nanos(1))
 }
 
 /// When the next frame is due after one that rendered in `cost` and
 /// ended at `end`, `cadence` being the next opportunity
 /// ([`frame_cadence`]). While the HTML is parsed, frames are rare (the
-/// parser and scripts come first). After that, a frame cheaper than an
-/// interval keeps the cadence; an expensive one leaves at least its own
-/// cost to tasks and input before the next one (the renderer spends at
-/// most about half its time rendering).
+/// parser and scripts come first). After that, frames follow the grid as
+/// in Chrome: a frame that fits its interval keeps the cadence, one that
+/// overruns is followed by the first grid tick at or after its end
+/// (ticks are skipped, the phase is kept). Tasks and input run between
+/// frames (the loop drains its queue before rendering), so a frame's cost
+/// alone does not push the next one off the grid.
 fn next_frame_after(cadence: Instant, end: Instant, cost: Duration, parse_done: bool) -> Instant {
     if !parse_done {
         return end + PARSE_FRAME_INTERVAL.max(cost * 2);
     }
-    cadence.max(end + cost)
+    grid_tick_at_or_after(cadence, end)
 }
 /// How often a loaded document is checked for having settled.
 const SETTLE_POLL: Duration = Duration::from_millis(50);
@@ -2479,10 +2499,11 @@ impl Renderer {
         if self.hidden || doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
             return;
         }
-        // The frame cadence: the next opportunity is one interval after
-        // this one was due (not after it ended, and not after a late
-        // wake-up), so rendering and `requestAnimationFrame` callbacks run
-        // at 60 Hz as long as a frame takes less than an interval.
+        // The frame cadence: the next opportunity is the next tick of the
+        // 60 Hz grid this one was due on (not after it ended, and not after
+        // a late wake-up), so rendering and `requestAnimationFrame`
+        // callbacks run at 60 Hz as long as a frame takes less than an
+        // interval, and on every other tick (or fewer) when it takes more.
         let cadence = frame_cadence(doc.next_render_at, now);
         if doc.first_paint_done && doc.dirty {
             let generation = doc.loads;
@@ -2682,32 +2703,88 @@ impl Renderer {
 mod frame_schedule_tests {
     use super::*;
 
+    const I: Duration = MIN_FRAME_INTERVAL;
+
     #[test]
     fn cadence_counts_from_when_the_frame_was_due() {
         let due = Instant::now();
         // A wake-up 3 ms late keeps the 60 Hz grid.
         let now = due + Duration::from_millis(3);
-        assert_eq!(frame_cadence(due, now), due + MIN_FRAME_INTERVAL);
-        // More than an interval late: frames were skipped, restart the grid.
+        assert_eq!(frame_cadence(due, now), due + I);
+        // Woken exactly on time: the next tick, not this one.
+        assert_eq!(frame_cadence(due, due), due + I);
+        // More than an interval late (a long task): ticks were skipped, the
+        // grid is kept.
         let now = due + Duration::from_millis(40);
-        assert_eq!(frame_cadence(due, now), now + MIN_FRAME_INTERVAL);
+        assert_eq!(frame_cadence(due, now), due + I * 3);
+        // Late by exactly two intervals: the tick after.
+        assert_eq!(frame_cadence(due, due + I * 2), due + I * 3);
+        // Long after it was due (an idle page): a new grid.
+        let now = due + Duration::from_secs(2);
+        assert_eq!(frame_cadence(due, now), now + I);
     }
 
     #[test]
-    fn cheap_frames_keep_the_cadence_expensive_ones_back_off() {
+    fn a_frame_that_fits_keeps_the_cadence() {
         let start = Instant::now();
-        let cadence = start + MIN_FRAME_INTERVAL;
+        let cadence = start + I;
         // rAF callbacks and a 4 ms render: the next frame is 16.7 ms after
-        // the start of this one, not 16 ms after its end.
+        // the start of this one, not after its end.
         let end = start + Duration::from_millis(9);
         let next = next_frame_after(cadence, end, Duration::from_millis(4), true);
         assert_eq!(next, cadence);
-        // A 12 ms render leaves 12 ms to tasks.
+        // A 12 ms render ending 14 ms in still fits: no back-off by its cost.
         let end = start + Duration::from_millis(14);
         let next = next_frame_after(cadence, end, Duration::from_millis(12), true);
-        assert_eq!(next, end + Duration::from_millis(12));
+        assert_eq!(next, cadence);
+        // Ending exactly on the tick: that tick.
+        let next = next_frame_after(cadence, cadence, Duration::from_millis(16), true);
+        assert_eq!(next, cadence);
         // While parsing, frames are rare.
         let next = next_frame_after(cadence, end, Duration::from_millis(1), false);
         assert_eq!(next, end + PARSE_FRAME_INTERVAL);
+    }
+
+    #[test]
+    fn an_overrun_lands_on_the_next_tick() {
+        let start = Instant::now();
+        let cadence = start + I;
+        // A frame of 1.5 intervals ends between the first and second ticks:
+        // the next frame is on the second tick, not at end + cost.
+        let cost = I * 3 / 2;
+        let end = start + cost;
+        let next = next_frame_after(cadence, end, cost, true);
+        assert_eq!(next, start + I * 2);
+        assert!(next < end + cost);
+    }
+
+    #[test]
+    fn the_grid_phase_is_kept_across_overruns() {
+        let origin = Instant::now();
+        let mut due = origin;
+        // Frames costing 0.5, 1.5, 2.2, 0.3 and 3.9 intervals, each starting
+        // when due: every frame starts on a tick of the original grid.
+        for frac in [0.5, 1.5, 2.2, 0.3, 3.9] {
+            let cadence = frame_cadence(due, due);
+            let cost = I.mul_f64(frac);
+            let next = next_frame_after(cadence, due + cost, cost, true);
+            let since = (next - origin).as_nanos();
+            assert_eq!(since % I.as_nanos(), 0, "off the grid after {frac}");
+            assert!(next >= due + cost);
+            assert!(next - (due + cost) < I);
+            due = next;
+        }
+        // 1 + 2 + 3 + 1 + 4 intervals.
+        assert_eq!(due, origin + I * 11);
+        // A frame woken 5 ms late is back on the grid after it.
+        let now = due + Duration::from_millis(5);
+        let cadence = frame_cadence(due, now);
+        let next = next_frame_after(
+            cadence,
+            now + Duration::from_millis(3),
+            Duration::from_millis(3),
+            true,
+        );
+        assert_eq!(next, origin + I * 12);
     }
 }
