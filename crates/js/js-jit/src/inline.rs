@@ -283,10 +283,10 @@ pub(crate) fn binary_native(s: &Source, pc: usize, op: BinOp, leaf: bool) -> boo
     numeric_op(op) && (leaf || !saw_non_number(s, pc))
 }
 
-/// Stage (c) inlining (`OXJS_IR_INLINE`, design-jsir.md §5.3): callees
-/// that call, allocate and throw, nested inlining, per-callee deopt
-/// memory; on with `OXJS_IR_INLINE=1`. Off (the default, design-jsir.md
-/// §14.23 says why): the leaf inlining of stages (a) and (b) (callees of
+/// Stage (c) inlining (`OXJS_IR_INLINE`, design-jsir.md §5.3, §14.24):
+/// callees that call, allocate and throw, nested inlining, `new` of known
+/// constructors, per-callee deopt memory; the default. Off with
+/// `OXJS_IR_INLINE=0`: the leaf inlining of stages (a) and (b) (callees of
 /// at most [`LEAF_MAX_INSNS`] instructions with value operations only, one
 /// level; a deopt in inlined code turns inlining off for the function).
 /// `OXJS_OPT_INLINE=0` turns all inlining off. Read on the JavaScript
@@ -296,7 +296,7 @@ pub(crate) fn stage_c() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE").is_ok_and(|v| !matches!(v.trim(), "" | "0")))
+    *ON.get_or_init(|| std::env::var("OXJS_IR_INLINE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The callee size limit of leaf inlining ([`stage_c`] off).

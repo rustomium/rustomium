@@ -19,9 +19,10 @@
 //! * `OXJS_IR_PASSES=<list>`: only these passes after building
 //!   ([`passes`]);
 //! * `OXJS_IR_OSR=all`: every loop header an entry ([`all_osr_entries`]);
-//! * `OXJS_IR_INLINE=1`: stage (c) inlining (`crate::inline`; with
-//!   `OXJS_IR_INLINE_DEPTH`, `OXJS_IR_INLINE_MAX`, `OXJS_IR_INLINE_GENERIC`,
-//!   `OXJS_IR_INLINE_COLD`, `OXJS_IR_INLINE_DEOPTS`), `OXJS_IR_MAX_INSTS`
+//! * `OXJS_IR_INLINE=0`: leaf inlining instead of stage (c) inlining (the
+//!   default, `crate::inline`; with `OXJS_IR_INLINE_DEPTH`,
+//!   `OXJS_IR_INLINE_MAX`, `OXJS_IR_INLINE_GENERIC`, `OXJS_IR_INLINE_COLD`,
+//!   `OXJS_IR_INLINE_DEOPTS`, `OXJS_IR_INLINE_OPS`), `OXJS_IR_MAX_INSTS`
 //!   ([`max_ir_insts`]);
 //! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`: see
 //!   [`tagged_phis`], [`phi_reps`], [`home_elision`];

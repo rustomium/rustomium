@@ -2,7 +2,7 @@
 //! allocate and throw, nested inlining, frames materialized on deopts and
 //! exceptions. Each script runs in the interpreter and with the optimizing
 //! tier at three thresholds (`super::check_inline`); results must agree.
-//! Stage (c) is on for these tests (it is off by default) unless
+//! Stage (c) is on for these tests (as by default) unless
 //! `OXJS_IR_INLINE=0` asks for leaf inlining.
 
 use super::{check_inline, eval, new_vm, opt_vm};
