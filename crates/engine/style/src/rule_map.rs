@@ -127,7 +127,7 @@ fn bucket_key(compound: &[Component], quirks: bool) -> Option<(u8, u64)> {
     for c in compound {
         match c {
             Component::Id(id) => consider((BY_ID, key_hash(id, quirks))),
-            Component::Class(c) => consider((BY_CLASS, key_hash(c, quirks))),
+            Component::Class(c, _) => consider((BY_CLASS, key_hash(c, quirks))),
             Component::Attribute(a) => consider((BY_ATTR, key_hash(&a.lower_name, true))),
             Component::LocalName { lower, .. } => consider((BY_TAG, key_hash(lower, false))),
             Component::Root => consider((BY_ROOT, 0)),
@@ -160,7 +160,7 @@ pub(crate) fn needs_revalidation(selector: &Selector) -> bool {
         Component::LocalName { .. }
         | Component::Namespace(_)
         | Component::Id(_)
-        | Component::Class(_)
+        | Component::Class(_, _)
         | Component::Never
         | Component::Always => true,
         Component::Is(list) | Component::Where(list) | Component::Not(list) => {

@@ -876,7 +876,7 @@ impl InvalidationMap {
         subject: Option<&[Feature]>,
     ) {
         match c {
-            Component::Class(s) => self.feature(b'.', s, rel, subject),
+            Component::Class(s, _) => self.feature(b'.', s, rel, subject),
             Component::Id(s) => self.feature(b'#', s, rel, subject),
             Component::Attribute(a) => {
                 self.attr_selector(a);
@@ -949,7 +949,7 @@ impl InvalidationMap {
                         let right = s.rightmost_compound();
                         for c in right {
                             match c {
-                                Component::Class(x) => features.push((b'.', x.clone())),
+                                Component::Class(x, _) => features.push((b'.', x.clone())),
                                 Component::Id(x) => features.push((b'#', x.clone())),
                                 Component::Attribute(a) => {
                                     self.attr_selector(a);
@@ -1280,7 +1280,7 @@ pub(crate) fn read_features(components: &[Component], keys: &mut Vec<u64>) -> bo
             | Component::Heading(_)
             | Component::Host(None) => {}
             Component::Id(s) => keys.push(key(b'#', s)),
-            Component::Class(s) => keys.push(key(b'.', s)),
+            Component::Class(s, _) => keys.push(key(b'.', s)),
             Component::Attribute(a) => keys.push(key(b'@', &a.lower_name)),
             Component::AnyLink | Component::Link | Component::Visited => {
                 keys.push(key(b'@', "href"));
@@ -1364,7 +1364,7 @@ impl InvalidationMap {
     fn collect_features(&mut self, components: &[Component], out: &mut Vec<(u8, Box<str>)>) {
         for c in components {
             match c {
-                Component::Class(s) => out.push((b'.', s.clone())),
+                Component::Class(s, _) => out.push((b'.', s.clone())),
                 Component::Id(s) => out.push((b'#', s.clone())),
                 Component::Attribute(a) => {
                     self.attr_selector(a);
@@ -1450,7 +1450,7 @@ fn subject_features(compound: &[Component]) -> Option<Vec<Feature>> {
     for c in compound {
         let f = match c {
             Component::Id(s) => (0, Feature::Id(l(s))),
-            Component::Class(s) => (1, Feature::Class(l(s))),
+            Component::Class(s, _) => (1, Feature::Class(l(s))),
             Component::Attribute(a) => (2, Feature::Attr(l(&a.lower_name))),
             Component::LocalName { lower, .. } => (3, Feature::Tag(lower.clone())),
             _ => continue,

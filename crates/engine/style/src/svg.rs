@@ -1603,6 +1603,7 @@ mod tests {
                     attributes: Vec::new(),
                     template_contents: None,
                     attr_nodes: Vec::new(),
+                    class_bits: Default::default(),
                 },
                 true,
                 false

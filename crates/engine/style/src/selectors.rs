@@ -182,8 +182,10 @@ pub enum Component {
     Namespace(Option<Namespace>),
     /// `#id`
     Id(Box<str>),
-    /// `.class`
-    Class(Box<str>),
+    /// `.class`, with the bits the class sets in an element's class word
+    /// (`rustomium_dom::class_token_bits`): an element whose word lacks
+    /// one cannot match.
+    Class(Box<str>, u64),
     /// `[attr…]`
     Attribute(Box<AttrSelector>),
     /// `:root`
@@ -365,7 +367,7 @@ fn describe_simple(c: &Component, out: &mut String) {
         Component::Id(id) => {
             let _ = write!(out, "#{id}");
         }
-        Component::Class(class) => {
+        Component::Class(class, _) => {
             let _ = write!(out, ".{class}");
         }
         Component::Attribute(a) => {
@@ -706,7 +708,10 @@ impl Parser<'_> {
                     toks.bump();
                     match toks.bump()? {
                         ComponentValue::Token(Token::Ident(name), _) => {
-                            out.push(Component::Class(name.clone()));
+                            out.push(Component::Class(
+                                name.clone(),
+                                rustomium_dom::class_token_bits(name.as_bytes()),
+                            ));
                         }
                         _ => return None,
                     }

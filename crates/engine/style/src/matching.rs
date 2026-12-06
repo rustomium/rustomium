@@ -295,8 +295,13 @@ fn id_matches(e: &ElementData, id: &str, quirks: bool) -> bool {
         .is_some_and(|v| eq_case(v, id, quirks))
 }
 
-fn class_matches(e: &ElementData, class: &str, quirks: bool) -> bool {
+fn class_matches(e: &ElementData, class: &str, bits: u64, quirks: bool) -> bool {
     rustomium_base::stats::count("match.class");
+    // (The class word rejects nearly every element a query walks.)
+    if e.class_word() & bits != bits {
+        return false;
+    }
+    rustomium_base::stats::count("match.class.scanned");
     let hit = e
         .attribute_ns(None, "class")
         .is_some_and(|v| class_list_contains(v.as_bytes(), class.as_bytes(), quirks));
@@ -482,7 +487,7 @@ impl<'a> MatchingContext<'a> {
                 Component::LocalName { name, lower } => local_name_matches(e, name, lower),
                 Component::Namespace(ns) => e.namespace == *ns,
                 Component::Id(id) => id_matches(e, id, self.quirks),
-                Component::Class(class) => class_matches(e, class, self.quirks),
+                Component::Class(class, bits) => class_matches(e, class, *bits, self.quirks),
                 Component::Attribute(a) => attribute_matches(a, e),
                 _ => true,
             };
@@ -588,7 +593,7 @@ impl<'a> MatchingContext<'a> {
             Component::LocalName { name, lower } => local_name_matches(e, name, lower),
             Component::Namespace(ns) => e.namespace == *ns,
             Component::Id(id) => id_matches(e, id, self.quirks),
-            Component::Class(class) => class_matches(e, class, self.quirks),
+            Component::Class(class, bits) => class_matches(e, class, *bits, self.quirks),
             Component::Attribute(a) => self.matches_attribute(a, e),
             Component::Root => self
                 .dom
@@ -1284,7 +1289,9 @@ impl AncestorFilter {
         if let Some(id) = e.attribute_ns(None, "id") {
             out(filter_hash(b'#', id));
         }
-        if let Some(class) = e.attribute_ns(None, "class") {
+        if e.class_word() != 0
+            && let Some(class) = e.attribute_ns(None, "class")
+        {
             for c in class.split(is_ascii_ws).filter(|c| !c.is_empty()) {
                 out(filter_hash(b'.', c));
             }
@@ -1357,7 +1364,7 @@ pub fn ancestor_hashes(selector: &Selector) -> Vec<u32> {
             _ if !in_ancestor || skip_compound => {}
             Component::LocalName { lower, .. } => out.push(filter_hash(b't', lower)),
             Component::Id(id) => out.push(filter_hash(b'#', id)),
-            Component::Class(class) => out.push(filter_hash(b'.', class)),
+            Component::Class(class, _) => out.push(filter_hash(b'.', class)),
             // Any namespace: the name alone (the hash ignores ASCII case,
             // so HTML and other elements agree).
             Component::Attribute(a) => out.push(filter_hash(b'[', &a.lower_name)),

@@ -260,6 +260,55 @@ impl Attribute {
     }
 }
 
+/// The two bits a class token sets in an element's class word (see
+/// [`ElementData::class_word`]): from a hash of the token's bytes, ASCII
+/// case-folded so that one word serves quirks mode too.
+pub fn class_token_bits(token: &[u8]) -> u64 {
+    // FNV-1a.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in token {
+        h ^= u64::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (1 << (h & 63)) | (1 << ((h >> 6) & 63))
+}
+
+/// A cache of an element's class word (see [`ElementData::class_word`]),
+/// `u64::MAX` when unknown (every bit set: a word that rejects nothing).
+/// Reset by every accessor that hands out the element's data mutably, and
+/// computed again from the `class` attribute when next read. Not part of
+/// the element's value: equal elements compare equal whatever it holds.
+#[derive(Debug)]
+pub struct ClassWord(AtomicU64);
+
+impl ClassWord {
+    const UNKNOWN: u64 = u64::MAX;
+
+    fn reset(&mut self) {
+        *self.0.get_mut() = Self::UNKNOWN;
+    }
+}
+
+impl Default for ClassWord {
+    fn default() -> Self {
+        ClassWord(AtomicU64::new(Self::UNKNOWN))
+    }
+}
+
+impl Clone for ClassWord {
+    fn clone(&self) -> Self {
+        ClassWord(AtomicU64::new(self.0.load(Relaxed)))
+    }
+}
+
+impl PartialEq for ClassWord {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ClassWord {}
+
 /// Element-specific data.
 ///
 /// <https://dom.spec.whatwg.org/#concept-element>
@@ -281,9 +330,41 @@ pub struct ElementData {
     /// bindings), kept so that the same attribute always yields the same
     /// Attr node. The attribute list stays authoritative for values.
     pub attr_nodes: Vec<NodeId>,
+    /// Its class word, cached (see [`ElementData::class_word`]).
+    pub class_bits: ClassWord,
 }
 
 impl ElementData {
+    /// A 64-bit Bloom word of the element's class tokens (two bits per
+    /// token, [`class_token_bits`]; 0 without a `class` attribute or
+    /// tokens): a class selector whose bits are not all in it cannot
+    /// match, without reading the attribute. Kept in [`ClassWord`] until
+    /// the element's data is next borrowed mutably.
+    pub fn class_word(&self) -> u64 {
+        let w = self.class_bits.0.load(Relaxed);
+        if w != ClassWord::UNKNOWN {
+            debug_assert_eq!(
+                w,
+                self.compute_class_word(),
+                "stale class word: the `class` attribute was changed without resetting it"
+            );
+            return w;
+        }
+        let w = self.compute_class_word();
+        self.class_bits.0.store(w, Relaxed);
+        w
+    }
+
+    fn compute_class_word(&self) -> u64 {
+        let Some(v) = self.attribute_ns(None, "class") else {
+            return 0;
+        };
+        v.as_bytes()
+            .split(u8::is_ascii_whitespace)
+            .filter(|t| !t.is_empty())
+            .fold(0, |w, t| w | class_token_bits(t))
+    }
+
     /// True if the element is in the HTML namespace with local name `name`.
     pub fn is_html(&self, name: &str) -> bool {
         self.namespace == Some(Namespace::Html) && *self.local_name == *name
@@ -983,6 +1064,7 @@ impl Dom {
                 attributes,
                 template_contents: None,
                 attr_nodes: Vec::new(),
+                class_bits: ClassWord::default(),
             }),
         );
         if is_template {
@@ -1120,7 +1202,11 @@ impl Dom {
 
     /// The node's data, mutably. Changing the variant is not supported.
     pub fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.node_mut(id).data
+        let data = &mut self.node_mut(id).data;
+        if let NodeData::Element(e) = data {
+            e.class_bits.reset();
+        }
+        data
     }
 
     /// The node type.
@@ -1404,7 +1490,10 @@ impl Dom {
     /// Element data, mutably.
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match &mut self.node_mut(id).data {
-            NodeData::Element(e) => Some(e),
+            NodeData::Element(e) => {
+                e.class_bits.reset();
+                Some(e)
+            }
             _ => None,
         }
     }
@@ -1507,7 +1596,10 @@ impl Dom {
             self.style_changes.push(version);
         }
         match &mut self.node_mut_quiet(id).data {
-            NodeData::Element(e) => Some(e),
+            NodeData::Element(e) => {
+                e.class_bits.reset();
+                Some(e)
+            }
             _ => None,
         }
     }

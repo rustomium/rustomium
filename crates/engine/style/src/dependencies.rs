@@ -74,7 +74,7 @@ impl Key {
         for c in compound {
             let k = match c {
                 Component::Id(s) => Key::Id(s.to_ascii_lowercase().into()),
-                Component::Class(s) => Key::Class(s.to_ascii_lowercase().into()),
+                Component::Class(s, _) => Key::Class(s.to_ascii_lowercase().into()),
                 Component::LocalName { lower, .. } => Key::Tag(lower.clone()),
                 _ => continue,
             };

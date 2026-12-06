@@ -951,7 +951,7 @@ fn has_tree_reads(components: &[Component], out: &mut Vec<u64>) -> bool {
                     for c in subject {
                         let (rank, k) = match c {
                             Component::Id(id) => (0, fk(b'#', id)),
-                            Component::Class(c) => (1, fk(b'.', c)),
+                            Component::Class(c, _) => (1, fk(b'.', c)),
                             Component::Attribute(a) => (2, fk(b'@', &a.lower_name)),
                             Component::LocalName { lower, .. } => (3, fk(b't', lower)),
                             _ => continue,
@@ -978,7 +978,7 @@ fn relative_reach(r: &RelativeSelector) -> Option<usize> {
             Component::LocalName { .. }
             | Component::Namespace(_)
             | Component::Id(_)
-            | Component::Class(_)
+            | Component::Class(_, _)
             | Component::Attribute(_)
             | Component::RelativeAnchor => {}
             _ => return None,
@@ -1157,7 +1157,7 @@ impl HasSubjects {
             _ => None,
         });
         let class = compound.iter().find_map(|c| match c {
-            Component::Class(c) => Some(c),
+            Component::Class(c, _) => Some(c),
             _ => None,
         });
         let tag = compound.iter().find_map(|c| match c {
@@ -1454,7 +1454,7 @@ impl SelectorFeatures {
                     let keyed = compound.iter().any(|c| {
                         matches!(
                             c,
-                            Component::Id(_) | Component::Class(_) | Component::LocalName { .. }
+                            Component::Id(_) | Component::Class(_, _) | Component::LocalName { .. }
                         )
                     });
                     let referenced = in_ref || i > 0;

@@ -1061,3 +1061,28 @@ fn document_versions_count_the_changes_of_one_document() {
         assert!(seen.insert(versions(&dom)));
     }
 }
+
+#[test]
+fn class_words_follow_the_class_attribute() {
+    use crate::class_token_bits as bits;
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let e = dom.create_element(document, Some(Namespace::Html), None, "div", Vec::new());
+    let word = |dom: &Dom| dom.element(e).expect("element").class_word();
+    assert_eq!(word(&dom), 0);
+    dom.set_attribute(e, "class", " a\tB ");
+    assert_eq!(word(&dom), bits(b"a") | bits(b"b"));
+    // (Case-folded: one word for quirks mode too.)
+    assert_eq!(bits(b"B"), bits(b"b"));
+    dom.element_mut(e).expect("element").attributes[0].value = "c".into();
+    assert_eq!(word(&dom), bits(b"c"));
+    if let crate::NodeData::Element(el) = dom.data_mut(e) {
+        el.attributes.clear();
+    }
+    assert_eq!(word(&dom), 0);
+    dom.set_attribute(e, "class", "d");
+    let copy = dom.element(e).expect("element").clone();
+    assert_eq!(copy.class_word(), bits(b"d"));
+    dom.remove_attribute(e, "class");
+    assert_eq!(word(&dom), 0);
+}
