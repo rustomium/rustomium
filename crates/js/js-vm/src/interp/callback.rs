@@ -287,6 +287,15 @@ impl Vm {
                         if let Some(f) = self.frames.last_mut() {
                             f.pc = (pc & !RETURN_BIT) as usize;
                         }
+                        if self.frames.len() != entry + 1 {
+                            // See `jit_frame_entry`: a pc exit must leave the
+                            // frame stack as it was entered.
+                            debug_assert!(
+                                false,
+                                "compiled callback exited with pc {pc} but the frame stack changed"
+                            );
+                            self.note_bad_jit_exit();
+                        }
                         self.interpret(entry, None, roots_mark)
                     }
                     _ => Err(self.type_error("internal error: bad JIT exit")),

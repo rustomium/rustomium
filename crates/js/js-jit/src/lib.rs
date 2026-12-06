@@ -1755,6 +1755,13 @@ impl Inner {
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");
+            if stats_enabled() {
+                let mut kinds = Vec::new();
+                ic.generic_kinds(&mut kinds);
+                for k in kinds {
+                    why.add(k);
+                }
+            }
             *budget += ic.size();
             return None;
         }

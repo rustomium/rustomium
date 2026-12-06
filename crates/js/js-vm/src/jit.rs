@@ -997,6 +997,18 @@ impl Vm {
         }
     }
 
+    /// Compiled code exited with a pc although its frame stack changed (a
+    /// backend bug; release builds continue with the top frame): reported
+    /// once on stderr.
+    pub(crate) fn note_bad_jit_exit(&self) {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "oxide-js: compiled code exited with a pc after its frame stack changed (continuing with the top frame)"
+            );
+        }
+    }
+
     /// Called by the interpreter when it starts (or resumes) running the
     /// top frame at `pc`: runs compiled code if there is (or now is) some.
     #[inline(never)]
@@ -1009,6 +1021,7 @@ impl Vm {
         let (backend, f) = self.jit_function(code, pc == 0)?;
         let saved = std::mem::replace(&mut self.jit_roots_mark, roots_mark);
         let saved_id = std::mem::replace(&mut self.jit_running, backend.id());
+        let depth = self.frames.len();
         let r = backend.enter(self, f, pc as u32);
         self.jit_roots_mark = saved;
         self.jit_running = saved_id;
@@ -1023,6 +1036,20 @@ impl Vm {
                 let pc = (pc & !RETURN_BIT) as usize;
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = pc;
+                }
+                if self.frames.len() != depth {
+                    // A pc names a place in the entered frame only: compiled
+                    // code whose frame stack changed must exit with
+                    // `EXIT_FRAMES` (design-jsir.md §14.24: the interpreter
+                    // would run the entered function's instructions at a pc
+                    // of another frame). The top frame continues.
+                    debug_assert!(
+                        false,
+                        "compiled code exited with pc {pc} but the frame stack changed ({depth} -> {})",
+                        self.frames.len()
+                    );
+                    self.note_bad_jit_exit();
+                    return Some(Resume::Frames);
                 }
                 Resume::At(pc)
             }

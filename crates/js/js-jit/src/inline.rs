@@ -118,6 +118,54 @@ impl InlineCall {
             .count();
         own + self.nested.iter().map(|n| n.2.generic()).sum::<usize>()
     }
+
+    /// The instruction kinds [`InlineCall::generic`] counts in this tree,
+    /// each once (statistics: what keeps trees from being inlined).
+    pub(crate) fn generic_kinds(&self, out: &mut Vec<&'static str>) {
+        for p in 0..self.src.insns.len() {
+            if cold(&self.src, p) {
+                continue;
+            }
+            let insn = &self.src.insns[p];
+            let k = if matches!(insn, Insn::Call { .. }) {
+                if self.nested_at(p).is_some() || self.math_at(p).is_some() {
+                    continue;
+                }
+                "vm Call"
+            } else if matches!(rule(&self.src, p, self.soft, self.leaf), Rule::Generic) {
+                vm_kind(insn)
+            } else {
+                continue;
+            };
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        for n in &self.nested {
+            n.2.generic_kinds(out);
+        }
+    }
+}
+
+/// `"vm <variant>"` for an instruction run by the VM in inlined code
+/// (statistics), with the operator for unary and binary operators.
+pub(crate) fn vm_kind(insn: &Insn) -> &'static str {
+    thread_local! {
+        static NAMES: std::cell::RefCell<std::collections::HashMap<String, &'static str>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let d = format!("{insn:?}");
+    let variant: String = d.chars().take_while(char::is_ascii_alphanumeric).collect();
+    let key = match insn {
+        Insn::Binary { op, .. } | Insn::BinaryReg { op, .. } | Insn::BinaryInt { op, .. } => {
+            format!("vm {variant} {op:?}")
+        }
+        Insn::Unary(op) => format!("vm Unary {op:?}"),
+        Insn::GetNamed { .. } | Insn::SetNamed { .. } => format!("vm {variant} (site not monomorphic data)"),
+        _ => format!("vm {variant}"),
+    };
+    // Bounded: one name per instruction variant and operator.
+    NAMES.with(|n| *n.borrow_mut().entry(key.clone()).or_insert_with(|| Box::leak(key.into_boxed_str())))
 }
 
 impl std::fmt::Debug for InlineCall {

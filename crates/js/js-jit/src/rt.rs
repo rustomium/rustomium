@@ -658,6 +658,9 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
     // SAFETY: only called by JSIR code, with its context block, right after
     // it pushed `levels` inlined frames (the top one runs `pc`).
     unsafe {
+        // SAFETY: the context block is live and no reference into it or to
+        // the VM is held while this short borrow exists.
+        let depth = (*(*ctx).vm).jit_depth();
         let mut r = vm_call(ctx, pc, |vm| vm.jit_exec(pc));
         if r == EXIT_FRAMES {
             // A frame pushed by the instruction that its caller would leave
@@ -679,6 +682,12 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
             return r;
         }
         with_vm(ctx, |vm| {
+            // A completed instruction leaves the frames as they were pushed
+            // (design-jsir.md §14.24); popping others would lose a frame.
+            debug_assert_eq!(vm.jit_depth(), depth, "inlined instruction at pc {pc} changed the frame stack");
+            if vm.jit_depth() != depth {
+                return EXIT_FRAMES;
+            }
             vm.jit_pop_inlined(levels as usize);
             0
         })
