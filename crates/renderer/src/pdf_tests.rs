@@ -457,6 +457,10 @@ const SHADING_PAGE: &str = "q 50 450 300 300 re W n /Sh1 sh Q \
     q 0 0 0 RG 3 w [12 6] 0 d 50 80 m 560 80 l S Q \
     BT /F1 30 Tf 60 400 Td (Vector text) Tj ET";
 
+/// A red page clipped to a ring: two nested rectangles, even-odd.
+const EVEN_ODD_CLIP_PAGE: &str =
+    "q 100 400 300 300 re 150 450 200 200 re W* n 1 0 0 rg 0 0 612 792 re f Q";
+
 /// The page as vectors drawn by our CPU renderer next to hayro's raster.
 fn vector_vs_raster(pdf: Vec<u8>, scale: f32) -> (RgbaImage, RgbaImage) {
     let file = PdfFile::open(pdf).unwrap();
@@ -483,6 +487,7 @@ fn vector_pages_match_the_raster() {
             pdf_with_resources(SHADING_PAGE, SHADING_RESOURCES),
         ),
         ("soft mask", soft_mask_pdf()),
+        ("even-odd clip", pdf_with_pages(&[EVEN_ODD_CLIP_PAGE], "")),
     ] {
         for scale in [1.0, 2.0] {
             let (raster, vector) = vector_vs_raster(pdf.clone(), scale);
@@ -497,6 +502,24 @@ fn vector_pages_match_the_raster() {
             );
         }
     }
+}
+
+/// Even-odd clips of several subpaths are recorded with their rule.
+#[test]
+fn even_odd_clips_are_recorded() {
+    let file = PdfFile::open(pdf_with_pages(&[EVEN_ODD_CLIP_PAGE], "")).unwrap();
+    let rec = file.record_page(0, 1.0, &mut Default::default()).unwrap();
+    assert!(
+        rec.list
+            .items()
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushClip(Shape::Path(_), FillRule::EvenOdd)))
+    );
+    let img = rustomium_gfx::CpuRenderer::new().render(&rec.list, 612, 792, 1.0, Color::WHITE);
+    // Inside the ring red, in its hole and outside white.
+    assert!(near(pixel(&img, 120, 200), [255, 0, 0]));
+    assert!(near(pixel(&img, 250, 250), [255, 255, 255]));
+    assert!(near(pixel(&img, 50, 50), [255, 255, 255]));
 }
 
 #[test]

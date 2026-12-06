@@ -110,7 +110,7 @@ pub enum WireItem {
         frame: u64,
         rect: Rect,
     },
-    PushClip(Shape),
+    PushClip(Shape, FillRule),
     PushMask(Shape),
     PushOpacity(f32),
     PushTransform(Affine),
@@ -451,7 +451,7 @@ impl ListEncoder {
                         frame: *frame,
                         rect: *rect,
                     },
-                    DisplayItem::PushClip(s) => WireItem::PushClip(s.clone()),
+                    DisplayItem::PushClip(s, r) => WireItem::PushClip(s.clone(), *r),
                     DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
                     DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
                     DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
@@ -971,7 +971,7 @@ impl ListDecoder {
             // ever replaced (see the browser's frame tree): any other id
             // draws nothing.
             WireItem::RemoteFrame { frame, rect } => DisplayItem::RemoteFrame { frame, rect },
-            WireItem::PushClip(s) => DisplayItem::PushClip(s),
+            WireItem::PushClip(s, r) => DisplayItem::PushClip(s, r),
             WireItem::PushMask(s) => DisplayItem::PushMask(s),
             WireItem::PushOpacity(o) => DisplayItem::PushOpacity(o),
             WireItem::PushTransform(t) => DisplayItem::PushTransform(t),
@@ -1118,6 +1118,30 @@ mod tests {
             assert_eq!(got.is_premultiplied(), image.is_premultiplied());
             assert_eq!(got.straight_rgba(), image.straight_rgba());
         }
+    }
+
+    /// Clip fill rules survive the trip.
+    #[test]
+    fn clip_fill_rules_cross() {
+        let mut list = DisplayList::new();
+        let shape = Shape::Rect(Rect::new(0.0, 0.0, 2.0, 2.0));
+        list.push_clip_with_rule(shape.clone(), FillRule::EvenOdd);
+        list.pop();
+        list.push_clip(shape);
+        list.pop();
+        let mut enc = ListEncoder::new();
+        let decoded = ListDecoder::new()
+            .decode(round_trip(&enc.encode(&list)))
+            .unwrap();
+        assert!(matches!(
+            decoded.items(),
+            [
+                DisplayItem::PushClip(_, FillRule::EvenOdd),
+                DisplayItem::Pop,
+                DisplayItem::PushClip(_, FillRule::NonZero),
+                DisplayItem::Pop
+            ]
+        ));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use rustomium_gfx::{
     Affine, Border, BoxShadow, Brush, Color, CornerRadii, CpuRenderer, DisplayItem, DisplayList,
-    GradientStop, Image, Insets, Path, Point, Rect, RgbaImage, Shape, StrokeStyle, Vec2,
+    FillRule, GradientStop, Image, Insets, Path, Point, Rect, RgbaImage, Shape, StrokeStyle, Vec2,
 };
 use rustomium_text::{FontContext, TextStyle};
 
@@ -104,6 +104,23 @@ fn clip_restricts_drawing() {
     assert_px(&img, 5, 5, RED);
     assert_px(&img, 15, 5, Color::WHITE);
     assert_px(&img, 17, 17, GREEN);
+}
+
+/// Clips with several subpaths follow their fill rule: even-odd leaves a
+/// hole where a nested rectangle winds the same way, non-zero does not.
+#[test]
+fn clip_fill_rules() {
+    let mut ring = Path::rect(Rect::new(0.0, 0.0, 20.0, 20.0));
+    ring.extend(&Path::rect(Rect::new(5.0, 5.0, 15.0, 15.0)));
+    for (rule, centre) in [(FillRule::EvenOdd, Color::WHITE), (FillRule::NonZero, RED)] {
+        let mut dl = DisplayList::new();
+        dl.push_clip_with_rule(Shape::Path(ring.clone()), rule);
+        dl.fill_rect(Rect::new(0.0, 0.0, 20.0, 20.0), RED);
+        dl.pop();
+        let img = render(&dl, 20, 20);
+        assert_px(&img, 2, 2, RED);
+        assert_px(&img, 10, 10, centre);
+    }
 }
 
 #[test]

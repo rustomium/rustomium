@@ -16,8 +16,7 @@
 //! What the display list cannot express makes the recording fail with a
 //! reason, and the page is rasterized by `hayro` instead (see
 //! [`Unsupported`]): blend modes other than normal, tiling patterns,
-//! stencil masks painted with a pattern, and even-odd clips of more than
-//! one subpath.
+//! and stencil masks painted with a pattern.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -51,8 +50,6 @@ pub enum Unsupported {
     TilingPattern,
     /// A stencil mask painted with a pattern.
     PatternStencil,
-    /// An even-odd clip of several subpaths.
-    EvenOddClip,
     /// Too large a recording (items).
     TooLarge,
     /// hayro panicked.
@@ -209,13 +206,6 @@ fn max_factor(t: &KAffine) -> f64 {
     (c[0].hypot(c[1])).max(c[2].hypot(c[3]))
 }
 
-fn subpaths(p: &BezPath) -> usize {
-    p.elements()
-        .iter()
-        .filter(|e| matches!(e, KEl::MoveTo(_)))
-        .count()
-}
-
 impl Recorder<'_> {
     fn fail(&mut self, why: Unsupported) {
         if self.failed.is_none() {
@@ -236,7 +226,7 @@ impl Recorder<'_> {
             shape: Shape::Path(p),
             ..
         }
-        | DisplayItem::PushClip(Shape::Path(p)) = &item
+        | DisplayItem::PushClip(Shape::Path(p), _) = &item
         {
             self.bytes += std::mem::size_of_val(p.elements());
         }
@@ -381,7 +371,10 @@ impl Recorder<'_> {
                 Pattern::Shading(s) => {
                     let clip = s.shading.clip_path.clone();
                     if let Some(c) = &clip {
-                        self.push(DisplayItem::PushClip(Shape::Path(path(c))));
+                        self.push(DisplayItem::PushClip(
+                            Shape::Path(path(c)),
+                            FillRule::NonZero,
+                        ));
                     }
                     self.shade(device_path, rule, s, bbox);
                     if clip.is_some() {
@@ -473,7 +466,7 @@ impl Recorder<'_> {
             data,
         });
         self.bytes += tw as usize * th as usize * 4;
-        self.push(DisplayItem::PushClip(Shape::Path(path(device_path))));
+        self.push(DisplayItem::PushClip(Shape::Path(path(device_path)), rule));
         self.push(DisplayItem::PushTransform(affine(grid)));
         self.push(DisplayItem::Image {
             image,
@@ -481,7 +474,6 @@ impl Recorder<'_> {
         });
         self.push(DisplayItem::Pop);
         self.push(DisplayItem::Pop);
-        let _ = rule;
     }
 
     /// The stroke style for `props` under `transform` (at least one device
@@ -786,15 +778,17 @@ impl<'a> Device<'a> for Recorder<'_> {
 
     fn push_clip_path(&mut self, clip: &ClipPath) {
         // (Pushed even after a failure, so pops stay balanced.)
-        if clip.fill == PdfFillRule::EvenOdd && subpaths(&clip.path) > 1 {
-            self.fail(Unsupported::EvenOddClip);
-        }
-        self.list
-            .push(DisplayItem::PushClip(Shape::Path(path(&clip.path))));
+        self.list.push(DisplayItem::PushClip(
+            Shape::Path(path(&clip.path)),
+            fill_rule(clip.fill),
+        ));
     }
 
     fn push_clip_rect(&mut self, r: &KRect) {
-        self.list.push(DisplayItem::PushClip(Shape::Rect(rect(*r))));
+        self.list.push(DisplayItem::PushClip(
+            Shape::Rect(rect(*r)),
+            FillRule::NonZero,
+        ));
     }
 
     fn push_transparency_group(

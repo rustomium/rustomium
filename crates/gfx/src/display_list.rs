@@ -361,8 +361,9 @@ pub enum DisplayItem {
         /// Sampling.
         smoothing: ImageSmoothing,
     },
-    /// Start clipping subsequent items to a shape.
-    PushClip(Shape),
+    /// Start clipping subsequent items to a shape, filled with the rule
+    /// (only paths with several subpaths or self-intersections differ).
+    PushClip(Shape, FillRule),
     /// Start a mask layer: items until the matching `Pop` form an alpha
     /// mask applied (destination-in) to what was drawn before in the
     /// enclosing group, within `Shape`; outside `Shape` the group is
@@ -439,7 +440,7 @@ impl DisplayList {
     /// Appends a raw item.
     pub fn push(&mut self, item: DisplayItem) {
         match item {
-            DisplayItem::PushClip(_)
+            DisplayItem::PushClip(..)
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PushTransform(_)
@@ -686,7 +687,13 @@ impl DisplayList {
 
     /// Clips subsequent items to `shape` until the matching [`pop`](Self::pop).
     pub fn push_clip(&mut self, shape: Shape) {
-        self.push(DisplayItem::PushClip(shape));
+        self.push(DisplayItem::PushClip(shape, FillRule::NonZero));
+    }
+
+    /// Clips subsequent items to `shape` filled with `rule` until the
+    /// matching [`pop`](Self::pop).
+    pub fn push_clip_with_rule(&mut self, shape: Shape, rule: FillRule) {
+        self.push(DisplayItem::PushClip(shape, rule));
     }
 
     /// Composites subsequent items as a group with `opacity`.

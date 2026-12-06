@@ -135,7 +135,7 @@ fn overflow_hidden_clips_and_opacity_groups() {
     assert!(
         l.items()
             .iter()
-            .any(|i| matches!(i, DisplayItem::PushClip(_)))
+            .any(|i| matches!(i, DisplayItem::PushClip(..)))
     );
     assert!(
         l.items()

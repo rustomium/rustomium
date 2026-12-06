@@ -239,7 +239,7 @@ impl Composer<'_> {
                     stack.push((transform, clip));
                     transform = transform * *t;
                 }
-                DisplayItem::PushClip(s) | DisplayItem::PushMask(s) => {
+                DisplayItem::PushClip(s, _) | DisplayItem::PushMask(s) => {
                     stack.push((transform, clip));
                     if let Some(b) = shape_bounds(s) {
                         clip = clip.intersect(&map_rect(transform, b));

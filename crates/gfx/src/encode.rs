@@ -414,7 +414,7 @@ fn group_bounds(
                 stack.push(Some(transform));
                 transform *= to_kurbo_affine(*t);
             }
-            DisplayItem::PushClip(_)
+            DisplayItem::PushClip(..)
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PushScrollOffset(_) => {
@@ -463,7 +463,7 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
                 }
                 stack.push((i, false));
             }
-            DisplayItem::PushClip(_) | DisplayItem::PushOpacity(_) => stack.push((i, true)),
+            DisplayItem::PushClip(..) | DisplayItem::PushOpacity(_) => stack.push((i, true)),
             DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
             | DisplayItem::PushSticky(_)
@@ -499,7 +499,7 @@ fn encode_list(
     for (index, item) in items.iter().enumerate() {
         if skip_depth > 0 {
             match item {
-                DisplayItem::PushClip(_)
+                DisplayItem::PushClip(..)
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushOpacity(_)
                 | DisplayItem::PushTransform(_)
@@ -516,7 +516,7 @@ fn encode_list(
         {
             continue;
         }
-        if let DisplayItem::PushClip(shape) | DisplayItem::PushMask(shape) = item
+        if let DisplayItem::PushClip(shape, _) | DisplayItem::PushMask(shape) = item
             && !may_show(shape_bez(shape).bounding_box(), transform, view)
         {
             skip_depth = 1;
@@ -557,7 +557,7 @@ fn encode_list(
             }
             continue;
         }
-        if let DisplayItem::PushClip(Shape::Rect(r)) = item
+        if let DisplayItem::PushClip(Shape::Rect(r), _) = item
             && covers(kr(*r), transform, view)
             && mask_hosts
                 .get_or_insert_with(|| clips_hosting_masks(items))
@@ -668,9 +668,9 @@ fn encode_list(
                     transform,
                 );
             }
-            DisplayItem::PushClip(shape) => {
+            DisplayItem::PushClip(shape, r) => {
                 let path = shape_bez(shape);
-                backend.push_layer(&path, Fill::NonZero, 1.0, transform);
+                backend.push_layer(&path, rule(*r), 1.0, transform);
                 stack.push(Frame::Layer(view));
                 view = narrow(view, path.bounding_box(), transform);
             }
