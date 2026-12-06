@@ -117,6 +117,11 @@ pub enum NativeSpecial {
     /// `[[HasProperty]]`, `[[Delete]]` and `[[OwnPropertyKeys]]` see the
     /// property as it stands.
     LazyProperty,
+    /// `Object.prototype.hasOwnProperty`: a call (direct or through
+    /// `Function.prototype.call`) with an ordinary object or Array and a
+    /// string or index key is answered without running the built-in
+    /// (`Vm::has_own_fast`).
+    HasOwnProperty,
 }
 
 /// A bound function exotic object.

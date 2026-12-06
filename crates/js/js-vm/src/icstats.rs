@@ -142,6 +142,8 @@ counters! {
     CallNativeFast => "call_native_fast",
     CallSpecial => "call_special",
     CallOther => "call_other",
+    // `hasOwnProperty` answered without running the built-in.
+    CallHasOwnFast => "call_has_own_fast",
     // `f.apply(x, arguments)` with the arguments object elided, answered
     // without it.
     CallApplyArgs => "call_apply_args",

@@ -185,6 +185,32 @@ impl Vm {
         &self.stack[f.base..f.base + f.argc as usize]
     }
 
+    /// `Object.prototype.hasOwnProperty` called with `this` and key `key`
+    /// (design-js-perf-plan.md V3), when the answer needs no conversion
+    /// and no exotic behaviour: an ordinary object or Array receiver and a
+    /// string or integer-index key. `None`: run the built-in.
+    pub(crate) fn has_own_fast(&self, this: RawValue, key: RawValue) -> Option<bool> {
+        let o = this.as_object()?;
+        let key = match self.shapes.prims.val(&key) {
+            Value::String(s) => match s.as_array_index() {
+                Some(i) => PropertyKey::Index(i),
+                None => PropertyKey::String(s),
+            },
+            Value::Number(n) if (0.0..4294967295.0).contains(&n) && n.fract() == 0.0 => {
+                PropertyKey::Index(n as u32)
+            }
+            _ => return None,
+        };
+        if self.proto_pending_key(o, &key) {
+            return None;
+        }
+        let b = self.ordinary_has_own(o, &key)?;
+        if icstats::on() {
+            icstats::count(C::CallHasOwnFast);
+        }
+        Some(b)
+    }
+
     /// A fresh arguments object of frame `fi` for a function that elides
     /// it (`GetArgKeyed`, `CallApplyArgs`): mapped (with no parameter
     /// mapped: the scope analysis elides a mapped object only where the
@@ -2121,6 +2147,16 @@ impl Vm {
                 }
                 return Ok(pushed);
             }
+            if special == crate::object::NativeSpecial::HasOwnProperty
+                && argc > 0
+                && let Some(b) = self.has_own_fast(
+                    self.stack[rb + this as usize],
+                    self.stack[rb + args as usize],
+                )
+            {
+                self.acc = RawValue::Bool(b);
+                return Ok(false);
+            }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
             let t = self.shapes.prims.val(&self.stack[rb + this as usize]);
@@ -2187,7 +2223,23 @@ impl Vm {
         };
         let fd = match &self.obj_for_kind(target).kind {
             ObjectKind::Function(fd) => fd,
-            ObjectKind::Native(n) if n.special == NativeSpecial::None => {
+            ObjectKind::Native(n)
+                if n.special == NativeSpecial::HasOwnProperty
+                    && special == NativeSpecial::FunctionCall
+                    && argc > 1 =>
+            {
+                // `hasOwnProperty.call(o, k)`.
+                let start = rb + args as usize;
+                let Some(b) = self.has_own_fast(self.stack[start], self.stack[start + 1]) else {
+                    let (f, realm) = (n.f, n.realm);
+                    return self.call_special_native(rb, special, target, f, realm, args, argc);
+                };
+                self.acc = RawValue::Bool(b);
+                return Ok(Some(false));
+            }
+            ObjectKind::Native(n)
+                if matches!(n.special, NativeSpecial::None | NativeSpecial::HasOwnProperty) =>
+            {
                 let (f, realm) = (n.f, n.realm);
                 return self.call_special_native(rb, special, target, f, realm, args, argc);
             }
@@ -2239,7 +2291,9 @@ impl Vm {
                 r?;
                 Ok(Some(true))
             }
-            NativeSpecial::None | NativeSpecial::LazyProperty => Ok(None),
+            NativeSpecial::None | NativeSpecial::LazyProperty | NativeSpecial::HasOwnProperty => {
+                Ok(None)
+            }
         }
     }
 
@@ -2333,7 +2387,9 @@ impl Vm {
                 self.recycle_values(vals);
                 r
             }
-            NativeSpecial::None | NativeSpecial::LazyProperty => return Ok(None),
+            NativeSpecial::None | NativeSpecial::LazyProperty | NativeSpecial::HasOwnProperty => {
+                return Ok(None);
+            }
         };
         self.set_acc(&(r?));
         Ok(Some(false))

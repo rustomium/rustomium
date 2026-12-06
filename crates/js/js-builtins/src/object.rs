@@ -68,11 +68,12 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.define_method(ctor, "setPrototypeOf", 2, set_prototype_of);
     vm.define_method(ctor, "values", 1, |vm, c| enum_own(vm, c, 1));
 
-    vm.define_method(proto, "hasOwnProperty", 1, |vm, c| {
+    let has_own = vm.define_method(proto, "hasOwnProperty", 1, |vm, c| {
         let k = vm.to_property_key(&c.arg(0))?;
         let o = vm.to_object(&c.this)?;
         has_own_property(vm, o, &k)
     });
+    vm.set_native_special(has_own, oxide_js_vm::object::NativeSpecial::HasOwnProperty);
     vm.define_method(proto, "isPrototypeOf", 1, |vm, c| {
         let Value::Object(mut v) = c.arg(0) else {
             return Ok(Value::Bool(false));
