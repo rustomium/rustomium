@@ -129,7 +129,8 @@ pub(crate) fn engine_times(
     steps: &[(String, Vec<rustomium_base::steps::StepTimes>)],
 ) -> serde_json::Value {
     use rustomium_base::steps::StepTimes;
-    let parts: [(&str, fn(&StepTimes) -> Duration); 4] = [
+    type Part = (&'static str, fn(&StepTimes) -> Duration);
+    let parts: [Part; 4] = [
         ("style_forced", |t| t.style_forced),
         ("style_paint", |t| t.style_paint),
         ("layout_forced", |t| t.layout_forced),

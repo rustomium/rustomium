@@ -314,6 +314,8 @@ impl Eq for ClassWord {}
 /// elements ever have one; the element's size counts for every node of
 /// the arena).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+// (The box is the point: 8 bytes in the element instead of a `Vec`'s 24.)
+#[allow(clippy::box_collection)]
 pub struct AttrNodes(Option<Box<Vec<NodeId>>>);
 
 impl AttrNodes {
