@@ -4537,6 +4537,60 @@ fn a_restyle_back_to_earlier_inputs_gets_the_earlier_values() {
         ));
     }
 }
+
+#[test]
+fn ancestor_memo_matches_as_a_walk() {
+    // Siblings and cousins below attribute and pseudo-class ancestors: one
+    // context for every element, its memo kept across them (each hit is
+    // checked against a walk in tests).
+    let (dom, d) = doc(
+        "<html dir=ltr><body><div data-k=1><ul><li><span class=x></span><b class=x></b></li>\
+         <li hidden><span class=x></span><i><span class=x></span></i></li></ul></div>\
+         <div><p class=x></p></div></body></html>",
+    );
+    let selectors = [
+        "[dir=ltr] .x",
+        "[dir=rtl] .x",
+        "[data-k] li > .x",
+        "li:first-child > .x",
+        ":not([hidden]) > .x",
+        "[hidden] i .x",
+        "div:not([data-k]) .x",
+        "[dir] ul li:nth-child(2) i > span",
+    ];
+    // (Selectors outlive the context that keeps results by their
+    // addresses.)
+    let lists: Vec<Vec<crate::selectors::Selector>> = selectors
+        .iter()
+        .map(|t| parse_selector_str(t).expect(t))
+        .collect();
+    let state = NoElementState;
+    let memo = MatchingContext::new(&dom, false, &state);
+    let elements: Vec<NodeId> = dom
+        .descendants(d)
+        .filter(|&n| dom.element(n).is_some())
+        .collect();
+    let mut matched = 0;
+    for (text, list) in selectors.iter().zip(&lists) {
+        let sel = &list[0];
+        assert!(crate::matching::ancestor_memo(sel), "{text}");
+        for &e in &elements {
+            let plain = MatchingContext::new(&dom, false, &state).matches(sel, e);
+            assert_eq!(memo.matches_memo(sel, e), plain, "{text}");
+            matched += usize::from(plain);
+        }
+    }
+    // (By selector: 5, 0, 3, 2, 4, 1, 1, 1.)
+    assert_eq!(matched, 17);
+    // (The filter decides class and type ancestors: no memo.)
+    assert!(!crate::matching::ancestor_memo(
+        &parse_selector_str(".a div > .x[k]").unwrap()[0]
+    ));
+    assert!(!crate::matching::ancestor_memo(
+        &parse_selector_str(".x:hover").unwrap()[0]
+    ));
+}
+
 #[test]
 fn var_memo_shares_substitutions_below_one_theme() {
     // Elements below one theme container share its custom properties (by

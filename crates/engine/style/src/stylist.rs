@@ -1652,6 +1652,7 @@ impl Collector<'_> {
                                         .then(|| self.containers.clone().into()),
                                     revalidate: false,
                                     revalidate_siblings: false,
+                                    ancestor_memo: false,
                                 },
                                 self.quirks,
                             );
@@ -5719,6 +5720,15 @@ fn inline_patch_enabled() -> bool {
     *ON
 }
 
+/// `RUSTOMIUM_ANCESTOR_MEMO=0` turns the matcher's ancestor memo off (see
+/// [`MatchingContext::matches_memo`]; for bisecting).
+fn ancestor_memo_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("RUSTOMIUM_ANCESTOR_MEMO").map_or(true, |v| v.trim() != "0")
+    });
+    *ON
+}
+
 /// Whether patched values are checked against the cascade
 /// (`RUSTOMIUM_VERIFY_STYLE`; always in tests).
 fn inline_patch_checked() -> bool {
@@ -6714,7 +6724,7 @@ impl<'a> Resolver<'a, '_> {
                 Some(false) => continue,
                 Some(true) => matched += 1,
                 None => {
-                    if !self.mctx.matches(entry.selector(), element) {
+                    if !self.matches_entry(entry, element) {
                         continue;
                     }
                     matched += 1;
@@ -7125,6 +7135,17 @@ impl<'a> Resolver<'a, '_> {
         Err(Some(entry))
     }
 
+    /// Whether the selector of `entry` matches `element` (with the ancestor
+    /// memo where the entry asks for it, unless this is a reference
+    /// resolve).
+    fn matches_entry(&self, entry: &RuleEntry, element: NodeId) -> bool {
+        if entry.ancestor_memo && !self.reference && ancestor_memo_enabled() {
+            self.mctx.matches_memo(entry.selector(), element)
+        } else {
+            self.mctx.matches(entry.selector(), element)
+        }
+    }
+
     /// The revalidation rules (see [`crate::rule_map::needs_revalidation`])
     /// that apply to `element` (not a shadow host, slotted or the root),
     /// in the maps [`Resolver::style_element`] matches it against, sorted.
@@ -7181,7 +7202,7 @@ impl<'a> Resolver<'a, '_> {
             if ua_user_only && entry.origin == Origin::Author {
                 continue;
             }
-            if !self.mctx.matches(entry.selector(), element) {
+            if !self.matches_entry(entry, element) {
                 continue;
             }
             if let Some(cs) = &entry.containers

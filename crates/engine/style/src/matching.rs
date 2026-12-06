@@ -129,6 +129,14 @@ pub struct MatchingContext<'a> {
     /// highest node index of the whole arena).
     nth_cache: RefCell<FxHashMap<u32, NthInfo>>,
     has_cache: RefCell<FxHashMap<(usize, NodeId), bool>>,
+    /// What the rest of a selector gives from an ancestor, for
+    /// [`MatchingContext::matches_memo`]: by the address of the child or
+    /// descendant combinator and the first element it steps to (the DOM and
+    /// the element states do not change while a context lives, and the
+    /// selectors matched with it outlive it).
+    ancestors: RefCell<FxHashMap<(usize, NodeId), MatchResult>>,
+    /// Hits of `ancestors` (for the occasional check against a walk).
+    ancestor_hits: Cell<u32>,
     /// "Some descendant matches the compound", per relative selector
     /// (by address) and node index: 0 unknown, 1 no, 2 yes.
     has_subtree: RefCell<FxHashMap<usize, Vec<u8>>>,
@@ -363,6 +371,8 @@ impl<'a> MatchingContext<'a> {
             state,
             nth_cache: RefCell::new(FxHashMap::default()),
             has_cache: RefCell::new(FxHashMap::default()),
+            ancestors: RefCell::new(FxHashMap::default()),
+            ancestor_hits: Cell::new(0),
             has_subtree: RefCell::new(FxHashMap::default()),
             has_budget: Cell::new(HAS_BUDGET),
             has_stats: rustomium_base::trace::enabled().then(RefCell::default),
@@ -468,7 +478,20 @@ impl<'a> MatchingContext<'a> {
     /// Whether `selector` matches `element` (the pseudo-element part, if
     /// any, is ignored: the caller decides which pseudo-element it styles).
     pub fn matches(&self, selector: &Selector, element: NodeId) -> bool {
-        self.matches_complex(&selector.components, 0, element, None) == MatchResult::Matched
+        self.matches_complex(&selector.components, 0, element, None, false) == MatchResult::Matched
+    }
+
+    /// [`MatchingContext::matches`], keeping what the parts after child and
+    /// descendant combinators give from each ancestor they reach, and
+    /// reusing it: siblings and cousins matched against the same selector
+    /// walk their common ancestors once. For selectors whose ancestor
+    /// compounds the ancestor filter cannot decide (attributes,
+    /// pseudo-classes: see [`ancestor_memo`]), which `selector` must
+    /// outlive this context. Not with a shadow tree scope (as plain
+    /// matching then).
+    pub fn matches_memo(&self, selector: &Selector, element: NodeId) -> bool {
+        let memo = self.scope.get().is_none();
+        self.matches_complex(&selector.components, 0, element, None, memo) == MatchResult::Matched
     }
 
     /// A cheap necessary condition for [`MatchingContext::matches`]: whether
@@ -509,6 +532,7 @@ impl<'a> MatchingContext<'a> {
         start: usize,
         element: NodeId,
         anchor: Option<NodeId>,
+        memo: bool,
     ) -> MatchResult {
         let mut i = start;
         let featureless = self.featureless(element);
@@ -563,11 +587,59 @@ impl<'a> MatchingContext<'a> {
             Combinator::Slot => self.scoped_slot(e),
         };
         let mut cur = step(element);
+        // (With the memo: the result of this combinator from the first
+        // element it steps to, kept for the elements visited.)
+        if memo
+            && anchor.is_none()
+            && matches!(comb, Combinator::Child | Combinator::Descendant)
+            && let Some(first) = cur
+        {
+            let at = std::ptr::from_ref(&comps[i]) as usize;
+            if let Some(&r) = self.ancestors.borrow().get(&(at, first)) {
+                rustomium_base::stats::count("match.ancestor_memo.hits");
+                let hits = self.ancestor_hits.get().wrapping_add(1);
+                self.ancestor_hits.set(hits);
+                if ancestor_memo_checked(hits) {
+                    let walked =
+                        self.walk(comps, comb, next, first, candidate_not_found, &mut None);
+                    if walked != r {
+                        let line = format!(
+                            "ancestor memo: {:?} kept, {walked:?} walked ({})",
+                            r,
+                            describe_components_of(comps)
+                        );
+                        if cfg!(test) {
+                            panic!("{line}");
+                        }
+                        eprintln!("rustomium-verify: {line}");
+                    }
+                }
+                return r;
+            }
+            let mut visited = Visited::default();
+            let r = self.walk(
+                comps,
+                comb,
+                next,
+                first,
+                candidate_not_found,
+                &mut Some(&mut visited),
+            );
+            let mut map = self.ancestors.borrow_mut();
+            for &v in &visited.nodes[..visited.len] {
+                map.insert((at, v), r);
+            }
+            rustomium_base::stats::add("match.ancestor_memo.kept", visited.len as u64);
+            return r;
+        }
         loop {
             let Some(e) = cur else {
                 return candidate_not_found;
             };
-            let r = self.matches_complex(comps, next, e, anchor);
+            if matches!(comb, Combinator::Child | Combinator::Descendant) {
+                rustomium_base::stats::count("match.combinator_steps");
+            }
+            let r = self.matches_complex(comps, next, e, anchor, false);
             match (r, comb) {
                 (MatchResult::Matched | MatchResult::NotMatchedGlobally, _)
                 | (_, Combinator::NextSibling | Combinator::Slot) => return r,
@@ -581,6 +653,50 @@ impl<'a> MatchingContext<'a> {
             }
             cur = step(e);
         }
+    }
+
+    /// The result of a child or descendant combinator at `comps[next - 1]`
+    /// from `first`, the element it steps to (no anchor, no scope; the
+    /// parts after it with the memo). With `visited`: the elements whose
+    /// result it is, as far as they fit, which end at an element whose
+    /// result was kept (the walk stops there).
+    fn walk(
+        &self,
+        comps: &[Component],
+        comb: Combinator,
+        next: usize,
+        first: NodeId,
+        not_found: MatchResult,
+        visited: &mut Option<&mut Visited>,
+    ) -> MatchResult {
+        let at = std::ptr::from_ref(&comps[next - 1]) as usize;
+        let mut cur = Some(first);
+        while let Some(e) = cur {
+            if e != first
+                && visited.is_some()
+                && let Some(&r) = self.ancestors.borrow().get(&(at, e))
+            {
+                rustomium_base::stats::count("match.ancestor_memo.walk_hits");
+                return r;
+            }
+            if let Some(v) = visited.as_deref_mut()
+                && v.len < v.nodes.len()
+            {
+                v.nodes[v.len] = e;
+                v.len += 1;
+            }
+            rustomium_base::stats::count("match.ancestor_steps");
+            let r = self.matches_complex(comps, next, e, None, visited.is_some());
+            match (r, comb) {
+                (MatchResult::Matched | MatchResult::NotMatchedGlobally, _) => return r,
+                (_, Combinator::Child) => {
+                    return MatchResult::NotMatchedRestartFromClosestDescendant;
+                }
+                _ => {}
+            }
+            cur = self.dom.parent_element(e);
+        }
+        not_found
     }
 
     fn matches_simple(&self, c: &Component, el: NodeId, anchor: Option<NodeId>) -> bool {
@@ -690,10 +806,10 @@ impl<'a> MatchingContext<'a> {
             Component::Never => false,
             Component::Always => true,
             Component::Is(list) | Component::Where(list) => list.iter().any(|s| {
-                self.matches_complex(&s.components, 0, el, anchor) == MatchResult::Matched
+                self.matches_complex(&s.components, 0, el, anchor, false) == MatchResult::Matched
             }),
             Component::Not(list) => !list.iter().any(|s| {
-                self.matches_complex(&s.components, 0, el, anchor) == MatchResult::Matched
+                self.matches_complex(&s.components, 0, el, anchor, false) == MatchResult::Matched
             }),
             Component::Has(rels) => rels.iter().any(|r| self.matches_has(r, el)),
             Component::RelativeAnchor => anchor == Some(el),
@@ -1109,7 +1225,7 @@ impl<'a> MatchingContext<'a> {
                 return false;
             }
             if self.dom.element(c).is_some()
-                && self.matches_complex(comps, 0, c, Some(el)) == MatchResult::Matched
+                && self.matches_complex(comps, 0, c, Some(el), false) == MatchResult::Matched
             {
                 return true;
             }
@@ -1241,6 +1357,68 @@ fn lang_matches(lang: &str, range: &str) -> bool {
         && lang.is_char_boundary(range.len())
         && lang[..range.len()].eq_ignore_ascii_case(range)
         && (lang.len() == range.len() || lang.as_bytes()[range.len()] == b'-')
+}
+
+/// The elements a walk of [`MatchingContext::walk`] visited (the first
+/// few: deeper ones are not kept).
+struct Visited {
+    nodes: [NodeId; 16],
+    len: usize,
+}
+
+impl Default for Visited {
+    fn default() -> Self {
+        Visited {
+            nodes: [NodeId::from_bits(0); 16],
+            len: 0,
+        }
+    }
+}
+
+/// Whether the selector's ancestor compounds (after its first child or
+/// descendant combinator) hold something the ancestor filter cannot
+/// decide — attributes, pseudo-classes, `:is()` — so that each candidate
+/// walks to a matching ancestor or the root: such selectors are matched
+/// with [`MatchingContext::matches_memo`].
+pub(crate) fn ancestor_memo(selector: &Selector) -> bool {
+    let c = &selector.components;
+    let Some(first) = c.iter().position(|x| {
+        matches!(
+            x,
+            Component::Combinator(Combinator::Child | Combinator::Descendant)
+        )
+    }) else {
+        return false;
+    };
+    c[first + 1..].iter().any(|x| {
+        !matches!(
+            x,
+            Component::Combinator(_)
+                | Component::LocalName { .. }
+                | Component::Namespace(_)
+                | Component::Id(_)
+                | Component::Class(..)
+                | Component::Always
+                | Component::Never
+        )
+    })
+}
+
+/// Whether the `hits`-th hit of the ancestor memo is checked against a
+/// walk: every one in tests, one in 64 with `RUSTOMIUM_VERIFY_STYLE`.
+fn ancestor_memo_checked(hits: u32) -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some());
+    cfg!(test) || (*ON && hits.is_multiple_of(64))
+}
+
+fn describe_components_of(comps: &[Component]) -> String {
+    Selector {
+        components: comps.to_vec(),
+        specificity: 0,
+        pseudo_element: None,
+    }
+    .describe()
 }
 
 /// A counting Bloom filter of the current element's ancestors' tag names,

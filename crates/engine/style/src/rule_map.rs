@@ -46,6 +46,9 @@ pub(crate) struct RuleEntry {
     /// Whether it needs revalidation between siblings (see
     /// [`needs_sibling_revalidation`]; implies `revalidate`).
     pub(crate) revalidate_siblings: bool,
+    /// Whether it is matched with the ancestor memo (see
+    /// [`crate::matching::ancestor_memo`]).
+    pub(crate) ancestor_memo: bool,
 }
 
 impl RuleEntry {
@@ -368,6 +371,7 @@ impl RuleMap {
                     containers: None,
                     revalidate: false,
                     revalidate_siblings: false,
+                    ancestor_memo: false,
                 },
                 quirks,
             );
@@ -420,11 +424,13 @@ impl RuleMap {
         out
     }
 
-    /// Adds a rule (its `revalidate` flag is computed here).
+    /// Adds a rule (its `revalidate` and `ancestor_memo` flags are
+    /// computed here).
     pub(crate) fn insert(&mut self, mut entry: RuleEntry, quirks: bool) {
         entry.revalidate = entry.containers.is_some() || needs_revalidation(entry.selector());
         entry.revalidate_siblings =
             entry.revalidate && needs_sibling_revalidation(entry.selector());
+        entry.ancestor_memo = crate::matching::ancestor_memo(entry.selector());
         let key = bucket_key(entry.selector().rightmost_compound(), quirks);
         let c = Candidate::new(self.entries.len(), &ancestor_hashes(entry.selector()));
         self.all.push(key, c);
