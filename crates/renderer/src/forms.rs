@@ -233,8 +233,33 @@ impl ElementStateProvider for FormElementState<'_> {
 
 // ------------------------------------------------------------ layout hook
 
+/// The natural size of `n`'s widget with its current styles, if it has
+/// one (and the values it was measured with).
+fn measure_widget(
+    dom: &Dom,
+    n: NodeId,
+    styles: &ComputedStyles,
+    fonts: &mut FontContext,
+) -> Option<(WidgetSize, std::sync::Arc<ComputedValues>)> {
+    let w = widget::widget_for(dom, n)?;
+    // `<video controls>` lays out as a video; its bar is painted over it.
+    if widget::is_video_controls(dom, n) {
+        return None;
+    }
+    let es = styles.element_styles(n)?;
+    rustomium_base::stats::count("layout.widgets_measured");
+    let m = widget::measure(dom, n, w, &es.primary, fonts);
+    Some((
+        WidgetSize {
+            size: Size::new(m.width, m.height),
+            baseline: m.baseline,
+        },
+        es.primary.clone(),
+    ))
+}
+
 /// Natural sizes of the widgets of a document (measured after style
-/// resolution, before layout).
+/// resolution, before layout), every one measured again.
 pub(crate) fn measure_widgets(
     dom: &Dom,
     document: NodeId,
@@ -247,27 +272,175 @@ pub(crate) fn measure_widgets(
     }
     rustomium_base::stats::count("layout.widget_walks");
     for n in dom.descendants(document) {
-        let Some(w) = widget::widget_for(dom, n) else {
-            continue;
-        };
-        // `<video controls>` lays out as a video; its bar is painted over it.
-        if widget::is_video_controls(dom, n) {
-            continue;
+        if let Some((size, _)) = measure_widget(dom, n, styles, fonts) {
+            out.insert(n, size);
         }
-        let Some(es) = styles.element_styles(n) else {
-            continue;
-        };
-        rustomium_base::stats::count("layout.widgets_measured");
-        let m = widget::measure(dom, n, w, &es.primary, fonts);
-        out.insert(
-            n,
-            WidgetSize {
-                size: Size::new(m.width, m.height),
-                baseline: m.baseline,
-            },
-        );
     }
     out
+}
+
+/// The widget sizes of the last layout pass, measured again only where
+/// they may have changed: the widgets that a DOM change since may have
+/// reached (the changed node or an ancestor of it; the widgets inside
+/// inserted subtrees), those whose styles are other values, and the
+/// elements whose styles were set since (from the styles' journal). Every
+/// widget is measured again when the document, the fonts or the change
+/// log say nothing better is known.
+#[derive(Debug, Default)]
+pub(crate) struct WidgetCache {
+    document: Option<NodeId>,
+    dom_version: u64,
+    styles_epoch: Option<u64>,
+    font_generation: u64,
+    sizes: HashMap<NodeId, WidgetSize>,
+    /// The values each widget was measured with.
+    measured_with: HashMap<NodeId, std::sync::Arc<ComputedValues>>,
+}
+
+impl WidgetCache {
+    /// Most DOM changes looked at one by one (more: everything again).
+    const MAX_CHANGES: usize = 4096;
+
+    /// The sizes of the widgets of `document` with `styles`.
+    pub(crate) fn update(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &ComputedStyles,
+        fonts: &mut FontContext,
+    ) {
+        let epoch = styles.styles_epoch();
+        let generation = fonts.generation();
+        let dirty = self.dirty(dom, document, styles, generation);
+        match dirty {
+            None => {
+                self.sizes.clear();
+                self.measured_with.clear();
+                if dom.contains(document) {
+                    rustomium_base::stats::count("layout.widget_walks");
+                    for n in dom.descendants(document) {
+                        if let Some((size, values)) = measure_widget(dom, n, styles, fonts) {
+                            self.sizes.insert(n, size);
+                            self.measured_with.insert(n, values);
+                        }
+                    }
+                }
+            }
+            Some(dirty) => {
+                for n in dirty {
+                    match measure_widget(dom, n, styles, fonts) {
+                        Some((size, values)) => {
+                            self.sizes.insert(n, size);
+                            self.measured_with.insert(n, values);
+                        }
+                        None => {
+                            self.sizes.remove(&n);
+                            self.measured_with.remove(&n);
+                        }
+                    }
+                }
+            }
+        }
+        self.document = Some(document);
+        self.dom_version = dom.version();
+        self.styles_epoch = epoch;
+        self.font_generation = generation;
+    }
+
+    /// The sizes of the last [`WidgetCache::update`].
+    pub(crate) fn sizes(&self) -> &HashMap<NodeId, WidgetSize> {
+        &self.sizes
+    }
+
+    /// The elements to measure again (`None`: all of them).
+    fn dirty(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &ComputedStyles,
+        generation: u64,
+    ) -> Option<Vec<NodeId>> {
+        if self.document != Some(document)
+            || self.font_generation != generation
+            || !dom.contains(document)
+        {
+            return None;
+        }
+        let changes = dom.changes_since(self.dom_version)?;
+        if changes.len() > Self::MAX_CHANGES {
+            return None;
+        }
+        let touched = styles.touched_since(self.styles_epoch?)?;
+        // (In this document's tree: not another document of the arena, not
+        // a shadow tree, as the full walk.)
+        let in_document = |n: NodeId| {
+            dom.contains(n) && {
+                let mut root = n;
+                while let Some(p) = dom.parent(root) {
+                    root = p;
+                }
+                root == document
+            }
+        };
+        let mut out: Vec<NodeId> = Vec::new();
+        let mut seen = rustomium_dom::NodeSet::default();
+        let mut add = |n: NodeId, out: &mut Vec<NodeId>| {
+            if seen.insert(n) {
+                out.push(n);
+            }
+        };
+        for &(_, change) in changes {
+            let node = match change {
+                rustomium_dom::DomChange::Data(n)
+                | rustomium_dom::DomChange::Children(n)
+                | rustomium_dom::DomChange::Inserted(n) => n,
+                rustomium_dom::DomChange::Removed { parent, .. } => parent,
+            };
+            if !dom.contains(node) {
+                continue;
+            }
+            if let rustomium_dom::DomChange::Inserted(n) = change {
+                for d in dom.descendants(n) {
+                    if self.sizes.contains_key(&d) || widget::widget_for(dom, d).is_some() {
+                        add(d, &mut out);
+                    }
+                }
+            }
+            // (A widget's size reads its subtree: options and their text.)
+            let mut at = Some(node);
+            while let Some(a) = at {
+                if self.sizes.contains_key(&a) || widget::widget_for(dom, a).is_some() {
+                    add(a, &mut out);
+                }
+                at = dom.parent(a);
+            }
+        }
+        for n in touched {
+            if dom.contains(n)
+                && (self.sizes.contains_key(&n) || widget::widget_for(dom, n).is_some())
+            {
+                add(n, &mut out);
+            }
+        }
+        // Widgets measured with other values, or gone (removed elements
+        // may keep their node, and their styles until the next restyle).
+        for (&n, values) in &self.measured_with {
+            let current = dom.contains(n).then(|| styles.element_styles(n)).flatten();
+            if current.is_none_or(|es| !std::sync::Arc::ptr_eq(&es.primary, values))
+                || !in_document(n)
+            {
+                add(n, &mut out);
+            }
+        }
+        // (Only this document's widgets are kept.)
+        let (keep, gone): (Vec<NodeId>, Vec<NodeId>) =
+            out.into_iter().partition(|&n| in_document(n));
+        for n in gone {
+            self.sizes.remove(&n);
+            self.measured_with.remove(&n);
+        }
+        Some(keep)
+    }
 }
 
 /// The layout hooks: image sizes from the engine plus widget sizes and

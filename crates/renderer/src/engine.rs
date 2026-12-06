@@ -286,6 +286,8 @@ pub(crate) struct Engine {
     /// Layouts of unchanged subtrees kept for the next layout (incremental
     /// relayout, see [`rustomium_layout::layout_incremental`]).
     layout_cache: RefCell<rustomium_layout::LayoutCache>,
+    /// The widget sizes of the last incremental layout pass.
+    widget_cache: RefCell<crate::forms::WidgetCache>,
     /// What the kept box tree was built from besides the DOM and the
     /// styles (see [`crate::box_inputs`]).
     box_tree_inputs: RefCell<crate::box_inputs::BoxTreeInputs>,
@@ -536,6 +538,7 @@ impl Engine {
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
+            widget_cache: RefCell::default(),
             box_tree_inputs: RefCell::default(),
             partial_box_trees: partial_box_trees(),
             computed_cache: ComputedCache::default(),
@@ -1334,10 +1337,35 @@ impl Engine {
     ) -> FragmentTree {
         let sizes = ImageSizes(&self.images, &self.ratio_only);
         let mut fonts = self.fonts.borrow_mut();
-        let widgets = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
+        // (An incremental pass measures again only the widgets that may
+        // have changed.)
+        let mut widget_cache = self.widget_cache.borrow_mut();
+        let all_widgets;
+        let widgets = if incremental {
+            widget_cache.update(dom, document, styles, &mut fonts);
+            let widgets = widget_cache.sizes();
+            if verify_layouts() {
+                let full = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
+                let difference = full
+                    .iter()
+                    .find(|(n, s)| widgets.get(n) != Some(s))
+                    .or_else(|| widgets.iter().find(|(n, _)| !full.contains_key(n)))
+                    .map(|(n, _)| {
+                        format!(
+                            "the widget size of {} kept from an earlier pass",
+                            rustomium_style::verify::element_path(dom, *n)
+                        )
+                    });
+                self.check.report_layout(dom, "the widget sizes", difference);
+            }
+            widgets
+        } else {
+            all_widgets = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
+            &all_widgets
+        };
         let hooks = crate::forms::LayoutHooks {
             base: &sizes,
-            widgets: &widgets,
+            widgets,
             dom,
             frames: &self.frame_docs,
         };
