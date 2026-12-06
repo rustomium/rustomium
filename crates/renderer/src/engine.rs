@@ -841,9 +841,9 @@ impl Engine {
                 },
                 timeline: Some(&timeline),
                 container_sizes: Some(&self.container_sizes),
-                // (Every element matched: the style sharing cache is
-                // checked too.)
-                no_style_sharing: true,
+                // (Every element matched and every value computed: the
+                // style sharing cache and the memos are checked too.)
+                reference: true,
                 ..ResolveOptions::default()
             },
         );

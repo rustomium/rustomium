@@ -1733,6 +1733,13 @@ pub struct ResolveOptions<'a> {
     /// (see [`crate::inline_style`]): a reference resolve for checking that
     /// those shortcuts are exact.
     pub no_style_sharing: bool,
+    /// A reference resolve, for checking every shortcut of the others
+    /// (`RUSTOMIUM_VERIFY_STYLE`): what `no_style_sharing` gives, and no
+    /// memo of any kind either: no values shared by key within the
+    /// resolve or for pseudo-elements, no [`CascadeMemo`] (neither read
+    /// nor filled), so that a wrong memo entry cannot hand the check the
+    /// very allocation it checks. New shortcuts must be off here too.
+    pub reference: bool,
     /// Also style the `display: none` subtrees that contain this element
     /// (unrendered elements have no styles otherwise), for
     /// `getComputedStyle()` on an element inside one.
@@ -1748,6 +1755,7 @@ impl Default for ResolveOptions<'_> {
             container_sizes: None,
             previous: None,
             no_style_sharing: false,
+            reference: false,
             style_hidden: None,
         }
     }
@@ -2521,8 +2529,9 @@ impl Stylist {
             reuse_matched: false,
             custom_readers: Default::default(),
             content_givers: Default::default(),
-            sharing: (!options.no_style_sharing).then(StyleSharing::default),
-            inline_blocks: !options.no_style_sharing,
+            sharing: (!options.no_style_sharing && !options.reference).then(StyleSharing::default),
+            inline_blocks: !options.no_style_sharing && !options.reference,
+            reference: options.reference,
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
@@ -4894,8 +4903,9 @@ impl Stylist {
             reuse_matched: previous.cascade.is_some(),
             custom_readers: Default::default(),
             content_givers: Default::default(),
-            sharing: (!options.no_style_sharing).then(StyleSharing::default),
-            inline_blocks: !options.no_style_sharing,
+            sharing: (!options.no_style_sharing && !options.reference).then(StyleSharing::default),
+            inline_blocks: !options.no_style_sharing && !options.reference,
+            reference: options.reference,
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
@@ -5864,6 +5874,9 @@ struct Resolver<'a, 'd> {
     content_givers: crate::fxhash::FxHashMap<usize, bool>,
     /// The style sharing cache (`None`: no sharing).
     sharing: Option<StyleSharing>,
+    /// A reference resolve ([`ResolveOptions::reference`]): every value
+    /// computed, no memo of any kind.
+    reference: bool,
     /// Whether `style` attributes are taken from the CSSOM's parse when it
     /// is current (see [`crate::inline_style`]).
     inline_blocks: bool,
@@ -7384,7 +7397,10 @@ impl<'a> Resolver<'a, '_> {
             container: self.container_units(),
         };
         let matched = timed.map(|t| (t, std::time::Instant::now()));
-        let hit = key.as_ref().and_then(|k| self.share.get(k));
+        let hit = key
+            .as_ref()
+            .filter(|_| !self.reference)
+            .and_then(|k| self.share.get(k));
         let shared = hit.is_some();
         let (mut primary, mut custom) = if let Some(hit) = hit {
             hit.clone()
@@ -7417,7 +7433,7 @@ impl<'a> Resolver<'a, '_> {
                     }
                     v
                 }
-                None => match shareable
+                None => match (shareable && !self.reference)
                     .then(|| self.stylist.cascade_memo.get(&self.block_keys, &inputs))
                     .flatten()
                 {
@@ -7430,7 +7446,7 @@ impl<'a> Resolver<'a, '_> {
                         v
                     }
                     None => {
-                        if shareable && rustomium_base::stats::enabled() {
+                        if shareable && !self.reference && rustomium_base::stats::enabled() {
                             rustomium_base::stats::count("style.memo.misses");
                             if self
                                 .stylist
@@ -7443,7 +7459,7 @@ impl<'a> Resolver<'a, '_> {
                         }
                         let (cv, custom) = compute(&blocks, &inputs);
                         let v = (Arc::new(cv), custom);
-                        if shareable {
+                        if shareable && !self.reference {
                             self.stylist.cascade_memo.insert(
                                 &self.block_keys,
                                 &primary_matched,
@@ -7456,7 +7472,7 @@ impl<'a> Resolver<'a, '_> {
                     }
                 },
             };
-            if let Some(key) = key {
+            if let Some(key) = key.filter(|_| !self.reference) {
                 self.share.insert(key, v.clone());
             }
             v
@@ -7613,7 +7629,7 @@ impl<'a> Resolver<'a, '_> {
                     .last()
                     .map_or(0, |c| c.element.index() as usize + 1),
             );
-            let cv = match me.pseudo_share.get(&key) {
+            let cv = match me.pseudo_share.get(&key).filter(|_| !me.reference) {
                 Some(hit) => hit.values.clone(),
                 None => {
                     let (cv, _) = compute(&pb, &inputs);
@@ -7621,7 +7637,7 @@ impl<'a> Resolver<'a, '_> {
                     // (Not when it took an attribute of the element.)
                     let own = matches!(&cv.content, Content::Items(items)
                         if items.iter().any(|i| matches!(i, ContentItem::Attr(_))));
-                    if !own {
+                    if !own && !me.reference {
                         me.pseudo_share.insert(
                             key,
                             PseudoShared {
