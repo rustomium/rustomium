@@ -520,3 +520,37 @@ fn function_call_out_of_inlined_code_is_forwarded() {
     assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
     assert!(r.contains("Error: B 4000|"), "{r}");
 }
+
+#[test]
+fn getter_and_setter_bodies_inlined() {
+    // Class and `defineProperty` accessors read and written by inlined
+    // callees run inline (design-jsir.md §14.26). Later: a getter's
+    // arithmetic deopts inside its body (a string), a setter deopts while
+    // its result is discarded (the assignment's value is the stored one),
+    // a getter throws (its frame is in the stack trace), the getter is
+    // replaced (the guard fails: the accessor is called), and a receiver of
+    // another shape misses the site.
+    let (r, inlined, _) = inl_default(
+        "class P { constructor(x) { this._x = x; } get x() { if (this._x === 999) throw new TypeError('bad ' + this._x); return this._x * 2 + 1; } \
+           set x(v) { this._x = v * 3; return 'ignored'; } } \
+         function Q(y) { this._y = y; } Object.defineProperty(Q.prototype, 'y', { get: function () { return this._y + 1; }, set: function (v) { this._y = v - 1; } }); \
+         function rd(p) { return p.x + 1; } \
+         function wr(p, v) { var t = (p.x = v); return t; } \
+         function rq(q) { q.y = q.y * 2; return q.y; } \
+         function run(ps, q, n) { var s = 0; for (var i = 0; i < n; i++) { var p = ps[i % ps.length]; s += rd(p) + wr(p, i) + rq(q); } return s; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var ps = [new P(1), new P(2)], q = new Q(1); var r = []; \
+         for (var k = 0; k < 150; k++) { q._y = 1; r.push(run(ps, q, 6)); } \
+         var s1 = new P(1); r.push(rd(s1)); s1._x = 'a'; r.push(rd(s1)); r.push(wr(s1, 'b'), s1._x); \
+         try { run([new P(999)], q, 1); } catch (e) { r.push(show(e)); } \
+         Object.defineProperty(P.prototype, 'x', { get: function () { return -1; }, set: function (v) { this._x = -v; } }); \
+         r.push(run(ps, q, 4)); \
+         var o2 = new P(3); o2.z = 1; r.push(run([o2, { x: 5, _x: 6 }], q, 4)); \
+         for (var k = 0; k < 20; k++) { q._y = 1; r.push(run(ps, q, 6)); } r.slice(148).join(' # ')",
+    );
+    assert!(
+        inlined > 0 || !crate::inline::stage_c() || !crate::inline::inline_accessors(),
+        "nothing inlined: {r}"
+    );
+    assert!(r.contains("TypeError: bad 999|"), "{r}");
+}

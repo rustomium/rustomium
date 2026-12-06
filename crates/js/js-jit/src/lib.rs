@@ -1826,7 +1826,12 @@ impl Inner {
         }
         for (p, _, nc) in &c.nested {
             path.push(level(*p));
-            self.register_lazy(nc, call_argc(&c.src.insns[*p]), path, keep);
+            let n = match nc.via {
+                inline::Via::Call => call_argc(&c.src.insns[*p]),
+                inline::Via::Getter { .. } => 0,
+                inline::Via::Setter { .. } => 1,
+            };
+            self.register_lazy(nc, n, path, keep);
             path.pop();
         }
         for a in &c.alts {
@@ -1863,7 +1868,7 @@ impl Inner {
         let callee = site.callee.borrow().clone()?;
         let func = site.func.get() as usize;
         let code_word = site.template_word(o.f.frame_code / 8);
-        self.inline_code(callee, func, code_word, 0, o, vm, depth, chain, budget, keep, why)
+        self.inline_code(callee, func, code_word, 0, o, vm, depth, chain, budget, keep, why, inline::Via::Call)
     }
 
     /// A polymorphic call site's callees inlined at `depth` (design-jsir.md
@@ -1895,7 +1900,7 @@ impl Inner {
                 why.add("polymorphic: size");
                 continue;
             }
-            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why) {
+            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why, inline::Via::Call) {
                 arms.push(c);
             }
         }
@@ -1966,7 +1971,49 @@ impl Inner {
             });
             std::ptr::from_ref::<rt::CallSite>(s) as i64
         };
-        self.inline_code(ctor, state as u32 as usize, code_word, site, o, vm, depth, chain, budget, keep, why)
+        self.inline_code(ctor, state as u32 as usize, code_word, site, o, vm, depth, chain, budget, keep, why, inline::Via::Call)
+    }
+
+    /// The getter (`setter`: the setter) of the plain site `cache` at
+    /// address `site`, inlined at `depth` (design-jsir.md §14.26), if the
+    /// site resolves to a prototype accessor that is a bytecode function
+    /// compiled by this backend and qualifies; see [`Inner::inline_one`].
+    #[allow(clippy::too_many_arguments)]
+    fn inline_accessor(
+        &self,
+        cache: &oxide_js_bytecode::code::InlineCache,
+        site: i64,
+        setter: bool,
+        o: &rt::ObjLayout,
+        vm: &Vm,
+        depth: usize,
+        chain: &mut Vec<*const CodeBlock>,
+        budget: &mut usize,
+        keep: &mut Vec<Rc<CodeBlock>>,
+        why: &mut InlineRefusals,
+    ) -> Option<std::sync::Arc<inline::InlineCall>> {
+        use oxide_js_bytecode::code::JitInfo;
+        let Some(code) = vm.jit_site_accessor(cache, setter) else {
+            why.add("accessor: not a prototype bytecode accessor");
+            return None;
+        };
+        let state = code.jit.state.get();
+        if state == 0 || state == JitInfo::FAILED || (state >> 32) as u32 != self.jit_id {
+            why.add("accessor: no baseline code");
+            return None;
+        }
+        let d = oxide_js_vm::ic::head_depth(cache.0[0].get()) as u8;
+        let via = if setter {
+            inline::Via::Setter { site, depth: d }
+        } else {
+            inline::Via::Getter { site, depth: d }
+        };
+        let code_word = rt::code_word(&code);
+        let r = self.inline_code(code, state as u32 as usize, code_word, 0, o, vm, depth, chain, budget, keep, why, via);
+        if r.is_some() && stats_enabled() {
+            why.add(if setter { "setter inlined" } else { "getter inlined" });
+        }
+        r
     }
 
     /// Callee `callee` (backend function index `func`, code pointer
@@ -1987,6 +2034,7 @@ impl Inner {
         budget: &mut usize,
         keep: &mut Vec<Rc<CodeBlock>>,
         why: &mut InlineRefusals,
+        via: inline::Via,
     ) -> Option<std::sync::Arc<inline::InlineCall>> {
         use oxide_js_bytecode::code::Insn;
         let (Some(pool), Some(slot)) = (self.pools.get(func), self.slots.get(func)) else {
@@ -2009,7 +2057,13 @@ impl Inner {
         if layout_checks_enabled() {
             src.layouts = layout_candidates(&src, vm);
         }
-        let class = match inline::classify(&callee, &src, soft, new_site != 0) {
+        let class = match inline::classify(
+            &callee,
+            &src,
+            soft,
+            new_site != 0,
+            matches!(via, inline::Via::Getter { .. } | inline::Via::Setter { .. }),
+        ) {
             Ok(c) => c,
             Err(w) => {
                 why.add(w);
@@ -2094,6 +2148,7 @@ impl Inner {
         }
         if stage_c && inline::lazy_accessors() {
             // Accessor sites: the accessor runs with lazy inlined frames.
+            chain.push(Rc::as_ptr(&callee));
             for (p, insn) in callee.insns.iter().enumerate() {
                 let (Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. }) = *insn else {
                     continue;
@@ -2102,6 +2157,18 @@ impl Inner {
                 // the frames described); stores only at accessor sites.
                 let accessor = inline::rule(&src, p, soft, false) == inline::Rule::Generic
                     && inline::accessor_kind(src.ic_kind(ic));
+                // A prototype getter or setter: its body inline behind a
+                // guard on the function (design-jsir.md §14.26).
+                if accessor
+                    && deeper
+                    && inline::inline_accessors()
+                    && let (Some(site), Some(cache)) = (src.ic_addr(ic), callee.ics.get(ic as usize))
+                {
+                    let setter = matches!(*insn, Insn::SetNamed { .. });
+                    if let Some(nc) = self.inline_accessor(cache, site, setter, o, vm, depth + 1, chain, budget, keep, why) {
+                        nested.push((p, 0, nc));
+                    }
+                }
                 if (accessor || matches!(*insn, Insn::GetNamed { .. }))
                     && let Some(site) = src.ic_addr(ic)
                 {
@@ -2114,6 +2181,7 @@ impl Inner {
                     });
                 }
             }
+            chain.pop();
         }
         // `f.apply(x, arguments)`: a call of `f` with the inlined frame's
         // arguments and lazy frames, through a call site of its own.
@@ -2172,6 +2240,7 @@ impl Inner {
             code_addr: Rc::as_ptr(&callee) as usize,
             alts: Vec::new(),
             apply_fn,
+            via,
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");

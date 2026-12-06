@@ -381,6 +381,17 @@ pub(crate) enum Op {
         site: i64,
         depth: u8,
     },
+    /// The getter (`setter`: the setter) of the prototype accessor the
+    /// plain inline-cache site at `site` resolves to, read at run time (the
+    /// receiver's shape and the cached chain's shapes `depth` levels up,
+    /// then the holder's slot): a function word or `undefined`; the hole
+    /// word on a miss. Design-jsir.md §14.26 (inlined accessors). Operand:
+    /// the receiver word.
+    AccessorFn {
+        site: i64,
+        depth: u8,
+        setter: bool,
+    },
     /// A named load of generic code without a deopt (design-jsir.md
     /// §14.22): the field operations of [`Graph::soft_loads`]`[load]`
     /// (the receiver's shapes, or layouts, and the prototype chain's
@@ -517,6 +528,7 @@ impl Op {
             | Op::IsNullish
             | Op::IsUndefined
             | Op::LoadNamedSiteOrHole { .. }
+            | Op::AccessorFn { .. }
             | Op::LoadNamedSoft { .. }
             | Op::CheckShape { .. }
             | Op::LoadField { .. }
@@ -985,10 +997,7 @@ impl Graph {
                 *v = f(*v);
             }
             for fr in s.inlined.iter_mut() {
-                if let Some(a) = fr.acc.as_mut() {
-                    *a = f(*a);
-                }
-                for v in fr.regs.iter_mut() {
+                for v in fr.values_mut() {
                     *v = f(*v);
                 }
             }

@@ -405,6 +405,7 @@ impl Vm {
             resume_return: false,
             script_or_module: sm,
             virt: 0,
+            result: RawValue::Empty,
         });
     }
 
@@ -500,6 +501,71 @@ impl Vm {
             };
             self.stack[regs + p[0] as usize] = v;
         }
+        self.frames.len() as i64
+    }
+
+    /// Pushes the frame of a call optimized code ran inline that no call
+    /// site describes (design-jsir.md §14.26: a getter or setter, a
+    /// function called through `apply` or `call`): bytecode function
+    /// `func` with `this` (bound as a call binds it) and `args`; the top
+    /// frame continues after its instruction `call_pc` once the frame
+    /// returns. `result`: what the return gives the caller instead of the
+    /// returned value (a setter's stored value; `RawValue::Empty`: none).
+    /// Returns the number of frames, or an exit code.
+    pub fn jit_push_inlined_values(
+        &mut self,
+        func: RawValue,
+        this: RawValue,
+        args: &[RawValue],
+        call_pc: u32,
+        result: RawValue,
+    ) -> i64 {
+        let Some(o) = func.as_object() else {
+            let e = self.type_error("internal error: inlined callee is not a function");
+            return self.jit_throw(e);
+        };
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
+            let e = self.type_error("internal error: inlined callee is not a function");
+            return self.jit_throw(e);
+        };
+        let code = fd.code.clone();
+        let (env, realm, sm) = (fd.env, fd.realm, fd.script_or_module);
+        let this = match this.unpack() {
+            _ if code.kind == CodeKind::Arrow || code.strict => this,
+            Raw::Undefined | Raw::Null => RawValue::Object(self.realms[realm as usize].global_this),
+            Raw::Object(_) => this,
+            _ => match self.to_object(&self.shapes.prims.val(&this)) {
+                Ok(t) => RawValue::Object(t),
+                Err(e) => return self.jit_throw(e),
+            },
+        };
+        let fi = self.frames.len() - 1;
+        self.frames[fi].pc = call_pc as usize + 1;
+        let num_regs = code.num_regs as usize;
+        let base = self.stack.len();
+        self.stack.reserve(args.len() + num_regs);
+        self.stack.extend_from_slice(args);
+        let regs = base + args.len();
+        self.stack.resize(regs + num_regs, RawValue::Undefined);
+        self.realm = realm;
+        self.frames.push(super::ActiveFrame {
+            code,
+            pc: 0,
+            base,
+            argc: args.len() as u32,
+            regs,
+            env,
+            env_depth: 0,
+            this,
+            new_target: RawValue::Undefined,
+            func: Some(o),
+            realm,
+            construct: false,
+            resume_return: false,
+            script_or_module: sm,
+            virt: 0,
+            result,
+        });
         self.frames.len() as i64
     }
 
@@ -766,6 +832,8 @@ impl Vm {
         self.stack.truncate(f.base);
         if f.construct && !v.is_object() {
             self.acc = f.this;
+        } else if !matches!(f.result, RawValue::Empty) {
+            self.acc = f.result;
         } else {
             self.set_acc(&v);
         }

@@ -353,10 +353,7 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
             *v = resolve(*v);
         }
         for f in s.inlined.iter_mut() {
-            if let Some(a) = f.acc.as_mut() {
-                *a = resolve(*a);
-            }
-            for v in f.regs.iter_mut() {
+            for v in f.values_mut() {
                 *v = resolve(*v);
             }
         }

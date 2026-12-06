@@ -810,6 +810,22 @@ pub(crate) struct MatFrame {
     pub(crate) construct: Option<MatSrc>,
     /// The frame's registers.
     pub(crate) regs: Vec<MatSrc>,
+    /// The pc of the instruction of the frame below that pushes it.
+    pub(crate) call_pc: u32,
+    /// A frame no call site describes (an accessor, a function called
+    /// through `apply` or `call`; design-jsir.md §14.26): pushed from these
+    /// values (`site` unused).
+    pub(crate) values: Option<MatValues>,
+}
+
+/// The values a [`MatFrame`] is pushed from.
+#[derive(Debug)]
+pub(crate) struct MatValues {
+    pub(crate) func: MatSrc,
+    pub(crate) this: MatSrc,
+    pub(crate) args: Vec<MatSrc>,
+    /// A setter's frame (its return gives the caller its argument).
+    pub(crate) setter: bool,
 }
 
 /// The inlined frames of a frame state for [`h_materialize`] (design-
@@ -854,6 +870,47 @@ pub(crate) fn take_mat_descs() -> MatDescs {
     MAT_DESCS.with(|m| std::mem::take(&mut *m.borrow_mut()))
 }
 
+/// Pushes the frame of [`MatValues`] `v` (as [`h_push_virtual`] does a
+/// call site's: records the deopt `reason` against `slot` and `callee`).
+///
+/// # Safety
+///
+/// As for [`h_push_virtual`].
+unsafe fn push_values(
+    ctx: *mut Ctx,
+    slot: *const OptSlot,
+    reason: u32,
+    callee: *const OptSlot,
+    v: &MatValues,
+    call_pc: u32,
+    src: &dyn Fn(MatSrc) -> u64,
+) -> i64 {
+    let raw = |s: MatSrc| {
+        let w = src(s);
+        // SAFETY: the word is a valid raw value compiled code stored.
+        unsafe { std::ptr::from_ref(&w).cast::<RawValue>().read() }
+    };
+    // SAFETY: as documented.
+    unsafe {
+        if reason != FORCED_EXIT {
+            h_deopt(ctx, slot, reason);
+            if let Some(c) = callee.as_ref() {
+                c.inline_deopts.set(c.inline_deopts.get().saturating_add(1));
+            }
+        }
+        if crate::stats_enabled() {
+            FRAMES_MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let args: Vec<RawValue> = v.args.iter().map(|&a| raw(a)).collect();
+        let result = match (v.setter, args.first()) {
+            (true, Some(&a)) => a,
+            _ => RawValue::Empty,
+        };
+        let (func, this) = (raw(v.func), raw(v.this));
+        with_vm(ctx, |vm| vm.jit_push_inlined_values(func, this, &args, call_pc, result))
+    }
+}
+
 /// Mode bit of [`h_materialize`]: finish the innermost frame (an exit).
 pub(crate) const MAT_FINISH: u64 = 1 << 32;
 
@@ -884,14 +941,17 @@ extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64
             let tp = this
                 .as_ref()
                 .map_or(std::ptr::null(), |w| std::ptr::from_ref(w).cast::<RawValue>());
-            let n = h_push_virtual(
-                ctx,
-                f.site as *const CallSite,
-                d.slot as *const OptSlot,
-                r,
-                c as *const OptSlot,
-                tp,
-            );
+            let n = match &f.values {
+                Some(v) => push_values(ctx, d.slot as *const OptSlot, r, c as *const OptSlot, v, f.call_pc, &src),
+                None => h_push_virtual(
+                    ctx,
+                    f.site as *const CallSite,
+                    d.slot as *const OptSlot,
+                    r,
+                    c as *const OptSlot,
+                    tp,
+                ),
+            };
             if n < 0 {
                 return n;
             }
@@ -907,8 +967,8 @@ extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64
         if mode & MAT_FINISH == 0 {
             return 0;
         }
-        let site = d.frames.last().map_or(0, |f| f.site);
-        let r = h_finish(ctx, site as *const CallSite, depth as u64, i64::from(d.resume_pc));
+        let call_pc = d.frames.last().map_or(0, |f| f.call_pc);
+        let r = finish_call(ctx, depth as usize, call_pc, i64::from(d.resume_pc));
         if d.frames.len() > 1 && r >= 0 { EXIT_FRAMES } else { r }
     }
 }

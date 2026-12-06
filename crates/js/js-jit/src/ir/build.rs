@@ -28,7 +28,7 @@ use super::analysis::{
 use super::graph::{
     Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term, ValueId, recv_kinds,
 };
-use super::state::{FrameState, InlinedFrame, Mode};
+use super::state::{FrameState, InlinedFrame, Mode, PushValues};
 use super::types::{Rep, Type};
 use crate::codegen::{ConstKind, Source};
 
@@ -53,6 +53,9 @@ struct Level<'c> {
     /// to this one (outermost first): what a call out of this level with
     /// lazy frames stores (design-jsir.md §14.25).
     chain: Vec<(ValueId, Vec<ValueId>)>,
+    /// A frame no call site describes (an accessor; design-jsir.md
+    /// §14.26): pushed from these values.
+    push: Option<PushValues>,
 }
 
 impl Level<'_> {
@@ -1661,6 +1664,7 @@ impl Builder<'_> {
                 callee_v,
                 this_v,
                 args_v,
+                push: None,
             };
             self.inline_body(&lv, cont)?;
         }
@@ -1692,6 +1696,7 @@ impl Builder<'_> {
             acc,
             regs: regs.to_vec(),
             construct: lv.receiver(),
+            push: lv.push.clone(),
         });
         let call = lv.call as u32;
         let s = FrameState {
@@ -1746,7 +1751,8 @@ impl Builder<'_> {
             && ci.site == si.site
             && ci.callee_slot == si.callee_slot
             && ci.regs == si.regs
-            && ci.construct == si.construct;
+            && ci.construct == si.construct
+            && ci.push == si.push;
         if !same {
             return None;
         }
@@ -2017,6 +2023,101 @@ impl Builder<'_> {
         }
     }
 
+    /// The `GetNamed` / `SetNamed` at callee instruction `p` of level `lv`
+    /// whose site resolves to a prototype accessor, with the accessor's
+    /// body inline (design-jsir.md §14.26): the function the holder has is
+    /// read at run time (`Op::AccessorFn`) and guarded by its code; the
+    /// body runs with `this` = the receiver (and the stored value as its
+    /// argument), its frame pushed from these values if it is left. When
+    /// the guard fails, the accessor runs with lazy frames (or the VM runs
+    /// the instruction). The accumulator after it: the getter's result, or
+    /// the stored value.
+    fn inl_accessor_body(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        nc: &crate::inline::InlineCall,
+    ) -> Result<ValueId, Refusal> {
+        let (obj, setter) = match lv.c.src.insns[p] {
+            Insn::GetNamed { obj, .. } => (obj, false),
+            Insn::SetNamed { obj, .. } => (obj, true),
+            _ => return Err("not an accessor site".into()),
+        };
+        let (site, depth) = match nc.via {
+            crate::inline::Via::Getter { site, depth } | crate::inline::Via::Setter { site, depth } => (site, depth),
+            _ => return Err("not an accessor".into()),
+        };
+        let pcu = lv.call as u32;
+        let recv = regs[obj as usize];
+        let f = self.push(Op::AccessorFn { site, depth, setter }, vec![recv], Rep::Tagged, Type::ANY);
+        let body = self.g.add_block(BlockKind::Normal, pcu);
+        let generic = self.g.add_block(BlockKind::Normal, pcu);
+        let cont = self.g.add_block(BlockKind::Normal, pcu);
+        let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
+        let ok = self.push(
+            Op::InlineGuardV {
+                code_word: nc.code_word,
+                this_object: nc.this_object,
+            },
+            vec![f, recv],
+            Rep::Bool,
+            Type::BOOL,
+        );
+        self.terminate(Term::Branch {
+            cond: ok,
+            then: Edge { to: body, args: Vec::new() },
+            else_: Edge { to: generic, args: Vec::new() },
+        });
+        self.cur = generic;
+        self.done = false;
+        let r = match lv.c.lazy_at(p) {
+            Some(lz) => self.inl_accessor(lv, p, regs, acc, lz),
+            None => self.inl_exec(lv, p, regs, acc),
+        };
+        self.terminate(Term::Jump(Edge { to: cont, args: vec![r] }));
+        let mut parents = lv.parents.clone();
+        parents.push(InlinedFrame {
+            site: lv.site,
+            callee_slot: lv.c.slot,
+            pc: p as u32,
+            mode: Mode::Before,
+            acc: None,
+            regs: regs.to_vec(),
+            construct: lv.receiver(),
+            push: lv.push.clone(),
+        });
+        let args_v = if setter { vec![acc] } else { Vec::new() };
+        self.cur = body;
+        self.done = false;
+        let child = Level {
+            c: nc,
+            call: lv.call,
+            caller_regs: lv.caller_regs.clone(),
+            parents,
+            site: None,
+            callee_v: f,
+            this_v: recv,
+            args_v: args_v.clone(),
+            chain: {
+                let mut ch = lv.chain.clone();
+                ch.push((f, args_v.clone()));
+                ch
+            },
+            push: Some(PushValues {
+                func: f,
+                this: recv,
+                args: args_v,
+                setter,
+            }),
+        };
+        self.inline_body(&child, cont)?;
+        self.cur = cont;
+        self.done = false;
+        Ok(if setter { acc } else { result })
+    }
+
     /// The receiver of a `new` run inline of constructor `f` (proven by
     /// the inlining guard), created in the current block (`Op::NewThis`);
     /// if that fails, the `new` runs as `generic` does. Continues in a new
@@ -2197,6 +2298,7 @@ impl Builder<'_> {
             acc: None,
             regs: regs.to_vec(),
             construct: lv.receiver(),
+            push: lv.push.clone(),
         });
         let args_v: Vec<ValueId> = (args..args + argc).map(|r| regs[r as usize]).collect();
         for (i, &arm) in arms.iter().enumerate() {
@@ -2220,6 +2322,7 @@ impl Builder<'_> {
                     ch.push((callee_w, args_v.clone()));
                     ch
                 },
+                push: None,
             };
             self.inline_body(&child, cont)?;
         }
@@ -2291,6 +2394,12 @@ impl Builder<'_> {
             match crate::inline::rule(s, p, c.soft, c.leaf) {
                 Rule::Refuse(why) => return Err(format!("not inlinable: {why}")),
                 Rule::Generic => {
+                    if let Some((_, nc)) = c.nested_at(p)
+                        && matches!(nc.via, crate::inline::Via::Getter { .. } | crate::inline::Via::Setter { .. })
+                    {
+                        acc = self.inl_accessor_body(lv, p, &regs, acc, nc)?;
+                        continue;
+                    }
                     acc = match c.lazy_at(p) {
                         // An accessor site: the accessor runs with lazy frames.
                         Some(lz) if matches!(s.insns[p], Insn::CallApplyArgs { .. }) => {

@@ -236,6 +236,7 @@ impl Vm {
             resume_return: false,
             script_or_module: p.sm,
             virt: 0,
+            result: RawValue::Empty,
         });
         let r = self.run_callback_frame(p, entry, roots_mark);
         self.frames.truncate(entry);

@@ -126,6 +126,11 @@ pub(crate) struct ActiveFrame {
     /// Stack traces, `f.caller` and `f.arguments` read them; compiled code
     /// sets and clears the word around the call.
     pub virt: u64,
+    /// What a return gives the caller instead of the returned value: a
+    /// setter's frame that optimized code ran inline and materialized
+    /// (design-jsir.md §14.26) gives the stored value, as `SetNamed` leaves
+    /// it. `RawValue::Empty`: the returned value.
+    pub result: RawValue,
 }
 
 /// How a [`Vm::run`] activation ended.
@@ -363,6 +368,7 @@ impl Vm {
             resume_return,
             script_or_module,
             virt: 0,
+            result: RawValue::Empty,
         });
         Ok(())
     }
@@ -483,6 +489,7 @@ impl Vm {
             resume_return: false,
             script_or_module: sm,
             virt: 0,
+            result: RawValue::Empty,
         });
         Ok(())
     }
@@ -619,6 +626,8 @@ impl Vm {
         }
         let v = if f.construct && !v.is_object() {
             self.shapes.prims.val(&f.this)
+        } else if !matches!(f.result, RawValue::Empty) {
+            self.shapes.prims.val(&f.result)
         } else {
             v
         };

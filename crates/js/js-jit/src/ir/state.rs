@@ -66,9 +66,37 @@ pub(crate) struct InlinedFrame {
     /// For a `new` run inline (`site` is the `New`'s, design-jsir.md
     /// §14.24): the receiver; the frame is pushed as a construct frame.
     pub(crate) construct: Option<ValueId>,
+    /// A frame no call site describes (design-jsir.md §14.26: a getter or
+    /// setter, a function called through `apply` or `call`): pushed from
+    /// these values (`site` is then unused).
+    pub(crate) push: Option<PushValues>,
+}
+
+/// How to push an [`InlinedFrame`] that no call site describes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PushValues {
+    pub(crate) func: ValueId,
+    pub(crate) this: ValueId,
+    pub(crate) args: Vec<ValueId>,
+    /// A setter's frame: its return gives the caller its argument (the
+    /// stored value) instead of the returned value.
+    pub(crate) setter: bool,
 }
 
 impl InlinedFrame {
+    /// Every value the frame refers to, for rewriting.
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ValueId> + '_ {
+        self.acc
+            .iter_mut()
+            .chain(self.regs.iter_mut())
+            .chain(self.construct.iter_mut())
+            .chain(
+                self.push
+                    .iter_mut()
+                    .flat_map(|p| [&mut p.func, &mut p.this].into_iter().chain(p.args.iter_mut())),
+            )
+    }
+
     /// The pc the interpreter continues this (innermost) frame at.
     pub(crate) fn resume_pc(&self) -> u32 {
         match self.mode {
@@ -84,7 +112,14 @@ impl FrameState {
         let inl = self
             .inlined
             .iter()
-            .flat_map(|f| f.acc.iter().copied().chain(f.regs.iter().copied()).chain(f.construct));
+            .flat_map(|f| {
+                f.acc
+                    .iter()
+                    .copied()
+                    .chain(f.regs.iter().copied())
+                    .chain(f.construct)
+                    .chain(f.push.iter().flat_map(|p| [p.func, p.this].into_iter().chain(p.args.iter().copied())))
+            });
         self.acc
             .iter()
             .copied()

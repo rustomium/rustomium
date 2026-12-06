@@ -133,7 +133,7 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
-        Op::LoadNamedSiteOrHole { .. } | Op::LoadNamedSoft { .. } => Effects {
+        Op::LoadNamedSiteOrHole { .. } | Op::LoadNamedSoft { .. } | Op::AccessorFn { .. } => Effects {
             reads: loc::HEAP,
             ..Effects::PURE
         },

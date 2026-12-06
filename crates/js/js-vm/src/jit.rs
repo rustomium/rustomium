@@ -790,6 +790,7 @@ impl Vm {
         let f = self.frames.last()?;
         let state = f.code.jit.state.get();
         if f.construct
+            || !matches!(f.result, RawValue::Empty)
             || !f.new_target.is_undefined()
             || f.func.is_none()
             || f.code.lazy.is_some()

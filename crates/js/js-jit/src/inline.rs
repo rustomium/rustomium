@@ -95,6 +95,20 @@ pub(crate) struct InlineCall {
     /// and the behaviour's offset) when its `CallApplyArgs` run with lazy
     /// frames ([`lazy_apply`]).
     pub(crate) apply_fn: Option<(usize, usize)>,
+    /// How the call is entered (design-jsir.md §14.26).
+    pub(crate) via: Via,
+}
+
+/// How an inlined callee is entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// A `Call` or `new` through a call site.
+    Call,
+    /// The getter of the `GetNamed` whose plain site is at `site`, on a
+    /// prototype `depth` levels up (design-jsir.md §14.26).
+    Getter { site: i64, depth: u8 },
+    /// The setter of a `SetNamed` (as for `Getter`).
+    Setter { site: i64, depth: u8 },
 }
 
 /// A call out of inlined code with lazy inlined frames (design-jsir.md
@@ -544,7 +558,8 @@ pub(crate) struct Class {
 /// Whether `code` can be inlined (`soft`: without deopting field
 /// operations), or why not.
 /// `construct`: for a `new` (class constructors of base classes qualify).
-pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bool) -> Result<Class, &'static str> {
+/// `accessor`: a getter or setter (design-jsir.md §14.26).
+pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bool, accessor: bool) -> Result<Class, &'static str> {
     let insns = &code.insns;
     let n = insns.len();
     if n == 0 {
@@ -568,6 +583,8 @@ pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bo
     }
     let kind_ok = if construct {
         matches!(code.kind, CodeKind::Normal | CodeKind::ClassConstructor) && code.is_constructor
+    } else if accessor {
+        matches!(code.kind, CodeKind::Normal | CodeKind::Method | CodeKind::Getter | CodeKind::Setter)
     } else {
         matches!(code.kind, CodeKind::Normal | CodeKind::Method)
     };
@@ -720,6 +737,25 @@ thread_local! {
 pub(crate) fn lazy_call_through() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_CALL").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Getters and setters inlined into inlined callees (`OXJS_IR_ACCESSOR_INLINE`,
+/// design-jsir.md §14.26): a `GetNamed` / `SetNamed` whose site resolves to
+/// a prototype accessor runs the accessor's body inline behind a guard on
+/// the function the holder has (read at run time), with the call with
+/// lazy frames as the fallback. Needs [`lazy_accessors`].
+pub(crate) fn inline_accessors() -> bool {
+    if let Some(on) = ACCESSOR_INLINE_OVERRIDE.with(std::cell::Cell::get) {
+        return on && lazy_accessors();
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSOR_INLINE").map_or(true, |v| v.trim() != "0")) && lazy_accessors()
+}
+
+thread_local! {
+    /// A test's choice of [`inline_accessors`] for its thread.
+    pub(crate) static ACCESSOR_INLINE_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Exits of inlined code through one shared helper (`OXJS_IR_MAT_STUB`,

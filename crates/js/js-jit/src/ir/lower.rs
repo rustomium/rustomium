@@ -120,7 +120,11 @@ pub(crate) fn lower(
             .map(|st| {
                 st.inlined
                     .iter()
-                    .map(|f| f.regs.len() + usize::from(f.construct.is_some()))
+                    .map(|f| {
+                        f.regs.len()
+                            + usize::from(f.construct.is_some())
+                            + f.push.as_ref().map_or(0, |p| 2 + p.args.len())
+                    })
                     .sum::<usize>()
                     + 1
             })
@@ -859,6 +863,26 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.switch_to_block(done);
                 Some(r)
             }
+            Op::AccessorFn { site, depth, setter } => {
+                let o = self.tx.obj_layout().expect("accessor loads need the layout");
+                let w = a(self, 0);
+                let (done, miss, r) = self.hit_miss(types::I64);
+                let ra = self.tx.spill(w, 0);
+                let sv = self.tx.b.ins().iconst(types::I64, site);
+                let (k, delta) = if setter {
+                    (oxide_js_vm::ic::kind::SETTER, 1)
+                } else {
+                    (oxide_js_vm::ic::kind::PROTO_ACCESSOR, 0)
+                };
+                let va = self.tx.proto_slot_of(&o, ra, sv, depth as usize, k, delta, miss);
+                let x = self.tx.load_word(va);
+                self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+                self.tx.b.switch_to_block(miss);
+                let hole = self.tx.b.ins().iconst(types::I64, L::EMPTY as i64);
+                self.tx.b.ins().jump(done, &[BlockArg::Value(hole)]);
+                self.tx.b.switch_to_block(done);
+                Some(r)
+            }
             Op::LoadNamedSoft { load, site, depth } => {
                 let o = self.tx.obj_layout().expect("field loads need the layout");
                 let sl = g.soft_loads[load as usize].clone();
@@ -1568,7 +1592,7 @@ impl Lower<'_, '_, '_> {
     /// call finished from the callee's pc (`h_finish`); the exit code is
     /// the call's.
     fn inlined_exit(&mut self, s: StateId, reason: u32) {
-        if crate::inline::mat_stub() {
+        if self.needs_stub(s) {
             let r = self.materialize_stub(s, reason, None, true);
             self.tx.b.ins().return_(&[r]);
             return;
@@ -1637,6 +1661,13 @@ impl Lower<'_, '_, '_> {
         last.expect("an inlined state")
     }
 
+    /// Whether state `s`'s inlined frames are materialized through the
+    /// shared helper: by default, and always for frames no call site
+    /// describes (design-jsir.md §14.26).
+    fn needs_stub(&self, s: StateId) -> bool {
+        crate::inline::mat_stub() || self.g.state(s).inlined.iter().any(|f| f.push.is_some())
+    }
+
     /// [`Lower::materialize`] through the shared helper (`rt::h_materialize`,
     /// design-jsir.md §14.26): state `s`'s outermost values written, its
     /// inlined frames' values not known when compiling stored into the
@@ -1663,14 +1694,24 @@ impl Lower<'_, '_, '_> {
             MatSrc::Buf(k as u32)
         };
         let mut frames = Vec::new();
-        for f in &st.inlined {
-            let site = f
-                .site
-                .unwrap_or_else(|| self.tx.call_site_addr(st.pc as usize));
+        for (k, f) in st.inlined.iter().enumerate() {
+            let site = match (f.site, &f.push) {
+                (_, Some(_)) => 0,
+                (Some(s), None) => s,
+                (None, None) => self.tx.call_site_addr(st.pc as usize),
+            };
+            let values = f.push.as_ref().map(|p| crate::rt::MatValues {
+                func: src(self.g, p.func),
+                this: src(self.g, p.this),
+                args: p.args.iter().map(|&a| src(self.g, a)).collect(),
+                setter: p.setter,
+            });
             frames.push(MatFrame {
                 site,
                 construct: f.construct.map(|t| src(self.g, t)),
                 regs: f.regs.iter().map(|&r| src(self.g, r)).collect(),
+                call_pc: if k == 0 { st.pc } else { st.inlined[k - 1].pc },
+                values,
             });
         }
         let inner = st.inlined.last().expect("an inlined state");
@@ -1715,7 +1756,7 @@ impl Lower<'_, '_, '_> {
     /// leaves the function with its exit code (the frames stay).
     fn exec_inlined(&mut self, s: StateId, pc: u32, acc: ValueId) {
         let n = self.g.state(s).inlined.len();
-        if crate::inline::mat_stub() {
+        if self.needs_stub(s) {
             let r = self.materialize_stub(s, crate::rt::FORCED_EXIT, Some(acc), false);
             let bad = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
             let out = self.tx.cold_block();

@@ -303,6 +303,23 @@ impl Tx<'_, '_> {
         depth: usize,
         slow: Block,
     ) -> V {
+        self.proto_slot_of(o, ra, site, depth, kind::PROTO_DATA, 0, slow)
+    }
+
+    /// [`Tx::proto_data_slot`] for a site of kind `k` (a prototype data
+    /// property, a prototype accessor, a setter): the address of slot
+    /// `slot + delta` of the holder (`delta` 1: an accessor's setter word).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn proto_slot_of(
+        &mut self,
+        o: &ObjLayout,
+        ra: V,
+        site: V,
+        depth: usize,
+        k: u8,
+        delta: i64,
+        slow: Block,
+    ) -> V {
         let is_obj = self.has_tag(ra, L::TAG_OBJECT);
         self.guard(is_obj, slow);
         let w = self.word(ra);
@@ -319,7 +336,7 @@ impl Tx<'_, '_> {
         let c2 = self.b.ins().icmp_imm_s(
             IntCC::Equal,
             kd,
-            i64::from(kind::PROTO_DATA) | ((depth as i64) << 8),
+            i64::from(k) | ((depth as i64) << 8),
         );
         let ok = self.b.ins().band(c1, c2);
         self.guard(ok, slow);
@@ -357,6 +374,11 @@ impl Tx<'_, '_> {
             cur = po;
         }
         let slot = self.b.ins().ushr_imm_s(head, 48);
+        let slot = if delta != 0 {
+            self.b.ins().iadd_imm_s(slot, delta)
+        } else {
+            slot
+        };
         self.oref_slot(o, cur, slot, slow)
     }
 
