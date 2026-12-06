@@ -26,6 +26,7 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let timeout = Duration::from_secs(timeout.parse().unwrap_or(600));
+    let throttling = power_throttling_off();
     let start = Instant::now();
     // `RUSTOMIUM_TRACE=<file.json>`: a performance trace of the run (the
     // engine runs on threads of this process).
@@ -88,6 +89,7 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     let mut out = result.to_json();
     out["console_errors"] = json!(errors);
     out["engine_seconds"] = json!(start.elapsed().as_secs());
+    out["power_throttling"] = json!(throttling);
     if let Some(file) = trace_file {
         let traces = rustomium_base::trace::end(Duration::from_secs(10));
         let json = rustomium_base::trace::to_chrome_json(&traces, &[]);
@@ -104,6 +106,18 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Opts the benchmark child out of Windows' execution-speed power
+/// throttling (EcoQoS), which can slow a whole run by ~40 % when the
+/// system considers the window in the background: `"off"`, or `"on"` if
+/// the request failed (`"n/a"` elsewhere).
+fn power_throttling_off() -> &'static str {
+    match (cfg!(windows), rustomium_ipc::os::disable_power_throttling()) {
+        (false, _) => "n/a",
+        (true, true) => "off",
+        (true, false) => "on",
+    }
+}
+
 /// `xtask bench __jspage <url> <timeout-s>`: loads a test bench JS page
 /// (see `jsbench.rs`) in a web view and prints `{"result": ...}` once the
 /// page's harness has left its result in `__tbResult`.
@@ -113,6 +127,7 @@ pub(crate) fn run_jspage_child(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let timeout = Duration::from_secs(timeout.parse().unwrap_or(120));
+    power_throttling_off();
     let report = |result: serde_json::Value, error: Option<String>, errors: &VecDeque<String>| {
         println!(
             "{}",

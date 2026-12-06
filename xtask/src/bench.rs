@@ -470,6 +470,9 @@ impl Bench {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
             .unwrap_or_default();
         env["date"] = json!(today());
+        // The bench children opt out of EcoQoS (see `webview.rs`); each JS
+        // result records whether that worked (`power_throttling`).
+        env["power_throttling"] = json!(if cfg!(windows) { "off" } else { "n/a" });
         env["rustomium"] = json!({
             "version": version,
             "git_revision": rev,

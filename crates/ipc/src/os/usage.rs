@@ -148,6 +148,21 @@ mod tests {
     }
 }
 
+/// Opts this process out of execution-speed power throttling (Windows
+/// EcoQoS, which the system applies to background processes and can slow a
+/// benchmark child by ~40 %). Answers whether throttling is now off;
+/// `false` on other platforms (nothing to turn off).
+pub fn disable_power_throttling() -> bool {
+    #[cfg(windows)]
+    {
+        super::windows::disable_power_throttling()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Installed physical memory in bytes, if the platform says (Windows:
 /// `GetPerformanceInfo`; Linux: `MemTotal` of `/proc/meminfo`; others:
 /// `None`). The browser sizes its renderer process budget by it.
