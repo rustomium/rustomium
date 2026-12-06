@@ -2543,6 +2543,7 @@ impl Stylist {
             sharing: (!options.no_style_sharing && !options.reference).then(StyleSharing::default),
             inline_blocks: !options.no_style_sharing && !options.reference,
             reference: options.reference,
+            small_pass: false,
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
@@ -2968,6 +2969,10 @@ fn trace_has_work(mctx: &MatchingContext<'_>, pass: &'static str) {
     }
     trace::instant(Category::Style, ":has() work", args);
 }
+
+/// Fewer roots than this make an incremental pass small (see
+/// `Resolver::small_pass`).
+const SMALL_PASS: usize = 16;
 
 /// Most logged DOM changes an incremental restyle takes on.
 const MAX_INCREMENTAL_CHANGES: usize = 20_000;
@@ -4945,6 +4950,7 @@ impl Stylist {
             sharing: (!options.no_style_sharing && !options.reference).then(StyleSharing::default),
             inline_blocks: !options.no_style_sharing && !options.reference,
             reference: options.reference,
+            small_pass: roots.len() < SMALL_PASS,
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
@@ -5919,6 +5925,9 @@ struct Resolver<'a, 'd> {
     /// A reference resolve ([`ResolveOptions::reference`]): every value
     /// computed, no memo of any kind.
     reference: bool,
+    /// An incremental pass of few roots: its elements restyled alone do
+    /// not look in the style sharing cache (they would share with nothing).
+    small_pass: bool,
     /// Whether `style` attributes are taken from the CSSOM's parse when it
     /// is current (see [`crate::inline_style`]).
     inline_blocks: bool,
@@ -6364,10 +6373,11 @@ impl<'a> Resolver<'a, '_> {
                     k
                 }
                 None => {
-                    // (Elements restyled alone share with nothing: no
-                    // look-up in the style sharing cache. Subtrees
-                    // restyled whole keep it.)
-                    self.share_parent = if visit == Visit::Whole {
+                    // (Elements restyled alone in a small pass share with
+                    // nothing: no look-up in the style sharing cache.
+                    // Subtrees restyled whole keep it, and so do larger
+                    // passes, whose siblings restyled alone often share.)
+                    self.share_parent = if visit == Visit::Whole || !self.small_pass {
                         parent_id.or_else(|| ancestors.first().copied())
                     } else {
                         None
