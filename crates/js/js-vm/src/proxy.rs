@@ -7,6 +7,14 @@ use crate::shape::Slot;
 use crate::value::{ObjRef, PropertyKey, Value};
 use crate::vm::{JsResult, Vm};
 
+/// Whether proxy traps are looked up in the keyed megamorphic cache and
+/// `[[Get]]`'s invariant check is skipped for configurable properties of
+/// ordinary targets (`OXJS_PROXY_FAST`, default on).
+fn proxy_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("OXJS_PROXY_FAST").is_ok_and(|v| v.trim() == "0"))
+}
+
 impl Vm {
     fn proxy_parts(&mut self, p: ObjRef) -> JsResult<(ObjRef, ObjRef)> {
         match &self.obj_for_kind(p).kind {
@@ -20,7 +28,44 @@ impl Vm {
 
     fn trap(&mut self, handler: ObjRef, name: &str) -> JsResult<Value> {
         self.check_stack()?;
-        self.get_method(&Value::Object(handler), &PropertyKey::from_static(name))
+        let key = PropertyKey::from_static(name);
+        // A data property of a plain handler (the common case: an object
+        // literal or class instance with methods), from the keyed
+        // megamorphic cache: the key's string is the same on every call.
+        if proxy_fast()
+            && let PropertyKey::String(s) = &key
+            && let Some(r) = self.keyed_table_get(handler, s)
+        {
+            let v = self.shapes.prims.val(&r);
+            if v.is_nullish() {
+                return Ok(Value::Undefined);
+            }
+            if self.is_callable(&v) {
+                if crate::icstats::on() {
+                    crate::icstats::count(crate::icstats::C::ProxyTrapTable);
+                }
+                return Ok(v);
+            }
+        }
+        self.get_method(&Value::Object(handler), &key)
+    }
+
+    /// The invariant check of `[[Get]]` on a proxy needs the target's own
+    /// property `key` only when it is non-configurable: for an ordinary
+    /// target, the attributes say whether the full check can be skipped.
+    fn proxy_get_check_needed(&mut self, t: ObjRef, key: &PropertyKey) -> bool {
+        if !proxy_fast()
+            || !matches!(self.obj_for_kind(t).kind, ObjectKind::Ordinary)
+            || self.proto_pending_key(t, key)
+        {
+            return true;
+        }
+        let a = self.obj(t).props.attrs(&self.shapes, key);
+        let needed = a.is_some_and(|a| a & crate::shape::attrs::CONFIGURABLE == 0);
+        if !needed && crate::icstats::on() {
+            crate::icstats::count(crate::icstats::C::ProxyGetNoCheck);
+        }
+        needed
     }
 
     /// FromPropertyDescriptor.
@@ -353,6 +398,9 @@ impl Vm {
             Value::Object(h),
             &[Value::Object(t), key.to_value(), receiver.clone()],
         )?;
+        if !self.proxy_get_check_needed(t, key) {
+            return Ok(v);
+        }
         if let Some(td) = self.get_own_property(t, key)?
             && td.configurable == Some(false)
         {

@@ -166,6 +166,11 @@ counters! {
     // `f.apply(x, arguments)` with the arguments object elided, answered
     // without it.
     CallApplyArgs => "call_apply_args",
+    // Proxy traps found by the keyed megamorphic cache, and proxy `get`s
+    // whose invariant check was skipped (ordinary target, configurable or
+    // absent property; `OXJS_PROXY_FAST`).
+    ProxyTrapTable => "proxy_trap_table",
+    ProxyGetNoCheck => "proxy_get_no_check",
     // Keyed access out of the element fast paths.
     KeyedGetIndex => "keyed_get_index_slow",
     KeyedGetIndexArguments => "keyed_get_index_arguments",

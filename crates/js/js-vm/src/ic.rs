@@ -1211,14 +1211,77 @@ impl Vm {
         copy_ic(&e.ic, &tmp);
     }
 
+    /// A data property `o[s]` (a string key that is not an array index,
+    /// whose string the caller keeps alive across calls, e.g. one of
+    /// `PropertyKey::from_static`) as the keyed megamorphic cache answers
+    /// it, with no site: own or prototype data, or `undefined` when
+    /// missing. On a miss the resolution is recorded for the next call and
+    /// `None` returned; `None` too for accessors and receivers that are not
+    /// plain. Runs no JavaScript.
+    pub(crate) fn keyed_table_get(
+        &mut self,
+        o: ObjRef,
+        s: &crate::value::JsStr,
+    ) -> Option<RawValue> {
+        let probe = {
+            let (ob, guard) = self.recv_view(o);
+            if recv_class(&ob.kind) != Recv::Plain || guard == DICT_GUARD {
+                return None;
+            }
+            let i = keyed_index(guard, s);
+            let found = [i, i ^ 1].into_iter().find_map(|i| {
+                let e = self.keyed_mega.get(i)?;
+                let h = e.ic.0[0].get();
+                (e.name.as_ref().is_some_and(|n| n.ptr_eq(s)) && head_shape(h) == guard)
+                    .then_some(e)
+            });
+            match found {
+                Some(e) => {
+                    let h = e.ic.0[0].get();
+                    if !load_ok(h, &ob, false) {
+                        return None;
+                    }
+                    match self.ic_load_hit(&e.ic, o, &ob, h) {
+                        Some(LoadHit::Raw(v)) => Some(v),
+                        _ => return None,
+                    }
+                }
+                None => None,
+            }
+        };
+        match probe {
+            Some(v) => {
+                if crate::icstats::verify() {
+                    let key = PropertyKey::String(s.clone());
+                    self.ic_verify_load(o, &key, &LoadHit::Raw(v));
+                }
+                Some(v)
+            }
+            None => {
+                self.keyed_fill_table(o, s);
+                None
+            }
+        }
+    }
+
     /// Records how `o[s]` resolves (a string key that is not an array
     /// index) in keyed site `site` and the keyed megamorphic cache, if it
     /// is cacheable.
     pub(crate) fn keyed_fill(&mut self, site: &KeyedCache, o: ObjRef, s: &crate::value::JsStr) {
+        if let Some(h) = self.keyed_fill_table(o, s)
+            && keyed_own_kind(h)
+        {
+            site.insert(s, h);
+        }
+    }
+
+    /// The keyed megamorphic cache part of [`Vm::keyed_fill`]: the head
+    /// word recorded, if the resolution is cacheable.
+    fn keyed_fill_table(&mut self, o: ObjRef, s: &crate::value::JsStr) -> Option<u64> {
         let tmp = InlineCache::default();
         let key = PropertyKey::String(s.clone());
         if self.ic_fill_load(&tmp, o, &key).is_err() {
-            return;
+            return None;
         }
         let h = tmp.0[0].get();
         if !matches!(
@@ -1229,10 +1292,7 @@ impl Vm {
                 | kind::PROTO_ACCESSOR
                 | kind::MISSING
         ) {
-            return;
-        }
-        if keyed_own_kind(h) {
-            site.insert(s, h);
+            return None;
         }
         if self.keyed_mega.is_empty() {
             self.keyed_mega
@@ -1247,6 +1307,7 @@ impl Vm {
         e.name = Some(s.clone());
         e.store = false;
         copy_ic(&e.ic, &tmp);
+        Some(h)
     }
 
     /// Walks the prototype chain of `ob` for an inline cache: the levels
