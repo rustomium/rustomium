@@ -678,6 +678,10 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// A descriptor's identity: per level the code block's address, pc,
+/// construct flag, argument count and slot.
+type VirtualKey = Vec<(usize, usize, bool, u32, u32)>;
+
 /// The virtual-frames descriptors of calls out of inlined code (design-
 /// jsir.md §14.25), shared by the backend and the VM's stack walks
 /// (`JitBackend::virtual_frames`). Ids start at 1; identical descriptors
@@ -685,13 +689,13 @@ thread_local! {
 #[derive(Default)]
 pub(crate) struct Virtuals {
     list: std::cell::RefCell<Vec<std::rc::Rc<[oxide_js_vm::jit::VirtualFrame]>>>,
-    index: std::cell::RefCell<std::collections::HashMap<Vec<(usize, usize, bool, u32, u32)>, u32>>,
+    index: std::cell::RefCell<std::collections::HashMap<VirtualKey, u32>>,
 }
 
 impl Virtuals {
     /// The id of the descriptor with `levels` (outermost first).
     pub(crate) fn register(&self, levels: Vec<oxide_js_vm::jit::VirtualFrame>) -> u32 {
-        let key: Vec<(usize, usize, bool, u32, u32)> = levels
+        let key: VirtualKey = levels
             .iter()
             .map(|l| (std::rc::Rc::as_ptr(&l.code) as usize, l.pc, l.construct, l.argc, l.at))
             .collect();
@@ -797,13 +801,15 @@ pub(crate) const DRIVEN_SLACK: usize = 16;
 /// (`OXJS_IR_INLINE_DRIVEN`; 0: no limit; design-jsir.md §14.25): a
 /// function whose plan is useful only through its inlined calls is not
 /// compiled once such compilations exceed this share (after
-/// [`DRIVEN_SLACK`]).
+/// [`DRIVEN_SLACK`]). Default 25: on Angular-Complex-DOM a hundred of 250
+/// compilations were inlining-driven, doubling compile time and code for
+/// no gain.
 pub(crate) fn driven_share() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
         std::env::var("OXJS_IR_INLINE_DRIVEN")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(0)
+            .unwrap_or(25)
     })
 }
