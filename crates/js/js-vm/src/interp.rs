@@ -558,14 +558,14 @@ impl Vm {
         if self.heap.stress() {
             self.steps_left = self.steps_left.saturating_sub(u64::from(used));
             if self.steps_left == 0 {
-                return Err(Throw::Halt(Halt::StepLimit));
+                return Err(self.halt(Halt::StepLimit));
             }
             return Ok(1);
         }
         if self.steps_left != u64::MAX {
             self.steps_left = self.steps_left.saturating_sub(u64::from(used));
             if self.steps_left == 0 {
-                return Err(Throw::Halt(Halt::StepLimit));
+                return Err(self.halt(Halt::StepLimit));
             }
             return Ok(self.steps_left.min(u64::from(QUANTUM)) as u32);
         }

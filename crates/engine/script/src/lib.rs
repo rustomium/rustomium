@@ -750,6 +750,7 @@ impl Page {
         }
         let vm = self.rt.vm_mut();
         vm.reset_stack_base();
+        vm.halt_location = None;
         // Every value the bindings keep past this call is traced by the GC
         // hooks (`rustomium_bindings::rt::gc::DomGc`) or held in the VM's
         // persistent roots, so the temporaries `f` created are dropped here;
@@ -782,13 +783,24 @@ impl Page {
                 } else {
                     MAX_ABORTED_TASKS
                 };
+                // Name the script (where it was stopped) so that slow-script
+                // reports are actionable.
+                let vm = self.rt.vm_mut();
+                let at = vm
+                    .halt_location
+                    .take()
+                    .or_else(|| (!vm.script_path.is_empty()).then(|| vm.script_path.clone()));
+                let what = match &at {
+                    Some(at) => format!("A script ran too long and was stopped (at {at})"),
+                    None => "A script ran too long and was stopped".to_owned(),
+                };
                 let text = if self.aborted_tasks >= max {
                     self.shared.set_halted();
-                    "A script ran too long and was stopped; scripts on this page are now disabled."
+                    format!("{what}; scripts on this page are now disabled.")
                 } else {
-                    "A script ran too long and was stopped."
+                    format!("{what}.")
                 };
-                self.console_error(text);
+                self.console_error(&text);
             }
             Halt::HeapLimit => {
                 self.shared.set_halted();

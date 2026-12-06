@@ -101,6 +101,22 @@ fn hard_limit_stops_runaway_loops() {
 }
 
 #[test]
+fn the_report_names_where_the_script_was_stopped() {
+    let mut p = page();
+    p.set_time_budget(Some(Duration::from_millis(200)));
+    p.feed("<script>\nfunction spin() {\n  for (;;) {}\n}\nsetTimeout(spin, 0);\n</script>");
+    p.finish();
+    p.run_virtual(100.0);
+    let errors = errors(&p);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("ran too long") && e.contains("(at https://example.com/:3:")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn long_budgets_halt_after_two_overruns() {
     let mut p = page();
     let (n, _, stop) = notice(Duration::from_millis(10));

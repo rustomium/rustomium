@@ -24,6 +24,7 @@ use oxide_js_bytecode::code::{CodeBlock, CodeKind};
 use crate::object::ObjectKind;
 use crate::value::{JsStr, ObjRef, PropertyKey, Value};
 use crate::vm::Vm;
+use crate::{Halt, Throw};
 
 /// Default `Error.stackTraceLimit`.
 pub const DEFAULT_STACK_TRACE_LIMIT: usize = 10;
@@ -221,6 +222,40 @@ impl Vm {
             frames: frames.into(),
             formatted: None,
         }))
+    }
+
+    /// `path:line:col` of the innermost frame of script code that is not a
+    /// built-in script (see [`Vm::builtin_script_prefix`]), if any.
+    pub fn script_location(&self) -> Option<String> {
+        for fr in self.frames_top_down() {
+            if fr
+                .script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm))
+            {
+                continue;
+            }
+            let pc = fr.pc.saturating_sub(1);
+            let (line, col) = fr.code.line_col(fr.code.position_at(pc));
+            let path = match (fr.script_or_module, fr.code.kind) {
+                (_, CodeKind::Eval) | (None, _) => Rc::from("<anonymous>"),
+                (Some(sm), _) => self.script_or_module_path(sm),
+            };
+            let path = if path.is_empty() {
+                "<anonymous>"
+            } else {
+                &path
+            };
+            return Some(format!("{path}:{line}:{col}"));
+        }
+        None
+    }
+
+    /// A halt of running script ([`Halt::StepLimit`], [`Halt::Interrupted`]),
+    /// noting where it stopped ([`Vm::halt_location`]). Cold.
+    #[cold]
+    pub(crate) fn halt(&mut self, halt: Halt) -> Throw {
+        self.halt_location = self.script_location();
+        Throw::Halt(halt)
     }
 
     pub(crate) fn function_debug_name(&self, func: ObjRef, code: &CodeBlock) -> JsStr {

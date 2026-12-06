@@ -507,6 +507,10 @@ pub struct Vm {
     /// traces, as for functions implemented natively (V8 shows neither for
     /// Blink's bindings).
     pub builtin_script_prefix: Option<std::rc::Rc<str>>,
+    /// Where script code ran (`path:line:col` of the innermost frame not
+    /// of a built-in script) when it was last stopped by the step budget or
+    /// an interrupt: embedders name it in their slow-script reports.
+    pub halt_location: Option<String>,
     /// Maximum live heap cells before [`Halt::HeapLimit`].
     pub heap_limit: Option<usize>,
     /// Embedder GC hooks (tracing of data outside the heap).
@@ -661,6 +665,7 @@ impl Vm {
             host_data: HashMap::new(),
             script_path: String::new(),
             builtin_script_prefix: None,
+            halt_location: None,
             heap_limit: None,
             gc_hooks: None,
             embedder: None,
@@ -1878,7 +1883,7 @@ impl Vm {
                 self.interrupt.store(false, Ordering::Relaxed);
                 return Ok(());
             }
-            return Err(Throw::Halt(Halt::Interrupted));
+            return Err(self.halt(Halt::Interrupted));
         }
         Ok(())
     }
@@ -1888,7 +1893,7 @@ impl Vm {
         if self.steps_left != u64::MAX {
             if self.steps_left <= n {
                 self.steps_left = 0;
-                return Err(Throw::Halt(Halt::StepLimit));
+                return Err(self.halt(Halt::StepLimit));
             }
             self.steps_left -= n;
         }
