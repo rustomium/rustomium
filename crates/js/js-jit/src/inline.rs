@@ -143,7 +143,7 @@ impl InlineCall {
         let own = (0..self.src.insns.len())
             .filter(|&p| {
                 (match rule(&self.src, p, self.soft, self.leaf) {
-                    Rule::Generic => true,
+                    Rule::Generic => self.lazy_at(p).is_none(),
                     Rule::Call => self.nested_at(p).is_none() && self.math_at(p).is_none() && self.lazy_at(p).is_none(),
                     _ => false,
                 }) && !cold(&self.src, p)
@@ -163,6 +163,7 @@ impl InlineCall {
             let insn = &self.src.insns[p];
             let k = match rule(&self.src, p, self.soft, self.leaf) {
                 Rule::Call if self.nested_at(p).is_some() || self.math_at(p).is_some() || self.lazy_at(p).is_some() => continue,
+                Rule::Generic if self.lazy_at(p).is_some() => continue,
                 Rule::Call | Rule::Generic => vm_kind(insn),
                 _ => continue,
             };
@@ -277,7 +278,7 @@ pub(crate) fn cold(s: &Source, pc: usize) -> bool {
 
 /// Whether a named site's kind calls an accessor (a getter or setter,
 /// which the VM runs).
-fn accessor_kind(k: u8) -> bool {
+pub(crate) fn accessor_kind(k: u8) -> bool {
     matches!(
         k,
         kind::OWN_ACCESSOR
@@ -731,5 +732,25 @@ pub(crate) fn poly() -> bool {
 thread_local! {
     /// A test's choice of [`poly`] for its thread.
     pub(crate) static POLY_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Accessor sites of inlined callees with lazy inlined frames
+/// (`OXJS_IR_ACCESSORS`, design-jsir.md §14.25): a `GetNamed` / `SetNamed`
+/// whose site holds a getter or setter runs it as a nested call with the
+/// inlined frames described (`rt::h_accessor_lazy`) instead of
+/// materializing them; such sites no longer keep a callee from being
+/// inlined. Needs [`lazy_frames`].
+pub(crate) fn lazy_accessors() -> bool {
+    if let Some(on) = ACCESSORS_OVERRIDE.with(std::cell::Cell::get) {
+        return on && lazy_frames();
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSORS").map_or(true, |v| v.trim() != "0")) && lazy_frames()
+}
+
+thread_local! {
+    /// A test's choice of [`lazy_accessors`] for its thread.
+    pub(crate) static ACCESSORS_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
 }

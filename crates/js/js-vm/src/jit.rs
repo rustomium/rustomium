@@ -227,6 +227,80 @@ impl Vm {
         Some(self.jit_call_op(op))
     }
 
+    /// `GetNamed` (`set`: `SetNamed` of `value`) of an inlined callee
+    /// through its site `site` on receiver `recv`, with lazy inlined frames
+    /// (design-jsir.md §14.25): when the site's head applies to the receiver
+    /// (an accessor, usually: the getter or setter runs as a nested call
+    /// while the top frame's virtual-frames word is `virt` and the frame
+    /// limit is lowered by `levels`). Returns `None` (nothing done) when the
+    /// site does not apply: compiled code materializes the frames and lets
+    /// the VM run the instruction. Otherwise 0 (a load's result in the
+    /// accumulator) or an exception's exit code.
+    pub fn jit_lazy_accessor(
+        &mut self,
+        site: &oxide_js_bytecode::code::InlineCache,
+        recv: RawValue,
+        value: RawValue,
+        set: bool,
+        virt: u64,
+        levels: usize,
+    ) -> Option<i64> {
+        use crate::ic::{self, LoadHit, StoreHit};
+        let o = recv.as_object()?;
+        let h = site.0[0].get();
+        let (ob, guard) = self.recv_view(o);
+        if guard != ic::head_shape(h) {
+            return None;
+        }
+        let call = if set {
+            if !ic::store_ok(h, &ob) {
+                return None;
+            }
+            drop(ob);
+            let v = self.shapes.prims.val(&value);
+            match self.ic_store_hit(site, o, h, &v) {
+                StoreHit::Done => return Some(0),
+                StoreHit::Setter(s) => (Some(s), vec![v]),
+                StoreHit::Miss => return None,
+            }
+        } else {
+            if !ic::load_ok(h, &ob, false) {
+                return None;
+            }
+            let hit = self.ic_load_hit(site, o, &ob, h);
+            drop(ob);
+            match hit? {
+                LoadHit::Raw(v) => {
+                    self.acc = v;
+                    return Some(0);
+                }
+                LoadHit::Getter(g) => (g, Vec::new()),
+            }
+        };
+        let Some(f) = call.0 else {
+            self.acc = RawValue::Undefined;
+            return Some(0);
+        };
+        let fi = self.frames.len() - 1;
+        self.frames[fi].virt = virt;
+        self.max_frames = self.max_frames.saturating_sub(levels);
+        let r = self.call(&Value::Object(f), Value::Object(o), &call.1);
+        self.frames[fi].virt = 0;
+        self.max_frames += levels;
+        Some(match r {
+            Ok(v) => {
+                if set {
+                    // `SetNamed` leaves the accumulator as it was.
+                    self.acc = value;
+                } else {
+                    self.set_acc(&v);
+                }
+                0
+            }
+            Err(t) => self.jit_throw(t),
+        })
+    }
+
     /// Clears the virtual frames of frame `fi` (compiled code returned from
     /// a call out of inlined code another way than the direct return) and
     /// gives their `levels` back to the frame limit (compiled code lowers

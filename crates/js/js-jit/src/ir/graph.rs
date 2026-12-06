@@ -297,7 +297,12 @@ pub(crate) enum Op {
     /// [`Op::ExecInlined`] (the frames materialized). Operands: the callee's
     /// accumulator, the call's callee, `this` and `argc` arguments, then per
     /// inlined frame (outermost first) its function and arguments.
-    CallLazy { pc: u32, site: i64, desc: u32, argc: u32 },
+    /// `kind` [`LAZY_GET`] / [`LAZY_SET`]: the inlined callee's `GetNamed` /
+    /// `SetNamed` at `pc` through its inline-cache site `site` instead
+    /// (an accessor run as a nested call with the frames described,
+    /// `rt::h_accessor_lazy`); operands: the callee's accumulator (a store's
+    /// value), the receiver, the receiver again, then the frames' values.
+    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8 },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.
@@ -402,6 +407,11 @@ pub(crate) enum Op {
     /// instruction leaves compiled code.
     Insn(u32),
 }
+
+/// [`Op::CallLazy`] kinds.
+pub(crate) const LAZY_CALL: u8 = 0;
+pub(crate) const LAZY_GET: u8 = 1;
+pub(crate) const LAZY_SET: u8 = 2;
 
 impl Op {
     /// Whether the operation defines a value.

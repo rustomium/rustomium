@@ -1742,6 +1742,7 @@ impl Builder<'_> {
                 site: lz.site,
                 desc,
                 argc,
+                kind: super::graph::LAZY_CALL,
             },
             ops,
             Rep::Tagged,
@@ -1750,6 +1751,55 @@ impl Builder<'_> {
             lv.call as u32,
         );
         self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+    }
+
+    /// The `GetNamed` / `SetNamed` at callee instruction `p` of level `lv`
+    /// whose site holds an accessor, run with lazy inlined frames
+    /// (`Op::CallLazy` of kind `LAZY_GET` / `LAZY_SET`, design-jsir.md
+    /// §14.25): the accumulator after it.
+    fn inl_accessor(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        lz: &crate::inline::LazyCall,
+    ) -> ValueId {
+        let (obj, kind) = match lv.c.src.insns[p] {
+            Insn::GetNamed { obj, .. } => (obj, super::graph::LAZY_GET),
+            Insn::SetNamed { obj, .. } => (obj, super::graph::LAZY_SET),
+            _ => return self.inl_exec(lv, p, regs, acc),
+        };
+        let st = self.inl_state(lv, p, Mode::After, regs, None);
+        let o = regs[obj as usize];
+        let mut ops = vec![acc, o, o];
+        for (f, a) in &lv.chain {
+            ops.push(*f);
+            ops.extend(a.iter().copied());
+        }
+        let desc = lz.desc.load(std::sync::atomic::Ordering::Relaxed);
+        self.g.push(
+            self.cur,
+            Op::CallLazy {
+                pc: p as u32,
+                site: lz.site,
+                desc,
+                argc: 0,
+                kind,
+            },
+            ops,
+            Rep::Tagged,
+            Type::BOT,
+            Some(st),
+            lv.call as u32,
+        );
+        if kind == super::graph::LAZY_SET {
+            // A store leaves the accumulator as it was (on the VM's path
+            // too: the materialized frame's accumulator is `acc`).
+            acc
+        } else {
+            self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+        }
     }
 
     /// The receiver of a `new` run inline of constructor `f` (proven by
@@ -2015,7 +2065,11 @@ impl Builder<'_> {
             match crate::inline::rule(s, p, c.soft, c.leaf) {
                 Rule::Refuse(why) => return Err(format!("not inlinable: {why}")),
                 Rule::Generic => {
-                    acc = self.inl_exec(lv, p, &regs, acc);
+                    acc = match c.lazy_at(p) {
+                        // An accessor site: the accessor runs with lazy frames.
+                        Some(lz) => self.inl_accessor(lv, p, &regs, acc, lz),
+                        None => self.inl_exec(lv, p, &regs, acc),
+                    };
                     continue;
                 }
                 Rule::Throw => {

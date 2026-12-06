@@ -322,13 +322,15 @@ impl JsirStats {
         ));
         let ld = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
         stats_line(&format!(
-            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames ({}), {} inlined frames pushed, {} compilations over the IR budget with their inlined calls; {} calls with lazy inlined frames ({} finished by the VM)",
+            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames ({}), {} inlined frames pushed, {} compilations over the IR budget with their inlined calls; {} calls with lazy inlined frames ({} finished by the VM, {} through the VM), {} accessors with lazy frames",
             ld(&rt::EXEC_INLINED),
             rt::exec_kinds(),
             ld(&rt::FRAMES_MATERIALIZED),
             ld(&ir::INLINE_OVER_BUDGET),
             ld(&rt::LAZY_CALLS),
-            ld(&rt::LAZY_FINISHED)
+            ld(&rt::LAZY_FINISHED),
+            ld(&rt::LAZY_SLOW),
+            ld(&rt::LAZY_ACCESSORS)
         ));
         let mut r: Vec<_> = self.reasons.iter().collect();
         r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
@@ -1959,6 +1961,24 @@ impl Inner {
                 }
             }
             chain.pop();
+        }
+        if stage_c && inline::lazy_accessors() {
+            // Accessor sites: the accessor runs with lazy inlined frames.
+            for (p, insn) in callee.insns.iter().enumerate() {
+                let (Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. }) = *insn else {
+                    continue;
+                };
+                if inline::rule(&src, p, soft, false) == inline::Rule::Generic
+                    && inline::accessor_kind(src.ic_kind(ic))
+                    && let Some(site) = src.ic_addr(ic)
+                {
+                    lazy.push(inline::LazyCall {
+                        pc: p,
+                        site,
+                        desc: std::sync::atomic::AtomicU32::new(0),
+                    });
+                }
+            }
         }
         let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
             .into_iter()

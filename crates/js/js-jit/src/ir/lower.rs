@@ -749,12 +749,16 @@ impl Lower<'_, '_, '_> {
                 }
                 None
             }
-            Op::CallLazy { pc, site, desc, argc } => {
+            Op::CallLazy { pc, site, desc, argc, kind } => {
                 let st = d.state.expect("inlined instructions have a state");
                 if let Some(r) = g.roots.at.get(&v) {
                     self.store_roots(r);
                 }
-                self.call_lazy(st, pc, site, desc, argc, &d.args);
+                if kind == super::graph::LAZY_CALL {
+                    self.call_lazy(st, pc, site, desc, argc, &d.args);
+                } else {
+                    self.accessor_lazy(st, pc, site, desc, kind == super::graph::LAZY_SET, &d.args);
+                }
                 self.after_js_inlined(st);
                 self.check_roots(v, d.pc);
                 if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
@@ -1685,6 +1689,42 @@ impl Lower<'_, '_, '_> {
         // callable gets the frames materialized (for the VM's error).
         self.tx.b.switch_to_block(slow);
         let r = self.tx.call_call_lazy(site, s0, argc, outer, levels, virt);
+        let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
+        let not_ok = self.tx.cold_block();
+        self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);
+        self.tx.b.switch_to_block(not_ok);
+        let unhandled = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
+        let mat = self.tx.cold_block();
+        let thrown = self.tx.cold_block();
+        self.tx.b.ins().brif(unhandled, mat, &[], thrown, &[]);
+        self.tx.b.switch_to_block(thrown);
+        self.write_state(s);
+        self.tx.b.ins().return_(&[r]);
+        self.tx.b.switch_to_block(mat);
+        self.exec_inlined(s, pc, args[0]);
+        self.tx.b.ins().jump(done, &[]);
+        self.tx.b.switch_to_block(done);
+    }
+
+    /// The `GetNamed` / `SetNamed` (`set`) at callee pc `pc` of state `s`'s
+    /// innermost inlined frame through inline-cache site `site` with lazy
+    /// inlined frames (`Op::CallLazy` of kind `LAZY_GET` / `LAZY_SET`,
+    /// design-jsir.md §14.25): the frames' functions and arguments go to
+    /// the slots above the root slots, then `rt::h_accessor_lazy` runs the
+    /// site's accessor (or data access) as a nested call. When the site does
+    /// not apply, the frames are materialized and the VM runs the
+    /// instruction; an exception leaves the function from the compiled frame.
+    fn accessor_lazy(&mut self, s: StateId, pc: u32, site: i64, desc: u32, set: bool, args: &[ValueId]) {
+        let base = self.tx.code.num_regs + self.g.roots.slots;
+        for (k, &x) in args[3..].iter().enumerate() {
+            let w = self.val(x);
+            self.tx.store_reg_word(base + k as u32, w);
+        }
+        let virt = (i64::from(base) << 32) | i64::from(desc);
+        let levels = self.g.state(s).inlined.len() as u32;
+        let (acc, recv) = (self.val(args[0]), self.val(args[1]));
+        let r = self.tx.call_accessor_lazy(site, recv, acc, set, levels, virt);
+        let done = self.tx.b.create_block();
         let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
         let not_ok = self.tx.cold_block();
         self.tx.b.ins().brif(ok, done, &[], not_ok, &[]);

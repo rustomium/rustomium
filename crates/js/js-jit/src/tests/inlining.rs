@@ -402,3 +402,29 @@ fn polymorphic_call_sites_dispatch_with_a_fallback() {
     );
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
 }
+
+#[test]
+fn getters_and_setters_in_inlined_callees_throw_and_deopt() {
+    // Prototype getters and setters read and written by inlined callees:
+    // they run with lazy inlined frames; later a getter throws (its stack
+    // trace shows the inlined frame), a setter deopts on a string, and a
+    // receiver of another shape takes the VM's path.
+    let (r, inlined, _) = inl_default(
+        "function P(x) { this._x = x; } \
+         Object.defineProperty(P.prototype, 'x', { get: function () { if (this._x === 999) throw new TypeError('bad ' + this._x); return this._x * 2; }, \
+           set: function (v) { var s = 0; for (var i = 0; i < 2; i++) s += i; this._x = v * 1 + s; } }); \
+         function rd(p) { return p.x + 1; } \
+         function wr(p, v) { p.x = v; return p._x; } \
+         function run(ps, n) { var s = 0; for (var i = 0; i < n; i++) { var p = ps[i % ps.length]; s += rd(p) + wr(p, i); } return s; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var ps = [new P(1), new P(2)]; var r = []; \
+         for (var k = 0; k < 150; k++) r.push(run(ps, 6)); \
+         try { run([new P(999)], 1); } catch (e) { r.push(show(e)); } \
+         r.push(run([new P(1)], 3)); \
+         var q = new P(3); q.y = 1; r.push(run([q, { x: 5, _x: 6 }], 4)); \
+         r.push(wr(new P(1), '7')); \
+         for (var k = 0; k < 20; k++) r.push(run(ps, 6)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("TypeError: bad 999|"), "{r}");
+}

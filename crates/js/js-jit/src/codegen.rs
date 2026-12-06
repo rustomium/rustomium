@@ -3141,6 +3141,30 @@ impl Tx<'_, '_> {
             .expect("call_lazy returns a value")
     }
 
+    /// `h_accessor_lazy` of an inlined callee's `GetNamed` / `SetNamed`
+    /// (`set`) through inline-cache site `site` on the receiver word `recv`
+    /// (with the stored word `value`), `levels` virtual frames with word
+    /// `virt`: 0, `rt::LAZY_UNHANDLED`, or an exit code.
+    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, set: bool, levels: u32, virt: i64) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, PTR, PTR, PTR, types::I64, types::I64],
+            Some(types::I64),
+        ));
+        let ra = self.spill(recv, 0);
+        let va = self.spill(value, 1);
+        let s = self.b.ins().iconst(PTR, site);
+        let w = self.b.ins().iconst(types::I64, virt);
+        let ls = self
+            .b
+            .ins()
+            .iconst(types::I64, (i64::from(set) << 32) | i64::from(levels));
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.accessor_lazy, &[ctx, s, ra, va, w, ls])
+            .expect("accessor_lazy returns a value")
+    }
+
     /// `h_finish_lazy` of a call out of inlined code (exit code `r`, frame
     /// count `depth`, the compiled function's call at `pc`): 0, or an exit
     /// code.

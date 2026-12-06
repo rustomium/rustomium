@@ -170,6 +170,8 @@ pub(crate) struct Helpers {
     pub(crate) finish_lazy: i64,
     /// [`h_call_lazy`]: `(ctx, site, regs, pc and levels, virt) -> 0 or exit code`.
     pub(crate) call_lazy: i64,
+    /// [`h_accessor_lazy`]: `(ctx, site, receiver ptr, value ptr, virt, levels and store) -> 0 or exit code`.
+    pub(crate) accessor_lazy: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
@@ -240,6 +242,7 @@ impl Helpers {
             exec_inlined: h_exec_inlined as *const () as i64,
             finish_lazy: h_finish_lazy as *const () as i64,
             call_lazy: h_call_lazy as *const () as i64,
+            accessor_lazy: h_accessor_lazy as *const () as i64,
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
@@ -880,6 +883,42 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
         r
     }
 }
+
+/// `GetNamed` / `SetNamed` of an inlined callee through its site `site`
+/// with lazy inlined frames (design-jsir.md §14.25,
+/// [`Vm::jit_lazy_accessor`]): the receiver and the stored value are the
+/// words at `recv` and `value`, `levels_set` holds the number of virtual
+/// frames (bits 0..32) and whether it is a store (bit 32). Returns 0, an
+/// exception's exit code, or [`LAZY_UNHANDLED`].
+extern "C" fn h_accessor_lazy(
+    ctx: *mut Ctx,
+    site: *const InlineCache,
+    recv: *const RawValue,
+    value: *const RawValue,
+    virt: u64,
+    levels_set: u64,
+) -> i64 {
+    if crate::stats_enabled() {
+        LAZY_ACCESSORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: only called by JSIR code, with its context block, the address
+    // of an inline-cache site of an inlined callee's code block (kept alive
+    // by the backend for as long as any code) and two scratch words of its
+    // machine frame holding valid raw values.
+    unsafe {
+        let (site, recv, value) = (&*site, *recv, *value);
+        let set = levels_set >> 32 != 0;
+        let levels = levels_set as u32 as usize;
+        let r = with_vm(ctx, |vm| {
+            vm.jit_lazy_accessor(site, recv, value, set, virt, levels)
+                .unwrap_or(i64::MIN)
+        });
+        if r == i64::MIN { LAZY_UNHANDLED } else { r }
+    }
+}
+
+/// Accessor sites of inlined code run with lazy frames (`OXJS_JIT_STATS`).
+pub(crate) static LAZY_ACCESSORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Calls out of inlined code with lazy frames that took [`h_call_lazy`]
 /// (`OXJS_JIT_STATS`).
