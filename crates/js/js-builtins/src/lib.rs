@@ -44,6 +44,8 @@ mod object;
 mod promise;
 #[cfg(test)]
 mod realm_gc_tests;
+#[cfg(test)]
+mod proto_shape_tests;
 mod reflect;
 mod regexp;
 mod string;

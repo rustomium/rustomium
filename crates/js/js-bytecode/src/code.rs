@@ -375,6 +375,15 @@ pub enum Insn {
     RunStaticInit {
         class: Reg,
     },
+    /// The methods and accessors of class `class` and its prototype
+    /// `proto` are defined (emitted after the class elements, before
+    /// anything can reach either object): the VM may finish building them
+    /// (`CreateClass` builds them in dictionary mode, this gives each its
+    /// shape; the accumulator is kept).
+    FinishClass {
+        class: Reg,
+        proto: Reg,
+    },
     /// `acc = func.[[GetPrototypeOf]]()`
     GetSuperConstructor {
         func: Reg,

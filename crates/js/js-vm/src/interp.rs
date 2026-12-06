@@ -1620,6 +1620,13 @@ impl Vm {
                     }
                 }
             }
+            Insn::FinishClass { class, proto } => {
+                for r in [class, proto] {
+                    if let Value::Object(o) = self.reg(rb, r) {
+                        self.finish_building_one(o);
+                    }
+                }
+            }
             Insn::RunStaticInit { class } => {
                 let c = self.reg(rb, class);
                 let init = self.acc_val();

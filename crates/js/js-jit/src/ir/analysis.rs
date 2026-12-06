@@ -354,6 +354,7 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
         }
         Insn::CreateClass { heritage, name, .. } => out.extend([heritage, name]),
         Insn::DefinePrivateMethod { class, name, .. } => out.extend([class, name]),
+        Insn::FinishClass { class, proto } => out.extend([class, proto]),
         Insn::Call {
             callee,
             this,

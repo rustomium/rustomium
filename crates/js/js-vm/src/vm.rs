@@ -479,6 +479,9 @@ pub struct Vm {
     pub(crate) gc_count: usize,
     /// Collection pause times.
     pub(crate) gc_pauses: GcPauseStats,
+    /// Objects realm setup built in dictionary mode, to go back to shaped
+    /// mode when it ends (see [`Vm::begin_building`]).
+    pub(crate) built: Vec<ObjRef>,
     /// Whether minor collections are verified (see [`Vm::set_gc_verify`]).
     pub(crate) gc_verify: bool,
     /// Whether compact objects are allocated (see [`Vm::set_compact`]).
@@ -643,6 +646,7 @@ impl Vm {
             module_loader: None,
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
+            built: Vec::new(),
             gc_verify: false,
             compact_on: false,
             compact_counters: Default::default(),
@@ -855,7 +859,9 @@ impl Vm {
     /// the native call returns.
     pub fn alloc(&mut self, mut obj: JsObject) -> ObjRef {
         // The shape implies the prototype (`docs/design-jsir.md` §15).
-        obj.props.rebase(&mut self.shapes, obj.proto);
+        let heap = &self.heap;
+        obj.props
+            .rebase(&mut self.shapes, obj.proto, || obj.proto.is_some_and(|p| heap.is_old(p.0)));
         let h = self.heap.alloc(Cell::Object(obj));
         self.allocated(h)
     }
@@ -866,17 +872,88 @@ impl Vm {
     /// that set up objects. The object moves to the shape for its new
     /// prototype (the shape implies the prototype; `docs/design-jsir.md`
     /// §15), so every inline cache that guards on its old shape misses.
+    /// For the shape table's guards this is part of setting up the object,
+    /// like an allocation with that prototype; `[[SetPrototypeOf]]` goes
+    /// through [`Vm::ordinary_set_prototype_of`], under the churn guard.
     pub fn set_proto_raw(&mut self, o: ObjRef, proto: Option<ObjRef>) {
+        self.set_proto_of(o, proto, false);
+    }
+
+    /// [`Vm::set_proto_raw`]; `churn`: a change by `[[SetPrototypeOf]]`
+    /// (see `PropertyMap::set_proto`).
+    pub(crate) fn set_proto_of(&mut self, o: ObjRef, proto: Option<ObjRef>, churn: bool) {
+        let old = proto.is_some_and(|p| self.heap.is_old(p.0));
         let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
         match heap.get_mut(h) {
             Cell::Object(ob) => {
                 if ob.proto != proto {
                     ob.proto = proto;
-                    ob.props.set_proto(shapes, proto);
+                    ob.props.set_proto(shapes, proto, churn, || old);
                 }
             }
             Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    /// Starts the setup of a realm by native code (nested calls count):
+    /// until the matching [`Vm::end_building`], an object with a
+    /// prototype that is given more than a few properties through
+    /// [`Vm::define_value`] or [`Vm::define_accessor`] is built in
+    /// dictionary mode, and goes back to shaped mode with one prototype
+    /// shape at the end (see `PropertyMap::start_building`). A realm's
+    /// prototype objects, namespaces and constructors then cost one
+    /// prototype shape each instead of one per member: the shapes all die
+    /// with the realm, and their records stay. Scripts that run before the
+    /// end see these objects in dictionary mode and then in shaped mode
+    /// (their inline caches miss once, as for any other change of
+    /// representation).
+    pub fn begin_building(&mut self) {
+        self.shapes.building += 1;
+    }
+
+    /// Ends what [`Vm::begin_building`] started.
+    pub fn end_building(&mut self) {
+        self.shapes.building = self.shapes.building.saturating_sub(1);
+        if self.shapes.building > 0 {
+            return;
+        }
+        for o in std::mem::take(&mut self.built) {
+            self.finish_building_one(o);
+        }
+    }
+
+    /// Gives object `o`, built in dictionary mode by realm setup or
+    /// `CreateClass`, its shape (see `PropertyMap::finish_building`; a
+    /// no-op for other objects).
+    pub(crate) fn finish_building_one(&mut self, o: ObjRef) {
+        if o.0.is_compact() {
+            return;
+        }
+        let Vm { heap, shapes, .. } = self;
+        let proto = match heap.try_get(o.0) {
+            Some(Cell::Object(ob)) => ob.proto,
+            _ => return,
+        };
+        let old = proto.is_some_and(|p| heap.is_old(p.0));
+        if let Cell::Object(ob) = heap.get_mut(o.0) {
+            ob.props.finish_building(shapes, proto, || old);
+        }
+    }
+
+    /// Realm setup is about to add own property `key` (attributes `a`) to
+    /// `o` (see [`Vm::begin_building`]).
+    #[inline]
+    pub(crate) fn building_define(&mut self, o: ObjRef, key: &PropertyKey, a: u8) {
+        if self.shapes.building == 0 {
+            return;
+        }
+        let h = self.fat_mut(o);
+        let Vm { heap, shapes, .. } = self;
+        if let Cell::Object(obj) = heap.get_mut(h)
+            && obj.props.start_building(shapes, key, a)
+        {
+            self.built.push(o);
         }
     }
 
@@ -1187,6 +1264,7 @@ impl Vm {
             return;
         }
         let start = std::time::Instant::now();
+        let live_realms = self.live_realm_count();
         let (kind, _) = self.gc_pass(&mut hooks, Some(kind));
         if let Some(h) = hooks.as_mut() {
             let heap = &self.heap;
@@ -1200,14 +1278,23 @@ impl Vm {
         }
         if kind == CollectionKind::Full {
             let heap = &self.heap;
-            self.shapes.prune_protos(|bits| {
-                let h = ObjRef::from_bits(bits).0;
-                if h.is_compact() {
-                    heap.contains(h)
-                } else {
-                    matches!(heap.try_get(h), Some(Cell::Object(_)))
-                }
-            });
+            let freed = live_realms.saturating_sub(self.realms.iter().filter(|r| !r.dead).count());
+            self.shapes.prune_protos(
+                |bits| {
+                    let h = ObjRef::from_bits(bits).0;
+                    if h.is_compact() {
+                        heap.contains(h)
+                    } else {
+                        matches!(heap.try_get(h), Some(Cell::Object(_)))
+                    }
+                },
+                freed,
+            );
+            // A realm died (a frame of a page, a benchmark's test): the
+            // shape table's numbers, prototype shape guards included.
+            if freed > 0 && gc_stats_level() >= 1 {
+                gc_stats_emit(&format!("oxjs-shapes {}", self.shapes.stats_json()));
+            }
         }
         let mut ns = start.elapsed().as_nanos() as u64;
         if let Some(c) = &mut self.gc_counters {
@@ -1837,6 +1924,8 @@ impl Vm {
     /// Creates a realm with fresh intrinsics and global object, runs the
     /// host's realm initializer and returns its id.
     pub fn create_realm(&mut self) -> RealmId {
+        // The intrinsics are built as one batch (see `Vm::begin_building`).
+        self.begin_building();
         let object_prototype = self.alloc(JsObject::new(None, ObjectKind::Ordinary));
         let function_prototype = self.alloc(JsObject::new(
             Some(object_prototype),
@@ -1874,6 +1963,7 @@ impl Vm {
         self.realm = id;
         let init = self.hooks.init_realm;
         init(self, id);
+        self.end_building();
         self.realm = saved;
         id
     }
@@ -2040,6 +2130,7 @@ impl Vm {
         {
             self.materialize_proto(o);
         }
+        self.building_define(o, &key, a & !attrs::ACCESSOR);
         let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
         if let Cell::Object(obj) = heap.get_mut(h) {
@@ -2060,15 +2151,12 @@ impl Vm {
         if self.proto_pending(o) {
             self.materialize_proto(o);
         }
+        let a = (a & !attrs::WRITABLE) | attrs::ACCESSOR;
+        self.building_define(o, &key, a);
         let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
         if let Cell::Object(obj) = heap.get_mut(h) {
-            obj.props.set(
-                shapes,
-                key,
-                (a & !attrs::WRITABLE) | attrs::ACCESSOR,
-                Slot::Accessor(get, set),
-            );
+            obj.props.set(shapes, key, a, Slot::Accessor(get, set));
         }
     }
 

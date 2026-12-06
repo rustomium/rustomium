@@ -343,12 +343,30 @@ pub struct Shapes {
     /// shape); entries never go stale (shape ids and handle bits are never
     /// reused).
     pcache: std::cell::RefCell<Box<[(ShapeId, u64, ShapeId)]>>,
-    /// Rebases by `[[SetPrototypeOf]]` that created a prototype shape, per
-    /// canonical layout (see [`Shapes::set_proto_shape`]).
+    /// Live prototype shapes created by `[[SetPrototypeOf]]`, per
+    /// canonical layout (see [`Shapes::set_proto_shape`]; decremented when
+    /// [`Shapes::prune_protos`] empties one).
     proto_churn: HashMap<ShapeId, u32>,
+    /// The live prototype shapes counted in `proto_churn`.
+    churned: HashMap<ShapeId, ()>,
     /// Prototype shapes emptied because their prototype died (see
     /// [`Shapes::prune_protos`]).
     dead_proto_shapes: usize,
+    /// The emptied prototype shapes the memory guard counts: those not
+    /// explained by the death of a realm (see [`Shapes::prune_protos`]).
+    guard_dead: usize,
+    /// The memory guard's soft and hard limits on `guard_dead` (see
+    /// [`Shapes::alloc_shape`]).
+    guard_limits: (usize, usize),
+    /// Objects the memory guard sent to dictionary mode instead of giving
+    /// them a new prototype shape (see [`Shapes::alloc_shape`]).
+    guard_dicts: usize,
+    /// Objects the churn guard sent to dictionary mode on a prototype
+    /// change (see [`Shapes::set_proto_shape`]).
+    churn_dicts: usize,
+    /// Nesting depth of realm setup by native code (see
+    /// [`PropertyMap::start_building`]).
+    pub(crate) building: u32,
     /// Stable shapes that broke since the last [`Shapes::take_broken`].
     broken: std::cell::RefCell<Vec<ShapeId>>,
     /// Incremented whenever a stable shape breaks (compiled code compares
@@ -369,15 +387,35 @@ pub const NO_PROTO: u64 = u64::MAX;
 /// Entries of the prototype shape cache (a power of two).
 const PROTO_CACHE: usize = 512;
 
-/// Prototype shapes one canonical layout may get through
+/// Live prototype shapes one canonical layout may have through
 /// `[[SetPrototypeOf]]` before objects of that layout whose prototype is
 /// changed go to dictionary mode instead.
 const MAX_PROTO_CHURN: u32 = 64;
 
-/// Emptied prototype shapes after which objects allocated with a
-/// prototype that has no shape of that layout yet start in dictionary
-/// mode (see [`Shapes::alloc_shape`]).
+/// Counted emptied prototype shapes (`Shapes::guard_dead`) after which
+/// only old prototypes (ones that survived a collection) get new
+/// prototype shapes; objects given a young prototype that has no shape of
+/// their layout yet go to dictionary mode (see [`Shapes::alloc_shape`]).
 const MAX_DEAD_PROTO_SHAPES: usize = 1 << 18;
+
+/// Counted emptied prototype shapes after which no prototype gets new
+/// prototype shapes.
+const HARD_DEAD_PROTO_SHAPES: usize = 1 << 20;
+
+/// Emptied prototype shapes the memory guard does not count per realm
+/// freed by the same collection: the prototype shapes of the realm's
+/// prototype objects (a window realm leaves about 1 000 after
+/// `PropertyMap::start_building`, its scripts' classes and objects add
+/// theirs). The records are still kept (ids are not reused), so this
+/// bounds the guard's blind spot to a constant per realm, like the
+/// realm's own record in `Vm::realms`.
+const REALM_PROTO_SHAPES: usize = 1 << 14;
+
+/// Properties an object being built in realm setup may get along
+/// prototype shapes before it is built in dictionary mode instead (see
+/// [`PropertyMap::start_building`]): functions (`length`, `name`,
+/// `prototype`) stay shaped.
+const BUILD_SHAPED: usize = 3;
 
 /// The handle bits of `proto` as [`Shape::proto`] holds them.
 #[inline]
@@ -427,7 +465,13 @@ impl Default for Shapes {
                 vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice(),
             ),
             proto_churn: HashMap::default(),
+            churned: HashMap::default(),
             dead_proto_shapes: 0,
+            guard_dead: 0,
+            guard_limits: (MAX_DEAD_PROTO_SHAPES, HARD_DEAD_PROTO_SHAPES),
+            guard_dicts: 0,
+            churn_dicts: 0,
+            building: 0,
             broken: Default::default(),
             stable_epoch: std::cell::Cell::new(0),
             layouts: vec![0],
@@ -832,11 +876,28 @@ impl Shapes {
     }
 
     /// The shape for a new object that was built with shape `shape` and
-    /// has prototype `proto`; `None` when the memory guard says that the
-    /// object should start in dictionary mode (too many prototypes died
-    /// with shapes of their own, see [`Shapes::prune_protos`]).
+    /// has prototype `proto` (also for [`Vm::set_proto_raw`], which built-ins
+    /// and embedders use to set up objects); `None` when the memory guard
+    /// says that the object should start in dictionary mode. `old` says
+    /// whether `proto` survived a collection; it is asked only when the
+    /// guard is up.
+    ///
+    /// The guard bounds the shape records that dead prototypes leave
+    /// behind (ids are never reused, see [`Shapes::prune_protos`]): past
+    /// the soft limit of counted emptied prototype shapes, a young
+    /// prototype gets no new shape (the churn the guard is for:
+    /// `Object.create(fresh)` in a loop, where every prototype dies
+    /// young), while an old one (a realm's prototypes, a class that stayed)
+    /// still does; past the hard limit, none does.
+    ///
+    /// [`Vm::set_proto_raw`]: crate::Vm::set_proto_raw
     #[inline]
-    fn alloc_shape(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
+    pub(crate) fn alloc_shape(
+        &mut self,
+        shape: ShapeId,
+        proto: Option<ObjRef>,
+        old: impl FnOnce() -> bool,
+    ) -> Option<ShapeId> {
         let bits = proto_bits(proto);
         let sh = &self.shapes[shape as usize];
         if sh.proto == bits {
@@ -846,10 +907,18 @@ impl Shapes {
         if let Some(s) = self.find_proto_shape(layout, bits) {
             return Some(s);
         }
-        if self.dead_proto_shapes > MAX_DEAD_PROTO_SHAPES {
+        if self.guard_dead > self.guard_limits.0 && !self.guard_allows(old) {
+            self.guard_dicts += 1;
             return None;
         }
         Some(self.proto_shape(layout, bits))
+    }
+
+    /// Past the guard's soft limit: whether a prototype that survived a
+    /// collection (`old`) may still get a new shape.
+    #[cold]
+    fn guard_allows(&self, old: impl FnOnce() -> bool) -> bool {
+        self.guard_dead <= self.guard_limits.1 && old()
     }
 
     /// For compact objects (`crate::compact`): the first slot word and the
@@ -870,15 +939,11 @@ impl Shapes {
             .then(|| self.transition(shape, key, a))
     }
 
-    /// [`Shapes::alloc_shape`] for the VM's compact objects.
-    #[inline]
-    pub(crate) fn alloc_shape_pub(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
-        self.alloc_shape(shape, proto)
-    }
-
     /// The shape an object of shape `shape` gets when `[[SetPrototypeOf]]`
-    /// gives it prototype `proto`; `None` when the layout has had too many
-    /// prototypes that way and the object goes to dictionary mode instead.
+    /// gives it prototype `proto`; `None` when the layout has too many
+    /// live prototype shapes made that way, or the memory guard is up
+    /// (see [`Shapes::alloc_shape`]), and the object goes to dictionary
+    /// mode instead.
     fn set_proto_shape(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
         let bits = proto_bits(proto);
         let sh = &self.shapes[shape as usize];
@@ -889,12 +954,19 @@ impl Shapes {
         if let Some(s) = self.find_proto_shape(layout, bits) {
             return Some(s);
         }
+        if self.guard_dead > self.guard_limits.0 {
+            self.guard_dicts += 1;
+            return None;
+        }
         let n = self.proto_churn.entry(layout).or_insert(0);
         if *n >= MAX_PROTO_CHURN {
+            self.churn_dicts += 1;
             return None;
         }
         *n += 1;
-        Some(self.proto_shape(layout, bits))
+        let s = self.proto_shape(layout, bits);
+        self.churned.insert(s, ());
+        Some(s)
     }
 
     /// After a full collection: forgets the prototype shapes whose
@@ -902,7 +974,13 @@ impl Shapes {
     /// frees what they hold. No object has such a shape (an object keeps
     /// its prototype alive), and no transition of a live shape leads to
     /// one; the shape records stay (ids are never reused).
-    pub fn prune_protos(&mut self, live: impl Fn(u64) -> bool) {
+    ///
+    /// `freed_realms` realms were freed by the collection: up to
+    /// [`REALM_PROTO_SHAPES`] emptied shapes per freed realm are the
+    /// realm's own prototypes dying with it, not churn, and the memory
+    /// guard does not count them (one VM hosts every frame of a page; a
+    /// benchmark harness creates a realm per test).
+    pub fn prune_protos(&mut self, live: impl Fn(u64) -> bool, freed_realms: usize) {
         let mut dead = Vec::new();
         self.by_proto.retain(|&(_, bits), &mut s| {
             let keep = live(bits);
@@ -912,7 +990,19 @@ impl Shapes {
             keep
         });
         self.dead_proto_shapes += dead.len();
+        self.guard_dead += dead
+            .len()
+            .saturating_sub(freed_realms.saturating_mul(REALM_PROTO_SHAPES));
         for s in dead {
+            if self.churned.remove(&s).is_some() {
+                let layout = self.shapes[s as usize].layout;
+                if let Some(n) = self.proto_churn.get_mut(&layout) {
+                    *n = n.saturating_sub(1);
+                    if *n == 0 {
+                        self.proto_churn.remove(&layout);
+                    }
+                }
+            }
             let sh = &mut self.shapes[s as usize];
             sh.transitions = HashMap::default();
             sh.first = None;
@@ -924,6 +1014,31 @@ impl Shapes {
     /// because their prototype died.
     pub fn proto_shape_counts(&self) -> (usize, usize) {
         (self.by_proto.len(), self.dead_proto_shapes)
+    }
+
+    /// The emptied prototype shapes the memory guard counts (see
+    /// [`Shapes::prune_protos`]).
+    pub fn guard_dead(&self) -> usize {
+        self.guard_dead
+    }
+
+    /// Sets the memory guard's soft and hard limits on counted emptied
+    /// prototype shapes (see [`Shapes::alloc_shape`]; for tests).
+    #[doc(hidden)]
+    pub fn set_guard_limits(&mut self, soft: usize, hard: usize) {
+        self.guard_limits = (soft, hard.max(soft));
+    }
+
+    /// Objects the memory guard on emptied prototype shapes sent to
+    /// dictionary mode so far.
+    pub fn guard_dicts(&self) -> usize {
+        self.guard_dicts
+    }
+
+    /// Objects the churn guard sent to dictionary mode on a prototype
+    /// change so far.
+    pub fn churn_dicts(&self) -> usize {
+        self.churn_dicts
     }
 
     /// Approximate bytes held by the shape table: the shapes and their
@@ -942,6 +1057,7 @@ impl Shapes {
                 size_of::<((ShapeId, u64), ShapeId)>(),
             )
             + hash_bytes(self.proto_churn.capacity(), size_of::<(ShapeId, u32)>())
+            + hash_bytes(self.churned.capacity(), size_of::<ShapeId>())
             + self.bufs.held_bytes();
         for sh in &self.shapes {
             bytes += hash_bytes(
@@ -1001,16 +1117,23 @@ impl Shapes {
         })
     }
 
-    /// The shape table's numbers as JSON (for `OXJS_GC_STATS`): shapes,
-    /// property chains, prototype shapes (live and emptied, see
-    /// [`Shapes::prune_protos`]), approximate bytes.
+    /// The shape table's numbers as JSON (for `OXJS_GC_STATS`, printed
+    /// when the VM is dropped and when a collection frees a realm):
+    /// shapes, property chains, prototype shapes (live and emptied, see
+    /// [`Shapes::prune_protos`]), the emptied ones the memory guard counts,
+    /// the objects the memory guard and the churn guard sent to dictionary
+    /// mode (see [`Shapes::alloc_shape`], [`Shapes::set_proto_shape`]),
+    /// approximate bytes.
     pub fn stats_json(&self) -> String {
         format!(
-            "{{\"shapes\":{},\"chains\":{},\"proto_shapes\":{},\"dead_proto_shapes\":{},\"bytes\":{}}}",
+            "{{\"shapes\":{},\"chains\":{},\"proto_shapes\":{},\"dead_proto_shapes\":{},\"guard_dead\":{},\"guard_dicts\":{},\"churn_dicts\":{},\"bytes\":{}}}",
             self.shapes.len(),
             self.chains.len(),
             self.by_proto.len(),
             self.dead_proto_shapes,
+            self.guard_dead,
+            self.guard_dicts,
+            self.churn_dicts,
             self.heap_bytes()
         )
     }
@@ -1041,6 +1164,9 @@ struct Dict {
     /// entry's attributes or kind (data / accessor) changed, positions
     /// moved. Writing the value of a data entry keeps it.
     version: std::cell::Cell<u32>,
+    /// Built in dictionary mode during realm setup, to go back to shaped
+    /// mode when the setup ends (see [`PropertyMap::start_building`]).
+    rebuild: bool,
 }
 
 impl Clone for Dict {
@@ -1052,6 +1178,7 @@ impl Clone for Dict {
             index: self.index.clone(),
             epoch: self.epoch,
             version: std::cell::Cell::new(0),
+            rebuild: false,
         }
     }
 }
@@ -1356,13 +1483,20 @@ impl PropertyMap {
     /// `proto` (see [`Shapes::with_proto`]): maps are built with shapes of
     /// templates, which may have another prototype. Called before the
     /// object is published (`Vm::alloc`).
+    /// (`old`: whether `proto` survived a collection, see
+    /// [`Shapes::alloc_shape`].)
     #[inline]
-    pub(crate) fn rebase(&mut self, shapes: &mut Shapes, proto: Option<ObjRef>) {
+    pub(crate) fn rebase(
+        &mut self,
+        shapes: &mut Shapes,
+        proto: Option<ObjRef>,
+        old: impl FnOnce() -> bool,
+    ) {
         if let Named::Shaped { shape, .. } = &mut self.named {
             if shapes.shapes[*shape as usize].proto == proto_bits(proto) {
                 return;
             }
-            match shapes.alloc_shape(*shape, proto) {
+            match shapes.alloc_shape(*shape, proto, old) {
                 Some(s) => *shape = s,
                 None => self.make_dict(shapes),
             }
@@ -1370,21 +1504,135 @@ impl PropertyMap {
     }
 
     /// Moves the map to the shape for prototype `proto` after the
-    /// object's prototype changed (`Vm::set_proto_raw`): another shape, or
-    /// dictionary mode when the layout has seen too many prototypes; a
-    /// dictionary's layout version is reset (a version implies the
-    /// prototype too).
-    pub(crate) fn set_proto(&mut self, shapes: &mut Shapes, proto: Option<ObjRef>) {
+    /// object's prototype changed: another shape, or dictionary mode when
+    /// a guard says so; a dictionary's layout version is reset (a version
+    /// implies the prototype too). `churn`: a change by
+    /// `[[SetPrototypeOf]]`, under the churn guard of
+    /// [`Shapes::set_proto_shape`]; otherwise one by built-ins and
+    /// embedders setting up objects (`Vm::set_proto_raw`), which is an
+    /// allocation for the guards ([`Shapes::alloc_shape`], `old` as
+    /// there).
+    pub(crate) fn set_proto(
+        &mut self,
+        shapes: &mut Shapes,
+        proto: Option<ObjRef>,
+        churn: bool,
+        old: impl FnOnce() -> bool,
+    ) {
         match &mut self.named {
             Named::Shaped { shape, .. } => {
                 shapes.leave(*shape);
-                match shapes.set_proto_shape(*shape, proto) {
+                let s = if churn {
+                    shapes.set_proto_shape(*shape, proto)
+                } else {
+                    shapes.alloc_shape(*shape, proto, old)
+                };
+                match s {
                     Some(s) => *shape = s,
                     None => self.make_dict(shapes),
                 }
             }
             Named::Dict(d) => d.version.set(0),
         }
+    }
+
+    /// Realm setup by native code (`Vm::begin_building`) is about to add
+    /// own property `key` with attributes `a` (the accessor bit set for an
+    /// accessor). An object of a prototype shape that already has
+    /// [`BUILD_SHAPED`] properties and would get a new prototype shape
+    /// for it (a realm's prototype objects, namespaces and constructors:
+    /// one shape per member, all dead when the realm dies) goes to
+    /// dictionary mode now and back to shaped mode when the setup ends
+    /// ([`PropertyMap::finish_building`]), along the canonical transitions
+    /// that all realms share: one prototype shape per object instead of
+    /// one per member. Returns whether it did (the caller remembers the
+    /// object).
+    pub(crate) fn start_building(&mut self, shapes: &mut Shapes, key: &PropertyKey, a: u8) -> bool {
+        let Named::Shaped { shape, .. } = &self.named else {
+            return false;
+        };
+        let shape = *shape;
+        let sh = &shapes.shapes[shape as usize];
+        if sh.layout == shape
+            || (sh.len as usize) < BUILD_SHAPED
+            || matches!(key, PropertyKey::Index(_))
+            || shapes.lookup_transition(shape, key, a).is_some()
+            || shapes.find(shape, key).is_some()
+        {
+            return false;
+        }
+        self.make_dict(shapes);
+        if let Named::Dict(d) = &mut self.named {
+            d.rebuild = true;
+        }
+        true
+    }
+
+    /// An empty map in dictionary mode that
+    /// [`PropertyMap::finish_building`] turns into shaped mode (for a
+    /// class's constructor and prototype, see `Vm::create_class`).
+    pub(crate) fn building() -> PropertyMap {
+        PropertyMap {
+            named: Named::Dict(Box::new(Dict {
+                rebuild: true,
+                ..Dict::default()
+            })),
+            elements: Elements::Dense(Vec::new()),
+        }
+    }
+
+    /// The end of realm setup for an object that
+    /// [`PropertyMap::start_building`] put in dictionary mode: back to
+    /// shaped mode, with the canonical shape of its properties (in order)
+    /// and prototype `proto`, unless it has more properties than shaped
+    /// mode holds or the memory guard refuses the shape (`old` as in
+    /// [`Shapes::alloc_shape`]).
+    pub(crate) fn finish_building(
+        &mut self,
+        shapes: &mut Shapes,
+        proto: Option<ObjRef>,
+        old: impl FnOnce() -> bool,
+    ) {
+        let Named::Dict(d) = &mut self.named else {
+            return;
+        };
+        if !std::mem::take(&mut d.rebuild) || d.index.len() > MAX_SHAPED {
+            return;
+        }
+        let mut layout = 0;
+        for (k, a, slot) in d.entries.iter().flatten() {
+            let a = match slot {
+                RawSlot::Data(_) => a & !attrs::ACCESSOR,
+                RawSlot::Accessor(_) => a | attrs::ACCESSOR,
+            };
+            layout = shapes.transition(layout, k, a);
+        }
+        let Some(shape) = shapes.alloc_shape(layout, proto, old) else {
+            return;
+        };
+        let hint = shapes.chain_slots(shape);
+        let mut len = 0;
+        let mut inline = [RawValue::Undefined; INLINE_SLOTS];
+        let mut overflow = None;
+        for (_, _, slot) in d.entries.iter().flatten() {
+            match slot {
+                RawSlot::Data(v) => {
+                    push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, *v);
+                }
+                RawSlot::Accessor(p) => {
+                    for v in p.words() {
+                        push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, v);
+                    }
+                }
+            }
+        }
+        debug_assert_eq!(u32::from(len), shapes.nslots(shape));
+        self.named = Named::Shaped {
+            len,
+            shape,
+            inline,
+            overflow,
+        };
     }
 
     /// Whether the map is in dictionary mode.

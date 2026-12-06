@@ -952,11 +952,18 @@ impl Vm {
                 (pp, ho)
             }
         };
-        let proto = self.alloc(JsObject::new(proto_parent, ObjectKind::Ordinary));
+        // The prototype and the constructor are built in dictionary mode
+        // and get their shapes at `FinishClass`, once their methods are
+        // defined: one prototype shape each, instead of one per method
+        // along their prototype (`PropertyMap::building`). Nothing can
+        // reach them before.
+        let mut p = JsObject::new(proto_parent, ObjectKind::Ordinary);
+        p.props = crate::shape::PropertyMap::building();
+        let proto = self.alloc(p);
         let env = self.frames[fi].env;
         let sm = self.frames[fi].script_or_module;
         let length = code.length;
-        let f = self.alloc(JsObject::new(
+        let mut c = JsObject::new(
             Some(ctor_parent),
             ObjectKind::Function(Box::new(FunctionData {
                 code,
@@ -966,7 +973,9 @@ impl Vm {
                 script_or_module: sm,
                 class: None,
             })),
-        ));
+        );
+        c.props = crate::shape::PropertyMap::building();
+        let f = self.alloc(c);
         self.define_value(
             f,
             "length",

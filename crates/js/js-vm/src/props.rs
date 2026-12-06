@@ -177,7 +177,7 @@ impl Vm {
             }
             p = self.obj(pp).proto;
         }
-        self.set_proto_raw(o, proto);
+        self.set_proto_of(o, proto, true);
         true
     }
 
@@ -419,6 +419,11 @@ impl Vm {
                 }
                 let a = desc.attr_bits();
                 let slot = desc.to_slot();
+                let kind = match slot {
+                    Slot::Data(_) => a & !attrs::ACCESSOR,
+                    Slot::Accessor(..) => a | attrs::ACCESSOR,
+                };
+                self.building_define(o, &key, kind);
                 let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
                 if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {

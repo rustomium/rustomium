@@ -826,6 +826,7 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::SetClassFields { class } => { w.byte(74); w.u32(*class); }
         Insn::InitFields { func } => { w.byte(75); w.u32(*func); }
         Insn::RunStaticInit { class } => { w.byte(76); w.u32(*class); }
+        Insn::FinishClass { class, proto } => { w.byte(121); w.u32(*class); w.u32(*proto); }
         Insn::GetSuperConstructor { func } => { w.byte(77); w.u32(*func); }
         Insn::Call { callee, this, args, argc } => { w.byte(78); w.u32(*callee); w.u32(*this); w.u32(*args); w.u32(*argc); }
         Insn::CallSpread { callee, this, args } => { w.byte(79); w.u32(*callee); w.u32(*this); w.u32(*args); }
@@ -997,6 +998,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         118 => Insn::Await,
         119 => Insn::DynamicImport { options: r.u32()? },
         120 => Insn::ImportMeta,
+        121 => Insn::FinishClass { class: r.u32()?, proto: r.u32()? },
         _ => return None,
     })
 }

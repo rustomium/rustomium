@@ -148,6 +148,8 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
         .copied()
         .filter(|s| is_worker_interface(s))
         .collect();
+    // See `frames::setup_window_realm`.
+    vm.begin_building();
     crate::rt::install::install_all(vm, global, &specs);
     for spec in crate::generated::INTERFACES {
         if !is_worker_interface(spec) {
@@ -172,6 +174,7 @@ pub(crate) fn setup_worker_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     super::lazy::install(vm, super::lazy::Lazy::Canvas);
     super::lazy::install(vm, super::lazy::Lazy::WebSocket);
     super::install_full_prelude(vm);
+    vm.end_building();
     vm.realm = saved;
     global
 }

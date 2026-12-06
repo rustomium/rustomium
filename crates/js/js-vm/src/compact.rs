@@ -326,7 +326,9 @@ impl Vm {
             self.compact_counters.declined += 1;
             return None;
         };
-        let Some(shape) = self.shapes.alloc_shape_pub(0, proto) else {
+        let heap = &self.heap;
+        let old = || proto.is_some_and(|p| heap.is_old(p.0));
+        let Some(shape) = self.shapes.alloc_shape(0, proto, old) else {
             self.compact_counters.declined += 1;
             return None;
         };

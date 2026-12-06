@@ -54,6 +54,9 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     let saved = vm.realm;
     vm.realm = realm;
     let global = vm.current_realm().global;
+    // Interface objects and prototypes are built as one batch (see
+    // `Vm::begin_building`).
+    vm.begin_building();
     crate::rt::install::install_all(vm, global, crate::generated::INTERFACES);
     crate::rt::install::install_all(vm, global, crate::dom::svg::INTERFACES);
     let proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
@@ -64,7 +67,9 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     let obj = vm.obj_mut(global);
     obj.kind = ObjectKind::Host(Box::new(hd));
     install_named_properties(vm, global);
+    // The preludes add to the prototypes and define their own classes.
     crate::view::install_prelude(vm);
+    vm.end_building();
     vm.realm = saved;
     global
 }

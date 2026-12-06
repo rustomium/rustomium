@@ -160,6 +160,9 @@ impl Compiler<'_> {
             }
             self.reg_reset(m);
         }
+        // Before the class can be reached (field initializers, the class
+        // binding, static elements).
+        self.emit(Insn::FinishClass { class: f, proto });
         if has_instance_fields {
             let code = self.compile_class_init(cid, false)?;
             let k = self.add_const(Constant::Function(code));
