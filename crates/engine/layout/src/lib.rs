@@ -581,10 +581,15 @@ pub fn restyle_fragments_inheriting(
 ) -> bool {
     type Change = Option<(Arc<ComputedValues>, Arc<ComputedValues>)>;
     let ok = std::cell::Cell::new(true);
+    // Whether every changed box keeps the kinds its values give it: the
+    // lists copied on the way then keep the kinds they remembered
+    // (`FragmentList::kinds`; checked by `stale_fragment_kinds`).
+    let same_kinds = std::cell::Cell::new(true);
     // The context: how the values of the nearest box above changed.
     update_fragments_with(
         &mut tree.root,
         None,
+        Some(&same_kinds),
         None,
         &mut |f: &Fragment, above: &Change| -> (Option<Arc<ComputedValues>>, Change) {
             if !ok.get() {
@@ -600,7 +605,16 @@ pub fn restyle_fragments_inheriting(
                         return (None, None);
                     };
                     match rederive(&b.style, &old, &new) {
-                        Some(Some(s)) => (Some(s.clone()), Some((b.style.clone(), s))),
+                        Some(Some(s)) => {
+                            if FragmentList::kinds_of_values(&b.style)
+                                != FragmentList::kinds_of_values(&s)
+                                || (b.style.overflow_x, b.style.overflow_y)
+                                    != (s.overflow_x, s.overflow_y)
+                            {
+                                same_kinds.set(false);
+                            }
+                            (Some(s.clone()), Some((b.style.clone(), s)))
+                        }
                         Some(None) => (None, None),
                         None => {
                             ok.set(false);
@@ -655,7 +669,7 @@ pub(crate) fn update_fragments<T>(
     compute: &mut dyn FnMut(&Fragment) -> Option<T>,
     apply: &mut dyn FnMut(&mut Fragment, T),
 ) {
-    update_fragments_with(root, kinds, (), &mut |f, _| (compute(f), ()), apply);
+    update_fragments_with(root, kinds, None, (), &mut |f, _| (compute(f), ()), apply);
 }
 
 /// The `compute` of [`update_fragments_with`].
@@ -665,9 +679,14 @@ pub(crate) type ContextCompute<'a, T, C> = dyn FnMut(&Fragment, &C) -> (Option<T
 /// from the parent fragment's call (`root_context` for the children of
 /// `root`): `compute(fragment, context)` returns the fragment's value and
 /// the context of its children.
+///
+/// With `same_kinds` set after `compute` ran over the tree, the updates
+/// cannot change any list's [`FragmentKinds`]: the lists made mutable
+/// keep the kinds they remembered.
 pub(crate) fn update_fragments_with<T, C>(
     root: &mut BoxFragment,
     kinds: Option<FragmentKinds>,
+    same_kinds: Option<&std::cell::Cell<bool>>,
     root_context: C,
     compute: &mut ContextCompute<'_, T, C>,
     apply: &mut dyn FnMut(&mut Fragment, T),
@@ -727,22 +746,28 @@ pub(crate) fn update_fragments_with<T, C>(
         list: &mut FragmentList,
         at: &[usize],
         depth: usize,
+        keep: bool,
         plan: &mut Plan<T>,
         apply: &mut dyn FnMut(&mut Fragment, T),
     ) {
         if !at.iter().any(|&k| plan.any[k]) {
             return;
         }
+        let known = keep.then(|| list.remembered_kinds()).flatten();
         for (c, &k) in list.iter_mut().zip(at) {
             if plan.any[k] {
-                update(c, k, depth, plan, apply);
+                update(c, k, depth, keep, plan, apply);
             }
+        }
+        if let Some(known) = known {
+            list.restore_kinds(known);
         }
     }
     fn update<T>(
         f: &mut Fragment,
         i: usize,
         depth: usize,
+        keep: bool,
         plan: &mut Plan<T>,
         apply: &mut dyn FnMut(&mut Fragment, T),
     ) {
@@ -754,8 +779,8 @@ pub(crate) fn update_fragments_with<T, C>(
         }
         let at = children_at(f, i, plan);
         match f {
-            Fragment::Box(b) => update_list(&mut b.children, &at, depth + 1, plan, apply),
-            Fragment::Line(l) => update_list(&mut l.children, &at, depth + 1, plan, apply),
+            Fragment::Box(b) => update_list(&mut b.children, &at, depth + 1, keep, plan, apply),
+            Fragment::Line(l) => update_list(&mut l.children, &at, depth + 1, keep, plan, apply),
             Fragment::Text(_) => {}
         }
     }
@@ -772,7 +797,8 @@ pub(crate) fn update_fragments_with<T, C>(
         at.push(plan.value.len());
         scan(c, 1, kinds, &root_context, compute, &mut plan);
     }
-    update_list(&mut root.children, &at, 1, &mut plan, apply);
+    let keep = same_kinds.is_some_and(std::cell::Cell::get);
+    update_list(&mut root.children, &at, 1, keep, &mut plan, apply);
 }
 
 /// Content-box sizes of the size containers (`container-type: size |

@@ -469,8 +469,21 @@ pub(crate) fn compare_styles(
             .find(|&c| dom.element(c).is_some_and(|e| e.is_html("body")))
     });
     let mut diff = StyleDiff::default();
-    // Shadow trees are styled too (and `:host` rules follow their host).
-    let nodes: Box<dyn Iterator<Item = NodeId>> = if dom.has_shadow_roots() {
+    // After an incremental restyle, the elements whose styles were set or
+    // removed since `old` (the others hold `old`'s values); else all of
+    // them. Shadow trees are styled too (and `:host` rules follow their
+    // host).
+    let restyled = old.styles_epoch().and_then(|e| new.changed_since(e));
+    let journal = restyled.is_some();
+    let nodes: Box<dyn Iterator<Item = NodeId>> = if let Some(mut list) = restyled {
+        list.sort_unstable_by_key(|n| (n.index(), n.generation()));
+        list.dedup();
+        // (The nodes a walk of the document would visit.)
+        Box::new(
+            list.into_iter()
+                .filter(move |&n| dom.contains(n) && dom.shadow_including_root(n) == document),
+        )
+    } else if dom.has_shadow_roots() {
         Box::new(dom.shadow_including_descendants(document).into_iter())
     } else {
         Box::new(dom.descendants(document))
@@ -484,16 +497,32 @@ pub(crate) fn compare_styles(
     };
     // Elements inside `<svg>` roots: no boxes, their values are read at
     // paint (any change is a repaint).
+    // (In tree order, from the parents seen; from the journal, by walking
+    // up, with what the walks found kept by parent.)
     let mut svg_content: rustomium_dom::NodeSet = Default::default();
+    let mut svg_parent: std::collections::HashMap<NodeId, bool> = Default::default();
+    let mut inside_svg = |p: NodeId| -> bool {
+        if let Some(&known) = svg_parent.get(&p) {
+            return known;
+        }
+        let inside = is_svg_root(dom, p) || in_svg_content(dom, p);
+        svg_parent.insert(p, inside);
+        inside
+    };
     for n in nodes {
         if dom.element(n).is_none() {
             continue;
         }
-        if let Some(p) = dom.parent(n)
-            && (is_svg_root(dom, p) || svg_content.contains(&p))
-        {
-            svg_content.insert(n);
-            continue;
+        if let Some(p) = dom.parent(n) {
+            let inside = if journal {
+                dom.element(p).is_some() && inside_svg(p)
+            } else {
+                is_svg_root(dom, p) || svg_content.contains(&p)
+            };
+            if inside {
+                svg_content.insert(n);
+                continue;
+            }
         }
         match (old.element_styles(n), new.element_styles(n)) {
             (None, None) => {}

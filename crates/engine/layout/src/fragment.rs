@@ -500,6 +500,43 @@ impl FragmentList {
         (k, exact)
     }
 
+    /// The kinds the list remembers (`None`: not computed since it last
+    /// changed), to put back with [`FragmentList::restore_kinds`] after a
+    /// change that cannot alter them.
+    pub(crate) fn remembered_kinds(&self) -> Option<u8> {
+        let known = self.0.kinds.load(std::sync::atomic::Ordering::Relaxed);
+        (known & KINDS_KNOWN != 0).then_some(known)
+    }
+
+    /// Puts back what [`FragmentList::remembered_kinds`] returned.
+    pub(crate) fn restore_kinds(&mut self, known: u8) {
+        self.0
+            .kinds
+            .store(known, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The kinds a box's own values give it ([`BoxFragment::own_kinds`]
+    /// minus what does not come from its values): a change of values that
+    /// gives every changed box the same leaves every list's kinds as
+    /// they were.
+    pub(crate) fn kinds_of_values(style: &ComputedValues) -> FragmentKinds {
+        let mut k = FragmentKinds::NONE;
+        if style.transforms.is_transformed() {
+            k = k.union(FragmentKinds::TRANSFORMED);
+        }
+        if style.position == rustomium_style::computed::Position::Sticky {
+            k = k.union(FragmentKinds::STICKY);
+        }
+        if style.container.ty.is_container() {
+            k = k.union(FragmentKinds::CONTAINER);
+        }
+        let bg = &style.backgrounds;
+        if !bg.background.is_none() || !bg.mask.layers.is_none() {
+            k = k.union(FragmentKinds::IMAGES);
+        }
+        k
+    }
+
     /// What [`FragmentList::kinds`] computes, without what the lists
     /// remember: for checking that they remember the right thing.
     fn kinds_uncached(&self, depth: usize) -> FragmentKinds {
