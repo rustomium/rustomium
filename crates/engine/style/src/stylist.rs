@@ -3265,91 +3265,104 @@ impl Stylist {
             None
         };
         // The children of `p` whose positions changed in a way `refs` read
-        // (`inserted`: the child inserted, for an `Inserted` change; `None`
+        // (`inserted`: the children inserted, for `Inserted` changes; `None`
         // for a `Children` change, whose position is unknown).
-        let moved = |p: NodeId, inserted: Option<NodeId>, refs: &crate::dependencies::RefTokens| {
-            let mut out = Vec::new();
-            if !refs.positions() {
-                return out;
-            }
-            // Only children a positional reference can match.
-            let positioned = |c: &NodeId| {
-                dom.element(*c)
-                    .is_some_and(|e| refs.may_read_position_of(e))
-            };
-            match inserted {
-                Some(n) => {
-                    let mut walk = |forward: bool| {
-                        let mut at = element_sibling(n, forward);
-                        while let Some(s) = at {
-                            if positioned(&s) {
-                                out.push(s);
+        let moved =
+            |p: NodeId, inserted: Option<&[NodeId]>, refs: &crate::dependencies::RefTokens| {
+                let mut out = Vec::new();
+                if !refs.positions() {
+                    return out;
+                }
+                // Only children a positional reference can match.
+                let positioned = |c: &NodeId| {
+                    dom.element(*c)
+                        .is_some_and(|e| refs.may_read_position_of(e))
+                };
+                match inserted {
+                    Some(inserted) => {
+                        // The siblings after (before) each inserted child: the
+                        // walk from one stops where the walk from a child
+                        // further back (forward) went, so each sibling is
+                        // visited once whatever the number inserted.
+                        let mut walk = |forward: bool| {
+                            let mut walked: crate::fxhash::FxHashSet<NodeId> = Default::default();
+                            for &n in inserted {
+                                let mut at = element_sibling(n, forward);
+                                while let Some(s) = at {
+                                    if !walked.insert(s) {
+                                        break;
+                                    }
+                                    if positioned(&s) {
+                                        out.push(s);
+                                    }
+                                    at = element_sibling(s, forward);
+                                }
                             }
-                            at = element_sibling(s, forward);
+                        };
+                        if refs.forward {
+                            walk(true);
                         }
-                    };
-                    if refs.forward {
-                        walk(true);
+                        if refs.backward {
+                            walk(false);
+                        }
+                        // (Positions counted from one end do not tell when the
+                        // other end moved.)
+                        if refs.edges {
+                            for &n in inserted {
+                                out.extend(
+                                    [element_sibling(n, false), element_sibling(n, true)]
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(positioned),
+                                );
+                            }
+                        }
                     }
-                    if refs.backward {
-                        walk(false);
+                    // Insertions only: their `Inserted` changes tell.
+                    None if only_insertions.get(&p).is_some_and(|&c| c <= 0) => {}
+                    // Removals: the children whose recorded positions changed.
+                    None if previous.positions_recorded => {
+                        let kids: Vec<NodeId> = dom.element_children(p).collect();
+                        let n = kids.len();
+                        for (i, &k) in kids.iter().enumerate() {
+                            let now = [i as u32, (n - 1 - i) as u32];
+                            let changed = previous.position(k).is_none_or(|old| {
+                                (refs.forward && old[0] != now[0])
+                                    || (refs.backward && old[1] != now[1])
+                                    || (refs.edges
+                                        && ((old[0] == 0) != (now[0] == 0)
+                                            || (old[1] == 0) != (now[1] == 0)))
+                            });
+                            if changed && positioned(&k) {
+                                out.push(k);
+                            }
+                        }
                     }
-                    // (Positions counted from one end do not tell when the
-                    // other end moved.)
-                    if refs.edges {
-                        out.extend(
-                            [element_sibling(n, false), element_sibling(n, true)]
-                                .into_iter()
-                                .flatten()
-                                .filter(positioned),
-                        );
+                    None if refs.forward || refs.backward => {
+                        out.extend(dom.children(p).filter(positioned));
                     }
-                }
-                // Insertions only: their `Inserted` changes tell.
-                None if only_insertions.get(&p).is_some_and(|&c| c <= 0) => {}
-                // Removals: the children whose recorded positions changed.
-                None if previous.positions_recorded => {
-                    let kids: Vec<NodeId> = dom.element_children(p).collect();
-                    let n = kids.len();
-                    for (i, &k) in kids.iter().enumerate() {
-                        let now = [i as u32, (n - 1 - i) as u32];
-                        let changed = previous.position(k).is_none_or(|old| {
-                            (refs.forward && old[0] != now[0])
-                                || (refs.backward && old[1] != now[1])
-                                || (refs.edges
-                                    && ((old[0] == 0) != (now[0] == 0)
-                                        || (old[1] == 0) != (now[1] == 0)))
+                    None => {
+                        // The children now at the edges.
+                        let first = dom.children(p).find(|&c| dom.element(c).is_some());
+                        let last = dom.last_child(p).and_then(|l| {
+                            if dom.element(l).is_some() {
+                                Some(l)
+                            } else {
+                                element_sibling(l, false)
+                            }
                         });
-                        if changed && positioned(&k) {
-                            out.push(k);
-                        }
+                        out.extend(first.into_iter().chain(last).filter(positioned));
                     }
                 }
-                None if refs.forward || refs.backward => {
-                    out.extend(dom.children(p).filter(positioned));
-                }
-                None => {
-                    // The children now at the edges.
-                    let first = dom.children(p).find(|&c| dom.element(c).is_some());
-                    let last = dom.last_child(p).and_then(|l| {
-                        if dom.element(l).is_some() {
-                            Some(l)
-                        } else {
-                            element_sibling(l, false)
-                        }
-                    });
-                    out.extend(first.into_iter().chain(last).filter(positioned));
-                }
-            }
-            out
-        };
+                out
+            };
         // The children of `p` after its children changed: those whose
         // positions a subject reads restyled alone (they may match
         // differently), with the subtrees of those whose positions an
         // ancestor reference reads, and the siblings after those a sibling
         // reference reads.
         let add_children_alone = |p: NodeId,
-                                  inserted: Option<NodeId>,
+                                  inserted: Option<&[NodeId]>,
                                   roots: &mut Vec<NodeId>,
                                   soft: &mut Vec<NodeId>| {
             if !shortcuts {
@@ -3488,6 +3501,14 @@ impl Stylist {
             && !inv.reads_style
             && !shadow.values().any(|d| d.features.inv.reads_style);
         let mut inline: crate::fxhash::FxHashMap<NodeId, Option<usize>> = Default::default();
+        // What changed in each child list, decided once per parent after the
+        // loop: the parents whose children changed, and the children
+        // inserted into each (in order; inserting many children into one
+        // list would otherwise walk its siblings once per child).
+        let mut children_changed: crate::fxhash::FxHashSet<NodeId> = Default::default();
+        let mut children_changed_order: Vec<NodeId> = Vec::new();
+        let mut inserted_into: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        let mut by_parent: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
         for &(version, change) in changes {
             let style_only = inline_ok
                 && matches!(change, DomChange::Data(_))
@@ -3674,7 +3695,14 @@ impl Stylist {
                                         .filter(|&p| shortcuts && dom.is_shadow_root(p))
                                 })
                             {
-                                add_children_alone(p, Some(n), &mut roots, &mut soft);
+                                // (Once per parent, after all changes.)
+                                match by_parent.get(&p) {
+                                    Some(&i) => inserted_into[i].1.push(n),
+                                    None => {
+                                        by_parent.insert(p, inserted_into.len());
+                                        inserted_into.push((p, vec![n]));
+                                    }
+                                }
                             }
                             // What the later siblings match through `+` / `~`
                             // may change with the new element, and with it
@@ -3788,8 +3816,8 @@ impl Stylist {
                         // `Removed` changes.)
                         if dom.is_shadow_root(p) {
                             // The shadow root's own children: positions.
-                            if features.siblings {
-                                add_children_alone(p, None, &mut roots, &mut soft);
+                            if features.siblings && children_changed.insert(p) {
+                                children_changed_order.push(p);
                             }
                             continue;
                         }
@@ -3808,8 +3836,8 @@ impl Stylist {
                     if dom.element(p).is_none() {
                         continue;
                     }
-                    if features.siblings {
-                        add_children_alone(p, None, &mut roots, &mut soft);
+                    if features.siblings && children_changed.insert(p) {
+                        children_changed_order.push(p);
                     }
                     if features.empty {
                         if empty_alone {
@@ -3826,6 +3854,21 @@ impl Stylist {
         if let Some(k) = last_kind {
             alone_by_kind[k] += soft.len() - last_len;
         }
+        // The child lists that changed: positions (see `add_children_alone`).
+        let before = soft.len();
+        for &p in &children_changed_order {
+            add_children_alone(p, None, &mut roots, &mut soft);
+        }
+        alone_by_kind[2] += soft.len() - before;
+        let before = soft.len();
+        for (p, inserted) in &inserted_into {
+            add_children_alone(*p, Some(inserted), &mut roots, &mut soft);
+        }
+        alone_by_kind[1] += soft.len() - before;
+        rustomium_base::stats::add(
+            "style.incremental.child_lists",
+            (children_changed_order.len() + inserted_into.len()) as u64,
+        );
         invalidation.arg_with("alone_by_change", || format!("{alone_by_kind:?}"));
         // (Where the timeline's elements are in `soft`, see `timeline`
         // below.)
@@ -4848,6 +4891,10 @@ impl Stylist {
         // the elements restyled alone below an ancestor without styles;
         // the others are restyled alone like elsewhere.
         let mut alone = alone;
+        // Flat-tree ancestors (`None`: not in the flat tree), computed once
+        // per element (the elements restyled alone come with repeats).
+        let mut ancestors_of: crate::fxhash::FxHashMap<NodeId, Option<Vec<NodeId>>> =
+            Default::default();
         {
             let svg =
                 |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
@@ -4859,7 +4906,11 @@ impl Stylist {
             let mut moved_up = Vec::new();
             let mut has_svg: crate::fxhash::FxHashMap<NodeId, bool> = Default::default();
             let mut lift = |r: &mut NodeId, whole: bool| -> bool {
-                let Some(ancestors) = flat_ancestors(dom, *r) else {
+                let Some(ancestors) = ancestors_of
+                    .entry(*r)
+                    .or_insert_with(|| flat_ancestors(dom, *r))
+                    .as_ref()
+                else {
                     return false;
                 };
                 // (Nearest first: the last hidden one is the outermost.)
@@ -4901,8 +4952,15 @@ impl Stylist {
         // Flat-tree ancestors (`None`: not in the flat tree).
         let mut seen = std::collections::HashSet::new();
         roots.retain(|&r| seen.insert(r));
-        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> =
-            roots.iter().map(|&r| (r, flat_ancestors(dom, r))).collect();
+        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> = roots
+            .iter()
+            .map(|&r| {
+                let a = ancestors_of
+                    .remove(&r)
+                    .unwrap_or_else(|| flat_ancestors(dom, r));
+                (r, a)
+            })
+            .collect();
         // The ancestors of every root: a pass that restyles an element
         // alone never stops above another root.
         let mut above: crate::fxhash::FxHashSet<NodeId> = Default::default();
@@ -5114,8 +5172,9 @@ impl Stylist {
         }
         if let Some(t) = options.timeline {
             // Elements outside the restyled subtrees keep their animations.
+            let connected = ConnectedNodes::new(dom);
             t.borrow_mut().end_partial_resolve(&|n: NodeId| {
-                out.element_styles(n).is_some() && dom.contains(n) && dom.is_connected(n)
+                out.element_styles(n).is_some() && dom.contains(n) && connected.is_connected(n)
             });
         }
         Some(out)
@@ -5462,6 +5521,43 @@ fn invalidate_descendants(
 /// styles inherit from), or `None` if `n` is not in the flat tree of its
 /// document (an unassigned light-DOM child, fallback content of a slot
 /// with assigned nodes, or a disconnected node).
+/// [`Dom::is_connected`] of many nodes, each ancestor looked at once (the
+/// nodes of one tree share most of their ancestors).
+struct ConnectedNodes<'d> {
+    dom: &'d Dom,
+    known: std::cell::RefCell<(crate::fxhash::FxHashMap<NodeId, bool>, Vec<NodeId>)>,
+}
+
+impl<'d> ConnectedNodes<'d> {
+    fn new(dom: &'d Dom) -> Self {
+        ConnectedNodes {
+            dom,
+            known: Default::default(),
+        }
+    }
+
+    fn is_connected(&self, n: NodeId) -> bool {
+        let mut known = self.known.borrow_mut();
+        let (known, path) = &mut *known;
+        path.clear();
+        let mut cur = n;
+        let connected = loop {
+            if let Some(&k) = known.get(&cur) {
+                break k;
+            }
+            path.push(cur);
+            match self.dom.parent_or_host(cur) {
+                Some(p) => cur = p,
+                None => break self.dom.node_type(cur) == rustomium_dom::NodeType::Document,
+            }
+        };
+        for &p in path.iter() {
+            known.insert(p, connected);
+        }
+        connected
+    }
+}
+
 fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
     let mut out = Vec::new();
     let mut cur = n;
