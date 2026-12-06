@@ -149,7 +149,10 @@ pub(crate) enum ArgSrc<'a> {
 /// Instructions between safepoints (GC, interrupts, step budget).
 pub(crate) const QUANTUM: u32 = 1024;
 
+mod callback;
 mod jit_exec;
+pub use callback::Callback;
+pub(crate) use callback::enabled as callback_enabled;
 pub(crate) use jit_exec::DIRECT_CALL_STACK;
 
 /// Whether bytecode of this kind runs inline (pushed frame) when called.

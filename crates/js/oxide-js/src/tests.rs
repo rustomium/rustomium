@@ -1422,6 +1422,199 @@ fn prototype_in_shape() {
     }
 }
 
+/// Callbacks of `map`, `filter`, `forEach`, `some`, `every`, `find`,
+/// `findIndex`, `reduce` (prepared once, entered directly:
+/// design-js-perf-plan.md V5 step 2), single calls through `Vm::call`
+/// (proxy traps), `hasOwnProperty` absent entries and proxy trap lookups
+/// keep their semantics, interpreted and compiled at once. Expected
+/// output: the same script on `main` before these paths.
+#[test]
+fn callbacks_from_builtins_keep_semantics() {
+    let src = r###"var out = [];
+function log(x) { out.push(String(x)); }
+function run(label, f) { try { log(label + ": " + f()); } catch (e) { log(label + " threw " + (e && e.constructor && e.constructor.name) + " " + (e && e.message)); } }
+// Holes and length read once.
+run("holes", () => [1, , 3, , 5].map((x, i) => x * 10 + i).join());
+run("holes-filter", () => [1, , 3].filter(() => true).length);
+run("proto-hole", () => { Array.prototype[1] = "P"; var r = [0, , 2].map(x => x).join(); delete Array.prototype[1]; return r; });
+run("grow", () => { var a = [1, 2, 3]; var n = 0; a.forEach(x => { n++; a.push(x); }); return n + "/" + a.length; });
+run("shrink", () => { var a = [1, 2, 3, 4]; var s = []; a.forEach(x => { s.push(x); a.length = 2; }); return s.join(); });
+run("find-shrink", () => { var a = [1, 2, 3]; var s = []; a.find(x => { s.push(x); a.length = 1; return false; }); return s.join(); });
+run("delete", () => { var a = [1, 2, 3]; var s = []; a.map((x, i) => { if (i == 0) delete a[1]; s.push(x); }); return s.join(); });
+run("thisArg-obj", () => [1].map(function () { return this.t; }, { t: "T" }).join());
+run("thisArg-sloppy-prim", () => [1, 2].map(function () { return typeof this; }, 5).join());
+run("thisArg-sloppy-distinct", () => { var a = [1, 2].map(function () { return this; }, 5); return a[0] === a[1]; });
+run("thisArg-strict-prim", () => [1].map(function () { "use strict"; return typeof this; }, 5).join());
+run("thisArg-undef-sloppy", () => [1].map(function () { return this === globalThis; }).join());
+run("thisArg-undef-strict", () => [1].map(function () { "use strict"; return this; }).join());
+run("arrow-this", function () { return [1].map(() => this.k).join(); }.bind({ k: "K" }));
+run("args", () => [7].map(function () { return arguments.length + ":" + Array.prototype.join.call(arguments, "|").slice(0, 3); }).join());
+run("reduce-args", () => [1, 2].reduce(function (a, b, i, o) { return a + b + i + arguments.length + (o.length * 0); }));
+run("reduce-empty", () => [].reduce((a, b) => a + b));
+run("reduce-holes", () => [, , 3, , 4].reduce((a, b) => a + b));
+run("throw", () => [1, 2, 3].map(x => { if (x == 2) throw new RangeError("boom" + x); return x; }));
+run("throw-caught-inside", () => [1, 2].map(x => { try { throw x; } catch (e) { return e * 2; } }).join());
+run("not-callable", () => [1].map(42));
+run("class-ctor", () => [1].map(class C {}));
+run("generator", () => [1, 2].map(function* g(x) { yield x; }).map(g => g.next().value).join());
+run("async", () => [1].map(async x => x).map(p => p instanceof Promise).join());
+run("bound", () => [1, 2].map(function (x) { return this.m * x; }.bind({ m: 3 })).join());
+run("bound-args", () => [1].map(function (a, b, c, d) { return [a, b, c, d && d.length].join("/"); }.bind(null, "B")).join());
+run("proxy", () => [1, 2].map(new Proxy(function (x) { return x + 1; }, {})).join());
+run("proxy-trap", () => [1, 2].map(new Proxy(function () {}, { apply(t, th, a) { return "p" + a[0]; } })).join());
+run("native", () => ["1", "2"].map(Number).join());
+run("native-parseInt", () => ["10", "10", "10"].map(parseInt).join());
+run("some", () => [1, 2, 3].some(x => x > 1) + "," + [].some(x => true));
+run("every", () => [1, 2, 3].every(x => x > 0) + "," + [1, 2].every(x => x > 1));
+run("find", () => [1, 2, 3].find(x => x == 2) + "," + [1].find(x => false));
+run("findIndex", () => [1, 2, 3].findIndex(x => x == 3) + "," + [, 1].findIndex(x => x === undefined));
+run("findLast", () => [1, 2, 3].findLast(x => x < 3) + "," + [1, 2, 3].findLastIndex(x => x > 5));
+run("array-like", () => Array.prototype.map.call({ length: 3, 0: "a", 2: "c" }, x => x + "!").join());
+run("string-this", () => Array.prototype.map.call("ab", x => x.toUpperCase()).join(""));
+run("getter-elem", () => { var a = [1, 2]; Object.defineProperty(a, 0, { get() { return 9; } }); return a.map(x => x).join(); });
+run("getter-throws", () => { var a = [1, 2]; Object.defineProperty(a, 1, { get() { throw new TypeError("g"); } }); return a.map(x => x).join(); });
+run("species", () => { class MyA extends Array {} var m = MyA.from([1, 2, 3]).map(x => x * 2); return (m instanceof MyA) + ":" + m.join(); });
+run("species-filter", () => { class MyA extends Array {} var m = MyA.from([1, 2, 3]).filter(x => x & 1); return (m instanceof MyA) + ":" + m.join(); });
+run("frozen-result", () => { var a = [1, 2]; a.constructor = { [Symbol.species]: function (n) { return Object.freeze([0, 0]); } }; return a.map(x => x); });
+run("nested", () => [[1, 2], [3]].map(r => r.map(x => [x].filter(y => y > 1).length).join("")).join("|"));
+run("recursion", () => { function f(n) { return n ? [n].map(x => f(x - 1) + 1)[0] : 0; } return f(50); });
+run("deep-recursion", () => { function f(n) { return [n].map(x => f(x + 1))[0]; } return f(0); });
+run("closure-env", () => { var k = 3; return [1, 2].map(x => { let y = x * k; return () => y; }).map(g => g()).join(); });
+run("modify-result", () => { var r; var a = [1, 2, 3].map((x, i, o) => { o[i + 1] = 100; return x; }); return a.join(); });
+run("lazy-throw", () => [1].map(function () { return eval("1+"); }));
+run("stack", () => { try { [1].map(function inner() { throw new Error("e"); }); } catch (e) { return /inner/.test(String(e.stack)); } });
+// Hot loops so the callbacks are compiled and entered directly.
+var a = []; for (var i = 0; i < 300; i++) a.push(i);
+var tot = 0;
+for (var r = 0; r < 300; r++) {
+  tot += a.map(x => x + 1).length + a.filter(x => x % 3 == 0).length;
+  tot += a.reduce((s, x) => s + x, 0) % 7;
+  a.forEach(function (x) { if (x === 299) tot++; });
+  tot += a.some(x => x > 298) ? 1 : 0;
+  tot += a.every(x => x >= 0) ? 1 : 0;
+  tot += a.findIndex(x => x == 150) + (a.find(x => x == 77) | 0);
+  try { a.map(x => { if (x == r) throw x; return x; }); } catch (e) { tot += e; }
+  tot += a.map(function (x) { "use strict"; return this === undefined ? 1 : 0; })[0];
+  tot += a.map(function (x) { return this === globalThis ? 1 : 0; })[1];
+  tot += a.map(function (x) { return typeof this == "object" ? 1 : 0; }, 1)[2];
+  var hole = [1, , 3]; tot += hole.map(x => x).length;
+  tot += a.map(x => { try { if (x == 5) throw 1; return 0; } catch (e) { return 1; } }).indexOf(1);
+}
+log("hot " + tot);
+// hasOwnProperty misses and later additions
+var RES = { key: true, ref: true };
+var hits = 0;
+for (var i = 0; i < 500; i++) {
+  var o = { a: 1, b: 2, c: 3 };
+  for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k) && !RES.hasOwnProperty(k)) hits++;
+  if (i == 250) RES.a = 1;
+  if (i == 300) delete RES.a;
+  if (i == 350) Object.prototype.b = 1;
+}
+log("hasOwn " + hits);
+var p = {}; var q = Object.create({ z: 1 });
+var ho = [];
+for (var i = 0; i < 50; i++) { ho.push(p.hasOwnProperty("z") ? 1 : 0); ho.push(q.hasOwnProperty("z") ? 1 : 0); if (i == 25) { p.z = 1; q.z = 2; } }
+log("hasOwn2 " + ho.join(""));
+var keyed = { m: 1 }; var kk = "zz";
+var kres = [];
+for (var i = 0; i < 40; i++) { kres.push(keyed.hasOwnProperty(kk) ? 1 : 0); kres.push(keyed[kk] === undefined ? 0 : 1); if (i == 20) Object.prototype.zz = 5; if (i == 30) keyed.zz = 6; }
+log("hasOwn3 " + kres.join(""));
+// Proxy traps: data and accessor handlers, invariants.
+var tgt = { a: 1 }; Object.defineProperty(tgt, "ro", { value: 2, writable: false, configurable: false });
+var ph = { get(t, k) { return k === "ro" ? 3 : "g" + String(k); } };
+var px = new Proxy(tgt, ph);
+var pr = [];
+for (var i = 0; i < 30; i++) { pr.push(px.a); if (i == 10) ph.get = function (t, k) { return "h"; }; if (i == 20) delete ph.get; }
+log("proxy " + pr.join(""));
+run("proxy-invariant", () => px.ro);
+run("proxy-invariant2", () => { ph.get = function () { return 3; }; return px.ro; });
+var ah = {}; Object.defineProperty(ah, "get", { get() { return function () { return "acc"; }; } });
+log("proxy-acc " + new Proxy({}, ah).x);
+run("proxy-noncallable", () => new Proxy({}, { get: 5 }).x);
+run("proxy-null-trap", () => new Proxy({ x: 9 }, { get: null }).x);
+delete Object.prototype.b; delete Object.prototype.zz;
+print(out.join("\n"));
+"###;
+    let expected = r###"holes: 10,,32,,54
+holes-filter: 2
+proto-hole: 0,P,2
+grow: 3/6
+shrink: 1,2
+find-shrink: 1,,
+delete: 1,3
+thisArg-obj: T
+thisArg-sloppy-prim: object,object
+thisArg-sloppy-distinct: false
+thisArg-strict-prim: number
+thisArg-undef-sloppy: true
+thisArg-undef-strict: 
+arrow-this: K
+args: 3:7|0
+reduce-args: 8
+reduce-empty threw TypeError Reduce of empty array with no initial value
+reduce-holes: 7
+throw threw RangeError boom2
+throw-caught-inside: 2,4
+not-callable threw TypeError Array.prototype.map: callback is not a function
+class-ctor threw TypeError Class constructor cannot be invoked without 'new'
+generator: 1,2
+async: true
+bound: 3,6
+bound-args: B/1/0/1
+proxy: 2,3
+proxy-trap: p1,p2
+native: 1,2
+native-parseInt: 10,NaN,2
+some: true,false
+every: true,false
+find: 2,undefined
+findIndex: 2,0
+findLast: 2,-1
+array-like: a!,,c!
+string-this: AB
+getter-elem: 9,2
+getter-throws threw TypeError g
+species: true:2,4,6
+species-filter: true:1,3
+frozen-result threw TypeError Cannot define property 0
+nested: 01|1
+recursion: 50
+deep-recursion threw RangeError Maximum call stack size exceeded
+closure-env: 3,6
+modify-result: 1,100,100
+lazy-throw threw SyntaxError unexpected end of input (1:3)
+stack: true
+hot 237450
+hasOwn 1450
+hasOwn2 0000000000000000000000000000000000000000000000000000111111111111111111111111111111111111111111111111
+hasOwn3 00000000000000000000000000000000000000000001010101010101010101111111111111111111
+proxy gagagagagagagagagagagahhhhhhhhhh111111111
+proxy-invariant: 2
+proxy-invariant2 threw TypeError 'get' on proxy: property is a read-only and non-configurable data property but the trap did not return its actual value
+proxy-acc acc
+proxy-noncallable threw TypeError get is not a function
+proxy-null-trap: 9"###;
+    // Deep recursion through `map` reaches the VM's 4 MiB stack limit:
+    // run on a thread whose stack is larger than that (debug frames).
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            for jit in [false, true] {
+                let mut rt = Runtime::new();
+                rt.set_jit(jit, 0);
+                rt.eval_script(src, "t.js")
+                    .unwrap_or_else(|e| panic!("jit {jit}: {e}"));
+                rt.run_jobs().unwrap();
+                assert_eq!(rt.take_printed().join("
+"), expected, "jit {jit}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn arguments_elision_keeps_semantics() {
     // Functions whose `arguments` is only read by `.length`, `[k]` or

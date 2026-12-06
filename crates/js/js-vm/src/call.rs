@@ -110,7 +110,7 @@ impl Vm {
     /// embedder).
     #[cold]
     #[inline(never)]
-    fn count_callback(&self) {
+    pub(crate) fn count_callback(&self) {
         let name = match crate::icstats::native() {
             Some(h) => {
                 let key = PropertyKey::from_static("name");
@@ -160,13 +160,21 @@ impl Vm {
                     return self.start_async_function(o, this, args);
                 }
                 debug_assert!(runs_inline(&code));
+                let fast = crate::interp::callback_enabled();
                 if crate::icstats::on() {
                     self.count_callback();
                     // Calls back from the callback's own code are its own.
                     let prev = crate::icstats::set_native(None);
-                    let r = self.run_function(o, this, args, Value::Undefined, false);
+                    let r = if fast {
+                        self.call_bytecode_once(o, &this, args)
+                    } else {
+                        self.run_function(o, this, args, Value::Undefined, false)
+                    };
                     crate::icstats::set_native(prev);
                     return r;
+                }
+                if fast {
+                    return self.call_bytecode_once(o, &this, args);
                 }
                 self.run_function(o, this, args, Value::Undefined, false)
             }

@@ -146,6 +146,15 @@ counters! {
     // such as `Array.prototype.map`, a promise job or the embedder); by
     // caller in `slow_names` (design-js-perf-plan.md V5).
     Callback => "callback",
+    // Of those, the calls a built-in made through a prepared callback
+    // (`Vm::call_callback`, V5 step 2).
+    CallbackFast => "callback_fast",
+    // Calls of plain bytecode functions through `Vm::call` on the same
+    // path (one call each: proxy traps, accessors, jobs).
+    CallbackOnce => "callback_once",
+    // Of `callback_fast` and `callback_once`, those answered by compiled
+    // code without the interpreter loop.
+    CallbackJit => "callback_jit",
     // `hasOwnProperty` answered without running the built-in.
     CallHasOwnFast => "call_has_own_fast",
     // `f.apply(x, arguments)` with the arguments object elided, answered

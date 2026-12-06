@@ -2087,6 +2087,57 @@ impl Vm {
         Some(r)
     }
 
+    /// CreateDataProperty(`o`, `i`, `v`) in place for an extensible Array
+    /// `o` with dense elements when `i` is an existing dense position
+    /// (element or hole) or the first position past them: dense elements
+    /// are writable, enumerable, configurable data properties and
+    /// positions past them are absent, so `[[DefineOwnProperty]]` would
+    /// replace or create the element, growing `length` past `i` (which
+    /// needs a writable `length`). Returns false (nothing done) otherwise.
+    pub fn create_dense_element(&mut self, o: ObjRef, i: u32, v: &Value) -> bool {
+        if i >= u32::MAX - 1 {
+            return false;
+        }
+        // Compact objects are ordinary, never Arrays.
+        let Some(h) = self.fat_of(o) else {
+            return false;
+        };
+        let Vm { heap, shapes, .. } = self;
+        // `get_mut`: the write barrier.
+        let Cell::Object(ob) = heap.get_mut(h) else {
+            return false;
+        };
+        let ObjectKind::Array {
+            length,
+            length_writable,
+        } = ob.kind
+        else {
+            return false;
+        };
+        if !ob.extensible || (i >= length && !length_writable) {
+            return false;
+        }
+        let Some(d) = ob.props.dense_mut() else {
+            return false;
+        };
+        let idx = i as usize;
+        let r = shapes.prims.raw_heap(v);
+        if idx < d.len() {
+            d[idx] = r;
+        } else if idx == d.len() {
+            shapes.bufs.raws.reserve(d, 1);
+            d.push(r);
+        } else {
+            return false;
+        }
+        if i >= length
+            && let ObjectKind::Array { length, .. } = &mut ob.kind
+        {
+            *length = i + 1;
+        }
+        true
+    }
+
     /// Dense element storage holding `values` (in order; `Value::Empty`
     /// for holes), for a new object.
     /// A new Array of the values of `values` (as [`Vm::new_array`],

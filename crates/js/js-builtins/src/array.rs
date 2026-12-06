@@ -175,8 +175,32 @@ fn set_i(vm: &mut Vm, o: ObjRef, i: f64, v: Value) -> JsResult<()> {
     vm.set_prop(o, key(i), v, true)
 }
 
+/// CreateDataPropertyOrThrow(O, ToString(i), v), in place on an Array with
+/// dense elements where that is equivalent (`Vm::create_dense_element`).
 fn create_i(vm: &mut Vm, o: ObjRef, i: f64, v: Value) -> JsResult<()> {
+    if (0.0..4294967295.0).contains(&i)
+        && i.fract() == 0.0
+        && vm.create_dense_element(o, i as u32, &v)
+    {
+        return Ok(());
+    }
     vm.create_data_property_or_throw(o, key(i), v)
+}
+
+/// The first present element at or after `k` (below `len`) and its value
+/// (rooted): [`next_present`] then [`get_i`], with a dense element answered
+/// by one lookup.
+fn next_elem(vm: &mut Vm, o: ObjRef, k: f64, len: f64) -> JsResult<Option<(f64, Value)>> {
+    if k < len
+        && let Some(v) = dense_elem(vm, o, k)
+    {
+        vm.root(&v);
+        return Ok(Some((k, v)));
+    }
+    let Some(k) = next_present(vm, o, k, len)? else {
+        return Ok(None);
+    };
+    Ok(Some((k, get_i(vm, o, k)?)))
 }
 
 /// DeletePropertyOrThrow.
@@ -659,16 +683,16 @@ fn iterate_present(
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
     let f = callback(vm, c, method)?;
+    let mut f = vm.callback(&f);
     let this_arg = c.arg(1);
     let mut k = 0.0;
     while k < len {
         vm.tick(1)?;
-        let Some(nk) = next_present(vm, o, k, len)? else {
+        let Some((nk, v)) = next_elem(vm, o, k, len)? else {
             break;
         };
         k = nk;
-        let v = get_i(vm, o, k)?;
-        let r = vm.call(&f, this_arg.clone(), &[v, num(k), Value::Object(o)])?;
+        let r = vm.call_callback(&mut f, &this_arg, &[v, num(k), Value::Object(o)])?;
         if stop(&r) {
             return Ok(true);
         }
@@ -720,18 +744,18 @@ fn filter(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
     let f = callback(vm, c, "filter")?;
+    let mut f = vm.callback(&f);
     let this_arg = c.arg(1);
     let a = array_species_create(vm, o, 0.0)?;
     let mut k = 0.0;
     let mut to = 0.0;
     while k < len {
         vm.tick(1)?;
-        let Some(nk) = next_present(vm, o, k, len)? else {
+        let Some((nk, v)) = next_elem(vm, o, k, len)? else {
             break;
         };
         k = nk;
-        let v = get_i(vm, o, k)?;
-        let r = vm.call(&f, this_arg.clone(), &[v.clone(), num(k), Value::Object(o)])?;
+        let r = vm.call_callback(&mut f, &this_arg, &[v.clone(), num(k), Value::Object(o)])?;
         if r.to_boolean() {
             create_i(vm, a, to, v)?;
             to += 1.0;
@@ -752,13 +776,14 @@ fn find_via_predicate(
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
     let f = callback(vm, c, method)?;
+    let mut f = vm.callback(&f);
     let this_arg = c.arg(1);
     let mut i = 0.0;
     while i < len {
         vm.tick(1)?;
         let k = if ascending { i } else { len - 1.0 - i };
         let v = get_i(vm, o, k)?;
-        let r = vm.call(&f, this_arg.clone(), &[v.clone(), num(k), Value::Object(o)])?;
+        let r = vm.call_callback(&mut f, &this_arg, &[v.clone(), num(k), Value::Object(o)])?;
         if r.to_boolean() {
             return Ok((k, v));
         }
@@ -1014,15 +1039,15 @@ fn map(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let f = callback(vm, c, "map")?;
     let this_arg = c.arg(1);
     let a = array_species_create(vm, o, len)?;
+    let mut f = vm.callback(&f);
     let mut k = 0.0;
     while k < len {
         vm.tick(1)?;
-        let Some(nk) = next_present(vm, o, k, len)? else {
+        let Some((nk, v)) = next_elem(vm, o, k, len)? else {
             break;
         };
         k = nk;
-        let v = get_i(vm, o, k)?;
-        let r = vm.call(&f, this_arg.clone(), &[v, num(k), Value::Object(o)])?;
+        let r = vm.call_callback(&mut f, &this_arg, &[v, num(k), Value::Object(o)])?;
         create_i(vm, a, k, r)?;
         k += 1.0;
     }
@@ -1079,6 +1104,7 @@ fn reduce_impl(vm: &mut Vm, c: &CallCtx<'_>, right: bool) -> R {
     let o = vm.to_object(&c.this)?;
     let len = len_of(vm, o)?;
     let f = callback(vm, c, name)?;
+    let mut f = vm.callback(&f);
     if len == 0.0 && c.args.len() < 2 {
         return Err(vm.type_error("Reduce of empty array with no initial value"));
     }
@@ -1120,7 +1146,7 @@ fn reduce_impl(vm: &mut Vm, c: &CallCtx<'_>, right: bool) -> R {
         }
         let k = idx(i);
         let v = get_i(vm, o, k)?;
-        acc = vm.call(&f, Value::Undefined, &[acc, v, num(k), Value::Object(o)])?;
+        acc = vm.call_callback(&mut f, &Value::Undefined, &[acc, v, num(k), Value::Object(o)])?;
         i += 1.0;
     }
     Ok(acc)
