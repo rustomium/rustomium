@@ -6316,7 +6316,14 @@ impl<'a> Resolver<'a, '_> {
                     k
                 }
                 None => {
-                    self.share_parent = parent_id.or_else(|| ancestors.first().copied());
+                    // (Elements restyled alone share with nothing: no
+                    // look-up in the style sharing cache. Subtrees
+                    // restyled whole keep it.)
+                    self.share_parent = if visit == Visit::Whole {
+                        parent_id.or_else(|| ancestors.first().copied())
+                    } else {
+                        None
+                    };
                     self.style_element(
                         child,
                         &parent_style,
