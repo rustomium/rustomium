@@ -109,9 +109,20 @@ pub fn write_all() {
     let Ok(threads) = THREADS.lock() else {
         return;
     };
-    let mut out = String::new();
+    // (Threads of the same name summed.)
+    let mut by_name: BTreeMap<&str, Counts> = BTreeMap::new();
     for (name, shared) in threads.iter() {
         let Ok(c) = shared.lock() else { continue };
+        let sum = by_name.entry(name).or_default();
+        for (k, v) in &c.all {
+            *sum.all.entry(k).or_default() += v;
+        }
+        for (k, v) in &c.timed {
+            *sum.timed.entry(k).or_default() += v;
+        }
+    }
+    let mut out = String::new();
+    for (name, c) in &by_name {
         for (section, map) in [("all", &c.all), ("timed steps", &c.timed)] {
             if map.is_empty() {
                 continue;
@@ -125,6 +136,11 @@ pub fn write_all() {
     if out.is_empty() {
         return;
     }
+    // (Written aside and renamed: a thread exiting while the process
+    // exits must not leave a truncated file.)
     let path = format!("{}.{}.txt", prefix.to_string_lossy(), std::process::id());
-    let _ = std::fs::write(path, out);
+    let tmp = format!("{path}.{:?}.tmp", std::thread::current().id());
+    if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
