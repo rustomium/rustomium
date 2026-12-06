@@ -762,8 +762,12 @@ impl Vm {
         {
             return Ok(done);
         }
+        // A compact object the fast path above declined (a setter or a
+        // read-only property up the chain, an element, no room) takes the
+        // generic path: it is forwarded only if a property is added.
         if let Value::Object(r) = receiver
             && *r == o
+            && self.c_unforwarded(o).is_none()
         {
             let obj = self.obj(o);
             let plain = matches!(
