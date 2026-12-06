@@ -91,6 +91,10 @@ pub(crate) struct InlineCall {
     /// §14.25): tried in order after this one, each behind its own guard;
     /// the call runs as a call when none matches.
     pub(crate) alts: Vec<std::sync::Arc<InlineCall>>,
+    /// `Function.prototype.apply` of the callee's realm (its native behaviour
+    /// and the behaviour's offset) when its `CallApplyArgs` run with lazy
+    /// frames ([`lazy_apply`]).
+    pub(crate) apply_fn: Option<(usize, usize)>,
 }
 
 /// A call out of inlined code with lazy inlined frames (design-jsir.md
@@ -753,4 +757,14 @@ thread_local! {
     /// A test's choice of [`lazy_accessors`] for its thread.
     pub(crate) static ACCESSORS_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// `f.apply(x, arguments)` in inlined callees with lazy inlined frames
+/// (`OXJS_IR_APPLY`, design-jsir.md §14.25): `CallApplyArgs` calls `f`
+/// with the inlined frame's arguments (SSA values) and the frames
+/// described, when the `apply` it loaded is `Function.prototype.apply`; no
+/// arguments object, no materialized frames. Needs [`lazy_frames`].
+pub(crate) fn lazy_apply() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY").map_or(true, |v| v.trim() != "0")) && lazy_frames()
 }

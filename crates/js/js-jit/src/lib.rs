@@ -1968,8 +1968,11 @@ impl Inner {
                 let (Insn::GetNamed { ic, .. } | Insn::SetNamed { ic, .. }) = *insn else {
                     continue;
                 };
-                if inline::rule(&src, p, soft, false) == inline::Rule::Generic
-                    && inline::accessor_kind(src.ic_kind(ic))
+                // Every load (a miss of its value operation does `[[Get]]` with
+                // the frames described); stores only at accessor sites.
+                let accessor = inline::rule(&src, p, soft, false) == inline::Rule::Generic
+                    && inline::accessor_kind(src.ic_kind(ic));
+                if (accessor || matches!(*insn, Insn::GetNamed { .. }))
                     && let Some(site) = src.ic_addr(ic)
                 {
                     lazy.push(inline::LazyCall {
@@ -1978,6 +1981,35 @@ impl Inner {
                         desc: std::sync::atomic::AtomicU32::new(0),
                     });
                 }
+            }
+        }
+        // `f.apply(x, arguments)`: a call of `f` with the inlined frame's
+        // arguments and lazy frames, through a call site of its own.
+        let apply_fn = if stage_c && inline::lazy_apply() {
+            vm.jit_builtin("Function.prototype", "apply")
+        } else {
+            None
+        };
+        if apply_fn.is_some() {
+            for (p, insn) in callee.insns.iter().enumerate() {
+                let Insn::CallApplyArgs { callee: cr, this, args, .. } = *insn else {
+                    continue;
+                };
+                let mut m = self.new_sites.borrow_mut();
+                let s = m.entry((func as u32, p as u32)).or_insert_with(|| {
+                    Box::new(rt::CallSite::new(oxide_js_vm::jit::JitCallOp {
+                        pc: p as u32,
+                        callee: cr,
+                        this,
+                        args,
+                        argc: 0,
+                    }))
+                });
+                lazy.push(inline::LazyCall {
+                    pc: p,
+                    site: std::ptr::from_ref::<rt::CallSite>(s) as i64,
+                    desc: std::sync::atomic::AtomicU32::new(0),
+                });
             }
         }
         let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
@@ -1999,6 +2031,7 @@ impl Inner {
             lazy,
             code_addr: Rc::as_ptr(&callee) as usize,
             alts: Vec::new(),
+            apply_fn,
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");

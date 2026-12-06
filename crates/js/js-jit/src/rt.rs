@@ -888,13 +888,15 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
 /// with lazy inlined frames (design-jsir.md §14.25,
 /// [`Vm::jit_lazy_accessor`]): the receiver and the stored value are the
 /// words at `recv` and `value`, `levels_set` holds the number of virtual
-/// frames (bits 0..32) and whether it is a store (bit 32). Returns 0, an
-/// exception's exit code, or [`LAZY_UNHANDLED`].
+/// frames (bits 0..32) and whether it is a store (bit 32); `name` is null or
+/// the address of the property name (a string constant of the callee's
+/// pool). Returns 0, an exception's exit code, or [`LAZY_UNHANDLED`].
 extern "C" fn h_accessor_lazy(
     ctx: *mut Ctx,
     site: *const InlineCache,
     recv: *const RawValue,
     value: *const RawValue,
+    name: *const RawValue,
     virt: u64,
     levels_set: u64,
 ) -> i64 {
@@ -904,13 +906,15 @@ extern "C" fn h_accessor_lazy(
     // SAFETY: only called by JSIR code, with its context block, the address
     // of an inline-cache site of an inlined callee's code block (kept alive
     // by the backend for as long as any code) and two scratch words of its
-    // machine frame holding valid raw values.
+    // machine frame holding valid raw values, and null or a constant pool
+    // word (kept by the backend).
     unsafe {
         let (site, recv, value) = (&*site, *recv, *value);
+        let name = name.as_ref().copied().unwrap_or(RawValue::Undefined);
         let set = levels_set >> 32 != 0;
         let levels = levels_set as u32 as usize;
         let r = with_vm(ctx, |vm| {
-            vm.jit_lazy_accessor(site, recv, value, set, virt, levels)
+            vm.jit_lazy_accessor(site, recv, value, name, set, virt, levels)
                 .unwrap_or(i64::MIN)
         });
         if r == i64::MIN { LAZY_UNHANDLED } else { r }

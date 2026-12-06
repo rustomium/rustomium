@@ -232,15 +232,18 @@ impl Vm {
     /// (design-jsir.md §14.25): when the site's head applies to the receiver
     /// (an accessor, usually: the getter or setter runs as a nested call
     /// while the top frame's virtual-frames word is `virt` and the frame
-    /// limit is lowered by `levels`). Returns `None` (nothing done) when the
-    /// site does not apply: compiled code materializes the frames and lets
-    /// the VM run the instruction. Otherwise 0 (a load's result in the
-    /// accumulator) or an exception's exit code.
+    /// limit is lowered by `levels`), or for a load of an object's property
+    /// named by the string `name` (`[[Get]]` with the frames described).
+    /// Returns `None` (nothing done) otherwise: compiled code materializes
+    /// the frames and lets the VM run the instruction. Else 0 (a load's
+    /// result in the accumulator) or an exception's exit code.
+    #[allow(clippy::too_many_arguments)]
     pub fn jit_lazy_accessor(
         &mut self,
         site: &oxide_js_bytecode::code::InlineCache,
         recv: RawValue,
         value: RawValue,
+        name: RawValue,
         set: bool,
         virt: u64,
         levels: usize,
@@ -249,42 +252,52 @@ impl Vm {
         let o = recv.as_object()?;
         let h = site.0[0].get();
         let (ob, guard) = self.recv_view(o);
-        if guard != ic::head_shape(h) {
-            return None;
-        }
-        let call = if set {
-            if !ic::store_ok(h, &ob) {
-                return None;
-            }
+        let applies = guard == ic::head_shape(h)
+            && if set {
+                ic::store_ok(h, &ob)
+            } else {
+                ic::load_ok(h, &ob, false)
+            };
+        let hit = if !applies {
+            None
+        } else if set {
             drop(ob);
             let v = self.shapes.prims.val(&value);
             match self.ic_store_hit(site, o, h, &v) {
                 StoreHit::Done => return Some(0),
-                StoreHit::Setter(s) => (Some(s), vec![v]),
+                StoreHit::Setter(s) => Some((Some(s), vec![v])),
                 StoreHit::Miss => return None,
             }
         } else {
-            if !ic::load_ok(h, &ob, false) {
-                return None;
-            }
             let hit = self.ic_load_hit(site, o, &ob, h);
             drop(ob);
-            match hit? {
-                LoadHit::Raw(v) => {
+            match hit {
+                Some(LoadHit::Raw(v)) => {
                     self.acc = v;
                     return Some(0);
                 }
-                LoadHit::Getter(g) => (g, Vec::new()),
+                Some(LoadHit::Getter(g)) => Some((g, Vec::new())),
+                None => None,
             }
         };
-        let Some(f) = call.0 else {
+        // Neither: a load of a named property of an object, as `[[Get]]`.
+        let key = match (&hit, self.shapes.prims.val(&name)) {
+            (None, Value::String(s)) if !set => Some(crate::value::PropertyKey::from_str_value(s)),
+            (None, _) => return None,
+            _ => None,
+        };
+        if let Some((None, _)) = hit {
             self.acc = RawValue::Undefined;
             return Some(0);
-        };
+        }
         let fi = self.frames.len() - 1;
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
-        let r = self.call(&Value::Object(f), Value::Object(o), &call.1);
+        let r = match (hit, key) {
+            (Some((Some(f), args)), _) => self.call(&Value::Object(f), Value::Object(o), &args),
+            (_, Some(k)) => self.get_v(&Value::Object(o), &k),
+            _ => Ok(Value::Undefined),
+        };
         self.frames[fi].virt = 0;
         self.max_frames += levels;
         Some(match r {

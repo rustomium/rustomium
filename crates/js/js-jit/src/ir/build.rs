@@ -1743,6 +1743,7 @@ impl Builder<'_> {
                 desc,
                 argc,
                 kind: super::graph::LAZY_CALL,
+                name: 0,
             },
             ops,
             Rep::Tagged,
@@ -1751,6 +1752,79 @@ impl Builder<'_> {
             lv.call as u32,
         );
         self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+    }
+
+    /// The `CallApplyArgs` (`f.apply(x, arguments)`) at callee instruction
+    /// `p` of level `lv`: when the `apply` it loaded is
+    /// `Function.prototype.apply`, a call of `f` with `this` = `x` and the
+    /// inlined frame's arguments with lazy inlined frames (`Op::CallLazy`,
+    /// design-jsir.md §14.25), through the call site `lz` made for it;
+    /// otherwise the VM runs it in the materialized frames. Its result.
+    fn inl_apply(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        lz: &crate::inline::LazyCall,
+    ) -> ValueId {
+        let (Insn::CallApplyArgs { callee, this, args, .. }, Some((f, off))) = (lv.c.src.insns[p], lv.c.apply_fn) else {
+            return self.inl_exec(lv, p, regs, acc);
+        };
+        let call = lv.call as u32;
+        let ok = self.push(Op::IsBuiltin { f, off }, vec![regs[callee as usize]], Rep::Bool, Type::BOOL);
+        let fast = self.g.add_block(BlockKind::Normal, call);
+        let slow = self.g.add_block(BlockKind::Normal, call);
+        let join = self.g.add_block(BlockKind::Normal, call);
+        let r = self.g.add_param(join, Rep::Tagged, Type::ANY);
+        self.terminate(Term::Branch {
+            cond: ok,
+            then: Edge {
+                to: fast,
+                args: Vec::new(),
+            },
+            else_: Edge {
+                to: slow,
+                args: Vec::new(),
+            },
+        });
+        self.cur = slow;
+        self.done = false;
+        let x = self.inl_exec(lv, p, regs, acc);
+        self.terminate(Term::Jump(Edge { to: join, args: vec![x] }));
+        self.cur = fast;
+        self.done = false;
+        let st = self.inl_state(lv, p, Mode::After, regs, None);
+        // `apply`'s `this` is the function called, its first argument the
+        // call's `this`.
+        let mut ops = vec![acc, regs[this as usize], regs[args as usize]];
+        ops.extend(lv.args_v.iter().copied());
+        for (f, a) in &lv.chain {
+            ops.push(*f);
+            ops.extend(a.iter().copied());
+        }
+        let desc = lz.desc.load(std::sync::atomic::Ordering::Relaxed);
+        self.g.push(
+            self.cur,
+            Op::CallLazy {
+                pc: p as u32,
+                site: lz.site,
+                desc,
+                argc: lv.args_v.len() as u32,
+                kind: super::graph::LAZY_CALL,
+                name: 0,
+            },
+            ops,
+            Rep::Tagged,
+            Type::BOT,
+            Some(st),
+            call,
+        );
+        let y = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
+        self.terminate(Term::Jump(Edge { to: join, args: vec![y] }));
+        self.cur = join;
+        self.done = false;
+        r
     }
 
     /// The `GetNamed` / `SetNamed` at callee instruction `p` of level `lv`
@@ -1765,9 +1839,9 @@ impl Builder<'_> {
         acc: ValueId,
         lz: &crate::inline::LazyCall,
     ) -> ValueId {
-        let (obj, kind) = match lv.c.src.insns[p] {
-            Insn::GetNamed { obj, .. } => (obj, super::graph::LAZY_GET),
-            Insn::SetNamed { obj, .. } => (obj, super::graph::LAZY_SET),
+        let (obj, kind, name) = match lv.c.src.insns[p] {
+            Insn::GetNamed { obj, name, .. } => (obj, super::graph::LAZY_GET, lv.c.pool + i64::from(name) * L::SIZE as i64),
+            Insn::SetNamed { obj, .. } => (obj, super::graph::LAZY_SET, 0),
             _ => return self.inl_exec(lv, p, regs, acc),
         };
         let st = self.inl_state(lv, p, Mode::After, regs, None);
@@ -1786,6 +1860,7 @@ impl Builder<'_> {
                 desc,
                 argc: 0,
                 kind,
+                name,
             },
             ops,
             Rep::Tagged,
@@ -1844,7 +1919,7 @@ impl Builder<'_> {
         });
         self.cur = miss;
         self.done = false;
-        let x = self.inl_exec(lv, p, regs, acc);
+        let x = self.inl_miss(lv, p, regs, acc);
         self.terminate(Term::Jump(edge(join, vec![x])));
         self.cur = hit;
         self.done = false;
@@ -1852,6 +1927,17 @@ impl Builder<'_> {
         self.cur = join;
         self.done = false;
         r
+    }
+
+    /// The miss path of a value operation of callee instruction `p`: a
+    /// `GetNamed` with lazy frames (`[[Get]]` with the frames described,
+    /// [`Builder::inl_accessor`]) when the snapshot gave it a descriptor,
+    /// else the instruction run by the VM ([`Builder::inl_exec`]).
+    fn inl_miss(&mut self, lv: &Level<'_>, p: usize, regs: &[ValueId], acc: ValueId) -> ValueId {
+        match lv.c.lazy_at(p) {
+            Some(lz) if matches!(lv.c.src.insns[p], Insn::GetNamed { .. }) => self.inl_accessor(lv, p, regs, acc, lz),
+            _ => self.inl_exec(lv, p, regs, acc),
+        }
     }
 
     /// Callee instruction `p` of level `lv` run by the VM unless `ok` (a
@@ -2067,6 +2153,9 @@ impl Builder<'_> {
                 Rule::Generic => {
                     acc = match c.lazy_at(p) {
                         // An accessor site: the accessor runs with lazy frames.
+                        Some(lz) if matches!(s.insns[p], Insn::CallApplyArgs { .. }) => {
+                            self.inl_apply(lv, p, &regs, acc, lz)
+                        }
                         Some(lz) => self.inl_accessor(lv, p, &regs, acc, lz),
                         None => self.inl_exec(lv, p, &regs, acc),
                     };
@@ -2154,7 +2243,7 @@ impl Builder<'_> {
                         });
                         self.cur = miss;
                         self.done = false;
-                        let x = self.inl_exec(lv, p, &regs, acc);
+                        let x = self.inl_miss(lv, p, &regs, acc);
                         self.terminate(Term::Jump(Edge {
                             to: join,
                             args: vec![x],

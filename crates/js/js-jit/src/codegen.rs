@@ -3022,6 +3022,22 @@ impl Tx<'_, '_> {
         r
     }
 
+    /// Whether the value at address `ca` is the native function whose
+    /// behaviour (at offset `off` of its native data) is `f` (an `i8`).
+    pub(crate) fn is_builtin_at(&mut self, o: &ObjLayout, ca: V, f: usize, off: usize) -> V {
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I8);
+        let no = self.cold_block();
+        self.guard_builtin_at(o, ca, f, off, no);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().jump(done, &[BlockArg::Value(one)]);
+        self.b.switch_to_block(no);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().jump(done, &[BlockArg::Value(zero)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
     /// Whether word `w` is `undefined` or `null` (an `i8`).
     pub(crate) fn word_is_nullish(&mut self, w: V) -> V {
         self.w_is_nullish(w)
@@ -3145,11 +3161,12 @@ impl Tx<'_, '_> {
     /// (`set`) through inline-cache site `site` on the receiver word `recv`
     /// (with the stored word `value`), `levels` virtual frames with word
     /// `virt`: 0, `rt::LAZY_UNHANDLED`, or an exit code.
-    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, set: bool, levels: u32, virt: i64) -> V {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, name: i64, set: bool, levels: u32, virt: i64) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(
             cc,
-            &[PTR, PTR, PTR, PTR, types::I64, types::I64],
+            &[PTR, PTR, PTR, PTR, PTR, types::I64, types::I64],
             Some(types::I64),
         ));
         let ra = self.spill(recv, 0);
@@ -3160,8 +3177,9 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .iconst(types::I64, (i64::from(set) << 32) | i64::from(levels));
+        let na = self.b.ins().iconst(PTR, name);
         let ctx = self.ctx();
-        self.call(sg, self.helpers.accessor_lazy, &[ctx, s, ra, va, w, ls])
+        self.call(sg, self.helpers.accessor_lazy, &[ctx, s, ra, va, na, w, ls])
             .expect("accessor_lazy returns a value")
     }
 

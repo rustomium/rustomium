@@ -129,7 +129,7 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             ..Effects::PURE
         },
         Op::ExecInlined { .. } | Op::CallLazy { .. } => Effects::ALL,
-        Op::InlineGuard { .. } | Op::InlineGuardV { .. } | Op::PoolWord(_) => Effects {
+        Op::InlineGuard { .. } | Op::InlineGuardV { .. } | Op::IsBuiltin { .. } | Op::PoolWord(_) => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },

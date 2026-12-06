@@ -428,3 +428,27 @@ fn getters_and_setters_in_inlined_callees_throw_and_deopt() {
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
     assert!(r.contains("TypeError: bad 999|"), "{r}");
 }
+
+#[test]
+fn apply_with_the_inlined_frames_arguments() {
+    // prototype.js's `Class.create`: the constructor forwards its arguments
+    // to `initialize` with `apply`; it is inlined (`ConstructKnown`) and the
+    // forwarded call runs with lazy frames and the inlined frame's
+    // arguments. Then `apply` is replaced (the VM runs the instruction) and
+    // `initialize` throws (the stack trace shows the inlined constructor).
+    let (r, inlined, _) = inl_default(
+        "var Class = { create: function () { return function () { this.initialize.apply(this, arguments); }; } }; \
+         var V = Class.create(); V.prototype = { initialize: function (x, y) { var s = 0; for (var i = 0; i < 2; i++) s += i; \
+           if (x === 999) throw new Error('init ' + x); this.x = x; this.y = y + s; } }; \
+         function mk(i) { return new V(i, i + 1); } \
+         function run(n) { var s = 0; for (var i = 0; i < n; i++) { var v = mk(i); s += v.x + v.y; } return s; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(6)); \
+         try { mk(999); } catch (e) { r.push(show(e)); } \
+         var ap = Function.prototype.apply; Function.prototype.apply = function (t, a) { return ap.call(this, t, [a[0] * 10, a[1]]); }; \
+         r.push(run(3)); Function.prototype.apply = ap; \
+         for (var k = 0; k < 20; k++) r.push(run(6)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("Error: init 999|"), "{r}");
+}

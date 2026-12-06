@@ -274,6 +274,10 @@ pub(crate) enum Op {
     /// `code_word` of the running frame's realm, with room for the frames
     /// a bail-out pushes, and `this` an object if `this_object`.
     InlineGuardV { code_word: u64, this_object: bool },
+    /// Whether the operand word is the native function with behaviour `f`
+    /// (at offset `off` of its native data): `Function.prototype.apply` for an
+    /// inlined callee's `CallApplyArgs` (design-jsir.md §14.25).
+    IsBuiltin { f: usize, off: usize },
     /// Instruction `pc` of the innermost inlined callee of the operation's
     /// state run by the VM (stage (c): calls, allocations and anything
     /// else inlined code has no operation for): the outermost frame's
@@ -302,7 +306,9 @@ pub(crate) enum Op {
     /// (an accessor run as a nested call with the frames described,
     /// `rt::h_accessor_lazy`); operands: the callee's accumulator (a store's
     /// value), the receiver, the receiver again, then the frames' values.
-    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8 },
+    /// `name`: the address of a load's property name in the callee's constant
+    /// pool (0: none), for `[[Get]]` when the site does not apply.
+    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8, name: i64 },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.
@@ -515,6 +521,7 @@ impl Op {
             | Op::LoadFieldPoly { .. }
             | Op::StoreField { .. }
             | Op::InlineGuardV { .. }
+            | Op::IsBuiltin { .. }
             | Op::ExecInlined { .. }
             | Op::CallLazy { .. }
             | Op::EqWords { .. }
