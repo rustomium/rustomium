@@ -754,6 +754,21 @@ impl Timeline {
         if !self.wants(key, base) {
             return base.clone();
         }
+        // The base it had (the memo gives the same allocation when it
+        // comes back to the same values), nothing running and no CSS
+        // animation: nothing to start, stop or sample. (With transition
+        // properties: the entry stays, as below.)
+        if base.animations.has_transitions()
+            && !base.animations.has_names()
+            && !self.has_script_for(key)
+            && let Some(e) = self.elements.get_mut(&key)
+            && e.css.is_empty()
+            && e.transitions.is_empty()
+            && e.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, base))
+        {
+            e.seen = self.generation;
+            return base.clone();
+        }
         let now = self.now;
         let generation = self.generation;
         let mut structure = false;

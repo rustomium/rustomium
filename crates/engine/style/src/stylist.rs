@@ -3792,12 +3792,16 @@ impl Stylist {
             alone_by_kind[k] += soft.len() - last_len;
         }
         invalidation.arg_with("alone_by_change", || format!("{alone_by_kind:?}"));
+        // (Where the timeline's elements are in `soft`, see `timeline`
+        // below.)
+        let extra_from = soft.len();
         soft.extend(
             extra
                 .iter()
                 .copied()
                 .filter(|&n| in_document(n) && dom.element(n).is_some()),
         );
+        let extra_to = soft.len();
         if tracing {
             sources.push((roots.len(), None, "dir"));
         }
@@ -4435,6 +4439,26 @@ impl Stylist {
                 );
             }
         }
+        // The elements restyled only because the timeline asked (their
+        // animations started, ended or animate): their selectors match as
+        // before, they are styled from the blocks they matched (unless the
+        // rules changed, or a DOM change reached them too).
+        let timeline: crate::fxhash::FxHashSet<NodeId> =
+            if env.rule_changes.is_none() && extra_to > extra_from {
+                let others: crate::fxhash::FxHashSet<NodeId> = soft[..extra_from]
+                    .iter()
+                    .chain(&soft[extra_to..])
+                    .chain(&roots)
+                    .copied()
+                    .collect();
+                soft[extra_from..extra_to]
+                    .iter()
+                    .copied()
+                    .filter(|n| !others.contains(n))
+                    .collect()
+            } else {
+                Default::default()
+            };
         invalidation.arg("roots", roots.len());
         invalidation.arg("alone", soft.len());
         rustomium_base::stats::add("style.incremental.root_marks", roots.len() as u64);
@@ -4582,6 +4606,7 @@ impl Stylist {
             roots,
             soft,
             inline,
+            timeline,
         )?;
         // Positions changed only among the children of these.
         if deps_positions {
@@ -4650,6 +4675,7 @@ impl Stylist {
             has_matches,
             roots,
             Vec::new(),
+            Default::default(),
             Default::default(),
         )
     }
@@ -4748,6 +4774,7 @@ impl Stylist {
         mut roots: Vec<NodeId>,
         alone: Vec<NodeId>,
         inline: crate::fxhash::FxHashSet<NodeId>,
+        timeline: crate::fxhash::FxHashSet<NodeId>,
     ) -> Option<ComputedStyles> {
         let IncrementalEnv {
             root,
@@ -4858,6 +4885,7 @@ impl Stylist {
             alone: &alone,
             above: &above,
             inline: &inline,
+            timeline: &timeline,
         };
         // Outermost roots only.
         let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
@@ -5098,6 +5126,9 @@ struct Prune<'a> {
     /// attribute, which no selector reads: styled from the blocks they
     /// matched before with the attribute's new blocks.
     inline: &'a crate::fxhash::FxHashSet<NodeId>,
+    /// Elements restyled alone because the timeline asked, and for
+    /// nothing else: styled from the blocks they matched before.
+    timeline: &'a crate::fxhash::FxHashSet<NodeId>,
 }
 
 /// The flags of [`SelectorFeatures`] (of several rule maps together).
@@ -6288,7 +6319,13 @@ impl<'a> Resolver<'a, '_> {
             // Or only its `style` attribute changed, which no selector
             // reads (see `Prune::inline`).
             let new_attr = visit == Visit::Alone && prune.inline.contains(&child);
-            let reuse = ((matches!(visit, Visit::Inherit | Visit::CustomOnly) || new_attr)
+            let animated_only = visit == Visit::Alone && prune.timeline.contains(&child);
+            if animated_only {
+                rustomium_base::stats::count("style.incr.timeline_reused");
+            }
+            let reuse = ((matches!(visit, Visit::Inherit | Visit::CustomOnly)
+                || new_attr
+                || animated_only)
                 && self.reuse_matched)
                 .then(|| out.matched_of(child).cloned())
                 .flatten();
