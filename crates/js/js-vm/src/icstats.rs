@@ -157,6 +157,12 @@ counters! {
     CallbackJit => "callback_jit",
     // `hasOwnProperty` answered without running the built-in.
     CallHasOwnFast => "call_has_own_fast",
+    // Of those with a string key on an ordinary object: answered by the
+    // keyed megamorphic table (own / not own), and absent entries added
+    // after a miss (`OXJS_HAS_OWN_ABSENT`).
+    HasOwnTableTrue => "has_own_table_true",
+    HasOwnTableFalse => "has_own_table_false",
+    HasOwnAbsentAdd => "has_own_absent_add",
     // `f.apply(x, arguments)` with the arguments object elided, answered
     // without it.
     CallApplyArgs => "call_apply_args",
@@ -390,6 +396,10 @@ pub struct IcKnobs {
     /// `OXJS_IC_PRIM_MISSING=0`: no entries for properties missing from a
     /// primitive's prototype chain.
     pub prim_missing: bool,
+    /// `OXJS_HAS_OWN_ABSENT=0`: `hasOwnProperty` misses add no absent
+    /// entries to the keyed megamorphic table (and string keys are answered
+    /// as before them).
+    pub has_own_absent: bool,
 }
 
 /// The switches (see [`IcKnobs`]).
@@ -408,6 +418,7 @@ pub fn knobs() -> &'static IcKnobs {
             keyed: on("OXJS_IC_KEYED"),
             arguments: on("OXJS_IC_ARGUMENTS"),
             prim_missing: on("OXJS_IC_PRIM_MISSING"),
+            has_own_absent: on("OXJS_HAS_OWN_ABSENT"),
         }
     })
 }

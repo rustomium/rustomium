@@ -192,7 +192,7 @@ impl Vm {
     /// (design-js-perf-plan.md V3), when the answer needs no conversion
     /// and no exotic behaviour: an ordinary object or Array receiver and a
     /// string or integer-index key. `None`: run the built-in.
-    pub(crate) fn has_own_fast(&self, this: RawValue, key: RawValue) -> Option<bool> {
+    pub(crate) fn has_own_fast(&mut self, this: RawValue, key: RawValue) -> Option<bool> {
         let o = this.as_object()?;
         let key = match self.shapes.prims.val(&key) {
             Value::String(s) => match s.as_array_index() {
@@ -207,9 +207,51 @@ impl Vm {
         if self.proto_pending_key(o, &key) {
             return None;
         }
-        let b = self.ordinary_has_own(o, &key)?;
+        let b = match &key {
+            PropertyKey::String(s) if icstats::knobs().has_own_absent => self.has_own_str(o, s)?,
+            _ => self.ordinary_has_own(o, &key)?,
+        };
         if icstats::on() {
             icstats::count(C::CallHasOwnFast);
+        }
+        Some(b)
+    }
+
+    /// [`Vm::ordinary_has_own`] for string key `s` (not an array index),
+    /// recording misses on shaped ordinary receivers as absent entries of
+    /// the keyed megamorphic table (`ic::kind::ABSENT`), which answer the
+    /// next test of the same key string on the same shape in the probe
+    /// (React's `RESERVED_PROPS.hasOwnProperty(propName)` is mostly
+    /// misses). `OXJS_HAS_OWN_ABSENT=0`: no such entries.
+    fn has_own_str(&mut self, o: ObjRef, s: &JsStr) -> Option<bool> {
+        let (ordinary, guard) = {
+            let (ob, guard) = self.recv_view(o);
+            (matches!(ob.kind, ObjectKind::Ordinary), guard)
+        };
+        let key = PropertyKey::String(s.clone());
+        if !ordinary {
+            return self.ordinary_has_own(o, &key);
+        }
+        if let Some(b) = self.keyed_has_own_guard(guard, s) {
+            if icstats::on() {
+                icstats::count(if b { C::HasOwnTableTrue } else { C::HasOwnTableFalse });
+            }
+            if icstats::verify() {
+                assert_eq!(
+                    self.obj(o).props.attrs(&self.shapes, &key).is_some(),
+                    b,
+                    "OXJS_IC_VERIFY: keyed table answer of hasOwnProperty({}) is wrong",
+                    s.to_rust_string()
+                );
+            }
+            return Some(b);
+        }
+        let b = self.obj(o).props.attrs(&self.shapes, &key).is_some();
+        if !b && guard != crate::shape::DICT_GUARD {
+            if icstats::on() {
+                icstats::count(C::HasOwnAbsentAdd);
+            }
+            self.keyed_note_absent(guard, s);
         }
         Some(b)
     }
@@ -2233,8 +2275,8 @@ impl Vm {
             {
                 // `hasOwnProperty.call(o, k)`.
                 let start = rb + args as usize;
+                let (f, realm) = (n.f, n.realm);
                 let Some(b) = self.has_own_fast(self.stack[start], self.stack[start + 1]) else {
-                    let (f, realm) = (n.f, n.realm);
                     return self.call_special_native(rb, special, target, f, realm, args, argc);
                 };
                 self.acc = RawValue::Bool(b);

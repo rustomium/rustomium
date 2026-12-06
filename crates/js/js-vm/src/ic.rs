@@ -178,6 +178,10 @@ pub mod kind {
     /// of its chain (laid out as for [`PRIM_DATA`]), the last of which has
     /// a null prototype: `undefined`.
     pub const PRIM_MISSING: u8 = 12;
+    /// Keyed megamorphic table only: the key is not an own property of a
+    /// receiver with guard `head_shape` (the prototype chain was not looked
+    /// at). Answers `hasOwnProperty` (`Vm::keyed_has_own`), never a load.
+    pub const ABSENT: u8 = 13;
     /// Bit of the kinds in the extended form (see the module docs); the
     /// other bits say what the plain kind of that number says.
     pub const X: u8 = 0x20;
@@ -1156,7 +1160,12 @@ impl Vm {
     /// loads of the same keys in for-in copy loops.)
     #[inline]
     pub(crate) fn keyed_has_own(&self, ob: &JsObject, s: &crate::value::JsStr) -> Option<bool> {
-        let guard = ob.props.ic_guard();
+        self.keyed_has_own_guard(ob.props.ic_guard(), s)
+    }
+
+    /// [`Vm::keyed_has_own`] for a receiver with guard word `guard`.
+    #[inline]
+    pub(crate) fn keyed_has_own_guard(&self, guard: u32, s: &crate::value::JsStr) -> Option<bool> {
         if guard == DICT_GUARD || self.keyed_mega.is_empty() {
             return None;
         }
@@ -1169,10 +1178,37 @@ impl Vm {
             }
             match head_kind(h) & !kind::X {
                 kind::OWN_DATA | kind::OWN_ACCESSOR => Some(true),
-                kind::PROTO_DATA | kind::PROTO_ACCESSOR | kind::MISSING => Some(false),
+                kind::PROTO_DATA | kind::PROTO_ACCESSOR | kind::MISSING | kind::ABSENT => {
+                    Some(false)
+                }
                 _ => None,
             }
         })
+    }
+
+    /// Records in the keyed megamorphic table that `s` (a string that is
+    /// not an array index) is not an own property of ordinary objects with
+    /// shape `guard` (an [`kind::ABSENT`] entry). Adding the property
+    /// changes the shape, so the entry stops matching; the prototype chain
+    /// plays no part. Loads that find the entry miss and replace it.
+    pub(crate) fn keyed_note_absent(&mut self, guard: u32, s: &crate::value::JsStr) {
+        if guard == DICT_GUARD {
+            return;
+        }
+        if self.keyed_mega.is_empty() {
+            self.keyed_mega
+                .resize_with(KEYED_MEGA_SIZE, MegaEntry::default);
+        }
+        let i = keyed_index(guard, s);
+        if self.keyed_mega[i].name.is_some() {
+            self.keyed_mega.swap(i, i ^ 1);
+        }
+        let tmp = InlineCache::default();
+        tmp.0[0].set(head(guard, kind::ABSENT, 0, 0));
+        let e = &mut self.keyed_mega[i];
+        e.name = Some(s.clone());
+        e.store = false;
+        copy_ic(&e.ic, &tmp);
     }
 
     /// Records how `o[s]` resolves (a string key that is not an array
