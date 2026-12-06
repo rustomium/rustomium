@@ -142,6 +142,10 @@ counters! {
     CallNativeFast => "call_native_fast",
     CallSpecial => "call_special",
     CallOther => "call_other",
+    // Bytecode functions called back through `Vm::call` (from a built-in
+    // such as `Array.prototype.map`, a promise job or the embedder); by
+    // caller in `slow_names` (design-js-perf-plan.md V5).
+    Callback => "callback",
     // `hasOwnProperty` answered without running the built-in.
     CallHasOwnFast => "call_has_own_fast",
     // `f.apply(x, arguments)` with the arguments object elided, answered
@@ -240,6 +244,37 @@ pub(crate) fn slow(why: C, name: &crate::value::PropertyKey) {
                 crate::value::PropertyKey::Index(_) => "<index>".to_owned(),
             };
             *s.slow_names.entry((why as u8, n)).or_insert(0) += 1;
+        }
+    });
+}
+
+thread_local! {
+    /// The handle of the native function running innermost (counters on).
+    static NATIVE: std::cell::Cell<Option<oxide_js_gc::Handle>> = const { std::cell::Cell::new(None) };
+}
+
+/// Notes that native function `f` starts running (`None`: back to the
+/// caller); returns the previous one.
+pub(crate) fn set_native(f: Option<oxide_js_gc::Handle>) -> Option<oxide_js_gc::Handle> {
+    NATIVE.with(|n| n.replace(f))
+}
+
+/// The handle of the native function running innermost, if any.
+pub(crate) fn native() -> Option<oxide_js_gc::Handle> {
+    NATIVE.with(std::cell::Cell::get)
+}
+
+/// Counts `why` under name `name` (in `slow_names`).
+#[cold]
+#[inline(never)]
+pub(crate) fn named(why: C, name: &str) {
+    count(why);
+    STATS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.slow_names.len() < 20_000 {
+            let mut t = name.to_owned();
+            t.truncate(48);
+            *s.slow_names.entry((why as u8, t)).or_insert(0) += 1;
         }
     });
 }

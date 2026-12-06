@@ -2337,7 +2337,14 @@ impl Vm {
             new_target: None,
             callee,
         };
-        let r = f(self, &ctx);
+        let r = if crate::icstats::on() {
+            let prev = crate::icstats::set_native(Some(callee.0));
+            let r = f(self, &ctx);
+            crate::icstats::set_native(prev);
+            r
+        } else {
+            f(self, &ctx)
+        };
         self.realm = saved;
         r
     }
@@ -2369,7 +2376,14 @@ impl Vm {
             new_target,
             callee,
         };
-        let r = f(self, &ctx);
+        let r = if crate::icstats::on() {
+            let prev = crate::icstats::set_native(Some(callee.0));
+            let r = f(self, &ctx);
+            crate::icstats::set_native(prev);
+            r
+        } else {
+            f(self, &ctx)
+        };
         self.realm = saved;
         self.roots.truncate(mark);
         if let Ok(v) = &r {

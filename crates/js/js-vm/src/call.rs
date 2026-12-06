@@ -104,6 +104,26 @@ impl Vm {
     }
 
     /// Call(F, V, argumentsList).
+    /// `OXJS_IC_STATS`: counts a bytecode function called back through
+    /// [`Vm::call`], under the name of the native function running (a
+    /// built-in such as `map`; `<none>` for promise jobs, timers and the
+    /// embedder).
+    #[cold]
+    #[inline(never)]
+    fn count_callback(&self) {
+        let name = match crate::icstats::native() {
+            Some(h) => {
+                let key = PropertyKey::from_static("name");
+                match self.try_obj(ObjRef(h)).and_then(|ob| ob.props.get_data(&self.shapes, &key)) {
+                    Some(Value::String(s)) => s.to_rust_string(),
+                    _ => "<native>".to_owned(),
+                }
+            }
+            None => "<none>".to_owned(),
+        };
+        crate::icstats::named(crate::icstats::C::Callback, &name);
+    }
+
     pub fn call(&mut self, f: &Value, this: Value, args: &[Value]) -> JsResult<Value> {
         let Value::Object(o) = f else {
             return Err(self.type_error("not a function"));
@@ -140,6 +160,14 @@ impl Vm {
                     return self.start_async_function(o, this, args);
                 }
                 debug_assert!(runs_inline(&code));
+                if crate::icstats::on() {
+                    self.count_callback();
+                    // Calls back from the callback's own code are its own.
+                    let prev = crate::icstats::set_native(None);
+                    let r = self.run_function(o, this, args, Value::Undefined, false);
+                    crate::icstats::set_native(prev);
+                    return r;
+                }
                 self.run_function(o, this, args, Value::Undefined, false)
             }
             K::Native(f, realm) => self.call_native(o, f, realm, this, args, None),
