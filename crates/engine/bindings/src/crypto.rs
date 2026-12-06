@@ -521,7 +521,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
 /// into fresh buffers first); anything else is empty.
 fn bytes(vm: &Vm, v: &Value) -> Vec<u8> {
     match v {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
             _ => Vec::new(),
         },
@@ -889,7 +889,7 @@ pub fn seal(vm: &mut Vm, key: SealedKey) -> Value {
 /// The key sealed in `v` by [`seal`], if it is one.
 pub fn unseal(vm: &Vm, v: &Value) -> Option<SealedKey> {
     let Value::Object(o) = v else { return None };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::Host(hd) if std::ptr::eq(hd.class, &SEALED_KEY_CLASS) => {
             hd.payload::<SealedKey>().cloned()
         }

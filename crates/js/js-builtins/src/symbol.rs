@@ -8,7 +8,7 @@ use crate::util::{make_ctor, to_string_tag};
 fn this_symbol(vm: &mut Vm, v: &Value) -> JsResult<Symbol> {
     match v {
         Value::Symbol(s) => Ok(s.clone()),
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::Symbol(s) => Ok(s.clone()),
             _ => Err(vm.type_error("not a Symbol")),
         },

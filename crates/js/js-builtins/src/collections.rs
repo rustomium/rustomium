@@ -55,7 +55,7 @@ fn data_mut(vm: &mut Vm, o: ObjRef, k: Coll) -> Option<&mut MapData> {
 }
 
 fn data(vm: &Vm, o: ObjRef, k: Coll) -> Option<&MapData> {
-    match (&vm.obj(o).kind, k) {
+    match (&vm.obj_for_kind(o).kind, k) {
         (ObjectKind::Map(m), Coll::Map)
         | (ObjectKind::Set(m), Coll::Set)
         | (ObjectKind::WeakMap(m), Coll::WeakMap)
@@ -410,7 +410,7 @@ fn map_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// ([§24.1.5.2.1](https://tc39.es/ecma262/#sec-%mapiteratorprototype%.next)).
 fn coll_iter_next(vm: &mut Vm, c: &CallCtx<'_>, k: Coll) -> JsResult<Value> {
     let tag = if k == Coll::Map { MAP_ITER } else { SET_ITER };
-    let state = c.this.as_object().and_then(|o| match &vm.obj(o).kind {
+    let state = c.this.as_object().and_then(|o| match &vm.obj_for_kind(o).kind {
         ObjectKind::Slots(t, s) if *t == tag && s.len() == 3 => {
             Some((o, s[0].clone(), s[1].clone(), s[2].clone()))
         }
@@ -976,7 +976,7 @@ fn weakref_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// WeakRef.prototype.deref ([§26.1.3.2](https://tc39.es/ecma262/#sec-weak-ref.prototype.deref)).
 fn weakref_deref(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Value::Object(o) = &c.this
-        && let ObjectKind::WeakRef(t) = &vm.obj(*o).kind
+        && let ObjectKind::WeakRef(t) = &vm.obj_for_kind(*o).kind
     {
         let t = (**t).clone();
         vm.keep_during_job(&t);
@@ -1018,7 +1018,7 @@ fn fr_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 fn this_fr(vm: &mut Vm, this: &Value, method: &str) -> JsResult<ObjRef> {
     if let Value::Object(o) = this
-        && matches!(vm.obj(*o).kind, ObjectKind::FinalizationRegistry(..))
+        && matches!(vm.obj_for_kind(*o).kind, ObjectKind::FinalizationRegistry(..))
     {
         return Ok(*o);
     }

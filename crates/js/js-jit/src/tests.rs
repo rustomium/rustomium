@@ -890,6 +890,8 @@ fn compiled_code_after_the_cell_table_shrinks() {
     // running while collections cut the cell table back (the table moves
     // and its length shrinks between calls) and while it grows again.
     let (mut vm, _) = gc_test_vm();
+    // The cell table only (compact objects never enter it).
+    vm.set_compact(false);
     let src = "function get(o) { return o.a + o.b.c; } \
          function set(o, v) { o.a = v; o.b = {c: v}; } \
          var keep = []; for (var i = 0; i < 100; i++) keep.push({a: i, b: {c: i}}); \

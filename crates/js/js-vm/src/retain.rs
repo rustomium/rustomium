@@ -171,6 +171,18 @@ impl Walk<'_> {
             while let Some(n) = self.queue.pop_front() {
                 let vm = self.vm;
                 let e = match n {
+                    Holder::Cell(h) if h.is_compact() => {
+                        if !vm.heap.contains(h) {
+                            continue;
+                        }
+                        let space = vm.heap.compact();
+                        let w = h.compact_word();
+                        let n = 1 + oxide_js_gc::header::capacity(space.word(w));
+                        let words = space.words(w + 1, n);
+                        self.scanner.scan(Some(h), |t| {
+                            crate::compact::trace_compact_words(words, t);
+                        })
+                    }
                     Holder::Cell(h) => match vm.heap.try_get(h) {
                         Some(cell) => self.scanner.scan(Some(h), |t| cell.trace(t)),
                         None => continue,
@@ -233,7 +245,7 @@ impl Vm {
         let mut w = Walk {
             vm,
             hooks: &mut hooks,
-            scanner: EdgeScanner::new(vm.heap.slot_count()),
+            scanner: EdgeScanner::with_compact(vm.heap.slot_count(), vm.heap.compact().words_len()),
             out: Retention::default(),
             queue: VecDeque::new(),
             anchors: HashMap::new(),
@@ -390,12 +402,30 @@ impl Vm {
         }
     }
 
+    /// Cell `h` for the descriptions: a compact object as a slot-table
+    /// object (its snapshot, or its forwarded cell).
+    fn cell_view(&self, h: Handle) -> Option<CellView<'_>> {
+        if !h.is_compact() {
+            return self.heap.try_get(h).map(CellView::Borrowed);
+        }
+        if !self.heap.contains(h) {
+            return None;
+        }
+        match self.fat_of(ObjRef(h)) {
+            Some(f) => self.heap.try_get(f).map(CellView::Borrowed),
+            None => {
+                let hd = self.c_head(ObjRef(h));
+                Some(CellView::Owned(Box::new(Cell::Object(*self.c_snapshot(ObjRef(h), hd)))))
+            }
+        }
+    }
+
     /// One line about cell `h`: its kind, name, realm, class.
     pub fn describe_cell(&self, h: Handle) -> String {
-        let Some(cell) = self.heap.try_get(h) else {
+        let Some(cell) = self.cell_view(h) else {
             return format!("{h:?} (freed)");
         };
-        match cell {
+        match &*cell {
             Cell::Env(e) => match &e.kind {
                 EnvKind::Decl(d) => {
                     let names: Vec<String> = d
@@ -473,10 +503,7 @@ impl Vm {
                             if depth > 8 {
                                 break;
                             }
-                            p = self.heap.try_get(pr.0).and_then(|c| match c {
-                                Cell::Object(o) => o.proto,
-                                Cell::Env(_) => None,
-                            });
+                            p = self.try_obj(pr).and_then(|o| o.proto);
                         }
                         let keys: Vec<String> = o
                             .props
@@ -535,10 +562,10 @@ impl Vm {
     /// The field or property of cell `parent` that holds `child`.
     fn describe_edge(&self, parent: Handle, child: Handle) -> String {
         let is = |v: &Value| matches!(v, Value::Object(o) if o.0 == child);
-        let Some(cell) = self.heap.try_get(parent) else {
+        let Some(cell) = self.cell_view(parent) else {
             return "?".into();
         };
-        match cell {
+        match &*cell {
             Cell::Env(e) => {
                 if e.parent.is_some_and(|p| p.0 == child) {
                     return "[[OuterEnv]]".into();
@@ -772,5 +799,21 @@ fn kind_name(k: &ObjectKind) -> &'static str {
         ObjectKind::Namespace(_) => "module namespace",
         ObjectKind::Slots(..) => "internal object",
         ObjectKind::Host(_) => "host object",
+    }
+}
+
+/// A cell for [`Vm::cell_view`].
+enum CellView<'a> {
+    Borrowed(&'a Cell),
+    Owned(Box<Cell>),
+}
+
+impl std::ops::Deref for CellView<'_> {
+    type Target = Cell;
+    fn deref(&self) -> &Cell {
+        match self {
+            CellView::Borrowed(c) => c,
+            CellView::Owned(c) => c,
+        }
     }
 }

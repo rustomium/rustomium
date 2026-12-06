@@ -22,7 +22,7 @@ fn print(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 fn native_realm(vm: &Vm, f: oxide_js_vm::ObjRef) -> Option<RealmId> {
-    match &vm.obj(f).kind {
+    match &vm.obj_for_kind(f).kind {
         ObjectKind::Native(n) => Some(n.realm),
         _ => None,
     }

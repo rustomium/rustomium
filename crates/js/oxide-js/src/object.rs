@@ -639,7 +639,7 @@ impl Promise {
     /// The current state.
     pub fn state(&self, cx: &mut impl Context) -> PromiseState {
         let (vm, reg) = cx.parts();
-        let state = match &vm.obj(self.0.raw(reg)).kind {
+        let state = match &vm.obj_for_kind(self.0.raw(reg)).kind {
             ObjectKind::Promise(d) => d.state.clone(),
             _ => RawPromiseState::Pending,
         };

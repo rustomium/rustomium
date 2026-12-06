@@ -195,7 +195,7 @@ pub(super) fn init(vm: &mut Vm, ns: ObjRef) {
     let dp = vm.intrinsics().date_prototype;
     vm.define_method(dp, "toTemporalInstant", 0, |vm, c| {
         let t = match &c.this {
-            Value::Object(o) => match vm.obj(*o).kind {
+            Value::Object(o) => match vm.obj_for_kind(*o).kind {
                 ObjectKind::Date(t) => Some(t),
                 _ => None,
             },

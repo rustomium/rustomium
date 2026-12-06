@@ -214,14 +214,14 @@ fn key(s: &str) -> PropertyKey {
 
 /// The compiled matcher and flags of a RegExp object, if initialized.
 fn regexp_parts(vm: &Vm, o: ObjRef) -> Option<(Rc<dyn std::any::Any>, JsStr)> {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::RegExp(d) => d.matcher.clone().map(|m| (m, d.flags.clone())),
         _ => None,
     }
 }
 
 fn has_regexp_slot(vm: &Vm, v: &Value) -> bool {
-    matches!(v, Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::RegExp(_)))
+    matches!(v, Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::RegExp(_)))
 }
 
 fn contains_flag(flags: &JsStr, f: u8) -> bool {
@@ -376,7 +376,7 @@ fn regexp_realm(vm: &Vm, o: ObjRef) -> Option<RealmId> {
 }
 
 fn regexp_legacy(vm: &Vm, o: ObjRef) -> bool {
-    matches!(&vm.obj(o).kind, ObjectKind::RegExp(d) if d.legacy)
+    matches!(&vm.obj_for_kind(o).kind, ObjectKind::RegExp(d) if d.legacy)
 }
 
 /// RegExpCreate ([§22.2.3.1](https://tc39.es/ecma262/#sec-regexpcreate)).
@@ -838,7 +838,7 @@ fn regexp_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let (p, f) = if let Value::Object(po) = &pattern
         && has_regexp_slot(vm, &pattern)
     {
-        let (src, fl) = match &vm.obj(*po).kind {
+        let (src, fl) = match &vm.obj_for_kind(*po).kind {
             ObjectKind::RegExp(d) => (d.source.clone(), d.flags.clone()),
             _ => (JsStr::empty(), JsStr::empty()),
         };
@@ -1144,7 +1144,7 @@ fn compile(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 vm.type_error("Cannot supply flags when constructing one RegExp from another")
             );
         }
-        match &vm.obj(*po).kind {
+        match &vm.obj_for_kind(*po).kind {
             ObjectKind::RegExp(d) => (
                 Value::String(d.source.clone()),
                 Value::String(d.flags.clone()),
@@ -1275,7 +1275,7 @@ fn legacy_check_this(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<ObjRef> {
 fn legacy_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let store = legacy_check_this(vm, c)?;
     let idx = legacy_slot_index(vm, c);
-    let v = match &vm.obj(store).kind {
+    let v = match &vm.obj_for_kind(store).kind {
         ObjectKind::Slots(_, sl) => match (sl.get(idx), sl.get(LEGACY_SUBJECT..)) {
             (
                 Some(Value::Null),
@@ -1336,7 +1336,7 @@ fn flag_getter(vm: &mut Vm, c: &CallCtx<'_>, flag: u8, name: &str) -> JsResult<V
             "RegExp.prototype.{name} getter called on non-object"
         )));
     };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::RegExp(d) => Ok(Value::Bool(contains_flag(&d.flags, flag))),
         _ if *o == vm.intrinsics().regexp_prototype => Ok(Value::Undefined),
         _ => Err(vm.type_error(&format!(
@@ -1423,7 +1423,7 @@ fn source_getter(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Value::Object(o) = &c.this else {
         return Err(vm.type_error("RegExp.prototype.source getter called on non-object"));
     };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::RegExp(d) => Ok(Value::String(escape_pattern(&d.source))),
         _ if *o == vm.intrinsics().regexp_prototype => Ok(Value::str("(?:)")),
         _ => Err(vm.type_error("RegExp.prototype.source getter called on non-RegExp object")),
@@ -1536,7 +1536,7 @@ fn symbol_match_all(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// %RegExpStringIteratorPrototype%.next ([§22.2.9.2.1](https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next)).
 fn regexp_string_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let slots = match &c.this {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::Slots(REGEXP_STRING_ITER, v) => Some((*o, v.to_vec())),
             _ => None,
         },

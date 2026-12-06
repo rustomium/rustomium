@@ -214,7 +214,7 @@ const SLOT_HOLDER: usize = 2;
 const SLOT_PROTOS: usize = 3;
 
 fn native_slots(vm: &Vm, f: ObjRef) -> Option<&[Value]> {
-    match &vm.obj(f).kind {
+    match &vm.obj_for_kind(f).kind {
         ObjectKind::Native(n) => Some(&n.slots),
         _ => None,
     }

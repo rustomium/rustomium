@@ -35,11 +35,11 @@
 //!   receives a young reference (or anything the owner wants traced) is
 //!   recorded once per cycle in a remembered list.
 //!
-//! In stress and verification modes ([`CompactSpace::set_poison`]) freed
-//! cells are never reused and the headers of dead cells are overwritten
-//! with [`header::POISON`], so a stale reference is caught exactly, as it
-//! is for slot-table cells; otherwise it is caught once the cell is reused
-//! (design-nursery.md Q4).
+//! In stress and verification modes ([`CompactSpace::set_poison`]) the
+//! headers of dead cells are overwritten with [`header::POISON`]; in stress
+//! mode freed cells are also never reused, so a stale reference is caught
+//! exactly, as it is for slot-table cells; otherwise it is caught once the
+//! cell is reused with another epoch (design-nursery.md Q4).
 
 /// Bit 31 of a handle index: the handle names a compact cell.
 pub const COMPACT_BIT: u32 = 1 << 31;
@@ -180,8 +180,8 @@ pub struct CompactSpace {
     block_class: Vec<u8>,
     /// Per class, the blocks holding its cells.
     class_blocks: Vec<Vec<u32>>,
-    /// Empty blocks (never used ones are taken last, so that poison mode
-    /// can keep to fresh blocks).
+    /// Empty blocks (never used ones are taken last, so that no-reuse
+    /// mode can keep to fresh blocks).
     pool: Vec<u32>,
     /// Blocks never used since their chunk was created.
     fresh: Vec<u32>,
@@ -196,8 +196,10 @@ pub struct CompactSpace {
     pub(crate) mark: Vec<u64>,
     /// Old cells written since the last collection (word indices).
     pub(crate) remembered: Vec<u32>,
-    /// Poison mode: dead cells are poisoned and freed cells never reused.
+    /// Poison mode: dead cells are poisoned.
     poison: bool,
+    /// Freed cells (and freed blocks) are never reused.
+    no_reuse: bool,
     stats: CompactStats,
 }
 
@@ -228,6 +230,7 @@ impl CompactSpace {
             mark: Vec::new(),
             remembered: Vec::new(),
             poison: false,
+            no_reuse: false,
             stats: CompactStats::default(),
         }
     }
@@ -236,6 +239,12 @@ impl CompactSpace {
     /// verification modes.
     pub fn set_poison(&mut self, on: bool) {
         self.poison = on;
+    }
+
+    /// No-reuse mode: freed cells and blocks are never handed out again
+    /// (set by the heap in stress mode).
+    pub fn set_no_reuse(&mut self, on: bool) {
+        self.no_reuse = on;
     }
 
     /// Whether poison mode is on.
@@ -297,7 +306,7 @@ impl CompactSpace {
                 let start = b * BLOCK_WORDS;
                 let end = start + per_block * size;
                 let mut w = c.top.max(start);
-                if !self.poison {
+                if !self.no_reuse {
                     // Skip live cells, then take the run of free ones.
                     while w < end && self.live_bit(w) {
                         w += size;
@@ -337,10 +346,10 @@ impl CompactSpace {
         }
     }
 
-    /// An empty block: from the pool (not in poison mode), else a fresh
+    /// An empty block: from the pool (not in no-reuse mode), else a fresh
     /// one, else from a new chunk.
     fn take_block(&mut self) -> usize {
-        if !self.poison
+        if !self.no_reuse
             && let Some(b) = self.pool.pop()
         {
             return b as usize;
@@ -516,7 +525,7 @@ impl CompactSpace {
                 if self.live[bu * per..(bu + 1) * per].iter().all(|&x| x == 0) {
                     self.block_class[bu] = NO_CLASS;
                     self.stats.blocks_freed += 1;
-                    if !self.poison {
+                    if !self.no_reuse {
                         self.pool.push(b);
                     }
                 } else {
@@ -593,8 +602,9 @@ impl CompactSpace {
 
     /// Releases every chunk (the heap is being reset).
     pub fn clear(&mut self) {
-        let poison = self.poison;
+        let (poison, no_reuse) = (self.poison, self.no_reuse);
         *self = CompactSpace::new();
         self.poison = poison;
+        self.no_reuse = no_reuse;
     }
 }

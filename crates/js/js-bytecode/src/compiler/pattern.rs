@@ -256,7 +256,11 @@ impl Compiler<'_> {
                 _ => None,
             };
             let obj = self.alloc_reg()?;
-            self.emit(Insn::CreateObject);
+            let site = self.new_alloc_site();
+            self.emit(Insn::CreateObject {
+                site,
+                props: crate::code::ALLOC_UNKNOWN,
+            });
             self.emit(Insn::Star(obj));
             self.emit(Insn::Ldar(src));
             self.emit(Insn::CopyDataProperties {

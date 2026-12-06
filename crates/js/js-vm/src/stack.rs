@@ -243,7 +243,7 @@ impl Vm {
         if self.builtin_script_prefix.is_none() {
             return false;
         }
-        match &self.obj(f).kind {
+        match &self.obj_for_kind(f).kind {
             ObjectKind::Function(fd) => fd
                 .script_or_module
                 .is_some_and(|sm| self.is_builtin_script(sm)),
@@ -279,7 +279,7 @@ impl Vm {
             let mut guard = 0;
             while let Some(c) = cur {
                 guard += 1;
-                if guard > 1000 || matches!(self.obj(c).kind, ObjectKind::Proxy(_)) {
+                if guard > 1000 || matches!(self.obj_for_kind(c).kind, ObjectKind::Proxy(_)) {
                     return None;
                 }
                 if let Some(d) = self.ordinary_get_own(c, &k) {
@@ -308,7 +308,7 @@ impl Vm {
     /// The stack text of error object `o` (formats and caches it on first
     /// use). `None` if `o` has no `[[ErrorData]]`.
     pub fn error_stack_string(&mut self, o: ObjRef) -> Option<JsStr> {
-        let header = match &self.obj(o).kind {
+        let header = match &self.obj_for_kind(o).kind {
             ObjectKind::Error(Some(st)) if st.formatted.is_some() => return st.formatted.clone(),
             ObjectKind::Error(_) => self.error_header_str(o),
             _ => return None,
@@ -329,7 +329,7 @@ impl Vm {
 
     /// The frames captured for error object `o`.
     pub fn error_stack_frames(&self, o: ObjRef) -> Option<&ErrorStack> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Error(Some(st)) => Some(st),
             _ => None,
         }
@@ -339,7 +339,7 @@ impl Vm {
     /// (see [`Vm::thrown_value_stack`]).
     pub fn thrown_value_frames(&self, v: &Value) -> String {
         if let Value::Object(o) = v
-            && let ObjectKind::Error(st) = &self.obj(*o).kind
+            && let ObjectKind::Error(st) = &self.obj_for_kind(*o).kind
         {
             return st.as_ref().map(|s| s.frames_text()).unwrap_or_default();
         }
@@ -364,7 +364,7 @@ impl Vm {
             {
                 return Some(s.to_rust_string());
             }
-            if matches!(self.obj(*o).kind, ObjectKind::Error(_)) {
+            if matches!(self.obj_for_kind(*o).kind, ObjectKind::Error(_)) {
                 return self.error_stack_string(*o).map(|s| s.to_rust_string());
             }
         }
@@ -459,7 +459,7 @@ impl Vm {
         if let Some(v) = self.stack_value(o) {
             return v;
         }
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Error(Some(_)) => self
                 .error_stack_string(o)
                 .map_or(Value::Undefined, Value::String),
@@ -474,7 +474,7 @@ impl Vm {
         let Value::Object(o) = *this else {
             return;
         };
-        if matches!(self.obj(o).kind, ObjectKind::Error(_)) || self.stack_value(o).is_some() {
+        if matches!(self.obj_for_kind(o).kind, ObjectKind::Error(_)) || self.stack_value(o).is_some() {
             self.set_stack_value(o, Some(v));
         }
     }
@@ -554,7 +554,7 @@ impl Vm {
     /// Counts a thrown value for the profiler.
     pub(crate) fn profile_throw(&mut self, v: &Value) {
         let mut key = match v {
-            Value::Object(o) if matches!(self.obj(*o).kind, ObjectKind::Error(_)) => {
+            Value::Object(o) if matches!(self.obj_for_kind(*o).kind, ObjectKind::Error(_)) => {
                 self.error_header(*o)
             }
             Value::Object(_) => "<object>".to_owned(),

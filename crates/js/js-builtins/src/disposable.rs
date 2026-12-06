@@ -90,7 +90,7 @@ fn new_suppressed(vm: &mut Vm, error: Value, suppressed: Value) -> Value {
 
 fn stack_slots(vm: &Vm, this: &Value, tag: u32) -> Option<ObjRef> {
     match this {
-        Value::Object(o) if matches!(&vm.obj(*o).kind, ObjectKind::Slots(t, s) if *t == tag && !s.is_empty()) => {
+        Value::Object(o) if matches!(&vm.obj_for_kind(*o).kind, ObjectKind::Slots(t, s) if *t == tag && !s.is_empty()) => {
             Some(*o)
         }
         _ => None,
@@ -114,7 +114,7 @@ fn this_stack(vm: &mut Vm, this: &Value, tag: u32, method: &str) -> JsResult<Obj
 }
 
 fn is_disposed(vm: &Vm, o: ObjRef) -> bool {
-    matches!(&vm.obj(o).kind, ObjectKind::Slots(_, s) if matches!(s.first(), Some(Value::Bool(true))))
+    matches!(&vm.obj_for_kind(o).kind, ObjectKind::Slots(_, s) if matches!(s.first(), Some(Value::Bool(true))))
 }
 
 fn require_pending(vm: &mut Vm, o: ObjRef) -> JsResult<()> {
@@ -409,7 +409,7 @@ fn ads_dispose_async(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 fn jslot(vm: &Vm, job: ObjRef, i: usize) -> Value {
-    match &vm.obj(job).kind {
+    match &vm.obj_for_kind(job).kind {
         ObjectKind::Slots(_, s) => s.get(i).cloned().unwrap_or_default(),
         _ => Value::Undefined,
     }

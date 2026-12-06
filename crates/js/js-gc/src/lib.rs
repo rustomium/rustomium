@@ -769,6 +769,7 @@ impl<T: Trace> Heap<T> {
         self.stress = stress;
         self.compact
             .set_poison(stress || self.minor_freed.is_some());
+        self.compact.set_no_reuse(stress);
     }
 
     /// Whether stress mode is enabled.
@@ -1864,6 +1865,8 @@ impl<T: Trace> Collection<'_, T> {
             heap.remembered.clear();
             let s = &mut heap.stats;
             s.live -= freed;
+            // Pacing counts compact cells like slot cells.
+            let live_all = s.live + heap.compact.stats().live_cells;
             s.allocated_since_gc = 0;
             s.collections += 1;
             s.last_freed = freed;
@@ -1893,10 +1896,10 @@ impl<T: Trace> Collection<'_, T> {
                     s.full_collections += 1;
                     s.allocated_since_full = 0;
                     s.live_after_full = s.live;
-                    heap.old_limit = OLD_LIMIT_MIN.max(s.live * 2);
+                    heap.old_limit = OLD_LIMIT_MIN.max(live_all * 2);
                 }
             }
-            heap.threshold = INITIAL_THRESHOLD.max(s.live * 2);
+            heap.threshold = INITIAL_THRESHOLD.max(live_all * 2);
             // Most young cells survived (a program building a large
             // structure): minor collections would only mark them once more
             // before a full collection does, so collect like the
@@ -1908,7 +1911,7 @@ impl<T: Trace> Collection<'_, T> {
             }
             heap.nursery = match heap.fixed_nursery {
                 Some(n) => n,
-                None if heap.full_pacing => (s.live * 2).max(NURSERY_MIN),
+                None if heap.full_pacing => (live_all * 2).max(NURSERY_MIN),
                 // Small (see `NURSERY_MIN`) unless minor collections have
                 // many roots (amortized over the nursery) or most young
                 // cells survive (a larger nursery gives them time to die);
@@ -1920,7 +1923,7 @@ impl<T: Trace> Collection<'_, T> {
                     .saturating_mul(NURSERY_WORK_FACTOR)
                     .saturating_add(promoted * 2)
                     .clamp(NURSERY_MIN, NURSERY_MAX)
-                    .min(s.live.max(NURSERY_MIN))
+                    .min(live_all.max(NURSERY_MIN))
                     .saturating_mul(heap.nursery_boost)
                     .min(NURSERY_MAX),
             };

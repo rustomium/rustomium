@@ -1828,7 +1828,7 @@ fn n_parse_vtt(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         let Value::Object(o) = c.arg(0) else {
             return Ok(Value::Null);
         };
-        match &vm.obj(o).kind {
+        match &vm.obj_for_kind(o).kind {
             oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
             _ => return Ok(Value::Null),
         }
@@ -2264,7 +2264,7 @@ fn n_mse_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 let Value::Object(o) = c.arg(4) else {
                     return Ok(Value::Bool(false));
                 };
-                match &vm.obj(o).kind {
+                match &vm.obj_for_kind(o).kind {
                     oxide_js::vm::ObjectKind::ArrayBuffer(b) => b
                         .bytes
                         .as_ref()

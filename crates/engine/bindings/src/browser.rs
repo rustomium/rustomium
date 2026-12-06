@@ -503,7 +503,7 @@ fn n_set_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         let rel = field(vm, 3)?;
         let data = field(vm, 4)?;
         let bytes = match data {
-            Value::Object(o) => match &vm.obj(o).kind {
+            Value::Object(o) => match &vm.obj_for_kind(o).kind {
                 oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => {
                     b.bytes.clone().unwrap_or_default()
                 }

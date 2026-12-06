@@ -579,14 +579,13 @@ impl Vm {
         let mut holder = None;
         for i in 0..depth {
             let cur = ObjRef::from_bits(w[1 + i].get());
-            let po = self.try_obj(cur)?;
             let shapes = w[5 + i / 2].get();
             let want = if i % 2 == 0 {
                 shapes as u32
             } else {
                 (shapes >> 32) as u32
             };
-            if po.props.shape() != Some(want) {
+            if self.shape_of(cur) != Some(want) {
                 return None;
             }
             holder = Some(cur);
@@ -758,7 +757,7 @@ impl Vm {
     /// as in [`Vm::ic_chain`] each level is the table's object and only its
     /// guard is compared.
     #[inline]
-    fn ic_chain_x(&self, ic: &InlineCache, depth: usize) -> Option<&JsObject> {
+    fn ic_chain_x(&self, ic: &InlineCache, depth: usize) -> Option<crate::compact::ObjView<'_>> {
         let levels = self.ic_chains.get(ic.0[1].get())?;
         if levels.len() != depth {
             return None;
@@ -776,7 +775,14 @@ impl Vm {
 
     /// A load through a site whose receiver guard (`ob` has guard word
     /// `head_shape(h)` and passes `receiver_ok`) already passed.
-    pub(crate) fn ic_load_hit(&self, ic: &InlineCache, ob: &JsObject, h: u64) -> Option<LoadHit> {
+    /// `ob` is what [`Vm::recv_view`] gives for receiver `o`.
+    pub(crate) fn ic_load_hit(
+        &self,
+        ic: &InlineCache,
+        o: ObjRef,
+        ob: &JsObject,
+        h: u64,
+    ) -> Option<LoadHit> {
         // The kinds say whether the slot is a data property's or an
         // accessor's, and the guards imply it (the shape, or the layout
         // version of a dictionary): an accessor's getter is read from the
@@ -784,12 +790,23 @@ impl Vm {
         fn getter(p: crate::shape::AccessorPair) -> LoadHit {
             LoadHit::Getter(p.getter())
         }
+        // A compact object's own properties are its words (it has no
+        // accessors of its own).
+        if let Some((w, hd)) = self.c_unforwarded(o) {
+            match head_kind(h) {
+                kind::OWN_DATA | kind::X_OWN_DATA => {
+                    return self.c_slot(w, hd, head_slot(h)).map(LoadHit::Raw);
+                }
+                kind::OWN_ACCESSOR | kind::X_OWN_ACCESSOR | kind::ARRAY_LENGTH => return None,
+                _ => {}
+            }
+        }
         match head_kind(h) {
             kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
             kind::OWN_ACCESSOR => ob.props.slot_pair(head_slot(h)).map(getter),
             kind::PROTO_DATA => {
                 let holder = self.ic_chain(ic, head_depth(h))?;
-                let v = self.try_obj(holder)?.props.slot_raw(head_slot(h))?;
+                let v = self.slot_of(holder, head_slot(h))?;
                 Some(LoadHit::Raw(v))
             }
             kind::PROTO_ACCESSOR => {
@@ -891,7 +908,7 @@ impl Vm {
             ok,
             "oxide-js: inline cache load of {key:?} disagrees with the lookup: {:?} (kind {:?})",
             found,
-            self.obj(o).kind
+            self.obj_for_kind(o).kind
         );
     }
 
@@ -940,7 +957,7 @@ impl Vm {
                     return;
                 }
                 let holder = if depth == 0 {
-                    Some(ob)
+                    Some(self.obj(o))
                 } else if k & kind::X == 0 {
                     self.ic_chain(ic, depth).and_then(|p| self.try_obj(p))
                 } else {
@@ -980,6 +997,7 @@ impl Vm {
     pub(crate) fn mega_load(
         &self,
         site: &InlineCache,
+        o: ObjRef,
         ob: &JsObject,
         guard: u32,
         name: &crate::value::JsStr,
@@ -993,7 +1011,7 @@ impl Vm {
         if head_shape(h) != guard || !load_ok(h, ob, declined) {
             return None;
         }
-        let hit = self.ic_load_hit(&e.ic, ob, h)?;
+        let hit = self.ic_load_hit(&e.ic, o, ob, h)?;
         install(site, &e.ic);
         Some(hit)
     }
@@ -1016,7 +1034,7 @@ impl Vm {
             return StoreHit::Miss;
         }
         let h = e.ic.0[0].get();
-        if head_shape(h) != guard || !store_ok(h, self.obj(o)) {
+        if head_shape(h) != guard || !store_ok(h, &self.recv_view(o).0) {
             return StoreHit::Miss;
         }
         let local = InlineCache::default();
@@ -1068,28 +1086,32 @@ impl Vm {
         o: ObjRef,
         s: &crate::value::JsStr,
     ) -> Option<LoadHit> {
-        let ob = self.obj(o);
+        let (ob, guard) = self.recv_view(o);
         if recv_class(&ob.kind) != Recv::Plain {
             return None;
         }
-        let guard = ob.props.ic_guard();
+        let compact = self.c_unforwarded(o);
         let addr = s.addr();
         for i in 0..KEYED_ENTRIES {
             if site.keys[i].get() != addr {
                 continue;
             }
             let h = site.heads[i].get();
-            if head_shape(h) != guard || !load_ok(h, ob, false) {
+            if head_shape(h) != guard || !load_ok(h, &ob, false) {
                 continue;
             }
-            let hit = match head_kind(h) {
-                kind::OWN_DATA => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
-                kind::OWN_ACCESSOR => ob
+            let hit = match (head_kind(h), compact) {
+                (kind::OWN_DATA | kind::X_OWN_DATA, Some((w, hd))) => {
+                    self.c_slot(w, hd, head_slot(h)).map(LoadHit::Raw)
+                }
+                (_, Some(_)) => None,
+                (kind::OWN_DATA, None) => ob.props.slot_raw(head_slot(h)).map(LoadHit::Raw),
+                (kind::OWN_ACCESSOR, None) => ob
                     .props
                     .slot_pair(head_slot(h))
                     .map(|p| LoadHit::Getter(p.getter())),
-                kind::X_OWN_DATA => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
-                kind::X_OWN_ACCESSOR => ob
+                (kind::X_OWN_DATA, None) => ob.props.ic_slot_data(head_slot(h)).map(LoadHit::Raw),
+                (kind::X_OWN_ACCESSOR, None) => ob
                     .props
                     .ic_slot_pair(head_slot(h))
                     .map(|p| LoadHit::Getter(p.getter())),
@@ -1112,10 +1134,10 @@ impl Vm {
             (e.name.as_ref().is_some_and(|n| n.ptr_eq(s)) && head_shape(h) == guard).then_some(e)
         })?;
         let h = e.ic.0[0].get();
-        if !load_ok(h, ob, false) {
+        if !load_ok(h, &ob, false) {
             return None;
         }
-        let hit = self.ic_load_hit(&e.ic, ob, h)?;
+        let hit = self.ic_load_hit(&e.ic, o, &ob, h)?;
         // Only into free entries: a site cycling over more keys than it
         // holds would otherwise shift its entries at every load.
         if keyed_own_kind(h) && site.has_room() {
@@ -1218,7 +1240,7 @@ impl Vm {
                 return Err(C::LoadWhyDepth);
             }
             let po = self.obj(cur);
-            self.check_proto_shape(po);
+            self.check_proto_shape(&po);
             if !plain_for_ic(&po.kind)
                 || (matches!(po.kind, ObjectKind::Array { .. }) && is_length(key))
             {
@@ -1333,7 +1355,7 @@ impl Vm {
             // An entry beyond the positions a cache can hold.
             return Err(C::LoadWhyOther);
         }
-        let w = self.ic_walk(ob, key, true, |_| true)?;
+        let w = self.ic_walk(&ob, key, true, |_| true)?;
         let (k, depth, slot) = match w.found {
             Some((depth, slot, a)) if a & attrs::ACCESSOR == 0 => (kind::PROTO_DATA, depth, slot),
             Some((depth, slot, _)) => (kind::PROTO_ACCESSOR, depth, slot),
@@ -1371,6 +1393,10 @@ impl Vm {
     ) -> StoreHit {
         let done = |b: bool| if b { StoreHit::Done } else { StoreHit::Miss };
         match head_kind(h) {
+            kind::OWN_DATA if o.is_compact() => {
+                let r = self.shapes.prims.raw_heap(v);
+                done(self.obj_set_slot_raw(o, head_slot(h), r))
+            }
             kind::OWN_DATA | kind::X_OWN_DATA => {
                 let r = self.shapes.prims.raw_heap(v);
                 done(
@@ -1409,8 +1435,8 @@ impl Vm {
         if k != kind::ADD && k != kind::X_ADD {
             return false;
         }
-        let ob = self.obj(o);
-        if !ob.extensible {
+        // Compact objects are extensible.
+        if self.c_unforwarded(o).is_none() && !self.obj(o).extensible {
             return false;
         }
         // The receiver's shape implies its prototype; the last level's
@@ -1426,6 +1452,10 @@ impl Vm {
             return false;
         }
         let new_shape = ic.0[7].get() as u32;
+        if let Some((w, hd)) = self.c_unforwarded(o) {
+            let r = self.shapes.prims.raw_heap(v);
+            return self.c_add(w, hd, head_shape(h), new_shape, r);
+        }
         let (ob, shapes) = self.obj_mut_storing_shapes(o, v);
         ob.props
             .push_shaped(shapes, head_shape(h), new_shape, Slot::Data(v.clone()))
@@ -1437,6 +1467,11 @@ impl Vm {
         let h = ic.0[0].get();
         if head_kind(h) != kind::DEFINE {
             return false;
+        }
+        if let Some((w, hd)) = self.c_unforwarded(o) {
+            let new_shape = ic.0[7].get() as u32;
+            let r = self.shapes.prims.raw_heap(v);
+            return self.c_add(w, hd, head_shape(h), new_shape, r);
         }
         let ob = self.obj(o);
         if !matches!(ob.kind, ObjectKind::Ordinary)
@@ -1518,7 +1553,7 @@ impl Vm {
             if !knobs.setter {
                 return Err(C::StoreWhyAccessor);
             }
-            let w = self.ic_walk(ob, key, true, |_| true).map_err(store_why)?;
+            let w = self.ic_walk(&ob, key, true, |_| true).map_err(store_why)?;
             let Some((depth, slot, a)) = w.found else {
                 return Err(C::StoreWhyOther);
             };
@@ -1584,7 +1619,7 @@ impl Vm {
         // prototype, `this.x = x` in the constructor) cache the transition
         // too.
         let w = self
-            .ic_walk(ob, key, false, |pa| {
+            .ic_walk(&ob, key, false, |pa| {
                 pa.is_none_or(|pa| pa & (attrs::ACCESSOR | attrs::WRITABLE) == attrs::WRITABLE)
             })
             .map_err(store_why)?;

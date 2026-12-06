@@ -252,7 +252,7 @@ fn describe_object(vm: &mut Vm, o: ObjRef) -> (Option<&'static str>, String, Str
         Arguments,
         Other,
     }
-    let k = match &vm.obj(o).kind {
+    let k = match &vm.obj_for_kind(o).kind {
         ObjectKind::Array { length, .. } => K::Array(*length),
         ObjectKind::Error(_) => K::Error,
         ObjectKind::Date(t) => K::Date(*t),
@@ -379,7 +379,7 @@ fn date_string(t: f64) -> String {
 }
 
 fn function_description(vm: &Vm, f: ObjRef) -> String {
-    match &vm.obj(f).kind {
+    match &vm.obj_for_kind(f).kind {
         ObjectKind::Function(d) => d.code.source_text().to_owned(),
         _ => {
             let n = function_name(vm, f);
@@ -475,7 +475,7 @@ pub fn remote_object(vm: &mut Vm, v: &Value, o: Options<'_>) -> Json {
                             "object"
                         };
                         let mut r = json!({ "type": ty, "value": value });
-                        if matches!(vm.obj(*obj).kind, ObjectKind::Array { .. }) {
+                        if matches!(vm.obj_for_kind(*obj).kind, ObjectKind::Array { .. }) {
                             r["subtype"] = json!("array");
                         }
                         r
@@ -534,7 +534,7 @@ fn by_value(vm: &mut Vm, v: &Value, depth: u32, seen: &mut Vec<ObjRef>) -> Optio
                 return Some(json!({}));
             }
             seen.push(*o);
-            let r = match &vm.obj(*o).kind {
+            let r = match &vm.obj_for_kind(*o).kind {
                 ObjectKind::Array { length, .. } => {
                     let length = *length;
                     let mut out = Vec::new();
@@ -722,7 +722,7 @@ fn preview(vm: &mut Vm, o: ObjRef, depth: u32) -> Json {
             }
         }
         // Map and Set entries.
-        let list: Option<Vec<(Option<Value>, Value)>> = match &vm.obj(o).kind {
+        let list: Option<Vec<(Option<Value>, Value)>> = match &vm.obj_for_kind(o).kind {
             ObjectKind::Map(m) => Some(
                 m.entries
                     .iter()
@@ -823,7 +823,7 @@ fn current_stack(vm: &Vm) -> Option<Json> {
 /// The stack of a thrown value (error objects), else the last throw's.
 fn thrown_stack(vm: &Vm, v: &Value) -> Option<Json> {
     let stack = match v {
-        Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)) => {
+        Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Error(_)) => {
             vm.error_stack_frames(*o)
         }
         _ => vm.last_throw_stack.as_deref(),
@@ -1332,7 +1332,7 @@ fn get_properties(vm: &mut Vm, params: &Json) -> Result<Json, RpcError> {
     let mut is_own = true;
     'chain: while let Some(obj) = cur {
         // Proxies are not looked through (no traps run).
-        if matches!(vm.obj(obj).kind, ObjectKind::Proxy(_)) {
+        if matches!(vm.obj_for_kind(obj).kind, ObjectKind::Proxy(_)) {
             break;
         }
         for key in vm.ordinary_own_keys(obj) {
@@ -1421,7 +1421,7 @@ fn internal_properties(vm: &mut Vm, o: ObjRef, opts: Options<'_>) -> Vec<Json> {
         Target(Option<ObjRef>, Option<ObjRef>),
         None,
     }
-    let extra = match &vm.obj(o).kind {
+    let extra = match &vm.obj_for_kind(o).kind {
         ObjectKind::Promise(p) => match &p.state {
             PromiseState::Pending => Extra::Promise("pending", None),
             PromiseState::Fulfilled(v) => Extra::Promise("fulfilled", Some(v.clone())),
@@ -1453,7 +1453,7 @@ fn internal_properties(vm: &mut Vm, o: ObjRef, opts: Options<'_>) -> Vec<Json> {
         Extra::Primitive(v) => add(vm, "[[PrimitiveValue]]", v),
         Extra::Entries(values) => {
             // Map entries come as key/value pairs: an array of `{key, value}`.
-            let is_map = matches!(vm.obj(o).kind, ObjectKind::Map(_));
+            let is_map = matches!(vm.obj_for_kind(o).kind, ObjectKind::Map(_));
             let items: Vec<Value> = if is_map {
                 values
                     .chunks(2)

@@ -238,12 +238,12 @@ pub fn buffer_source_bytes(vm: &mut Vm, v: &Value) -> JsResult<Vec<u8>> {
         return Err(vm.type_error("argument must be an ArrayBuffer or ArrayBufferView"));
     };
     let buf = |vm: &Vm, b: ObjRef| -> Vec<u8> {
-        match &vm.obj(b).kind {
+        match &vm.obj_for_kind(b).kind {
             ObjectKind::ArrayBuffer(d) => d.bytes.clone().unwrap_or_default(),
             _ => Vec::new(),
         }
     };
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::ArrayBuffer(_) => Ok(buf(vm, o)),
         ObjectKind::TypedArray(t) => {
             let (b, off, kind) = (t.buffer, t.offset, t.kind);
@@ -329,7 +329,7 @@ pub(crate) fn exported_function(vm: &mut Vm, fi: &Rc<FuncInst>) -> ObjRef {
 
 /// The function instance of an Exported Function object.
 pub(crate) fn func_of_exported(vm: &Vm, o: ObjRef) -> Option<Rc<FuncInst>> {
-    let ObjectKind::Native(n) = &vm.obj(o).kind else {
+    let ObjectKind::Native(n) = &vm.obj_for_kind(o).kind else {
         return None;
     };
     let d = n.slots.first()?.as_object()?;

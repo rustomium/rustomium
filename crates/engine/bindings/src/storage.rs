@@ -91,7 +91,7 @@ fn uint(vm: &mut Vm, v: &Value) -> JsResult<u64> {
 
 fn bytes(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
     match v {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::ArrayBuffer(b) => Some(b.bytes.clone().unwrap_or_default()),
             _ => None,
         },

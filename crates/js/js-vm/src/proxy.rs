@@ -9,7 +9,7 @@ use crate::vm::{JsResult, Vm};
 
 impl Vm {
     fn proxy_parts(&mut self, p: ObjRef) -> JsResult<(ObjRef, ObjRef)> {
-        match &self.obj(p).kind {
+        match &self.obj_for_kind(p).kind {
             ObjectKind::Proxy(d) => match (d.target, d.handler) {
                 (Some(t), Some(h)) => Ok((t, h)),
                 _ => Err(self.type_error("Cannot perform operation on a revoked proxy")),
@@ -546,7 +546,7 @@ impl Vm {
 
     /// LengthOfArrayLike.
     pub fn length_of_array_like(&mut self, o: ObjRef) -> JsResult<usize> {
-        if let ObjectKind::Array { length, .. } = self.obj(o).kind {
+        if let ObjectKind::Array { length, .. } = self.obj_for_kind(o).kind {
             return Ok(length as usize);
         }
         let key = self.keys.length.clone();

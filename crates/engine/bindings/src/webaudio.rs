@@ -249,11 +249,11 @@ fn text(vm: &mut Vm, v: &Value) -> JsResult<String> {
 /// The elements of a `Float32Array` or `Float64Array` as `f64`.
 fn floats(vm: &Vm, v: &Value) -> Option<Vec<f64>> {
     let Value::Object(o) = v else { return None };
-    let ObjectKind::TypedArray(t) = &vm.obj(*o).kind else {
+    let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind else {
         return None;
     };
     let (kind, buf, off, len) = (t.kind, t.buffer, t.offset, t.length);
-    let ObjectKind::ArrayBuffer(b) = &vm.obj(buf).kind else {
+    let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
         return None;
     };
     let bytes = b.bytes.as_ref()?;
@@ -279,11 +279,11 @@ fn floats(vm: &Vm, v: &Value) -> Option<Vec<f64>> {
 
 fn f32s(vm: &Vm, v: &Value) -> Option<Vec<f32>> {
     let Value::Object(o) = v else { return None };
-    if let ObjectKind::TypedArray(t) = &vm.obj(*o).kind
+    if let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind
         && t.kind == TypedKind::Float32
     {
         let (buf, off, len) = (t.buffer, t.offset, t.length);
-        let ObjectKind::ArrayBuffer(b) = &vm.obj(buf).kind else {
+        let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
             return None;
         };
         let bytes = b.bytes.as_ref()?;
@@ -304,11 +304,11 @@ fn f32s(vm: &Vm, v: &Value) -> Option<Vec<f32>> {
 /// The typed array's element count and kind.
 fn typed_len(vm: &Vm, v: &Value) -> Option<(usize, TypedKind)> {
     let Value::Object(o) = v else { return None };
-    let ObjectKind::TypedArray(t) = &vm.obj(*o).kind else {
+    let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind else {
         return None;
     };
     let (kind, buf, off, len) = (t.kind, t.buffer, t.offset, t.length);
-    let ObjectKind::ArrayBuffer(b) = &vm.obj(buf).kind else {
+    let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
         return None;
     };
     let total = b.bytes.as_ref()?.len();
@@ -318,7 +318,7 @@ fn typed_len(vm: &Vm, v: &Value) -> Option<(usize, TypedKind)> {
 /// Writes `data` into the typed array `v` (as many elements as fit).
 fn write_typed(vm: &mut Vm, v: &Value, f: &dyn Fn(usize) -> Option<Vec<u8>>) {
     let Value::Object(o) = v else { return };
-    let ObjectKind::TypedArray(t) = &vm.obj(*o).kind else {
+    let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind else {
         return;
     };
     let (kind, buf, off, len) = (t.kind, t.buffer, t.offset, t.length);
@@ -1190,7 +1190,7 @@ fn n_autoplay(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let ctx = id_of(vm, &c.arg(0))?;
     let bytes = match c.arg(1) {
-        Value::Object(o) => match &vm.obj(o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(o).kind {
             ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
             _ => Vec::new(),
         },

@@ -2005,7 +2005,7 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let headers = headers_from(vm, &headers)?;
             let body = get(vm, 3)?;
             let body = match body {
-                Value::Object(b) => match &vm.obj(b).kind {
+                Value::Object(b) => match &vm.obj_for_kind(b).kind {
                     oxide_js::vm::object::ObjectKind::ArrayBuffer(d) => {
                         d.bytes.clone().unwrap_or_default()
                     }

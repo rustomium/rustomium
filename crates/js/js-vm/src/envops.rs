@@ -106,7 +106,7 @@ impl Vm {
         let key = PropertyKey::from_str_value(name.clone());
         // Fast path: own data property of an ordinary global.
         if let Some(d) = self.ordinary_get_own(g, &key)
-            && !matches!(self.obj(g).kind, crate::object::ObjectKind::Proxy(_))
+            && !matches!(self.obj_for_kind(g).kind, crate::object::ObjectKind::Proxy(_))
         {
             if let Some(v) = d.value {
                 return Ok(v);

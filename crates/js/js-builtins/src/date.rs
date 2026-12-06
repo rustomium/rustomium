@@ -520,7 +520,7 @@ fn parse_date(s: &JsStr) -> f64 {
 /// thisTimeValue ([§21.4.4](https://tc39.es/ecma262/#thistimevalue)).
 fn this_time(vm: &mut Vm, v: &Value) -> JsResult<f64> {
     if let Value::Object(o) = v
-        && let ObjectKind::Date(t) = vm.obj(*o).kind
+        && let ObjectKind::Date(t) = vm.obj_for_kind(*o).kind
     {
         return Ok(t);
     }
@@ -549,7 +549,7 @@ fn date_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         1 => {
             let value = c.arg(0);
             let tv = if let Value::Object(o) = &value
-                && let ObjectKind::Date(t) = vm.obj(*o).kind
+                && let ObjectKind::Date(t) = vm.obj_for_kind(*o).kind
             {
                 t
             } else {

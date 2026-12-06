@@ -44,7 +44,7 @@ use crate::code::{
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
 
-const MAGIC: &[u8; 8] = b"OXJSIMG2";
+const MAGIC: &[u8; 8] = b"OXJSIMG3";
 
 /// A deterministic hash of a source text (FNV-style over 8-byte words;
 /// not the per-thread seeded [`crate::hash::FastHasher`]).
@@ -229,6 +229,7 @@ impl Encoder {
         w.u32(c.num_regs);
         w.len(c.ics.len());
         w.len(c.keyed.len());
+        w.len(c.alloc.len());
         w.len(c.insns.len());
         for insn in &c.insns {
             encode_insn(w, insn);
@@ -539,6 +540,7 @@ impl Image {
             num_regs: 0,
             ics: Box::default(),
             keyed: Box::default(),
+            alloc: Box::default(),
             source: self.source.clone(),
             span,
             positions: Box::default(),
@@ -577,6 +579,11 @@ impl Image {
             return None;
         }
         c.keyed = (0..keyed).map(|_| KeyedCache::default()).collect();
+        let alloc = r.u32()? as usize;
+        if alloc > 16 * self.bytes.len() {
+            return None;
+        }
+        c.alloc = (0..alloc).map(|_| crate::code::AllocSite::default()).collect();
         let n = r.len()?;
         let mut insns = Vec::with_capacity(n);
         for _ in 0..n {
@@ -789,7 +796,7 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::ThrowConstAssign(a0) => { w.byte(44); w.u32(*a0); }
         Insn::CreateClosure(a0) => { w.byte(45); w.u32(*a0); }
         Insn::SetFunctionName { key, prefix } => { w.byte(46); w.u32(*key); w.byte(*prefix); }
-        Insn::CreateObject => w.byte(47),
+        Insn::CreateObject { site, props } => { w.byte(47); w.u32(*site); w.u32(*props); }
         Insn::CreateArray => w.byte(48),
         Insn::ArrayPush(a0) => { w.byte(49); w.u32(*a0); }
         Insn::ArrayHole(a0) => { w.byte(50); w.u32(*a0); }
@@ -916,7 +923,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         44 => Insn::ThrowConstAssign(r.u32()?),
         45 => Insn::CreateClosure(r.u32()?),
         46 => Insn::SetFunctionName { key: r.u32()?, prefix: r.byte()? },
-        47 => Insn::CreateObject,
+        47 => Insn::CreateObject { site: r.u32()?, props: r.u32()? },
         48 => Insn::CreateArray,
         49 => Insn::ArrayPush(r.u32()?),
         50 => Insn::ArrayHole(r.u32()?),
@@ -1147,6 +1154,7 @@ mod tests {
         assert_eq!(a.insns, b.insns, "{}", a.name);
         assert_eq!(a.ics.len(), b.ics.len());
         assert_eq!(a.keyed.len(), b.keyed.len());
+        assert_eq!(a.alloc.len(), b.alloc.len());
         assert_eq!(a.handlers, b.handlers);
         assert_eq!(a.positions, b.positions);
         assert_eq!(&*a.source, &*b.source);

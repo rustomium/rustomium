@@ -152,7 +152,7 @@ enum Kind {
 }
 
 fn rec_slots(vm: &Vm, rec: ObjRef) -> Vec<Value> {
-    match &vm.obj(rec).kind {
+    match &vm.obj_for_kind(rec).kind {
         ObjectKind::Slots(_, v) => v.to_vec(),
         _ => Vec::new(),
     }
@@ -355,7 +355,7 @@ impl ArrayValues for Vm {
         let Value::Object(o) = v else {
             return Vec::new();
         };
-        let len = match self.obj(*o).kind {
+        let len = match self.obj_for_kind(*o).kind {
             ObjectKind::Array { length, .. } => length,
             _ => 0,
         };

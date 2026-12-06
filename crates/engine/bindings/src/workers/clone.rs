@@ -301,7 +301,7 @@ fn obj(vm: &mut Vm, v: &Value) -> JsResult<ObjRef> {
 
 fn buffer_bytes(vm: &mut Vm, v: &Value) -> JsResult<Vec<u8>> {
     let o = obj(vm, v)?;
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::ArrayBuffer(b) => match &b.bytes {
             Some(bytes) => Ok(bytes.clone()),
             None => Err(clone_error(

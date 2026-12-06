@@ -91,7 +91,7 @@ pub fn kind_of(_vm: &Vm, v: &Value) -> Option<ObjRef> {
 
 /// Whether `v` is an object with an Error kind.
 pub fn is_error(vm: &Vm, v: &Value) -> bool {
-    matches!(v, Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)))
+    matches!(v, Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Error(_)))
 }
 
 /// CreateListFromArrayLike.

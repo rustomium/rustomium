@@ -7,7 +7,7 @@ use crate::util::make_ctor;
 fn this_bool(vm: &mut Vm, v: &Value) -> JsResult<bool> {
     match v {
         Value::Bool(b) => Ok(*b),
-        Value::Object(o) => match vm.obj(*o).kind {
+        Value::Object(o) => match vm.obj_for_kind(*o).kind {
             ObjectKind::Boolean(b) => Ok(b),
             _ => Err(vm.type_error("not a Boolean")),
         },

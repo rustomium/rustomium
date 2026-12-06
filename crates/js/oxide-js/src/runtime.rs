@@ -456,7 +456,7 @@ impl Runtime {
             let promise = vm.run_module(name, source)?;
             vm.run_jobs()?;
             if let RawValue::Object(p) = promise
-                && let ObjectKind::Promise(d) = &vm.obj(p).kind
+                && let ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
                 && let PromiseState::Rejected(e) = d.state.clone()
             {
                 return Err(Fail::Throw(Throw::Value(e)));
@@ -734,7 +734,7 @@ fn finish_module(vm: &mut Vm, reg: &Rc<Registry>, m: u32) -> Result<Object, Fail
     let promise = vm.evaluate_module(m)?;
     vm.run_jobs()?;
     if let RawValue::Object(p) = promise
-        && let ObjectKind::Promise(d) = &vm.obj(p).kind
+        && let ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
         && let PromiseState::Rejected(e) = d.state.clone()
     {
         return Err(Fail::Throw(Throw::Value(e)));

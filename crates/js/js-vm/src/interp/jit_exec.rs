@@ -189,8 +189,8 @@ impl Vm {
                 return self.jit_sta_global_in(fi, name, &code.ics[ic as usize]);
             }
             // Object literals (no detour through `step`).
-            Insn::CreateObject => {
-                let o = self.new_object();
+            Insn::CreateObject { site, props } => {
+                let o = self.new_literal_object(fi, site, props);
                 self.acc = RawValue::Object(o);
             }
             Insn::DefineNamed { obj, ic, .. } => {
@@ -298,7 +298,7 @@ impl Vm {
     #[inline]
     fn jit_push_compiled(&mut self, rb: usize, op: &JitCallOp) -> Option<i64> {
         let o = self.stack[rb + op.callee as usize].as_object()?;
-        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
             return None;
         };
         let code = &fd.code;
@@ -352,7 +352,7 @@ impl Vm {
         o: crate::value::ObjRef,
         this: RawValue,
     ) {
-        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
             return;
         };
         let code = fd.code.clone();
@@ -450,7 +450,7 @@ impl Vm {
             let e = self.type_error("internal error: inlined callee is not a function");
             return self.jit_throw(e);
         };
-        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
             let e = self.type_error("internal error: inlined callee is not a function");
             return self.jit_throw(e);
         };
@@ -815,7 +815,7 @@ impl Vm {
                         self.acc = v;
                         return Ok(Flow::Next);
                     }
-                } else if let Some(v) = self.typed_get_fast(ob, i) {
+                } else if let Some(v) = self.typed_get_fast(&ob, i) {
                     self.set_acc(&v);
                     return Ok(Flow::Next);
                 }
@@ -841,7 +841,8 @@ impl Vm {
                     return Ok(Flow::Next);
                 }
                 let r = self.acc;
-                if let crate::heap::Cell::Object(ob) = self.cell_mut_storing_raw(o.0, &r)
+                if !o.is_compact()
+                    && let crate::heap::Cell::Object(ob) = self.cell_mut_storing_raw(o.0, &r)
                     && let ObjectKind::Array { length, .. } = ob.kind
                     && i < length as usize
                     && ob.extensible
@@ -872,11 +873,11 @@ impl Vm {
     ) -> JsResult<Flow> {
         if let Some(o) = &self.stack[rb + obj as usize].as_object() {
             let h = site.0[0].get();
-            let ob = self.obj(*o);
-            if ob.props.shape() == Some(ic::head_shape(h))
+            let (ob, guard) = self.recv_view(*o);
+            if guard == ic::head_shape(h)
                 && ic::head_kind(h) == ic::kind::OWN_DATA
-                && ic::receiver_ok(h, ob)
-                && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
+                && ic::receiver_ok(h, &ob)
+                && let Some(v) = self.slot_of(*o, ic::head_slot(h))
             {
                 if crate::icstats::on() {
                     crate::icstats::count(crate::icstats::C::LoadOwn);
@@ -902,11 +903,12 @@ impl Vm {
         if let Some(o) = &self.stack[rb + obj as usize].as_object() {
             let o = *o;
             let h = site.0[0].get();
-            let ob = self.obj(o);
-            if ob.props.shape() == Some(ic::head_shape(h))
+            let (ob, guard) = self.recv_view(o);
+            if guard == ic::head_shape(h)
                 && ic::head_kind(h) == ic::kind::OWN_DATA
-                && ic::store_ok(h, ob)
+                && ic::store_ok(h, &ob)
             {
+                drop(ob);
                 let r = self.acc;
                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
                     if crate::icstats::on() {

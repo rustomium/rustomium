@@ -33,7 +33,7 @@ fn syntax_error(vm: &mut Vm, msg: &str) -> Throw {
 }
 
 fn is_raw_json(vm: &Vm, v: &Value) -> bool {
-    matches!(v, Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Slots(RAW_JSON_TAG, _)))
+    matches!(v, Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Slots(RAW_JSON_TAG, _)))
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +543,7 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                     Value::Number(_) => Some(vm.to_string(&v)?),
                     Value::Object(o)
                         if matches!(
-                            vm.obj(*o).kind,
+                            vm.obj_for_kind(*o).kind,
                             ObjectKind::String(_) | ObjectKind::Number(_)
                         ) =>
                     {
@@ -562,7 +562,7 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
     }
     if let Value::Object(o) = space {
-        match vm.obj(o).kind {
+        match vm.obj_for_kind(o).kind {
             ObjectKind::Number(_) => space = Value::Number(vm.to_number(&space)?),
             ObjectKind::String(_) => space = Value::String(vm.to_string(&space)?),
             _ => {}
@@ -611,7 +611,7 @@ fn serialize_property(
         value = vm.call(&r, Value::Object(holder), &[key.to_value(), value])?;
     }
     if let Value::Object(o) = value {
-        match &vm.obj(o).kind {
+        match &vm.obj_for_kind(o).kind {
             ObjectKind::Number(_) => value = Value::Number(vm.to_number(&value)?),
             ObjectKind::String(_) => value = Value::String(vm.to_string(&value)?),
             ObjectKind::Boolean(b) => value = Value::Bool(*b),

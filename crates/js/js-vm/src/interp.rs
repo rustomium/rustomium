@@ -344,7 +344,7 @@ impl Vm {
         if self.frames.len() >= self.max_frames {
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
-        let ObjectKind::Function(fd) = &self.obj(func).kind else {
+        let ObjectKind::Function(fd) = &self.obj_for_kind(func).kind else {
             return Err(self.type_error("not a bytecode function"));
         };
         let mut code = fd.code.clone();
@@ -519,6 +519,11 @@ impl Vm {
     fn pop_return(&mut self, entry: usize, v: Value) -> Option<Outcome> {
         let f = self.frames.pop().expect("frame");
         self.stack.truncate(f.base);
+        if f.construct
+            && let Some(t) = f.this.as_object()
+        {
+            self.observe_receiver(&f.code, t);
+        }
         let v = if f.construct && !v.is_object() {
             self.shapes.prims.val(&f.this)
         } else {
@@ -849,14 +854,33 @@ impl Vm {
                         let site = &code.ics[ic as usize];
                         if let Some(o) = self.stack[rb + obj as usize].as_object() {
                             let h = site.0[0].get();
-                            let Cell::Object(ob) = self.heap.get(o.0) else {
-                                unreachable!("object handle refers to an environment")
+                            let hit = if o.is_compact() {
+                                // A compact object (`crate::compact`):
+                                // ordinary, its shape in its header.
+                                match self.c_unforwarded(o) {
+                                    Some((w, hd))
+                                        if oxide_js_gc::header::shape(hd) == ic::head_shape(h)
+                                            && ic::head_kind(h) == ic::kind::OWN_DATA =>
+                                    {
+                                        code.jit.note(pc - 1, JitInfo::SEEN_COMPACT);
+                                        self.c_slot(w, hd, ic::head_slot(h))
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                let Cell::Object(ob) = self.heap.get(o.0) else {
+                                    unreachable!("object handle refers to an environment")
+                                };
+                                if ob.props.shape() == Some(ic::head_shape(h))
+                                    && ic::head_kind(h) == ic::kind::OWN_DATA
+                                    && ic::receiver_ok(h, ob)
+                                {
+                                    ob.props.slot_raw(ic::head_slot(h))
+                                } else {
+                                    None
+                                }
                             };
-                            if ob.props.shape() == Some(ic::head_shape(h))
-                                && ic::head_kind(h) == ic::kind::OWN_DATA
-                                && ic::receiver_ok(h, ob)
-                                && let Some(v) = ob.props.slot_raw(ic::head_slot(h))
-                            {
+                            if let Some(v) = hit {
                                 if icstats::on() {
                                     icstats::count(C::LoadOwn);
                                 }
@@ -881,11 +905,15 @@ impl Vm {
                         if let Some(o) = &self.stack[rb + obj as usize].as_object() {
                             let o = *o;
                             let h = site.0[0].get();
-                            let ob = self.obj(o);
-                            if ob.props.shape() == Some(ic::head_shape(h))
+                            if o.is_compact() {
+                                code.jit.note(pc - 1, JitInfo::SEEN_COMPACT);
+                            }
+                            let (ob, guard) = self.recv_view(o);
+                            if guard == ic::head_shape(h)
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
-                                && ic::store_ok(h, ob)
+                                && ic::store_ok(h, &ob)
                             {
+                                drop(ob);
                                 let r = self.acc;
                                 if self.obj_set_slot_raw(o, ic::head_slot(h), r) {
                                     if icstats::on() {
@@ -946,7 +974,8 @@ impl Vm {
                             self.acc.as_number(),
                         ) {
                             let i = n as usize;
-                            if i as f64 == n {
+                            // (Compact objects have no elements.)
+                            if i as f64 == n && !o.is_compact() {
                                 let Cell::Object(ob) = self.heap.get(o.0) else {
                                     unreachable!("object handle refers to an environment")
                                 };
@@ -1016,7 +1045,8 @@ impl Vm {
                                     continue;
                                 }
                                 let r = self.acc;
-                                if let Cell::Object(ob) = self.cell_mut_storing_raw(o.0, &r)
+                                if !o.is_compact()
+                                    && let Cell::Object(ob) = self.cell_mut_storing_raw(o.0, &r)
                                     && let ObjectKind::Array { length, .. } = ob.kind
                                     && i < length as usize
                                     && ob.extensible
@@ -1344,8 +1374,8 @@ impl Vm {
                     self.set_function_name(f, &pk, p);
                 }
             }
-            Insn::CreateObject => {
-                let o = self.new_object();
+            Insn::CreateObject { site, props } => {
+                let o = self.new_literal_object(fi, site, props);
                 self.acc = RawValue::Object(o);
             }
             Insn::CreateArray => {
@@ -1712,7 +1742,7 @@ impl Vm {
                 if self.profiler.is_some() {
                     self.profile_throw(&v);
                 }
-                if !matches!(&v, Value::Object(o) if matches!(self.obj(*o).kind, ObjectKind::Error(_)))
+                if !matches!(&v, Value::Object(o) if matches!(self.obj_for_kind(*o).kind, ObjectKind::Error(_)))
                 {
                     self.last_throw_stack = self.capture_stack(None);
                 }
@@ -1882,7 +1912,7 @@ impl Vm {
     /// (`Some(None)` when done), or `None` when the generic protocol is
     /// needed (other kinds, holes, non-arrays).
     pub(crate) fn array_iter_step(&mut self, it: ObjRef) -> Option<Option<Value>> {
-        let ObjectKind::Slots(crate::object::tags::ARRAY_ITERATOR, s) = &self.obj(it).kind else {
+        let ObjectKind::Slots(crate::object::tags::ARRAY_ITERATOR, s) = &self.obj_for_kind(it).kind else {
             return None;
         };
         let (Value::Number(index), Value::Number(kind)) = (s.get(1)?, s.get(2)?) else {
@@ -1973,7 +2003,7 @@ impl Vm {
         argc: u32,
     ) -> JsResult<bool> {
         if let Some(o) = self.stack[rb + callee as usize].as_object()
-            && let ObjectKind::Function(fd) = &self.obj(o).kind
+            && let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind
             && runs_inline(&fd.code)
         {
             if matches!(
@@ -1996,7 +2026,7 @@ impl Vm {
             return Ok(true);
         }
         if let Some(o) = self.stack[rb + callee as usize].as_object()
-            && let ObjectKind::Native(n) = &self.obj(o).kind
+            && let ObjectKind::Native(n) = &self.obj_for_kind(o).kind
         {
             let (f, realm, special) = (n.f, n.realm, n.special);
             if matches!(
@@ -2074,7 +2104,7 @@ impl Vm {
         let Some(target) = self.stack[rb + this as usize].as_object() else {
             return Ok(None);
         };
-        let fd = match &self.obj(target).kind {
+        let fd = match &self.obj_for_kind(target).kind {
             ObjectKind::Function(fd) => fd,
             ObjectKind::Native(n) if n.special == NativeSpecial::None => {
                 let (f, realm) = (n.f, n.realm);
@@ -2275,7 +2305,7 @@ impl Vm {
             return Err(self.not_callable_error(false));
         }
         if let Value::Object(o) = &callee
-            && let ObjectKind::Function(fd) = &self.obj(*o).kind
+            && let ObjectKind::Function(fd) = &self.obj_for_kind(*o).kind
             && runs_inline(&fd.code)
         {
             if matches!(
@@ -2294,7 +2324,7 @@ impl Vm {
 
     fn construct_value(&mut self, callee: Value, args: ArgSrc<'_>) -> JsResult<Flow> {
         if let Value::Object(o) = &callee
-            && let ObjectKind::Function(fd) = &self.obj(*o).kind
+            && let ObjectKind::Function(fd) = &self.obj_for_kind(*o).kind
             && fd.code.is_constructor
             && fd.code.kind != CodeKind::DerivedConstructor
         {
@@ -2356,7 +2386,7 @@ impl Vm {
             self.acc = RawValue::Undefined;
             return Ok(false);
         };
-        match &self.obj(g).kind {
+        match &self.obj_for_kind(g).kind {
             ObjectKind::Function(fd)
                 if runs_inline(&fd.code)
                     && !matches!(
@@ -2406,7 +2436,7 @@ impl Vm {
     /// is left as it is.
     fn call_setter(&mut self, s: ObjRef, at: usize, v: Value) -> JsResult<()> {
         let recv = self.shapes.prims.val(&self.stack[at]);
-        if let ObjectKind::Native(n) = &self.obj(s).kind
+        if let ObjectKind::Native(n) = &self.obj_for_kind(s).kind
             && icstats::knobs().native_accessor
         {
             // See `call_getter`. The value stays rooted in the
@@ -2420,7 +2450,7 @@ impl Vm {
             return Ok(());
         }
         if icstats::on() {
-            icstats::count(match &self.obj(s).kind {
+            icstats::count(match &self.obj_for_kind(s).kind {
                 ObjectKind::Function(_) => C::SetterBytecode,
                 ObjectKind::Native(_) => C::SetterNative,
                 _ => C::SetterOther,
@@ -2443,18 +2473,18 @@ impl Vm {
         declined: bool,
     ) -> Option<LoadHit> {
         let h = site.0[0].get();
-        let ob = self.obj(o);
-        let guard = ob.props.ic_guard();
+        let (ob, guard) = self.recv_view(o);
+        let ob = &*ob;
         let mut hit = None;
         if guard == ic::head_shape(h) && ic::load_ok(h, ob, declined) {
-            hit = self.ic_load_hit(site, ob, h);
+            hit = self.ic_load_hit(site, o, ob, h);
             if hit.is_some() && icstats::on() {
                 icstats::count(load_counter(ic::head_kind(h)));
             }
         } else if let Some(e) = ic::pic_find(site, guard)
             && ic::load_ok(e, ob, declined)
         {
-            hit = ob.props.slot_raw(ic::head_slot(e)).map(LoadHit::Raw);
+            hit = self.slot_of(o, ic::head_slot(e)).map(LoadHit::Raw);
             if hit.is_some() && icstats::on() {
                 icstats::count(C::LoadPic);
             }
@@ -2463,7 +2493,7 @@ impl Vm {
             && guard != crate::shape::DICT_GUARD
             && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
         {
-            hit = self.mega_load(site, ob, guard, nm, declined);
+            hit = self.mega_load(site, o, ob, guard, nm, declined);
             if hit.is_some() && icstats::on() {
                 icstats::count(C::LoadMega);
             }
@@ -2490,8 +2520,11 @@ impl Vm {
     ) -> JsResult<bool> {
         let recv = &self.stack[at];
         let hit = if let Some(o) = recv.as_object() {
+            if o.is_compact() {
+                self.note_compact(fi);
+            }
             let h = site.0[0].get();
-            let ob = self.obj(o);
+            let ob = self.obj_for_kind(o);
             // An Array's `length` (always an own data property).
             if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
                 && let ObjectKind::Array { length, .. } = ob.kind
@@ -2504,9 +2537,9 @@ impl Vm {
             }
             let mut hit = self.site_load(fi, o, name, site, false);
             if hit.is_none()
-                && let ObjectKind::Host(hd) = &self.obj(o).kind
+                && let ObjectKind::Host(hd) = &self.obj_for_kind(o).kind
                 && let Some(e) = hd.class.exotic
-                && ic::recv_class(&self.obj(o).kind) == ic::Recv::Override
+                && ic::recv_class(&self.obj_for_kind(o).kind) == ic::Recv::Override
             {
                 // A named getter that comes before the prototype chain:
                 // once it has declined the key, the lookup is an ordinary
@@ -2566,11 +2599,20 @@ impl Vm {
     ) -> JsResult<()> {
         let v = self.acc_val();
         if let Some(o) = self.stack[at].as_object() {
+            if o.is_compact() {
+                self.note_compact(fi);
+            }
             let h = site.0[0].get();
-            let ob = self.obj(o);
-            let guard = ob.props.ic_guard();
+            let (ob, guard) = self.recv_view(o);
+            let head_ok = guard == ic::head_shape(h) && ic::store_ok(h, &ob);
+            let pic = if head_ok {
+                None
+            } else {
+                ic::pic_find(site, guard).filter(|&e| ic::store_ok(e, &ob))
+            };
+            drop(ob);
             let mut hit = StoreHit::Miss;
-            if guard == ic::head_shape(h) && ic::store_ok(h, ob) {
+            if head_ok {
                 if icstats::verify() && ic::head_kind(h) != ic::kind::EMPTY {
                     let key = self.key_const(fi, name);
                     self.ic_verify_store(site, o, &key, h);
@@ -2579,9 +2621,7 @@ impl Vm {
                 if !matches!(hit, StoreHit::Miss) && icstats::on() {
                     icstats::count(store_counter(ic::head_kind(h)));
                 }
-            } else if let Some(e) = ic::pic_find(site, guard)
-                && ic::store_ok(e, ob)
-            {
+            } else if let Some(e) = pic {
                 let r = self.shapes.prims.raw_heap(&v);
                 if self.obj_set_slot_raw(o, ic::head_slot(e), r) {
                     if icstats::on() {
@@ -2739,7 +2779,7 @@ impl Vm {
         let key = self.to_property_key(k)?;
         if icstats::on() {
             icstats::count(match (&key, o) {
-                (PropertyKey::Index(_), Value::Object(r)) => match self.obj(*r).kind {
+                (PropertyKey::Index(_), Value::Object(r)) => match self.obj_for_kind(*r).kind {
                     ObjectKind::Arguments(_) => C::KeyedGetIndexArguments,
                     ObjectKind::Host(_) => C::KeyedGetIndexHost,
                     _ => C::KeyedGetIndex,
@@ -2777,7 +2817,7 @@ impl Vm {
         }
         // The site's own-property entries and the keyed megamorphic cache
         // (`ic`): no key lookup.
-        if !(matches!(self.obj(obj).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
+        if !(matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
             && let Some(hit) = self.keyed_site_load(site, obj, s)
         {
             if icstats::verify() {

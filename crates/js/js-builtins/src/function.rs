@@ -132,7 +132,7 @@ fn to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Err(vm.type_error("Function.prototype.toString requires that 'this' be a Function"));
     };
     let builtin = vm.is_builtin_function(o);
-    let text = match &vm.obj(o).kind {
+    let text = match &vm.obj_for_kind(o).kind {
         ObjectKind::Function(f) if !builtin => f.code.source_text().to_owned(),
         ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => {
             let n = vm

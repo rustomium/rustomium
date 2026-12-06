@@ -852,6 +852,30 @@ impl Shapes {
         Some(self.proto_shape(layout, bits))
     }
 
+    /// For compact objects (`crate::compact`): the first slot word and the
+    /// attributes of own property `key` of the objects of shape `shape`.
+    #[inline]
+    pub(crate) fn own_slot(&self, shape: ShapeId, key: &PropertyKey) -> Option<(u32, u8)> {
+        let pos = self.find(shape, key)?;
+        Some(self.slot_at(shape, pos))
+    }
+
+    /// For compact objects: the shape after adding named property `key`
+    /// with attributes `a` to an object of shape `shape`, as
+    /// `PropertyMap::put_named_raw` does it; `None` when such an object
+    /// would go to dictionary mode instead.
+    pub(crate) fn add_shape(&mut self, shape: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
+        let n = self.shapes[shape as usize].len as usize;
+        (n < MAX_SHAPED || (n < MAX_SHAPED_NAMED && self.named_store.get()))
+            .then(|| self.transition(shape, key, a))
+    }
+
+    /// [`Shapes::alloc_shape`] for the VM's compact objects.
+    #[inline]
+    pub(crate) fn alloc_shape_pub(&mut self, shape: ShapeId, proto: Option<ObjRef>) -> Option<ShapeId> {
+        self.alloc_shape(shape, proto)
+    }
+
     /// The shape an object of shape `shape` gets when `[[SetPrototypeOf]]`
     /// gives it prototype `proto`; `None` when the layout has had too many
     /// prototypes that way and the object goes to dictionary mode instead.
@@ -1389,6 +1413,30 @@ impl PropertyMap {
             ov.extend_from_slice(rest);
             ov
         });
+        PropertyMap {
+            named: Named::Shaped {
+                len: words.len() as u16,
+                shape,
+                inline,
+                overflow,
+            },
+            elements: Elements::Dense(Vec::new()),
+        }
+    }
+}
+
+impl PropertyMap {
+    /// Shaped storage with shape `shape` and slot words `words`
+    /// ([`Shapes::nslots`] of them) for a snapshot of a compact object
+    /// (`crate::compact`): no buffer comes from the pools, since the
+    /// snapshot is dropped without them.
+    pub(crate) fn snapshot(shape: ShapeId, words: &[RawValue]) -> PropertyMap {
+        let mut inline = [RawValue::Undefined; INLINE_SLOTS];
+        let n = words.len().min(INLINE_SLOTS);
+        inline[..n].copy_from_slice(&words[..n]);
+        #[allow(clippy::box_collection)]
+        let overflow =
+            (words.len() > INLINE_SLOTS).then(|| Box::new(words[INLINE_SLOTS..].to_vec()));
         PropertyMap {
             named: Named::Shaped {
                 len: words.len() as u16,

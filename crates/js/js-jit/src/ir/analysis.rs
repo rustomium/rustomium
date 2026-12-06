@@ -786,7 +786,7 @@ fn acc_effect(insn: &Insn) -> Option<bool> {
         | Insn::LdaEnv { .. }
         | Insn::LdaGlobal { .. }
         | Insn::CreateClosure(_)
-        | Insn::CreateObject
+        | Insn::CreateObject { .. }
         | Insn::CreateArray
         | Insn::GetNamed { .. }
         | Insn::BinaryReg { .. }
@@ -1228,6 +1228,14 @@ pub(crate) fn analyze(
             }
         } else if let Some(b) = failed_pc.get_mut(f as usize) {
             *b = true;
+        }
+    }
+    // Instructions that saw a compact object (design-nursery.md stage
+    // 4a): compiled code does not read those in place yet (stage 4b), so
+    // they are taken like instructions that deopted.
+    if let Some(f) = code.feedback.as_deref() {
+        for (b, &x) in failed_pc.iter_mut().zip(f) {
+            *b |= x & JitInfo::SEEN_COMPACT != 0;
         }
     }
 
@@ -1875,7 +1883,7 @@ fn acc_out(
             binary_kind(op, reg(lhs), Ty::I32, spec[pc], failed[pc]).ty()
         }
         Insn::Unary(op) => unary_kind(op, a, spec[pc], failed[pc]).ty(),
-        Insn::CreateObject | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
+        Insn::CreateObject { .. } | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
         // Typed array elements are Numbers (BigInt arrays are not inline).
         Insn::GetKeyed { .. } if typed[pc] && a.is_num() => {
             if typed_int[pc] {

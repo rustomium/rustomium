@@ -365,7 +365,7 @@ fn format_args(vm: &mut Vm, data: &[Value]) -> String {
 fn arg_text(vm: &mut Vm, v: &Value) -> String {
     match v {
         Value::String(s) => s.to_rust_string(),
-        Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)) => {
+        Value::Object(o) if matches!(vm.obj_for_kind(*o).kind, ObjectKind::Error(_)) => {
             crate::dom::events::describe(vm, v)
         }
         Value::Object(o) => crate::inspector::console_object_text(vm, *o),

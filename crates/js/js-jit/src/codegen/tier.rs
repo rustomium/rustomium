@@ -286,14 +286,17 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
         let is_obj = self.w_has_tag(x, L::TAG_OBJECT);
+        let (is_cell, compact) = self.split_compact(x, is_obj);
         let si = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
         let zero = self.b.ins().iconst(types::I64, 0);
-        let si = self.b.ins().select(is_obj, si, zero);
+        let si = self.b.ins().select(is_cell, si, zero);
         let sa = self.b.ins().iadd(flags, si);
         let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
         let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
         let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
-        let young_obj = self.b.ins().band(is_obj, young);
+        let young_obj = self.b.ins().band(is_cell, young);
+        // A compact object (no flag byte here): the helper decides.
+        let young_obj = self.b.ins().bor(young_obj, compact);
         let prim = self.w_is_prim(x);
         let dirty = self.b.ins().bor(young_obj, prim);
         let dirty = self.b.ins().band(needs, dirty);

@@ -1032,7 +1032,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn count_receiver_of(&mut self, ctor: ObjRef) {
-        let code = match self.try_obj(ctor).map(|o| &o.kind) {
+        let code = match self.try_obj(ctor).as_deref().map(|o| &o.kind) {
             Some(ObjectKind::Function(f)) => Some(f.code.clone()),
             _ => None,
         };

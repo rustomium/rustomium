@@ -396,7 +396,7 @@ impl MemoryInst {
     /// The current size in bytes (the memory must not be taken by the
     /// interpreter).
     pub fn byte_len(&self, vm: &Vm) -> usize {
-        match &vm.obj(self.buffer.get()).kind {
+        match &vm.obj_for_kind(self.buffer.get()).kind {
             ObjectKind::ArrayBuffer(d) => d.bytes.as_ref().map_or(0, Vec::len),
             _ => 0,
         }

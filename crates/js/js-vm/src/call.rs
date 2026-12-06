@@ -24,7 +24,7 @@ impl Vm {
         new_target: Value,
         construct: bool,
     ) -> JsResult<Frame> {
-        let ObjectKind::Function(fd) = &self.obj(func).kind else {
+        let ObjectKind::Function(fd) = &self.obj_for_kind(func).kind else {
             return Err(self.type_error("not a bytecode function"));
         };
         let mut code = fd.code.clone();
@@ -116,7 +116,7 @@ impl Vm {
             Proxy,
             None,
         }
-        let k = match &self.obj(o).kind {
+        let k = match &self.obj_for_kind(o).kind {
             ObjectKind::Function(fd) => K::Bytecode(fd.code.clone()),
             ObjectKind::Native(n) => K::Native(n.f, n.realm),
             ObjectKind::Bound(b) => K::Bound(b.target, b.this.clone(), b.args.clone()),
@@ -172,7 +172,7 @@ impl Vm {
             Proxy,
             None,
         }
-        let k = match &self.obj(o).kind {
+        let k = match &self.obj_for_kind(o).kind {
             ObjectKind::Function(fd) => K::Bytecode(fd.code.clone()),
             ObjectKind::Native(n) => K::Native(n.f, n.realm, n.is_constructor),
             ObjectKind::Bound(b) => K::Bound(b.target, b.args.clone()),
@@ -211,7 +211,7 @@ impl Vm {
     pub fn get_function_realm(&mut self, f: ObjRef) -> JsResult<RealmId> {
         let mut cur = f;
         loop {
-            match &self.obj(cur).kind {
+            match &self.obj_for_kind(cur).kind {
                 ObjectKind::Function(fd) => return Ok(fd.realm),
                 ObjectKind::Native(n) => return Ok(n.realm),
                 ObjectKind::Bound(b) => cur = b.target,
@@ -287,6 +287,10 @@ impl Vm {
         let proto = self.get_prototype_from_constructor(ctor, default)?;
         if self.gc_counters.is_some() {
             self.count_receiver_of(ctor);
+        }
+        if let ObjectKind::Function(f) = &self.obj_for_kind(ctor).kind {
+            let code = f.code.clone();
+            return Ok(self.new_receiver(&code, proto));
         }
         Ok(self.alloc(JsObject::new(Some(proto), ObjectKind::Ordinary)))
     }
@@ -391,7 +395,7 @@ impl Vm {
     /// `name`, `arguments`, `caller`, `prototype`.
     #[inline]
     pub(crate) fn proto_pending(&self, o: ObjRef) -> bool {
-        let s = self.obj(o).props.shape().map(|s| self.shapes.layout(s));
+        let s = self.shape_of(o).map(|s| self.shapes.layout(s));
         s == Some(self.lazy_proto_shape) || s == Some(self.lazy_sloppy_shape)
     }
 
@@ -423,7 +427,7 @@ impl Vm {
         let v = match value {
             Some(v) => v,
             None => {
-                let (gen_kind, realm) = match &self.obj(f).kind {
+                let (gen_kind, realm) = match &self.obj_for_kind(f).kind {
                     ObjectKind::Function(fd) => (
                         fd.code.is_generator.then_some(fd.code.is_async),
                         fd.realm as usize,
@@ -485,7 +489,7 @@ impl Vm {
         f: ObjRef,
         key: &PropertyKey,
     ) -> Option<Value> {
-        match &self.obj(f).kind {
+        match &self.obj_for_kind(f).kind {
             ObjectKind::Function(fd) if is_sloppy_function(&fd.code) => {}
             _ => return None,
         }
@@ -504,7 +508,7 @@ impl Vm {
         let caller = fi
             .checked_sub(1)
             .and_then(|i| self.frames[i].func)
-            .filter(|&g| matches!(&self.obj(g).kind, ObjectKind::Function(fd) if !fd.code.strict));
+            .filter(|&g| matches!(&self.obj_for_kind(g).kind, ObjectKind::Function(fd) if !fd.code.strict));
         Some(caller.map_or(Value::Null, Value::Object))
     }
 
@@ -678,7 +682,7 @@ impl Vm {
 
     /// Appends to an array literal under construction.
     pub(crate) fn array_push_raw(&mut self, a: ObjRef, v: Value) {
-        let len = match self.obj(a).kind {
+        let len = match self.obj_for_kind(a).kind {
             ObjectKind::Array { length, .. } => length,
             _ => return,
         };
@@ -794,6 +798,22 @@ impl Vm {
             .map(|i| f.props.slot_raw(i).unwrap_or(RawValue::Undefined))
             .collect();
         let elems = dense.clone();
+        // A compact target with room: its words, in place.
+        if elems.is_empty()
+            && let Some((w, h)) = self.c_unforwarded(to)
+            && n as usize <= oxide_js_gc::header::capacity(h)
+        {
+            let shape = self.shapes.with_proto(shape, proto);
+            self.shapes.leave(oxide_js_gc::header::shape(h));
+            for (i, r) in words.iter().enumerate() {
+                self.c_store(w, i as u32, *r);
+            }
+            let space = self.heap.compact_mut();
+            let hd = space.word(w);
+            space.set_word(w, oxide_js_gc::header::with_shape(hd, shape));
+            return true;
+        }
+        let fh = self.fat_mut(to);
         let Vm { heap, shapes, .. } = self;
         // The source's properties with the target's prototype.
         let shape = shapes.with_proto(shape, proto);
@@ -803,7 +823,7 @@ impl Vm {
         {
             *d = elems;
         }
-        if let crate::heap::Cell::Object(t) = heap.get_mut(to.0) {
+        if let crate::heap::Cell::Object(t) = heap.get_mut(fh) {
             // The target leaves its (empty) shape.
             if let Some(s) = t.props.shape() {
                 shapes.leave(s);
@@ -863,8 +883,9 @@ impl Vm {
             if self.obj(target).props.contains(&self.shapes, &k) {
                 self.create_data_property_or_throw(target, k, v)?;
             } else {
+                let fh = self.fat_mut(target);
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(t) = heap.get_mut(target.0) {
+                if let crate::heap::Cell::Object(t) = heap.get_mut(fh) {
                     t.props.add_absent(shapes, k, attrs::WEC, Slot::Data(v));
                 }
             }
@@ -875,7 +896,7 @@ impl Vm {
     /// `[[HomeObject]].[[GetPrototypeOf]]()` for a super reference.
     pub(crate) fn super_base(&mut self, home_fn: &Value) -> JsResult<Option<ObjRef>> {
         let home = match home_fn {
-            Value::Object(f) => match &self.obj(*f).kind {
+            Value::Object(f) => match &self.obj_for_kind(*f).kind {
                 ObjectKind::Function(fd) => fd.home,
                 _ => None,
             },
@@ -909,7 +930,7 @@ impl Vm {
                     return Err(self.type_error("Class extends value is not a constructor or null"));
                 }
                 let Value::Object(ho) = h else { unreachable!() };
-                if let ObjectKind::Function(fd) = &self.obj(ho).kind
+                if let ObjectKind::Function(fd) = &self.obj_for_kind(ho).kind
                     && fd.code.is_generator
                 {
                     return Err(self.type_error("Class extends value is not a constructor or null"));
@@ -1020,7 +1041,7 @@ impl Vm {
                     self.type_error("Cannot initialize private field twice on the same object")
                 );
             }
-            if matches!(self.obj(o).kind, ObjectKind::Proxy(_)) || !self.is_extensible_raw(o) {
+            if matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_)) || !self.is_extensible_raw(o) {
                 // Private fields can be added to non-extensible objects per
                 // the current spec only if not a proxy... keep permissive.
             }
@@ -1039,7 +1060,7 @@ impl Vm {
 
     /// InitializeInstanceElements(O, constructor).
     pub(crate) fn initialize_instance_elements(&mut self, o: ObjRef, ctor: ObjRef) -> JsResult<()> {
-        let (methods, fields) = match &self.obj(ctor).kind {
+        let (methods, fields) = match &self.obj_for_kind(ctor).kind {
             ObjectKind::Function(fd) => match &fd.class {
                 Some(c) => (c.private_methods.clone(), c.fields),
                 None => return Ok(()),
@@ -1319,7 +1340,7 @@ impl Vm {
         let Value::Object(co) = c else {
             return Ok(false);
         };
-        if let ObjectKind::Bound(b) = &self.obj(*co).kind {
+        if let ObjectKind::Bound(b) = &self.obj_for_kind(*co).kind {
             let t = Value::Object(b.target);
             return self.instance_of(o, &t);
         }

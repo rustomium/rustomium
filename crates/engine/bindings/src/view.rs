@@ -1526,7 +1526,7 @@ fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
         Value::Undefined | Value::Null => Ok(None),
         Value::Object(o) => {
             let o = *o;
-            match &vm.obj(o).kind {
+            match &vm.obj_for_kind(o).kind {
                 ObjectKind::ArrayBuffer(b) => Ok(Some(b.bytes.clone().unwrap_or_default())),
                 _ => {
                     let s = string(vm, v)?;
@@ -2278,7 +2278,7 @@ fn n_lazy_global(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// Defines the global of an `N.lazyGlobal` stub (if its getter is still
 /// in place); returns the global object and the key.
 fn lazy_global_define(vm: &mut Vm, callee: ObjRef) -> Option<(ObjRef, PropertyKey)> {
-    let slots = match &vm.obj(callee).kind {
+    let slots = match &vm.obj_for_kind(callee).kind {
         oxide_js::vm::object::ObjectKind::Native(n) => n.slots.clone(),
         _ => return None,
     };

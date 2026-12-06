@@ -195,7 +195,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
 /// The bytes of an ArrayBuffer argument, from `offset`, `len` bytes.
 fn buffer_bytes(vm: &Vm, v: &Value, offset: usize, len: usize) -> Option<Vec<u8>> {
     let Value::Object(o) = v else { return None };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::ArrayBuffer(b) => {
             let bytes = b.bytes.as_ref()?;
             bytes
@@ -1398,7 +1398,7 @@ fn n_decode_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Null);
     };
     let bytes = match c.arg(0) {
-        Value::Object(o) => match &vm.obj(o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(o).kind {
             ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
             _ => return Ok(Value::Null),
         },

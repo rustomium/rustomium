@@ -23,7 +23,7 @@ pub(crate) fn init(vm: &mut Vm) {
 
 /// (shared, detached, byte length, max length) of an ArrayBuffer object.
 pub(crate) fn buf_info(vm: &Vm, o: ObjRef) -> Option<(bool, bool, usize, Option<usize>)> {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::ArrayBuffer(d) => Some((
             d.shared,
             d.bytes.is_none(),
@@ -36,17 +36,17 @@ pub(crate) fn buf_info(vm: &Vm, o: ObjRef) -> Option<(bool, bool, usize, Option<
 
 /// IsDetachedBuffer.
 pub(crate) fn is_detached(vm: &Vm, b: ObjRef) -> bool {
-    matches!(&vm.obj(b).kind, ObjectKind::ArrayBuffer(d) if d.bytes.is_none())
+    matches!(&vm.obj_for_kind(b).kind, ObjectKind::ArrayBuffer(d) if d.bytes.is_none())
 }
 
 /// IsFixedLengthArrayBuffer.
 pub(crate) fn is_fixed_length(vm: &Vm, b: ObjRef) -> bool {
-    !matches!(&vm.obj(b).kind, ObjectKind::ArrayBuffer(d) if d.max_len.is_some())
+    !matches!(&vm.obj_for_kind(b).kind, ObjectKind::ArrayBuffer(d) if d.max_len.is_some())
 }
 
 /// The bytes of a (non-detached) buffer.
 pub(crate) fn bytes(vm: &Vm, b: ObjRef) -> Option<&Vec<u8>> {
-    match &vm.obj(b).kind {
+    match &vm.obj_for_kind(b).kind {
         ObjectKind::ArrayBuffer(d) => d.bytes.as_ref(),
         _ => None,
     }
@@ -212,7 +212,7 @@ fn init_array_buffer(vm: &mut Vm) {
     vm.define_method(ctor, "isView", 1, |vm, c| {
         Ok(Value::Bool(match c.arg(0) {
             Value::Object(o) => matches!(
-                vm.obj(o).kind,
+                vm.obj_for_kind(o).kind,
                 ObjectKind::TypedArray(_) | ObjectKind::DataView(_)
             ),
             _ => false,
@@ -403,7 +403,7 @@ fn array_buffer_transfer(vm: &mut Vm, c: &CallCtx<'_>, mode: TransferMode) -> R 
     } else {
         None
     };
-    if let ObjectKind::ArrayBuffer(d) = &vm.obj(o).kind
+    if let ObjectKind::ArrayBuffer(d) = &vm.obj_for_kind(o).kind
         && !d.detach_key.is_undefined()
     {
         return Err(vm.type_error("ArrayBuffer is not detachable"));
@@ -462,7 +462,7 @@ const IMMUTABLE_KEY: &str = "oxide-js:immutable";
 
 /// IsImmutableBuffer.
 pub(crate) fn is_immutable(vm: &Vm, b: ObjRef) -> bool {
-    matches!(&vm.obj(b).kind, ObjectKind::ArrayBuffer(d) if matches!(&d.detach_key, Value::String(s) if s.eq_str(IMMUTABLE_KEY)))
+    matches!(&vm.obj_for_kind(b).kind, ObjectKind::ArrayBuffer(d) if matches!(&d.detach_key, Value::String(s) if s.eq_str(IMMUTABLE_KEY)))
 }
 
 fn set_immutable(vm: &mut Vm, b: ObjRef) {
@@ -551,7 +551,7 @@ fn shared_array_buffer_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 // ----------------------------------------------------------- DataView
 
 fn dv_info(vm: &Vm, o: ObjRef) -> Option<(ObjRef, usize, Option<usize>)> {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::DataView(d) => Some((d.buffer, d.offset, d.length)),
         _ => None,
     }

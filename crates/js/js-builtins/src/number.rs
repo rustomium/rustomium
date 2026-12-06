@@ -17,7 +17,7 @@ use crate::util::make_ctor;
 pub(crate) fn this_number(vm: &mut Vm, v: &Value) -> JsResult<f64> {
     match v {
         Value::Number(n) => Ok(*n),
-        Value::Object(o) => match vm.obj(*o).kind {
+        Value::Object(o) => match vm.obj_for_kind(*o).kind {
             ObjectKind::Number(n) => Ok(n),
             _ => Err(vm.type_error("Number.prototype method called on incompatible receiver")),
         },

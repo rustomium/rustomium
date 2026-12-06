@@ -24,6 +24,7 @@
 pub mod bigint;
 mod call;
 mod codecache;
+mod compact;
 pub mod conv;
 mod envops;
 pub mod eval;
@@ -59,6 +60,8 @@ pub use object::{
 };
 pub use props::PropertyDescriptor;
 pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
+pub use compact::ObjView;
+pub use oxide_js_gc::COMPACT_BIT;
 pub use vm::{DenseElems, ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
 
 /// Maximum string length in code units.

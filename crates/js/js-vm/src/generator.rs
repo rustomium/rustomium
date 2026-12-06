@@ -66,7 +66,7 @@ impl Vm {
     }
 
     fn gen_state(&self, o: ObjRef) -> Option<(GenState, CoroutineKind)> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Coroutine(c) => Some((c.state, c.kind)),
             _ => None,
         }
@@ -519,7 +519,7 @@ impl Vm {
 
     /// Whether `v` is a generator object of the given kind.
     pub fn is_coroutine_kind(&self, v: &Value, kind: CoroutineKind) -> bool {
-        matches!(v, Value::Object(o) if matches!(&self.obj(*o).kind, ObjectKind::Coroutine(c) if c.kind == kind))
+        matches!(v, Value::Object(o) if matches!(&self.obj_for_kind(*o).kind, ObjectKind::Coroutine(c) if c.kind == kind))
     }
 
     /// Placeholder to keep the property-key import used.

@@ -37,7 +37,7 @@ fn capability_executor(vm: &mut Vm, ctx: &crate::object::CallCtx<'_>) -> JsResul
     let Some(Value::Object(rec)) = rec else {
         return Ok(Value::Undefined);
     };
-    let (res, rej) = match &vm.obj(rec).kind {
+    let (res, rej) = match &vm.obj_for_kind(rec).kind {
         ObjectKind::Slots(_, v) => (v[0].clone(), v[1].clone()),
         _ => (Value::Undefined, Value::Undefined),
     };
@@ -65,7 +65,7 @@ impl Vm {
 
     /// Whether `v` is a promise object.
     pub fn is_promise(&self, v: &Value) -> bool {
-        matches!(v, Value::Object(o) if matches!(self.obj(*o).kind, ObjectKind::Promise(_)))
+        matches!(v, Value::Object(o) if matches!(self.obj_for_kind(*o).kind, ObjectKind::Promise(_)))
     }
 
     /// Allocates a pending promise with the given prototype.
@@ -124,7 +124,7 @@ impl Vm {
         ));
         let exec = self.new_native_closure(capability_executor, vec![Value::Object(rec)], 2);
         let promise = self.construct(c, &[Value::Object(exec)], None)?;
-        let (res, rej) = match &self.obj(rec).kind {
+        let (res, rej) = match &self.obj_for_kind(rec).kind {
             ObjectKind::Slots(_, v) => (v[0].clone(), v[1].clone()),
             _ => (Value::Undefined, Value::Undefined),
         };
@@ -179,7 +179,7 @@ impl Vm {
         };
         if !fulfill
             && self.track_rejections
-            && matches!(&self.obj(p).kind, ObjectKind::Promise(d) if !d.handled)
+            && matches!(&self.obj_for_kind(p).kind, ObjectKind::Promise(d) if !d.handled)
         {
             // HostPromiseRejectionTracker(promise, "reject").
             self.unhandled_rejections.push(Value::Object(p));
@@ -228,7 +228,7 @@ impl Vm {
             fulfill: false,
             handler: r,
         };
-        let state = match &self.obj(p).kind {
+        let state = match &self.obj_for_kind(p).kind {
             ObjectKind::Promise(d) => d.state.clone(),
             _ => return,
         };

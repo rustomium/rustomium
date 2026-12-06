@@ -248,7 +248,7 @@ fn n_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let id = id_of(vm, &c.arg(0))?;
     let data = c.arg(1);
     let message = match &data {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::ArrayBuffer(b) => {
                 SocketMessage::Binary(b.bytes.clone().unwrap_or_default())
             }

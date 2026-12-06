@@ -531,7 +531,7 @@ impl Vm {
     }
 
     fn namespace_lookup(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Option<Value>> {
-        let (m, has) = match &self.obj(o).kind {
+        let (m, has) = match &self.obj_for_kind(o).kind {
             ObjectKind::Namespace(ns) => {
                 let k = key.to_js_string();
                 (ns.module, !key.is_symbol() && ns.exports.contains(&k))

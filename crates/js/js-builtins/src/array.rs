@@ -128,7 +128,7 @@ fn num(n: f64) -> Value {
 
 /// LengthOfArrayLike as an f64.
 pub(crate) fn len_of(vm: &mut Vm, o: ObjRef) -> JsResult<f64> {
-    if let ObjectKind::Array { length, .. } = vm.obj(o).kind {
+    if let ObjectKind::Array { length, .. } = vm.obj_for_kind(o).kind {
         return Ok(f64::from(length));
     }
     let v = vm.get(o, &PropertyKey::from_static("length"), &Value::Object(o))?;
@@ -494,7 +494,7 @@ fn plain_chain(vm: &Vm, o: ObjRef) -> bool {
         if depth > 1000 {
             return false;
         }
-        match &vm.obj(c).kind {
+        match &vm.obj_for_kind(c).kind {
             ObjectKind::Ordinary
             | ObjectKind::Array { .. }
             | ObjectKind::Error(_)
@@ -1447,7 +1447,7 @@ fn splice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     // array).
     if len + item_count - dc < 4294967295.0
         && a != o
-        && matches!(vm.obj(a).kind, ObjectKind::Array { length, .. } if length == 0 || f64::from(length) == dc)
+        && matches!(vm.obj_for_kind(a).kind, ObjectKind::Array { length, .. } if length == 0 || f64::from(length) == dc)
         && vm.obj(a).extensible
         && vm.obj(a).props.dense().is_some_and(Vec::is_empty)
         && let Some(removed) = with_packed(vm, o, |d| {

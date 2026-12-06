@@ -60,7 +60,7 @@ pub(crate) fn create_array_iterator(vm: &mut Vm, o: Value, kind: u8) -> Value {
 /// The first `N` internal slots of an iterator object with tag `tag`
 /// (copied without allocating; missing ones are `undefined`).
 fn slots<const N: usize>(vm: &Vm, o: ObjRef, tag: u32) -> Option<[Value; N]> {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::Slots(t, v) if *t == tag => Some(std::array::from_fn(|i| {
             v.get(i).cloned().unwrap_or_default()
         })),
@@ -93,7 +93,7 @@ fn array_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::Number(n) => n as u8,
         _ => 1,
     };
-    let len = if matches!(vm.obj(t).kind, ObjectKind::TypedArray(_)) {
+    let len = if matches!(vm.obj_for_kind(t).kind, ObjectKind::TypedArray(_)) {
         match vm.typed_array_length(t) {
             Some(l) => l,
             None => return Err(vm.type_error("TypedArray is detached or out of bounds")),
@@ -168,7 +168,7 @@ fn string_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 fn afs_record(vm: &Vm, this: &Value) -> Option<(Value, Value)> {
     let o = this.as_object()?;
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::Slots(t, v) if *t == tags::ASYNC_FROM_SYNC => {
             Some((v[0].clone(), v[1].clone()))
         }

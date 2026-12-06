@@ -10,6 +10,7 @@ use oxide_js_gc::{Handle, Heap, PersistentRoots, RootStack, Tracer};
 
 use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_raw, trace_value};
 use crate::interp::ActiveFrame;
+use crate::compact::ObjView;
 use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
 use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
 use crate::shape::{ShapeId, Shapes, Slot, attrs};
@@ -480,6 +481,13 @@ pub struct Vm {
     pub(crate) gc_pauses: GcPauseStats,
     /// Whether minor collections are verified (see [`Vm::set_gc_verify`]).
     pub(crate) gc_verify: bool,
+    /// Whether compact objects are allocated (see [`Vm::set_compact`]).
+    pub(crate) compact_on: bool,
+    /// Counters of compact objects.
+    pub(crate) compact_counters: crate::compact::CompactCounters,
+    /// What [`Vm::obj_for_kind`] answers for a compact object: an ordinary
+    /// object (only its kind is meaningful).
+    pub(crate) kind_template: JsObject,
     /// Arbitrary host data keyed by name (e.g. the test262 `$262` agent).
     pub host_data: HashMap<&'static str, Value>,
     /// Path used as the referrer for `import()` in scripts.
@@ -587,6 +595,9 @@ impl Vm {
         if gc_stats_level() >= 2 {
             vm.set_gc_counters(true);
         }
+        if env_flag("OXJS_COMPACT") == Some(true) {
+            vm.set_compact(true);
+        }
         vm
     }
 
@@ -633,6 +644,9 @@ impl Vm {
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
             gc_verify: false,
+            compact_on: false,
+            compact_counters: Default::default(),
+            kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
             script_path: String::new(),
             builtin_script_prefix: None,
@@ -671,22 +685,35 @@ impl Vm {
     /// Whether `r` refers to a live object (not collected, not an
     /// environment).
     pub fn is_live_object(&self, r: ObjRef) -> bool {
+        if r.0.is_compact() {
+            return self.heap.contains(r.0);
+        }
         matches!(self.heap.try_get(r.0), Some(Cell::Object(_)))
     }
 
-    /// Borrows an object, or `None` if `r` is stale.
-    pub fn try_obj(&self, r: ObjRef) -> Option<&JsObject> {
+    /// Borrows an object, or `None` if `r` is stale (see [`Vm::obj`]).
+    pub fn try_obj(&self, r: ObjRef) -> Option<ObjView<'_>> {
+        if r.0.is_compact() {
+            if !self.heap.contains(r.0) {
+                return None;
+            }
+            return Some(self.obj(r));
+        }
         match self.heap.try_get(r.0) {
-            Some(Cell::Object(o)) => Some(o),
+            Some(Cell::Object(o)) => Some(ObjView::Fat(o)),
             _ => None,
         }
     }
 
     /// The host data of `o`, if it is a host object.
     pub fn host_data(&self, o: ObjRef) -> Option<&crate::object::HostData> {
-        match &self.try_obj(o)?.kind {
-            ObjectKind::Host(h) => Some(h),
-            _ => None,
+        // Compact objects are ordinary.
+        match self.heap.try_get(o.0)? {
+            Cell::Object(ob) => match &ob.kind {
+                ObjectKind::Host(h) => Some(h),
+                _ => None,
+            },
+            Cell::Env(_) => None,
         }
     }
 
@@ -726,7 +753,10 @@ impl Vm {
 
     /// Number of live heap cells.
     pub fn heap_live(&self) -> usize {
-        self.heap.stats().live
+        // Compact objects count as cells: those that survived the last
+        // collection and those allocated since.
+        let c = self.heap.compact().stats();
+        self.heap.stats().live + c.live_cells + c.allocated_since_gc
     }
 
     /// Turns the cache of compiled code (scripts, `eval` code and dynamic
@@ -837,8 +867,9 @@ impl Vm {
     /// prototype (the shape implies the prototype; `docs/design-jsir.md`
     /// §15), so every inline cache that guards on its old shape misses.
     pub fn set_proto_raw(&mut self, o: ObjRef, proto: Option<ObjRef>) {
+        let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
-        match heap.get_mut(o.0) {
+        match heap.get_mut(h) {
             Cell::Object(ob) => {
                 if ob.proto != proto {
                     ob.proto = proto;
@@ -878,17 +909,46 @@ impl Vm {
         EnvRef(h)
     }
 
-    /// Borrows an object.
-    pub fn obj(&self, r: ObjRef) -> &JsObject {
-        match self.heap.get(r.0) {
-            Cell::Object(o) => o,
+    /// Borrows an object: a slot-table object in place; a compact object
+    /// (`docs/design-nursery.md` §3.3) in place once forwarded, otherwise
+    /// as a snapshot of its words (see [`ObjView`]).
+    ///
+    /// # Panics
+    /// If `r` is stale (the object was collected): a missing root.
+    #[inline]
+    pub fn obj(&self, r: ObjRef) -> ObjView<'_> {
+        let h = match self.fat_of(r) {
+            Some(h) => h,
+            None => {
+                let hd = self.c_head(r);
+                return ObjView::Snap(self.c_snapshot(r, hd));
+            }
+        };
+        match self.heap.get(h) {
+            Cell::Object(o) => ObjView::Fat(o),
             Cell::Env(_) => unreachable!("object handle refers to an environment"),
         }
     }
 
-    /// Mutably borrows an object.
+    /// Borrows an object to read its kind (only `kind` is meaningful: a
+    /// compact object that is not forwarded is answered by an ordinary
+    /// object that is not it, without a snapshot).
+    #[inline]
+    pub fn obj_for_kind(&self, r: ObjRef) -> &JsObject {
+        match self.fat_of(r) {
+            Some(h) => match self.heap.get(h) {
+                Cell::Object(o) => o,
+                Cell::Env(_) => unreachable!("object handle refers to an environment"),
+            },
+            None => &self.kind_template,
+        }
+    }
+
+    /// Mutably borrows an object (a compact object is forwarded to a
+    /// slot-table cell first).
     pub fn obj_mut(&mut self, r: ObjRef) -> &mut JsObject {
-        match self.heap.get_mut(r.0) {
+        let h = self.fat_mut(r);
+        match self.heap.get_mut(h) {
             Cell::Object(o) => o,
             Cell::Env(_) => unreachable!("object handle refers to an environment"),
         }
@@ -900,12 +960,13 @@ impl Vm {
         r: ObjRef,
         v: &Value,
     ) -> (&mut JsObject, &mut Shapes) {
+        let h = self.fat_mut(r);
         let cell = match v {
-            Value::Object(s) => self.heap.get_mut_storing(r.0, Some(s.0)),
+            Value::Object(s) => self.heap.get_mut_storing(h, Some(s.0)),
             // Raw storage of a primitive table entry: an old cell must be
             // traced by the next minor collection (see `cell_mut_storing_raw`).
-            Value::String(_) | Value::Symbol(_) | Value::BigInt(_) => self.heap.get_mut(r.0),
-            _ => self.heap.get_mut_storing(r.0, None),
+            Value::String(_) | Value::Symbol(_) | Value::BigInt(_) => self.heap.get_mut(h),
+            _ => self.heap.get_mut_storing(h, None),
         };
         match cell {
             Cell::Object(o) => (o, &mut self.shapes),
@@ -918,7 +979,8 @@ impl Vm {
     /// write barrier.
     pub fn jit_reserve_named_slot(&mut self, r: ObjRef) {
         if self.heap.contains(r.0)
-            && let Cell::Object(o) = self.heap.get_mut_storing(r.0, None)
+            && let Some(h) = self.fat_of(r)
+            && let Cell::Object(o) = self.heap.get_mut_storing(h, None)
         {
             o.props.reserve_named_slot(&mut self.shapes);
         }
@@ -958,7 +1020,15 @@ impl Vm {
     /// `o` (through the write barrier); false if `o` has no such slot.
     #[inline]
     pub(crate) fn obj_set_slot_raw(&mut self, o: ObjRef, i: u32, r: RawValue) -> bool {
-        match self.cell_mut_storing_raw(o.0, &r) {
+        if let Some((w, h)) = self.c_unforwarded(o) {
+            if i >= self.shapes.nslots(oxide_js_gc::header::shape(h)) {
+                return false;
+            }
+            self.c_store(w, i, r);
+            return true;
+        }
+        let h = self.fat_mut(o);
+        match self.cell_mut_storing_raw(h, &r) {
             Cell::Object(ob) => ob.props.set_slot_raw(i, r),
             Cell::Env(_) => false,
         }
@@ -1120,12 +1190,23 @@ impl Vm {
         let (kind, _) = self.gc_pass(&mut hooks, Some(kind));
         if let Some(h) = hooks.as_mut() {
             let heap = &self.heap;
-            h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
+            h.after_collection(&|o: ObjRef| {
+                if o.0.is_compact() {
+                    heap.contains(o.0)
+                } else {
+                    matches!(heap.try_get(o.0), Some(Cell::Object(_)))
+                }
+            });
         }
         if kind == CollectionKind::Full {
             let heap = &self.heap;
             self.shapes.prune_protos(|bits| {
-                matches!(heap.try_get(ObjRef::from_bits(bits).0), Some(Cell::Object(_)))
+                let h = ObjRef::from_bits(bits).0;
+                if h.is_compact() {
+                    heap.contains(h)
+                } else {
+                    matches!(heap.try_get(h), Some(Cell::Object(_)))
+                }
             });
         }
         let mut ns = start.elapsed().as_nanos() as u64;
@@ -1882,10 +1963,12 @@ impl Vm {
         o: ObjRef,
         f: impl FnOnce(&mut DenseElems<'_>) -> T,
     ) -> Option<T> {
+        // Compact objects are ordinary, never Arrays.
+        let h = self.fat_of(o)?;
         let Vm { heap, shapes, .. } = self;
         // `get_mut`: the write barrier (stored values may be young objects
         // or primitive table entries).
-        let Cell::Object(ob) = heap.get_mut(o.0) else {
+        let Cell::Object(ob) = heap.get_mut(h) else {
             return None;
         };
         let ObjectKind::Array {
@@ -1957,8 +2040,9 @@ impl Vm {
         {
             self.materialize_proto(o);
         }
+        let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
-        if let Cell::Object(obj) = heap.get_mut(o.0) {
+        if let Cell::Object(obj) = heap.get_mut(h) {
             obj.props.set(shapes, key, a, Slot::Data(v));
         }
     }
@@ -1976,8 +2060,9 @@ impl Vm {
         if self.proto_pending(o) {
             self.materialize_proto(o);
         }
+        let h = self.fat_mut(o);
         let Vm { heap, shapes, .. } = self;
-        if let Cell::Object(obj) = heap.get_mut(o.0) {
+        if let Cell::Object(obj) = heap.get_mut(h) {
             obj.props.set(
                 shapes,
                 key,
@@ -2085,7 +2170,7 @@ impl Vm {
 
     /// The captured slots of the native function being called.
     pub fn native_slots(&self, callee: ObjRef) -> &[Value] {
-        match &self.obj(callee).kind {
+        match &self.obj_for_kind(callee).kind {
             ObjectKind::Native(n) => &n.slots,
             _ => &[],
         }
@@ -2422,6 +2507,9 @@ impl Drop for Vm {
         }
         if level >= 1 {
             gc_stats_emit(&format!("oxjs-shapes {}", self.shapes.stats_json()));
+            if self.compact_on || self.heap.compact().stats().allocated > 0 {
+                gc_stats_emit(&format!("oxjs-compact {}", self.compact_stats_json()));
+            }
         }
         if level >= 2
             && let Some(json) = self.gc_counters_json()

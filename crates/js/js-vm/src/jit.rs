@@ -768,7 +768,7 @@ impl Vm {
         let Value::Object(f) = get(holder, name)? else {
             return None;
         };
-        match &self.obj(f).kind {
+        match &self.obj_for_kind(f).kind {
             ObjectKind::Native(n) => Some((n.f as usize, std::mem::offset_of!(NativeData, f))),
             _ => None,
         }

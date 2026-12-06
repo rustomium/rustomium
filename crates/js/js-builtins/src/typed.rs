@@ -203,7 +203,7 @@ fn kind_of(vm: &Vm, o: ObjRef) -> TypedKind {
 }
 
 fn ta_parts(vm: &Vm, o: ObjRef) -> Option<(TypedKind, ObjRef, usize, Option<usize>)> {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::TypedArray(t) => Some((t.kind, t.buffer, t.offset, t.length)),
         _ => None,
     }

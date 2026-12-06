@@ -133,6 +133,8 @@ struct FuncState {
     max_reg: Reg,
     ics: u32,
     keyed: u32,
+    /// Allocation sites (`CreateObject`).
+    alloc: u32,
     /// Current resolver scope.
     scope: u32,
     /// Registers of non-captured bindings: (scope, binding index) → register.
@@ -175,6 +177,7 @@ impl FuncState {
             max_reg: 0,
             ics: 0,
             keyed: 0,
+            alloc: 0,
             scope,
             binding_regs: HashMap::default(),
             env_depth: 0,
@@ -526,6 +529,12 @@ impl<'a> Compiler<'a> {
         self.fs.ics - 1
     }
 
+    /// A new allocation site (`CreateObject`).
+    fn new_alloc_site(&mut self) -> u32 {
+        self.fs.alloc += 1;
+        self.fs.alloc - 1
+    }
+
     /// A new keyed-load cache site (`GetKeyed`).
     fn new_keyed_ic(&mut self) -> u32 {
         self.fs.keyed += 1;
@@ -629,6 +638,9 @@ impl<'a> Compiler<'a> {
             ics,
             keyed: (0..fs.keyed)
                 .map(|_| crate::code::KeyedCache::default())
+                .collect(),
+            alloc: (0..fs.alloc)
+                .map(|_| crate::code::AllocSite::default())
                 .collect(),
             source: self.source.clone(),
             span,

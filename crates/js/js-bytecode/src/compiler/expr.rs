@@ -812,7 +812,26 @@ impl Compiler<'_> {
 
     fn object_literal(&mut self, members: &[ObjectMember]) -> CResult<()> {
         let obj = self.alloc_reg()?;
-        self.emit(Insn::CreateObject);
+        // The named slot words the literal defines (`__proto__: v` sets
+        // the prototype; an accessor takes two words, its getter and
+        // setter, shared by a `get` and a `set` of one key).
+        let mut props: u32 = 0;
+        for m in members {
+            match m {
+                ObjectMember::Spread(_) => {
+                    props = crate::code::ALLOC_UNKNOWN;
+                    break;
+                }
+                ObjectMember::Property(p) => {
+                    props += match p.kind {
+                        PropKind::Get | PropKind::Set => 2,
+                        _ => 1,
+                    };
+                }
+            }
+        }
+        let site = self.new_alloc_site();
+        self.emit(Insn::CreateObject { site, props });
         self.emit(Insn::Star(obj));
         for m in members {
             let mark = self.reg_mark();

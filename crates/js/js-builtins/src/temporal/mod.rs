@@ -342,7 +342,7 @@ pub(super) fn i128_to_bigint(v: i128) -> Value {
 /// The slot values of a Temporal object with tag `tag`.
 pub(super) fn slots_with(vm: &Vm, v: &Value, tag: u32) -> Option<Vec<Value>> {
     let Value::Object(o) = v else { return None };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::Slots(t, vals) if *t == tag => Some(vals.to_vec()),
         _ => None,
     }
@@ -351,7 +351,7 @@ pub(super) fn slots_with(vm: &Vm, v: &Value, tag: u32) -> Option<Vec<Value>> {
 /// The Temporal tag of `v` (200..=207), if any.
 pub(super) fn temporal_tag(vm: &Vm, v: &Value) -> Option<u32> {
     let Value::Object(o) = v else { return None };
-    match &vm.obj(*o).kind {
+    match &vm.obj_for_kind(*o).kind {
         ObjectKind::Slots(t, _) if (TAG_INSTANT..=TAG_ZONED).contains(t) => Some(*t),
         _ => None,
     }

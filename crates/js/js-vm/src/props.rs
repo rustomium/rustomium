@@ -7,7 +7,7 @@ use crate::conv::same_value;
 use crate::heap::EnvKind;
 use crate::object::ObjectKind;
 use crate::shape::{Slot, attrs};
-use crate::value::{JsStr, ObjRef, PropertyKey, Value};
+use crate::value::{JsStr, ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{JsResult, Vm};
 
 /// A property descriptor ([§6.2.6](https://tc39.es/ecma262/#sec-property-descriptor-specification-type)).
@@ -116,7 +116,7 @@ impl Vm {
     /// IsConstructor.
     pub fn is_constructor(&self, v: &Value) -> bool {
         let Value::Object(o) = v else { return false };
-        match &self.obj(*o).kind {
+        match &self.obj_for_kind(*o).kind {
             ObjectKind::Function(f) => f.code.is_constructor,
             ObjectKind::Native(n) => n.is_constructor,
             ObjectKind::Bound(b) => self.is_constructor(&Value::Object(b.target)),
@@ -126,13 +126,16 @@ impl Vm {
     }
 
     fn is_proxy(&self, o: ObjRef) -> bool {
-        matches!(self.obj(o).kind, ObjectKind::Proxy(_))
+        matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_))
     }
 
     // ------------------------------------------------- [[GetPrototypeOf]]
 
     /// `[[GetPrototypeOf]]`.
     pub fn get_prototype_of(&mut self, o: ObjRef) -> JsResult<Option<ObjRef>> {
+        if let Some((w, _)) = self.c_unforwarded(o) {
+            return Ok(self.c_proto(w));
+        }
         if self.is_proxy(o) {
             return self.proxy_get_prototype_of(o);
         }
@@ -188,7 +191,7 @@ impl Vm {
 
     /// `[[PreventExtensions]]`.
     pub fn prevent_extensions(&mut self, o: ObjRef) -> JsResult<bool> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_prevent_extensions(o),
             ObjectKind::TypedArray(_) if !self.typed_array_is_fixed_length(o) => return Ok(false),
             ObjectKind::Host(h) if h.class.exotic.is_some_and(|e| e.prevent_extensions_fails) => {
@@ -231,7 +234,7 @@ impl Vm {
             _ => return None,
         }
         if let (ObjectKind::Ordinary, PropertyKey::String(s)) = (&ob.kind, key)
-            && let Some(b) = self.keyed_has_own(ob, s)
+            && let Some(b) = self.keyed_has_own(&ob, s)
         {
             return Some(b);
         }
@@ -246,7 +249,7 @@ impl Vm {
         if self.proto_pending_key(o, key) {
             self.materialize_proto(o);
         }
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_get_own_property(o, key),
             ObjectKind::TypedArray(_) => {
                 if let Some(idx) = key.canonical_numeric_index() {
@@ -290,7 +293,7 @@ impl Vm {
             Some(PropertyDescriptor {
                 get: Some(Value::Object(g)),
                 ..
-            }) => match &self.obj(*g).kind {
+            }) => match &self.obj_for_kind(*g).kind {
                 ObjectKind::Native(n) if n.special == crate::object::NativeSpecial::LazyProperty => {
                     Some(*g)
                 }
@@ -314,6 +317,14 @@ impl Vm {
 
     /// OrdinaryGetOwnProperty (with Array `length` and String exotic indices).
     pub fn ordinary_get_own(&self, o: ObjRef, key: &PropertyKey) -> Option<PropertyDescriptor> {
+        if let Some((w, h)) = self.c_unforwarded(o) {
+            if matches!(key, PropertyKey::Index(_)) {
+                return None;
+            }
+            let (i, a) = self.shapes.own_slot(oxide_js_gc::header::shape(h), key)?;
+            let r = self.c_slot(w, h, i).unwrap_or(RawValue::Undefined);
+            return Some(PropertyDescriptor::data(self.shapes.prims.val(&r), a));
+        }
         let obj = self.obj(o);
         match (&obj.kind, key) {
             (
@@ -352,7 +363,7 @@ impl Vm {
         key: PropertyKey,
         desc: PropertyDescriptor,
     ) -> JsResult<bool> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_define_own_property(o, key, desc),
             ObjectKind::Array { .. } => return self.array_define_own_property(o, key, desc),
             ObjectKind::TypedArray(_) => {
@@ -408,8 +419,9 @@ impl Vm {
                 }
                 let a = desc.attr_bits();
                 let slot = desc.to_slot();
+                let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {
                     obj.props.set(shapes, key, a, slot);
                 }
                 true
@@ -451,8 +463,9 @@ impl Vm {
                 }
                 let a = new.attr_bits();
                 let slot = new.to_slot();
+                let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {
                     obj.props.set(shapes, key, a, slot);
                 }
                 true
@@ -480,7 +493,7 @@ impl Vm {
             return Ok(self.array_set_length_attrs(o, &desc, Some(new_len)));
         }
         if let PropertyKey::Index(i) = key {
-            let (len, len_writable) = match &self.obj(o).kind {
+            let (len, len_writable) = match &self.obj_for_kind(o).kind {
                 ObjectKind::Array {
                     length,
                     length_writable,
@@ -509,7 +522,7 @@ impl Vm {
         desc: &PropertyDescriptor,
         new_len: Option<u32>,
     ) -> bool {
-        let (old_len, writable) = match &self.obj(o).kind {
+        let (old_len, writable) = match &self.obj_for_kind(o).kind {
             ObjectKind::Array {
                 length,
                 length_writable,
@@ -550,7 +563,7 @@ impl Vm {
     pub fn has_property(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<bool> {
         let mut cur = o;
         loop {
-            match &self.obj(cur).kind {
+            match &self.obj_for_kind(cur).kind {
                 ObjectKind::Proxy(_) => return self.proxy_has(cur, key),
                 ObjectKind::TypedArray(_) => {
                     if let Some(idx) = key.canonical_numeric_index() {
@@ -594,7 +607,24 @@ impl Vm {
             if steps > 100_000 {
                 return Err(self.range_error("prototype chain too long"));
             }
-            match &self.obj(cur).kind {
+            // A compact object: its own data properties in its words (no
+            // elements, accessors or lazy properties of its own).
+            if let Some((w, h)) = self.c_unforwarded(cur) {
+                if !matches!(key, PropertyKey::Index(_))
+                    && let Some((i, _)) = self.shapes.own_slot(oxide_js_gc::header::shape(h), key)
+                {
+                    let r = self.c_slot(w, h, i).unwrap_or(RawValue::Undefined);
+                    return Ok(self.shapes.prims.val(&r));
+                }
+                match self.c_proto(w) {
+                    Some(p) => {
+                        cur = p;
+                        continue;
+                    }
+                    None => return Ok(Value::Undefined),
+                }
+            }
+            match &self.obj_for_kind(cur).kind {
                 ObjectKind::Proxy(_) => return self.proxy_get(cur, key, receiver),
                 ObjectKind::TypedArray(_) => {
                     if let Some(idx) = key.canonical_numeric_index() {
@@ -722,6 +752,13 @@ impl Vm {
         // Fast path: own writable data property on an ordinary-ish receiver.
         if let Value::Object(r) = receiver
             && *r == o
+            && let Some((w, h)) = self.c_unforwarded(o)
+            && let Some(done) = self.c_set(w, h, &key, &v)
+        {
+            return Ok(done);
+        }
+        if let Value::Object(r) = receiver
+            && *r == o
         {
             let obj = self.obj(o);
             let plain = matches!(
@@ -737,8 +774,9 @@ impl Vm {
                 // place.
                 let addable = matches!(obj.kind, ObjectKind::Ordinary) && obj.extensible;
                 let proto = obj.proto;
+                let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
-                let written = match heap.get_mut(o.0) {
+                let written = match heap.get_mut(fh) {
                     crate::heap::Cell::Object(obj) => obj.props.write_own_data(shapes, &key, &v),
                     _ => Some(false),
                 };
@@ -750,8 +788,9 @@ impl Vm {
                     // then defines it on the receiver with default
                     // attributes, as below, without the descriptors).
                     None if addable && self.chain_allows_add(proto, &key) => {
+                        let fh = self.fat_mut(o);
                         let Vm { heap, shapes, .. } = self;
-                        if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                        if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {
                             obj.props.add_absent(shapes, key, attrs::WEC, Slot::Data(v));
                         }
                         return Ok(true);
@@ -762,7 +801,7 @@ impl Vm {
         }
         let mut cur = o;
         loop {
-            match &self.obj(cur).kind {
+            match &self.obj_for_kind(cur).kind {
                 ObjectKind::Proxy(_) => return self.proxy_set(cur, key, v, receiver),
                 ObjectKind::TypedArray(_) => {
                     if let Some(idx) = key.canonical_numeric_index() {
@@ -968,7 +1007,7 @@ impl Vm {
 
     /// `[[Delete]]`.
     pub fn delete(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<bool> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_delete(o, key),
             ObjectKind::TypedArray(_) => {
                 if let Some(idx) = key.canonical_numeric_index() {
@@ -1009,14 +1048,15 @@ impl Vm {
         match self.ordinary_get_own(o, key) {
             None => true,
             Some(d) if d.configurable == Some(true) => {
-                if let ObjectKind::String(s) = &self.obj(o).kind
+                if let ObjectKind::String(s) = &self.obj_for_kind(o).kind
                     && let PropertyKey::Index(i) = key
                     && (*i as usize) < s.len()
                 {
                     return false;
                 }
+                let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {
                     obj.props.remove(shapes, key);
                 }
                 true
@@ -1032,7 +1072,7 @@ impl Vm {
         if self.proto_pending(o) {
             self.materialize_proto(o);
         }
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_own_keys(o),
             ObjectKind::TypedArray(_) => {
                 let len = self.typed_array_length(o).unwrap_or(0);
@@ -1090,7 +1130,8 @@ impl Vm {
         if self.proto_pending(o) {
             self.materialize_proto(o);
         }
-        match self.heap.get_mut(o.0) {
+        let fh = self.fat_mut(o);
+        match self.heap.get_mut(fh) {
             crate::heap::Cell::Object(ob) => ob.props.make_enumerable(&mut self.shapes, pick),
             crate::heap::Cell::Env(_) => false,
         }
@@ -1203,7 +1244,7 @@ impl Vm {
         let PropertyKey::Index(i) = key else {
             return None;
         };
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::Arguments(Some(a)) => a.slot(*i).map(|slot| (a.env, slot)),
             _ => None,
         }
@@ -1270,8 +1311,9 @@ impl Vm {
         match desc {
             Some(d) if d.is_data() && d.writable == Some(true) => {
                 self.arguments_write(o, &key, v.clone());
+                let fh = self.fat_mut(o);
                 let Vm { heap, shapes, .. } = self;
-                if let crate::heap::Cell::Object(obj) = heap.get_mut(o.0) {
+                if let crate::heap::Cell::Object(obj) = heap.get_mut(fh) {
                     obj.props.set_value(shapes, &key, v);
                 }
                 Ok(true)

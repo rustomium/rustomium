@@ -886,7 +886,7 @@ fn temporal_formattable(
 ) -> JsResult<Formattable> {
     use crate::temporal as t;
     let slots = match v {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::Slots(_, s) => s.to_vec(),
             _ => Vec::new(),
         },

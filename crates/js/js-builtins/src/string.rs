@@ -15,7 +15,7 @@ use crate::util::{make_ctor, require_coercible};
 pub(crate) fn this_string(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
     match v {
         Value::String(s) => Ok(s.clone()),
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::String(s) => Ok(s.clone()),
             _ => Err(vm.type_error("not a String")),
         },

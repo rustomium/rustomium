@@ -139,6 +139,57 @@ fn gc_stress() {
     assert_eq!(rt.take_printed(), ["50 x49 1 1"]);
 }
 
+/// Compact objects (`docs/design-nursery.md` stage 4a): literals and
+/// receivers in the compact space, read and written in place, forwarded to
+/// slot-table cells by everything else, under collections at every
+/// safepoint (stress, no reuse) and with verification; the results match
+/// a VM without compact objects.
+#[test]
+fn compact_objects() {
+    let src = "function P(x, y) { this.x = x; this.y = y; }
+         P.prototype.sum = function () { return this.x + this.y; };
+         var s = 0, keep = [], protos = { m: 3 };
+         var O = function () {}; O.prototype = { k: 7, get g() { return this.k * 2; } };
+         for (var i = 0; i < 300; i++) {
+           var p = new P(i, 2 * i);
+           var o = { a: i, b: 's' + (i % 7), c: p };
+           o.d = o.a + 1;
+           s += p.sum() + o.c.x + o.d + new O().g;
+           if (i % 10 == 0) keep.push(o);
+           if (i % 37 == 0) { o.e = 1; o.f = 2; delete o.e; }
+           if (i % 41 == 0) { o[0] = 5; Object.freeze(p); p.x = -1; }
+           if (i % 43 == 0) Object.defineProperty(o, 'h', { get: function () { return 1; } });
+           if (i % 47 == 0) Object.setPrototypeOf(o, protos);
+           var big = {}; for (var j = 0; j < 20; j++) big['k' + j] = j;
+           s += big.k19 + Object.keys(big).length;
+           var sp = { ...o, z: 1 }; s += sp.a;
+         }
+         var t = '';
+         for (var k of keep) t += k.a + ',' + k.c.y + ',' + Object.keys(k).join('') + ',' + JSON.stringify(k).length + ',' + (k.m || 0) + ';';
+         var wm = new WeakMap(); var key = { z: 1 }; wm.set(key, { v: 2 });
+         var wr = new WeakRef(keep[1]);
+         print(s, t.length, t.slice(0, 80), wm.get(key).v, wr.deref().a, keep[2] instanceof Object, String({}), 'x' in keep[3]);";
+    let run = |compact: bool, stress: bool, verify: bool| {
+        let mut rt = Runtime::new();
+        rt.vm_mut().set_compact(compact);
+        rt.set_gc_stress(stress);
+        rt.vm_mut().set_gc_verify(verify);
+        rt.vm_mut().set_gc_nursery(Some(500));
+        rt.eval_script(src, "t.js").unwrap();
+        let (s, forwarded) = rt.vm().compact_stats();
+        if compact {
+            assert!(s.allocated > 1000 && forwarded > 10, "{s:?} {forwarded}");
+        } else {
+            assert_eq!(s.allocated, 0);
+        }
+        rt.take_printed()
+    };
+    let expected = run(false, false, false);
+    assert_eq!(run(true, false, false), expected);
+    assert_eq!(run(true, true, false), expected);
+    assert_eq!(run(true, false, true), expected);
+}
+
 /// Strings, symbols and BigInts in registers, arguments, `this` and
 /// suspended frames while collections run at every safepoint: the VM's
 /// raw storage refers to them through its primitive table, which every

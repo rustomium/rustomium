@@ -230,7 +230,7 @@ fn iterator_from(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 fn wrap_record(vm: &mut Vm, this: &Value) -> JsResult<(Value, Value)> {
     if let Value::Object(o) = this
-        && let ObjectKind::Slots(WRAP, s) = &vm.obj(*o).kind
+        && let ObjectKind::Slots(WRAP, s) = &vm.obj_for_kind(*o).kind
         && s.len() == 2
     {
         return Ok((s[0].clone(), s[1].clone()));
@@ -494,7 +494,7 @@ fn proto_dispose(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 // --------------------------------------------- %IteratorHelperPrototype%
 
 fn slot(vm: &Vm, o: ObjRef, i: usize) -> Value {
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::Slots(_, s) => s.get(i).cloned().unwrap_or_default(),
         _ => Value::Undefined,
     }
@@ -526,7 +526,7 @@ fn set_state(vm: &mut Vm, o: ObjRef, st: u8) {
 /// GeneratorValidate with brand "Iterator Helper".
 fn this_helper(vm: &mut Vm, this: &Value) -> JsResult<ObjRef> {
     if let Value::Object(o) = this
-        && let ObjectKind::Slots(HELPER, s) = &vm.obj(*o).kind
+        && let ObjectKind::Slots(HELPER, s) = &vm.obj_for_kind(*o).kind
         && s.len() >= S_PAIRS
     {
         return Ok(*o);
@@ -656,7 +656,7 @@ fn run_helper(vm: &mut Vm, o: ObjRef) -> JsResult<Option<Value>> {
             if inner.is_undefined() {
                 let idx = num_slot(vm, o, S_C) as usize;
                 let base = S_PAIRS + 2 * idx;
-                let len = match &vm.obj(o).kind {
+                let len = match &vm.obj_for_kind(o).kind {
                     ObjectKind::Slots(_, s) => s.len(),
                     _ => 0,
                 };

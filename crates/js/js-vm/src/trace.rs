@@ -57,7 +57,7 @@ impl crate::Vm {
         let crate::Value::Object(o) = f else {
             return None;
         };
-        match &self.obj(*o).kind {
+        match &self.obj_for_kind(*o).kind {
             crate::object::ObjectKind::Function(fd) => {
                 let name = self.function_debug_name(*o, &fd.code).to_rust_string();
                 let path = fd.script_or_module.map_or_else(

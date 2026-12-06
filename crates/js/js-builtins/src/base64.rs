@@ -34,7 +34,7 @@ enum LastChunk {
 /// ValidateUint8Array: (object, buffer, byte offset).
 fn validate_u8(vm: &mut Vm, v: &Value, method: &str) -> JsResult<(ObjRef, ObjRef, usize)> {
     if let Value::Object(o) = v
-        && let ObjectKind::TypedArray(t) = &vm.obj(*o).kind
+        && let ObjectKind::TypedArray(t) = &vm.obj_for_kind(*o).kind
         && t.kind == TypedKind::Uint8
     {
         return Ok((*o, t.buffer, t.offset));
@@ -241,7 +241,7 @@ fn new_u8(vm: &mut Vm, data: &[u8]) -> R {
         None,
     )?;
     if let Value::Object(o) = r
-        && let ObjectKind::TypedArray(t) = &vm.obj(o).kind
+        && let ObjectKind::TypedArray(t) = &vm.obj_for_kind(o).kind
     {
         let (b, off) = (t.buffer, t.offset);
         if let Some(d) = bytes_mut(vm, b)

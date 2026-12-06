@@ -1591,11 +1591,21 @@ unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, s
             .add(o.l.heap_flags)
             .cast::<*const u8>()
             .read();
+        // A compact object (index bit 31, no flag byte here): the VM
+        // runs its barrier.
+        if r.is_compact() {
+            with_vm_light(ctx, |vm| {
+                vm.jit_write_barrier(r);
+                0
+            });
+            return;
+        }
         let f = flags.add(r.to_bits() as u32 as usize).read();
         if f & o.l.barrier_mask != o.l.barrier_value {
             return;
         }
         let needed = match stored.as_object() {
+            Some(v) if v.is_compact() => true,
             Some(v) => flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0,
             None => stored.prim().is_some(),
         };
@@ -1933,9 +1943,16 @@ extern "C" fn h_get_named_fast(
     unsafe {
         let raw = Raw::new(ctx, &*layout);
         let Some(ob) = raw.value_object(obj) else {
+            let recv = *obj;
+            // A compact object (design-nursery.md stage 4a): not read in
+            // place yet; the VM answers from the site without a lookup.
+            if recv.as_object().is_some_and(|o| o.is_compact()) {
+                let site = self::site(site);
+                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 0)));
+                return u32::from(hit == 1);
+            }
             // A primitive receiver: the VM's site check, without a lookup
             // and without a JavaScript call.
-            let recv = *obj;
             let site = self::site(site);
             let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_prim_hit(site, recv)));
             return u32::from(hit == 1);
@@ -2010,6 +2027,13 @@ extern "C" fn h_set_named_fast(
         write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
         let Some(ob) = raw.value_object(obj) else {
+            // A compact object: the VM's site check (stage 4a).
+            let recv = *obj;
+            if recv.as_object().is_some_and(|o| o.is_compact()) {
+                let site = self::site(site);
+                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 1)));
+                return u32::from(hit == 1);
+            }
             return 0;
         };
         let w = &(*site).0;
@@ -2055,6 +2079,13 @@ extern "C" fn h_define_named_fast(
         write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
         let Some(ob) = raw.value_object(obj) else {
+            // A compact object: the VM's site check (stage 4a).
+            let recv = *obj;
+            if recv.as_object().is_some_and(|o| o.is_compact()) {
+                let site = self::site(site);
+                let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_compact_named(site, recv, 2)));
+                return u32::from(hit == 1);
+            }
             return 0;
         };
         let w = &(*site).0;

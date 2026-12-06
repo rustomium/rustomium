@@ -60,7 +60,7 @@ pub fn f16_bits_to_f64(h: u16) -> f64 {
 
 impl Vm {
     fn ta_info(&self, o: ObjRef) -> Option<(TypedKind, ObjRef, usize, Option<usize>)> {
-        match &self.obj(o).kind {
+        match &self.obj_for_kind(o).kind {
             ObjectKind::TypedArray(t) => Some((t.kind, t.buffer, t.offset, t.length)),
             _ => None,
         }
@@ -68,7 +68,7 @@ impl Vm {
 
     /// Byte length of an ArrayBuffer (`None` if detached).
     pub fn buffer_len(&self, b: ObjRef) -> Option<usize> {
-        match &self.obj(b).kind {
+        match &self.obj_for_kind(b).kind {
             ObjectKind::ArrayBuffer(d) => d.bytes.as_ref().map(Vec::len),
             _ => None,
         }
@@ -88,7 +88,7 @@ impl Vm {
         match self.ta_info(o) {
             Some((_, buf, _, length)) => {
                 length.is_some()
-                    && !matches!(&self.obj(buf).kind, ObjectKind::ArrayBuffer(d) if d.max_len.is_some() && !d.shared)
+                    && !matches!(&self.obj_for_kind(buf).kind, ObjectKind::ArrayBuffer(d) if d.max_len.is_some() && !d.shared)
             }
             None => true,
         }
@@ -105,7 +105,7 @@ impl Vm {
     /// Reads element `i` (raw).
     pub fn typed_array_read(&self, o: ObjRef, i: usize) -> Option<Value> {
         let (kind, buf, offset, _) = self.ta_info(o)?;
-        let ObjectKind::ArrayBuffer(d) = &self.obj(buf).kind else {
+        let ObjectKind::ArrayBuffer(d) = &self.obj_for_kind(buf).kind else {
             return None;
         };
         let bytes = d.bytes.as_ref()?;
@@ -160,7 +160,7 @@ impl Vm {
     /// applicable.
     #[inline]
     pub(crate) fn typed_set_fast(&mut self, o: ObjRef, i: usize, n: f64) -> bool {
-        let (kind, buf, offset, length) = match &self.obj(o).kind {
+        let (kind, buf, offset, length) = match &self.obj_for_kind(o).kind {
             ObjectKind::TypedArray(t) if !t.kind.is_bigint() => {
                 (t.kind, t.buffer, t.offset, t.length)
             }

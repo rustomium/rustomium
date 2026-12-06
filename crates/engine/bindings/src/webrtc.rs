@@ -1033,7 +1033,7 @@ fn n_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let channel = vm.to_number(&c.arg(1))? as u32;
     let data = c.arg(2);
     let (binary, bytes) = match &data {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::ArrayBuffer(b) => (true, b.bytes.clone().unwrap_or_default()),
             _ => (false, arg_string(vm, &data)?.into_bytes()),
         },

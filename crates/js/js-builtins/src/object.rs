@@ -555,7 +555,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> 
     let builtin = if is_array {
         "Array"
     } else {
-        match &vm.obj(o).kind {
+        match &vm.obj_for_kind(o).kind {
             ObjectKind::Arguments(_) => "Arguments",
             ObjectKind::Error(_) => "Error",
             ObjectKind::Boolean(_) => "Boolean",
@@ -585,7 +585,7 @@ pub(crate) fn is_array(vm: &mut Vm, v: &Value) -> JsResult<bool> {
         return Ok(false);
     };
     loop {
-        match &vm.obj(o).kind {
+        match &vm.obj_for_kind(o).kind {
             ObjectKind::Array { .. } => return Ok(true),
             ObjectKind::Proxy(p) => match p.target {
                 Some(t) => o = t,

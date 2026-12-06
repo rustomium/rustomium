@@ -100,7 +100,7 @@ fn bytes(vm: &Vm, c: &CallCtx<'_>, at: usize) -> Option<Vec<u8>> {
     };
     let off = num(c, at + 1).max(0.0) as usize;
     let len = num(c, at + 2).max(0.0) as usize;
-    match &vm.obj(o).kind {
+    match &vm.obj_for_kind(o).kind {
         ObjectKind::ArrayBuffer(b) => b
             .bytes
             .as_ref()?

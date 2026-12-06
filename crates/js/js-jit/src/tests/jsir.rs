@@ -500,6 +500,8 @@ fn own_data_field_operations_accept_shapes_of_the_same_layout() {
     // method or a lazy `prototype` property do deopt): no deopt at all.
     let runs = "function f(bs) { var s = 0; for (var i = 0; i < bs.length; i++) { var b = bs[i]; b.y = b.y + 1; s += b.x * b.y; } return s; }          function run(k) { function B(x) { this.x = x; this.y = 2; }            var bs = new Array(10); for (var i = 0; i < 10; i++) bs[i] = new B(i + k); return f(bs); }          var out = []; for (var r = 0; r < 40; r++) out.push(run(r)); out.join()";
     let (mut vm, jit) = vm(3, 20);
+    // Compact receivers are not taken by field operations yet.
+    vm.set_compact(false);
     let before = jit.opt_stats().1;
     let warm = eval(&mut vm, runs);
     let deopts = jit.opt_stats().1 - before;

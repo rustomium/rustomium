@@ -132,6 +132,10 @@ pub(crate) fn trace_frame(f: &Frame, t: &mut Tracer) {
 }
 
 impl Trace for Cell {
+    fn trace_compact(words: &[u64], t: &mut Tracer) {
+        crate::compact::trace_compact_words(words, t);
+    }
+
     fn rescan_always(&self) -> bool {
         match self {
             Cell::Object(o) => match &o.kind {

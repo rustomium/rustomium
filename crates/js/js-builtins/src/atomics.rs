@@ -63,7 +63,7 @@ fn validate_integer_ta_mode(
     write: bool,
 ) -> JsResult<(ObjRef, TypedKind, ObjRef, usize, usize)> {
     let parts = match v {
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::TypedArray(t) => Some((*o, t.kind, t.buffer, t.offset)),
             _ => None,
         },
@@ -288,7 +288,7 @@ fn notify(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let mut woken = Vec::new();
     for e in entries {
         let matches = match &e {
-            Value::Object(w) => match &vm.obj(*w).kind {
+            Value::Object(w) => match &vm.obj_for_kind(*w).kind {
                 ObjectKind::Slots(WAITER, s) => {
                     matches!(s.first(), Some(Value::Object(wb)) if *wb == b)
                         && matches!(s.get(1), Some(Value::Number(n)) if *n == at as f64)
@@ -309,7 +309,7 @@ fn notify(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     vm.host_data.insert(WAITERS_KEY, Value::Object(new_list));
     for w in woken {
         let res = match &w {
-            Value::Object(o) => match &vm.obj(*o).kind {
+            Value::Object(o) => match &vm.obj_for_kind(*o).kind {
                 ObjectKind::Slots(WAITER, s) => s.get(2).cloned().unwrap_or_default(),
                 _ => Value::Undefined,
             },

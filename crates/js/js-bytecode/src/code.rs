@@ -234,7 +234,14 @@ pub enum Insn {
         key: Reg,
         prefix: u8,
     },
-    CreateObject,
+    /// A new ordinary object for an object literal (or a rest pattern):
+    /// `site` is its allocation site ([`CodeBlock::alloc`]), `props` the
+    /// named slot words the literal defines when known (a data property
+    /// one, an accessor two), [`ALLOC_UNKNOWN`] with a spread.
+    CreateObject {
+        site: u32,
+        props: u32,
+    },
     CreateArray,
     /// Appends acc to the array in `arr`.
     ArrayPush(Reg),
@@ -770,6 +777,8 @@ pub struct JitInfo {
     pub state: Cell<u64>,
     /// What the interpreter saw at each instruction (see [`JitInfo::note`]).
     feedback: std::cell::OnceCell<Box<[Cell<u8>]>>,
+    /// The receivers `new` created for this function (see [`AllocSite`]).
+    pub receivers: AllocSite,
 }
 
 impl JitInfo {
@@ -792,6 +801,9 @@ impl JitInfo {
     /// baseline translation leaves the inline element paths out of sites
     /// that never had one).
     pub const SEEN_ELEMENT: u8 = 32;
+    /// Feedback bit: this property access had a compact object as its
+    /// receiver (`docs/design-nursery.md` stage 4a).
+    pub const SEEN_COMPACT: u8 = 64;
 
     /// Starts recording feedback for a code block of `len` instructions
     /// (the VM does this once the code is warm): from then on, an
@@ -815,6 +827,54 @@ impl JitInfo {
         self.feedback
             .get()
             .map(|f| f.iter().map(Cell::get).collect())
+    }
+}
+
+/// [`Insn::CreateObject`]'s `props` when the literal's size is unknown.
+pub const ALLOC_UNKNOWN: u32 = u32::MAX;
+
+/// Allocation-site feedback (`docs/design-nursery.md` §4.3): what the VM
+/// saw of the objects allocated at a `CreateObject` instruction or as the
+/// receivers of a constructor. The allocator sizes compact objects from it
+/// and the optimizing tier may read the final shape. All fields start at
+/// 0; only the VM writes them.
+#[derive(Debug, Default)]
+pub struct AllocSite {
+    /// Objects allocated here.
+    pub count: Cell<u32>,
+    /// Objects whose final state was seen (receivers: when the construct
+    /// frame returned).
+    pub observed: Cell<u32>,
+    /// The most named slot words a final state had (saturating).
+    pub slots: Cell<u8>,
+    /// The shape of the last final state (0: none seen, or dictionary
+    /// mode).
+    pub shape: Cell<u32>,
+    /// Whether final states had different shapes.
+    pub poly: Cell<bool>,
+    /// Compact objects of the site that outgrew their capacity and were
+    /// moved to slot-table cells (receivers only: a literal's objects do
+    /// not know their site).
+    pub overflows: Cell<u32>,
+}
+
+impl AllocSite {
+    /// Records a final state with `slots` named slot words and shape
+    /// `shape` (0: dictionary mode).
+    #[inline]
+    pub fn observe(&self, slots: u32, shape: u32) {
+        self.observed.set(self.observed.get().saturating_add(1));
+        let s = u8::try_from(slots).unwrap_or(u8::MAX);
+        if s > self.slots.get() {
+            self.slots.set(s);
+        }
+        let old = self.shape.get();
+        if old != shape {
+            if old != 0 {
+                self.poly.set(true);
+            }
+            self.shape.set(shape);
+        }
     }
 }
 
@@ -846,6 +906,8 @@ pub struct CodeBlock {
     pub ics: Box<[InlineCache]>,
     /// Keyed-load cache sites, one per `GetKeyed` (see [`KeyedCache`]).
     pub keyed: Box<[KeyedCache]>,
+    /// Allocation sites, one per `CreateObject` (see [`AllocSite`]).
+    pub alloc: Box<[AllocSite]>,
     /// Source text of the whole program this code came from.
     pub source: Rc<str>,
     /// Byte range of this function in `source` (for `toString`).

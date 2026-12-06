@@ -57,7 +57,7 @@ pub(crate) fn init(vm: &mut Vm) {
 fn this_bigint(vm: &mut Vm, v: &Value) -> JsResult<Rc<BigInt>> {
     match v {
         Value::BigInt(b) => Ok(b.clone()),
-        Value::Object(o) => match &vm.obj(*o).kind {
+        Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::BigInt(b) => Ok(b.clone()),
             _ => Err(vm.type_error("BigInt.prototype method called on incompatible receiver")),
         },

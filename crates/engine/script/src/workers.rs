@@ -300,7 +300,7 @@ fn run_module(vm: &mut Vm, source: &str, url: &str) -> Result<(), Throw> {
                 events::report_exception(vm, t)?;
             }
             if let Value::Object(p) = promise
-                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj(p).kind
+                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj_for_kind(p).kind
                 && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
             {
                 events::report_exception(vm, Throw::Value(e))?;
