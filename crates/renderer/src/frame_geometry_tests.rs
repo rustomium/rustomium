@@ -644,4 +644,22 @@ fn computed_values_of_frame_elements_follow_the_frame() {
     let f = p.id("f");
     p.dom.set_attribute(f, "style", "width: 100px");
     assert_eq!(value(&mut p, b, "width", true).as_deref(), Some("50px"));
+    // Unrendered elements of the frame: styled by the frame's engine.
+    let hidden = p.dom.create_html_element(doc, "p");
+    p.dom
+        .set_attribute(hidden, "style", "display: none; color: rgb(1, 2, 3)");
+    let inner = p.dom.create_html_element(doc, "i");
+    p.dom.append_child(hidden, inner).expect("append");
+    p.dom.append_child(body, hidden).expect("append");
+    assert_eq!(
+        value(&mut p, inner, "color", false).as_deref(),
+        Some("rgb(1, 2, 3)")
+    );
+    p.dom
+        .set_attribute(hidden, "style", "display: none; color: rgb(4, 5, 6)");
+    assert_eq!(
+        value(&mut p, inner, "color", false).as_deref(),
+        Some("rgb(4, 5, 6)")
+    );
+    assert_eq!(p.engine.hidden_resolves, 0, "not the page's engine");
 }

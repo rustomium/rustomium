@@ -1743,10 +1743,11 @@ pub struct ResolveOptions<'a> {
     /// nor filled), so that a wrong memo entry cannot hand the check the
     /// very allocation it checks. New shortcuts must be off here too.
     pub reference: bool,
-    /// Also style the `display: none` subtrees that contain this element
-    /// (unrendered elements have no styles otherwise), for
-    /// `getComputedStyle()` on an element inside one.
-    pub style_hidden: Option<NodeId>,
+    /// Also style the `display: none` subtrees (unrendered elements have
+    /// no styles otherwise), for `getComputedStyle()` on elements inside
+    /// them: all of them at once, so that a script reading every element
+    /// of the document costs one such resolve, not one per element.
+    pub style_hidden: bool,
 }
 
 impl Default for ResolveOptions<'_> {
@@ -1759,7 +1760,7 @@ impl Default for ResolveOptions<'_> {
             previous: None,
             no_style_sharing: false,
             reference: false,
-            style_hidden: None,
+            style_hidden: false,
         }
     }
 }
@@ -4954,7 +4955,7 @@ impl Stylist {
             inline_patch: inline_patch_enabled(),
             share_parent: None,
             known_revalidation: None,
-            style_hidden: None,
+            style_hidden: false,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -5909,7 +5910,7 @@ struct Resolver<'a, 'd> {
     /// What the last [`Resolver::style_element`] matched.
     last_matched: Option<Arc<MatchedBlocks>>,
     /// See [`ResolveOptions::style_hidden`].
-    style_hidden: Option<NodeId>,
+    style_hidden: bool,
     /// Whether the blocks elements matched before can be reused (the
     /// previous styles were resolved with the same rule maps, without
     /// shadow trees).
@@ -6091,7 +6092,7 @@ impl<'a> Resolver<'a, '_> {
             // styled: SVG elements can be rendered through `<use>`, or used
             // as paint servers, clip paths and masks (hidden icon sprites).
             if styles.primary.display == Display::None
-                && !style_hidden.is_some_and(|t| dom.is_inclusive_ancestor(element, t))
+                && !style_hidden
                 && !dom
                     .descendants(element)
                     .any(|d| dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg)))

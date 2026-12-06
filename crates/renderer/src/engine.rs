@@ -285,6 +285,8 @@ pub(crate) struct Engine {
     /// Content-box sizes of the size containers in the last layout (for
     /// `@container` queries).
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// Bumped when `container_sizes` changes.
+    container_generation: u64,
     /// Layouts of unchanged subtrees kept for the next layout (incremental
     /// relayout, see [`rustomium_layout::layout_incremental`]).
     layout_cache: RefCell<rustomium_layout::LayoutCache>,
@@ -300,8 +302,11 @@ pub(crate) struct Engine {
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
     computed_cache: ComputedCache,
-    /// See [`Engine::hidden_styles`].
-    hidden_cache: Option<(LayoutKey, ComputedStyles)>,
+    /// See [`Engine::hidden_styles`]: the styles, for the key and the
+    /// container sizes (their generation) they were resolved with.
+    hidden_cache: Option<(LayoutKey, u64, ComputedStyles)>,
+    /// Resolves done by [`Engine::hidden_styles`] (for tests).
+    pub(crate) hidden_resolves: u64,
     /// Display items of stacking contexts kept between paints.
     pub(crate) paint_cache: rustomium_paint::PaintCache,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
@@ -540,12 +545,14 @@ impl Engine {
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
+            container_generation: 0,
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
             widget_cache: RefCell::default(),
             box_tree_inputs: RefCell::default(),
             partial_box_trees: partial_box_trees(),
             computed_cache: ComputedCache::default(),
             hidden_cache: None,
+            hidden_resolves: 0,
             paint_cache: rustomium_paint::PaintCache::new(),
             painting: false,
             check: crate::style_check::Journal::default(),
@@ -778,10 +785,14 @@ impl Engine {
         )
     }
 
-    /// The styles of the document with the `display: none` subtrees that
-    /// contain `node` styled too (they are not otherwise), resolved on the
-    /// side (a copy of the timeline; nothing live changes) and kept while
-    /// the inputs stay the same. `None` if `node` is not in `document`.
+    /// The styles of the document with its `display: none` subtrees
+    /// styled too (they are not otherwise), resolved on the side (a copy
+    /// of the timeline; nothing live changes) and kept while the inputs
+    /// stay the same. Every unrendered element is styled by one resolve:
+    /// scripts read the computed styles of every element of the document
+    /// (ad scripts looking for overlays do `querySelectorAll('*')`, which
+    /// includes `<head>` and its children); one resolve per element made
+    /// that quadratic. `None` if `node` is not in `document`.
     fn hidden_styles(
         &mut self,
         dom: &Dom,
@@ -793,11 +804,13 @@ impl Engine {
             return None;
         }
         let key = self.key(dom, document);
+        let containers = self.container_generation;
         let fresh = self
             .hidden_cache
             .as_ref()
-            .is_some_and(|(k, s)| k.same_styles(&key) && s.element_styles(node).is_some());
+            .is_some_and(|(k, c, _)| k.same_styles(&key) && *c == containers);
         if !fresh {
+            self.hidden_resolves += 1;
             let timeline = RefCell::new(self.timeline.borrow().clone());
             let device = crate::document::device(self.viewport);
             let styles = self.stylist.resolve_with(
@@ -813,13 +826,13 @@ impl Engine {
                     },
                     timeline: Some(&timeline),
                     container_sizes: Some(&self.container_sizes),
-                    style_hidden: Some(node),
+                    style_hidden: true,
                     ..ResolveOptions::default()
                 },
             );
-            self.hidden_cache = Some((key, styles));
+            self.hidden_cache = Some((key, containers, styles));
         }
-        self.hidden_cache.as_ref().map(|(_, s)| s)
+        self.hidden_cache.as_ref().map(|(_, _, s)| s)
     }
 
     /// `RUSTOMIUM_VERIFY_STYLE=1`: compares `styles` (after an incremental
@@ -1062,6 +1075,9 @@ impl Engine {
                     );
                 }
                 if measured == self.container_sizes || passes >= MAX_CONTAINER_PASSES {
+                    if measured != self.container_sizes {
+                        self.container_generation += 1;
+                    }
                     self.container_sizes = measured;
                     break tree;
                 }
@@ -1078,6 +1094,7 @@ impl Engine {
                     )
                     .collect();
                 self.container_sizes = measured;
+                self.container_generation += 1;
                 if let Some(t) = &snapshot {
                     *self.timeline.borrow_mut() = t.clone();
                 }
@@ -2526,51 +2543,45 @@ impl Engine {
         let Some(all) = styles else {
             return Vec::new();
         };
-        let custom = if pseudo.is_none() && custom {
-            all.custom_properties(node)
-        } else {
-            Vec::new()
-        };
         let pick = |styles: &rustomium_style::computed::ElementStyles| match pseudo {
             Some("before") => styles.before.clone(),
             Some("after") => styles.after.clone(),
             _ => Some(styles.primary.clone()),
         };
-        let cv = match all.element_styles(node) {
-            Some(styles) => pick(styles),
+        let custom_of = |s: &ComputedStyles| {
+            if pseudo.is_none() && custom {
+                s.custom_properties(node)
+            } else {
+                Vec::new()
+            }
+        };
+        let rendered = all.element_styles(node).is_some();
+        let (cv, custom) = match all.element_styles(node) {
+            Some(styles) => (pick(styles), custom_of(all)),
             // Unrendered (inside a `display: none` subtree): styled on the
-            // side, for this query only.
-            None => self
-                .hidden_styles(dom, document, node)
-                .and_then(|s| s.element_styles(node).and_then(pick)),
+            // side.
+            None => match self.hidden_styles(dom, document, node) {
+                Some(s) => (s.element_styles(node).and_then(pick), custom_of(s)),
+                None => (None, Vec::new()),
+            },
         };
         let Some(cv) = cv else {
             return Vec::new();
         };
-        // Used sizes of a rendered element (content box).
-        let used = if pseudo.is_none() && laid_out {
-            self.layout.as_ref().and_then(|tree| {
-                let mut out = None;
-                walk(tree, |f, abs| {
-                    if out.is_some() {
-                        return false;
-                    }
-                    if let Fragment::Box(b) = f
-                        && b.node == Some(node)
-                        && b.pseudo.is_none()
-                        && b.kind != BoxFragmentKind::Inline
-                    {
-                        let e = b.border;
-                        let p = b.padding;
-                        out = Some((
-                            (abs.width - e.left - e.right - p.left - p.right).max(0.0),
-                            (abs.height - e.top - e.bottom - p.top - p.bottom).max(0.0),
-                        ));
-                    }
-                    true
-                });
-                out
+        // Used sizes of a rendered element (content box), from its first
+        // block-level box.
+        let used = if pseudo.is_none() && laid_out && rendered {
+            self.with_fragments(dom, document, node, |engine, entry| {
+                let (path, abs) = entry.first_block()?;
+                let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
+                let e = b.border;
+                let p = b.padding;
+                Some((
+                    (abs.width - e.left - e.right - p.left - p.right).max(0.0),
+                    (abs.height - e.top - e.bottom - p.top - p.bottom).max(0.0),
+                ))
             })
+            .flatten()
         } else {
             None
         };
@@ -2654,8 +2665,6 @@ fn empty_tree(viewport: Viewport) -> FragmentTree {
     )
 }
 
-/// Visits every fragment with its absolute rectangle; `f` returns whether
-/// to descend.
 /// The fragments of each node in a layout, for element geometry queries
 /// (`getBoundingClientRect()`, `offsetWidth`...): one walk of the
 /// fragment tree per layout instead of one per query. Scripts that
@@ -2675,12 +2684,39 @@ struct NodeFragments {
     /// The first box fragment: its child-index path from the root and
     /// its absolute rectangle.
     first: Option<(Vec<u32>, Rect)>,
+    /// The first block-level (not inline) box fragment, when `first` is
+    /// an inline box (`None` too when that is `first`; see
+    /// [`NodeFragments::first_block`]).
+    block: Option<(Vec<u32>, Rect)>,
+    /// Whether `first` is an inline box.
+    first_inline: bool,
     /// `rects` with the transforms of the boxes and their ancestors
     /// applied (bounding boxes; `None` when nothing is transformed).
     transformed: Option<Vec<Rect>>,
 }
 
 impl NodeFragments {
+    /// The node's first block-level box fragment (path and rectangle).
+    fn first_block(&self) -> Option<&(Vec<u32>, Rect)> {
+        if self.first_inline {
+            self.block.as_ref()
+        } else {
+            self.first.as_ref()
+        }
+    }
+
+    /// Records the fragment at `path` (`b`: a box) after `push`.
+    fn note_box(&mut self, b: Option<&BoxFragment>, path: &[u32], abs: Rect) {
+        let Some(b) = b else { return };
+        let inline = b.kind == BoxFragmentKind::Inline;
+        if self.first.is_none() {
+            self.first = Some((path.to_vec(), abs));
+            self.first_inline = inline;
+        } else if self.first_inline && !inline && self.block.is_none() {
+            self.block = Some((path.to_vec(), abs));
+        }
+    }
+
     fn push(&mut self, abs: Rect, mapped: Rect) {
         if mapped != abs && self.transformed.is_none() {
             self.transformed = Some(self.rects.clone());
@@ -2695,12 +2731,10 @@ impl NodeFragments {
 impl MetricsIndex {
     fn build(tree: &FragmentTree) -> MetricsIndex {
         let mut nodes: HashMap<NodeId, NodeFragments> = HashMap::new();
-        Self::visit(tree, |n, is_box, path, abs, mapped| {
+        Self::visit(tree, |n, b, path, abs, mapped| {
             let e = nodes.entry(n).or_default();
             e.push(abs, mapped);
-            if is_box && e.first.is_none() {
-                e.first = Some((path.to_vec(), abs));
-            }
+            e.note_box(b, path, abs);
         });
         MetricsIndex { nodes }
     }
@@ -2708,22 +2742,23 @@ impl MetricsIndex {
     /// The fragments of `node` alone (one walk, no index).
     fn find(tree: &FragmentTree, node: NodeId) -> Option<NodeFragments> {
         let mut out = NodeFragments::default();
-        Self::visit(tree, |n, is_box, path, abs, mapped| {
+        Self::visit(tree, |n, b, path, abs, mapped| {
             if n == node {
                 out.push(abs, mapped);
-                if is_box && out.first.is_none() {
-                    out.first = Some((path.to_vec(), abs));
-                }
+                out.note_box(b, path, abs);
             }
         });
         (!out.rects.is_empty()).then_some(out)
     }
 
-    /// Calls `f(node, is_box, path, absolute rect, transformed rect)` for
+    /// Calls `f(node, box, path, absolute rect, transformed rect)` for
     /// every box and text fragment of a node (pseudo-elements excluded),
     /// in the order of `walk` (pre-order, children in order); `path` is
     /// the child-index path from the root.
-    fn visit(tree: &FragmentTree, mut f: impl FnMut(NodeId, bool, &[u32], Rect, Rect)) {
+    fn visit<'t>(
+        tree: &'t FragmentTree,
+        mut f: impl FnMut(NodeId, Option<&'t BoxFragment>, &[u32], Rect, Rect),
+    ) {
         type Acc = Option<[f32; 6]>;
         let mut path: Vec<u32> = Vec::new();
         let mut stack: Vec<(&Fragment, Point, usize, u32, Acc)> = tree
@@ -2746,12 +2781,12 @@ impl MetricsIndex {
             match frag {
                 Fragment::Box(b) if b.pseudo.is_none() => {
                     if let Some(n) = b.node {
-                        f(n, true, &path, abs, mapped);
+                        f(n, Some(b), &path, abs, mapped);
                     }
                 }
                 Fragment::Text(t) if t.pseudo.is_none() => {
                     if let Some(n) = t.node {
-                        f(n, false, &path, abs, mapped);
+                        f(n, None, &path, abs, mapped);
                     }
                 }
                 _ => {}
@@ -2771,24 +2806,6 @@ impl MetricsIndex {
         match f {
             Fragment::Box(b) => Some(b),
             _ => None,
-        }
-    }
-}
-
-fn walk<'a>(tree: &'a FragmentTree, mut f: impl FnMut(&'a Fragment, Rect) -> bool) {
-    let mut stack: Vec<(&Fragment, Point)> = tree
-        .root
-        .children
-        .iter()
-        .rev()
-        .map(|c| (c, Point::ZERO))
-        .collect();
-    while let Some((frag, origin)) = stack.pop() {
-        let abs = frag.rect().translate(origin.x, origin.y);
-        if f(frag, abs) {
-            for c in frag.children().iter().rev() {
-                stack.push((c, abs.origin()));
-            }
         }
     }
 }
@@ -3635,5 +3652,178 @@ mod tests {
             "margin-left: 20px; transition: margin-left 100s -50s linear",
         );
         assert_eq!(left(&mut engine, &dom).as_deref(), Some("15px"));
+    }
+
+    /// A page whose elements are mostly unrendered: `groups` blocks, each
+    /// with a visible span and a `display: none` subtree (with
+    /// pseudo-elements, custom properties, a size container).
+    fn hidden_page(groups: usize) -> String {
+        let mut html = String::from(
+            "<!doctype html><html><head><title>t</title><meta charset=utf-8>\
+             <style>\
+             :root { --a: 1px; color: rgb(0, 0, 9) }\
+             .g { padding: 3px; font-size: 20px }\
+             .h { display: none; --b: two; margin-left: 2em }\
+             .h b { color: rgb(1, 2, 3); width: 50% }\
+             .h b::before { content: 'x'; color: rgb(4, 5, 6) }\
+             .h i { display: block; padding-left: var(--a) }\
+             .c { container-type: inline-size }\
+             @container (min-width: 100px) { .h u { color: rgb(7, 8, 9) } }\
+             .on b { color: rgb(9, 9, 9) }\
+             </style></head><body>",
+        );
+        for i in 0..groups {
+            html.push_str(&format!(
+                "<div class='g c' id=g{i}><span>v</span>\
+                 <p class=h id=h{i}><b id=b{i}>x</b><i>y</i><u>z</u></p></div>"
+            ));
+        }
+        html
+    }
+
+    #[test]
+    fn computed_styles_of_unrendered_elements_cost_one_resolve() {
+        // Ad scripts read the computed styles of every element
+        // (`querySelectorAll('*')`): one side resolve for all unrendered
+        // ones, not one per element (quadratic: cnn.com froze).
+        let (mut engine, mut dom, document) = engine_for(&hidden_page(800));
+        let elements: Vec<NodeId> = dom
+            .descendants(document)
+            .filter(|&n| dom.element(n).is_some())
+            .collect();
+        assert!(elements.len() > 4000);
+        let read = |e: &mut Engine, dom: &Dom, name: &str| {
+            for &n in &elements {
+                e.computed_style_property(dom, document, n, None, name, false);
+            }
+        };
+        read(&mut engine, &dom, "position");
+        read(&mut engine, &dom, "visibility");
+        // (The first elements, `<html>` and `<head>`'s, are not in a size
+        // container: answered from the styles alone; the first that is
+        // lays the document out, measuring the containers: once more.)
+        assert_eq!(engine.hidden_resolves, 2);
+        // A DOM change: one more, and no stale values.
+        let h = by_id(&dom, document, "h7");
+        let b = by_id(&dom, document, "b7");
+        let color = |e: &mut Engine, dom: &Dom| {
+            e.computed_style_property(dom, document, b, None, "color", false)
+        };
+        assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(1, 2, 3)"));
+        dom.set_attribute(h, "class", "h on");
+        assert_eq!(color(&mut engine, &dom).as_deref(), Some("rgb(9, 9, 9)"));
+        read(&mut engine, &dom, "display");
+        assert_eq!(engine.hidden_resolves, 3);
+        // Laid-out queries: the layout is current (the elements are in size
+        // containers: their queries forced it already).
+        for &n in &elements {
+            engine.computed_style_property(&dom, document, n, None, "width", true);
+        }
+        assert_eq!(engine.hidden_resolves, 3);
+    }
+
+    #[test]
+    fn computed_styles_of_unrendered_elements_match_a_reference_resolve() {
+        let (mut engine, mut dom, document) = engine_for(&hidden_page(20));
+        let check = |engine: &mut Engine, dom: &Dom, layout: bool| {
+            engine.ensure_layout(dom, document);
+            let container_sizes = engine.container_sizes.clone();
+            let device = crate::document::device(engine.viewport);
+            let reference = engine.stylist.resolve_with(
+                dom,
+                document,
+                &device,
+                ResolveOptions {
+                    container_sizes: Some(&container_sizes),
+                    reference: true,
+                    style_hidden: true,
+                    ..ResolveOptions::default()
+                },
+            );
+            let mut hidden = 0;
+            for n in dom.descendants(document) {
+                let Some(want) = reference.element_styles(n) else {
+                    continue;
+                };
+                let rendered = engine.styles().and_then(|s| s.element_styles(n)).is_some();
+                hidden += usize::from(!rendered);
+                let pseudos = [
+                    (None, Some(&want.primary)),
+                    (Some("before"), want.before.as_ref()),
+                    (Some("after"), want.after.as_ref()),
+                ];
+                for (pseudo, cv) in pseudos {
+                    let got = engine.computed_style_with(dom, document, n, pseudo, layout, true);
+                    let Some(cv) = cv else {
+                        assert!(got.is_empty(), "{n:?} {pseudo:?}");
+                        continue;
+                    };
+                    let mut expected = serialize_computed(cv, None);
+                    if pseudo.is_none() {
+                        expected.extend(reference.custom_properties(n));
+                    }
+                    let strip = |v: Vec<(String, String)>| -> Vec<(String, String)> {
+                        v.into_iter()
+                            .filter(|(k, _)| !rendered || (k != "width" && k != "height"))
+                            .collect()
+                    };
+                    assert_eq!(strip(got), strip(expected), "{n:?} {pseudo:?}");
+                }
+            }
+            // (The `display: none` roots themselves are styled.)
+            assert_eq!(hidden, 3 + 20 * 3);
+        };
+        check(&mut engine, &dom, false);
+        check(&mut engine, &dom, true);
+        let b = by_id(&dom, document, "b3");
+        let got = |e: &mut Engine, dom: &Dom, name: &str, pseudo: Option<&str>| {
+            e.computed_style_property(dom, document, b, pseudo, name, true)
+        };
+        assert_eq!(got(&mut engine, &dom, "--b", None).as_deref(), Some("two"));
+        assert_eq!(got(&mut engine, &dom, "--a", None).as_deref(), Some("1px"));
+        assert_eq!(
+            got(&mut engine, &dom, "color", Some("before")).as_deref(),
+            Some("rgb(4, 5, 6)")
+        );
+        assert_eq!(
+            got(&mut engine, &dom, "width", None).as_deref(),
+            Some("50%")
+        );
+        // Inherited from the hidden ancestor (2em of the group's 20px).
+        let h = by_id(&dom, document, "h3");
+        assert_eq!(
+            engine
+                .computed_style_property(&dom, document, h, None, "margin-left", true)
+                .as_deref(),
+            Some("40px")
+        );
+        // Changes reach them.
+        let g = by_id(&dom, document, "g3");
+        dom.set_attribute(g, "style", "font-size: 10px; --a: 3px");
+        assert_eq!(
+            engine
+                .computed_style_property(&dom, document, h, None, "margin-left", true)
+                .as_deref(),
+            Some("20px")
+        );
+        assert_eq!(got(&mut engine, &dom, "--a", None).as_deref(), Some("3px"));
+        dom.set_attribute(g, "style", "width: 50px");
+        check(&mut engine, &dom, true);
+    }
+
+    #[test]
+    fn used_sizes_come_from_the_first_block_box() {
+        let (mut engine, dom, document) = engine_for(
+            "<body style='margin: 8px'><div id=d style='padding: 10px; border: 5px solid'>\
+             x</div><span id=s>y</span></body>",
+        );
+        let d = by_id(&dom, document, "d");
+        let s = by_id(&dom, document, "s");
+        let get = |e: &mut Engine, n: NodeId| {
+            e.computed_style_property(&dom, document, n, None, "width", true)
+        };
+        assert_eq!(get(&mut engine, d).as_deref(), Some("754px"));
+        // (Inline boxes: the computed value.)
+        assert_eq!(get(&mut engine, s).as_deref(), Some("auto"));
     }
 }
