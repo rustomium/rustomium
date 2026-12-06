@@ -13,12 +13,12 @@
 //! too, then drawn by our CPU renderer into an alpha image at device
 //! resolution that masks the group or drawing ([`DisplayItem::PushMask`]).
 //!
-//! What the display list cannot express makes the recording fail with a
-//! reason, and the page is rasterized by `hayro` instead (see
-//! [`Unsupported`]): stencil masks painted with a pattern.
-//!
 //! Tiling patterns are recorded too: their cell is drawn by the CPU
-//! renderer into an image that the list tiles under the pattern matrix.
+//! renderer into an image that the list tiles under the pattern matrix
+//! (stencil masks painted with a pattern mask that pattern).
+//!
+//! A recording fails (see [`Unsupported`]) only when it grows too large
+//! or hayro panics; the page is then rasterized by `hayro` instead.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -46,8 +46,6 @@ use rustomium_gfx::{
 /// Why a page could not be recorded as vectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A stencil mask painted with a pattern.
-    PatternStencil,
     /// Too large a recording (items).
     TooLarge,
     /// hayro panicked.
@@ -56,7 +54,7 @@ pub enum Unsupported {
 
 /// Most display items in one page's recording; more and the page is
 /// rasterized (huge maps and plots draw faster as one image).
-const MAX_ITEMS: usize = 400_000;
+pub const MAX_ITEMS: usize = 400_000;
 /// Largest side of a sampled shading texture (px).
 const MAX_TEXTURE_SIDE: u32 = 4096;
 /// Most pixels of a soft mask image (larger pages get a coarser mask).
@@ -87,12 +85,13 @@ pub struct VectorPage {
 }
 
 /// Records page `page` (`size` in points) at `scale` device pixels per
-/// point.
+/// point, in at most `max_items` items.
 pub fn record(
     page: &Page<'_>,
     size: (f32, f32),
     scale: f32,
     images: &mut ImageCache,
+    max_items: usize,
 ) -> Result<VectorPage, Unsupported> {
     let (w, h) = size;
     let target = KRect::new(0.0, 0.0, f64::from(w * scale), f64::from(h * scale));
@@ -116,6 +115,7 @@ pub fn record(
             masks: HashMap::new(),
             groups: Vec::new(),
             cells: HashMap::new(),
+            max_items,
         };
         // Pages are white; clip to the crop box (the media box beyond it
         // is not shown).
@@ -163,6 +163,8 @@ struct Recorder<'c> {
     groups: Vec<(Option<Image>, bool)>,
     /// Tiling pattern cells drawn, by [`CellKey`].
     cells: HashMap<CellKey, Image>,
+    /// Most items in the list.
+    max_items: usize,
 }
 
 /// A tiling pattern's cell image: the pattern (its cache key covers the
@@ -301,7 +303,7 @@ impl Recorder<'_> {
     }
 
     fn push(&mut self, item: DisplayItem) {
-        if self.list.len() >= MAX_ITEMS {
+        if self.list.len() >= self.max_items {
             self.fail(Unsupported::TooLarge);
             return;
         }
@@ -345,6 +347,7 @@ impl Recorder<'_> {
             masks: HashMap::new(),
             groups: Vec::new(),
             cells: HashMap::new(),
+            max_items: self.max_items,
         }
     }
 
@@ -805,7 +808,7 @@ impl Recorder<'_> {
         }
     }
 
-    fn image(&mut self, image: PdfImage<'_, '_>, props: &ImageDrawProps<'_>) {
+    fn image<'a>(&mut self, image: PdfImage<'a, '_>, props: &ImageDrawProps<'a>) {
         let (w, h) = (image.width(), image.height());
         if w == 0 || h == 0 {
             return;
@@ -829,6 +832,8 @@ impl Recorder<'_> {
         );
         let key = image.cache_key();
         let mut decoded: Option<(Image, (f32, f32), bool)> = None;
+        // A stencil painted with a pattern: the stencil as alpha.
+        let mut pattern: Option<Paint<'a>> = None;
         match &image {
             PdfImage::Raster(r) => {
                 r.with_rgba(
@@ -851,14 +856,17 @@ impl Recorder<'_> {
             }
             PdfImage::Stencil(s) => {
                 s.with_stencil(
-                    |luma, paint| match paint {
-                        Paint::Color(c) => {
-                            let c = c.to_rgba().to_rgba8();
-                            let sf = luma.scale_factors;
-                            let smooth = luma.interpolate;
-                            decoded = stencil_image(&luma, c, want).map(|i| (i, sf, smooth));
-                        }
-                        Paint::Pattern(_) => self.fail(Unsupported::PatternStencil),
+                    |luma, paint| {
+                        let c = match paint {
+                            Paint::Color(c) => c.to_rgba().to_rgba8(),
+                            Paint::Pattern(_) => {
+                                pattern = Some(paint.clone());
+                                [0, 0, 0, 255]
+                            }
+                        };
+                        let sf = luma.scale_factors;
+                        let smooth = luma.interpolate;
+                        decoded = stencil_image(&luma, c, want).map(|i| (i, sf, smooth));
                     },
                     Some(want),
                 );
@@ -876,6 +884,29 @@ impl Recorder<'_> {
                 f64::from(h) / f64::from(sy) / f64::from(img.height()),
             );
         let dest = Rect::new(0.0, 0.0, img.width() as f32, img.height() as f32);
+        if let Some(paint) = pattern {
+            // The pattern over the image's area, masked by the stencil.
+            let quad = transform
+                * KRect::new(0.0, 0.0, f64::from(img.width()), f64::from(img.height()))
+                    .to_path(0.1);
+            let bounds = quad.bounding_box().intersect(self.target);
+            if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+                return;
+            }
+            self.push(DisplayItem::PushOpacity(1.0));
+            self.fill_device_path(&quad, &paint, FillRule::NonZero, false);
+            self.push(DisplayItem::PushMask(Shape::Rect(rect(bounds))));
+            self.draw_image(img, transform, dest, smooth);
+            self.push(DisplayItem::Pop);
+            self.push(DisplayItem::Pop);
+            return;
+        }
+        self.draw_image(img, transform, dest, smooth);
+    }
+
+    /// Draws `img` (`dest`: its pixel grid) under `transform`, smoothed or
+    /// not.
+    fn draw_image(&mut self, img: Image, transform: KAffine, dest: Rect, smooth: bool) {
         self.push(DisplayItem::PushTransform(affine(transform)));
         if smooth {
             self.push(DisplayItem::Image { image: img, dest });

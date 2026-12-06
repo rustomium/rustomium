@@ -235,13 +235,24 @@ impl PdfFile {
     }
 
     /// Records page `i` as vectors at `scale` device pixels per point
-    /// (see [`crate::pdf_vector`]); `Err` when the page uses what the
-    /// display list cannot draw (it is rasterized instead).
+    /// (see [`crate::pdf_vector`]); `Err` when the recording is too large
+    /// or hayro panicked (the page is rasterized instead).
     pub fn record_page(
         &self,
         i: usize,
         scale: f32,
         images: &mut crate::pdf_vector::ImageCache,
+    ) -> Result<crate::pdf_vector::VectorPage, crate::pdf_vector::Unsupported> {
+        self.record_page_limited(i, scale, images, crate::pdf_vector::MAX_ITEMS)
+    }
+
+    /// [`PdfFile::record_page`] in at most `max_items` display items.
+    pub fn record_page_limited(
+        &self,
+        i: usize,
+        scale: f32,
+        images: &mut crate::pdf_vector::ImageCache,
+        max_items: usize,
     ) -> Result<crate::pdf_vector::VectorPage, crate::pdf_vector::Unsupported> {
         let page = self
             .pdf
@@ -255,7 +266,7 @@ impl PdfFile {
         // (Hairline widths and sampled shadings are set by the scale; very
         // large scales gain nothing.)
         scale = scale.min(MAX_VECTOR_SCALE);
-        crate::pdf_vector::record(page, size, scale, images)
+        crate::pdf_vector::record(page, size, scale, images, max_items)
     }
 
     /// The text of page `i` as positioned runs (page points, origin top
@@ -654,6 +665,8 @@ pub struct PdfView {
     images: RefCell<crate::pdf_vector::ImageCache>,
     /// Pages are drawn as vectors where they can be ([`vector_enabled`]).
     vector: Cell<bool>,
+    /// Most display items of a page's recording.
+    max_items: Cell<usize>,
     rasters: RefCell<HashMap<usize, Raster>>,
     order: RefCell<VecDeque<usize>>,
     /// Pages within reach of the viewport (set before each paint).
@@ -687,6 +700,7 @@ impl PdfView {
             raster_only: RefCell::default(),
             images: RefCell::default(),
             vector: Cell::new(vector_enabled()),
+            max_items: Cell::new(crate::pdf_vector::MAX_ITEMS),
             rasters: RefCell::default(),
             order: RefCell::default(),
             near: RefCell::default(),
@@ -929,7 +943,8 @@ impl PdfView {
             if images.len() > MAX_CACHED_IMAGES {
                 images.clear();
             }
-            self.file.record_page(page, want, &mut images)
+            self.file
+                .record_page_limited(page, want, &mut images, self.max_items.get())
         };
         match recorded {
             Ok(rec) => {
@@ -979,6 +994,12 @@ impl PdfView {
     /// Draws pages as vectors (where they can be) or always rasterizes.
     pub fn set_vector(&self, on: bool) {
         self.vector.set(on);
+    }
+
+    /// Sets the most display items of a page's recording (tests).
+    #[cfg(test)]
+    pub(crate) fn set_max_items(&self, n: usize) {
+        self.max_items.set(n);
     }
 
     /// Number of pages held as vector recordings.

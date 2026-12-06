@@ -551,6 +551,7 @@ fn vector_pages_match_the_raster() {
         ("even-odd clip", pdf_with_pages(&[EVEN_ODD_CLIP_PAGE], "")),
         ("blend modes", blend_pdf()),
         ("tiling patterns", tiling_pdf()),
+        ("pattern stencils", pattern_stencil_pdf()),
     ] {
         for scale in [1.0, 2.0] {
             let (raster, vector) = vector_vs_raster(pdf.clone(), scale);
@@ -657,15 +658,43 @@ fn tiling_patterns_are_recorded() {
     }
 }
 
+/// Stencil masks painted with a pattern: the pattern over the image's
+/// area, masked by the stencil.
 #[test]
-fn unsupported_features_fall_back_to_the_raster() {
+fn pattern_stencils_are_recorded() {
     let file = PdfFile::open(pattern_stencil_pdf()).unwrap();
+    let rec = file.record_page(0, 1.0, &mut Default::default()).unwrap();
+    let masks = rec
+        .list
+        .items()
+        .iter()
+        .filter(|i| matches!(i, DisplayItem::PushMask(_)))
+        .count();
+    assert_eq!(masks, 3);
+    let img = rustomium_gfx::CpuRenderer::new().render(&rec.list, 612, 792, 1.0, Color::WHITE);
+    // The ring's outer edge shows the tiling pattern (red there), its
+    // inside does not; the shading-painted ring starts red.
+    assert!(
+        near(pixel(&img, 85, 127), [255, 0, 0]),
+        "{:?}",
+        pixel(&img, 85, 127)
+    );
+    assert!(near(pixel(&img, 180, 212), [255, 255, 255]));
+    assert!(near(pixel(&img, 335, 117), [255, 0, 0]));
+    assert!(near(pixel(&img, 430, 212), [255, 255, 255]));
+}
+
+#[test]
+fn oversize_recordings_fall_back_to_the_raster() {
+    let file = PdfFile::open(pdf_with_pages(&[VECTOR_PAGE], "")).unwrap();
     assert_eq!(
-        file.record_page(0, 1.0, &mut Default::default()).err(),
-        Some(crate::pdf_vector::Unsupported::PatternStencil)
+        file.record_page_limited(0, 1.0, &mut Default::default(), 2)
+            .err(),
+        Some(crate::pdf_vector::Unsupported::TooLarge)
     );
     // The view rasterizes that page.
     let view = PdfView::new(file);
+    view.set_max_items(2);
     view.set_near([0].into_iter().collect());
     let list = view.page_content(0, 816.0, 1056.0, 1.0).unwrap();
     assert!(
