@@ -226,6 +226,15 @@ fn n_object_url(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.stepMark(name)`: a `performance.mark()` of the page, for the timed
+/// step windows of benchmarks (see [`rustomium_base::steps`]).
+fn n_step_mark(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Value::String(s) = c.arg(0) {
+        rustomium_base::steps::mark(&s.to_rust_string());
+    }
+    Ok(Value::Undefined)
+}
+
 /// `N.uaData()`: the User-Agent Client Hints of the user-agent string as
 /// JSON (`null`: it claims no Chrome version, so there are none).
 fn n_ua_data(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -259,6 +268,7 @@ fn n_ua_data(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("objectUrl", 2, n_object_url),
     ("uaData", 0, n_ua_data),
+    ("stepMark", 1, n_step_mark),
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
     ("domVersion", 0, n_dom_version),

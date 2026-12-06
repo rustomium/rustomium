@@ -90,6 +90,7 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     out["console_errors"] = json!(errors);
     out["engine_seconds"] = json!(start.elapsed().as_secs());
     out["power_throttling"] = json!(throttling);
+    out["engine_times"] = engine_times(&rustomium_base::steps::summary());
     if let Some(file) = trace_file {
         let traces = rustomium_base::trace::end(Duration::from_secs(10));
         let json = rustomium_base::trace::to_chrome_json(&traces, &[]);
@@ -116,6 +117,51 @@ fn power_throttling_off() -> &'static str {
         (true, true) => "off",
         (true, false) => "on",
     }
+}
+
+/// The engine's style and layout time inside the timed steps (see
+/// [`rustomium_base::steps`]), per subtest (`<suite>` of `<suite>.<test>`):
+/// for each of style and layout, forced by script and at a paint, the mean
+/// per iteration and the sum of each step's minimum over iterations (the
+/// least disturbed sample on a loaded machine), in ms.
+pub(crate) fn engine_times(
+    steps: &[(String, Vec<rustomium_base::steps::StepTimes>)],
+) -> serde_json::Value {
+    use rustomium_base::steps::StepTimes;
+    let parts: [(&str, fn(&StepTimes) -> Duration); 4] = [
+        ("style_forced", |t| t.style_forced),
+        ("style_paint", |t| t.style_paint),
+        ("layout_forced", |t| t.layout_forced),
+        ("layout_paint", |t| t.layout_paint),
+    ];
+    let ms = |d: f64| (d * 1e4).round() / 10.0;
+    let mut out = serde_json::Map::new();
+    for (step, list) in steps {
+        if list.is_empty() {
+            continue;
+        }
+        let suite = step.split_once('.').map_or(step.as_str(), |(s, _)| s);
+        let row = out
+            .entry(suite.to_owned())
+            .or_insert_with(|| json!({ "iterations": 0, "steps": 0 }));
+        row["steps"] = json!(row["steps"].as_u64().unwrap_or(0) + 1);
+        row["iterations"] = json!(
+            row["iterations"]
+                .as_u64()
+                .unwrap_or(0)
+                .max(list.len() as u64)
+        );
+        for (name, get) in parts {
+            let secs: Vec<f64> = list.iter().map(|t| get(t).as_secs_f64()).collect();
+            let mean = secs.iter().sum::<f64>() / secs.len() as f64;
+            let min = secs.iter().copied().fold(f64::INFINITY, f64::min);
+            let key_mean = format!("{name}_mean_ms");
+            let key_min = format!("{name}_min_ms");
+            row[&key_mean] = json!(ms(row[&key_mean].as_f64().unwrap_or(0.0) / 1e3 + mean));
+            row[&key_min] = json!(ms(row[&key_min].as_f64().unwrap_or(0.0) / 1e3 + min));
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 /// `xtask bench __jspage <url> <timeout-s>`: loads a test bench JS page

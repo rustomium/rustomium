@@ -1796,6 +1796,7 @@
     method(PP, 'mark', function mark(name, options) {
       const m = new PerformanceMark(name, options);
       entries.push(m);
+      N.stepMark(m.name);
       return m;
     });
     const markTime = (v) => {

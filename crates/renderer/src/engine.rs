@@ -652,7 +652,7 @@ impl Engine {
         if let Some(by) = trace::forcing() {
             span.arg("forced_by", by.into_owned());
         }
-        crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+        crate::stats::add_engine(crate::stats::Kind::Style, !self.painting, t.elapsed());
         crate::stats::count_restyle(incremental);
         styles
     }
@@ -882,7 +882,7 @@ impl Engine {
         let _span = trace::span(Category::Style, "Restyle (animations)");
         let t = std::time::Instant::now();
         let styles = self.resolve_all_styles(dom, document);
-        crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+        crate::stats::add_engine(crate::stats::Kind::Style, !self.painting, t.elapsed());
         crate::stats::count_restyle(false);
         styles
     }
@@ -1083,7 +1083,7 @@ impl Engine {
                 }
                 crate::layout_reuse::adopt_equal_values(dom, document, &styles, &mut restyled);
                 styles = restyled;
-                crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+                crate::stats::add_engine(crate::stats::Kind::Style, !self.painting, t.elapsed());
                 crate::stats::count_restyle(incremental);
             };
             if let (Some(t), Some(styled)) = (traced, styled) {
@@ -1264,7 +1264,7 @@ impl Engine {
         let t = std::time::Instant::now();
         let incremental = reuse_layouts();
         let tree = self.layout_pass_inner(dom, document, styles, incremental);
-        crate::stats::add(crate::stats::Kind::Layout, t.elapsed());
+        crate::stats::add_engine(crate::stats::Kind::Layout, !self.painting, t.elapsed());
         if incremental {
             let stats = self.layout_cache.borrow().stats;
             span.arg("boxes", stats.boxes)

@@ -85,6 +85,19 @@ pub(crate) fn add(kind: Kind, d: Duration) {
     });
 }
 
+/// [`add`] for style and layout work, also counted for the page's timed
+/// step window when one is open (see [`rustomium_base::steps`]); `forced`:
+/// for a script query, not for a frame.
+pub(crate) fn add_engine(kind: Kind, forced: bool, d: Duration) {
+    add(kind, d);
+    use rustomium_base::steps::{TimeKind, add_time};
+    match kind {
+        Kind::Style => add_time(TimeKind::Style { forced }, d),
+        Kind::Layout => add_time(TimeKind::Layout { forced }, d),
+        Kind::Paint | Kind::Script => {}
+    }
+}
+
 /// Total style + layout + paint time so far (for exclusive script time).
 pub(crate) fn engine_total() -> Duration {
     STATS.with_borrow(|s| s.style + s.layout + s.paint)
