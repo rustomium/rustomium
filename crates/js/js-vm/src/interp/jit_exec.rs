@@ -381,6 +381,7 @@ impl Vm {
             construct: false,
             resume_return: false,
             script_or_module: sm,
+            virt: 0,
         });
     }
 

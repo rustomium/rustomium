@@ -235,6 +235,7 @@ impl Vm {
             construct: false,
             resume_return: false,
             script_or_module: p.sm,
+            virt: 0,
         });
         let r = self.run_callback_frame(p, entry, roots_mark);
         self.frames.truncate(entry);

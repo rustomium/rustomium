@@ -104,6 +104,120 @@ pub trait JitBackend {
         let _ = func;
         Some(true)
     }
+
+    /// The virtual frames of descriptor `id` (see [`VirtualFrame`]), outermost
+    /// first; `None` for an unknown id.
+    fn virtual_frames(&self, id: u32) -> Option<Rc<[VirtualFrame]>> {
+        let _ = id;
+        None
+    }
+}
+
+/// A frame that optimized code runs inline and has not pushed while it
+/// calls a function out of inlined code (design-jsir.md §14.25, lazy
+/// inlined frames): what a frame record would say about it. The frame
+/// whose `virt` word names the descriptor holds the virtual frames'
+/// function and argument values in its stack slots, from `at` (the
+/// function) on, relative to the slot index of the word's high half.
+#[derive(Debug, Clone)]
+pub struct VirtualFrame {
+    /// The callee's code.
+    pub code: Rc<CodeBlock>,
+    /// The instruction it runs (the call of the next frame): the next
+    /// instruction, as frame records say (`ActiveFrame::pc`).
+    pub pc: usize,
+    /// Called by `new` (a constructor run inline).
+    pub construct: bool,
+    /// The number of arguments passed.
+    pub argc: u32,
+    /// The slot of the function value; the arguments follow it.
+    pub at: u32,
+}
+
+/// A frame of the stack with the virtual frames of optimized code
+/// interleaved (see [`Vm::frames_top_down`]).
+#[derive(Debug, Clone)]
+pub(crate) struct WalkFrame {
+    pub(crate) func: Option<crate::value::ObjRef>,
+    pub(crate) code: Rc<CodeBlock>,
+    pub(crate) pc: usize,
+    pub(crate) construct: bool,
+    pub(crate) script_or_module: Option<u32>,
+    /// A frame record (its index), or a virtual frame: the stack index of
+    /// its first argument and their number.
+    pub(crate) at: WalkAt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WalkAt {
+    Frame(usize),
+    Virtual { args: usize, argc: usize },
+}
+
+impl Vm {
+    /// The virtual frames above frame `fi` (outermost first) and the stack
+    /// index their slots are relative to.
+    fn virtual_above(&self, fi: usize) -> Option<(Rc<[VirtualFrame]>, usize)> {
+        let fr = &self.frames[fi];
+        if fr.virt == 0 {
+            return None;
+        }
+        let levels = self.jit.as_ref()?.virtual_frames(fr.virt as u32)?;
+        Some((levels, fr.regs + (fr.virt >> 32) as usize))
+    }
+
+    /// The frames of the stack, innermost first, with the virtual frames of
+    /// optimized code calling out of inlined code where they belong
+    /// (design-jsir.md §14.25): what stack traces, `f.caller` and
+    /// `f.arguments` see.
+    pub(crate) fn frames_top_down(&self) -> impl Iterator<Item = WalkFrame> + '_ {
+        (0..self.frames.len()).rev().flat_map(move |fi| {
+            let fr = &self.frames[fi];
+            let real = WalkFrame {
+                func: fr.func,
+                code: fr.code.clone(),
+                pc: fr.pc,
+                construct: fr.construct,
+                script_or_module: fr.script_or_module,
+                at: WalkAt::Frame(fi),
+            };
+            let mut v = Vec::new();
+            if let Some((levels, base)) = self.virtual_above(fi) {
+                for l in levels.iter().rev() {
+                    let at = base + l.at as usize;
+                    let func = self.stack.get(at).and_then(RawValue::as_object);
+                    let sm = func.and_then(|f| match &self.obj_for_kind(f).kind {
+                        crate::object::ObjectKind::Function(fd) => fd.script_or_module,
+                        _ => None,
+                    });
+                    v.push(WalkFrame {
+                        func,
+                        code: l.code.clone(),
+                        pc: l.pc,
+                        construct: l.construct,
+                        script_or_module: sm,
+                        at: WalkAt::Virtual {
+                            args: at + 1,
+                            argc: l.argc as usize,
+                        },
+                    });
+                }
+            }
+            v.push(real);
+            v
+        })
+    }
+
+    /// Clears the virtual frames of frame `fi` (compiled code returned from
+    /// a call out of inlined code another way than the direct return) and
+    /// gives their `levels` back to the frame limit (compiled code lowers
+    /// [`Vm::max_frames`] by their number while they exist).
+    pub fn jit_lazy_done(&mut self, fi: usize, levels: usize) {
+        if let Some(f) = self.frames.get_mut(fi) {
+            f.virt = 0;
+        }
+        self.max_frames += levels;
+    }
 }
 
 /// Pointers into the VM for the top frame, valid until the value stack or
@@ -266,6 +380,7 @@ pub struct JitFrameLayout {
     pub frame_func: usize,
     pub frame_realm: usize,
     pub frame_sm: usize,
+    pub frame_virt: usize,
     pub kind_box: usize,
     pub fn_code: usize,
     pub fn_env: usize,
@@ -552,6 +667,7 @@ impl Vm {
             frame_func: offset_of!(ActiveFrame, func),
             frame_realm: offset_of!(ActiveFrame, realm),
             frame_sm: offset_of!(ActiveFrame, script_or_module),
+            frame_virt: offset_of!(ActiveFrame, virt),
             kind_box,
             fn_code: offset_of!(FunctionData, code),
             fn_env: offset_of!(FunctionData, env),

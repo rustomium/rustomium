@@ -287,6 +287,17 @@ pub(crate) enum Op {
     /// complete (an exception: the frames stay, so handlers and stack
     /// traces see them) or the code was invalidated meanwhile.
     ExecInlined { pc: u32 },
+    /// The `Call` at callee instruction `pc` of the innermost inlined callee
+    /// of the operation's state, called with lazy inlined frames
+    /// (design-jsir.md §14.25): the inlined frames' functions and arguments
+    /// stored in extra slots of the frame, the frame's virtual-frames word
+    /// set to descriptor `desc`, the callee's frame pushed from the template
+    /// of call site `site` (the callee's own site of the call) and entered
+    /// directly; the result in `Vm::acc`. When the template's guards fail,
+    /// [`Op::ExecInlined`] (the frames materialized). Operands: the callee's
+    /// accumulator, the call's callee, `this` and `argc` arguments, then per
+    /// inlined frame (outermost first) its function and arguments.
+    CallLazy { pc: u32, site: i64, desc: u32, argc: u32 },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.
@@ -402,6 +413,7 @@ impl Op {
                 | Op::Safepoint(_)
                 | Op::Insn(_)
                 | Op::ExecInlined { .. }
+                | Op::CallLazy { .. }
                 | Op::FromCharCode { .. }
                 | Op::TypedStore { .. }
                 | Op::CheckShape { .. }
@@ -443,14 +455,14 @@ impl Op {
     /// Whether the operation needs a state (a deopt, or an exit that
     /// writes the frame back).
     pub(crate) fn needs_state(self) -> bool {
-        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. })
+        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. })
     }
 
     /// Whether the operation is a safepoint at which compiled code calls
     /// into the VM (it may collect, run JavaScript and leave compiled
     /// code): a back-edge's budget check or a bridge.
     pub(crate) fn is_safepoint(self) -> bool {
-        matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. })
+        matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. })
     }
 
     /// The representations of the operands, if fixed (`None`: any, as for
@@ -494,6 +506,7 @@ impl Op {
             | Op::StoreField { .. }
             | Op::InlineGuardV { .. }
             | Op::ExecInlined { .. }
+            | Op::CallLazy { .. }
             | Op::EqWords { .. }
             | Op::LoadElementV { .. }
             | Op::StoreElementV
@@ -528,7 +541,7 @@ impl Op {
             | Op::InlineGuard { .. }
             | Op::PoolWord(_)
             | Op::LoadGlobalSite { .. } => 0,
-            Op::MathCall { .. } | Op::MathCallV { .. } => return None,
+            Op::MathCall { .. } | Op::MathCallV { .. } | Op::CallLazy { .. } => return None,
             Op::CheckedInt32Arith(_)
             | Op::CheckedInt32Rem
             | Op::Int32Bits(_)

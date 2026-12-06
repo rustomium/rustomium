@@ -49,6 +49,10 @@ struct Level<'c> {
     callee_v: ValueId,
     this_v: ValueId,
     args_v: Vec<ValueId>,
+    /// The function and arguments of every inlined frame of the chain up
+    /// to this one (outermost first): what a call out of this level with
+    /// lazy frames stores (design-jsir.md §14.25).
+    chain: Vec<(ValueId, Vec<ValueId>)>,
 }
 
 impl Level<'_> {
@@ -1619,6 +1623,7 @@ impl Builder<'_> {
             caller_regs,
             parents: Vec::new(),
             site: (c.new_site != 0).then_some(c.new_site),
+            chain: vec![(callee_v, args_v.clone())],
             callee_v,
             this_v,
             args_v,
@@ -1678,6 +1683,50 @@ impl Builder<'_> {
             self.cur,
             Op::ExecInlined { pc: p as u32 },
             vec![acc],
+            Rep::Tagged,
+            Type::BOT,
+            Some(st),
+            lv.call as u32,
+        );
+        self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY)
+    }
+
+    /// The `Call` at callee instruction `p` of level `lv` with lazy inlined
+    /// frames (`Op::CallLazy`, design-jsir.md §14.25): its result.
+    fn inl_lazy(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        lz: &crate::inline::LazyCall,
+    ) -> ValueId {
+        let Insn::Call {
+            callee,
+            this,
+            args,
+            argc,
+        } = lv.c.src.insns[p]
+        else {
+            return self.inl_exec(lv, p, regs, acc);
+        };
+        let st = self.inl_state(lv, p, Mode::After, regs, None);
+        let mut ops = vec![acc, regs[callee as usize], regs[this as usize]];
+        ops.extend((args..args + argc).map(|r| regs[r as usize]));
+        for (f, a) in &lv.chain {
+            ops.push(*f);
+            ops.extend(a.iter().copied());
+        }
+        let desc = lz.desc.load(std::sync::atomic::Ordering::Relaxed);
+        self.g.push(
+            self.cur,
+            Op::CallLazy {
+                pc: p as u32,
+                site: lz.site,
+                desc,
+                argc,
+            },
+            ops,
             Rep::Tagged,
             Type::BOT,
             Some(st),
@@ -1801,6 +1850,9 @@ impl Builder<'_> {
             return Ok(self.boxed(v));
         }
         let Some((site, nc)) = lv.c.nested_at(p) else {
+            if let Some(lz) = lv.c.lazy_at(p) {
+                return Ok(self.inl_lazy(lv, p, regs, acc, lz));
+            }
             return Ok(self.inl_exec(lv, p, regs, acc));
         };
         let pcu = lv.call as u32;
@@ -1853,6 +1905,11 @@ impl Builder<'_> {
             callee_v: callee_w,
             this_v,
             args_v: (args..args + argc).map(|r| regs[r as usize]).collect(),
+            chain: {
+                let mut ch = lv.chain.clone();
+                ch.push((callee_w, (args..args + argc).map(|r| regs[r as usize]).collect()));
+                ch
+            },
         };
         self.inline_body(&child, cont)?;
         self.cur = cont;

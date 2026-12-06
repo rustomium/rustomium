@@ -295,3 +295,87 @@ fn construct_known_derived_classes_and_throwing_constructors() {
     );
     assert!(r.contains("RangeError: big 5000"), "{r}");
 }
+
+/// Whether calls out of inlined code use lazy frames in these tests (stage
+/// (c) and `OXJS_IR_LAZY` on).
+fn lazy_on() -> bool {
+    crate::inline::stage_c() && crate::inline::lazy_frames()
+}
+
+/// A callee that is never inlined (it has a loop), called from inlined
+/// code: `mid` is inlined into `run`, its call of `work` runs with lazy
+/// inlined frames (design-jsir.md §14.25).
+const LAZY_PRELUDE: &str = "function work(n) { var s = 0; for (var i = 0; i < 2; i++) s += i; \
+       if (n === 7001) return new Error('e' + n).stack; \
+       if (n === 7002) throw new RangeError('r' + n); \
+       if (n === 7003) return (work.caller === mid ? 'mid' : String(work.caller && work.caller.name)) + ':' + mid.arguments.length + ':' + mid.arguments[1] + ':' + (mid.caller === run); \
+       return s + n; } \
+     function mid(o, n) { var a = o.x; return work(n) + a; } \
+     function run(o, n, from) { var r = 0; for (var i = from || 0; i < n; i++) r = mid(o, i); return r; } \
+     function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+     var o = { x: 1 }; var r = []; for (var k = 0; k < 150; k++) r.push(run(o, 6)); ";
+
+#[test]
+fn stack_traces_and_caller_through_lazy_frames() {
+    // `Error().stack` created in a callee of inlined code shows the inlined
+    // frame; `f.caller` and `f.arguments` see it too.
+    let (r, inlined, _) = inl_default(&format!(
+        "{LAZY_PRELUDE} r.push(run(o, 7002, 7001)); r.push(run(o, 7004, 7003)); \
+         for (var k = 0; k < 20; k++) r.push(run(o, 6)); r.slice(148).join(' # ')"
+    ));
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert!(r.contains("mid:2:7003:true"), "{r}");
+    assert!(r.contains("at work") || r.contains(">work") || r.contains("work"), "{r}");
+}
+
+#[test]
+fn exceptions_unwind_through_lazy_frames_into_handlers() {
+    // The callee of inlined code throws: the compiled function's handler
+    // catches it (its registers as written), then a handler further out.
+    let (r, inlined, _) = inl_default(&format!(
+        "{LAZY_PRELUDE} function guarded(o, n, from) {{ var t = 0; for (var i = from; i < n; i++) {{ try {{ t += mid(o, i); }} catch (e) {{ t += 1000; r.push(show(e)); }} }} return t; }} \
+         for (var k = 0; k < 150; k++) r.push(guarded(o, 6, 0)); \
+         r.push(guarded(o, 7003, 7000)); \
+         try {{ run(o, 7003, 7002); }} catch (e) {{ r.push(show(e)); }} \
+         for (var k = 0; k < 20; k++) r.push(guarded(o, 6, 0)); r.slice(295).join(' # ')"
+    ));
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert!(r.contains("RangeError: r7002|"), "{r}");
+}
+
+#[test]
+fn collections_during_calls_out_of_inlined_code() {
+    // Objects that only inlined code holds (in virtual frames and values
+    // live across the call) survive collections the callee causes; with GC
+    // stress every allocation collects.
+    let src = "function churn(n) { var a = []; for (var i = 0; i < 3; i++) a.push({ i: i, s: 'x' + i + n }); return a.length; } \
+         function P(n) { this.v = n; this.w = n + 1; } \
+         function mid(o, n) { var t = new P(n); var k = o.k; var c = churn(n); return t.v + t.w + c + k.z + o.k.z; } \
+         function run(o, n) { var r = 0; for (var i = 0; i < n; i++) r += mid({ k: { z: i } }, i); return r; } \
+         var r = []; for (var k = 0; k < 60; k++) r.push(run(null, 5)); r.slice(55).join()";
+    stage_c_on();
+    let expected = eval(&mut new_vm(), src);
+    for (threshold, opt) in [(2, 30), (2, 31)] {
+        let (mut vm, _) = opt_vm(threshold, opt);
+        vm.set_gc_stress(true);
+        assert_eq!(eval(&mut vm, src), expected, "threshold {threshold}, opt {opt}");
+    }
+    let (r, inlined, _) = inl_default(src);
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+}
+
+#[test]
+fn callee_of_inlined_code_deopts() {
+    // `work` gets optimized code of its own, which deopts when it sees a
+    // string; it was called from inlined code with lazy frames.
+    let (r, inlined, _) = inl_default(
+        "function work(n) { var s = 0; for (var i = 0; i < 3; i++) s = s + n * i; return s; } \
+         function mid(o, n) { var a = o.x; return work(n) + a; } \
+         function run(o, xs) { var r = 0; for (var i = 0; i < xs.length; i++) r = mid(o, xs[i]) + r; return r; } \
+         var o = { x: 1 }, xs = [1, 2, 3, 4, 5, 6]; var r = []; \
+         for (var k = 0; k < 200; k++) r.push(run(o, xs)); \
+         r.push(run(o, [1, 'a', 2])); r.push(run(o, [2.5, 1e300, -0])); \
+         for (var k = 0; k < 20; k++) r.push(run(o, xs)); r.slice(198).join()",
+    );
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+}

@@ -288,6 +288,19 @@ pub(crate) fn compute(g: &Graph, insns: &[Insn]) -> Roots {
                         roots.at.insert(v, need);
                     }
                 }
+                Op::CallLazy { .. } => {
+                    // Lazy inlined frames (design-jsir.md §14.25): the
+                    // operands are stored in extra slots before the call
+                    // (or the frames are materialized with them); the
+                    // state's other values are not written on the direct
+                    // path, so they need root slots.
+                    held.remove(&Slot::Acc);
+                    let need = needs(&refs, &after[&v], &held, &d.args);
+                    if !need.is_empty() {
+                        roots.slots = roots.slots.max(need.len() as u32);
+                        roots.at.insert(v, need);
+                    }
+                }
                 _ => transfer(g, &refs, &mut held, v),
             }
         }
@@ -398,7 +411,7 @@ fn slot_contents(g: &Graph, refs: &Refs, insns: &[Insn], order: &[BlockId]) -> V
         for &v in &g.block(b).insts {
             match g.inst(v).op {
                 Op::Insn(pc) => forget(&mut h, &insns[pc as usize]),
-                Op::ExecInlined { .. } => {
+                Op::ExecInlined { .. } | Op::CallLazy { .. } => {
                     h.remove(&Slot::Acc);
                 }
                 _ => transfer(g, refs, &mut h, v),

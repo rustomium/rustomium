@@ -296,7 +296,7 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     f.fields.clear();
                 }
                 // A store through a site may change the object's shape.
-                Op::Insn(_) | Op::ExecInlined { .. } | Op::NamedSetV { .. } => f = Facts::default(),
+                Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::NamedSetV { .. } => f = Facts::default(),
                 _ => {}
             }
         }

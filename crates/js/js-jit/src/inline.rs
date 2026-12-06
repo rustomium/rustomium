@@ -81,6 +81,23 @@ pub(crate) struct InlineCall {
     /// address of the call site the backend made for the `New` (its
     /// operands, for materialized construct frames); 0 for a call.
     pub(crate) new_site: i64,
+    /// The callee's calls that are not inlined but run with lazy inlined
+    /// frames (design-jsir.md §14.25, [`lazy_frames`]).
+    pub(crate) lazy: Vec<LazyCall>,
+    /// The callee's code block (its address: the snapshot finds the `Rc`
+    /// among the inlined code blocks it keeps).
+    pub(crate) code_addr: usize,
+}
+
+/// A call out of inlined code with lazy inlined frames (design-jsir.md
+/// §14.25): the callee pc, the address of the callee's call site for it
+/// (its frame template), and the virtual-frames descriptor of the call
+/// (`Virtuals`; set by the snapshot once the inlining tree is final).
+#[derive(Debug)]
+pub(crate) struct LazyCall {
+    pub(crate) pc: usize,
+    pub(crate) site: i64,
+    pub(crate) desc: std::sync::atomic::AtomicU32,
 }
 
 impl InlineCall {
@@ -90,6 +107,11 @@ impl InlineCall {
             .iter()
             .find(|n| n.0 == pc)
             .map(|n| (n.1, &*n.2))
+    }
+
+    /// The call at callee pc `pc` run with lazy inlined frames, if any.
+    pub(crate) fn lazy_at(&self, pc: usize) -> Option<&LazyCall> {
+        self.lazy.iter().find(|l| l.pc == pc)
     }
 
     /// The `Math` built-in called at callee pc `pc`, if run inline.
@@ -115,7 +137,7 @@ impl InlineCall {
             .filter(|&p| {
                 (match rule(&self.src, p, self.soft, self.leaf) {
                     Rule::Generic => true,
-                    Rule::Call => self.nested_at(p).is_none() && self.math_at(p).is_none(),
+                    Rule::Call => self.nested_at(p).is_none() && self.math_at(p).is_none() && self.lazy_at(p).is_none(),
                     _ => false,
                 }) && !cold(&self.src, p)
             })
@@ -132,7 +154,7 @@ impl InlineCall {
             }
             let insn = &self.src.insns[p];
             let k = match rule(&self.src, p, self.soft, self.leaf) {
-                Rule::Call if self.nested_at(p).is_some() || self.math_at(p).is_some() => continue,
+                Rule::Call if self.nested_at(p).is_some() || self.math_at(p).is_some() || self.lazy_at(p).is_some() => continue,
                 Rule::Call | Rule::Generic => vm_kind(insn),
                 _ => continue,
             };
@@ -618,4 +640,63 @@ thread_local! {
     /// A test's choice of [`stage_c`] for its thread.
     pub(crate) static STAGE_C_OVERRIDE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// Calls out of inlined code with lazy inlined frames (`OXJS_IR_LAZY`,
+/// design-jsir.md §14.25): a call of an inlined callee that is not inlined
+/// itself, whose site's frame template names one callee, pushes the
+/// callee's frame from the template and enters it directly; the inlined
+/// frames are described (`Virtuals`) instead of pushed. Such calls no
+/// longer count as instructions run by the VM ([`max_generic`]).
+pub(crate) fn lazy_frames() -> bool {
+    if let Some(on) = LAZY_OVERRIDE.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY").map_or(true, |v| v.trim() != "0"))
+}
+
+thread_local! {
+    /// A test's choice of [`lazy_frames`] for its thread.
+    pub(crate) static LAZY_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The virtual-frames descriptors of calls out of inlined code (design-
+/// jsir.md §14.25), shared by the backend and the VM's stack walks
+/// (`JitBackend::virtual_frames`). Ids start at 1; identical descriptors
+/// share one. Kept for the backend's life (compiled code embeds the ids).
+#[derive(Default)]
+pub(crate) struct Virtuals {
+    list: std::cell::RefCell<Vec<std::rc::Rc<[oxide_js_vm::jit::VirtualFrame]>>>,
+    index: std::cell::RefCell<std::collections::HashMap<Vec<(usize, usize, bool, u32, u32)>, u32>>,
+}
+
+impl Virtuals {
+    /// The id of the descriptor with `levels` (outermost first).
+    pub(crate) fn register(&self, levels: Vec<oxide_js_vm::jit::VirtualFrame>) -> u32 {
+        let key: Vec<(usize, usize, bool, u32, u32)> = levels
+            .iter()
+            .map(|l| (std::rc::Rc::as_ptr(&l.code) as usize, l.pc, l.construct, l.argc, l.at))
+            .collect();
+        if let Some(&id) = self.index.borrow().get(&key) {
+            return id;
+        }
+        let mut list = self.list.borrow_mut();
+        list.push(levels.into());
+        let id = list.len() as u32;
+        self.index.borrow_mut().insert(key, id);
+        id
+    }
+
+    /// Descriptor `id`.
+    pub(crate) fn get(&self, id: u32) -> Option<std::rc::Rc<[oxide_js_vm::jit::VirtualFrame]>> {
+        let i = (id as usize).checked_sub(1)?;
+        self.list.borrow().get(i).cloned()
+    }
+
+    /// Descriptors registered (statistics).
+    pub(crate) fn len(&self) -> usize {
+        self.list.borrow().len()
+    }
 }

@@ -180,15 +180,20 @@ impl Vm {
     /// left out (`Error.captureStackTrace(obj, fn)`).
     pub fn capture_stack(&self, skip_until: Option<ObjRef>) -> Option<Box<ErrorStack>> {
         let limit = self.stack_trace_limit()?;
-        let mut start = self.frames.len();
+        // Virtual frames of optimized code included (design-jsir.md §14.25).
+        let mut walk = self.frames_top_down();
         if let Some(f) = skip_until {
-            match self.frames.iter().rposition(|fr| fr.func == Some(f)) {
-                Some(i) => start = i,
-                None => start = 0,
+            // Frames up to and including the innermost activation of `f`
+            // are left out; all of them if it is not active.
+            if !walk.by_ref().any(|fr| fr.func == Some(f)) {
+                return Some(Box::new(ErrorStack {
+                    frames: Vec::new().into(),
+                    formatted: None,
+                }));
             }
         }
         let mut frames = Vec::new();
-        for fr in self.frames[..start].iter().rev() {
+        for fr in walk {
             if frames.len() >= limit {
                 break;
             }
@@ -206,7 +211,7 @@ impl Vm {
             let path = fr.script_or_module.map(|sm| self.script_or_module_path(sm));
             frames.push(StackFrameInfo {
                 offset: fr.code.position_at(pc),
-                code: fr.code.clone(),
+                code: fr.code,
                 name,
                 construct: fr.construct,
                 path,
@@ -591,9 +596,10 @@ impl Vm {
         if !p.request.swap(false, Ordering::Relaxed) {
             return false;
         }
-        let start = self.frames.len().saturating_sub(PROFILE_DEPTH);
+        let mut walk: Vec<crate::jit::WalkFrame> = self.frames_top_down().take(PROFILE_DEPTH).collect();
+        walk.reverse();
         let mut key = String::new();
-        for fr in &self.frames[start..] {
+        for fr in &walk {
             if !key.is_empty() {
                 key.push(';');
             }

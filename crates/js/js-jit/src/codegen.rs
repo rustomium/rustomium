@@ -3102,6 +3102,35 @@ impl Tx<'_, '_> {
             .expect("exec_inlined returns a value")
     }
 
+    /// Counts a call out of inlined code with lazy frames
+    /// (`rt::LAZY_CALLS`, statistics; a plain add: races only lose counts).
+    pub(crate) fn count_lazy_call(&mut self) {
+        let at = self
+            .b
+            .ins()
+            .iconst(PTR, std::ptr::from_ref(&rt::LAZY_CALLS) as i64);
+        let c = self.b.ins().load(types::I64, mem(), at, 0);
+        let c = self.b.ins().iadd_imm_s(c, 1);
+        self.b.ins().store(mem(), c, at, 0);
+    }
+
+    /// `h_finish_lazy` of a call out of inlined code (exit code `r`, frame
+    /// count `depth`, the compiled function's call at `pc`): 0, or an exit
+    /// code.
+    pub(crate) fn call_finish_lazy(&mut self, depth: V, r: V, pc: u32, levels: u32) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, types::I64, types::I64, types::I32, types::I32],
+            Some(types::I64),
+        ));
+        let p = self.iconst32(i64::from(pc));
+        let n = self.iconst32(i64::from(levels));
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.finish_lazy, &[ctx, depth, r, p, n])
+            .expect("finish_lazy returns a value")
+    }
+
     /// `h_value_op` (`rt::value_op`) with immediate `imm` and the values at
     /// addresses `a` and `b`: the result word.
     pub(crate) fn call_value_op(&mut self, op: u32, imm: u64, a: V, b: V) -> V {

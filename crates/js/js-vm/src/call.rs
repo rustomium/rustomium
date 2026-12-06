@@ -533,17 +533,31 @@ impl Vm {
         if !is_args && *key != self.keys.caller {
             return None;
         }
-        let Some(fi) = self.frames.iter().rposition(|fr| fr.func == Some(f)) else {
-            return Some(Value::Null);
+        // The innermost activation of `f` and the frame below it, virtual
+        // frames of optimized code included (design-jsir.md §14.25).
+        let (found, below) = {
+            let mut walk = self.frames_top_down();
+            let Some(found) = walk.by_ref().find(|fr| fr.func == Some(f)) else {
+                return Some(Value::Null);
+            };
+            (found, walk.next().and_then(|fr| fr.func))
         };
         if is_args {
-            let o = self.create_arguments_object(fi, None);
+            let o = match found.at {
+                crate::jit::WalkAt::Frame(fi) => self.create_arguments_object(fi, None),
+                crate::jit::WalkAt::Virtual { args, argc } => {
+                    let mut vals = self.shapes.bufs.values.take(argc);
+                    for i in args..args + argc {
+                        let v = self.shapes.prims.val(&self.stack[i]);
+                        vals.push(v);
+                    }
+                    self.create_arguments_from(vals, None, None, None)
+                }
+            };
             self.define_value(o, "callee", Value::Object(f), attrs::WC);
             return Some(Value::Object(o));
         }
-        let caller = fi
-            .checked_sub(1)
-            .and_then(|i| self.frames[i].func)
+        let caller = below
             .filter(|&g| matches!(&self.obj_for_kind(g).kind, ObjectKind::Function(fd) if !fd.code.strict));
         Some(caller.map_or(Value::Null, Value::Object))
     }
@@ -1198,6 +1212,20 @@ impl Vm {
     pub(crate) fn create_arguments_object(&mut self, fi: usize, map: Option<Rc<[u32]>>) -> ObjRef {
         let mut args = self.shapes.bufs.values.take(self.frame_args(fi).len());
         self.frame_args_into(fi, 0, &mut args);
+        let (env, func) = (Some(self.frames[fi].env), self.frames[fi].func);
+        self.create_arguments_from(args, env, func, map)
+    }
+
+    /// Creates an arguments object with the values `args` (from
+    /// `shapes.bufs.values`) of a frame with environment `env` and function
+    /// `func` (mapped objects only).
+    pub(crate) fn create_arguments_from(
+        &mut self,
+        args: Vec<Value>,
+        env: Option<EnvRef>,
+        func: Option<ObjRef>,
+        map: Option<Rc<[u32]>>,
+    ) -> ObjRef {
         let proto = self.intrinsics().object_prototype;
         // After the first one, build arguments objects directly in their
         // shape: `length`, `@@iterator`, `callee` (see below).
@@ -1207,7 +1235,7 @@ impl Vm {
             let kind = match &map {
                 Some(m) => ObjectKind::Arguments(Some(self.shapes.bufs.arguments(
                     crate::object::ArgumentsData {
-                        env: self.frames[fi].env,
+                        env: env.expect("a mapped arguments object has an environment"),
                         len: n.min(m.len()) as u32,
                         map: m.clone(),
                     },
@@ -1219,9 +1247,7 @@ impl Vm {
             // %ThrowTypeError% accessor (two slot words: getter and
             // setter) of an unmapped one.
             let callee = if mapped {
-                self.frames[fi]
-                    .func
-                    .map_or(RawValue::Undefined, RawValue::Object)
+                func.map_or(RawValue::Undefined, RawValue::Object)
             } else {
                 RawValue::Object(self.intrinsics().throw_type_error)
             };
@@ -1245,7 +1271,7 @@ impl Vm {
         let kind = match &map {
             Some(m) => ObjectKind::Arguments(Some(self.shapes.bufs.arguments(
                 crate::object::ArgumentsData {
-                    env: self.frames[fi].env,
+                    env: env.expect("a mapped arguments object has an environment"),
                     len: args.len().min(m.len()) as u32,
                     map: m.clone(),
                 },
@@ -1261,7 +1287,7 @@ impl Vm {
         let values = self.intrinsics().array_proto_values;
         self.define_value(o, it, Value::Object(values), attrs::WC);
         if map.is_some() {
-            let f = self.frames[fi].func.map_or(Value::Undefined, Value::Object);
+            let f = func.map_or(Value::Undefined, Value::Object);
             self.define_value(o, "callee", f, attrs::WC);
         } else {
             let t = self.intrinsics().throw_type_error;

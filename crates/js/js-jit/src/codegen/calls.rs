@@ -152,6 +152,70 @@ impl Tx<'_, '_> {
                 pc,
             }
         };
+        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, None);
+        let finish = self.cold_block();
+        self.direct_pop(o, r, flen, flen1, finish, None);
+        self.next(pc);
+
+        self.b.switch_to_block(finish);
+        let depth = flen1;
+        let ctx = self.ctx();
+        let addr = self.helpers.finish;
+        let r2 = self
+            .call(self.sig_finish, addr, &[ctx, site, depth, r])
+            .expect("finish returns a value");
+        self.resume(pc, r2);
+    }
+
+    /// A call out of inlined code with lazy inlined frames (design-jsir.md
+    /// §14.25): the callee in register `callee`, `this` in `this`, `argc`
+    /// arguments from `args` (extra slots of the frame), pushed from the
+    /// template of call site `site_addr` (the inlined callee's own site for
+    /// the call); the frame's pc is set after `outer_pc` (the compiled
+    /// function's call the inlining chain starts at) and its virtual-frames
+    /// word to `virt` while the callee runs. Guard failures go to `slow`.
+    /// Returns the block finishing anything but a direct return (the
+    /// callee's exit code and the frame count are its operands), and
+    /// continues after a direct return.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_lazy_fast(
+        &mut self,
+        o: &rt::ObjLayout,
+        site_addr: i64,
+        callee: u32,
+        this: u32,
+        args: u32,
+        argc: u32,
+        outer_pc: usize,
+        virt: i64,
+        levels: i64,
+        slow: cranelift_codegen::ir::Block,
+    ) -> (cranelift_codegen::ir::Block, V, V) {
+        let site = self.b.ins().iconst(PTR, site_addr);
+        let ops = Ops::Const {
+            callee,
+            this,
+            args,
+            argc,
+            pc: outer_pc,
+        };
+        let (r, flen, flen1) = self.direct_call(site, ops, o, slow, Some((virt, levels)));
+        let finish = self.cold_block();
+        self.direct_pop(o, r, flen, flen1, finish, Some(levels));
+        (finish, r, flen1)
+    }
+
+    /// The guards, the push and the call of [`Tx::call_inline`]: returns the
+    /// callee's exit code and the frame counts before and after the push.
+    /// `virt`: the caller frame's virtual-frames word during the call.
+    fn direct_call(
+        &mut self,
+        site: V,
+        ops: Ops,
+        o: &rt::ObjLayout,
+        slow: cranelift_codegen::ir::Block,
+        virt: Option<(i64, i64)>,
+    ) -> (V, V, V) {
         let (callee, this, argc) = match ops {
             Ops::Const {
                 callee, this, argc, ..
@@ -209,7 +273,13 @@ impl Tx<'_, '_> {
         let scap = self.load64(vm, sv + o.vec_cap as usize);
         let nregs = self.load64(site, rt::SITE_NUM_REGS as usize);
         let c1 = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, fcap);
-        let c2 = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, maxf);
+        // Lazy inlined frames count against the frame limit (`maxf` is
+        // lowered by their number while the callee runs).
+        let flen_v = match virt {
+            Some((_, n)) => self.b.ins().iadd_imm_s(flen, n),
+            None => flen,
+        };
+        let c2 = self.b.ins().icmp(IntCC::UnsignedLessThan, flen_v, maxf);
         let c3 = self.b.ins().icmp_imm_s(IntCC::NotEqual, flen, 0);
         // `slen + argc`: where the callee's registers start.
         let regs_idx = match dyn_argc {
@@ -259,6 +329,12 @@ impl Tx<'_, '_> {
         self.b
             .ins()
             .store(mem(), next_pc, caller, f.frame_pc as i32);
+        if let Some((w, n)) = virt {
+            let w = self.b.ins().iconst(types::I64, w);
+            self.b.ins().store(mem(), w, caller, f.frame_virt as i32);
+            let m = self.b.ins().iadd_imm_s(maxf, -n);
+            self.b.ins().store(mem(), m, vm, f.max_frames as i32);
+        }
         for i in (0..f.frame_size).step_by(8) {
             let w = self.load64(site, tpl + i);
             self.b.ins().store(mem(), w, nf, i as i32);
@@ -398,9 +474,28 @@ impl Tx<'_, '_> {
             .call_indirect(self.sig_entry, entry, &[ctx, zero]);
         self.forget_frame();
         let r = self.b.inst_results(call)[0];
+        (r, flen, flen1)
+    }
 
+    /// The pop of [`Tx::call_inline`] after a direct return (exit code `r`,
+    /// frame counts `flen` before and `flen1` after the push): anything
+    /// else goes to `finish`. `clear_virt`: the caller frame's
+    /// virtual-frames word is cleared.
+    fn direct_pop(
+        &mut self,
+        o: &rt::ObjLayout,
+        r: V,
+        flen: V,
+        flen1: V,
+        finish: cranelift_codegen::ir::Block,
+        clear_virt: Option<i64>,
+    ) {
+        let f = o.f;
+        let fv = f.frames;
+        let sv = f.stack;
+        let fsize = f.frame_size as i64;
+        let vm = self.vm_addr();
         // ------------------------------------------------------------- pop
-        let finish = self.cold_block();
         let ret_bit = self.b.ins().band_imm_s(r, oxide_js_vm::jit::RETURN_BIT);
         let is_ret = self.b.ins().icmp_imm_s(IntCC::NotEqual, ret_bit, 0);
         let nonneg = self
@@ -459,15 +554,12 @@ impl Tx<'_, '_> {
         self.ctx_store(cargc, rt::OFF_ARGC);
         let cthis = self.b.ins().iadd_imm_s(caller, f.frame_this as i64);
         self.ctx_store(cthis, rt::OFF_THIS);
-        self.next(pc);
-
-        self.b.switch_to_block(finish);
-        let depth = flen1;
-        let ctx = self.ctx();
-        let addr = self.helpers.finish;
-        let r2 = self
-            .call(self.sig_finish, addr, &[ctx, site, depth, r])
-            .expect("finish returns a value");
-        self.resume(pc, r2);
+        if let Some(n) = clear_virt {
+            let z = self.b.ins().iconst(types::I64, 0);
+            self.b.ins().store(mem(), z, caller, f.frame_virt as i32);
+            let m = self.b.ins().load(types::I64, mem(), vm, f.max_frames as i32);
+            let m = self.b.ins().iadd_imm_s(m, n);
+            self.b.ins().store(mem(), m, vm, f.max_frames as i32);
+        }
     }
 }

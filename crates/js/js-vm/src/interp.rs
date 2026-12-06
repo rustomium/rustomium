@@ -118,6 +118,14 @@ pub(crate) struct ActiveFrame {
     pub resume_return: bool,
     /// Script or module index (for dynamic import / import.meta).
     pub script_or_module: Option<u32>,
+    /// While optimized code of this frame calls out of inlined code: the
+    /// virtual frames of the inlined callees between this frame and the
+    /// callee's (`crate::jit::VirtualFrame`, design-jsir.md §14.25): the
+    /// backend's descriptor id in the low 32 bits, the stack index of the
+    /// descriptor's slots relative to `regs` in the high 32 bits. 0: none.
+    /// Stack traces, `f.caller` and `f.arguments` read them; compiled code
+    /// sets and clears the word around the call.
+    pub virt: u64,
 }
 
 /// How a [`Vm::run`] activation ended.
@@ -354,6 +362,7 @@ impl Vm {
             construct,
             resume_return,
             script_or_module,
+            virt: 0,
         });
         Ok(())
     }
@@ -473,6 +482,7 @@ impl Vm {
             construct,
             resume_return: false,
             script_or_module: sm,
+            virt: 0,
         });
         Ok(())
     }

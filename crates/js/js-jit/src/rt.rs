@@ -166,6 +166,8 @@ pub(crate) struct Helpers {
     pub(crate) str_length: i64,
     /// [`h_exec_inlined`]: `(ctx, pc, levels) -> 0 or exit code`.
     pub(crate) exec_inlined: i64,
+    /// [`h_finish_lazy`]: `(ctx, depth, exit code, pc, levels) -> 0 or exit code`.
+    pub(crate) finish_lazy: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
     pub(crate) push_virtual: i64,
@@ -234,6 +236,7 @@ impl Helpers {
             str_length: h_str_length as *const () as i64,
             push_virtual: h_push_virtual as *const () as i64,
             exec_inlined: h_exec_inlined as *const () as i64,
+            finish_lazy: h_finish_lazy as *const () as i64,
             field_barrier: h_field_barrier as *const () as i64,
             check_root: h_check_root as *const () as i64,
             array_push: h_array_push as *const () as i64,
@@ -722,6 +725,49 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
         })
     }
 }
+
+/// Finishes a call out of inlined code with lazy inlined frames
+/// (design-jsir.md §14.25, `codegen::calls::call_lazy_fast`) whose callee
+/// did not simply return (exit code `r`, `depth` frames with the callee's):
+/// [`finish_call`] (the call runs to completion, nested), then the caller
+/// frame's virtual-frames word is cleared and the frame limit gets the
+/// `levels` virtual frames back. Returns 0 when the call
+/// completed (the result in the accumulator), else the exit code (an
+/// exception: the callee's frames stay, the interpreter unwinds them into
+/// the compiled function's frame, which the virtual frames had no handler
+/// above).
+extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: u32) -> i64 {
+    if crate::stats_enabled() {
+        LAZY_FINISHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    // SAFETY: only called by JSIR code, with its context block, right after
+    // a call it pushed itself returned `r` with `depth` frames then.
+    unsafe {
+        let r = finish_call(ctx, depth as usize, pc, r);
+        with_vm_light(ctx, |vm| {
+            vm.jit_lazy_done((depth as usize).saturating_sub(2), levels as usize);
+            0
+        });
+        if r == i64::from(pc) + 1 {
+            return 0;
+        }
+        // The virtual frames exist nowhere else: an exit that continues a
+        // frame (rather than unwinding) would skip the rest of the inlined
+        // code. `finish_call` finishes calls nested, so only exceptions and
+        // panics come back.
+        debug_assert!(r < 0 && r != EXIT_FRAMES, "lazy call finished with exit code {r}");
+        r
+    }
+}
+
+/// Calls out of inlined code with lazy frames that compiled code started on
+/// the direct path (`OXJS_JIT_STATS`; counted by code compiled with
+/// statistics on).
+pub(crate) static LAZY_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Calls out of inlined code with lazy frames that compiled code finished
+/// through [`h_finish_lazy`] (`OXJS_JIT_STATS`).
+pub(crate) static LAZY_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Instructions of inlined code run by the VM (`OXJS_JIT_STATS`).
 pub(crate) static EXEC_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

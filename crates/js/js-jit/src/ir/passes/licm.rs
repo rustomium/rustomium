@@ -72,7 +72,7 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
             && (matches!(b.term, Term::Bridge { .. })
                 || b.insts
                     .iter()
-                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. } | Op::NamedSetV { .. })))
+                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::NamedSetV { .. })))
     })
 }
 

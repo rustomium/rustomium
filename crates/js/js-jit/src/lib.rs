@@ -120,6 +120,9 @@ pub struct Jit {
     /// Activations of [`rt::run`] on the stack: replaced optimized code is
     /// freed only when none is (see `Inner::sweep`).
     pub(crate) running: std::cell::Cell<u32>,
+    /// The virtual-frames descriptors of calls out of inlined code
+    /// (design-jsir.md §14.25), shared with `Inner`.
+    virtuals: Rc<inline::Virtuals>,
 }
 
 struct Inner {
@@ -202,6 +205,8 @@ struct Inner {
     opt_code: Vec<(u32, *const u8, usize)>,
     /// Whether `install_stubs` ran.
     stubs_tried: bool,
+    /// The virtual-frames descriptors (shared with [`Jit`]).
+    virtuals: Rc<inline::Virtuals>,
 }
 
 /// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
@@ -317,11 +322,13 @@ impl JsirStats {
         ));
         let ld = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
         stats_line(&format!(
-            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames ({}), {} inlined frames pushed, {} compilations over the IR budget with their inlined calls",
+            "oxjs-jit-stats: jsir inlining (process): {} instructions run by the VM in inlined frames ({}), {} inlined frames pushed, {} compilations over the IR budget with their inlined calls; {} calls with lazy inlined frames ({} finished by the VM)",
             ld(&rt::EXEC_INLINED),
             rt::exec_kinds(),
             ld(&rt::FRAMES_MATERIALIZED),
-            ld(&ir::INLINE_OVER_BUDGET)
+            ld(&ir::INLINE_OVER_BUDGET),
+            ld(&rt::LAZY_CALLS),
+            ld(&rt::LAZY_FINISHED)
         ));
         let mut r: Vec<_> = self.reasons.iter().collect();
         r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
@@ -780,10 +787,12 @@ impl Jit {
         }
         let (done_tx, done_rx) = mpsc::channel();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let virtuals = Rc::new(inline::Virtuals::default());
         Some(Jit {
             id,
             deps: RefCell::new(Vec::new()),
             running: std::cell::Cell::new(0),
+            virtuals: virtuals.clone(),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -816,6 +825,7 @@ impl Jit {
                 arena: None,
                 opt_code: Vec::new(),
                 stubs_tried: false,
+                virtuals,
             })),
         })
     }
@@ -1651,22 +1661,66 @@ impl Inner {
             }
         }
         out.sort_by_key(|c| c.0);
+        // The virtual-frames descriptors of the calls out of inlined code
+        // (design-jsir.md §14.25), now that the trees are final.
+        for (pc, c) in &out {
+            self.register_lazy(c, call_argc(&code.insns[*pc]), &mut Vec::new(), &keep);
+        }
         if stats_enabled() && (!out.is_empty() || !why.counts.is_empty()) {
             let calls: usize = out.iter().map(|c| c.1.count()).sum();
             let size: usize = out.iter().map(|c| c.1.size()).sum();
             let generic: usize = out.iter().map(|c| c.1.generic()).sum();
             stats_line(&format!(
-                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed ({})",
+                "oxjs-jit-stats: inline {}: {calls} calls ({} at the top), {size} insns, {generic} run by the VM; not inlined: {}; so far {} instructions run by the VM in inlined frames, {} inlined frames pushed ({}); {} calls with lazy frames ({} finished by the VM), {} descriptors",
                 code.name,
                 out.len(),
                 why.describe(),
                 rt::EXEC_INLINED.load(std::sync::atomic::Ordering::Relaxed),
                 rt::FRAMES_MATERIALIZED.load(std::sync::atomic::Ordering::Relaxed),
-                rt::exec_kinds()
+                rt::exec_kinds(),
+                rt::LAZY_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+                rt::LAZY_FINISHED.load(std::sync::atomic::Ordering::Relaxed),
+                self.virtuals.len()
             ));
         }
         self.inlined.extend(keep);
         out
+    }
+
+    /// Registers the virtual-frames descriptors of the calls out of inlined
+    /// tree `c` with lazy frames (design-jsir.md §14.25): `path` holds the
+    /// frames of the inlined calls around it (outermost first), `argc` is
+    /// the argument count of the call of `c`, `keep` the inlined code
+    /// blocks.
+    fn register_lazy(
+        &self,
+        c: &inline::InlineCall,
+        argc: u32,
+        path: &mut Vec<oxide_js_vm::jit::VirtualFrame>,
+        keep: &[Rc<CodeBlock>],
+    ) {
+        let Some(code) = keep.iter().find(|k| Rc::as_ptr(k) as usize == c.code_addr).cloned() else {
+            return;
+        };
+        let at = path.last().map_or(0, |l| l.at + 1 + l.argc);
+        let level = |pc: usize| oxide_js_vm::jit::VirtualFrame {
+            code: code.clone(),
+            pc: pc + 1,
+            construct: c.new_site != 0,
+            argc,
+            at,
+        };
+        for l in &c.lazy {
+            let mut levels = path.clone();
+            levels.push(level(l.pc));
+            let id = self.virtuals.register(levels);
+            l.desc.store(id, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (p, _, nc) in &c.nested {
+            path.push(level(*p));
+            self.register_lazy(nc, call_argc(&c.src.insns[*p]), path, keep);
+            path.pop();
+        }
     }
 
     /// The call through call site `site` inlined at `depth` (1: a call of
@@ -1814,13 +1868,17 @@ impl Inner {
             src.stable = stable_candidates(&src, vm);
         }
         let mut nested = Vec::new();
-        if stage_c && depth < inline::max_depth() {
+        let mut lazy = Vec::new();
+        let deeper = depth < inline::max_depth();
+        if stage_c && (deeper || inline::lazy_frames()) {
             chain.push(Rc::as_ptr(&callee));
             let sites = self.calls.get(func);
             let mut k = 0;
             for (p, insn) in callee.insns.iter().enumerate() {
                 if matches!(*insn, Insn::New { .. }) && inline::value_ops() {
-                    if let Some(nc) = self.inline_new(&callee, func, p, o, vm, depth + 1, chain, budget, keep, why) {
+                    if deeper
+                        && let Some(nc) = self.inline_new(&callee, func, p, o, vm, depth + 1, chain, budget, keep, why)
+                    {
                         nested.push((p, nc.new_site, nc));
                     }
                     continue;
@@ -1833,8 +1891,16 @@ impl Inner {
                 let Some(s) = s else {
                     continue;
                 };
-                if let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
+                if deeper && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why) {
                     nested.push((p, std::ptr::from_ref(s) as i64, nc));
+                } else if inline::lazy_frames() && s.is_ready() && s.captures.get() == 1 {
+                    // Not inlined: called with lazy inlined frames, from
+                    // the site's frame template (design-jsir.md §14.25).
+                    lazy.push(inline::LazyCall {
+                        pc: p,
+                        site: std::ptr::from_ref(s) as i64,
+                        desc: std::sync::atomic::AtomicU32::new(0),
+                    });
                 }
             }
             chain.pop();
@@ -1855,6 +1921,8 @@ impl Inner {
             math,
             leaf: !stage_c,
             nested,
+            lazy,
+            code_addr: Rc::as_ptr(&callee) as usize,
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");
@@ -2039,6 +2107,10 @@ impl JitBackend for Jit {
         inner.ready(func)
     }
 
+    fn virtual_frames(&self, id: u32) -> Option<Rc<[oxide_js_vm::jit::VirtualFrame]>> {
+        self.virtuals.get(id)
+    }
+
     fn enter(&self, vm: &mut Vm, func: u32, pc: u32) -> i64 {
         // Copy the entry point out: compiled code may re-enter the VM, which
         // may compile (borrowing `inner` mutably) or enter again.
@@ -2148,3 +2220,12 @@ pub fn install(vm: &mut Vm, threshold: u32) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// The argument count of a `Call` or `New` (0 for anything else).
+fn call_argc(insn: &oxide_js_bytecode::code::Insn) -> u32 {
+    use oxide_js_bytecode::code::Insn;
+    match *insn {
+        Insn::Call { argc, .. } | Insn::New { argc, .. } => argc,
+        _ => 0,
+    }
+}

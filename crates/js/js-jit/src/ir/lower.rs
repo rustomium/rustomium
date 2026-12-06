@@ -68,8 +68,11 @@ pub(crate) fn lower(
     config: TargetFrontendConfig,
 ) {
     let (mut tx, entry_pc) = Tx::new(func, fctx, code, data, helpers, cc);
-    if g.roots.slots > 0 {
-        tx.reserve_roots(g.roots.slots);
+    // Above the root slots: the slots of calls out of inlined code with
+    // lazy inlined frames (design-jsir.md §14.25).
+    let lazy = lazy_slots(g);
+    if g.roots.slots + lazy > 0 {
+        tx.reserve_roots(g.roots.slots + lazy);
     }
     if data.deps != 0 {
         // A stable shape the code assumes may have broken since it was
@@ -739,6 +742,19 @@ impl Lower<'_, '_, '_> {
                     self.store_roots(r);
                 }
                 self.exec_inlined(st, pc, d.args[0]);
+                self.after_js_inlined(st);
+                self.check_roots(v, d.pc);
+                if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
+                    self.tick(st);
+                }
+                None
+            }
+            Op::CallLazy { pc, site, desc, argc } => {
+                let st = d.state.expect("inlined instructions have a state");
+                if let Some(r) = g.roots.at.get(&v) {
+                    self.store_roots(r);
+                }
+                self.call_lazy(st, pc, site, desc, argc, &d.args);
                 self.after_js_inlined(st);
                 self.check_roots(v, d.pc);
                 if let Some((super::DeoptMode::AfterCalls, _)) = self.deopt {
@@ -1607,6 +1623,69 @@ impl Lower<'_, '_, '_> {
         self.tx.b.switch_to_block(cont);
     }
 
+    /// The `Call` at callee pc `pc` of state `s`'s innermost inlined frame
+    /// with lazy inlined frames (`Op::CallLazy`, design-jsir.md §14.25):
+    /// the inlined frames' functions and arguments go to the slots above
+    /// the root slots (descriptor `desc` says where), the call's operands
+    /// after them; the callee's frame is pushed from call site `site`'s
+    /// template and entered directly, with the frame's virtual-frames word
+    /// set. When the template's guards fail, the frames are materialized
+    /// and the VM runs the call ([`Lower::exec_inlined`]); an exception
+    /// leaves the function from the compiled frame (the inlined callees have
+    /// no handlers). Continues with the result in the VM's accumulator.
+    fn call_lazy(&mut self, s: StateId, pc: u32, site: i64, desc: u32, argc: u32, args: &[ValueId]) {
+        let base = self.tx.code.num_regs + self.g.roots.slots;
+        let n = argc as usize;
+        let levels = &args[3 + n..];
+        for (k, &x) in levels.iter().enumerate() {
+            let w = self.val(x);
+            self.tx.store_reg_word(base + k as u32, w);
+        }
+        let s0 = base + levels.len() as u32;
+        for (k, &x) in args[1..3 + n].iter().enumerate() {
+            let w = self.val(x);
+            self.tx.store_reg_word(s0 + k as u32, w);
+        }
+        let slow = self.tx.cold_block();
+        let done = self.tx.b.create_block();
+        if let Some(o) = self.tx.obj_layout() {
+            let outer = self.g.state(s).pc;
+            let virt = (i64::from(base) << 32) | i64::from(desc);
+            if crate::stats_enabled() {
+                self.tx.count_lazy_call();
+            }
+            let levels = self.g.state(s).inlined.len() as u32;
+            let (finish, r, depth) = self.tx.call_lazy_fast(
+                &o,
+                site,
+                s0,
+                s0 + 1,
+                s0 + 2,
+                argc,
+                outer as usize,
+                virt,
+                i64::from(levels),
+                slow,
+            );
+            self.tx.b.ins().jump(done, &[]);
+            self.tx.b.switch_to_block(finish);
+            let r2 = self.tx.call_finish_lazy(depth, r, outer, levels);
+            let bad = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r2, 0);
+            let out = self.tx.cold_block();
+            self.tx.b.ins().brif(bad, out, &[], done, &[]);
+            self.tx.b.switch_to_block(out);
+            // An exception: the compiled frame's values, for its handler.
+            self.write_state(s);
+            self.tx.b.ins().return_(&[r2]);
+        } else {
+            self.tx.b.ins().jump(slow, &[]);
+        }
+        self.tx.b.switch_to_block(slow);
+        self.exec_inlined(s, pc, args[0]);
+        self.tx.b.ins().jump(done, &[]);
+        self.tx.b.switch_to_block(done);
+    }
+
     /// After an instruction of inlined code the VM ran (state `s`), if the
     /// code depends on stable shapes: the dependency check (design-jsir.md
     /// §7.4); if the code is no longer valid, it leaves through `s` (the
@@ -1771,4 +1850,16 @@ fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
         }
     }
     out
+}
+
+/// The extra slots the calls out of inlined code with lazy frames of `g`
+/// need above the root slots (design-jsir.md §14.25): the inlined frames'
+/// functions and arguments, then the call's callee, `this` and arguments.
+fn lazy_slots(g: &Graph) -> u32 {
+    g.insts
+        .iter()
+        .filter(|d| matches!(d.op, Op::CallLazy { .. }))
+        .map(|d| d.args.len() as u32 - 1)
+        .max()
+        .unwrap_or(0)
 }
