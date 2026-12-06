@@ -396,6 +396,10 @@ impl WidgetCache {
         };
         let mut out: Vec<NodeId> = Vec::new();
         let mut seen = rustomium_dom::NodeSet::default();
+        let mut up = rustomium_dom::NodeSet::default();
+        let mut down = rustomium_dom::NodeSet::default();
+        let is_widget =
+            |n: NodeId| self.sizes.contains_key(&n) || widget::widget_for(dom, n).is_some();
         let mut add = |n: NodeId, out: &mut Vec<NodeId>| {
             if seen.insert(n) {
                 out.push(n);
@@ -411,20 +415,25 @@ impl WidgetCache {
             if !dom.contains(node) {
                 continue;
             }
-            if let rustomium_dom::DomChange::Inserted(n) = change {
-                for d in dom.descendants(n) {
-                    if self.sizes.contains_key(&d) || widget::widget_for(dom, d).is_some() {
-                        add(d, &mut out);
-                    }
-                }
-            }
-            // (A widget's size reads its subtree: options and their text.)
+            // (A widget's size reads its subtree: options and their text.
+            // Each node is looked at once: a walk stops where an earlier
+            // one went up.)
             let mut at = Some(node);
             while let Some(a) = at {
-                if self.sizes.contains_key(&a) || widget::widget_for(dom, a).is_some() {
+                if !up.insert(a) {
+                    break;
+                }
+                if is_widget(a) {
                     add(a, &mut out);
                 }
                 at = dom.parent(a);
+            }
+            if let rustomium_dom::DomChange::Inserted(n) = change {
+                for d in dom.descendants(n) {
+                    if down.insert(d) && is_widget(d) {
+                        add(d, &mut out);
+                    }
+                }
             }
         }
         for n in touched {
