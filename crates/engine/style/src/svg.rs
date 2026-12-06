@@ -1353,6 +1353,111 @@ fn geometry_value(v: &str) -> Option<String> {
 /// for the document element (of a standalone SVG document).
 ///
 /// <https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes>
+/// Whether attribute `an` of SVG element `name` is a geometry property's
+/// presentation attribute.
+fn geometry_attribute(name: &str, an: &str, outermost: bool) -> bool {
+    match name {
+        "rect" => matches!(an, "x" | "y" | "width" | "height" | "rx" | "ry"),
+        "circle" => matches!(an, "cx" | "cy" | "r"),
+        "ellipse" => matches!(an, "cx" | "cy" | "rx" | "ry"),
+        "image" | "foreignObject" => matches!(an, "x" | "y" | "width" | "height"),
+        "svg" if outermost => matches!(an, "width" | "height"),
+        "svg" => matches!(an, "x" | "y" | "width" | "height"),
+        "use" => matches!(an, "x" | "y"),
+        _ => false,
+    }
+}
+
+/// Whether `an` is one of [`PRESENTATION_ATTRIBUTES`] (a `match`: the list
+/// is looked at for every attribute of every SVG element).
+fn is_presentation_attribute(an: &str) -> bool {
+    let yes = matches!(
+        an,
+        "clip-path"
+            | "clip-rule"
+            | "color"
+            | "color-interpolation"
+            | "color-interpolation-filters"
+            | "cursor"
+            | "direction"
+            | "display"
+            | "dominant-baseline"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "filter"
+            | "flood-color"
+            | "flood-opacity"
+            | "font-family"
+            | "font-size"
+            | "font-stretch"
+            | "font-style"
+            | "font-weight"
+            | "image-rendering"
+            | "letter-spacing"
+            | "lighting-color"
+            | "marker-end"
+            | "marker-mid"
+            | "marker-start"
+            | "mask"
+            | "opacity"
+            | "overflow"
+            | "paint-order"
+            | "shape-rendering"
+            | "stop-color"
+            | "stop-opacity"
+            | "stroke"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-opacity"
+            | "stroke-width"
+            | "text-anchor"
+            | "text-decoration"
+            | "transform-origin"
+            | "vector-effect"
+            | "visibility"
+            | "white-space"
+            | "word-spacing"
+    );
+    debug_assert_eq!(yes, PRESENTATION_ATTRIBUTES.contains(&an));
+    yes
+}
+
+/// Everything [`presentation_hints`] reads of SVG element `e`: the
+/// attributes it maps (name and value, in order) are appended to `out`;
+/// returns a hash of them with the element's name and the flags. Elements
+/// with equal inputs have equal hints (most `<path>` and `<g>` elements
+/// have none of these attributes).
+pub fn hint_inputs<'e>(
+    e: &'e ElementData,
+    outermost: bool,
+    document_root: bool,
+    out: &mut Vec<(&'e str, &'e str)>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let name = &*e.local_name;
+    let mut h = crate::fxhash::FxHasher::default();
+    (name, outermost, document_root).hash(&mut h);
+    for attr in &e.attributes {
+        if attr.namespace.is_some() {
+            continue;
+        }
+        let an = &*attr.local_name;
+        if is_presentation_attribute(an)
+            || geometry_attribute(name, an, outermost)
+            || (outermost && an == "transform")
+            || (document_root && name == "svg" && matches!(an, "width" | "height"))
+        {
+            (an, &*attr.value).hash(&mut h);
+            out.push((an, &attr.value));
+        }
+    }
+    h.finish()
+}
+
 pub fn presentation_hints(e: &ElementData, outermost: bool, document_root: bool) -> String {
     let mut css = String::new();
     if e.namespace != Some(Namespace::Svg) {
@@ -1398,7 +1503,7 @@ pub fn presentation_hints(e: &ElementData, outermost: bool, document_root: bool)
             continue;
         }
         let an = &*attr.local_name;
-        if PRESENTATION_ATTRIBUTES.contains(&an) {
+        if is_presentation_attribute(an) {
             if let Some(v) = clean(&attr.value) {
                 let v = if matches!(an, "font-size" | "letter-spacing" | "word-spacing")
                     && v.parse::<f64>().is_ok()
@@ -1437,17 +1542,9 @@ pub fn presentation_hints(e: &ElementData, outermost: bool, document_root: bool)
             }
             continue;
         }
-        let geometry = match name {
-            "rect" => matches!(an, "x" | "y" | "width" | "height" | "rx" | "ry"),
-            "circle" => matches!(an, "cx" | "cy" | "r"),
-            "ellipse" => matches!(an, "cx" | "cy" | "rx" | "ry"),
-            "image" | "foreignObject" => matches!(an, "x" | "y" | "width" | "height"),
-            "svg" if outermost => matches!(an, "width" | "height"),
-            "svg" => matches!(an, "x" | "y" | "width" | "height"),
-            "use" => matches!(an, "x" | "y"),
-            _ => false,
-        };
-        if geometry && let Some(v) = geometry_value(&attr.value) {
+        if geometry_attribute(name, an, outermost)
+            && let Some(v) = geometry_value(&attr.value)
+        {
             if matches!(an, "width" | "height")
                 && (v.trim_start().starts_with('-') || (document_root && v == "auto"))
             {
@@ -1610,5 +1707,50 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn equal_hint_inputs_give_equal_hints() {
+        let mut dom = Dom::new();
+        let d = parse_document(
+            &mut dom,
+            "<svg width=18 height=18 viewBox='0 0 18 18' class=icon><path d='M0 0'/>\
+             <g transform='scale(2)'><path d='M1 1' fill=red/><rect x=1 width=2/><use x=3/>\
+             <use href=#a/><circle r=2/><symbol id=a/><image/><marker/><g class=k/></g>\
+             <path d='M5 5' fill=red/><rect x=1 width=2/><rect width=2 x=1/>\
+             <svg x=2><path d='M2 2' xml:space=preserve/></svg></svg><svg transform='rotate(2)'/>\
+             <svg width=18 height=18 class=other><path d='M9 9'/></svg>",
+            ParseOptions::default(),
+        );
+        // (Name and flags, inputs, their hash, the hints.)
+        type Seen = (String, Vec<(String, String)>, u64, String);
+        let mut seen: Vec<Seen> = Vec::new();
+        let mut repeats = 0;
+        for n in dom.descendants(d) {
+            let Some(e) = dom.element(n) else { continue };
+            for outermost in [false, true] {
+                for root in [false, true] {
+                    let mut inputs = Vec::new();
+                    let h = hint_inputs(e, outermost, root, &mut inputs);
+                    let key = (
+                        format!("{} {outermost} {root}", e.local_name),
+                        inputs
+                            .iter()
+                            .map(|(a, b)| (a.to_string(), b.to_string()))
+                            .collect::<Vec<_>>(),
+                    );
+                    let css = presentation_hints(e, outermost, root);
+                    match seen.iter().find(|s| s.0 == key.0 && s.1 == key.1) {
+                        Some(s) => {
+                            repeats += 1;
+                            assert_eq!(s.2, h);
+                            assert_eq!(s.3, css, "{}", key.0);
+                        }
+                        None => seen.push((key.0, key.1, h, css)),
+                    }
+                }
+            }
+        }
+        assert!(repeats > 10, "{repeats}");
     }
 }

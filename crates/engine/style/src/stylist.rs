@@ -507,6 +507,10 @@ pub struct Stylist {
     attr_cache: HashMap<String, Arc<DeclarationBlock>>,
     /// Presentational hint blocks by key.
     hint_cache: HashMap<String, Arc<DeclarationBlock>>,
+    /// The presentational hints of SVG elements by what they depend on
+    /// (see [`crate::svg::hint_inputs`]): by its hash, the inputs and the
+    /// block (`None`: no hints).
+    svg_hints: crate::fxhash::FxHashMap<u64, Vec<SvgHints>>,
     /// Computed values of earlier resolves (see [`CascadeMemo`]).
     cascade_memo: CascadeMemo,
     /// With `RUSTOMIUM_STYLE_STATS`: the memo of the rule maps before the
@@ -1802,6 +1806,7 @@ impl Stylist {
             hint_cache: HashMap::new(),
             cascade_memo: CascadeMemo::default(),
             var_memo: Default::default(),
+            svg_hints: Default::default(),
             stale_memo: None,
             cascade_cache: None,
             shadow_cache: HashMap::new(),
@@ -2464,6 +2469,9 @@ impl Stylist {
         }
         if self.hint_cache.len() > MAX {
             self.hint_cache.clear();
+        }
+        if self.svg_hints.len() > MAX {
+            self.svg_hints.clear();
         }
         if self.cascade_memo.entries > CascadeMemo::MAX_ENTRIES {
             self.cascade_memo.clear();
@@ -5499,6 +5507,17 @@ type BlockKeys = Vec<(usize, bool, CascadeKey)>;
 /// `Resolver::matched_primary`, which keeps it alive while the key is used).
 type ShareKey = (usize, usize, bool, usize, usize);
 
+/// The presentational hints of SVG elements with this name, flags
+/// (outermost, document root) and mapped attributes (see
+/// [`crate::svg::hint_inputs`]).
+#[derive(Debug)]
+struct SvgHints {
+    name: Box<str>,
+    flags: (bool, bool),
+    attributes: Box<[(Box<str>, Box<str>)]>,
+    block: Option<Arc<DeclarationBlock>>,
+}
+
 /// Computed values of earlier resolves, by what determines them: the
 /// blocks an element matched (their addresses, importance and cascade
 /// keys) and the inputs of [`compute`] other than the element (its parent's
@@ -7085,20 +7104,25 @@ impl<'a> Resolver<'a, '_> {
                         && x.attribute_ns(None, "style") == style
                 })
         };
-        let found: Vec<usize> = (0..sh.entries.len())
-            .rev()
-            .filter(|&i| similar(&sh.entries[i]))
-            .collect();
-        if found.is_empty() {
+        // (The entries alike, most recent first, and whether each is a
+        // sibling; on the stack: the cache holds `SHARING_CACHE_SIZE`.)
+        let mut found = [0usize; SHARING_CACHE_SIZE];
+        let mut siblings = [false; SHARING_CACHE_SIZE];
+        let mut n = 0;
+        for i in (0..sh.entries.len()).rev() {
+            if n < SHARING_CACHE_SIZE && similar(&sh.entries[i]) {
+                found[n] = i;
+                siblings[n] = sh.entries[i].parent == parent;
+                n += 1;
+            }
+        }
+        if n == 0 {
             return Err(Some(entry));
         }
+        let (found, siblings) = (&found[..n], &siblings[..n]);
         // What it matches of the revalidation rules: between siblings, of
         // those whose subject compound needs it (the rest is matched on
         // the common parent and above), else all.
-        let siblings: Vec<bool> = found
-            .iter()
-            .map(|&i| sh.entries[i].parent == parent)
-            .collect();
         let sibling_list = siblings
             .iter()
             .any(|&s| s)
@@ -7110,7 +7134,7 @@ impl<'a> Resolver<'a, '_> {
         let Some(sh) = self.sharing.as_mut() else {
             return Err(None);
         };
-        for (&i, &sibling) in found.iter().zip(&siblings) {
+        for (&i, &sibling) in found.iter().zip(siblings) {
             let c = &sh.entries[i];
             let (theirs, mine) = if sibling {
                 (&c.reval_siblings, &sibling_list)
@@ -7873,11 +7897,40 @@ impl<'a> Resolver<'a, '_> {
                 && parent.is_none_or(|p| {
                     dom.element(p).map(|pe| &pe.namespace) != Some(&Some(Namespace::Svg))
                 });
-            let css = crate::svg::presentation_hints(e, outermost, parent.is_none());
-            if css.is_empty() {
-                return None;
+            // (By what they depend on: the text is built once for elements
+            // alike.)
+            let mut inputs = Vec::new();
+            let hash = crate::svg::hint_inputs(e, outermost, parent.is_none(), &mut inputs);
+            let same = |h: &SvgHints| {
+                *h.name == *e.local_name
+                    && h.flags == (outermost, parent.is_none())
+                    && h.attributes.len() == inputs.len()
+                    && h.attributes
+                        .iter()
+                        .zip(&inputs)
+                        .all(|((a, b), (c, d))| **a == **c && **b == **d)
+            };
+            if let Some(h) = self
+                .stylist
+                .svg_hints
+                .get(&hash)
+                .and_then(|list| list.iter().find(|h| same(h)))
+            {
+                return h.block.clone();
             }
-            return Some(self.stylist.hint_block(css));
+            let css = crate::svg::presentation_hints(e, outermost, parent.is_none());
+            let block = (!css.is_empty()).then(|| self.stylist.hint_block(css));
+            self.stylist
+                .svg_hints
+                .entry(hash)
+                .or_default()
+                .push(SvgHints {
+                    name: e.local_name.to_string().into(),
+                    flags: (outermost, parent.is_none()),
+                    attributes: inputs.iter().map(|&(a, b)| (a.into(), b.into())).collect(),
+                    block: block.clone(),
+                });
+            return block;
         }
         if e.namespace != Some(Namespace::Html)
             || (e.attributes.is_empty()
