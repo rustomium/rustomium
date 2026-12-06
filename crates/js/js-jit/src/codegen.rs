@@ -84,6 +84,8 @@ enum Rhs {
 /// only for frames of that code block).
 pub(crate) struct Source {
     pub(crate) insns: Vec<Insn>,
+    /// Strict mode code.
+    pub(crate) strict: bool,
     pub(crate) handlers: Vec<Handler>,
     pub(crate) num_regs: u32,
     pub(crate) consts: Vec<ConstKind>,
@@ -138,6 +140,7 @@ impl Source {
     pub(crate) fn new(code: &CodeBlock) -> Source {
         Source {
             insns: code.insns.clone(),
+            strict: code.strict,
             handlers: code.handlers.clone(),
             num_regs: code.num_regs,
             consts: code
@@ -191,6 +194,7 @@ impl Source {
     pub(crate) fn stub(insn: Insn) -> Source {
         Source {
             insns: vec![insn],
+            strict: false,
             handlers: Vec::new(),
             num_regs: 0,
             consts: Vec::new(),
@@ -3203,7 +3207,8 @@ impl Tx<'_, '_> {
     /// (with the stored word `value`), `levels` virtual frames with word
     /// `virt`: 0, `rt::LAZY_UNHANDLED`, or an exit code.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, name: i64, set: bool, levels: u32, virt: i64) -> V {
+    /// `strict`: a store of strict code (a failed `[[Set]]` throws).
+    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, name: i64, set: bool, strict: bool, levels: u32, virt: i64) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(
             cc,
@@ -3217,7 +3222,7 @@ impl Tx<'_, '_> {
         let ls = self
             .b
             .ins()
-            .iconst(types::I64, (i64::from(set) << 32) | i64::from(levels));
+            .iconst(types::I64, (i64::from(strict) << 33) | (i64::from(set) << 32) | i64::from(levels));
         let na = self.b.ins().iconst(PTR, name);
         let ctx = self.ctx();
         self.call(sg, self.helpers.accessor_lazy, &[ctx, s, ra, va, na, w, ls])

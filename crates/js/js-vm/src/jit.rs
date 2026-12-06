@@ -226,9 +226,10 @@ impl Vm {
     /// (design-jsir.md §14.25): when the site's head applies to the receiver
     /// (an accessor, usually: the getter or setter runs as a nested call
     /// while the top frame's virtual-frames word is `virt` and the frame
-    /// limit is lowered by `levels`), or for a load of an object's property
-    /// named by the string `name` (`[[Get]]` with the frames described).
-    /// Returns `None` (nothing done) otherwise: compiled code materializes
+    /// limit is lowered by `levels`), or for an access of a property named
+    /// by the string `name` (`[[Get]]`, or `[[Set]]` failing loudly in
+    /// `strict` code, with the frames described; design-jsir.md §14.26 for
+    /// stores). Returns `None` (nothing done) otherwise: compiled code materializes
     /// the frames and lets the VM run the instruction. Else 0 (a load's
     /// result in the accumulator) or an exception's exit code.
     #[allow(clippy::too_many_arguments)]
@@ -239,6 +240,7 @@ impl Vm {
         value: RawValue,
         name: RawValue,
         set: bool,
+        strict: bool,
         virt: u64,
         levels: usize,
     ) -> Option<i64> {
@@ -277,7 +279,7 @@ impl Vm {
         // Neither: a load of a named property, as `[[Get]]` (any receiver:
         // its errors do not depend on the frame).
         let key = match (&hit, self.shapes.prims.val(&name)) {
-            (None, Value::String(s)) if !set => Some(crate::value::PropertyKey::from_str_value(s)),
+            (None, Value::String(s)) => Some(crate::value::PropertyKey::from_str_value(s)),
             (None, _) => return None,
             _ => None,
         };
@@ -291,6 +293,10 @@ impl Vm {
         self.max_frames = self.max_frames.saturating_sub(levels);
         let r = match (hit, key) {
             (Some((Some(f), args)), _) => self.call(&Value::Object(f), recv_v, &args),
+            (_, Some(k)) if set => {
+                let v = self.shapes.prims.val(&value);
+                self.set_v(&recv_v, k, v, strict).map(|()| Value::Undefined)
+            }
             (_, Some(k)) => self.get_v(&recv_v, &k),
             _ => Ok(Value::Undefined),
         };

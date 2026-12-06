@@ -778,6 +778,17 @@ pub(crate) fn inline_forwarded() -> bool {
     *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY_INLINE").map_or(true, |v| v.trim() != "0")) && lazy_ways() > 0
 }
 
+/// Stores of inlined callees whose fast path misses run with lazy frames
+/// (`OXJS_IR_LAZY_STORES`, design-jsir.md §14.26): the site's head if it
+/// applies, else `[[Set]]` by name with the frames described
+/// (`rt::h_accessor_lazy`), instead of materializing the frames for the VM
+/// (a store transitioning receivers of several shapes missed every time).
+/// Needs [`lazy_accessors`].
+pub(crate) fn lazy_stores() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_STORES").map_or(true, |v| v.trim() != "0")) && lazy_accessors()
+}
+
 /// Exits of inlined code through one shared helper (`OXJS_IR_MAT_STUB`,
 /// design-jsir.md §14.26): an exit stores the inlined frames' values into
 /// a buffer and calls `rt::h_materialize` with a descriptor of the frames

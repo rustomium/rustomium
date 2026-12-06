@@ -431,6 +431,9 @@ pub(crate) enum Op {
 pub(crate) const LAZY_CALL: u8 = 0;
 pub(crate) const LAZY_GET: u8 = 1;
 pub(crate) const LAZY_SET: u8 = 2;
+/// [`LAZY_SET`] of strict code (design-jsir.md §14.26: a store whose site
+/// does not apply does `[[Set]]` by name, which throws on failure).
+pub(crate) const LAZY_SET_STRICT: u8 = 3;
 
 impl Op {
     /// Whether the operation defines a value.

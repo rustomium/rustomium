@@ -2062,7 +2062,15 @@ impl Builder<'_> {
     ) -> ValueId {
         let (obj, kind, name) = match lv.c.src.insns[p] {
             Insn::GetNamed { obj, name, .. } => (obj, super::graph::LAZY_GET, lv.c.pool + i64::from(name) * L::SIZE as i64),
-            Insn::SetNamed { obj, .. } => (obj, super::graph::LAZY_SET, 0),
+            Insn::SetNamed { obj, name, .. } => (
+                obj,
+                if lv.c.src.strict {
+                    super::graph::LAZY_SET_STRICT
+                } else {
+                    super::graph::LAZY_SET
+                },
+                lv.c.pool + i64::from(name) * L::SIZE as i64,
+            ),
             _ => return self.inl_exec(lv, p, regs, acc),
         };
         let st = self.inl_state(lv, p, Mode::After, regs, None);
@@ -2090,7 +2098,7 @@ impl Builder<'_> {
             Some(st),
             lv.call as u32,
         );
-        if kind == super::graph::LAZY_SET {
+        if kind != super::graph::LAZY_GET {
             // A store leaves the accumulator as it was (on the VM's path
             // too: the materialized frame's accumulator is `acc`).
             acc
@@ -2607,7 +2615,26 @@ impl Builder<'_> {
                         Rep::Bool,
                         Type::BOOL,
                     );
-                    self.inl_unless(lv, p, &regs, acc, ok);
+                    match c.lazy_at(p) {
+                        // A miss stores by name with lazy frames (design-
+                        // jsir.md §14.26) rather than materializing them.
+                        Some(lz) => {
+                            let miss = self.g.add_block(BlockKind::Normal, call);
+                            let join = self.g.add_block(BlockKind::Normal, call);
+                            self.terminate(Term::Branch {
+                                cond: ok,
+                                then: Edge { to: join, args: Vec::new() },
+                                else_: Edge { to: miss, args: Vec::new() },
+                            });
+                            self.cur = miss;
+                            self.done = false;
+                            self.inl_accessor(lv, p, &regs, acc, lz);
+                            self.terminate(Term::Jump(Edge { to: join, args: Vec::new() }));
+                            self.cur = join;
+                            self.done = false;
+                        }
+                        None => self.inl_unless(lv, p, &regs, acc, ok),
+                    }
                 }
                 Insn::SetNamed { obj, ic, .. } => {
                     // One own data shape (the rule): checked shape, then the

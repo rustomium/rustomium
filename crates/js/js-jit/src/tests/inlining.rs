@@ -586,3 +586,25 @@ fn apply_and_call_targets_inlined() {
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
     assert!(r.contains("Error: B 999|"), "{r}");
 }
+
+#[test]
+fn store_misses_of_inlined_callees_run_with_lazy_frames() {
+    // `init` (inlined) adds properties to receivers of several shapes (its
+    // stores' sites miss); later it meets a frozen object (sloppy: ignored;
+    // strict: a TypeError naming the inlined frame), a setter on another
+    // receiver's prototype, and a primitive (design-jsir.md §14.26).
+    let (r, inlined, _) = inl_default(
+        "function init(o, v) { o.a = v; o.b = v + 1; return o.a + o.b; } \
+         function sinit(o, v) { 'use strict'; o.a = v; return o.a; } \
+         function run(n) { var s = 0; for (var i = 0; i < n; i++) { var o = i % 3 == 0 ? {} : i % 3 == 1 ? { x: 1 } : { y: 1, z: 2 }; s += init(o, i) + sinit(o, i); } return s; } \
+         function show(e) { return String(e) + '|' + e.stack.split(String.fromCharCode(10)).map(function (l) { return l.trim().split(' ')[1]; }).join('>'); } \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(7)); \
+         var f = Object.freeze({ a: 5, b: 6 }); r.push(init(f, 1)); \
+         try { sinit(f, 2); } catch (e) { r.push(show(e)); } \
+         var log = []; var P = { set a(v) { log.push(v); }, get a() { return 40; } }; var q = Object.create(P); r.push(init(q, 3), log.join()); \
+         try { sinit('str', 4); } catch (e) { r.push(String(e).split(':')[0]); } \
+         for (var k = 0; k < 20; k++) r.push(run(7)); r.slice(148).join(' # ')",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(r.contains("TypeError"), "{r}");
+}

@@ -2347,7 +2347,9 @@ impl Inner {
                         nested.push((p, 0, nc));
                     }
                 }
-                if (accessor || matches!(*insn, Insn::GetNamed { .. }))
+                // Every load (a miss does `[[Get]]` with the frames
+                // described) and store (`[[Set]]`, design-jsir.md §14.26).
+                if (accessor || inline::lazy_stores() || matches!(*insn, Insn::GetNamed { .. }))
                     && let Some(site) = src.ic_addr(ic)
                 {
                     lazy.push(inline::LazyCall {
