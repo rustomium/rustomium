@@ -92931,8 +92931,6 @@ css/cssom/functional-values-comma.html#min(): multiple spaces should be collapse
 css/cssom/functional-values-comma.html#rgb(): commas should be followed by a single space
 css/cssom/functional-values-comma.html#rgba(): commas should be followed by a single space
 css/cssom/getComputedStyle-calc.html#getComputedStyle() returns computed value for calc(100% - 40px)
-css/cssom/getComputedStyle-display-none-001.html#getComputedStyle gets invalidated in display: none subtrees due to inherited changes to an ancestor shadow host
-css/cssom/getComputedStyle-display-none-shadow-invalidation.html#getComputedStyle gets invalidated in nested shadow trees of a display: none shadow host
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved bottom measures the inline containing block's physical height
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved right measures the inline containing block's physical width
 css/cssom/getComputedStyle-insets-absolute.html#horizontal-tb ltr inside horizontal-tb ltr - If end side is 'auto' and start side is not, 'auto' resolves to used value
