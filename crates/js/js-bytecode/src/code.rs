@@ -884,6 +884,11 @@ pub struct AllocSite {
     /// moved to slot-table cells (receivers only: a literal's objects do
     /// not know their site).
     pub overflows: Cell<u32>,
+    /// The VM's cache of the last receiver capacity it chose by prototype
+    /// for this site: the prototype's handle bits.
+    pub cache_proto: Cell<u64>,
+    /// ... and that capacity, with the VM's sizing epoch above bit 8.
+    pub cache_cap: Cell<u32>,
 }
 
 impl AllocSite {

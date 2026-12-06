@@ -235,29 +235,42 @@ impl Vm {
         let s = &code.jit.receivers;
         s.count.set(s.count.get().wrapping_add(1));
         if self.compact_on {
-            let per_proto = if self.recv_sizes.is_empty() {
-                None
-            } else {
-                self.recv_sizes.get(&proto.to_bits()).copied()
-            };
-            let mut cap = if s.poly.get() {
+            let cap = if s.poly.get() {
                 // A site whose receivers end in different shapes (a class
                 // factory's constructor serving every class): sized per
-                // prototype instead.
-                match per_proto {
-                    Some(e) if e.0 >= SIZED_AFTER => usize::from(e.1) + RECEIVER_SLACK,
-                    _ => DEFAULT_CAPACITY,
+                // prototype instead, through a one-entry cache in the
+                // site (valid while the sizing table's epoch is the same).
+                let pb = proto.to_bits();
+                let c = s.cache_cap.get();
+                if c & 0xFF != 0 && s.cache_proto.get() == pb && c >> 8 == self.recv_epoch & 0xFF_FFFF {
+                    (c & 0xFF) as usize
+                } else {
+                    let cap = match self.recv_sizes.get(&pb) {
+                        Some(e) if e.0 >= SIZED_AFTER => {
+                            (usize::from(e.1) + RECEIVER_SLACK).max(usize::from(e.2) + RECEIVER_SLACK)
+                        }
+                        Some(e) => DEFAULT_CAPACITY.max(usize::from(e.2) + RECEIVER_SLACK),
+                        None => DEFAULT_CAPACITY,
+                    };
+                    s.cache_proto.set(pb);
+                    s.cache_cap.set(((self.recv_epoch & 0xFF_FFFF) << 8) | cap.min(255) as u32);
+                    cap
                 }
-            } else if s.observed.get() >= SIZED_AFTER {
-                usize::from(s.slots.get()) + RECEIVER_SLACK
             } else {
-                DEFAULT_CAPACITY
+                let mut cap = if s.observed.get() >= SIZED_AFTER {
+                    usize::from(s.slots.get()) + RECEIVER_SLACK
+                } else {
+                    DEFAULT_CAPACITY
+                };
+                if !self.recv_sizes.is_empty()
+                    && let Some(e) = self.recv_sizes.get(&proto.to_bits())
+                {
+                    // Receivers of this prototype outgrew their capacity
+                    // (properties added after the constructor).
+                    cap = cap.max(usize::from(e.2) + RECEIVER_SLACK);
+                }
+                cap
             };
-            if let Some(e) = per_proto {
-                // Receivers of this prototype outgrew their capacity
-                // (properties added after the constructor).
-                cap = cap.max(usize::from(e.2) + RECEIVER_SLACK);
-            }
             if let Some(o) = self.c_alloc(Some(proto), cap) {
                 self.compact_counters.receivers += 1;
                 return o;
@@ -273,16 +286,25 @@ impl Vm {
         let (slots, shape) = self.named_state(this);
         let site = &code.jit.receivers;
         site.observe(slots, shape);
+        // Per prototype, about one return in 8 (picked by a hash of the
+        // object, so that classes built in turn are all sampled): a hash
+        // update per construction cost raytrace 4%.
         if site.poly.get()
             && self.compact_on
+            && this.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 61 == 0
             && let Some(p) = self.proto_raw(this)
         {
             if self.recv_sizes.len() >= RECV_SIZES_MAX {
                 self.recv_sizes.clear();
+                self.recv_epoch = self.recv_epoch.wrapping_add(1);
             }
             let e = self.recv_sizes.entry(p.to_bits()).or_insert((0, 0, 0));
             e.0 = e.0.saturating_add(1);
-            e.1 = e.1.max(u8::try_from(slots).unwrap_or(u8::MAX));
+            let s = u8::try_from(slots).unwrap_or(u8::MAX);
+            if e.0 == SIZED_AFTER || s > e.1 {
+                e.1 = e.1.max(s);
+                self.recv_epoch = self.recv_epoch.wrapping_add(1);
+            }
         }
     }
 
@@ -662,6 +684,7 @@ impl Vm {
             }
             let e = self.recv_sizes.entry(p.to_bits()).or_insert((0, 0, 0));
             e.2 = e.2.max(u8::try_from(need).unwrap_or(u8::MAX));
+            self.recv_epoch = self.recv_epoch.wrapping_add(1);
         }
     }
 
