@@ -1048,7 +1048,12 @@
   function readBody(b) {
     if (!pendingBody(b)) return Promise.resolve(b);
     if (b.blob) return b.blob.arrayBuffer();
-    const reader = b.stream.getReader();
+    let reader;
+    try {
+      reader = b.stream.getReader();
+    } catch (e) {
+      return Promise.reject(new TypeError('Body has already been consumed.'));
+    }
     const parts = [];
     let n = 0;
     const step = () => reader.read().then(({ value, done }) => {
@@ -1065,15 +1070,25 @@
     });
     return step();
   }
-  function consume(obj, kind) {
+  function consume(obj, kind, read = false) {
     const st = hidden.get(obj);
-    if (st.used) return Promise.reject(new TypeError('Body has already been consumed.'));
+    // `bodyUsed` also covers a body stream read or locked by the page
+    // (streams.js).
+    if (!read && (st.used || obj.bodyUsed || (st.body && st.body.stream && st.body.stream.locked))) {
+      return Promise.reject(new TypeError('Body has already been consumed.'));
+    }
     if (pendingBody(st.body)) {
       st.used = true;
+      const stream = st.body.stream;
       return readBody(st.body).then((buf) => {
         st.body = buf;
+        // `body` stays the (now read) stream.
+        if (stream) st.consumedStream = stream;
         st.used = false;
-        return consume(obj, kind);
+        return consume(obj, kind, true);
+      }, (e) => {
+        st.used = true;
+        throw e;
       });
     }
     st.used = true;
@@ -1094,7 +1109,14 @@
   }
   const bodyMixin = (proto) => {
     getter(proto, 'bodyUsed', function () { return hidden.get(this).used; });
-    getter(proto, 'body', function () { return null; });
+    // A body that is a stream (a streamed fetch() response, a Response or
+    // Request made from a ReadableStream) is that stream; streams.js
+    // gives buffered bodies a stream over their bytes.
+    getter(proto, 'body', function () {
+      const st = hidden.get(this);
+      if (!st) return null;
+      return st.body && st.body.stream ? st.body.stream : (st.consumedStream || null);
+    });
     for (const kind of ['text', 'json', 'arrayBuffer', 'bytes', 'blob', 'formData']) {
       method(proto, kind, function () { return consume(this, kind); });
     }
@@ -1195,7 +1217,9 @@
     get redirected() { return hidden.get(this).redirected; }
     clone() {
       const st = hidden.get(this);
-      if (st.used) throw new TypeError('Response body is already used');
+      if (st.used || this.bodyUsed || (st.body && st.body.stream && st.body.stream.locked)) {
+        throw new TypeError('Response body is already used');
+      }
       const r = Object.create(Response.prototype);
       let body = st.body;
       if (body && body.stream) {
@@ -1238,28 +1262,89 @@
         reject(abortReason(signal));
         return;
       }
-      let done = false;
-      const onAbort = () => {
-        if (done) return;
-        done = true;
-        N.netAbort(id);
-        reject(abortReason(signal));
-      };
       if (pendingBody(st.body)) {
         readBody(st.body).then((buf) => { st.body = buf; resolve(fetch(req)); }, reject);
         return;
       }
-      const id = N.net(st.method, st.url, flattenHeaders(st.headers), st.body, st.mode, st.credentials, (err, r) => {
+      // The response body is a byte stream fed as the network delivers it
+      // (netstream.rs). Flow control: the bytes the page took are
+      // acknowledged when it asks for more (`pull` with an empty queue),
+      // so a page that stops reading stops the network after the
+      // embedder's window.
+      let id = 0;
+      let response = null; // set once the head arrived
+      let controller = null;
+      let finished = false; // the body ended, failed or was cancelled
+      let unacked = 0;
+      const stop = () => {
+        finished = true;
+        if (id) N.netStreamAbort(id);
+        id = 0;
         if (signal) signal.removeEventListener('abort', onAbort);
-        if (done) return;
-        done = true;
-        if (err !== null) {
-          N.log('error', `Failed to fetch ${st.url}: ${err}`);
-          reject(new TypeError('Failed to fetch'));
-          return;
+      };
+      // (Null-prototype source and strategy: what the page put on
+      // Object.prototype does not affect the stream.)
+      const body = new G.ReadableStream(Object.assign(Object.create(null), {
+        type: 'bytes',
+        start(c) { controller = c; },
+        pull() {
+          if (unacked && id && !finished) N.netStreamAck(id, unacked);
+          unacked = 0;
+        },
+        // reader.cancel(), or the response was dropped by tee/pipe:
+        // the request (and its connection) is cancelled.
+        cancel() { stop(); },
+      }), Object.create(null));
+      const onAbort = () => {
+        if (finished) return;
+        const reason = abortReason(signal);
+        stop();
+        if (response === null) {
+          reject(reason);
+        } else {
+          try { controller.error(reason); } catch (e) { /* closed meanwhile */ }
         }
-        resolve(responseFrom(r));
-      }, st.cache);
+      };
+      id = N.netStream(st.method, st.url, flattenHeaders(st.headers), st.body, st.mode, st.credentials, st.cache,
+        (kind, a, n) => {
+          if (finished) return;
+          switch (kind) {
+            case 'head': {
+              const headers = new Headers();
+              for (let i = 0; i + 1 < a.headers.length; i += 2) hidden.get(headers).list.push([a.headers[i].toLowerCase(), a.headers[i + 1]]);
+              response = Object.create(Response.prototype);
+              const nullBody = a.type === 'opaque' || a.type === 'opaqueredirect' || st.method === 'HEAD'
+                || [101, 103, 204, 205, 304].includes(a.status);
+              hidden.set(response, { status: a.status, statusText: a.statusText, headers: immutable(headers), url: a.url,
+                type: a.type, redirected: a.redirected, used: false, body: nullBody ? null : { stream: body } });
+              resolve(response);
+              return;
+            }
+            case 'chunk':
+              unacked += n;
+              try { controller.enqueue(new Uint8Array(a)); } catch (e) { /* cancelled */ }
+              return;
+            case 'end':
+              finished = true;
+              id = 0;
+              if (signal) signal.removeEventListener('abort', onAbort);
+              try { controller.close(); } catch (e) { /* cancelled */ }
+              return;
+            case 'error': {
+              finished = true;
+              id = 0;
+              if (signal) signal.removeEventListener('abort', onAbort);
+              N.log('error', `Failed to fetch ${st.url}: ${a}`);
+              const err = new TypeError('Failed to fetch');
+              if (response === null) reject(err);
+              else {
+                try { controller.error(err); } catch (e) { /* closed meanwhile */ }
+              }
+              return;
+            }
+            default:
+          }
+        }, 'body');
       if (signal) signal.addEventListener('abort', onAbort);
     });
   }

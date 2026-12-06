@@ -147,8 +147,12 @@ struct Entry {
     fallback: Option<u64>,
     realm: RealmId,
     callback: Value,
-    /// Keeps the page busy until it ends (a `fetch()` body).
+    /// Keeps the page busy until it ends (a `fetch()` body), unless the
+    /// page stopped reading it (see `unacked`).
     busy: bool,
+    /// Body bytes handed to the script and not acknowledged yet: at
+    /// [`INITIAL_CREDIT`] the stream waits for the page, which is idle.
+    unacked: u64,
     /// `text/event-stream` parsing (an event source).
     parser: Option<EventStreamParser>,
 }
@@ -265,6 +269,7 @@ pub(crate) fn n_net_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             realm: vm.realm,
             callback,
             busy: !events,
+            unacked: 0,
             parser: events.then(|| EventStreamParser::new(&last_event_id)),
         },
     );
@@ -310,11 +315,14 @@ pub(crate) fn n_net_stream_ack(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> 
     let id = id_of(vm, &c.arg(0))?;
     let bytes = id_of(vm, &c.arg(1))?;
     let env = env(vm);
-    let streams = env.net_streams.borrow();
-    if let Some(h) = streams.map.get(&id).and_then(|e| e.handle.as_deref())
+    let mut streams = env.net_streams.borrow_mut();
+    if let Some(e) = streams.map.get_mut(&id)
         && bytes > 0
     {
-        h.consumed(bytes);
+        e.unacked = e.unacked.saturating_sub(bytes);
+        if let Some(h) = e.handle.as_deref() {
+            h.consumed(bytes);
+        }
     }
     Ok(Value::Undefined)
 }
@@ -416,7 +424,12 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: StreamEvent) {
             (realm, callback, e.and_then(|e| e.parser), false)
         } else {
             let parser = match &event {
-                StreamEvent::Chunk(_) => entry.parser.take(),
+                StreamEvent::Chunk(c) => {
+                    if entry.parser.is_none() {
+                        entry.unacked += c.len() as u64;
+                    }
+                    entry.parser.take()
+                }
                 _ => None,
             };
             (realm, callback, parser, true)
@@ -551,7 +564,7 @@ fn abort_where(env: &crate::Env, which: impl Fn(&Entry) -> bool, event: impl Fn(
 pub fn busy(env: &crate::Env) -> bool {
     env.net_streams
         .try_borrow()
-        .is_ok_and(|s| s.map.values().any(|e| e.busy))
+        .is_ok_and(|s| s.map.values().any(|e| e.busy && e.unacked < INITIAL_CREDIT))
 }
 
 /// The number of running streams of this runtime (tests).

@@ -817,19 +817,36 @@
       writable: true, configurable: true, enumerable: true,
     });
   }
-  // https://fetch.spec.whatwg.org/#dom-body-body: reading the stream
-  // consumes the (already buffered) body.
+  // https://fetch.spec.whatwg.org/#dom-body-body: a body that is a stream
+  // (a streamed fetch() response, a body made from a ReadableStream) is
+  // that stream; reading the stream of a buffered body consumes it.
+  // `bodyUsed` is also true once the stream was read from (disturbed).
   if (G.Response) {
     const bodies = new WeakMap();
-    const desc = Object.getOwnPropertyDescriptor(G.Response.prototype, 'body');
+    const P = G.Response.prototype;
+    const desc = Object.getOwnPropertyDescriptor(P, 'body');
+    const usedDesc = Object.getOwnPropertyDescriptor(P, 'bodyUsed');
+    const own = (r) => (desc && desc.get ? desc.get.call(r) : null);
+    const disturbed = (s) => {
+      const x = s && S.get(s);
+      return !!(x && x.disturbed);
+    };
+    if (usedDesc && usedDesc.configurable && usedDesc.get) {
+      Object.defineProperty(P, 'bodyUsed', {
+        get() { return usedDesc.get.call(this) || disturbed(own(this)); },
+        configurable: true, enumerable: true,
+      });
+    }
     if (desc && desc.configurable) {
-      Object.defineProperty(G.Response.prototype, 'body', {
+      Object.defineProperty(P, 'body', {
         get() {
           if ([101, 103, 204, 205, 304].includes(this.status)) return null;
+          const real = own(this);
+          if (real) return real;
           let s = bodies.get(this);
           if (!s) {
             const res = this;
-            if (res.bodyUsed) return null;
+            if (usedDesc && usedDesc.get && usedDesc.get.call(res)) return null;
             s = lazyBytes(() => res.arrayBuffer());
             bodies.set(this, s);
           }

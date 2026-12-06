@@ -243,6 +243,10 @@ const TREES: &[&str] = &[
     // Server-sent events (the Python handlers of `eventsource/resources`
     // are emulated by `wpt_serve`).
     "eventsource",
+    // Fetch: basic requests, response bodies (streams) and aborting.
+    "fetch/api/basic",
+    "fetch/api/response",
+    "fetch/api/abort",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -308,6 +312,7 @@ const WORKER_VARIANT_DIRS: &[&str] = &[
     "wasm",
     "html/canvas/offscreen",
     "eventsource",
+    "fetch/api",
 ];
 
 fn worker_variants(dir: &str) -> bool {

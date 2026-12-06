@@ -164,16 +164,26 @@ impl ViewHost for WorkerView {
             return Some(r);
         }
         // The embedder does not stream: the whole response, from a helper
-        // thread (the events wake the worker through its inbox).
+        // thread (the events wake the worker through its inbox). The worker
+        // waits for it as for `net_request` (it is not idle meanwhile).
         let environment = self.environment.clone();
         let url = self.url.clone();
-        Some(
-            std::thread::Builder::new()
-                .name("rustomium-worker-net".into())
-                .spawn(move || match environment.net(&url, request) {
+        let inflight = self.inflight.clone();
+        inflight.fetch_add(1, Ordering::AcqRel);
+        let spawned = std::thread::Builder::new()
+            .name("rustomium-worker-net".into())
+            .spawn(move || {
+                match environment.net(&url, request) {
                     Ok(r) => send_whole(&sink, r),
                     Err(e) => sink(StreamEvent::fatal(e)),
-                })
+                }
+                inflight.fetch_sub(1, Ordering::AcqRel);
+            });
+        if spawned.is_err() {
+            self.inflight.fetch_sub(1, Ordering::AcqRel);
+        }
+        Some(
+            spawned
                 .map(|_| Box::new(Finished) as Box<dyn rustomium_bindings::netstream::StreamHandle>)
                 .map_err(|e| e.to_string()),
         )
