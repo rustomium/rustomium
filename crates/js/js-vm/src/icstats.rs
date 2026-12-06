@@ -142,6 +142,9 @@ counters! {
     // Keyed access out of the element fast paths.
     KeyedGetIndex => "keyed_get_index_slow",
     KeyedGetIndexArguments => "keyed_get_index_arguments",
+    // `f.apply(x, arguments)` with the arguments object elided, answered
+    // without it.
+    CallApplyArgs => "call_apply_args",
     KeyedGetIndexHost => "keyed_get_index_host",
     KeyedGetIndexString => "keyed_get_index_string",
     KeyedGetStringFast => "keyed_get_string_fast",

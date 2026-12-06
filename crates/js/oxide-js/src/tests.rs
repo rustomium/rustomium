@@ -1421,3 +1421,105 @@ fn prototype_in_shape() {
         assert!(dead >= 100, "jit {jit}: {live} live, {dead} emptied prototype shapes");
     }
 }
+
+#[test]
+fn arguments_elision_keeps_semantics() {
+    // Functions whose `arguments` is only read by `.length`, `[k]` or
+    // passed to `apply` get no arguments object (`LdaArgc`, `GetArgKeyed`,
+    // `CallApplyArgs`); the rest keep it. Expected output: the same script
+    // with `OXJS_ARGS_ELIDE=0`.
+    let out = run(r#"var out = [];
+function log(x) { out.push(String(x)); }
+// light uses
+function len() { return arguments.length; }
+function idx(i) { "use strict"; return arguments[i]; }
+function idx0() { return arguments[0] + arguments[1]; }
+function sloppyIdxParams(a) { return arguments[0]; }          // mapped + params: not elided
+function sloppyIdxAssigned(a) { a = 9; return arguments[0]; } // must be 9
+function strictAssigned(a) { "use strict"; a = 9; return arguments[0]; } // must be original
+function lenAssigned(a) { a = 1; return arguments.length; }
+function target() { return [this && this.tag, Array.prototype.join.call(arguments, ",")].join("|"); }
+function klass() { return target.apply(this, arguments); }
+function klassStrict() { "use strict"; return target.apply(this, arguments); }
+function oob() { return arguments[5]; }
+function callee() { return arguments["callee"] === callee; }
+function strictCallee() { "use strict"; try { return arguments["callee"]; } catch (e) { return e instanceof TypeError; } }
+function lenKey() { return arguments["length"]; }
+function symIter() { return typeof arguments[Symbol.iterator]; }
+function nonApply() { var o = { apply: function (t, a) { return [t, a.length, a[0], Object.prototype.toString.call(a)].join(); } }; return o.apply(1, arguments); }
+function applyNonCallable() { var o = { apply: Function.prototype.apply }; try { return o.apply(null, arguments); } catch (e) { return e instanceof TypeError; } }
+function applyNative() { return Math.max.apply(Math, arguments); }
+function applyClass() { class C {} try { return C.apply(null, arguments); } catch (e) { return e instanceof TypeError; } }
+function arrow() { return (() => arguments[0])(); }
+function nested() { return function () { return arguments.length; }(1, 2, 3) + arguments.length; }
+function keyObj() { return arguments[{ toString() { return "0"; } }]; }
+function withDelete() { delete arguments[0]; return arguments[0]; }
+function writeIt() { arguments[0] = 5; return arguments[0]; }
+function aliasOut() { var a = arguments; return a.length; }
+function* gen() { yield arguments.length; yield arguments[1]; }
+async function asy() { return arguments[0]; }
+function evalIt() { return eval("arguments.length"); }
+function defaultParam(a = arguments.length) { return a; }
+function shadow() { { let arguments = [7]; return arguments[0]; } }
+function tagCall() { function t(s) { return this === undefined || this === globalThis; } return arguments[0]`x`; }
+function apGetter() { return arguments.length > 0 ? f2.apply(this, arguments) : 0; }
+function f2(a, b) { return a * b; }
+Object.prototype[7] = "proto7";
+function protoIdx() { return arguments[7]; }
+function negIdx() { return arguments[-1]; }
+function fracIdx() { return arguments[0.5]; }
+
+log(len()); log(len(1, 2, 3));
+log(idx(1, "b")); log(idx0(3, 4)); log(sloppyIdxParams(4)); log(sloppyIdxAssigned(1));
+log(strictAssigned(1)); log(lenAssigned(1, 2));
+log(klass.call({ tag: "T" }, 1, 2, 3)); log(klassStrict.call({ tag: "S" }, "x"));
+log(new klass(4, 5) instanceof klass);
+log(oob(1)); log(callee()); log(strictCallee()); log(lenKey(1, 2)); log(symIter());
+log(nonApply(8, 9)); log(applyNonCallable(1)); log(applyNative(1, 7, 3)); log(applyClass());
+log(arrow(11)); log(nested(1)); log(keyObj("k")); log(withDelete(1)); log(writeIt(1)); log(aliasOut(1, 2));
+var g = gen(1, 2); log(g.next().value); log(g.next().value);
+log(evalIt(1, 2, 3)); log(defaultParam(undefined, 2)); log(shadow());
+log(tagCall(function (s) { return typeof s; }));
+log(apGetter(6, 7)); log(protoIdx()); log(negIdx(1)); log(fracIdx(1));
+for (var i = 0; i < 200; i++) { if (klass.call({ tag: i }, i) !== i + "|" + i) throw new Error("jit " + i); if (idx0(i, 1) !== i + 1) throw new Error("idx0"); if (len(i, i) !== 2) throw new Error("len"); }
+asy(42).then(function (v) { log(v); print(out.join("\n")); });
+"#);
+    assert_eq!(out.join("
+"), r#"0
+3
+b
+7
+4
+9
+1
+2
+T|1,2,3
+S|x
+true
+undefined
+true
+true
+2
+function
+1,2,8,[object Arguments]
+true
+7
+true
+11
+4
+k
+undefined
+5
+2
+2
+2
+3
+2
+7
+object
+42
+proto7
+undefined
+undefined
+42"#);
+}

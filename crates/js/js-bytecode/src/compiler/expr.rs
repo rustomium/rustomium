@@ -348,6 +348,21 @@ impl Compiler<'_> {
                 }
             }
             ExprKind::Member {
+                property: MemberProp::Name(_) | MemberProp::Computed(_),
+                ..
+            } if crate::scope::arguments_member(ast, e).is_some()
+                && self.elided_arguments().is_some() =>
+            {
+                let mapped = self.elided_arguments() == Some(true);
+                match property_of(&ast[e].kind) {
+                    Some(MemberProp::Computed(k)) => {
+                        self.expr(*k)?;
+                        self.emit(Insn::GetArgKeyed { mapped });
+                    }
+                    _ => self.emit(Insn::LdaArgc),
+                }
+            }
+            ExprKind::Member {
                 object,
                 property,
                 optional,
@@ -595,6 +610,24 @@ impl Compiler<'_> {
 
     fn call(&mut self, callee_e: ExprId, arguments: &[Argument], optional: bool) -> CResult<()> {
         let c = self.unparen(callee_e);
+        if let Some((_, t)) = crate::scope::apply_arguments(self.ast, c, arguments, optional)
+            && let Some(mapped) = self.elided_arguments()
+        {
+            // `x.apply(t, arguments)` without the arguments object.
+            let callee = self.alloc_reg()?;
+            let this = self.alloc_reg()?;
+            self.callee_and_this(callee_e, callee, this)?;
+            let args = self.alloc_reg()?;
+            self.expr(t)?;
+            self.emit(Insn::Star(args));
+            self.emit(Insn::CallApplyArgs {
+                callee,
+                this,
+                args,
+                mapped,
+            });
+            return Ok(());
+        }
         let is_eval = matches!(self.ast[c].kind, ExprKind::Ident(Atom::EVAL));
         // `o.m(args)` with `o` a local register the arguments cannot change:
         // `o` itself is the `this` register.
@@ -1489,4 +1522,12 @@ pub(super) enum Args {
     Regs(Reg, u32),
     /// An array of arguments (spread).
     Array(Reg),
+}
+
+/// The property of a member expression.
+fn property_of(k: &ExprKind) -> Option<&MemberProp> {
+    match k {
+        ExprKind::Member { property, .. } => Some(property),
+        _ => None,
+    }
 }

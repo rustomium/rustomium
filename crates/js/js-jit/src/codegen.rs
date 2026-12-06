@@ -643,6 +643,7 @@ pub(crate) fn light(insn: &Insn) -> bool {
             | Insn::CopyEnv
             | Insn::CreateMappedArguments(_)
             | Insn::CreateUnmappedArguments
+            | Insn::LdaArgc
             | Insn::CreateRest(_)
             | Insn::LdaFunc
             | Insn::LdaNewTarget

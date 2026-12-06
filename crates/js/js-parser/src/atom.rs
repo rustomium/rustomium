@@ -75,6 +75,9 @@ known_atoms! {
     CONSTRUCTOR => "constructor", PROTOTYPE => "prototype", PROTO => "__proto__",
     AS => "as", FROM => "from", USING => "using", STAR_DEFAULT => "*default*",
     EMPTY => "", HASH_CONSTRUCTOR => "#constructor",
+    // Property names the scope analysis recognizes (`arguments.length`,
+    // `f.apply(x, arguments)`).
+    LENGTH => "length", APPLY => "apply",
 }
 
 /// A fast non-cryptographic hasher (FxHash) for the parser's tables.

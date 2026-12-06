@@ -372,6 +372,9 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
             range(out, args, argc);
         }
         Insn::CallSpread { callee, this, args } => out.extend([callee, this, args]),
+        Insn::CallApplyArgs {
+            callee, this, args, ..
+        } => out.extend([callee, this, args]),
         Insn::New { callee, args, argc } => {
             out.push(callee);
             range(out, args, argc);

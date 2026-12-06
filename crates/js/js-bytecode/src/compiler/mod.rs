@@ -792,6 +792,26 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `Some(mapped)` if `arguments` here names the arguments object of a
+    /// function that does not create it (`Scope::args_elided`).
+    pub(super) fn elided_arguments(&self) -> Option<bool> {
+        let name = BindName::Atom(Atom::ARGUMENTS);
+        let mut s = self.fs.scope;
+        loop {
+            let scope = &self.res.scopes[s as usize];
+            if scope.find(name).is_some() {
+                return scope.args_elided;
+            }
+            if scope.ty == ScopeType::With
+                || (scope.is_var_scope && scope.sloppy_eval)
+                || scope.is_closure
+            {
+                return None;
+            }
+            s = scope.parent?;
+        }
+    }
+
     /// Whether the `this` binding found for `name` needs a TDZ check
     /// (derived constructors).
     fn special_scope_is_derived(&self) -> bool {
@@ -819,6 +839,20 @@ impl<'a> Compiler<'a> {
 
     /// Loads a binding into the accumulator.
     fn load_binding(&mut self, name: BindName) {
+        if name == BindName::Atom(Atom::ARGUMENTS)
+            && let Some(mapped) = self.elided_arguments()
+        {
+            // Not a use the scope analysis counted as light (it would have
+            // kept the object): a fresh object reads the same.
+            debug_assert!(false, "load of an elided arguments object");
+            if mapped {
+                let c = self.add_const(Constant::ArgMap(Rc::from(Vec::new())));
+                self.emit(Insn::CreateMappedArguments(c));
+            } else {
+                self.emit(Insn::CreateUnmappedArguments);
+            }
+            return;
+        }
         let loc = self.lookup(name);
         match loc {
             Loc::Reg(r, kind) => {
@@ -891,6 +925,9 @@ impl<'a> Compiler<'a> {
             oxide_js_parser::ast::ExprKind::This => BindName::This,
             _ => return None,
         };
+        if name == BindName::Atom(Atom::ARGUMENTS) && self.elided_arguments().is_some() {
+            return None;
+        }
         match self.lookup(name) {
             Loc::Reg(r, kind) if !self.needs_tdz(name, kind) => Some(r),
             _ => None,

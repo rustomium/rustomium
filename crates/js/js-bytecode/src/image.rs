@@ -44,7 +44,7 @@ use crate::code::{
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
 
-const MAGIC: &[u8; 8] = b"OXJSIMG4";
+const MAGIC: &[u8; 8] = b"OXJSIMG5";
 
 /// A deterministic hash of a source text (FNV-style over 8-byte words;
 /// not the per-thread seeded [`crate::hash::FastHasher`]).
@@ -871,6 +871,9 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::Await => w.byte(118),
         Insn::DynamicImport { options } => { w.byte(119); w.u32(*options); }
         Insn::ImportMeta => w.byte(120),
+        Insn::LdaArgc => w.byte(122),
+        Insn::GetArgKeyed { mapped } => { w.byte(123); w.byte(u8::from(*mapped)); }
+        Insn::CallApplyArgs { callee, this, args, mapped } => { w.byte(124); w.u32(*callee); w.u32(*this); w.u32(*args); w.byte(u8::from(*mapped)); }
     }
 }
 
@@ -999,6 +1002,9 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         119 => Insn::DynamicImport { options: r.u32()? },
         120 => Insn::ImportMeta,
         121 => Insn::FinishClass { class: r.u32()?, proto: r.u32()? },
+        122 => Insn::LdaArgc,
+        123 => Insn::GetArgKeyed { mapped: r.byte()? != 0 },
+        124 => Insn::CallApplyArgs { callee: r.u32()?, this: r.u32()?, args: r.u32()?, mapped: r.byte()? != 0 },
         _ => return None,
     })
 }

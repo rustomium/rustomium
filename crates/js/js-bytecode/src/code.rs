@@ -127,6 +127,25 @@ pub enum Insn {
     /// The realm's global `this`.
     LdaGlobalThis,
     CreateUnmappedArguments,
+    /// `acc = arguments.length` of a function whose arguments object is
+    /// elided (the frame's argument count).
+    LdaArgc,
+    /// `acc = arguments[acc]` of a function whose arguments object is
+    /// elided: an argument for an index below the count, else the same read
+    /// of a fresh arguments object (mapped like a sloppy function's, with no
+    /// parameter mapped, if `mapped`).
+    GetArgKeyed { mapped: bool },
+    /// `this.apply(r[args], arguments)` of a function whose arguments object
+    /// is elided, `callee` holding `this.apply`: when it is the built-in
+    /// `Function.prototype.apply` and `this` is callable, calls `this` with
+    /// `r[args]` as its `this` and the frame's arguments; otherwise calls
+    /// `callee` with a fresh arguments object (as for `GetArgKeyed`).
+    CallApplyArgs {
+        callee: Reg,
+        this: Reg,
+        args: Reg,
+        mapped: bool,
+    },
     /// Mapped arguments; the constant is an [`Constant::ArgMap`] of env slots.
     CreateMappedArguments(u32),
     /// Rest parameter array from argument `i` on.

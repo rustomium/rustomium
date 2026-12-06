@@ -148,6 +148,18 @@ pub struct Scope {
     pub arguments: ArgumentsKind,
     /// The function body contains a direct eval (function scopes).
     pub has_eval: bool,
+    /// The `arguments` object is not created (function scopes; `Some(mapped)`):
+    /// every use of it is `arguments.length`, a read `arguments[k]` or
+    /// `f.apply(x, arguments)` in this function's own code, which the
+    /// compiler emits as `LdaArgc`, `GetArgKeyed` and `CallApplyArgs` on the
+    /// frame's arguments (see [`elide_arguments`]).
+    pub args_elided: Option<bool>,
+    /// Some use of `arguments` needs the object (see [`elide_arguments`]).
+    args_heavy: bool,
+    /// Kinds of light uses of `arguments` seen (`ARGS_*`).
+    args_light: u8,
+    /// Number of formal parameters (function scopes).
+    nparams: u32,
     /// Binding `arguments` is blocked by a parameter/function/lexical name.
     args_blocked: bool,
     /// Simple parameter list (function scopes).
@@ -578,6 +590,95 @@ fn annex_b_functions(
 // ------------------------------------------------------------------ resolver
 
 /// Runs scope analysis on a program.
+/// A light use of `arguments`: `arguments.length`.
+pub(crate) const ARGS_LENGTH: u8 = 1;
+/// A light use of `arguments`: a read `arguments[k]`.
+pub(crate) const ARGS_INDEX: u8 = 2;
+/// A light use of `arguments`: `f.apply(x, arguments)`.
+pub(crate) const ARGS_APPLY: u8 = 4;
+
+/// If `e` is `arguments.length` or `arguments[k]` (no `?.`), which light
+/// use it is (`ARGS_LENGTH` or `ARGS_INDEX`). Whether it is only read is up
+/// to the caller: the resolver treats such a member as a write target,
+/// callee, tag or `delete` operand as a heavy use.
+pub(crate) fn arguments_member(ast: &Ast, e: ExprId) -> Option<u8> {
+    let ExprKind::Member {
+        object,
+        property,
+        optional: false,
+    } = &ast[e].kind
+    else {
+        return None;
+    };
+    if !matches!(ast[*object].kind, ExprKind::Ident(Atom::ARGUMENTS)) {
+        return None;
+    }
+    match property {
+        MemberProp::Name(n) if n.name == Atom::LENGTH => Some(ARGS_LENGTH),
+        MemberProp::Computed(_) => Some(ARGS_INDEX),
+        _ => None,
+    }
+}
+
+/// If a call (not `?.(`) with callee `callee` and `args` is
+/// `x.apply(t, arguments)`, the expressions `x` and `t`.
+pub(crate) fn apply_arguments(
+    ast: &Ast,
+    callee: ExprId,
+    args: &[oxide_js_parser::ast::Argument],
+    optional: bool,
+) -> Option<(ExprId, ExprId)> {
+    use oxide_js_parser::ast::Argument;
+    if optional {
+        return None;
+    }
+    let ExprKind::Member {
+        object,
+        property: MemberProp::Name(n),
+        optional: false,
+    } = &ast[callee].kind
+    else {
+        return None;
+    };
+    if n.name != Atom::APPLY {
+        return None;
+    }
+    match args {
+        [Argument::Expr(t), Argument::Expr(a)]
+            if matches!(ast[*a].kind, ExprKind::Ident(Atom::ARGUMENTS)) =>
+        {
+            Some((*object, *t))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a function scope's `arguments` object can be left out
+/// (design-js-perf-plan.md V6): it is needed (`arguments != None`), every
+/// use is light and in the function's own code (not from an arrow function
+/// or other closure inside it), there is no direct `eval` or `with` that
+/// could reach the binding by name, the function is not a generator or
+/// async function (its frame's arguments must stay readable across
+/// suspensions), and, for a mapped object, the uses cannot see the
+/// mapping: only `arguments.length`, or no formal parameters to map.
+fn elide_arguments(scope: &Scope) -> Option<bool> {
+    if scope.arguments == ArgumentsKind::None
+        || scope.args_heavy
+        || scope.args_light == 0
+        || scope.force_env
+        || scope.has_eval
+        || scope.sloppy_eval
+        || std::env::var_os("OXJS_ARGS_ELIDE").is_some_and(|v| v == "0")
+    {
+        return None;
+    }
+    let mapped = scope.arguments == ArgumentsKind::Mapped;
+    if mapped && scope.args_light != ARGS_LENGTH && scope.nparams != 0 {
+        return None;
+    }
+    Some(mapped)
+}
+
 pub fn resolve(
     ast: &Ast,
     body: &[StmtId],
@@ -799,6 +900,10 @@ impl Resolver<'_> {
             strict,
             arguments: ArgumentsKind::None,
             has_eval: false,
+            args_elided: None,
+            args_heavy: false,
+            args_light: 0,
+            nparams: 0,
             args_blocked: false,
             simple_params: true,
             index: HashMap::default(),
@@ -850,6 +955,23 @@ impl Resolver<'_> {
 
     /// Resolves an identifier reference from the current scope.
     fn reference(&mut self, name: Atom) {
+        self.reference_use(name, 0);
+    }
+
+    /// Notes a use of the `arguments` object of function scope `f`: `light`
+    /// is its `ARGS_*` kind, 0 for a use that needs the object.
+    fn note_arguments(&mut self, f: u32, light: u8) {
+        let scope = self.scope(f);
+        if light == 0 {
+            scope.args_heavy = true;
+        } else {
+            scope.args_light |= light;
+        }
+    }
+
+    /// [`Resolver::reference`] with the kind of use (`ARGS_*` for a light
+    /// use of `arguments`, 0 otherwise).
+    fn reference_use(&mut self, name: Atom, light: u8) {
         let mut s = self.current;
         let mut crossed = false;
         loop {
@@ -861,6 +983,10 @@ impl Resolver<'_> {
                     && !self.res.scopes[f as usize].args_blocked
                 {
                     self.need_arguments(f);
+                    // `var arguments` declared in a separate body scope is
+                    // another binding: never light.
+                    let light = if crossed || f != s { 0 } else { light };
+                    self.note_arguments(f, light);
                 }
                 if crossed {
                     self.res.scopes[s as usize].bindings[i].captured = true;
@@ -873,6 +999,7 @@ impl Resolver<'_> {
                 && !scope.args_blocked
             {
                 self.need_arguments(s);
+                self.note_arguments(s, if crossed { 0 } else { light });
                 if crossed {
                     let i = self.res.scopes[s as usize]
                         .find(BindName::Atom(name))
@@ -963,6 +1090,7 @@ impl Resolver<'_> {
                 let scope = &self.res.scopes[id as usize];
                 if scope.ty == ScopeType::Function && !scope.args_blocked {
                     self.need_arguments(id);
+                    self.note_arguments(id, 0);
                 }
             }
             s = parent;
@@ -981,6 +1109,11 @@ impl Resolver<'_> {
     /// Assigns environment slots in the scopes from index `start` on.
     fn finish_from(&mut self, start: usize) {
         for scope in self.res.scopes.iter_mut().skip(start) {
+            if let Some(mapped) = elide_arguments(scope) {
+                // The `arguments` binding stays (an unused register).
+                scope.args_elided = Some(mapped);
+                scope.arguments = ArgumentsKind::None;
+            }
             if scope.arguments == ArgumentsKind::Mapped {
                 // Mapped arguments alias parameter bindings, which must
                 // therefore live in the environment.
@@ -1036,6 +1169,9 @@ impl Resolver<'_> {
             scope.provides_this = !is_arrow;
             scope.simple_params = f.simple_params;
             scope.is_var_scope = !has_param_exprs;
+            scope.nparams = (f.params.len() + usize::from(f.rest.is_some())) as u32;
+            // Suspended frames: see `elide_arguments`.
+            scope.args_heavy = f.is_generator || f.is_async;
         }
         let mut params = Vec::new();
         for &p in f.params.iter().chain(f.rest.iter()) {
@@ -1463,7 +1599,11 @@ impl Resolver<'_> {
         let ast = self.ast;
         match &ast[p].kind {
             PatKind::Ident(a) => self.reference(*a),
-            PatKind::Expr(e) => self.expr(*e),
+            PatKind::Expr(e) => {
+                // `arguments[k] = v`, `[arguments.length] = a`, ...
+                self.heavy_arguments_member(*e);
+                self.expr(*e)
+            }
             PatKind::Array { elements, rest } => {
                 for &e in elements.iter().flatten() {
                     self.pat(e);
@@ -1485,6 +1625,19 @@ impl Resolver<'_> {
                 self.pat(*target);
                 self.expr(*default);
             }
+        }
+    }
+
+    /// If `e` (parentheses removed) is `arguments.length` or `arguments[k]`
+    /// in a position other than a read (an assignment target, a callee, a
+    /// tag, a `delete` operand), that use needs the object.
+    fn heavy_arguments_member(&mut self, e: ExprId) {
+        let mut e = e;
+        while let ExprKind::Paren(inner) = &self.ast[e].kind {
+            e = *inner;
+        }
+        if arguments_member(self.ast, e).is_some() {
+            self.reference(Atom::ARGUMENTS);
         }
     }
 
@@ -1545,6 +1698,7 @@ impl Resolver<'_> {
                 }
             }
             ExprKind::TaggedTemplate { tag, quasi } => {
+                self.heavy_arguments_member(*tag);
                 self.expr(*tag);
                 for &x in quasi.expressions.iter() {
                     self.expr(x);
@@ -1575,7 +1729,14 @@ impl Resolver<'_> {
             }
             ExprKind::Arrow(f) => self.function(*f, None),
             ExprKind::Class(c) => self.class(*c),
-            ExprKind::Unary { argument, .. } | ExprKind::Update { argument, .. } => {
+            ExprKind::Unary { argument, op } => {
+                if *op == oxide_js_parser::ast::UnaryOp::Delete {
+                    self.heavy_arguments_member(*argument);
+                }
+                self.expr(*argument)
+            }
+            ExprKind::Update { argument, .. } => {
+                self.heavy_arguments_member(*argument);
                 self.expr(*argument)
             }
             ExprKind::Binary { left, right, .. } | ExprKind::Logical { left, right, .. } => {
@@ -1600,7 +1761,9 @@ impl Resolver<'_> {
                 self.expr(*alternate);
             }
             ExprKind::Call {
-                callee, arguments, ..
+                callee,
+                arguments,
+                optional,
             } => {
                 let mut c = *callee;
                 while let ExprKind::Paren(inner) = &ast[c].kind {
@@ -1609,6 +1772,14 @@ impl Resolver<'_> {
                 if matches!(ast[c].kind, ExprKind::Ident(Atom::EVAL)) {
                     self.mark_eval();
                 }
+                if let Some((x, t)) = apply_arguments(ast, c, arguments, *optional) {
+                    self.expr(x);
+                    self.expr(t);
+                    self.reference_use(Atom::ARGUMENTS, ARGS_APPLY);
+                    return;
+                }
+                // `arguments[k](...)` passes the object as `this`.
+                self.heavy_arguments_member(c);
                 self.expr(*callee);
                 self.args(arguments);
             }
@@ -1619,7 +1790,11 @@ impl Resolver<'_> {
             ExprKind::Member {
                 object, property, ..
             } => {
-                self.expr(*object);
+                if let Some(light) = arguments_member(ast, e) {
+                    self.reference_use(Atom::ARGUMENTS, light);
+                } else {
+                    self.expr(*object);
+                }
                 self.member_prop(property);
             }
             ExprKind::OptionalChain(x) | ExprKind::Paren(x) | ExprKind::Await(x) => self.expr(*x),

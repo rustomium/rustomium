@@ -185,6 +185,18 @@ impl Vm {
         &self.stack[f.base..f.base + f.argc as usize]
     }
 
+    /// A fresh arguments object of frame `fi` for a function that elides
+    /// it (`GetArgKeyed`, `CallApplyArgs`): mapped (with no parameter
+    /// mapped: the scope analysis elides a mapped object only where the
+    /// mapping cannot be seen) or unmapped. It is left in the accumulator,
+    /// which roots it.
+    pub(crate) fn elided_arguments_object(&mut self, fi: usize, mapped: bool) -> ObjRef {
+        let map = mapped.then(|| Rc::<[u32]>::from(Vec::new()));
+        let o = self.create_arguments_object(fi, map);
+        self.acc = RawValue::Object(o);
+        o
+    }
+
     /// The arguments of frame `fi` from the `from`th on, appended to `out`.
     pub(crate) fn frame_args_into(&self, fi: usize, from: usize, out: &mut Vec<Value>) {
         let args = self.frame_args(fi);
@@ -1190,6 +1202,68 @@ impl Vm {
             Insn::CreateUnmappedArguments => {
                 let o = self.create_arguments_object(fi, None);
                 self.acc = RawValue::Object(o);
+            }
+            Insn::LdaArgc => {
+                self.acc = RawValue::Number(f64::from(self.frames[fi].argc));
+            }
+            Insn::GetArgKeyed { mapped } => {
+                if let Some(n) = self.acc.as_number()
+                    && n >= 0.0
+                    && let i = n as usize
+                    && i as f64 == n
+                    && let Some(&v) = self.frame_args(fi).get(i)
+                {
+                    self.acc = v;
+                    return Ok(Flow::Next);
+                }
+                let k = self.acc_val();
+                let key = self.to_property_key(&k)?;
+                let o = self.elided_arguments_object(fi, mapped);
+                let v = self.get_v(&Value::Object(o), &key)?;
+                self.set_acc(&v);
+            }
+            Insn::CallApplyArgs {
+                callee,
+                this,
+                args,
+                mapped,
+            } => {
+                let c = self.reg(rb, callee);
+                let target = self.reg(rb, this);
+                let new_this = self.reg(rb, args);
+                if let Value::Object(co) = c
+                    && let ObjectKind::Native(n) = &self.obj(co).kind
+                    && n.special == crate::object::NativeSpecial::FunctionApply
+                    && self.is_callable(&target)
+                {
+                    if icstats::on() {
+                        icstats::count(C::CallApplyArgs);
+                    }
+                    let (base, argc) = (self.frames[fi].base, self.frames[fi].argc as usize);
+                    if let Value::Object(t) = target
+                        && let ObjectKind::Function(fd) = &self.obj(t).kind
+                        && runs_inline(&fd.code)
+                        && !matches!(
+                            fd.code.kind,
+                            CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+                        )
+                    {
+                        self.push_function_frame(
+                            t,
+                            new_this,
+                            ArgSrc::Stack(base, argc),
+                            Value::Undefined,
+                            false,
+                        )?;
+                        return Ok(Flow::Call);
+                    }
+                    let a = self.regs_to_vec(base, argc);
+                    let r = self.call_value(target, new_this, &a);
+                    self.give_arg_vec(a);
+                    return r;
+                }
+                let o = self.elided_arguments_object(fi, mapped);
+                return self.call_value(c, target, &[new_this, Value::Object(o)]);
             }
             Insn::CreateMappedArguments(c) => {
                 let map = match &self.frames[fi].code.consts[c as usize] {
