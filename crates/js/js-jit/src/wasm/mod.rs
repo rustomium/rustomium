@@ -308,6 +308,7 @@ fn compile_module(
             config: jit.target_config(),
             guarded,
             fuel: fuel_counter(),
+            relaxed: codegen::simd::Relaxed::of(&*isa),
         };
         let results = compile_all(&isa, &info, &m.code, &mask);
         let mut failed = Vec::new();

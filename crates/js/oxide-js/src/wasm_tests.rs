@@ -96,6 +96,8 @@ fn module_api() {
             "{IMPORTS}
             ok(WebAssembly.validate(BYTES), 'validate');
             ok(!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 2, 0, 0, 0])), 'validate bad');
+            // wasm-feature-detect's relaxed SIMD probe (i8x16.relaxed_swizzle).
+            ok(WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0, 65, 1, 253, 15, 65, 2, 253, 15, 253, 128, 2, 11])), 'validate relaxed SIMD');
             throws(() => new WebAssembly.Module(new Uint8Array([1, 2, 3])), WebAssembly.CompileError, 'compile error');
             throws(() => WebAssembly.Module(BYTES), TypeError, 'Module without new');
             const m = new WebAssembly.Module(BYTES);

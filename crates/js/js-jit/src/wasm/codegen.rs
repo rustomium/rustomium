@@ -31,7 +31,7 @@ use oxide_js_wasm::types::{FuncType, ValType};
 
 use super::rt::{self, Helpers};
 
-mod simd;
+pub(super) mod simd;
 
 const PTR: Type = types::I64;
 
@@ -185,6 +185,9 @@ pub(crate) struct ModuleInfo<'a> {
     /// Charge fuel at safepoint polls (`OXJS_WASM_FUEL=1`) instead of
     /// polling the interrupt flag.
     pub(crate) fuel: bool,
+    /// Native lowerings of the x86-64 instructions relaxed SIMD maps to
+    /// (see `codegen::simd`).
+    pub(crate) relaxed: simd::Relaxed,
 }
 
 impl ModuleInfo<'_> {

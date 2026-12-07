@@ -126,6 +126,11 @@ fn shape(op: u16) -> Option<(&'static [u8], &'static [u8], u8)> {
         236 | 237 | 239 => (U, R, 0),
         240..=247 => (B, R, 0),
         248..=255 => (U, R, 0),
+        256 => (B, R, 0),
+        257..=260 => (U, R, 0),
+        261..=268 => (&[V128, V128, V128], R, 0),
+        269..=274 => (B, R, 0),
+        275 => (&[V128, V128, V128], R, 0),
         _ => return None,
     })
 }
@@ -134,8 +139,8 @@ fn shape(op: u16) -> Option<(&'static [u8], &'static [u8], u8)> {
 /// 4 or 2 lanes, or 0.
 fn float_lanes(op: u16) -> u8 {
     match op {
-        94 | 103..=106 | 224..=235 | 250 | 251 => 4,
-        95 | 116 | 117 | 122 | 148 | 236..=247 | 254 | 255 => 2,
+        94 | 103..=106 | 224..=235 | 250 | 251 | 261 | 262 | 269 | 270 => 4,
+        95 | 116 | 117 | 122 | 148 | 236..=247 | 254 | 255 | 263 | 264 | 271 | 272 => 2,
         _ => 0,
     }
 }
@@ -575,4 +580,24 @@ fn simd_values_flow() {
         let [r1, r2] = both(&mut vm, &interp, &jit, &slots);
         assert_eq!(r1, r2);
     }
+}
+
+#[test]
+fn relaxed_simd_matches_interpreter() {
+    let Some(b) = super::super::backend() else {
+        return;
+    };
+    let mut vm = vm();
+    let mut rng = Rng(0x0F0E_0D0C_0B0A_0908);
+    // The x86-64 instructions, then the portable sequences other hosts
+    // use (the only test that compiles relaxed SIMD while set).
+    use super::super::codegen::simd::PORTABLE;
+    use std::sync::atomic::Ordering;
+    for portable in [false, true] {
+        PORTABLE.store(portable, Ordering::Relaxed);
+        for op in 256..=275 {
+            check_op(&mut vm, &*b, &mut rng, op, 2000);
+        }
+    }
+    PORTABLE.store(false, Ordering::Relaxed);
 }

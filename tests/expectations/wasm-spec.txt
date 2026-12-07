@@ -2233,12 +2233,6 @@ global.wast:663
 global.wast:663 (jit)
 global.wast:664
 global.wast:664 (jit)
-i16x8_relaxed_q15mulr_s.wast:13
-i16x8_relaxed_q15mulr_s.wast:13 (jit)
-i16x8_relaxed_q15mulr_s.wast:22
-i16x8_relaxed_q15mulr_s.wast:22 (jit)
-i16x8_relaxed_q15mulr_s.wast:3
-i16x8_relaxed_q15mulr_s.wast:3 (jit)
 i31.wast:1
 i31.wast:1 (jit)
 i31.wast:102
@@ -2381,20 +2375,6 @@ i31.wast:98
 i31.wast:98 (jit)
 i31.wast:99
 i31.wast:99 (jit)
-i32x4_relaxed_trunc.wast:3
-i32x4_relaxed_trunc.wast:3 (jit)
-i8x16_relaxed_swizzle.wast:12
-i8x16_relaxed_swizzle.wast:12 (jit)
-i8x16_relaxed_swizzle.wast:19
-i8x16_relaxed_swizzle.wast:19 (jit)
-i8x16_relaxed_swizzle.wast:26
-i8x16_relaxed_swizzle.wast:26 (jit)
-i8x16_relaxed_swizzle.wast:3
-i8x16_relaxed_swizzle.wast:3 (jit)
-i8x16_relaxed_swizzle.wast:35
-i8x16_relaxed_swizzle.wast:35 (jit)
-i8x16_relaxed_swizzle.wast:41
-i8x16_relaxed_swizzle.wast:41 (jit)
 imports.wast:128
 imports.wast:128 (jit)
 imports.wast:129
@@ -5335,144 +5315,6 @@ ref_test.wast:329
 ref_test.wast:329 (jit)
 ref_test.wast:330
 ref_test.wast:330 (jit)
-relaxed_dot_product.wast:108
-relaxed_dot_product.wast:108 (jit)
-relaxed_dot_product.wast:114
-relaxed_dot_product.wast:114 (jit)
-relaxed_dot_product.wast:123
-relaxed_dot_product.wast:123 (jit)
-relaxed_dot_product.wast:131
-relaxed_dot_product.wast:131 (jit)
-relaxed_dot_product.wast:18
-relaxed_dot_product.wast:18 (jit)
-relaxed_dot_product.wast:24
-relaxed_dot_product.wast:24 (jit)
-relaxed_dot_product.wast:3
-relaxed_dot_product.wast:3 (jit)
-relaxed_dot_product.wast:31
-relaxed_dot_product.wast:31 (jit)
-relaxed_dot_product.wast:51
-relaxed_dot_product.wast:51 (jit)
-relaxed_dot_product.wast:59
-relaxed_dot_product.wast:59 (jit)
-relaxed_dot_product.wast:67
-relaxed_dot_product.wast:67 (jit)
-relaxed_dot_product.wast:95
-relaxed_dot_product.wast:95 (jit)
-relaxed_laneselect.wast:27
-relaxed_laneselect.wast:27 (jit)
-relaxed_laneselect.wast:3
-relaxed_laneselect.wast:3 (jit)
-relaxed_laneselect.wast:34
-relaxed_laneselect.wast:34 (jit)
-relaxed_laneselect.wast:42
-relaxed_laneselect.wast:42 (jit)
-relaxed_laneselect.wast:51
-relaxed_laneselect.wast:51 (jit)
-relaxed_laneselect.wast:58
-relaxed_laneselect.wast:58 (jit)
-relaxed_laneselect.wast:65
-relaxed_laneselect.wast:65 (jit)
-relaxed_laneselect.wast:74
-relaxed_laneselect.wast:74 (jit)
-relaxed_laneselect.wast:80
-relaxed_laneselect.wast:80 (jit)
-relaxed_laneselect.wast:86
-relaxed_laneselect.wast:86 (jit)
-relaxed_laneselect.wast:92
-relaxed_laneselect.wast:92 (jit)
-relaxed_laneselect.wast:98
-relaxed_laneselect.wast:98 (jit)
-relaxed_madd_nmadd.wast:105
-relaxed_madd_nmadd.wast:105 (jit)
-relaxed_madd_nmadd.wast:119
-relaxed_madd_nmadd.wast:119 (jit)
-relaxed_madd_nmadd.wast:134
-relaxed_madd_nmadd.wast:134 (jit)
-relaxed_madd_nmadd.wast:140
-relaxed_madd_nmadd.wast:140 (jit)
-relaxed_madd_nmadd.wast:146
-relaxed_madd_nmadd.wast:146 (jit)
-relaxed_madd_nmadd.wast:157
-relaxed_madd_nmadd.wast:157 (jit)
-relaxed_madd_nmadd.wast:172
-relaxed_madd_nmadd.wast:172 (jit)
-relaxed_madd_nmadd.wast:178
-relaxed_madd_nmadd.wast:178 (jit)
-relaxed_madd_nmadd.wast:184
-relaxed_madd_nmadd.wast:184 (jit)
-relaxed_madd_nmadd.wast:191
-relaxed_madd_nmadd.wast:191 (jit)
-relaxed_madd_nmadd.wast:214
-relaxed_madd_nmadd.wast:214 (jit)
-relaxed_madd_nmadd.wast:226
-relaxed_madd_nmadd.wast:226 (jit)
-relaxed_madd_nmadd.wast:3
-relaxed_madd_nmadd.wast:3 (jit)
-relaxed_madd_nmadd.wast:33
-relaxed_madd_nmadd.wast:33 (jit)
-relaxed_madd_nmadd.wast:49
-relaxed_madd_nmadd.wast:49 (jit)
-relaxed_madd_nmadd.wast:56
-relaxed_madd_nmadd.wast:56 (jit)
-relaxed_madd_nmadd.wast:63
-relaxed_madd_nmadd.wast:63 (jit)
-relaxed_madd_nmadd.wast:75
-relaxed_madd_nmadd.wast:75 (jit)
-relaxed_madd_nmadd.wast:91
-relaxed_madd_nmadd.wast:91 (jit)
-relaxed_madd_nmadd.wast:98
-relaxed_madd_nmadd.wast:98 (jit)
-relaxed_min_max.wast:107
-relaxed_min_max.wast:107 (jit)
-relaxed_min_max.wast:115
-relaxed_min_max.wast:115 (jit)
-relaxed_min_max.wast:125
-relaxed_min_max.wast:125 (jit)
-relaxed_min_max.wast:130
-relaxed_min_max.wast:130 (jit)
-relaxed_min_max.wast:135
-relaxed_min_max.wast:135 (jit)
-relaxed_min_max.wast:140
-relaxed_min_max.wast:140 (jit)
-relaxed_min_max.wast:145
-relaxed_min_max.wast:145 (jit)
-relaxed_min_max.wast:150
-relaxed_min_max.wast:150 (jit)
-relaxed_min_max.wast:155
-relaxed_min_max.wast:155 (jit)
-relaxed_min_max.wast:160
-relaxed_min_max.wast:160 (jit)
-relaxed_min_max.wast:165
-relaxed_min_max.wast:165 (jit)
-relaxed_min_max.wast:170
-relaxed_min_max.wast:170 (jit)
-relaxed_min_max.wast:175
-relaxed_min_max.wast:175 (jit)
-relaxed_min_max.wast:180
-relaxed_min_max.wast:180 (jit)
-relaxed_min_max.wast:27
-relaxed_min_max.wast:27 (jit)
-relaxed_min_max.wast:3
-relaxed_min_max.wast:3 (jit)
-relaxed_min_max.wast:35
-relaxed_min_max.wast:35 (jit)
-relaxed_min_max.wast:43
-relaxed_min_max.wast:43 (jit)
-relaxed_min_max.wast:51
-relaxed_min_max.wast:51 (jit)
-relaxed_min_max.wast:59
-relaxed_min_max.wast:59 (jit)
-relaxed_min_max.wast:67
-relaxed_min_max.wast:67 (jit)
-relaxed_min_max.wast:75
-relaxed_min_max.wast:75 (jit)
-relaxed_min_max.wast:83
-relaxed_min_max.wast:83 (jit)
-relaxed_min_max.wast:91
-relaxed_min_max.wast:91 (jit)
-relaxed_min_max.wast:99
-relaxed_min_max.wast:99 (jit)
 return_call.wast:101
 return_call.wast:101 (jit)
 return_call.wast:102

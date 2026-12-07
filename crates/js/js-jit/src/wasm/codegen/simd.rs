@@ -51,7 +51,54 @@ pub(super) fn supported(op: u16) -> bool {
     // Every instruction: the gaps are unassigned opcodes.
     matches!(op,
         12..=83 | 94..=153 | 155..=161 | 163 | 164 | 167..=174 | 177 | 181..=186
-        | 188..=193 | 195 | 196 | 199..=206 | 209 | 213..=225 | 227..=237 | 239..=255)
+        | 188..=193 | 195 | 196 | 199..=206 | 209 | 213..=225 | 227..=237 | 239..=275)
+}
+
+/// Which of Cranelift's x86-64 lookalike instructions the host lowers to
+/// one instruction. Relaxed SIMD has the x86-64 results on every host
+/// (the interpreter's, see `oxide_js_wasm::simd`): these instructions
+/// where they are native, the same results built from portable
+/// instructions otherwise.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Relaxed {
+    x64: bool,
+    pshufb: bool,
+    pmulhrsw: bool,
+    pmaddubsw: bool,
+    blendv: bool,
+    /// `relaxed_madd` is fused ([`oxide_js_wasm::simd::relaxed_fma`]).
+    fma: bool,
+}
+
+/// Tests: build relaxed SIMD from portable instructions on x86-64 too.
+#[cfg(test)]
+pub(crate) static PORTABLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn portable() -> bool {
+    #[cfg(test)]
+    {
+        PORTABLE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+impl Relaxed {
+    pub(crate) fn of(isa: &dyn cranelift_codegen::isa::TargetIsa) -> Self {
+        let x64 = cfg!(target_arch = "x86_64") && !portable();
+        Self {
+            x64,
+            pshufb: x64 && isa.has_x86_pshufb_lowering(),
+            pmulhrsw: x64 && isa.has_x86_pmulhrsw_lowering(),
+            pmaddubsw: x64 && isa.has_x86_pmaddubsw_lowering(),
+            // The same answer for the three types it is used with.
+            blendv: x64 && isa.has_blendv_lowering(I8X16),
+            fma: oxide_js_wasm::simd::relaxed_fma(),
+        }
+    }
 }
 
 /// Bitcast flags between vector views (lane counts may differ).
@@ -500,9 +547,206 @@ impl Tx<'_, '_> {
                 let y = self.vget(a + 2, I16X8);
                 self.b.ins().sqmul_round_sat(x, y)
             }
+            256..=275 => self.relaxed(op, a),
             _ => unreachable!("SIMD op {op} not compiled"),
         };
         self.vset(d, r);
+    }
+
+    /// Relaxed SIMD instruction `op` on operands from `a`, with the
+    /// interpreter's (x86-64) results.
+    fn relaxed(&mut self, op: u16, a: u32) -> V {
+        let rx = self.info.relaxed;
+        match op {
+            // swizzle as pshufb: index lanes with the top bit set give 0,
+            // the others use their low four bits.
+            256 => {
+                let x = self.vget(a, I8X16);
+                let y = self.vget(a + 2, I8X16);
+                if rx.pshufb {
+                    self.b.ins().x86_pshufb(x, y)
+                } else {
+                    let m = self.vconst(I8X16, 0x8F8F_8F8F_8F8F_8F8F_8F8F_8F8F_8F8F_8F8F);
+                    let y = self.b.ins().band(y, m);
+                    self.b.ins().swizzle(x, y)
+                }
+            }
+            // trunc f32x4_s, f64x2_s_zero as cvttps2dq / cvttpd2dq: i32::MIN
+            // for NaN and out-of-range lanes.
+            257 | 259 => {
+                let f64x2 = op == 259;
+                let x = self.vget(a, if f64x2 { F64X2 } else { F32X4 });
+                if rx.x64 {
+                    if f64x2 {
+                        let c = self.b.ins().x86_cvtt2dq(I64X2, x);
+                        let zero = self.vconst(I64X2, 0);
+                        return self.b.ins().snarrow(c, zero);
+                    }
+                    let c = self.b.ins().x86_cvtt2dq(I32X4, x);
+                    return c;
+                }
+                let (lo, hi) = if f64x2 {
+                    let lo = self.vconst(F64X2, splat64((-2147483649.0f64).to_bits()));
+                    let hi = self.vconst(F64X2, splat64(2147483648.0f64.to_bits()));
+                    (lo, hi)
+                } else {
+                    let lo = self.vconst(F32X4, splat32((-2147483648.0f32).to_bits()));
+                    let hi = self.vconst(F32X4, splat32(2147483648.0f32.to_bits()));
+                    (lo, hi)
+                };
+                let (cl, ch) = if f64x2 {
+                    (FloatCC::GreaterThan, FloatCC::LessThan)
+                } else {
+                    (FloatCC::GreaterThanOrEqual, FloatCC::LessThan)
+                };
+                let above = self.b.ins().fcmp(cl, x, lo);
+                let below = self.b.ins().fcmp(ch, x, hi);
+                let ok = self.b.ins().band(above, below);
+                let min = self.vconst(I32X4, splat32(0x8000_0000));
+                let (c, ok) = if f64x2 {
+                    let c = self.b.ins().fcvt_to_sint_sat(I64X2, x);
+                    let zero = self.vconst(I64X2, 0);
+                    let c = self.b.ins().snarrow(c, zero);
+                    // The mask's two 64-bit lanes as the low two 32-bit
+                    // ones; the high two all ones (they keep `c`'s zeros).
+                    let ok = self.cast(ok, I8X16);
+                    let ones = self.vconst(I8X16, u128::MAX);
+                    let mut l = [16u8; 16];
+                    l[..4].copy_from_slice(&[0, 1, 2, 3]);
+                    l[4..8].copy_from_slice(&[8, 9, 10, 11]);
+                    let lanes = self.b.func.dfg.immediates.push(ConstantData::from(&l[..]));
+                    let ok = self.b.ins().shuffle(ok, ones, lanes);
+                    (c, self.cast(ok, I32X4))
+                } else {
+                    (self.b.ins().fcvt_to_sint_sat(I32X4, x), ok)
+                };
+
+                self.b.ins().bitselect(ok, c, min)
+            }
+            // The unsigned truncations saturate.
+            258 => {
+                let x = self.vget(a, F32X4);
+
+                self.b.ins().fcvt_to_uint_sat(I32X4, x)
+            }
+            260 => {
+                let x = self.vget(a, F64X2);
+                let zero = self.vconst(I64X2, 0);
+                let c = self.b.ins().fcvt_to_uint_sat(I64X2, x);
+
+                self.b.ins().uunarrow(c, zero)
+            }
+            // madd / nmadd: fused when the host has FMA.
+            261..=264 => {
+                let ty = if op < 263 { F32X4 } else { F64X2 };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                let z = self.vget(a + 4, ty);
+                let x = if op.is_multiple_of(2) {
+                    self.b.ins().fneg(x)
+                } else {
+                    x
+                };
+
+                if rx.fma {
+                    self.b.ins().fma(x, y, z)
+                } else {
+                    let m = self.b.ins().fmul(x, y);
+                    self.b.ins().fadd(m, z)
+                }
+            }
+            // laneselect: by the top bit of each mask lane (pblendvb,
+            // blendvps, blendvpd); bitwise for i16x8.
+            265..=268 => {
+                let ty = [I8X16, I16X8, I32X4, I64X2][usize::from(op - 265)];
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                let c = self.vget(a + 4, ty);
+
+                if op == 266 {
+                    self.b.ins().bitselect(c, x, y)
+                } else if rx.blendv {
+                    self.b.ins().blendv(c, x, y)
+                } else {
+                    let bits = i64::from(ty.lane_bits()) - 1;
+                    let c = self.b.ins().sshr_imm_u(c, bits);
+                    self.b.ins().bitselect(c, x, y)
+                }
+            }
+            // min / max as minps / maxps: `a < b ? a : b`, `a > b ? a : b`
+            // (the shapes Cranelift turns into those instructions).
+            269..=272 => {
+                let ty = if op < 271 { F32X4 } else { F64X2 };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                let c = if op % 2 == 1 {
+                    self.b.ins().fcmp(FloatCC::LessThan, x, y)
+                } else {
+                    self.b.ins().fcmp(FloatCC::LessThan, y, x)
+                };
+                let c = self.cast(c, ty);
+
+                self.b.ins().bitselect(c, x, y)
+            }
+            // q15mulr as pmulhrsw: wraps where sqmul_round_sat saturates
+            // (i16::MIN * i16::MIN).
+            273 => {
+                let x = self.vget(a, I16X8);
+                let y = self.vget(a + 2, I16X8);
+
+                if rx.pmulhrsw {
+                    self.b.ins().x86_pmulhrsw(x, y)
+                } else {
+                    let r = self.b.ins().sqmul_round_sat(x, y);
+                    let min = self.vconst(I16X8, splat16(0x8000));
+                    let mx = self.b.ins().icmp(IntCC::Equal, x, min);
+                    let my = self.b.ins().icmp(IntCC::Equal, y, min);
+                    let both = self.b.ins().band(mx, my);
+                    self.b.ins().bitselect(both, min, r)
+                }
+            }
+            // dot as pmaddubsw with the second operand unsigned (pairs
+            // added with saturation); the add form then sums pairs and
+            // adds (wrapping).
+            274 | 275 => {
+                let x = self.vget(a, I8X16);
+                let y = self.vget(a + 2, I8X16);
+                let dot = if rx.pmaddubsw {
+                    // Lowers to `pmaddubsw y, x`: y unsigned.
+                    self.b.ins().x86_pmaddubsw(x, y)
+                } else {
+                    // Even bytes to the low half, odd ones to the high.
+                    let mut l = [0u8; 16];
+                    for (i, v) in l.iter_mut().enumerate() {
+                        *v = if i < 8 {
+                            2 * i as u8
+                        } else {
+                            2 * (i as u8 - 8) + 1
+                        };
+                    }
+                    let mask = self.b.func.dfg.immediates.push(ConstantData::from(&l[..]));
+                    let xs = self.b.ins().shuffle(x, x, mask);
+                    let ys = self.b.ins().shuffle(y, y, mask);
+                    let xe = self.b.ins().swiden_low(xs);
+                    let xo = self.b.ins().swiden_high(xs);
+                    let ye = self.b.ins().uwiden_low(ys);
+                    let yo = self.b.ins().uwiden_high(ys);
+                    let pe = self.b.ins().imul(xe, ye);
+                    let po = self.b.ins().imul(xo, yo);
+                    self.b.ins().sadd_sat(pe, po)
+                };
+                if op == 274 {
+                    return dot;
+                }
+                let lo = self.b.ins().swiden_low(dot);
+                let hi = self.b.ins().swiden_high(dot);
+                let sums = self.b.ins().iadd_pairwise(lo, hi);
+                let c = self.vget(a + 4, I32X4);
+
+                self.b.ins().iadd(sums, c)
+            }
+            _ => unreachable!("relaxed SIMD op {op}"),
+        }
     }
 
     /// Widens half of `x`: `k` = 0 low signed, 1 high signed, 2 low
@@ -591,4 +835,19 @@ fn int_view(op: u16) -> Type {
         160..=191 => I32X4,
         _ => I64X2,
     }
+}
+
+/// `x` in every 16-bit lane.
+fn splat16(x: u16) -> u128 {
+    u128::from(x) * 0x0001_0001_0001_0001_0001_0001_0001_0001
+}
+
+/// `x` in every 32-bit lane.
+fn splat32(x: u32) -> u128 {
+    u128::from(x) * 0x0000_0001_0000_0001_0000_0001_0000_0001
+}
+
+/// `x` in both 64-bit lanes.
+fn splat64(x: u64) -> u128 {
+    u128::from(x) * ((1u128 << 64) | 1)
 }

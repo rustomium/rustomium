@@ -6,6 +6,29 @@
 //! are in [`FuncCode::simd`] at index `imm`. The compiled tier translates
 //! them to vector code (`oxide-js-jit`'s `wasm::codegen::simd`); this
 //! module runs them in the interpreter.
+//!
+//! Relaxed SIMD (sub-opcodes `0x100`–`0x113`) is deterministic: every
+//! instruction has the result x86-64 gives with the instructions engines
+//! use there (Chrome's choices), on every host and in both tiers:
+//!
+//! - `i8x16.relaxed_swizzle`: `pshufb` (an index with its top bit set
+//!   gives 0, any other uses its low four bits);
+//! - `i32x4.relaxed_trunc_f32x4_s` / `_f64x2_s_zero`: `cvttps2dq` /
+//!   `cvttpd2dq` (NaN and out of range give `i32::MIN`); the unsigned
+//!   forms saturate like `trunc_sat`;
+//! - `relaxed_madd` / `relaxed_nmadd`: fused when the host has FMA
+//!   ([`relaxed_fma`]: x86-64 with FMA and AVX, AArch64), else a rounded
+//!   multiply then add. This is the one host-dependent choice: it is
+//!   fixed per process, and the compiled tier makes the same one;
+//! - `relaxed_laneselect`: by the top bit of each mask lane (`pblendvb`,
+//!   `blendvps`, `blendvpd`), bitwise for `i16x8`;
+//! - `relaxed_min` / `relaxed_max`: `minps` / `maxps` (`a < b ? a : b`,
+//!   `a > b ? a : b`, so NaN and ±0 give the second operand);
+//! - `i16x8.relaxed_q15mulr_s`: `pmulhrsw` (`i16::MIN * i16::MIN`
+//!   wraps to `i16::MIN`);
+//! - `relaxed_dot_i8x16_i7x16_s` (and `_add_s`): `pmaddubsw` with the
+//!   second operand's bytes unsigned and pairs added with saturation; the
+//!   add form then sums pairs to 32 bits and adds (wrapping).
 
 use crate::decode::{Reader, Result};
 use crate::interp::{fmax32, fmax64, fmin32, fmin64};
@@ -138,6 +161,13 @@ fn shape(sub: u32) -> Option<Shape> {
         236 | 237 | 239 => Un,
         240..=247 => Bin,
         248..=255 => Un,
+        // relaxed SIMD
+        256..=275 if !relaxed_enabled() => return None,
+        256 => Bin,
+        257..=260 => Un,
+        261..=268 => Ternary,
+        269..=274 => Bin,
+        275 => Ternary,
         _ => return None,
     })
 }
@@ -915,8 +945,145 @@ pub(crate) fn exec(
             let v = i32s(x());
             from_f64([f64::from(v[0] as u32), f64::from(v[1] as u32)])
         }
+        // relaxed SIMD: the x86-64 behaviour (see `relaxed_fma` for madd)
+        256 => {
+            // pshufb: an index with the top bit set gives 0, others use
+            // their low four bits.
+            let (p, q) = (x().to_le_bytes(), y().to_le_bytes());
+            u128::from_le_bytes(std::array::from_fn(|i| {
+                let k = q[i];
+                if k & 0x80 != 0 {
+                    0
+                } else {
+                    p[usize::from(k & 15)]
+                }
+            }))
+        }
+        // cvttps2dq, cvttpd2dq: NaN and out-of-range lanes give i32::MIN.
+        257 => from_i32(f32s(x()).map(|v| cvtt(f64::from(v)))),
+        259 => {
+            let v = f64s(x());
+            from_i32([cvtt(v[0]), cvtt(v[1]), 0, 0])
+        }
+        // The unsigned truncations saturate (like `trunc_sat`).
+        258 => from_i32(f32s(x()).map(|v| v as u32 as i32)),
+        260 => {
+            let v = f64s(x());
+            from_i32([v[0] as u32 as i32, v[1] as u32 as i32, 0, 0])
+        }
+        261 | 262 => {
+            let (p, q, r) = (f32s(x()), f32s(y()), f32s(get_v(stack, a + 4)));
+            let neg = op == 262;
+            from_f32(std::array::from_fn(|i| {
+                madd32(if neg { -p[i] } else { p[i] }, q[i], r[i])
+            }))
+        }
+        263 | 264 => {
+            let (p, q, r) = (f64s(x()), f64s(y()), f64s(get_v(stack, a + 4)));
+            let neg = op == 264;
+            from_f64(std::array::from_fn(|i| {
+                madd64(if neg { -p[i] } else { p[i] }, q[i], r[i])
+            }))
+        }
+        // laneselect: by the top bit of each lane (pblendvb, blendvps,
+        // blendvpd), bitwise for i16x8.
+        265..=268 => {
+            let c = get_v(stack, a + 4);
+            let m = match op {
+                265 => from_i8(i8s(c).map(|l| l >> 7)),
+                266 => c,
+                267 => from_i32(i32s(c).map(|l| l >> 31)),
+                _ => from_i64(i64s(c).map(|l| l >> 63)),
+            };
+            (x() & m) | (y() & !m)
+        }
+        // minps / maxps: the second operand unless the first is strictly
+        // smaller (larger).
+        269 => from_f32(zip(f32s(x()), f32s(y()), |a, b| if a < b { a } else { b })),
+        270 => from_f32(zip(f32s(x()), f32s(y()), |a, b| if a > b { a } else { b })),
+        271 => from_f64(zip(f64s(x()), f64s(y()), |a, b| if a < b { a } else { b })),
+        272 => from_f64(zip(f64s(x()), f64s(y()), |a, b| if a > b { a } else { b })),
+        // pmulhrsw: wraps (0x8000 * 0x8000 gives 0x8000).
+        273 => from_i16(zip(i16s(x()), i16s(y()), |a, b| {
+            ((i32::from(a) * i32::from(b) + 0x4000) >> 15) as i16
+        })),
+        // pmaddubsw with the second operand unsigned, saturating; the add
+        // form then sums pairs (pmaddwd with ones) and adds.
+        274 => from_i16(relaxed_dot(x(), y())),
+        275 => {
+            let d = relaxed_dot(x(), y());
+            let c = i32s(get_v(stack, a + 4));
+            from_i32(std::array::from_fn(|i| {
+                (i32::from(d[2 * i]) + i32::from(d[2 * i + 1])).wrapping_add(c[i])
+            }))
+        }
         _ => return Err(Trap::Unreachable),
     };
     put_v(stack, d, r);
     Ok(())
+}
+
+// ---------------------------------------------------------- relaxed SIMD
+
+/// Whether relaxed SIMD validates: `OXJS_WASM_RELAXED_SIMD=0` turns it off
+/// (diagnostic; modules then fail to validate, as in engines without it,
+/// and feature detection picks other code).
+fn relaxed_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_WASM_RELAXED_SIMD").is_none_or(|v| v != "0"))
+}
+
+/// Whether `relaxed_madd` / `relaxed_nmadd` are fused: when the host has
+/// FMA (x86-64 with the FMA extension and AVX, AArch64), as the compiled tier
+/// does them; otherwise a rounded multiply and add, in both tiers. Fixed
+/// for the process, so every run of a module gets the same results.
+pub fn relaxed_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("avx")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+/// x86-64 `cvttps2dq` / `cvttpd2dq` of one lane: `i32::MIN` when NaN or
+/// out of range.
+fn cvtt(v: f64) -> i32 {
+    if v > -2147483649.0 && v < 2147483648.0 {
+        v as i32
+    } else {
+        i32::MIN
+    }
+}
+
+fn madd32(a: f32, b: f32, c: f32) -> f32 {
+    if relaxed_fma() {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
+fn madd64(a: f64, b: f64, c: f64) -> f64 {
+    if relaxed_fma() {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
+/// `i16x8.relaxed_dot_i8x16_i7x16_s` as x86-64's `pmaddubsw(b, a)`: lanes
+/// of `b` unsigned, of `a` signed, pairs added with saturation.
+fn relaxed_dot(a: u128, b: u128) -> [i16; 8] {
+    let (p, q) = (i8s(a), i8s(b));
+    std::array::from_fn(|i| {
+        let m = |j: usize| i32::from(q[j] as u8) * i32::from(p[j]);
+        sat_i16(m(2 * i) + m(2 * i + 1))
+    })
 }
