@@ -988,6 +988,11 @@ impl Context {
                 Ok(())
             }
             Command::Present => self.present(gpu, blit),
+            Command::Discard => {
+                self.end_pass();
+                self.clear_pending = true;
+                Ok(())
+            }
         }
     }
 

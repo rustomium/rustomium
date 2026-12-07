@@ -318,9 +318,8 @@ natives! {
         Ok(Value::Bool(g.lose_context()))
     }
     n_commit(g, vm, c) {
-        let _ = c;
-        g.present();
-        crate::state::env(vm).canvas_dirty.set(true);
+        let _ = (vm, c);
+        g.discard_drawing_buffer();
         undef()
     }
     n_extensions(g, vm, c) {

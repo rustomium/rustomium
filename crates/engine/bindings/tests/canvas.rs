@@ -390,3 +390,40 @@ fn cross_origin_images_taint_the_canvas() {
         ]
     );
 }
+
+/// `ImageBitmapRenderingContext` on `<canvas>` and `OffscreenCanvas`; a
+/// WebGL `OffscreenCanvas` context is `null` without a GL service (and the
+/// canvas keeps no context, so another kind can still be asked for).
+#[test]
+fn bitmap_renderer_and_offscreen_webgl_without_gpu() {
+    let out = run(&format!(
+        "{PRE}
+        const src = new OffscreenCanvas(4, 4);
+        const sx = src.getContext('2d'); sx.fillStyle = '#f00'; sx.fillRect(0, 0, 4, 4);
+        const oc = new OffscreenCanvas(4, 4);
+        const br = oc.getContext('bitmaprenderer');
+        log(br instanceof ImageBitmapRenderingContext, br.canvas === oc, oc.getContext('bitmaprenderer') === br, oc.getContext('2d') === null);
+        const bmp = src.transferToImageBitmap();
+        br.transferFromImageBitmap(bmp);
+        log(bmp.width, bmp.height);
+        ctx.drawImage(oc, 0, 0);
+        log(px(1, 1));
+        const el = document.createElement('canvas').getContext('bitmaprenderer');
+        log(el instanceof ImageBitmapRenderingContext);
+        try {{ br.transferFromImageBitmap(bmp); }} catch (e) {{ log(e.name); }}
+        const g = new OffscreenCanvas(2, 2);
+        log(g.getContext('webgl2') === null, g.getContext('webgl') === null, g.getContext('2d') !== null);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true true true",
+            "0 0",
+            "255,0,0,255",
+            "true",
+            "InvalidStateError",
+            "true true true"
+        ]
+    );
+}

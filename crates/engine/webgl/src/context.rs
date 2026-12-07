@@ -946,6 +946,17 @@ impl Context {
         sent
     }
 
+    /// `OffscreenCanvas.transferToImageBitmap()` took the drawing buffer:
+    /// a cleared one replaces it (also with `preserveDrawingBuffer`).
+    pub fn discard_drawing_buffer(&mut self) {
+        if self.lost {
+            return;
+        }
+        self.push(Command::Discard);
+        self.drawn = false;
+        self.presented = false;
+    }
+
     pub fn drawing_buffer_size(&self) -> (u32, u32) {
         (self.width, self.height)
     }

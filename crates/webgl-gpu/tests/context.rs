@@ -352,6 +352,38 @@ fn webgl2_render_to_a_2d_array_layer() {
 }
 
 #[test]
+fn discarding_clears_a_preserved_drawing_buffer() {
+    let Some((lock, gpu)) = gpu() else {
+        return;
+    };
+    let t = Rc::new(Direct {
+        svc: RefCell::new(Service::new(gpu, SurfaceStore::default(), 1)),
+        pending: RefCell::new(Vec::new()),
+        _gpu: lock,
+    });
+    let attrs = ContextAttrs {
+        antialias: false,
+        preserve_drawing_buffer: true,
+        ..Default::default()
+    };
+    let mut c = Context::new(t.clone(), 1, attrs, true, 4, 4).expect("context");
+    c.clear_color([1.0, 0.0, 0.0, 1.0]);
+    c.clear(COLOR_BUFFER_BIT);
+    assert_eq!(
+        c.read_pixels(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap(),
+        vec![255, 0, 0, 255]
+    );
+    // What transferToImageBitmap does: the buffer starts over cleared
+    // even though the context preserves it.
+    c.discard_drawing_buffer();
+    assert_eq!(
+        c.read_pixels(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap(),
+        vec![0, 0, 0, 0]
+    );
+    assert_eq!(c.get_error(), NO_ERROR);
+}
+
+#[test]
 fn uniform_blocks_read_std140_buffers() {
     let Some((mut c, _t)) = context(true, 4, 4) else {
         return;

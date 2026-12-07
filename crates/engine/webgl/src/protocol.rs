@@ -664,4 +664,7 @@ pub enum Command {
     Delete(ObjectId),
     /// Copies the drawing buffer to the surface the compositor shows.
     Present,
+    /// A new (cleared) drawing buffer replaces the current one, whatever
+    /// `preserveDrawingBuffer` (`OffscreenCanvas.transferToImageBitmap()`).
+    Discard,
 }
