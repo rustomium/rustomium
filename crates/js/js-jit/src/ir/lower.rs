@@ -126,6 +126,13 @@ pub(crate) fn lower(
                             + f.push.as_ref().map_or(0, |p| 2 + p.args.len())
                     })
                     .sum::<usize>()
+                    .max(
+                        st.sunk
+                            .iter()
+                            .map(|o| o.inputs.len() + o.slot_words())
+                            .max()
+                            .unwrap_or(0),
+                    )
                     + 1
             })
             .max()
@@ -143,6 +150,16 @@ pub(crate) fn lower(
     lo.fill_exits();
     lo.tx.b.seal_all_blocks();
     lo.tx.b.finalize(config);
+}
+
+/// The inlined callee a deopt of state `st` is recorded against: none for
+/// a slow path escape analysis replaced (`REASON_SINK`: the next
+/// compilation keeps the slow path rather than stop inlining).
+fn sink_inner_slot(st: &super::state::FrameState) -> i64 {
+    if st.reason & super::analysis::REASON_SINK != 0 && st.reason != crate::rt::FORCED_EXIT {
+        return 0;
+    }
+    st.inlined.last().map_or(0, |f| f.callee_slot)
 }
 
 fn boxing(rep: Rep) -> Option<Boxing> {
@@ -1044,6 +1061,21 @@ impl Lower<'_, '_, '_> {
                 let fa = self.tx.spill(f, 0);
                 Some(self.tx.call_value_op(rt::value_op::NEW_THIS, 0, fa, fa))
             }
+            Op::CtorProto => {
+                let f = a(self, 0);
+                let fa = self.tx.spill(f, 0);
+                Some(self.tx.call_value_op(rt::value_op::CTOR_PROTO, 0, fa, fa))
+            }
+            Op::CheckWord(w) => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let x = a(self, 0);
+                let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, x, w as i64);
+                let cont = self.tx.b.create_block();
+                self.tx.b.ins().brif(ok, cont, &[], fail, &[]);
+                self.tx.b.switch_to_block(cont);
+                None
+            }
+            Op::Virtual(_) => panic!("a sunk allocation's placeholder lowered as a value"),
             Op::NoFields => {
                 let f = a(self, 0);
                 let fa = self.tx.spill(f, 0);
@@ -1939,6 +1971,10 @@ impl Lower<'_, '_, '_> {
                 let f = self.forced_exit(*s);
                 self.tx.b.ins().jump(f, &[]);
             }
+            Term::Deopt(s) => {
+                let f = self.exit(*s);
+                self.tx.b.ins().jump(f, &[]);
+            }
             Term::Bridge {
                 pc,
                 next,
@@ -2012,7 +2048,7 @@ impl Lower<'_, '_, '_> {
     fn materialize(&mut self, s: StateId, reason: u32, acc: Option<ValueId>) -> (i64, V) {
         let st = self.g.state(s).clone();
         self.write_state(s);
-        let inner_slot = st.inlined.last().map_or(0, |f| f.callee_slot);
+        let inner_slot = sink_inner_slot(&st);
         let mut last = None;
         for (k, f) in st.inlined.iter().enumerate() {
             let site = f
@@ -2105,7 +2141,7 @@ impl Lower<'_, '_, '_> {
         let acc = acc.or(inner.acc).map(|a| src(self.g, a));
         let desc = crate::rt::add_mat_desc(crate::rt::MatDesc {
             slot: self.tx.fn_slot(),
-            inner_slot: inner.callee_slot,
+            inner_slot: sink_inner_slot(&st),
             frames,
             acc,
             resume_pc: inner.resume_pc(),
@@ -2329,6 +2365,53 @@ impl Lower<'_, '_, '_> {
     /// no reason is recorded and the code stays installed.
     fn fill_exit(&mut self, s: StateId, blk: Block, forced: bool) {
         self.tx.b.switch_to_block(blk);
+        let bound = self.sink_objects(s);
+        self.fill_exit_in(s, forced);
+        for v in bound {
+            self.vals[v.index()] = None;
+        }
+    }
+
+    /// Materializes state `s`'s sunk allocations (design-jsir.md §5.4,
+    /// `Vm::jit_materialize_receiver` through `rt::h_value_op`), contents
+    /// before containers, and binds their placeholders to the objects for
+    /// the exit's code. Allocation never collects, so the objects need no
+    /// root until the exit writes them to frames. Returns the placeholders
+    /// bound.
+    fn sink_objects(&mut self, s: StateId) -> Vec<ValueId> {
+        let sunk = self.g.state(s).sunk.clone();
+        let words = self.mat_words;
+        let mut bound = Vec::new();
+        for o in &sunk {
+            for (k, &x) in o.inputs.iter().enumerate() {
+                let a = self.tx.mat_buf_addr(words, k as u32);
+                self.store_at(a, x);
+            }
+            let n = o.slot_words();
+            let base = o.inputs.len() as u32;
+            for slot in 0..n as u32 {
+                let a = self.tx.mat_buf_addr(words, base + slot);
+                match o.fields.iter().find(|f| f.0 == slot) {
+                    Some(&(_, x)) => self.store_at(a, x),
+                    None => {
+                        let u = self.tx.b.ins().iconst(types::I64, L::UNDEFINED as i64);
+                        self.tx.store_word(a, u);
+                    }
+                }
+            }
+            let b0 = self.tx.mat_buf_addr(words, 0);
+            let imm = ((n as u64) << 32) | u64::from(o.shape);
+            let r = self
+                .tx
+                .call_value_op(rt::value_op::MATERIALIZE, imm, b0, b0);
+            self.vals[o.v.index()] = Some(r);
+            bound.push(o.v);
+        }
+        bound
+    }
+
+    /// [`Lower::fill_exit`] once the sunk allocations are bound.
+    fn fill_exit_in(&mut self, s: StateId, forced: bool) {
         let st = self.g.state(s);
         self.tx.b.set_srcloc(SourceLoc::new(st.pc));
         // `Before`: the interpreter runs the instruction again; `After` (a
@@ -2395,7 +2478,9 @@ fn live_after_safepoints(g: &Graph) -> HashMap<ValueId, Vec<ValueId>> {
         let mut u = Vec::new();
         match &b.term {
             Term::Branch { cond, .. } => u.push(*cond),
-            Term::Bridge { state, .. } | Term::Leave(state) => u.extend(g.state(*state).values()),
+            Term::Bridge { state, .. } | Term::Leave(state) | Term::Deopt(state) => {
+                u.extend(g.state(*state).values())
+            }
             _ => {}
         }
         for e in b.term.edges() {

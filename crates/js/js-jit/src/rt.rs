@@ -1546,6 +1546,24 @@ pub(crate) mod value_op {
     /// `InitFields` with nothing to do (`Vm::jit_no_instance_elements`):
     /// `a` the class constructor. Returns 1 / 0.
     pub(crate) const NO_FIELDS: u32 = 4;
+    /// The prototype a receiver of `new` gets (`Vm::jit_ctor_proto`): `a`
+    /// the constructor. Returns the object or the hole. May allocate.
+    pub(crate) const CTOR_PROTO: u32 = 5;
+    /// A sunk receiver materialized where compiled code leaves
+    /// (`Vm::jit_materialize_receiver`, design-jsir.md §5.4): `imm` =
+    /// slot words << 32 | shape, `a` the constructor, its prototype, then
+    /// the slot words. Allocates.
+    pub(crate) const MATERIALIZE: u32 = 6;
+}
+
+/// Sunk allocations materialized at exits (design-jsir.md §5.4), for
+/// `OXJS_JIT_STATS` and tests.
+pub(crate) static MATERIALIZED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// [`MATERIALIZED`] by this thread's code.
+    pub(crate) static MATERIALIZED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// An operation of an inlined callee that needs its function object but
@@ -1560,7 +1578,8 @@ extern "C" fn h_value_op(
 ) -> u64 {
     // SAFETY: only called by JSIR code, with its context block and pointers
     // to valid raw values (scratch words of its machine frame; `b` only for
-    // `ENV_SET`); they are only read.
+    // `ENV_SET`; for `MATERIALIZE`, `a` points at 2 + `imm >> 32` words of
+    // the materialization buffer); they are only read.
     unsafe {
         let func = *a;
         let (depth, slot) = ((imm >> 32) as u32, imm as u32);
@@ -1576,6 +1595,15 @@ extern "C" fn h_value_op(
                 }
                 value_op::NEW_THIS => vm.jit_construct_this(&func),
                 value_op::NO_FIELDS => RawValue::Bool(vm.jit_no_instance_elements(&func)),
+                value_op::CTOR_PROTO => vm.jit_ctor_proto(&func),
+                value_op::MATERIALIZE => {
+                    MATERIALIZED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    #[cfg(test)]
+                    MATERIALIZED_HERE.with(|c| c.set(c.get() + 1));
+                    let n = (imm >> 32) as usize;
+                    let words = std::slice::from_raw_parts(a.add(2), n);
+                    vm.jit_materialize_receiver(func, *a.add(1), imm as u32, words)
+                }
                 _ => vm.jit_inlined_closure(&func, imm as u32),
             };
             0

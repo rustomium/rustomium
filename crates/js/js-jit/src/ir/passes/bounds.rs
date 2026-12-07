@@ -109,6 +109,7 @@ fn hoisted_state(g: &mut Graph, l: &Loop, pc: u32) -> super::super::graph::State
         acc: None,
         regs: l.state_regs.clone(),
         inlined: Vec::new(),
+        sunk: Vec::new(),
     })
 }
 

@@ -480,6 +480,7 @@ pub(crate) fn build(
                     acc: None,
                     regs: Vec::new(),
                     inlined: Vec::new(),
+                    sunk: Vec::new(),
                 });
                 let w = b.push(
                     Op::FrameLoad(Slot::Reg(r)),
@@ -537,6 +538,9 @@ pub(crate) fn build(
     }
     b.g.no_hoist = plan.no_hoist.clone();
     b.g.no_packed = plan.no_packed.clone();
+    b.g.live = plan.live.clone();
+    b.g.acc_live = plan.acc_live.clone();
+    b.g.no_sink = plan.no_sink.clone();
     b.g.quiet = b
         .src
         .insns
@@ -799,6 +803,7 @@ impl Builder<'_> {
             acc,
             regs,
             inlined: Vec::new(),
+            sunk: Vec::new(),
         };
         if let Some(&id) = self.states.get(&s) {
             return id;
@@ -1510,6 +1515,33 @@ impl Builder<'_> {
                 self.set_acc_word(w);
                 self.join(s, true);
             }
+            // A global binding read through its site (as inlined code does),
+            // with a deopt on a miss, rather than a bridge: with escape
+            // analysis (design-jsir.md §14.31), so that the temporaries of
+            // `new G(...)` sequences do not live across a bridge.
+            Insn::LdaGlobal { ic, .. }
+                if self.objects
+                    && !self.plan.failed[pc]
+                    && super::passes::escape::enabled()
+                    && self.src.ic_addr(ic).is_some()
+                    && matches!(
+                        self.src.ic_kind(ic),
+                        oxide_js_vm::ic::kind::GLOBAL_LEX
+                            | oxide_js_vm::ic::kind::GLOBAL_SHAPED
+                            | oxide_js_vm::ic::kind::GLOBAL_DICT
+                    ) =>
+            {
+                let site = self.src.ic_addr(ic).expect("checked");
+                let st = self.deopt_state();
+                let kind = self.src.ic_kind(ic);
+                let v = self.push_state(
+                    Op::LoadGlobalSite { site, kind },
+                    Vec::new(),
+                    Rep::Tagged,
+                    st,
+                );
+                self.set_acc_word(v);
+            }
             _ => self.bridge(pc)?,
         }
         Ok(())
@@ -1722,6 +1754,7 @@ impl Builder<'_> {
         // The call, as a call.
         self.cur = generic;
         self.done = false;
+        let sink = self.sink_arm(generic, pcu, None);
         self.bridge_insn(pc);
         let w = self.push(Op::FrameLoad(Slot::Acc), Vec::new(), Rep::Tagged, Type::ANY);
         self.terminate(Term::Jump(edge(cont, vec![w])));
@@ -1735,7 +1768,7 @@ impl Builder<'_> {
             let this_v = match this {
                 Some(t) => self.slot_word(t),
                 // `new`: the receiver, or the `New`'s bridge.
-                None => self.new_receiver(callee_v, generic, pcu),
+                None => self.new_receiver(callee_v, generic, pcu, arm.recv.zip(sink)),
             };
             // The caller's part of every state in the body: its registers
             // not in their slots (the unboxed ones; tagged ones were
@@ -1798,6 +1831,7 @@ impl Builder<'_> {
             acc: None,
             regs: lv.caller_regs.clone(),
             inlined,
+            sunk: Vec::new(),
         };
         if mode == Mode::Before
             && exit_merge()
@@ -1927,6 +1961,7 @@ impl Builder<'_> {
             });
             self.cur = slow;
             self.done = false;
+            self.sink_arm(slow, call, Some((lv, p, regs, acc)));
             let mut ops = vec![acc, regs[callee as usize], regs[this as usize]];
             ops.extend((args..args + argc).map(|r| regs[r as usize]));
             let x = self.push_lazy(lv, p, regs, ops, argc, lz);
@@ -2006,8 +2041,13 @@ impl Builder<'_> {
         }
         self.cur = generic;
         self.done = false;
+        let acc = ops[0];
+        self.sink_arm(generic, pcu, Some((lv, p, regs, acc)));
         let r = self.push_lazy(lv, p, regs, ops, argc, lz);
-        self.terminate(Term::Jump(Edge { to: cont, args: vec![r] }));
+        self.terminate(Term::Jump(Edge {
+            to: cont,
+            args: vec![r],
+        }));
         let mut parents = lv.parents.clone();
         parents.push(InlinedFrame {
             site: lv.site,
@@ -2124,8 +2164,12 @@ impl Builder<'_> {
         });
         self.cur = slow;
         self.done = false;
+        self.sink_arm(slow, call, Some((lv, p, regs, acc)));
         let x = self.inl_exec(lv, p, regs, acc);
-        self.terminate(Term::Jump(Edge { to: join, args: vec![x] }));
+        self.terminate(Term::Jump(Edge {
+            to: join,
+            args: vec![x],
+        }));
         self.cur = fast;
         self.done = false;
         // `apply`'s `this` is the function called, its first argument the
@@ -2294,12 +2338,75 @@ impl Builder<'_> {
         Ok(if setter { acc } else { result })
     }
 
+    /// Records block `arm` (the current block, still empty: the slow path
+    /// of an inline guard or fast path of the call at `pcu`) as one escape
+    /// analysis may replace by a deopt (design-jsir.md §5.4,
+    /// [`super::graph::SlowArm`]), with the state that re-runs the
+    /// instruction: the compiled function's call (`inl`: `None`) or callee
+    /// instruction `p` of level `lv` with registers `regs` and accumulator
+    /// `acc`. The state, or `None` when the call's slow paths deopted that
+    /// way before (`REASON_SINK`) or escape analysis is off.
+    fn sink_arm(
+        &mut self,
+        arm: BlockId,
+        pcu: u32,
+        inl: Option<(&Level<'_>, usize, &[ValueId], ValueId)>,
+    ) -> Option<super::graph::StateId> {
+        if !super::passes::escape::enabled()
+            || self.plan.no_sink.get(pcu as usize).copied().unwrap_or(true)
+        {
+            return None;
+        }
+        let reason = opt::REASON_SINK | pcu;
+        let st = match inl {
+            None => self.state(Mode::Before, reason, true),
+            Some((lv, p, regs, acc)) => {
+                let mut inlined = lv.parents.clone();
+                inlined.push(InlinedFrame {
+                    site: lv.site,
+                    callee_slot: lv.c.slot,
+                    pc: p as u32,
+                    mode: Mode::Before,
+                    acc: Some(acc),
+                    regs: regs.to_vec(),
+                    construct: lv.receiver(),
+                    push: lv.push.clone(),
+                });
+                self.g.add_state(FrameState {
+                    pc: lv.call as u32,
+                    mode: Mode::Before,
+                    reason,
+                    acc: None,
+                    regs: lv.caller_regs.clone(),
+                    inlined,
+                    sunk: Vec::new(),
+                })
+            }
+        };
+        self.g
+            .slow_arms
+            .push(super::graph::SlowArm { arm, state: st });
+        Some(st)
+    }
+
     /// The receiver of a `new` run inline of constructor `f` (proven by
     /// the inlining guard), created in the current block (`Op::NewThis`);
     /// if that fails, the `new` runs as `generic` does. Continues in a new
     /// block.
-    fn new_receiver(&mut self, f: ValueId, generic: BlockId, pcu: u32) -> ValueId {
+    /// `recv`: the receiver's prototype and shape as the snapshot saw them,
+    /// and the state `generic` deopts with if escape analysis replaces it
+    /// ([`Builder::sink_arm`]).
+    fn new_receiver(
+        &mut self,
+        f: ValueId,
+        generic: BlockId,
+        pcu: u32,
+        recv: Option<((u64, u32), super::graph::StateId)>,
+    ) -> ValueId {
         let t = self.push(Op::NewThis, vec![f], Rep::Tagged, Type::ANY);
+        if let Some(((proto, shape), st)) = recv {
+            self.g.receivers.insert(t, (proto, shape, st));
+        }
         let ok = self.push(Op::IsNotHole, vec![t], Rep::Bool, Type::BOOL);
         let go = self.g.add_block(BlockKind::Normal, pcu);
         self.terminate(Term::Branch {
@@ -2360,7 +2467,14 @@ impl Builder<'_> {
     /// Callee instruction `p` of level `lv` run by the VM unless `ok` (a
     /// value operation that did the instruction's work; the instruction
     /// leaves the accumulator as it is).
-    fn inl_unless(&mut self, lv: &Level<'_>, p: usize, regs: &[ValueId], acc: ValueId, ok: ValueId) {
+    fn inl_unless(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        ok: ValueId,
+    ) -> BlockId {
         let call = lv.call as u32;
         let miss = self.g.add_block(BlockKind::Normal, call);
         let join = self.g.add_block(BlockKind::Normal, call);
@@ -2376,6 +2490,7 @@ impl Builder<'_> {
         self.terminate(Term::Jump(edge(join)));
         self.cur = join;
         self.done = false;
+        miss
     }
 
     /// The truth of word `w` without a deopt (`ToBoolean` of the VM's
@@ -2460,6 +2575,7 @@ impl Builder<'_> {
         }
         self.cur = generic;
         self.done = false;
+        let sink = self.sink_arm(generic, pcu, Some((lv, p, regs, acc)));
         let r = match lv.c.lazy_at(p) {
             Some(lz) if this.is_some() => self.inl_lazy(lv, p, regs, acc, lz)?,
             _ => self.inl_exec(lv, p, regs, acc),
@@ -2482,7 +2598,7 @@ impl Builder<'_> {
             self.done = false;
             let this_v = match this {
                 Some(t) => regs[t as usize],
-                None => self.new_receiver(callee_w, generic, pcu),
+                None => self.new_receiver(callee_w, generic, pcu, arm.recv.zip(sink)),
             };
             let child = Level {
                 c: arm,
@@ -2707,7 +2823,10 @@ impl Builder<'_> {
                         Rep::Bool,
                         Type::BOOL,
                     );
-                    match c.lazy_at(p) {
+                    if let Some(ss) = s.store_site(ic) {
+                        self.g.store_sites.insert(ok, ss);
+                    }
+                    let miss = match c.lazy_at(p) {
                         // A miss stores by name with lazy frames (design-
                         // jsir.md §14.26) rather than materializing them.
                         Some(lz) => {
@@ -2721,12 +2840,20 @@ impl Builder<'_> {
                             self.cur = miss;
                             self.done = false;
                             self.inl_accessor(lv, p, &regs, acc, lz);
-                            self.terminate(Term::Jump(Edge { to: join, args: Vec::new() }));
+                            self.terminate(Term::Jump(Edge {
+                                to: join,
+                                args: Vec::new(),
+                            }));
                             self.cur = join;
                             self.done = false;
+                            miss
                         }
                         None => self.inl_unless(lv, p, &regs, acc, ok),
-                    }
+                    };
+                    let cur = self.cur;
+                    self.cur = miss;
+                    self.sink_arm(miss, call, Some((lv, p, &regs, acc)));
+                    self.cur = cur;
                 }
                 Insn::SetNamed { obj, ic, .. } => {
                     // One own data shape (the rule): checked shape, then the
@@ -2793,8 +2920,17 @@ impl Builder<'_> {
                 Insn::InitFields { func } => {
                     // A class without instance elements: nothing to do;
                     // else the VM runs the initializers.
-                    let ok = self.push(Op::NoFields, vec![regs[func as usize]], Rep::Bool, Type::BOOL);
-                    self.inl_unless(lv, p, &regs, acc, ok);
+                    let ok = self.push(
+                        Op::NoFields,
+                        vec![regs[func as usize]],
+                        Rep::Bool,
+                        Type::BOOL,
+                    );
+                    let miss = self.inl_unless(lv, p, &regs, acc, ok);
+                    let cur = self.cur;
+                    self.cur = miss;
+                    self.sink_arm(miss, call, Some((lv, p, &regs, acc)));
+                    self.cur = cur;
                 }
                 Insn::ThrowIfHole(_) => {
                     // The VM throws the `ReferenceError` (a hole is never

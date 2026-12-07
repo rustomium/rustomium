@@ -470,6 +470,23 @@ pub(crate) enum Op {
     /// ordinary object whose prototype is the constructor's `prototype`,
     /// or the hole. Allocates (no safepoint). Operand: the constructor.
     NewThis,
+    /// The prototype the receiver of a `new` run inline gets
+    /// (`Vm::jit_ctor_proto`: the constructor's `prototype`, else
+    /// `%Object.prototype%`), or the hole. What [`Op::NewThis`] becomes when
+    /// escape analysis sinks the receiver (design-jsir.md §5.4,
+    /// [`super::passes::escape`]): the object is not allocated, only its
+    /// prototype read. May create the prototype object (allocates, no
+    /// safepoint). Operand: the constructor.
+    CtorProto,
+    /// Deopts unless the operand word is `.0` (an object's handle bits:
+    /// the prototype of a sunk receiver is the one the compilation assumed,
+    /// [`super::passes::escape`]). No result.
+    CheckWord(u64),
+    /// An allocation that escape analysis removed (design-jsir.md §5.4):
+    /// it has no machine value and appears only in frame states, whose
+    /// [`super::state::FrameState::sunk`] says how to build the object if
+    /// compiled code leaves there. Never lowered.
+    Virtual(u32),
     /// Whether a word is an object.
     IsObject,
     /// Whether `InitFields` of the class constructor operand has nothing
@@ -572,6 +589,7 @@ impl Op {
                 | Op::CheckIvBounds { .. }
                 | Op::DenseStoreAt { .. }
                 | Op::CheckPacked
+                | Op::CheckWord(_)
         )
     }
 
@@ -611,6 +629,7 @@ impl Op {
                 | Op::DenseStoreAt { .. }
                 | Op::LoadArrayLength
                 | Op::CheckPacked
+                | Op::CheckWord(_)
         )
     }
 
@@ -682,6 +701,8 @@ impl Op {
             | Op::NamedGetV { .. }
             | Op::NamedSetV { .. }
             | Op::NewThis
+            | Op::CtorProto
+            | Op::CheckWord(_)
             | Op::IsObject
             | Op::NoFields
             | Op::TypedView
@@ -709,6 +730,7 @@ impl Op {
             | Op::StrLength(_)
             | Op::InlineGuard { .. }
             | Op::PoolWord(_)
+            | Op::Virtual(_)
             | Op::LoadGlobalSite { .. } => 0,
             Op::MathCall { .. } | Op::MathCallV { .. } | Op::CallLazy { .. } => return None,
             Op::TypedLoadAt { .. } => 5,
@@ -794,13 +816,18 @@ pub(crate) enum Term {
     /// instruction (an inlined callee's `throw`, from its materialized
     /// frame, so handlers and stack traces see the inlined frames).
     Leave(StateId),
+    /// Deoptimizes through the state's exit, recording its reason: a slow
+    /// path that escape analysis replaced (design-jsir.md §5.4,
+    /// [`super::passes::escape`]; the reason makes the next compilation
+    /// keep the slow path).
+    Deopt(StateId),
 }
 
 impl Term {
     /// The edges of the terminator.
     pub(crate) fn edges(&self) -> Vec<&Edge> {
         match self {
-            Term::Unset | Term::Return { .. } | Term::Leave(_) => Vec::new(),
+            Term::Unset | Term::Return { .. } | Term::Leave(_) | Term::Deopt(_) => Vec::new(),
             Term::Jump(e) => vec![e],
             Term::Branch { then, else_, .. } => vec![then, else_],
             Term::Bridge { next, target, .. } => next.iter().chain(target.iter()).collect(),
@@ -872,6 +899,52 @@ pub(crate) struct Graph {
     /// the outermost part of those states (written on an exception) needs
     /// to survive the call (design-jsir.md §14.25).
     pub(crate) lazy_states: bool,
+    /// Slow paths of inline guards and fast paths that escape analysis may
+    /// replace by a deopt (design-jsir.md §5.4, [`super::passes::escape`]).
+    pub(crate) slow_arms: Vec<SlowArm>,
+    /// The receivers of `new`s run inline ([`Op::NewThis`]) whose
+    /// prototype and empty shape the snapshot knew: (prototype bits,
+    /// shape, the `new`'s deopt state for [`SlowArm`]s).
+    pub(crate) receivers: std::collections::HashMap<ValueId, (u64, u32, StateId)>,
+    /// What the inline-cache site of each [`Op::NamedSetV`] held when the
+    /// code was submitted, if escape analysis can use it.
+    pub(crate) store_sites: std::collections::HashMap<ValueId, StoreSite>,
+    /// The compiled function's registers that may be read before they are
+    /// written, from each pc on (bit sets; `opt::Plan::live`), and whether
+    /// the accumulator may be.
+    pub(crate) live: Vec<super::analysis::Regs>,
+    pub(crate) acc_live: Vec<bool>,
+    /// Calls (pcs of the compiled function) at which a slow path escape
+    /// analysis replaced deopted before (`REASON_SINK`): none is replaced
+    /// in their inlined code.
+    pub(crate) no_sink: Vec<bool>,
+}
+
+/// A slow path escape analysis may replace by a deopt (design-jsir.md
+/// §5.4): block `arm` (and what only it reaches); `state` re-runs the
+/// instruction the fast path stands for (a `Before` state with reason
+/// `REASON_SINK | root_pc`).
+#[derive(Debug, Clone)]
+pub(crate) struct SlowArm {
+    pub(crate) arm: BlockId,
+    pub(crate) state: StateId,
+}
+
+/// An inline-cache site of a named store as the snapshot saw it, for
+/// stores into sunk objects (design-jsir.md §5.4).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoreSite {
+    /// The receiver shape the site applies to.
+    pub(crate) shape: u32,
+    /// The slot word stored.
+    pub(crate) slot: u32,
+    /// An `ADD` transition: the shape after it (the property is appended
+    /// at `slot`); `None`: a store into an existing own data property.
+    pub(crate) to: Option<u32>,
+    /// For `ADD`: the prototype chain the site guards, per level the
+    /// object's value word and its shape (`None`: a stable shape the code
+    /// depends on).
+    pub(crate) chain: Vec<(u64, Option<u32>)>,
 }
 
 /// The fast path of an [`Op::LoadNamedSoft`]: the receiver's check
@@ -1074,7 +1147,7 @@ impl Term {
     /// The edges of the terminator, mutable.
     pub(crate) fn edges_mut(&mut self) -> Vec<&mut Edge> {
         match self {
-            Term::Unset | Term::Return { .. } | Term::Leave(_) => Vec::new(),
+            Term::Unset | Term::Return { .. } | Term::Leave(_) | Term::Deopt(_) => Vec::new(),
             Term::Jump(e) => vec![e],
             Term::Branch { then, else_, .. } => vec![then, else_],
             Term::Bridge { next, target, .. } => next.iter_mut().chain(target.iter_mut()).collect(),
@@ -1154,6 +1227,11 @@ impl Graph {
             }
             for fr in s.inlined.iter_mut() {
                 for v in fr.values_mut() {
+                    *v = f(*v);
+                }
+            }
+            for o in s.sunk.iter_mut() {
+                for v in o.values_mut() {
                     *v = f(*v);
                 }
             }

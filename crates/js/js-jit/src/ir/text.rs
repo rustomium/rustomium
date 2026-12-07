@@ -86,6 +86,7 @@ pub(crate) fn write(g: &Graph, code: &Source) -> String {
             }
             Term::Return { pc } => format!("return  @{pc}"),
             Term::Leave(st) => format!("leave {st:?}"),
+            Term::Deopt(st) => format!("deopt {st:?}"),
             Term::Bridge {
                 pc,
                 next,

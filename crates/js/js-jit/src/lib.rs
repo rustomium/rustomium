@@ -692,8 +692,8 @@ pub(crate) fn stats_line(line: &str) {
 /// failed), Cranelift IR instructions of the translation (0: not
 /// recorded) and the function's name, tab-separated.
 /// A deopt reason as text for `OXJS_JIT_STATS`: `entry`, `inline:<insn>`,
-/// `hoisted:<insn>`, `packed:<insn>`, `dense:<insn>` or the variant of the instruction at
-/// its pc.
+/// `hoisted:<insn>`, `packed:<insn>`, `dense:<insn>`, `sink:<insn>` or the
+/// variant of the instruction at its pc.
 fn deopt_kind(code: &CodeBlock, r: u32) -> String {
     use opt::{REASON_DENSE, REASON_ENTRY, REASON_HOISTED, REASON_INLINE, REASON_PACKED};
     if r & REASON_ENTRY != 0 {
@@ -707,7 +707,9 @@ fn deopt_kind(code: &CodeBlock, r: u32) -> String {
             d.split([' ', '{', '(']).next().unwrap_or("?").to_string()
         },
     );
-    if r & REASON_INLINE != 0 {
+    if r & opt::REASON_SINK != 0 {
+        format!("sink:{name}")
+    } else if r & REASON_INLINE != 0 {
         format!("inline:{name}")
     } else if r & REASON_HOISTED != 0 && r & REASON_PACKED != 0 {
         format!("packed:{name}")
@@ -2522,6 +2524,9 @@ impl Inner {
             alts: Vec::new(),
             apply_fn,
             via,
+            recv: ctor_hint
+                .filter(|_| new_site != 0)
+                .and_then(|b| vm.jit_receiver_shape(b)),
         };
         if ic.generic() > inline::max_generic() {
             why.add("run by the VM");

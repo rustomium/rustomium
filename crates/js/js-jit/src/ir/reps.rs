@@ -223,6 +223,7 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
                     acc: None,
                     regs: Vec::new(),
                     inlined: Vec::new(),
+                    sunk: Vec::new(),
                 });
                 let w = edge_arg(g, i.from, i.edge, i.arg);
                 g.push(
@@ -354,6 +355,11 @@ pub(crate) fn select(g: &mut Graph, entry_ok: &dyn Fn(u32) -> bool) -> usize {
         }
         for f in s.inlined.iter_mut() {
             for v in f.values_mut() {
+                *v = resolve(*v);
+            }
+        }
+        for o in s.sunk.iter_mut() {
+            for v in o.values_mut() {
                 *v = resolve(*v);
             }
         }

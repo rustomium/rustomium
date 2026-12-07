@@ -147,6 +147,7 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 acc: None,
                 regs: l.state_regs.clone(),
                 inlined: Vec::new(),
+                sunk: Vec::new(),
             });
             let o = match konst {
                 Some(w) => g.push(
@@ -253,6 +254,7 @@ fn hoist_unboxes(g: &mut Graph, bodies: &[Vec<bool>], dom: &[super::super::verif
                 acc: None,
                 regs: l.state_regs.clone(),
                 inlined: Vec::new(),
+                sunk: Vec::new(),
             });
             let c = g.push(
                 l.pre,

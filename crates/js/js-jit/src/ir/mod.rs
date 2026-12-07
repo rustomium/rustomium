@@ -43,6 +43,8 @@ pub(crate) mod text;
 pub(crate) mod types;
 pub(crate) mod verify;
 
+pub(crate) use graph::StoreSite;
+
 use cranelift_codegen::ir::Function;
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::FunctionBuilderContext;
@@ -156,8 +158,8 @@ pub(crate) fn translate(
             eprintln!("; oxide-js-jsir: {name}: {n} parameters unboxed by phi selection");
         }
     }
-    let summary = passes::run(&mut g);
     g.lazy_states = data.deps != 0 || matches!(deopt_mode(), Some((DeoptMode::AfterCalls, _)));
+    let summary = passes::run(&mut g);
     g.roots = timed(5, || passes::roots::compute(&g, &code.insns));
     if let Some(name) = dump {
         eprintln!(

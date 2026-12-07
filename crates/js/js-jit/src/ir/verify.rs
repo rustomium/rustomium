@@ -224,6 +224,14 @@ pub(crate) fn verify(g: &Graph) -> Result<(), String> {
                 }
             }
             Term::Bridge { state, .. } | Term::Leave(state) => check_state(*state, b, i64::MAX)?,
+            Term::Deopt(state) => {
+                check_state(*state, b, i64::MAX)?;
+                if g.state(*state).mode != Mode::Before {
+                    return Err(format!(
+                        "{b:?}: a replaced slow path deopts with a Before state"
+                    ));
+                }
+            }
             Term::Jump(_) | Term::Return { .. } => {}
         }
         for e in bd.term.edges() {

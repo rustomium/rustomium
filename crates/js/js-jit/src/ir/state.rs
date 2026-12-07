@@ -6,8 +6,9 @@
 //! home-slot store elision the dirty tagged registers), and the frames of
 //! the calls the code runs inline at that point ([`InlinedFrame`],
 //! design-jsir.md §3.6's `parent` chain, outermost first; stage (c): up to
-//! `crate::inline::INLINE_MAX_DEPTH` levels). There are no sunk
-//! allocations yet.
+//! `crate::inline::INLINE_MAX_DEPTH` levels), and the allocations escape
+//! analysis removed that leaving there must build ([`SunkObj`],
+//! design-jsir.md §5.4).
 
 use super::graph::ValueId;
 
@@ -39,6 +40,46 @@ pub(crate) struct FrameState {
     /// registers, and runs the innermost from its pc. The outermost
     /// frame's `mode` does not matter then: it continues after the call.
     pub(crate) inlined: Vec<InlinedFrame>,
+    /// The removed allocations (`super::graph::Op::Virtual` values) the
+    /// state refers to, in an order where an object comes after the objects
+    /// its fields hold: leaving here allocates them first and binds each
+    /// placeholder to its object (design-jsir.md §5.4).
+    pub(crate) sunk: Vec<SunkObj>,
+}
+
+/// A removed allocation in a [`FrameState`] (design-jsir.md §5.4's
+/// `StateVal::Sunk`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SunkObj {
+    /// The placeholder (`super::graph::Op::Virtual`) the state's values
+    /// refer to the object by.
+    pub(crate) v: ValueId,
+    /// The object's shape: its prototype and property keys, in slot order.
+    pub(crate) shape: u32,
+    /// What builds it: the constructor and its `prototype` object, for a
+    /// `new`'s receiver (`Vm::jit_materialize_receiver`).
+    pub(crate) inputs: Vec<ValueId>,
+    /// The property values by slot word (any representation; another
+    /// sunk object's placeholder for a nested one): every slot of `shape`.
+    pub(crate) fields: Vec<(u32, ValueId)>,
+}
+
+impl SunkObj {
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ValueId> + '_ {
+        self.inputs
+            .iter_mut()
+            .chain(self.fields.iter_mut().map(|f| &mut f.1))
+    }
+
+    /// The words of the slots the materialization passes (the highest slot
+    /// word plus one).
+    pub(crate) fn slot_words(&self) -> usize {
+        self.fields
+            .iter()
+            .map(|f| f.0 as usize + 1)
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// An inlined callee's frame in a [`FrameState`].
@@ -109,21 +150,34 @@ impl InlinedFrame {
 impl FrameState {
     /// The values the state refers to.
     pub(crate) fn values(&self) -> impl Iterator<Item = ValueId> + '_ {
-        let inl = self
-            .inlined
+        let inl = self.inlined.iter().flat_map(|f| {
+            f.acc
+                .iter()
+                .copied()
+                .chain(f.regs.iter().copied())
+                .chain(f.construct)
+                .chain(
+                    f.push
+                        .iter()
+                        .flat_map(|p| [p.func, p.this].into_iter().chain(p.args.iter().copied())),
+                )
+        });
+        let sunk = self
+            .sunk
             .iter()
-            .flat_map(|f| {
-                f.acc
-                    .iter()
-                    .copied()
-                    .chain(f.regs.iter().copied())
-                    .chain(f.construct)
-                    .chain(f.push.iter().flat_map(|p| [p.func, p.this].into_iter().chain(p.args.iter().copied())))
-            });
+            .flat_map(|o| o.inputs.iter().copied().chain(o.fields.iter().map(|f| f.1)));
         self.acc
             .iter()
             .copied()
             .chain(self.regs.iter().map(|&(_, v)| v))
             .chain(inl)
+            .chain(sunk)
+            .filter(move |v| !self.is_sunk(*v))
+    }
+
+    /// Whether `v` is one of the state's removed allocations (a placeholder
+    /// with no machine value).
+    pub(crate) fn is_sunk(&self, v: ValueId) -> bool {
+        self.sunk.iter().any(|o| o.v == v)
     }
 }

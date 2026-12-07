@@ -104,6 +104,8 @@ pub(crate) struct Source {
     /// Each site's words 4..=6 (with words 1..=3: a prototype chain's
     /// objects and their shapes, `oxide_js_vm::ic`).
     ic_chain: Vec<[u64; 3]>,
+    /// Each site's word 7 (`ADD`: the shape after the transition).
+    ic_w7: Vec<u64>,
     /// The interpreter's feedback per instruction (`JitInfo` bits) when
     /// the code was submitted, if it recorded any: paths an instruction
     /// never took are left out (they go through the VM).
@@ -174,6 +176,7 @@ impl Source {
                 .iter()
                 .map(|s| std::array::from_fn(|i| s.0[4 + i].get()))
                 .collect(),
+            ic_w7: code.ics.iter().map(|s| s.0[7].get()).collect(),
             feedback: if std::env::var_os("OXJS_JIT_NO_FEEDBACK").is_some() {
                 None
             } else {
@@ -205,6 +208,7 @@ impl Source {
             ic_heads: Vec::new(),
             ic_pics: Vec::new(),
             ic_chain: Vec::new(),
+            ic_w7: Vec::new(),
             feedback: None,
             stable: Vec::new(),
             layouts: Vec::new(),
@@ -261,6 +265,56 @@ impl Source {
                 })
                 .collect(),
         )
+    }
+
+    /// What store site `i` did when the code was submitted, for stores
+    /// into objects escape analysis removed (design-jsir.md §5.4): its
+    /// receiver shape and slot, for an `ADD` the shape after the transition
+    /// and the prototype chain (per level, the object's value word and its
+    /// shape, `None` for a stable one); `None` for other kinds.
+    pub(crate) fn store_site(&self, i: u32) -> Option<crate::ir::StoreSite> {
+        use oxide_js_vm::ic::{head_depth, head_kind, head_shape, kind};
+        let h = self.ic_head(i);
+        let (shape, slot) = (head_shape(h), (h >> 48) as u32);
+        match head_kind(h) {
+            kind::OWN_DATA => Some(crate::ir::StoreSite {
+                shape,
+                slot,
+                to: None,
+                chain: Vec::new(),
+            }),
+            kind::ADD => {
+                let d = head_depth(h);
+                if d > 4 {
+                    return None;
+                }
+                let p = self.ic_pics.get(i as usize)?;
+                let c = self.ic_chain.get(i as usize)?;
+                let w = [p[0], p[1], p[2], c[0], c[1], c[2]];
+                if !self.compact
+                    && w[..d]
+                        .iter()
+                        .any(|&x| x as u32 & oxide_js_vm::COMPACT_BIT != 0)
+                {
+                    return None;
+                }
+                let chain = (0..d)
+                    .map(|k| {
+                        let shapes = w[4 + k / 2];
+                        let s = if k % 2 == 0 { shapes } else { shapes >> 32 } as u32;
+                        let obj = (w[k] & 0xFFFF_FFFF_FFFF) | (L::TAG_OBJECT << L::TAG_SHIFT);
+                        (obj, (!self.stable.contains(&s)).then_some(s))
+                    })
+                    .collect();
+                Some(crate::ir::StoreSite {
+                    shape,
+                    slot,
+                    to: Some(*self.ic_w7.get(i as usize)? as u32),
+                    chain,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Site `i`'s head word when the code was submitted.

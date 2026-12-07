@@ -97,6 +97,11 @@ pub(crate) struct InlineCall {
     pub(crate) apply_fn: Option<(usize, usize)>,
     /// How the call is entered (design-jsir.md §14.26).
     pub(crate) via: Via,
+    /// For a `new`: the prototype its receiver got when the snapshot was
+    /// taken and the shape of that receiver before its constructor ran
+    /// (`Vm::jit_receiver_shape`), for escape analysis (design-jsir.md
+    /// §5.4); `None` if not known.
+    pub(crate) recv: Option<(u64, u32)>,
 }
 
 /// How an inlined callee is entered.

@@ -176,7 +176,7 @@ impl Refs {
     /// never a reference).
     fn add_term_uses(&self, g: &Graph, set: &mut Bits, b: BlockId) {
         let bd = g.block(b);
-        if let Term::Bridge { state, .. } | Term::Leave(state) = &bd.term {
+        if let Term::Bridge { state, .. } | Term::Leave(state) | Term::Deopt(state) = &bd.term {
             for x in g.state(*state).values() {
                 self.add(set, x);
             }

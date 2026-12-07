@@ -14,18 +14,21 @@
 //!    views hoisted out of loops that run no JavaScript and shared, range
 //!    analysis with overflow-check and bounds-check removal, bounds checks
 //!    hoisted to preheaders (§5.5, §5.6);
-//! 6. [`roots`] (by `ir::translate`, after these): extra root slots for
+//! 6. stage (d), [`escape`]: allocations that do not escape replaced by
+//!    their fields (§5.4), then [`phis`] and [`facts`] again;
+//! 7. [`roots`] (by `ir::translate`, after these): extra root slots for
 //!    values live across safepoints in no slot (§6.2).
 //!
 //! `OXJS_JIT_STATS` adds each pass's time to the process totals printed
 //! with the JSIR summary (`ir::PHASES`).
 //!
 //! `OXJS_IR_PASSES=<list>` runs only the named passes (`phis`, `licm`,
-//! `facts`, `ranges`; `none`: none of them).
+//! `facts`, `escape`, `ranges`; `none`: none of them).
 
 use super::graph::Graph;
 
 pub(crate) mod bounds;
+pub(crate) mod escape;
 pub(crate) mod facts;
 pub(crate) mod licm;
 pub(crate) mod phis;
@@ -74,6 +77,25 @@ pub(crate) fn run(g: &mut Graph) -> String {
         }
         if hoisted == 0 || round == 2 {
             break;
+        }
+    }
+    // Stage (d): escape analysis (design-jsir.md §5.4), then the phis and
+    // facts its folds and removed parameters leave.
+    if escape::enabled() {
+        let e = timed(4, || escape::run(g));
+        if e.candidates > 0 {
+            out.push_str(&format!(
+                "escape: {} of {} allocations sunk, {} slow paths deopt; ",
+                e.sunk, e.candidates, e.arms
+            ));
+        }
+        if e.sunk > 0 {
+            if enabled("phis") {
+                timed(2, || phis::run(g));
+            }
+            if enabled("facts") {
+                timed(4, || facts::run(g));
+            }
         }
     }
     if super::ranges() && enabled("ranges") {
