@@ -45,3 +45,7 @@ wasm = ["dep:oxide-js-wasm"]
 wast = { version = "263.0.0", default-features = false, features = ["wasm-module"] }
 oxide-js-builtins.workspace = true
 oxide-js-parser.workspace = true
+
+[[example]]
+name = "wasm_compile_time"
+required-features = ["wasm"]
