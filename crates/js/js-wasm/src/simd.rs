@@ -1,10 +1,11 @@
-//! Fixed-width SIMD (`v128`, the `0xFD` instructions; interpreter only).
+//! Fixed-width SIMD (`v128`, the `0xFD` instructions).
 //!
 //! Validation emits one [`Op::Simd`] per instruction, with its operands
 //! placed in consecutive slots starting at `a` (a `v128` takes two slots)
 //! and its result at `d`; immediates (lanes, shuffles, memory arguments)
-//! are in [`FuncCode::simd`] at index `imm`. The compiled tier leaves
-//! functions using `v128` to the interpreter.
+//! are in [`FuncCode::simd`] at index `imm`. The compiled tier translates
+//! them to vector code (`oxide-js-jit`'s `wasm::codegen::simd`); this
+//! module runs them in the interpreter.
 
 use crate::decode::{Reader, Result};
 use crate::interp::{fmax32, fmax64, fmin32, fmin64};

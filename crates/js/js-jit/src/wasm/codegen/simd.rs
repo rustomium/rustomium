@@ -48,10 +48,10 @@ fn is_mem(op: u16) -> bool {
 
 /// The instructions translated (memory ones aside).
 pub(super) fn supported(op: u16) -> bool {
+    // Every instruction: the gaps are unassigned opcodes.
     matches!(op,
-        12..=83 | 94..=98 | 101..=123 | 128 | 129 | 133..=153 | 155..=161
-        | 167..=174 | 177 | 181..=186 | 188..=193 | 199..=206 | 209 | 213..=225
-        | 227..=237 | 239..=255)
+        12..=83 | 94..=153 | 155..=161 | 163 | 164 | 167..=174 | 177 | 181..=186
+        | 188..=193 | 195 | 196 | 199..=206 | 209 | 213..=225 | 227..=237 | 239..=255)
 }
 
 /// Bitcast flags between vector views (lane counts may differ).
@@ -470,6 +470,35 @@ impl Tx<'_, '_> {
                 let yh = self.b.ins().swiden_high(y);
                 let hi = self.b.ins().imul(xh, yh);
                 self.b.ins().iadd_pairwise(lo, hi)
+            }
+            // all_true, bitmask
+            99 | 131 | 163 | 195 => {
+                let x = self.vget(a, int_view(op));
+                let r = self.b.ins().vall_true(x);
+                let r = self.b.ins().uextend(types::I32, r);
+                self.set(d, ValType::I32, r);
+                return;
+            }
+            100 | 132 | 164 | 196 => {
+                let x = self.vget(a, int_view(op));
+                let r = self.b.ins().vhigh_bits(types::I32, x);
+                self.set(d, ValType::I32, r);
+                return;
+            }
+            // extadd_pairwise (the shape Cranelift turns into pmaddubsw /
+            // pmaddwd with constant ones)
+            124..=127 => {
+                let ty = if op < 126 { I8X16 } else { I16X8 };
+                let x = self.vget(a, ty);
+                let signed = op.is_multiple_of(2);
+                let lo = self.widen(x, if signed { 0 } else { 2 });
+                let hi = self.widen(x, if signed { 1 } else { 3 });
+                self.b.ins().iadd_pairwise(lo, hi)
+            }
+            130 => {
+                let x = self.vget(a, I16X8);
+                let y = self.vget(a + 2, I16X8);
+                self.b.ins().sqmul_round_sat(x, y)
             }
             _ => unreachable!("SIMD op {op} not compiled"),
         };

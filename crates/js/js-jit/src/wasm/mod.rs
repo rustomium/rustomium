@@ -1,8 +1,9 @@
 //! The compiled tier of WebAssembly (`oxide-js-wasm`'s [`Backend`]).
 //!
 //! When a module is created, every defined function the tier supports (all
-//! number-only code: no reference values, `v128` or multiple memories,
-//! which stay interpreted) is translated from the validated internal code
+//! code on numbers and `v128` values: no reference values or multiple
+//! memories, which stay interpreted; `OXJS_WASM_SIMD_JIT=0` leaves
+//! functions using `v128` to the interpreter too) is translated from the validated internal code
 //! (`codegen`) and compiled by Cranelift on scoped worker threads in
 //! parallel, together with an entry trampoline per function. The machine
 //! code of a module lives in its own executable memory, freed when the
