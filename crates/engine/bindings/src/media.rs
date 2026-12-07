@@ -148,6 +148,24 @@ struct Entry {
     /// `srcObject` is a `MediaStream` (`src_object` is then an internal
     /// URL standing for it): its tracks.
     stream: Option<Vec<StreamRef>>,
+    /// `requestVideoFrameCallback()` callbacks wait: the player reports
+    /// presented frames.
+    watch_frames: bool,
+    /// The last presented frame reported (`requestVideoFrameCallback`).
+    presented: Option<Presented>,
+}
+
+/// A presented video frame (`VideoFrameCallbackMetadata`).
+#[derive(Debug, Clone, Copy)]
+struct Presented {
+    load: u64,
+    /// Frames presented by the player so far.
+    count: u64,
+    pts_us: i64,
+    width: u32,
+    height: u32,
+    /// When the report arrived (event-loop ms).
+    at: f64,
 }
 
 /// A track of a `MediaStream` set as `srcObject`: a remote WebRTC track
@@ -410,6 +428,8 @@ fn ensure(vm: &mut Vm, el: NodeId) -> Option<u64> {
             answered: 0,
             epoch: 0,
             canvas_reader: false,
+            watch_frames: false,
+            presented: None,
             has_tracks: false,
             tracks: Vec::new(),
             captions: Vec::new(),
@@ -735,9 +755,21 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
                     MediaCommand::Reset => detach_media_source(vm, el),
                     _ => {}
                 }
-                let id = env(vm).media.borrow().elements.get(&el).map(|e| e.id);
+                let is_load = matches!(cmd, MediaCommand::Load { .. });
+                let (id, watch) = env(vm)
+                    .media
+                    .borrow()
+                    .elements
+                    .get(&el)
+                    .map_or((None, false), |e| (Some(e.id), e.watch_frames));
                 if let (Some(id), Some(host)) = (id, crate::view::host_of(vm)) {
+                    // A new load (maybe a new player) keeps reporting
+                    // frames for waiting video frame callbacks.
+                    let again = (is_load && watch).then(|| params.clone());
                     host.media_command(id, cmd, params);
+                    if let Some(params) = again {
+                        host.media_command(id, MediaCommand::WatchFrames(true), params);
+                    }
                 }
             }
             Action::FlushTasks => flush(vm, el),
@@ -1134,6 +1166,27 @@ pub fn deliver(vm: &mut Vm, id: u64, load: u64, event: PlayerEvent) {
         }
         PlayerEvent::Mse(report) => {
             mse_report(vm, el, load, report);
+            return;
+        }
+        PlayerEvent::Frame {
+            presented,
+            pts_us,
+            width,
+            height,
+        } => {
+            let at = now(vm);
+            if let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el)
+                && load == e.state.load_id()
+            {
+                e.presented = Some(Presented {
+                    load,
+                    count: presented,
+                    pts_us,
+                    width,
+                    height,
+                    at,
+                });
+            }
             return;
         }
         e => e,
@@ -1637,6 +1690,62 @@ fn n_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         17 => Value::Number(s.frame_counts().0 as f64),
         18 => Value::Number(s.frame_counts().1 as f64),
         _ => Value::Undefined,
+    })
+}
+
+/// `N.watchFrames(el, on)`: `requestVideoFrameCallback()` callbacks wait
+/// (the player reports each presented frame) or none do any more.
+fn n_watch_frames(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let on = c.arg(1).to_boolean();
+    let id = {
+        let env = env(vm);
+        let mut reg = env.media.borrow_mut();
+        let Some(e) = reg.elements.get_mut(&el) else {
+            return Ok(Value::Undefined);
+        };
+        if e.watch_frames == on {
+            return Ok(Value::Undefined);
+        }
+        e.watch_frames = on;
+        e.id
+    };
+    if let Some(host) = crate::view::host_of(vm) {
+        let params = load_params(vm, el);
+        host.media_command(id, MediaCommand::WatchFrames(on), params);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.presented(el)` → `[presentedFrames, mediaTime (s), width, height,
+/// age (ms since the report arrived)]` of the last presented frame of the
+/// current load, or `null`.
+fn n_presented(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let t = now(vm);
+    let p = {
+        let env = env(vm);
+        let reg = env.media.borrow();
+        reg.elements
+            .get(&el)
+            .and_then(|e| e.presented.filter(|p| p.load == e.state.load_id()))
+    };
+    Ok(match p {
+        Some(p) => {
+            let vals = vec![
+                Value::Number(p.count as f64),
+                Value::Number(p.pts_us as f64 / 1e6),
+                Value::Number(f64::from(p.width)),
+                Value::Number(f64::from(p.height)),
+                Value::Number((t - p.at).max(0.0)),
+            ];
+            Value::Object(vm.new_array(vals))
+        }
+        None => Value::Null,
     })
 }
 
@@ -2368,6 +2477,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("isTypeSupported", 1, n_is_type_supported),
     ("videoDecoding", 4, n_video_decoding),
     ("get", 2, n_get),
+    ("watchFrames", 2, n_watch_frames),
+    ("presented", 1, n_presented),
     ("ranges", 2, n_ranges),
     ("play", 3, n_play),
     ("pause", 1, n_pause),

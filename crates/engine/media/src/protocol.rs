@@ -557,6 +557,14 @@ pub enum RendererToMedia {
         /// The page is visible.
         visible: bool,
     },
+    /// Report each presented video frame ([`PlayerEvent::Frame`]) or stop
+    /// (`requestVideoFrameCallback()` has callbacks waiting).
+    WatchFrames {
+        /// The player.
+        key: PlayerKey,
+        /// Report frames.
+        watch: bool,
+    },
     /// Copy the current video frame as RGBA (`drawImage(video)`,
     /// `createImageBitmap(video)`); answered with
     /// [`PlayerEvent::FrameGrab`].
@@ -634,6 +642,7 @@ impl RendererToMedia {
             | RendererToMedia::SetLoop { key, .. }
             | RendererToMedia::SetVisible { key, .. }
             | RendererToMedia::GrabFrame { key, .. }
+            | RendererToMedia::WatchFrames { key, .. }
             | RendererToMedia::DecodeAudio { key, .. }
             | RendererToMedia::Mse { key, .. } => *key,
             // Not a player's (handled before players are looked up).
@@ -674,6 +683,7 @@ impl Validate for RendererToMedia {
             | RendererToMedia::SetPreload { .. }
             | RendererToMedia::SetLoop { .. }
             | RendererToMedia::SetVisible { .. }
+            | RendererToMedia::WatchFrames { .. }
             | RendererToMedia::GrabFrame { .. } => Ok(()),
             RendererToMedia::Seek { seconds, .. } => {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
@@ -861,6 +871,18 @@ pub enum PlayerEvent {
         /// Frames dropped (late) since the load.
         dropped: u64,
     },
+    /// A video frame was presented (while watched:
+    /// [`RendererToMedia::WatchFrames`]).
+    Frame {
+        /// Frames presented by the player so far (increasing).
+        presented: u64,
+        /// The frame's media time, microseconds.
+        pts_us: i64,
+        /// Its pixel size.
+        width: u32,
+        /// Height.
+        height: u32,
+    },
     /// The answer to [`RendererToMedia::GrabFrame`] (`None`: no frame yet,
     /// or no video track).
     FrameGrab {
@@ -952,6 +974,9 @@ impl Validate for MediaToRenderer {
             ),
             PlayerEvent::Quality { total, dropped } => {
                 check(dropped <= total, "more dropped than total frames")
+            }
+            PlayerEvent::Frame { width, height, .. } => {
+                check(*width <= MAX_SIDE && *height <= MAX_SIDE, "bad frame size")
             }
             PlayerEvent::FrameGrab { frame, .. } => check(
                 frame.as_ref().is_none_or(|f| {

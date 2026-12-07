@@ -199,6 +199,22 @@ fn fake_media_main(endpoint: Endpoint<FromMedia, ToMedia>) {
                         });
                         send(key, load, PlayerEvent::FrameGrab { request, frame });
                     }
+                    RendererToMedia::WatchFrames { key, watch } => {
+                        log(format!("watch:{watch}"));
+                        if watch {
+                            let load = loads.get(&key).copied().unwrap_or(0);
+                            send(
+                                key,
+                                load,
+                                PlayerEvent::Frame {
+                                    presented: 7,
+                                    pts_us: 1_500_000,
+                                    width: 320,
+                                    height: 180,
+                                },
+                            );
+                        }
+                    }
                     RendererToMedia::Pause { .. } => log("pause".into()),
                     RendererToMedia::SetVisible { key, visible } => {
                         log(format!("visible:{}:{visible}", key.0));
@@ -371,6 +387,13 @@ document.addEventListener('click', () => {\
             ),
         ),
         ("/poster.svg", "image/svg+xml", POSTER.as_bytes().to_vec()),
+        (
+            "/vfc",
+            "text/html",
+            page(
+                "<video id=v src=/clip.webm preload=auto></video><script>const v = document.getElementById('v');v.addEventListener('canplaythrough', () => {  const gone = v.requestVideoFrameCallback(() => { document.title = 'vfc|canceled callback ran'; });  const id = v.requestVideoFrameCallback((now, m) => {    document.title = 'vfc|' + [typeof now, now > 0, m.presentedFrames, m.mediaTime, m.width, m.height, m.presentationTime <= now, m.expectedDisplayTime > now, gone > 0, id === gone + 1].join(',');  });  v.cancelVideoFrameCallback(gone);}, { once: true });</script>",
+            ),
+        ),
         (
             "/size",
             "text/html",
@@ -772,13 +795,38 @@ fn video_size_resize_and_playback_quality() {
         parts[3], "24,3,0,number,true,[object VideoPlaybackQuality]",
         "{title}"
     );
-    // `playsInline` reflects; `requestVideoFrameCallback` is not offered.
-    assert_eq!(&parts[4..], ["true", "undefined"], "{title}");
+    // `playsInline` reflects; `requestVideoFrameCallback` is offered.
+    assert_eq!(&parts[4..], ["true", "function"], "{title}");
     // The video tells its player that it wants frames decoded.
     assert!(told().contains(&"load:true".to_owned()), "{:?}", told());
     // A new size: `resize`, and the box follows.
     let title = t.title("resized|");
     assert!(title.ends_with(",resize:640x360:640x360"), "{title}");
+    t.host.shutdown();
+}
+
+/// `requestVideoFrameCallback()`: the player reports presented frames
+/// while callbacks wait; a callback runs once for the next frame with its
+/// metadata; a canceled one never runs; with no callbacks left the player
+/// stops reporting.
+#[test]
+fn video_frame_callbacks_run_for_presented_frames() {
+    let _serial = serial();
+    let base = server();
+    let t = tab();
+    t.load(1, &format!("{base}/vfc"));
+    let title = t.title("vfc|");
+    assert_eq!(
+        title, "vfc|number,true,7,1.5,320,180,true,true,true,true",
+        "{title}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !told().contains(&"watch:false".to_owned()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let told = told();
+    assert!(told.contains(&"watch:true".to_owned()), "{told:?}");
+    assert!(told.contains(&"watch:false".to_owned()), "{told:?}");
     t.host.shutdown();
 }
 

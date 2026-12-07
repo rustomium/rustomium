@@ -78,6 +78,9 @@ pub enum Command {
     /// [`PlayerEvent::FrameGrab`] echoing this request id, which the
     /// bindings handle themselves.
     GrabFrame(u64),
+    /// Report each presented frame ([`PlayerEvent::Frame`],
+    /// `requestVideoFrameCallback`), or stop; from the bindings.
+    WatchFrames(bool),
     /// A `MediaSource` command for load `load` (from the `MediaSource`
     /// and `SourceBuffer` objects, not the state machine).
     Mse {
@@ -1107,6 +1110,9 @@ impl MediaElement {
             // Frame grabs answer canvas reads (`drawImage(video)`), which
             // the bindings route themselves.
             PlayerEvent::FrameGrab { .. } => {}
+            // Presented frames feed `requestVideoFrameCallback`, which the
+            // bindings run.
+            PlayerEvent::Frame { .. } => {}
             // Media source reports go to the `MediaSource` object.
             PlayerEvent::Mse(_) => {}
             // Decoded audio answers `decodeAudioData`, not the element.

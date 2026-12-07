@@ -589,6 +589,8 @@ struct Player {
     /// A `MediaStream` load (instead of `session`): its load id and
     /// pipeline.
     live: Option<(u64, crate::live::Live)>,
+    /// `requestVideoFrameCallback()` waits: report presented frames.
+    watch_frames: bool,
 }
 
 fn lock_out(out: &Mutex<VideoOut>) -> MutexGuard<'_, VideoOut> {
@@ -1050,6 +1052,29 @@ impl Player {
     }
 
     fn command(&mut self, cmd: RendererToMedia) {
+        if let RendererToMedia::WatchFrames { watch, .. } = cmd {
+            self.watch_frames = watch;
+        } else {
+            self.command_inner(cmd);
+        }
+        self.update_watch();
+    }
+
+    /// Points the frame reports (`requestVideoFrameCallback`) at the
+    /// current load, or stops them.
+    fn update_watch(&mut self) {
+        let load = match &self.live {
+            Some((load, _)) => Some(*load),
+            None => self.session.as_ref().map(|s| s.load),
+        };
+        let want = if self.watch_frames { load } else { None };
+        let mut out = lock_out(&self.video_out);
+        if out.watched_load() != want {
+            out.set_watch(want.map(|l| (self.events.clone(), l)));
+        }
+    }
+
+    fn command_inner(&mut self, cmd: RendererToMedia) {
         if self.live_command(&cmd) {
             return;
         }
@@ -1123,6 +1148,7 @@ impl Player {
                 }
             }
             RendererToMedia::GrabFrame { request, .. } => self.grab_frame(request),
+            RendererToMedia::WatchFrames { .. } => {}
             RendererToMedia::Mse { load, cmd, .. } => self.mse_command(load, cmd),
             // Handled by the process (the decoder runs beside the player;
             // senders are the process's).
@@ -1858,6 +1884,7 @@ impl PlayerHandle {
             ring_format: None,
             ring_requested: None,
             video_out: Arc::new(Mutex::new(VideoOut::new(need_video_ring))),
+            watch_frames: false,
             visible: true,
             session: None,
             playing: false,

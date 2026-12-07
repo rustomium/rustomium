@@ -198,6 +198,79 @@
       const el = video(this);
       return new VideoPlaybackQuality(TOKEN, now(), N.get(el, 17), N.get(el, 18));
     });
+
+    // https://wicg.github.io/video-rvfc/ — requestVideoFrameCallback():
+    // the callbacks run in the next rendering update after a new frame
+    // was presented (the player reports presented frames while callbacks
+    // wait: N.watchFrames), before animation frame callbacks of that
+    // update would see it.
+    const frameCallbacks = new WeakMap(); // video -> { next, callbacks, last }
+    const waiting = new Set();
+    let ticking = false;
+    const report = (e) => {
+      if (typeof G.reportError === 'function') G.reportError(e);
+      else G.setTimeout(() => { throw e; }, 0);
+    };
+    const stopWatching = (el, s) => {
+      waiting.delete(el);
+      N.watchFrames(el, false);
+      s.last = -1;
+    };
+    function frameTick(t) {
+      ticking = false;
+      for (const el of Array.from(waiting)) {
+        const s = frameCallbacks.get(el);
+        if (!s || s.callbacks.size === 0) { if (s) stopWatching(el, s); else waiting.delete(el); continue; }
+        const p = N.presented(el);
+        if (!p || p[0] === s.last) continue;
+        s.last = p[0];
+        const due = s.callbacks;
+        s.callbacks = new Map();
+        const meta = {
+          presentationTime: Math.min(t, now() - p[4]),
+          expectedDisplayTime: t + 1000 / 60,
+          width: p[2],
+          height: p[3],
+          mediaTime: p[1],
+          presentedFrames: p[0],
+        };
+        for (const cb of due.values()) {
+          try { cb.call(undefined, t, Object.assign({}, meta)); } catch (e) { report(e); }
+        }
+        if (s.callbacks.size === 0) stopWatching(el, s);
+      }
+      if (waiting.size > 0 && !ticking) {
+        ticking = true;
+        G.requestAnimationFrame(frameTick);
+      }
+    }
+    method(V, 'requestVideoFrameCallback', function requestVideoFrameCallback(callback) {
+      const el = video(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.");
+      if (typeof callback !== 'function') throw new TypeError("Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': The callback provided as parameter 1 is not a function.");
+      let s = frameCallbacks.get(el);
+      if (!s) { s = { next: 0, callbacks: new Map(), last: -1 }; frameCallbacks.set(el, s); }
+      const handle = ++s.next;
+      s.callbacks.set(handle, callback);
+      if (!waiting.has(el)) {
+        waiting.add(el);
+        // Only frames presented from now on count.
+        const p = N.presented(el);
+        s.last = p ? p[0] : -1;
+        N.watchFrames(el, true);
+      }
+      if (!ticking) {
+        ticking = true;
+        G.requestAnimationFrame(frameTick);
+      }
+      return handle;
+    });
+    method(V, 'cancelVideoFrameCallback', function cancelVideoFrameCallback(handle) {
+      const el = video(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'cancelVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.");
+      const s = frameCallbacks.get(el);
+      if (s) s.callbacks.delete(Number(handle) >>> 0);
+    });
   }
 
   // ------------------------------------------------------------ text tracks

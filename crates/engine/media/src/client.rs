@@ -296,6 +296,7 @@ impl MediaClient {
             Command::Preload(preload) => RendererToMedia::SetPreload { key, preload },
             Command::Loop(looping) => RendererToMedia::SetLoop { key, looping },
             Command::GrabFrame(request) => RendererToMedia::GrabFrame { key, request },
+            Command::WatchFrames(watch) => RendererToMedia::WatchFrames { key, watch },
             Command::Mse { load, cmd } => RendererToMedia::Mse { key, load, cmd },
             Command::DecodeAudio {
                 request,

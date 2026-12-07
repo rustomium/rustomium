@@ -235,6 +235,9 @@ pub(crate) struct VideoOut {
     last: Option<VideoFrame>,
     /// `last` is not in the ring yet (no ring, or one too small).
     pending: bool,
+    /// Reports each presented frame for this load
+    /// (`requestVideoFrameCallback`, [`crate::protocol::PlayerEvent::Frame`]).
+    watch: Option<(crate::player::EventSink, u64)>,
 }
 
 impl std::fmt::Debug for VideoOut {
@@ -256,7 +259,18 @@ impl VideoOut {
             frame_no: 0,
             last: None,
             pending: false,
+            watch: None,
         }
+    }
+
+    /// Starts (`Some((events, load))`) or stops reporting presented frames.
+    pub(crate) fn set_watch(&mut self, watch: Option<(crate::player::EventSink, u64)>) {
+        self.watch = watch;
+    }
+
+    /// The load frames are reported for, if watched.
+    pub(crate) fn watched_load(&self) -> Option<u64> {
+        self.watch.as_ref().map(|(_, load)| *load)
     }
 
     /// Writes `frame` into the ring now. Asks for a new ring when its size
@@ -289,6 +303,17 @@ impl VideoOut {
         };
         self.pending = !self.write(&last);
         self.last = Some(last);
+        if let Some((events, load)) = &self.watch {
+            events(
+                *load,
+                crate::protocol::PlayerEvent::Frame {
+                    presented: self.frame_no,
+                    pts_us,
+                    width: frame.size.0,
+                    height: frame.size.1,
+                },
+            );
+        }
     }
 
     fn write(&mut self, frame: &VideoFrame) -> bool {
