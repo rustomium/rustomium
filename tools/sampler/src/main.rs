@@ -23,7 +23,9 @@
 //! With `--windows FILE` (the engine's `RUSTOMIUM_STEP_MARKS` file: the
 //! timed step windows of a benchmark page), also writes `PREFIX.timed.txt`
 //! and `PREFIX.timed.folded` from the samples taken inside those windows
-//! (sample and mark times are both the system clock).
+//! (sample and mark times are both the system clock). `--windows` may be
+//! given several times: the second file's report is `PREFIX.timed2.txt`,
+//! and so on (e.g. one file per benchmark iteration).
 //!
 //! Inlined functions are attributed to the function they were inlined
 //! into. Threads are sampled only when their cycle counter advanced since

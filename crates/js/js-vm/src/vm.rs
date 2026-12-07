@@ -1628,7 +1628,7 @@ impl Vm {
         if trace {
             let s = self.heap.stats();
             eprintln!(
-                "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}",
+                "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}, realms {}, t {}",
                 kind,
                 (t1 - t0).as_secs_f64() * 1e3,
                 sweep.as_secs_f64() * 1e3,
@@ -1637,7 +1637,11 @@ impl Vm {
                 stats0.remembered,
                 s.last_freed,
                 s.last_promoted,
-                s.live
+                s.live,
+                self.realms.iter().filter(|r| !r.dead).count(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis())
             );
         }
         (kind, Vec::new())

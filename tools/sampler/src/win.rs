@@ -59,7 +59,7 @@ struct Opts {
     /// A step-window file (`RUSTOMIUM_STEP_MARKS` of the engine): also
     /// write `PREFIX.timed.txt` / `.folded` from the samples taken inside
     /// its windows.
-    windows: Option<String>,
+    windows: Vec<String>,
 }
 
 const USAGE: &str = "usage: rustomium-sampler [--hz N] [--duration S] [--delay S] [--tree] [--inline] [--lines] [--thread NAME]... [--out PREFIX] [--jit-map PREFIX] [--windows FILE] (--pid PID | -- COMMAND ARGS...)";
@@ -77,7 +77,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         command: Vec::new(),
         threads: Vec::new(),
         jit_map: None,
-        windows: None,
+        windows: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -102,7 +102,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--thread" => o.threads.push(value()?),
             "--out" => o.out = value()?,
             "--jit-map" => o.jit_map = Some(value()?),
-            "--windows" => o.windows = Some(value()?),
+            "--windows" => o.windows.push(value()?),
             "--pid" => o.pid = Some(value()?.parse().map_err(|_| "bad --pid")?),
             "--" => {
                 o.command = args[i + 1..].to_vec();
@@ -784,7 +784,7 @@ pub(crate) fn main() -> ExitCode {
                 stats.total += 1;
                 stats.label_samples[label] += 1;
                 *stats.stacks.entry((pid, label, stack.clone())).or_insert(0) += 1;
-                if opts.windows.is_some() {
+                if !opts.windows.is_empty() {
                     let key = (pid, label, stack.clone());
                     let id = match stats.key_ids.get(&key) {
                         Some(&id) => id,
@@ -832,7 +832,13 @@ pub(crate) fn main() -> ExitCode {
         sampling_time.as_secs_f64()
     );
     let mut result = report(&opts, &procs, &stats, &stats.stacks, &opts.out);
-    if let (Ok(()), Some(file)) = (&result, &opts.windows) {
+    for (k, file) in opts.windows.iter().enumerate() {
+        if result.is_err() {
+            break;
+        }
+        // The first file's report is `PREFIX.timed`, the others'
+        // `PREFIX.timed<k+1>` (e.g. one file per benchmark iteration).
+        let suffix = if k == 0 { String::new() } else { (k + 1).to_string() };
         match std::fs::read_to_string(file) {
             Ok(text) => {
                 let windows = parse_windows(&text);
@@ -844,7 +850,7 @@ pub(crate) fn main() -> ExitCode {
                 }
                 let total: u128 = windows.iter().map(|w| w.1 - w.0).sum();
                 eprintln!(
-                    "rustomium-sampler: {} step windows ({:.1}s), {} samples inside",
+                    "rustomium-sampler: {file}: {} step windows ({:.1}s), {} samples inside",
                     windows.len(),
                     total as f64 / 1e9,
                     timed.values().sum::<u64>()
@@ -854,7 +860,7 @@ pub(crate) fn main() -> ExitCode {
                     &procs,
                     &stats,
                     &timed,
-                    &format!("{}.timed", opts.out),
+                    &format!("{}.timed{suffix}", opts.out),
                 );
             }
             Err(e) => eprintln!("rustomium-sampler: cannot read {file}: {e}"),
