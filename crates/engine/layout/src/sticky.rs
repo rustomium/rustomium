@@ -249,9 +249,16 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
         let abs = f.rect().translate(origin.x, origin.y);
         if let Fragment::Box(b) = &*f {
             let padding_box = abs.deflate(b.border);
+            // The root element's `overflow` applies to the viewport (CSS
+            // Overflow 3 §3.3): it is never the scroll container a sticky
+            // box sticks to, the document scroller is (`html { overflow-x:
+            // hidden }` is common). Its box is the in-flow child of the
+            // viewport.
+            let root_element = depth == 0 && !b.is_abspos;
             ancestors.push(Ancestor {
                 content: padding_box.deflate(b.padding),
-                scrollport: is_scroll_container(b).then(|| padding_box.deflate(b.padding)),
+                scrollport: (is_scroll_container(b) && !root_element)
+                    .then(|| padding_box.deflate(b.padding)),
                 table: is_table_box(b),
                 block: b.kind != BoxFragmentKind::Inline,
                 // Fixed boxes placed in the viewport move with the

@@ -75,6 +75,24 @@ fn document_header_sticks_until_the_end_of_its_parent() {
 }
 
 #[test]
+fn root_overflow_does_not_make_the_root_the_scroll_container() {
+    // edition.cnn.com: `html { overflow-x: hidden }` (overflow-y computes to
+    // `auto`) applies to the viewport; the sticky header still sticks to
+    // the document scroller.
+    let mut d = run(
+        r#"<div id=s style="position: sticky; top: 0; height: 50px"></div>
+           <div style="height: 3000px"></div>"#,
+        "html { overflow-x: hidden } body { margin: 0 } div { display: block }",
+    );
+    assert!(d.scroll(600.0));
+    assert_eq!(d.rect("s").y, 600.0);
+    assert!(d.tree.root.children.iter().any(|c| matches!(
+        c,
+        rustomium_layout::Fragment::Box(b) if b.clips_overflow()
+    )));
+}
+
+#[test]
 fn sticky_offset_moves_descendants_not_siblings() {
     let mut d = run(
         r#"<div style="height: 3000px"><div id=s style="position: sticky; top: 0">
