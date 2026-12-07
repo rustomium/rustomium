@@ -54,6 +54,13 @@
     st.objects.set(id, w);
     return w;
   }
+  // What a create* call returns while the context is lost: a non-null
+  // object that is already invalid (it belongs to no live context).
+  function lostObject(kind) {
+    const w = Object.create(CLASSES[kind].prototype);
+    OBJ.set(w, { st: null, id: 0, kind, deleted: true });
+    return w;
+  }
   // An object argument: its id (0 for null). Objects of another context
   // are INVALID_OPERATION; deleted ones too (except where noted).
   function idOf(st, v, kind, method, allowDeleted) {
@@ -281,12 +288,12 @@
     createShader(type) {
       const st = S(this);
       need(arguments, 1, 'createShader', st.iface);
-      if (st.lost) return null;
+      if (st.lost) return lostObject('shader');
       return wrap(st, 'shader', N.createShader(st.h, u32(type)));
     },
     _create(kind) {
       const st = S(this);
-      if (st.lost) return null;
+      if (st.lost) return lostObject(kind);
       return wrap(st, kind, N.createObject(st.h, kind));
     },
     _delete(kind, v, method) {
@@ -826,7 +833,7 @@
       }
     },
     createTransformFeedback() {
-      const st = S(this); if (st.lost) return null;
+      const st = S(this); if (st.lost) return lostObject('transformFeedback');
       const t = Object.create(CLASSES.transformFeedback.prototype);
       OBJ.set(t, { st, id: -1, kind: 'transformFeedback', deleted: false });
       return t;
@@ -934,14 +941,13 @@
   // ------------------------------------------------------------ extensions
   function makeExtension(ctx, st, name) {
     const e = {};
-    const h = st.h;
     const k = (v) => ({ value: v, enumerable: true });
     switch (name.toLowerCase()) {
       case 'angle_instanced_arrays':
         Object.defineProperty(e, 'VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE', k(0x88FE));
-        e.drawArraysInstancedANGLE = (m, f, c, n) => { if (!st.lost) N.drawArrays(h, u32(m), i32(f), i32(c), i32(n)); };
-        e.drawElementsInstancedANGLE = (m, c, t, o, n) => { if (!st.lost) N.drawElements(h, u32(m), i32(c), u32(t), i64(o), i32(n)); };
-        e.vertexAttribDivisorANGLE = (i, d) => { if (!st.lost) N.vertexAttribDivisor(h, u32(i), u32(d)); };
+        e.drawArraysInstancedANGLE = (m, f, c, n) => { if (!st.lost) N.drawArrays(st.h, u32(m), i32(f), i32(c), i32(n)); };
+        e.drawElementsInstancedANGLE = (m, c, t, o, n) => { if (!st.lost) N.drawElements(st.h, u32(m), i32(c), u32(t), i64(o), i32(n)); };
+        e.vertexAttribDivisorANGLE = (i, d) => { if (!st.lost) N.vertexAttribDivisor(st.h, u32(i), u32(d)); };
         break;
       case 'oes_vertex_array_object':
         Object.defineProperty(e, 'VERTEX_ARRAY_BINDING_OES', k(0x85B5));
@@ -950,26 +956,37 @@
         e.isVertexArrayOES = (v) => ctx._is('vertexArray', v);
         e.bindVertexArrayOES = (v) => {
           if (st.lost) return;
-          const id = idOf(st, v, 'vertexArray', 'bindVertexArrayOES'); if (id >= 0) N.bindVertexArray(h, id);
+          const id = idOf(st, v, 'vertexArray', 'bindVertexArrayOES'); if (id >= 0) N.bindVertexArray(st.h, id);
         };
         break;
       case 'webgl_lose_context':
         e.loseContext = () => {
           if (st.lost) { st.pendingError ||= 0x0502; return; }
-          N.lose(h);
+          N.lose(st.h);
           st.lostByExt = true;
           setTimeout(() => fireLost(st), 0);
           st.lost = true;
         };
         e.restoreContext = () => {
           if (!st.lostByExt || !st.lostFired) { st.pendingError ||= 0x0502; return; }
-          if (!st.restorable) return;
+          if (!st.restorable) { st.pendingError ||= 0x0502; return; }
+          // A second call before the restore happens does nothing.
+          if (st.restoring) return;
+          st.restoring = true;
           setTimeout(() => {
+            st.restoring = false;
             const nh = N.create(st.paint || st.canvas, st.webgl2, ...attrArgs(st.attrs), ...canvasSize(st.canvas), st.offscreen, st.link);
             if (typeof nh === 'string') return;
             noteEvictions();
             st.h = nh; st.lost = false; st.lostFired = false; st.lostByExt = false; st.lostReported = false;
-            st.objects = new Map(); st.exts = new Map();
+            // Objects of the lost context belong to no context now.
+            for (const w of st.objects.values()) { const o = OBJ.get(w); if (o) { o.st = null; o.deleted = true; } }
+            st.objects = new Map();
+            // Extensions must be enabled again, except WEBGL_lose_context,
+            // whose object stays the same (its methods use the new context).
+            const lose = st.exts.get('webgl_lose_context');
+            st.exts = new Map();
+            if (lose && N.enableExtension(nh, 'WEBGL_lose_context')) st.exts.set('webgl_lose_context', lose);
             if (typeof G.WeakRef === 'function') LIVE.push(new G.WeakRef(st));
             if (st.canvas && st.canvas.dispatchEvent) st.canvas.dispatchEvent(new WebGLContextEvent('webglcontextrestored', { statusMessage: '' }));
           }, 0);
