@@ -5,8 +5,28 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.10] - 2026-12-07
+
 ### Added
 
+- **WebAssembly SIMD is compiled**: functions using `v128` (the fixed-width
+  SIMD instructions) now run as native vector code instead of in the
+  interpreter. MediaPipe hand detection went from about 7–9 s to about
+  0.1 s per frame; every official SIMD spec test passes on the compiled
+  tier. `OXJS_WASM_SIMD_JIT=0` turns it off.
+- **WebGL on `OffscreenCanvas`** (WebGL 1 and 2, on the main thread and in
+  workers, including canvases from `transferControlToOffscreen()`), the
+  `bitmaprenderer` context, `transferToImageBitmap()`/`convertToBlob()` for
+  WebGL, and WebGL `toDataURL()` (it was blank). Past 16 contexts the
+  oldest is lost (`webglcontextlost`) instead of refusing the new one.
+- `HTMLVideoElement.requestVideoFrameCallback()` /
+  `cancelVideoFrameCallback()`, for file and camera videos.
+- **Pointer capture**: `setPointerCapture()`, `releasePointerCapture()`,
+  `hasPointerCapture()`, `gotpointercapture`/`lostpointercapture`, with
+  pointer (and mapped mouse) events retargeted to the capturing element
+  (three.js OrbitControls and other drag handlers work).
+- `EventSource`, and `fetch()` response bodies as streams fed as the
+  network delivers them (long-lived and server-sent responses work).
 - A built-in PDF viewer (FEA-010): `application/pdf` responses (and `.pdf`
   files) open in the tab instead of downloading, unless the server sends
   them as attachments. PDFs are parsed and interpreted in the sandboxed
@@ -53,6 +73,13 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Canvas shadows, filters and composite operations are fast**: they
+  draw through layers bounded to what the command can reach, not the
+  whole bitmap (`fillText` with `shadowBlur` 4: 6.8 → 0.04 ms; a
+  shadow-heavy sequencer page went from 231 to 12 ms per frame).
+- Faster restyles (var() substitutions, ancestor matches and SVG hints
+  kept by what they read) and faster optimized JavaScript (inlined
+  callees with lazy frames, accessors and `apply`/`call` inlined).
 - `xtask`'s `custom-alloc` feature (our allocator) is on by default, and the
   bench web view (`cargo xtask bench js`/`jsspeed`, the `__js`/`__jspage`
   children) refuses to run without it unless `RUSTOMIUM_BENCH_SYSTEM_ALLOC=1`:
@@ -92,6 +119,18 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- `<body onload>` (and the other body handlers that belong to the window)
+  set in the HTML never ran.
+- A request lost by a stale keep-alive connection is sent once more on a
+  new connection (idempotent methods; any method on HTTP/2
+  REFUSED_STREAM).
+- Pages calling `getComputedStyle()` on many `display:none` elements (CNN)
+  froze for seconds: unrendered elements now cost one side resolve per DOM
+  version, not one per element.
+- Typed-array reads in inlined functions no longer fall back to the
+  interpreter (JetStream segmentation about 1.5× faster).
+- Headless `--screenshot` runs answer camera/microphone requests instead
+  of leaving `getUserMedia()` pending.
 - Benchmarks and tests no longer change the GPU status of the user's
   browser: a start that crashed in the NVIDIA Vulkan driver during
   `cargo xtask bench` had made the GPU crash guard move every later start
