@@ -57,11 +57,12 @@ use super::super::graph::{BlockId, Graph, KINDS_ANY, Op, Slot, StateId, StoreSit
 use super::super::state::{FrameState, Mode, SunkObj};
 use super::super::types::{Rep, Type};
 
-/// Whether escape analysis runs (`OXJS_IR_ESCAPE`, default on).
+/// Whether escape analysis runs (`OXJS_IR_ESCAPE=1`). Off by default until
+/// it pays on real code (design-jsir.md §14.31); on in this crate's tests.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        super::super::env_flag("OXJS_IR_ESCAPE").unwrap_or(true) && super::enabled("escape")
+        super::super::env_flag("OXJS_IR_ESCAPE").unwrap_or(cfg!(test)) && super::enabled("escape")
     })
 }
 
