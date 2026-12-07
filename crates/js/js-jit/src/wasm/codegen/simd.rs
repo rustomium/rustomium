@@ -14,6 +14,7 @@
 //! Wasmtime emits, which Cranelift's x64 and aarch64 backends recognize):
 //! no helper calls.
 
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     ConstantData, Endianness, InstBuilder, MemFlagsData, Type, Value as V, types,
 };
@@ -48,9 +49,9 @@ fn is_mem(op: u16) -> bool {
 /// The instructions translated (memory ones aside).
 pub(super) fn supported(op: u16) -> bool {
     matches!(op,
-        12..=34 | 77..=83 | 96..=98 | 107..=115 | 118..=121 | 123 | 128 | 129
-        | 139..=147 | 149..=153 | 155 | 160 | 161 | 171..=174 | 177 | 181..=185
-        | 192 | 193 | 203..=206 | 209 | 213)
+        12..=83 | 94..=98 | 101..=123 | 128 | 129 | 133..=153 | 155..=161
+        | 167..=174 | 177 | 181..=186 | 188..=193 | 199..=206 | 209 | 213..=225
+        | 227..=237 | 239..=255)
 }
 
 /// Bitcast flags between vector views (lane counts may differ).
@@ -286,9 +287,205 @@ impl Tx<'_, '_> {
                     _ => unreachable!("integer op {op}"),
                 }
             }
+            // integer comparisons
+            35..=64 | 214..=219 => {
+                use IntCC::*;
+                let (ty, cc) = if op >= 214 {
+                    let cc = [
+                        Equal,
+                        NotEqual,
+                        SignedLessThan,
+                        SignedGreaterThan,
+                        SignedLessThanOrEqual,
+                        SignedGreaterThanOrEqual,
+                    ][usize::from(op - 214)];
+                    (I64X2, cc)
+                } else {
+                    let cc = [
+                        Equal,
+                        NotEqual,
+                        SignedLessThan,
+                        UnsignedLessThan,
+                        SignedGreaterThan,
+                        UnsignedGreaterThan,
+                        SignedLessThanOrEqual,
+                        UnsignedLessThanOrEqual,
+                        SignedGreaterThanOrEqual,
+                        UnsignedGreaterThanOrEqual,
+                    ][usize::from((op - 35) % 10)];
+                    ([I8X16, I16X8, I32X4][usize::from((op - 35) / 10)], cc)
+                };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                self.b.ins().icmp(cc, x, y)
+            }
+            // float comparisons
+            65..=76 => {
+                use FloatCC::*;
+                let ty = if op < 71 { F32X4 } else { F64X2 };
+                let cc = [
+                    Equal,
+                    NotEqual,
+                    LessThan,
+                    GreaterThan,
+                    LessThanOrEqual,
+                    GreaterThanOrEqual,
+                ][usize::from((op - 65) % 6)];
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                self.b.ins().fcmp(cc, x, y)
+            }
+            // float unary
+            103..=106 | 116 | 117 | 122 | 148 | 224 | 225 | 227 | 236 | 237 | 239 => {
+                let ty = match op {
+                    103..=106 | 224..=227 => F32X4,
+                    _ => F64X2,
+                };
+                let x = self.vget(a, ty);
+                let i = self.b.ins();
+                match op {
+                    103 | 116 => i.ceil(x),
+                    104 | 117 => i.floor(x),
+                    105 | 122 => i.trunc(x),
+                    106 | 148 => i.nearest(x),
+                    224 | 236 => i.fabs(x),
+                    225 | 237 => i.fneg(x),
+                    _ => i.sqrt(x),
+                }
+            }
+            // float binary
+            228..=235 | 240..=247 => {
+                let ty = if op < 236 { F32X4 } else { F64X2 };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                match (op - 228) % 12 {
+                    0 => self.b.ins().fadd(x, y),
+                    1 => self.b.ins().fsub(x, y),
+                    2 => self.b.ins().fmul(x, y),
+                    3 => self.b.ins().fdiv(x, y),
+                    4 => self.b.ins().fmin(x, y),
+                    5 => self.b.ins().fmax(x, y),
+                    // pmin: y < x ? y : x; pmax: x < y ? y : x (the
+                    // shapes Cranelift turns into minps/maxps).
+                    6 => {
+                        let c = self.b.ins().fcmp(FloatCC::LessThan, y, x);
+                        let c = self.cast(c, ty);
+                        self.b.ins().bitselect(c, y, x)
+                    }
+                    _ => {
+                        let c = self.b.ins().fcmp(FloatCC::LessThan, x, y);
+                        let c = self.cast(c, ty);
+                        self.b.ins().bitselect(c, y, x)
+                    }
+                }
+            }
+            // conversions
+            94 => {
+                let x = self.vget(a, F64X2);
+                self.b.ins().fvdemote(x)
+            }
+            95 => {
+                let x = self.vget(a, F32X4);
+                self.b.ins().fvpromote_low(x)
+            }
+            248 | 249 => {
+                let x = self.vget(a, F32X4);
+                if op == 248 {
+                    self.b.ins().fcvt_to_sint_sat(I32X4, x)
+                } else {
+                    self.b.ins().fcvt_to_uint_sat(I32X4, x)
+                }
+            }
+            250 | 251 => {
+                let x = self.vget(a, I32X4);
+                if op == 250 {
+                    self.b.ins().fcvt_from_sint(F32X4, x)
+                } else {
+                    self.b.ins().fcvt_from_uint(F32X4, x)
+                }
+            }
+            252 | 253 => {
+                let x = self.vget(a, F64X2);
+                let zero = self.vconst(I64X2, 0);
+                if op == 252 {
+                    let c = self.b.ins().fcvt_to_sint_sat(I64X2, x);
+                    self.b.ins().snarrow(c, zero)
+                } else {
+                    let c = self.b.ins().fcvt_to_uint_sat(I64X2, x);
+                    self.b.ins().uunarrow(c, zero)
+                }
+            }
+            254 | 255 => {
+                let x = self.vget(a, I32X4);
+                if op == 254 {
+                    let w = self.b.ins().swiden_low(x);
+                    self.b.ins().fcvt_from_sint(F64X2, w)
+                } else {
+                    let w = self.b.ins().uwiden_low(x);
+                    self.b.ins().fcvt_from_uint(F64X2, w)
+                }
+            }
+            // narrowing (signed inputs, saturated)
+            101 | 102 | 133 | 134 => {
+                let ty = if op < 133 { I16X8 } else { I32X4 };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                if op % 2 == 1 {
+                    self.b.ins().snarrow(x, y)
+                } else {
+                    self.b.ins().unarrow(x, y)
+                }
+            }
+            // extending: low/high, signed/unsigned
+            135..=138 | 167..=170 | 199..=202 => {
+                let (ty, k) = match op {
+                    135..=138 => (I8X16, op - 135),
+                    167..=170 => (I16X8, op - 167),
+                    _ => (I32X4, op - 199),
+                };
+                let x = self.vget(a, ty);
+                self.widen(x, k)
+            }
+            // extended multiplication
+            156..=159 | 188..=191 | 220..=223 => {
+                let (ty, k) = match op {
+                    156..=159 => (I8X16, op - 156),
+                    188..=191 => (I16X8, op - 188),
+                    _ => (I32X4, op - 220),
+                };
+                let x = self.vget(a, ty);
+                let y = self.vget(a + 2, ty);
+                let wx = self.widen(x, k);
+                let wy = self.widen(y, k);
+                self.b.ins().imul(wx, wy)
+            }
+            // i32x4.dot_i16x8_s: the shape Cranelift turns into pmaddwd.
+            186 => {
+                let x = self.vget(a, I16X8);
+                let y = self.vget(a + 2, I16X8);
+                let xl = self.b.ins().swiden_low(x);
+                let yl = self.b.ins().swiden_low(y);
+                let lo = self.b.ins().imul(xl, yl);
+                let xh = self.b.ins().swiden_high(x);
+                let yh = self.b.ins().swiden_high(y);
+                let hi = self.b.ins().imul(xh, yh);
+                self.b.ins().iadd_pairwise(lo, hi)
+            }
             _ => unreachable!("SIMD op {op} not compiled"),
         };
         self.vset(d, r);
+    }
+
+    /// Widens half of `x`: `k` = 0 low signed, 1 high signed, 2 low
+    /// unsigned, 3 high unsigned (the order of the wasm instructions).
+    fn widen(&mut self, x: V, k: u16) -> V {
+        let i = self.b.ins();
+        match k {
+            0 => i.swiden_low(x),
+            1 => i.swiden_high(x),
+            2 => i.uwiden_low(x),
+            _ => i.uwiden_high(x),
+        }
     }
 
     fn simd_mem(&mut self, op: u16, d: u32, a: u32, offset: u32, lane: u8) {
