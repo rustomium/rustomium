@@ -12,6 +12,7 @@ use oxide_js_vm::{Halt, Throw, Value, Vm};
 
 use crate::{Jit, JitBackend, JitStats};
 
+mod escape;
 mod frames;
 mod ic;
 mod inlining;
@@ -1610,6 +1611,42 @@ impl Gen {
         )
     }
 
+    /// Statements for escape analysis (design-jsir.md §5.4, §14.31): small
+    /// constructors run inline whose objects are only read, nested in one
+    /// another, compared by identity, sometimes kept (escaping only on
+    /// some calls), stored into, made reachable from themselves, and live
+    /// across a check that fails once `w` is set.
+    fn object_stmt(&mut self) -> String {
+        let e = |g: &mut Gen| {
+            g.pick(&["a", "b", "i", "(i * 0.5)", "(s % 7)", "c"])
+                .to_owned()
+        };
+        let (x, y, z) = (e(self), e(self), e(self));
+        match self.next() % 11 {
+            0 => format!("var o1 = new P({x}, {y}); s = s + o1.x * 2 + o1.sum(); "),
+            1 => format!(
+                "var o2 = new Q(new P({x}, {y}), {z}); s = s + o2.p.y + o2.z + o2.p.sum(); "
+            ),
+            2 => format!(
+                "var o3 = new P({x}, {y}); if (w && (i & 3) == 1) keep.push(o3); s = s + getx(o3); "
+            ),
+            3 => format!(
+                "var o4 = new P({x}, {y}), o5 = new P({x}, {y}); s = s + (same(o4, o4) ? 1 : 0) + (same(o4, o5) ? 2 : 0) + (loose(o4, null) ? 4 : 0); "
+            ),
+            4 => format!("var o6 = new R({x}); s = s + o6.x + (o6.big | 0); "),
+            5 => format!(
+                "var o7 = new P({x}, {y}); var o7b = new Q(o7, {z}); var t7 = (w ? 'q' + i : i) * 2; s = s + o7.x + o7b.z + o7b.p.y + (t7 | 0); "
+            ),
+            6 => format!("last = new P({x}, {y}); s = s + last.y; "),
+            7 => format!("var o8 = new P({x}, {y}); o8.x = o8.x + 1; s = s + o8.x + o8.sum(); "),
+            8 => format!("var o9 = new P({x}, {y}); o9.self = o9; s = s + o9.self.x; "),
+            9 => format!("var oa = new S({x}, w ? 'k' : {y}); s = s + oa.m; "),
+            _ => format!(
+                "var ob = new P({x}, {y}); if (ob.x > {z}) s = s + ob.y; else s = s - ob.x; "
+            ),
+        }
+    }
+
     fn program(&mut self) -> String {
         let mut body = String::new();
         for _ in 0..(2 + self.next() % 4) {
@@ -1731,6 +1768,57 @@ fn opt_differential_fuzz_dense_loops() {
         assert!(t[4] > 0 && t[1] > 0, "{t:?}");
     }
     eprintln!("stage (e) dense totals: {t:?}");
+}
+
+/// The fuzzer of [`opt_differential_fuzz`] with the objects of inlined
+/// constructors (stage (d): escape analysis, sunk allocations built at
+/// exits).
+#[test]
+fn opt_differential_fuzz_objects() {
+    let seed = std::env::var("OPT_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x0b_ec75u64);
+    let count = std::env::var("OPT_FUZZ_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let t0 = crate::ir::passes::escape::totals();
+    let m0 = crate::rt::MATERIALIZED_HERE.with(std::cell::Cell::get);
+    let mut g = Gen(seed);
+    for _ in 0..count {
+        let mut body = String::new();
+        for _ in 0..(1 + g.next() % 4) {
+            body.push_str(&g.object_stmt());
+        }
+        let p = format!(
+            "function P(x, y) {{ this.x = x; this.y = y; }} P.prototype.sum = function () {{ return this.x + this.y; }}; \
+             function Q(p, z) {{ this.p = p; this.z = z; }} \
+             function R(x) {{ this.x = x; if (x > 3) this.big = 1; }} \
+             function S(x, y) {{ this.m = x * y; this.n = y; }} \
+             function same(u, v) {{ return u === v; }} function loose(u, v) {{ return u == v; }} function getx(o) {{ return o.x; }} \
+             var keep = [], last = null; \
+             function f(n, a, b, w) {{ var c = 3, s = 0; \
+               for (var i = 0; i < n; i++) {{ {body} if (!(s === s)) s = 0; }} \
+               return s + ':' + keep.length + ':' + (last ? last.sum() : 0); }} \
+             var out = []; for (var k = 0; k < 36; k++) out.push(f((k % 6) * 5 + 1, k % 6, 2.5 - k % 6, k >= 26)); \
+             out.join(';') + '|' + keep.map(o => o.sum()).join()"
+        );
+        if std::env::var_os("OPT_FUZZ_PRINT").is_some() {
+            eprintln!("{p}");
+        }
+        check(&p);
+    }
+    let t1 = crate::ir::passes::escape::totals();
+    let m = crate::rt::MATERIALIZED_HERE.with(std::cell::Cell::get) - m0;
+    let (sunk, arms) = (t1[0] - t0[0], t1[1] - t0[1]);
+    if crate::ir::passes::escape::enabled()
+        && crate::ir::deopt_mode().is_none()
+        && crate::inline::stage_c()
+    {
+        assert!(sunk > 0 && m > 0, "sunk {sunk}, materialized {m}");
+    }
+    eprintln!("escape totals: {sunk} sunk, {arms} slow paths replaced, {m} materialized");
 }
 
 #[test]
