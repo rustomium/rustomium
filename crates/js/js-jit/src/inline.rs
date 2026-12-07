@@ -745,6 +745,48 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Frame templates waited for (`OXJS_IR_TEMPLATE_RETRY`, default on;
+/// design-jsir.md §14.32): a JSIR request whose function (or an inlined
+/// callee) has call sites that ran without a template because their
+/// callee had no compiled code yet waits for those templates (at most
+/// [`template_wait_ms`]) instead of refusing the calls for "no template",
+/// and a compilation that still refused such calls is redone once their
+/// templates exist. 0: the request takes whatever templates exist then.
+pub(crate) fn template_wait() -> bool {
+    if let Some(on) = TEMPLATE_OVERRIDE.with(std::cell::Cell::get) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_TEMPLATE_RETRY").map_or(true, |v| v.trim() != "0"))
+}
+
+thread_local! {
+    /// A test's choice of [`template_wait`] for its thread.
+    pub(crate) static TEMPLATE_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// A test's choice of [`template_wait_ms`] for its thread.
+    pub(crate) static TEMPLATE_WAIT_OVERRIDE: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The longest a JSIR request waits for frame templates
+/// (`OXJS_IR_TEMPLATE_WAIT_MS`, default 20; [`template_wait`]).
+pub(crate) fn template_wait_ms() -> u64 {
+    if let Some(n) = TEMPLATE_WAIT_OVERRIDE.with(std::cell::Cell::get) {
+        return n;
+    }
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("OXJS_IR_TEMPLATE_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(20)
+    })
+}
+
 /// Calls out of inlined code through `Function.prototype.call` forwarded
 /// to the function called (`OXJS_IR_LAZY_CALL`, design-jsir.md §14.26):
 /// `f.call(x, a)` pushes `f`'s frame from a template of its own instead of

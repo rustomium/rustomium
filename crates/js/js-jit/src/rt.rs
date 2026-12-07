@@ -502,6 +502,17 @@ pub(crate) struct CallSite {
     /// frame pushed is not the callee register's function's; design-
     /// jsir.md §14.26): calls out of inlined code forward `call`.
     pub(crate) through: std::cell::Cell<bool>,
+    /// Calls through the site without a template while its callee had no
+    /// compiled code yet (its baseline compilation pending or not asked
+    /// for): a template is coming, which the optimizing tier waits for
+    /// (design-jsir.md §14.32). Cleared when the tier looks at it.
+    pub(crate) waiting: std::cell::Cell<u32>,
+    /// The slot of a function whose JSIR compilation refused this site for
+    /// "no template" while it was waiting (null: none): when the site gets
+    /// its template, that compilation is redone (design-jsir.md §14.32).
+    pub(crate) wanted: std::cell::Cell<*const OptSlot>,
+    /// Whether `waiting` was ever set (statistics: "no template: waited").
+    pub(crate) waited: std::cell::Cell<bool>,
 }
 
 /// Callees a call site records for polymorphic inlining.
@@ -636,6 +647,9 @@ impl CallSite {
             targets: std::cell::RefCell::new(Vec::new()),
             poly_overflow: std::cell::Cell::new(false),
             through: std::cell::Cell::new(false),
+            waiting: std::cell::Cell::new(0),
+            wanted: std::cell::Cell::new(std::ptr::null()),
+            waited: std::cell::Cell::new(false),
         }
     }
 
@@ -731,12 +745,27 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
     unsafe {
         let site = &*site;
         let pc = site.op.pc;
+        let jit = &*(*ctx).jit;
+        // A callee without compiled code yet (design-jsir.md §14.32).
+        let waits = !site.is_ready()
+            && (*(*ctx).vm)
+                .jit_callee_state(site.op.callee)
+                .is_some_and(|s| {
+                    s == 0
+                        || (s != oxide_js_bytecode::code::JitInfo::FAILED
+                            && (s >> 32) as u32 == jit.id
+                            && jit.entry(s as u32).is_none())
+                });
+        let was_ready = site.is_ready();
         let r = with_vm(ctx, |vm| vm.jit_call_op(&site.op));
+        if waits && !site.is_ready() {
+            site.waiting.set(site.waiting.get().saturating_add(1));
+            site.waited.set(true);
+        }
         if r > ENTER_BASE {
             return r;
         }
         let func = (ENTER_BASE - r) as u32;
-        let jit = &*(*ctx).jit;
         if !site.through.get() && (*(*ctx).vm).jit_called_through(site.op.callee) {
             site.through.set(true);
         }
@@ -758,7 +787,25 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
             site.capture(ctx, &o, e, jit.opt_entry_addr(func));
         }
-        enter_callee(ctx, pc, entry)
+        // A compilation that refused this site for "no template" is redone
+        // once the callee returned (design-jsir.md §14.32).
+        let wanted = if !was_ready && site.is_ready() {
+            site.wanted.replace(std::ptr::null())
+        } else {
+            std::ptr::null()
+        };
+        if wanted.is_null() {
+            return enter_callee(ctx, pc, entry);
+        }
+        jit.template_due((*wanted).func);
+        let r = enter_callee(ctx, pc, entry);
+        let vm = &*(*ctx).vm;
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| jit.template_retries(vm)))
+            && (*ctx).panic.is_none()
+        {
+            (*ctx).panic = Some(p);
+        }
+        r
     }
 }
 
@@ -1851,7 +1898,44 @@ pub(crate) struct OptSlot {
     /// against the code block that contains the failed check); see
     /// `crate::inline` for what the optimizing tier does with them.
     pub(crate) inline_deopts: std::cell::Cell<u32>,
+    /// When the function's JSIR request first waited for frame templates
+    /// (design-jsir.md §14.32, `inline::template_wait`).
+    pub(crate) template_since: std::cell::Cell<Option<std::time::Instant>>,
+    /// Tier-up attempts deferred for templates so far.
+    pub(crate) template_polls: std::cell::Cell<u32>,
+    /// [`TEMPLATE_NONE`], [`TEMPLATE_ARMED`] or [`TEMPLATE_DONE`]: the
+    /// compilation that refused waiting sites is redone once (design-jsir.md
+    /// §14.32), from `template_code` with an entry at `template_osr`.
+    pub(crate) template_retry: std::cell::Cell<u8>,
+    pub(crate) template_code: std::cell::RefCell<std::rc::Weak<oxide_js_bytecode::code::CodeBlock>>,
+    pub(crate) template_osr: std::cell::Cell<u32>,
 }
+
+/// Marks call site `site` as wanted by `slot`'s function (design-jsir.md
+/// §14.32, [`CallSite::wanted`]).
+pub(crate) fn want_template(site: *const CallSite, slot: &OptSlot) {
+    // SAFETY: `site` is one of the backend's call sites, which live as
+    // long as the backend (compiled code embeds their addresses) and are
+    // only used on its thread.
+    unsafe { (*site).wanted.set(std::ptr::from_ref(slot)) };
+}
+
+/// `slot` without the borrow of the backend's slot vector it came from,
+/// so the backend can compile for it (as `h_tier_up` does with the
+/// address compiled code passes).
+pub(crate) fn slot_unbound<'a>(slot: &OptSlot) -> &'a OptSlot {
+    // SAFETY: slots are boxed and kept for the backend's life (compiled
+    // code embeds their addresses); callers use the reference only while
+    // the backend is alive.
+    unsafe { &*std::ptr::from_ref(slot) }
+}
+
+/// No redo for templates planned ([`OptSlot::template_retry`]).
+pub(crate) const TEMPLATE_NONE: u8 = 0;
+/// A redo planned for when a site it refused gets its template.
+pub(crate) const TEMPLATE_ARMED: u8 = 1;
+/// Redone (or given up): never again.
+pub(crate) const TEMPLATE_DONE: u8 = 2;
 
 pub(crate) const OPT_IDLE: u8 = 0;
 pub(crate) const OPT_INSTALLED: u8 = 1;
@@ -1879,6 +1963,11 @@ impl OptSlot {
             max_recompiles: crate::opt::MAX_RECOMPILES,
             waited: std::cell::Cell::new(false),
             inline_deopts: std::cell::Cell::new(0),
+            template_since: std::cell::Cell::new(None),
+            template_polls: std::cell::Cell::new(0),
+            template_retry: std::cell::Cell::new(TEMPLATE_NONE),
+            template_code: std::cell::RefCell::new(std::rc::Weak::new()),
+            template_osr: std::cell::Cell::new(0),
         }
     }
 

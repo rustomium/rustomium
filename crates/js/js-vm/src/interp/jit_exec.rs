@@ -99,6 +99,32 @@ impl Vm {
         }
     }
 
+    /// The JIT state word (`JitInfo::state`) of the function in the top
+    /// frame's register `reg`, if it is a bytecode function whose calls
+    /// compiled code may push itself once it has compiled code (not lazily
+    /// compiled, a generator, async or a class constructor): the optimizing
+    /// tier waits for the frame templates of such callees
+    /// (`docs/design-jsir.md` §14.32).
+    pub fn jit_callee_state(&self, reg: u32) -> Option<u64> {
+        let top = self.frames.last()?;
+        let o = self.stack.get(top.regs + reg as usize)?.as_object()?;
+        let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
+            return None;
+        };
+        let code = &fd.code;
+        if code.lazy.is_some()
+            || code.is_generator
+            || code.is_async
+            || matches!(
+                code.kind,
+                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+            )
+        {
+            return None;
+        }
+        Some(code.jit.state.get())
+    }
+
     fn jit_exec_insn(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
             Insn::LdaUndefined => self.acc = RawValue::Undefined,

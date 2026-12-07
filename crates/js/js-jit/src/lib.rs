@@ -177,6 +177,13 @@ struct Inner {
     inline_spent: usize,
     /// Compilations whose inlining the ratio budget restricted (statistics).
     inline_throttled: usize,
+    /// Tier-up attempts deferred for frame templates (design-jsir.md
+    /// §14.32; statistics).
+    template_polls: usize,
+    /// Functions whose compilation is to be redone for templates that
+    /// arrived (design-jsir.md §14.32), and the redos so far.
+    template_due: Vec<u32>,
+    template_redone: usize,
     /// JSIR compilations useful only through their inlined calls, and those
     /// refused by `inline::driven_share`.
     inline_driven: usize,
@@ -598,6 +605,12 @@ pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
 /// `Jit::tier_up`).
 const MAX_OSR_RECOMPILES: u32 = 4;
 
+/// Compilations redone for frame templates (design-jsir.md §14.32): at
+/// most this percentage of the JSIR compilations, past the first
+/// [`TEMPLATE_REDO_SLACK`].
+const TEMPLATE_REDO_SHARE: usize = 25;
+const TEMPLATE_REDO_SLACK: usize = 4;
+
 /// Code blocks of at least this many instructions get a baseline
 /// compilation without optimization passes (`OXJS_JIT_LARGE=<n>`, default
 /// [`LARGE_FUNCTION`]).
@@ -930,6 +943,9 @@ impl Jit {
                 inline_root: 0,
                 inline_spent: 0,
                 inline_throttled: 0,
+                template_polls: 0,
+                template_due: Vec::new(),
+                template_redone: 0,
                 inline_driven: 0,
                 inline_driven_refused: 0,
                 opt_pending: std::collections::HashMap::new(),
@@ -995,6 +1011,15 @@ impl Jit {
         (c, OPT_DEOPTS.with(std::cell::Cell::get))
     }
 
+    /// Tier-up attempts deferred for frame templates and compilations
+    /// redone for them so far (design-jsir.md §14.32).
+    pub fn template_stats(&self) -> (usize, usize) {
+        self.inner
+            .borrow()
+            .as_ref()
+            .map_or((0, 0), |i| (i.template_polls, i.template_redone))
+    }
+
     /// Calls the optimized compilations inlined so far.
     pub fn opt_inlined(&self) -> usize {
         self.inner.borrow().as_ref().map_or(0, |i| i.opt_inlined)
@@ -1021,6 +1046,8 @@ impl Jit {
     /// See `rt::h_tier_up`: whether the baseline code of `slot`'s function
     /// (the top frame's) continues in optimized code at `pc`.
     fn tier_up(&self, slot: &rt::OptSlot, vm: &Vm, pc: u32) -> bool {
+        // Redos for templates whose first code was still compiling.
+        self.template_retries(vm);
         match slot.state.get() {
             rt::OPT_INSTALLED => {
                 if slot.entry_at(pc).is_some() {
@@ -1097,6 +1124,60 @@ impl Jit {
         let go = slot.entry_at(pc).is_some();
         slot.counter.set(if go { 1 } else { i64::MAX / 2 });
         go
+    }
+
+    /// Notes that a call site a compilation of function `func` refused
+    /// for "no template" got its template (design-jsir.md §14.32).
+    pub(crate) fn template_due(&self, func: u32) {
+        if let Ok(mut g) = self.inner.try_borrow_mut()
+            && let Some(i) = g.as_mut()
+            && !i.template_due.contains(&func)
+        {
+            i.template_due.push(func);
+        }
+    }
+
+    /// Redoes the compilations [`Jit::template_due`] noted whose code is
+    /// installed (those still compiling wait for their code; the others
+    /// are dropped: a later compilation sees the templates anyway).
+    pub(crate) fn template_retries(&self, vm: &Vm) {
+        let Ok(mut g) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        let Some(i) = g.as_mut() else {
+            return;
+        };
+        if i.template_due.is_empty() {
+            return;
+        }
+        let due = std::mem::take(&mut i.template_due);
+        for f in due {
+            let Some(s) = i.slots.get(f as usize) else {
+                continue;
+            };
+            let slot = rt::slot_unbound(s);
+            match slot.state.get() {
+                rt::OPT_COMPILING => {
+                    i.template_due.push(f);
+                    continue;
+                }
+                rt::OPT_INSTALLED if slot.template_retry.get() == rt::TEMPLATE_ARMED => {}
+                _ => {
+                    slot.template_retry.set(rt::TEMPLATE_DONE);
+                    continue;
+                }
+            }
+            slot.template_retry.set(rt::TEMPLATE_DONE);
+            let Some(code) = slot.template_code.replace(std::rc::Weak::new()).upgrade() else {
+                continue;
+            };
+            i.template_redone += 1;
+            if stats_enabled() {
+                stats_line(&format!("oxjs-jit-stats: template redo {}", code.name));
+            }
+            // The installed code stays until the new code replaces it.
+            let _ = i.compile_opt(slot, &code, vm, slot.template_osr.get(), &self.deps);
+        }
     }
 
     /// The optimized entry of function `func` at `pc`, if it has one.
@@ -1496,6 +1577,62 @@ impl Inner {
                     .map(|(f, off)| (pc, (op, f, off)))
             })
             .collect();
+        // Frame templates on their way (design-jsir.md §14.32): wait for
+        // them a little, then compile and redo the compilation once they
+        // exist.
+        if inline
+            && inline_enabled()
+            && inline::stage_c()
+            && inline::template_wait()
+            && self.opt_threshold != Some(0)
+            && slot.template_retry.get() != rt::TEMPLATE_DONE
+        {
+            if self.pending > 0 {
+                // Baseline code that finished: its callers capture next.
+                self.poll();
+            }
+            let mut waiting = Vec::new();
+            self.waiting_templates(i, 1, &mut Vec::new(), &mut waiting);
+            let now = std::time::Instant::now();
+            let since = slot.template_since.get();
+            let window = std::time::Duration::from_millis(inline::template_wait_ms());
+            if !waiting.is_empty() && !window.is_zero() && since.is_none_or(|t| now - t < window) {
+                if since.is_none() {
+                    slot.template_since.set(Some(now));
+                }
+                slot.template_polls.set(slot.template_polls.get() + 1);
+                self.template_polls += 1;
+                slot.counter.set(OPT_POLL);
+                return Some(false);
+            }
+            if stats_enabled()
+                && let Some(t) = since
+                && slot.template_polls.get() > 0
+            {
+                stats_line(&format!(
+                    "oxjs-jit-stats: template wait {}: {} polls, {:.2} ms, {} sites still waiting",
+                    code.name,
+                    slot.template_polls.get(),
+                    (now - t).as_secs_f64() * 1e3,
+                    waiting.len()
+                ));
+            }
+            slot.template_polls.set(0);
+            // Still waiting: redo the compilation when one of them gets its
+            // template, once per function, within the share of redos.
+            if !waiting.is_empty()
+                && slot.template_retry.get() == rt::TEMPLATE_NONE
+                && (self.template_redone < TEMPLATE_REDO_SLACK
+                    || self.template_redone * 100 < TEMPLATE_REDO_SHARE * self.opt_compiles.max(1))
+            {
+                slot.template_retry.set(rt::TEMPLATE_ARMED);
+                slot.template_code.replace(Rc::downgrade(code_rc));
+                slot.template_osr.set(osr);
+                for w in waiting {
+                    rt::want_template(w, slot);
+                }
+            }
+        }
         let inlines = if inline && inline_enabled() {
             self.inline_candidates(i, code, vm, &failed)
         } else {
@@ -1907,6 +2044,45 @@ impl Inner {
         out
     }
 
+    /// Collects into `out` the call sites of function `func` that ran
+    /// without a frame template while their callee had no compiled code
+    /// (`rt::CallSite::waiting`, design-jsir.md §14.32), and those of the
+    /// callees its sites with templates would inline, to
+    /// `inline::max_depth`; `seen`: the functions looked at already.
+    /// Clears the marks: a site counts again only if it runs without a
+    /// template again.
+    fn waiting_templates(
+        &self,
+        func: usize,
+        depth: usize,
+        seen: &mut Vec<usize>,
+        out: &mut Vec<*const rt::CallSite>,
+    ) {
+        let Some(sites) = self.calls.get(func) else {
+            return;
+        };
+        if seen.contains(&func) {
+            return;
+        }
+        seen.push(func);
+        for s in sites.iter() {
+            if !s.is_ready() {
+                if s.waiting.replace(0) > 0 {
+                    out.push(std::ptr::from_ref(s));
+                }
+            } else if depth < inline::max_depth() {
+                if s.captures.get() == 1 {
+                    self.waiting_templates(s.func.get() as usize, depth + 1, seen, out);
+                } else {
+                    let funcs: Vec<u32> = s.targets.borrow().iter().map(|t| t.func).collect();
+                    for f in funcs {
+                        self.waiting_templates(f as usize, depth + 1, seen, out);
+                    }
+                }
+            }
+        }
+    }
+
     /// Registers the virtual-frames descriptors of the calls out of inlined
     /// tree `c` with lazy frames (design-jsir.md §14.25): `path` holds the
     /// frames of the inlined calls around it (outermost first), `argc` is
@@ -1974,6 +2150,10 @@ impl Inner {
         let site = site?;
         if !site.is_ready() {
             why.add("no template");
+            if site.waited.get() && stats_enabled() {
+                // It ran without one while its callee had no code yet.
+                why.add("no template: waited");
+            }
             return None;
         }
         if site.captures.get() != 1 {

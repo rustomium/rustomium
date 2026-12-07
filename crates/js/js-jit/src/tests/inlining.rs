@@ -630,3 +630,80 @@ fn store_misses_of_inlined_callees_run_with_lazy_frames() {
     assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
     assert!(r.contains("TypeError"), "{r}");
 }
+
+/// Runs `src` with baseline threshold `threshold` and optimizing
+/// threshold `opt` (even: compilations on the thread, so the order of
+/// events is fixed), frame templates waited for `wait` ms (design-jsir.md
+/// §14.32; `None`: `OXJS_IR_TEMPLATE_RETRY=0`); checks the result against
+/// the interpreter's and returns the calls inlined and the
+/// (deferred tier-ups, redone compilations).
+fn template_run(src: &str, threshold: u32, opt: u32, wait: Option<u64>) -> (usize, (usize, usize)) {
+    let expected = eval(&mut new_vm(), src);
+    stage_c_on();
+    crate::inline::TEMPLATE_OVERRIDE.with(|o| o.set(Some(wait.is_some())));
+    crate::inline::TEMPLATE_WAIT_OVERRIDE.with(|o| o.set(wait));
+    let (mut vm, jit) = opt_vm(threshold, opt);
+    let got = eval(&mut vm, src);
+    crate::inline::TEMPLATE_OVERRIDE.with(|o| o.set(None));
+    crate::inline::TEMPLATE_WAIT_OVERRIDE.with(|o| o.set(None));
+    assert_eq!(got, expected, "templates {wait:?}, script:\n{src}");
+    (jit.opt_inlined(), jit.template_stats())
+}
+
+/// `run` calls `f` every fourth call: `f` reaches the baseline threshold
+/// long after `run` reaches the optimizing one, so `run`'s first JSIR
+/// request finds its call site without a template ("no template").
+const TEMPLATE_LATE: &str = "function f(x) { return x * 2 + 1; } \
+    function run(x) { var s = x; if ((x & 3) == 0) s += f(x); return s; } \
+    var t = 0; for (var i = 0; i < 2000; i++) t += run(i); t";
+
+#[test]
+fn template_race_refuses_the_call_without_the_retry() {
+    // The old behaviour (`OXJS_IR_TEMPLATE_RETRY=0`): the compilation keeps
+    // its "no template" refusal.
+    let (inlined, (polls, redone)) = template_run(TEMPLATE_LATE, 5, 4, None);
+    assert_eq!((polls, redone), (0, 0));
+    if crate::inline::stage_c() && crate::ir::deopt_mode().is_none() {
+        assert_eq!(inlined, 0, "inlined without a template");
+    }
+}
+
+#[test]
+fn template_race_waits_for_the_template() {
+    // The request waits (the window is long) until `f` has baseline code
+    // and the site its template: no compilation is redone.
+    let (inlined, (polls, redone)) = template_run(TEMPLATE_LATE, 5, 4, Some(60_000));
+    assert!(polls > 0, "the request did not wait");
+    assert_eq!(redone, 0);
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "the call was not inlined"
+    );
+}
+
+#[test]
+fn template_race_redoes_the_compilation_once() {
+    // No waiting: the first compilation refuses `f` for "no template" and
+    // is redone when the site gets its template, which inlines `f`.
+    let (inlined, (polls, redone)) = template_run(TEMPLATE_LATE, 5, 4, Some(0));
+    assert_eq!(polls, 0);
+    if crate::inline::stage_c() {
+        assert_eq!(redone, 1, "not redone once");
+        assert!(inlined > 0, "the call was not inlined after the redo");
+    }
+}
+
+#[test]
+fn template_race_redo_is_bounded_per_function() {
+    // Two sites get their templates at different times (`g` is called half
+    // as often as `f`): the compilation is redone once, at the first, not
+    // again at the second.
+    let src = "function f(x) { return x * 2 + 1; } function g(x) { return x - 3; } \
+        function run(x) { var s = x; if ((x & 3) == 0) s += f(x); if ((x & 7) == 0) s += g(x); return s; } \
+        var t = 0; for (var i = 0; i < 2000; i++) t += run(i); t";
+    let (inlined, (_, redone)) = template_run(src, 5, 4, Some(0));
+    if crate::inline::stage_c() {
+        assert_eq!(redone, 1, "redone more than once");
+        assert!(inlined > 0, "nothing inlined after the redo");
+    }
+}
