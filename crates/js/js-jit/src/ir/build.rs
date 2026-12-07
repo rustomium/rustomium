@@ -543,7 +543,7 @@ fn rep_type(rep: Rep) -> Type {
         Rep::Int32 => Type::INT32,
         Rep::Float64 => Type::NUMBER,
         Rep::Bool => Type::BOOL,
-        Rep::Tagged => Type::ANY,
+        Rep::Tagged | Rep::Word => Type::ANY,
     }
 }
 
@@ -660,7 +660,7 @@ impl Builder<'_> {
             Rep::Int32 => self.c_i32(0),
             Rep::Float64 => self.c_f64(0.0),
             Rep::Bool => self.push(Op::ConstBool(false), Vec::new(), Rep::Bool, Type::BOOL),
-            Rep::Tagged => self.word(L::UNDEFINED),
+            Rep::Tagged | Rep::Word => self.word(L::UNDEFINED),
         }
     }
 
@@ -701,7 +701,7 @@ impl Builder<'_> {
     /// The tagged value of `v` (boxed if it is not tagged).
     fn boxed(&mut self, v: ValueId) -> ValueId {
         let (op, ty) = match self.rep(v) {
-            Rep::Tagged => return v,
+            Rep::Tagged | Rep::Word => return v,
             Rep::Int32 => (Op::BoxInt32, Type::INT32),
             Rep::Float64 => (Op::BoxFloat64, Type::NUMBER),
             Rep::Bool => (Op::BoxBool, Type::BOOL),
@@ -981,7 +981,7 @@ impl Builder<'_> {
                 Rep::Float64 => {
                     return self.push(Op::Float64Truth, vec![v], Rep::Bool, Type::BOOL);
                 }
-                Rep::Tagged => {}
+                Rep::Tagged | Rep::Word => {}
             }
         }
         match self.plan.acc_in[self.pc] {
@@ -1208,13 +1208,22 @@ impl Builder<'_> {
                     && self.plan.acc_in[pc].is_num()
                     && !self.unboxed(obj) =>
             {
-                self.flush(obj);
                 let st = self.deopt_state();
                 let key = self.acc_num();
                 let int = self.plan.typed_int[pc];
                 let rep = if int { Rep::Int32 } else { Rep::Float64 };
-                let op = Op::TypedLoad { reg: obj, int };
-                let v = self.push_state(op, vec![key.v], rep, st);
+                let v = if super::ranges() {
+                    // Stage (e): the view and the access as operations of
+                    // their own (the passes share, hoist and drop checks).
+                    let o = self.tagged_reg(obj);
+                    let (base, kind, len) = self.typed_view(o, st);
+                    let op = Op::TypedLoadAt { int, bounds: true };
+                    self.push_state(op, vec![base, kind, len, key.v, o], rep, st)
+                } else {
+                    self.flush(obj);
+                    let op = Op::TypedLoad { reg: obj, int };
+                    self.push_state(op, vec![key.v], rep, st)
+                };
                 self.set_acc(v);
             }
             Insn::SetKeyed { obj, key }
@@ -1224,13 +1233,20 @@ impl Builder<'_> {
                     && self.plan.reg_ty(key).is_num()
                     && !self.unboxed(obj) =>
             {
-                self.flush(obj);
                 let st = self.deopt_state();
                 let k = self.reg_num(key);
                 let x = self.acc_num();
                 let f = self.num_f64(x);
-                let op = Op::TypedStore { reg: obj };
-                self.push_state(op, vec![k.v, f], Rep::Tagged, st);
+                if super::ranges() {
+                    let o = self.tagged_reg(obj);
+                    let (base, kind, len) = self.typed_view(o, st);
+                    let op = Op::TypedStoreAt { bounds: true };
+                    self.push_state(op, vec![base, kind, len, k.v, o, f], Rep::Tagged, st);
+                } else {
+                    self.flush(obj);
+                    let op = Op::TypedStore { reg: obj };
+                    self.push_state(op, vec![k.v, f], Rep::Tagged, st);
+                }
             }
             // opt1's dense element load: a present element inline, the
             // bridge on a miss.
@@ -1450,6 +1466,15 @@ impl Builder<'_> {
     /// The prototype depth of named-load site `ic` if compiled code can read
     /// it in place: 0 for an own data property, 1-4 for a prototype data
     /// property (the site is checked again at run time).
+    /// The view of typed array word `o` (deopt state `st`): its data
+    /// address, element kind and length ([`Op::TypedView`]).
+    fn typed_view(&mut self, o: ValueId, st: super::graph::StateId) -> (ValueId, ValueId, ValueId) {
+        let base = self.push_state(Op::TypedView, vec![o], Rep::Word, st);
+        let kind = self.push(Op::TypedKind, vec![o, base], Rep::Int32, Type::INT32);
+        let len = self.push(Op::TypedLength, vec![o, base], Rep::Int32, Type::INT32);
+        (base, kind, len)
+    }
+
     fn site_depth(&self, ic: u32) -> Option<u8> {
         use oxide_js_vm::ic::{head_depth, kind};
         let head = self.src.ic_head(ic);

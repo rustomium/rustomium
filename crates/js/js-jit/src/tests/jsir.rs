@@ -597,3 +597,151 @@ fn named_loads_of_generic_code_do_not_deopt() {
         assert!(deopts <= 1, "{deopts} deopts: {r}");
     }
 }
+
+// ------------------------------------------------- stage (e): ranges, bounds
+
+/// Runs `src` warm (synchronously) with stage (e) on; returns the result
+/// (checked against the interpreter and the other modes by
+/// [`check_jsir`]), the deopts of the warm run and its stage (e) totals
+/// (views hoisted, checks hoisted, overflow checks and bounds checks
+/// removed).
+fn warm_deopts(src: &str) -> (String, u64, [usize; 4]) {
+    let (r, _) = check_jsir(src);
+    // A baseline threshold of at least 4: code compiled sooner is never
+    // watched, and without feedback element accesses are not typed.
+    let (mut vm, jit) = vm(10, 20);
+    let before = jit.opt_stats().1;
+    let t0 = crate::ir::passes::bounds::totals();
+    assert_eq!(eval(&mut vm, src), r, "warm:\n{src}");
+    let t1 = crate::ir::passes::bounds::totals();
+    let totals = std::array::from_fn(|i| t1[i] - t0[i]);
+    (r, jit.opt_stats().1 - before, totals)
+}
+
+/// Whether deopt counts mean anything (no forced exits, stage (e) on).
+fn counted() -> bool {
+    crate::ir::deopt_mode().is_none() && crate::ir::ranges() && crate::ir::passes::enabled("ranges")
+}
+
+#[test]
+fn typed_loops_with_hoisted_views_and_bounds() {
+    // Counting up and down, `<` / `<=` / `>` / `>=`, int32 and double
+    // induction variables, constant and invariant offsets, a second
+    // induction variable, stores, an empty loop and empty arrays: the
+    // views and bounds checks move to the preheaders and nothing deopts.
+    let (r, deopts, totals) = warm_deopts(
+        "function up(a, n, base) { var s = 0; for (var i = 0; i < n; i++) s += a[base + i]; return s; } \
+         function le(a, n) { var s = 0; for (var i = 1; i <= n; i++) s += a[i - 1] * a[i]; return s; } \
+         function down(a, n) { var s = 0; for (var j = n - 1; j >= 0; j--) s = s * 0.5 + a[j]; return s; } \
+         function gt(a, n) { var s = 0; for (var j = n; j > 0; j--) s += a[j - 1]; return s; } \
+         function two(a, b, n, off) { var k = off; for (var i = 0; i < n; i++) { b[k] = a[i] + 1; b[k + 1] = a[i] - 1; k += 2; } return b[off] + b[k - 1]; } \
+         function fl(a, n, w) { var s = 0; var x = w * 2; for (var j = 0; j < w; j++) { s += a[x]; x++; } return s; } \
+         var f64 = new Float64Array(64), i32 = new Int32Array(64), u8 = new Uint8Array(64), e = new Float64Array(0); \
+         for (var k = 0; k < 64; k++) { f64[k] = k * 0.25; i32[k] = k * 1000003; u8[k] = k * 7; } \
+         var out = []; \
+         for (var k = 0; k < 60; k++) { \
+           out[0] = up(f64, 20, k % 40); out[1] = up(i32, 32, 3); out[2] = le(u8, 63); out[3] = down(f64, 64); \
+           out[4] = gt(i32, 64); out[5] = two(f64, new Float64Array(70), 30, 5); out[6] = fl(f64, 0, 20); \
+           out[7] = up(e, 0, 0); out[8] = down(e, 0); out[9] = gt(u8, 0); out[10] = fl(u8, 0, 0); } \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+    if counted() {
+        assert_eq!(deopts, 0, "{r}");
+        // Every function's view and check leave its loop (`two`: both
+        // arrays, three accesses).
+        assert!(totals[0] >= 7 && totals[1] >= 8, "{totals:?}");
+    }
+}
+
+#[test]
+fn hoisted_bounds_check_fails_once_and_is_not_hoisted_again() {
+    // The loop leaves before it reads past the end, but its test allows
+    // more iterations than the array has elements: the hoisted check fails
+    // (where the access's own check never would), the function deopts
+    // once, and the next compilation keeps the check in the loop.
+    let (r, deopts, totals) = warm_deopts(
+        "function f(a, n, stop) { var s = 0; for (var i = 0; i < n; i++) { if (i >= stop) break; s += a[i]; } return s; } \
+         var ta = new Float64Array(16); for (var k = 0; k < 16; k++) ta[k] = k + 0.5; \
+         var r = 0; for (var k = 0; k < 1500; k++) r += f(ta, 16, 8); \
+         for (var k = 0; k < 1500; k++) r += f(ta, 100, 12); r",
+    );
+    if counted() {
+        assert_eq!(deopts, 1, "{r} {totals:?}");
+        // The first compilation hoisted the check, the second did not.
+        assert_eq!(totals[1], 1, "{totals:?}");
+    }
+}
+
+#[test]
+fn typed_accesses_out_of_bounds_and_odd_indexes() {
+    // Reads past either end, fractional and negative indexes, -0, NaN
+    // bounds, a bound that is not an int32, a double counter too large to
+    // count (another one goes on): the hoisted checks fail and the loops
+    // deopt (once each), with the interpreter's results.
+    let (_, _, totals) = warm_deopts(
+        "function past(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i + 1]; return s; } \
+         function neg(a, n) { var s = 0; for (var j = n; j >= -2; j--) s += a[j] | 0; return s; } \
+         function frac(a, n, b) { var s = 0; for (var i = 0; i < n; i++) s += a[i + b] === undefined ? 1 : 2; return s; } \
+         function z(a, n) { var s = 0; for (var i = -0; i < n; i++) s += a[i * 1]; return s; } \
+         function big(a, n) { var s = 0; for (var i = 0; i < n; i++) { if (i > 5) break; s += a[i]; } return s; } \
+         function huge(a, p0) { var s = 0, q = 0; for (var p = p0; p < p0 + 4; p++) { if (q > 30) break; s += a[q]; q++; } return s; } \
+         var ta = new Int16Array(8), fa = new Float64Array(8).fill(1); for (var k = 0; k < 8; k++) ta[k] = k * 300 - 1000; \
+         var out = []; \
+         for (var k = 0; k < 50; k++) { out[0] = past(ta, 7); out[1] = neg(ta, 7); out[2] = frac(ta, 7, 1); out[3] = z(ta, 8); out[4] = big(ta, 8); out[5] = huge(fa, k & 3); } \
+         out.push(past(ta, 8), neg(ta, 9), frac(ta, 7, 0.5), frac(ta, 7, -0), frac(ta, 7, NaN), big(ta, 1e10), big(ta, NaN), big(ta, Infinity), z(ta, 8.5), huge(fa, 2 ** 53), huge(fa, -(2 ** 53) - 2)); \
+         out.join()",
+    );
+    if counted() {
+        assert!(totals[0] > 0 && totals[1] > 0, "{totals:?}");
+    }
+}
+
+#[test]
+fn typed_views_after_detach_resize_and_kind_changes() {
+    // A loop that calls a function keeps its views in the loop (the call
+    // may detach the buffer: the reads after it see a detached array); a
+    // buffer detached or shrunk between calls fails the hoisted view; a
+    // length-tracking view never passes it; another element kind at the
+    // same access is read as that kind.
+    let (_, _, totals) = warm_deopts(
+        "function sum(a, n, g) { var s = 0; for (var i = 0; i < n; i++) { s += a[i] | 0; if (i == 3) g(a); } return s; } \
+         function plain(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i]; return s; } \
+         function fill(a, n, v) { for (var i = 0; i < n; i++) a[i] = v + i; return a[n - 1]; } \
+         var out = []; var nop = function () {}; var det = function (a) { a.buffer.transfer(); }; \
+         var b1 = new Float64Array(8); for (var k = 0; k < 40; k++) { out[0] = sum(b1, 8, nop); out[1] = plain(b1, 8); out[2] = fill(b1, 8, k); } \
+         out.push(sum(new Float64Array(8).fill(2), 8, det)); \
+         var b2 = new Float64Array(8).fill(3); b2.buffer.transfer(); out.push(plain(b2, 8), plain(b2, 0)); \
+         var rb = new ArrayBuffer(64, { maxByteLength: 128 }); var fixed = new Float64Array(rb, 0, 8); var track = new Float64Array(rb); \
+         fill(fixed, 8, 1); out.push(plain(fixed, 8), plain(track, 8)); rb.resize(32); out.push(plain(fixed, 8), plain(fixed, 4), plain(track, 4), fill(track, 4, 9)); \
+         rb.resize(128); out.push(plain(track, 16), fill(fixed, 8, 5)); \
+         var i8 = new Int8Array(8).fill(-3), u32 = new Uint32Array(8).fill(4000000000); out.push(plain(i8, 8), plain(u32, 8), fill(u32, 8, -1), fill(new Uint8ClampedArray(8), 8, 250)); \
+         var dv = new Float32Array(new Float64Array(8).fill(1.5).buffer, 8, 4); out.push(plain(dv, 4), fill(dv, 4, 0.1)); \
+         out.join()",
+    );
+    if counted() {
+        assert!(totals[0] > 0 && totals[1] > 0, "{totals:?}");
+    }
+}
+
+#[test]
+fn int32_overflow_checks_removed_only_when_proved() {
+    // Counters under int32 bounds lose their overflow checks; counters
+    // that can reach the limit, products that may be -0 or overflow, and
+    // `>>>` results keep theirs (or need none), with the interpreter's
+    // results at the limits.
+    check_jsir(
+        "function cnt(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i) | 0; return s; } \
+         function top(x) { var c = 0; for (var i = x; i <= 2147483647; i++) { c++; if (c > 20) break; } return c + ':' + i; } \
+         function bot(x) { var c = 0; for (var i = x; i >= -2147483648; i--) { c++; if (c > 20) break; } return c + ':' + i; } \
+         function mul(a, n) { var s = []; for (var i = -3; i < n; i++) s.push(1 / (i * a), (i & 7) * (i & 3), (i | 0) * 46341); return s.join(); } \
+         function sh(x, n) { var s = 0; for (var i = 0; i < n; i++) { var u = (x + i) >>> 1; var v = (x - i) >>> 0; s = (s + (u >> 3) + (v & 15)) | 0; } return s + ':' + ((x >>> 0) + 1); } \
+         function dec(n) { var s = 0; for (var j = n; j >= 0; j--) s = (s + j * 3) | 0; return s; } \
+         function rem(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + (i % 7) - 3) | 0; return s; } \
+         var out = []; \
+         for (var k = 0; k < 40; k++) { out[0] = cnt(100); out[1] = top(2147483640 - k); out[2] = bot(-2147483640 + k); out[3] = mul(0, 4); \
+           out[4] = sh(-5, 10); out[5] = dec(50); out[6] = rem(30); } \
+         out.push(top(2147483647), bot(-2147483648), mul(-1, 3), mul(46341, 2), sh(2147483647, 4), sh(-2147483648, 4), cnt(65536 * 2), dec(-1)); \
+         out.join('|')",
+    );
+}

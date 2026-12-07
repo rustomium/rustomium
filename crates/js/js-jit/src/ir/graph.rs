@@ -131,6 +131,12 @@ pub(crate) enum Op {
     CheckedInt32Step(i32),
     /// `-x`; a deopt for 0 and the minimum.
     CheckedInt32Neg,
+    /// [`Op::CheckedInt32Arith`] (`Add`, `Sub`, `Mul`) whose operands' ranges
+    /// exclude overflow and a -0 result (design-jsir.md §5.5,
+    /// [`super::passes::ranges`]): the wrapping machine operation.
+    Int32Arith(Arith),
+    /// [`Op::CheckedInt32Step`] whose operand's range excludes overflow.
+    Int32Step(i32),
     Float64Arith(Arith),
     Float64Neg,
     Int32Compare(Cmp),
@@ -233,6 +239,63 @@ pub(crate) enum Op {
     /// index (`Int32` or `Float64`) and the value (`Float64`). No result.
     TypedStore {
         reg: u32,
+    },
+    /// The address of element 0 of the typed array operand (a word), or a
+    /// deopt: not a live typed array, a length-tracking view, a detached
+    /// buffer, a view not within its buffer, more than `i32::MAX` elements
+    /// (design-jsir.md §5.5, §14.29). Only JavaScript can detach, resize
+    /// or transfer a buffer (a collection moves no bytes), so the address,
+    /// [`Op::TypedLength`] and [`Op::TypedKind`] stay valid up to the next
+    /// operation that may run JavaScript ([`super::effects::may_run_js`]);
+    /// the passes keep them only that long ([`super::passes::bounds`]).
+    TypedView,
+    /// The element count of a typed array (an int32 in `[0, i32::MAX]`).
+    /// Operands: the array word and its [`Op::TypedView`] (which passed).
+    TypedLength,
+    /// The element kind of a typed array (an index of
+    /// `codegen::elements::KINDS`). Operands as [`Op::TypedLength`].
+    TypedKind,
+    /// An element of a typed array through its view: an int32 (`int`: int32
+    /// element kinds only, others deopt) or a double. Operands: the view's
+    /// address, kind and length, the index (`Int32` or `Float64`), the
+    /// array word (which keeps the buffer alive across safepoints).
+    /// `bounds`: the index is checked (an integral value in
+    /// `[0, length)`, else a deopt); without, a pass proved it
+    /// ([`super::passes::ranges`], [`super::passes::bounds`]).
+    TypedLoadAt {
+        int: bool,
+        bounds: bool,
+    },
+    /// Stores a Number into an element of a typed array through its view,
+    /// converted as the element kind says. Operands as
+    /// [`Op::TypedLoadAt`], then the value (`Float64`). No result.
+    TypedStoreAt {
+        bounds: bool,
+    },
+    /// Deopts unless the index operand (`Int32` or `Float64`) is an
+    /// integral value in `[0, length)`, the length operand an `Int32`
+    /// (design-jsir.md §3.7.3's `CheckBounds`): a typed element access's
+    /// bounds check moved to a loop's preheader (the index is loop
+    /// invariant). No result.
+    CheckBounds,
+    /// The bounds check of a typed element access in a loop, moved to the
+    /// loop's preheader ([`super::passes::bounds`], design-jsir.md §5.6):
+    /// the access's index is `q + inv + k` for an induction variable `q`
+    /// that starts at `q0` and changes by `step` per iteration and a loop
+    /// invariant `inv`, and the loop runs while its induction variable `p`
+    /// (start `p0`, `+1` per iteration, `-1` with `dec`) satisfies
+    /// `p cmp bound`. Operands: `p0`, `bound`, `q0` (each `Int32` or
+    /// `Float64`), the length (`Int32`), `inv` (`Int32` or `Float64`).
+    /// Deopts unless `p0` is integral and either no iteration runs or
+    /// `p0`, `q0` and `inv` are integral and below 2^31 in magnitude (a
+    /// double `p` of 2^53 stops counting while `q` goes on) and every
+    /// index of the iterations that run (`t` = 0, 1, ... while the test
+    /// holds) is in `[0, length)`. No result.
+    CheckIvBounds {
+        cmp: Cmp,
+        dec: bool,
+        step: i32,
+        k: i32,
     },
     /// Stores the Number operand (`Int32` or `Float64`) into the own data
     /// property inline-cache site `ic` holds for the object in register
@@ -452,6 +515,9 @@ impl Op {
                 | Op::StoreFieldNum { .. }
                 | Op::StoreField { .. }
                 | Op::EnvStore { .. }
+                | Op::TypedStoreAt { .. }
+                | Op::CheckBounds
+                | Op::CheckIvBounds { .. }
         )
     }
 
@@ -481,6 +547,11 @@ impl Op {
                 | Op::TypedLoad { .. }
                 | Op::TypedStore { .. }
                 | Op::LoadGlobalSite { .. }
+                | Op::TypedView
+                | Op::TypedLoadAt { .. }
+                | Op::TypedStoreAt { .. }
+                | Op::CheckBounds
+                | Op::CheckIvBounds { .. }
         )
     }
 
@@ -505,10 +576,12 @@ impl Op {
             | Op::Int32ToFloat64
             | Op::Uint32ToFloat64
             | Op::CheckedInt32Arith(_)
+            | Op::Int32Arith(_)
             | Op::CheckedInt32Rem
             | Op::Int32Bits(_)
             | Op::Int32Not
             | Op::CheckedInt32Step(_)
+            | Op::Int32Step(_)
             | Op::CheckedInt32Neg
             | Op::Int32Compare(_)
             | Op::Int32Truth => Rep::Int32,
@@ -551,7 +624,8 @@ impl Op {
             | Op::NamedSetV { .. }
             | Op::NewThis
             | Op::IsObject
-            | Op::NoFields => Rep::Tagged,
+            | Op::NoFields
+            | Op::TypedView => Rep::Tagged,
             _ => return None,
         })
     }
@@ -576,7 +650,14 @@ impl Op {
             | Op::PoolWord(_)
             | Op::LoadGlobalSite { .. } => 0,
             Op::MathCall { .. } | Op::MathCallV { .. } | Op::CallLazy { .. } => return None,
+            Op::TypedLoadAt { .. } => 5,
+            Op::TypedStoreAt { .. } => 6,
+            Op::CheckIvBounds { .. } => 5,
             Op::CheckedInt32Arith(_)
+            | Op::Int32Arith(_)
+            | Op::TypedLength
+            | Op::TypedKind
+            | Op::CheckBounds
             | Op::CheckedInt32Rem
             | Op::Int32Bits(_)
             | Op::Float64Arith(_)

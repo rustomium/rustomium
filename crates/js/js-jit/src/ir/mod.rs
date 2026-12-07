@@ -24,8 +24,9 @@
 //!   `OXJS_IR_INLINE_MAX`, `OXJS_IR_INLINE_GENERIC`, `OXJS_IR_INLINE_COLD`,
 //!   `OXJS_IR_INLINE_DEOPTS`, `OXJS_IR_INLINE_OPS`), `OXJS_IR_MAX_INSTS`
 //!   ([`max_ir_insts`]);
-//! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`: see
-//!   [`tagged_phis`], [`phi_reps`], [`home_elision`];
+//! * `OXJS_IR_TAGGED_PHIS=0`, `OXJS_IR_PHI_REPS=0`, `OXJS_IR_HOMES=0`,
+//!   `OXJS_IR_RANGES=0`: see [`tagged_phis`], [`phi_reps`],
+//!   [`home_elision`], [`ranges`];
 //! * test modes: `OXJS_IR_ROOT_CHECK=1` ([`root_check`]),
 //!   `OXJS_IR_DEOPT=all|after-calls` with `OXJS_IR_DEOPT_AT=<n>`
 //!   ([`deopt_mode`]).
@@ -52,14 +53,23 @@ use crate::rt::Helpers;
 
 /// The phases of a JSIR compilation timed for `OXJS_JIT_STATS`
 /// (design-jsir.md §8.2's per-pass fields).
-pub(crate) const PHASES: [&str; 9] = [
-    "build", "reps", "phis", "licm", "facts", "roots", "verify", "lower", "clif-verify",
+pub(crate) const PHASES: [&str; 10] = [
+    "build",
+    "reps",
+    "phis",
+    "licm",
+    "facts",
+    "roots",
+    "verify",
+    "lower",
+    "clif-verify",
+    "ranges",
 ];
 
 /// Nanoseconds spent in each of [`PHASES`] by this process's JSIR
 /// compilations (all threads), counted while `OXJS_JIT_STATS` is on.
-pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 9] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+pub(crate) static PHASE_NS: [std::sync::atomic::AtomicU64; 10] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 
 /// Runs `f` as phase `i` of [`PHASES`] (timed with `OXJS_JIT_STATS`).
 pub(crate) fn timed<T>(i: usize, f: impl FnOnce() -> T) -> T {
@@ -225,6 +235,16 @@ pub(crate) fn tagged_phis() -> bool {
 pub(crate) fn home_elision() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| tagged_phis() && env_flag("OXJS_IR_HOMES").unwrap_or(true))
+}
+
+/// Stage (e) (design-jsir.md §5.5, §5.6, §14.29): typed-array views,
+/// range analysis, overflow-check removal and bounds-check elimination and
+/// hoisting ([`passes::ranges`], [`passes::bounds`]). `OXJS_IR_RANGES=0`
+/// turns all of it off: the builder emits the typed-array operations of
+/// stage (d) and the passes do not run.
+pub(crate) fn ranges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_IR_RANGES").unwrap_or(true))
 }
 
 /// Whether phi representations are selected per value (`reps`;

@@ -120,6 +120,10 @@ pub(crate) enum Rep {
     Float64,
     /// 0 / 1 (`i8`).
     Bool,
+    /// A raw machine word that is not a JavaScript value (`i64`): a typed
+    /// array's data address ([`super::graph::Op::TypedView`]). Never boxed,
+    /// never in a frame state or a block parameter, not a GC root.
+    Word,
 }
 
 impl Rep {
@@ -130,6 +134,7 @@ impl Rep {
             Rep::Int32 => types::I32,
             Rep::Float64 => types::F64,
             Rep::Bool => types::I8,
+            Rep::Word => types::I64,
         }
     }
 
@@ -140,6 +145,7 @@ impl Rep {
             Rep::Int32 => "i",
             Rep::Float64 => "f",
             Rep::Bool => "b",
+            Rep::Word => "w",
         }
     }
 }

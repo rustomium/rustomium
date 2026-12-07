@@ -169,6 +169,20 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             writes: loc::HEAP,
             flags: flag::DEOPT,
         },
+        Op::TypedStoreAt { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::DEOPT,
+        },
+        Op::TypedView | Op::TypedLoadAt { .. } => Effects {
+            reads: loc::HEAP,
+            flags: flag::DEOPT,
+            ..Effects::PURE
+        },
+        Op::TypedLength | Op::TypedKind => Effects {
+            reads: loc::HEAP,
+            ..Effects::PURE
+        },
         Op::MathCall { .. }
         | Op::MathCallV { .. }
         | Op::TypedLoad { .. }
@@ -186,6 +200,15 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
         _ if op.deopts() => deopt,
         _ => Effects::PURE,
     }
+}
+
+/// Whether `op` may run JavaScript (design-jsir.md §3.2's `RUNS_JS`): a
+/// bridge (light ones included, to be safe), a call or anything else the
+/// summary marks so. Only JavaScript can detach, resize or transfer an
+/// `ArrayBuffer`, so a typed array's view ([`Op::TypedView`]) stays valid
+/// between two such operations.
+pub(crate) fn may_run_js(op: Op) -> bool {
+    matches!(op, Op::Insn(_)) || of(op, None).flags & flag::RUNS_JS != 0
 }
 
 /// The flags of `e` as text (`OXJS_IR_DUMP`).

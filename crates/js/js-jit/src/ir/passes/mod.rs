@@ -10,20 +10,26 @@
 //! 4. LICM and facts again (at most three rounds) while LICM hoists
 //!    something (the checks, fields and Number checks of a hoisted load's
 //!    value);
-//! 5. [`roots`] (by `ir::translate`, after these): extra root slots for
+//! 5. stage (e), with `ir::ranges` ([`bounds`], [`ranges`]): typed-array
+//!    views hoisted out of loops that run no JavaScript and shared, range
+//!    analysis with overflow-check and bounds-check removal, bounds checks
+//!    hoisted to preheaders (§5.5, §5.6);
+//! 6. [`roots`] (by `ir::translate`, after these): extra root slots for
 //!    values live across safepoints in no slot (§6.2).
 //!
 //! `OXJS_JIT_STATS` adds each pass's time to the process totals printed
 //! with the JSIR summary (`ir::PHASES`).
 //!
 //! `OXJS_IR_PASSES=<list>` runs only the named passes (`phis`, `licm`,
-//! `facts`; `none`: none of them).
+//! `facts`, `ranges`; `none`: none of them).
 
 use super::graph::Graph;
 
+pub(crate) mod bounds;
 pub(crate) mod facts;
 pub(crate) mod licm;
 pub(crate) mod phis;
+pub(crate) mod ranges;
 pub(crate) mod roots;
 
 /// Whether pass `name` runs (`OXJS_IR_PASSES`, default: all).
@@ -69,6 +75,13 @@ pub(crate) fn run(g: &mut Graph) -> String {
         if hoisted == 0 || round == 2 {
             break;
         }
+    }
+    if super::ranges() && enabled("ranges") {
+        let (b, r) = timed(9, || bounds::run(g));
+        out.push_str(&format!(
+            "ranges: {} views hoisted, {} shared, {} overflow checks and {} bounds checks removed, {} bounds checks hoisted ({} passes); ",
+            b.views_hoisted, b.views_shared, r.overflow, r.bounds, b.checks_hoisted, r.passes
+        ));
     }
     out
 }

@@ -1517,6 +1517,43 @@ impl Gen {
             }
         }
     }
+    /// A loop over typed arrays for stage (e) (design-jsir.md §14.29):
+    /// counting up or down from random starts to random bounds (some past
+    /// the arrays' ends, some NaN or fractional), with offsets, a second
+    /// induction variable, int32 counters near the limits and early exits.
+    fn typed_loop(&mut self) -> String {
+        let start = self.pick(&["0", "1", "-1", "a|0", "c", "7", "2147483640", "-2147483647"]);
+        let bound = self.pick(&[
+            "8",
+            "7",
+            "n",
+            "b",
+            "c|0",
+            "9",
+            "NaN",
+            "2147483647",
+            "-2147483648",
+            "0",
+        ]);
+        let k = self.pick(&["0", "1", "-1", "2", "c", "0.5"]);
+        let (cmp, step) = if self.next().is_multiple_of(2) {
+            (self.pick(&["<", "<="]), "j++")
+        } else {
+            (self.pick(&[">", ">="]), "j--")
+        };
+        let e = self.expr(1);
+        let body = match self.next() % 5 {
+            0 => format!("s = s + ta2[j + {k}];"),
+            1 => format!("ta2[j + {k}] = {e}; s = s + (j & 3);"),
+            2 => "s = (s + i8[q] + j) | 0; q = q + 1;".to_string(),
+            3 => format!("s = s + ta2[j] * (j * 3 | 0); if (j == {k}) break;"),
+            _ => format!("i8[(j + {k}) & 7] = j; s = (s + (j >>> 1) + (j >> 2)) | 0;"),
+        };
+        format!(
+            "var q = 0; var lim = 0; for (var j = {start}; j {cmp} {bound}; {step}) {{ if (++lim > 12) break; {body} }} "
+        )
+    }
+
     fn program(&mut self) -> String {
         let mut body = String::new();
         for _ in 0..(2 + self.next() % 4) {
@@ -1560,6 +1597,45 @@ fn opt_differential_fuzz() {
         let p = g.program();
         check(&p);
     }
+}
+
+/// The fuzzer of [`opt_differential_fuzz`] with loops over typed arrays
+/// (stage (e): ranges, overflow checks, views and bounds checks in loops).
+#[test]
+fn opt_differential_fuzz_loops() {
+    let seed = std::env::var("OPT_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x10_0b5u64);
+    let count = std::env::var("OPT_FUZZ_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let mut g = Gen(seed);
+    for _ in 0..count {
+        let mut body = String::new();
+        for _ in 0..(1 + g.next() % 3) {
+            body.push_str(&g.typed_loop());
+        }
+        let p = format!(
+            "function f(n, a, b) {{ var c = 3, s = 0; var ta2 = new Float64Array(8); var i8 = new Int8Array(8); \
+             for (var i = 0; i < 8; i++) {{ ta2[i] = i * 1.5 - 2; i8[i] = i * 37; }} \
+             for (var i = 0; i < n; i++) {{ {body} if (!(s === s)) s = 0; }} \
+             return [s, ta2.join(), i8.join()].map(v => Object.is(v, -0) ? '-0' : String(v)).join(' '); }} \
+             var out = []; for (var k = 0; k < 30; k++) out.push(f((k % 6) * 7, k % 6, 8.5 - k % 6)); out.join(';')"
+        );
+        check(&p);
+    }
+    // The warm runs typed the accesses and hoisted checks (feedback needs
+    // the baseline threshold of 8).
+    let t = crate::ir::passes::bounds::totals();
+    if crate::ir::deopt_mode().is_none()
+        && crate::ir::ranges()
+        && crate::ir::passes::enabled("ranges")
+    {
+        assert!(t[0] > 0 && t[1] > 0, "{t:?}");
+    }
+    eprintln!("stage (e) totals: {t:?}");
 }
 
 #[test]

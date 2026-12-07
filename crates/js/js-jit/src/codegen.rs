@@ -1232,7 +1232,7 @@ impl Tx<'_, '_> {
     }
 
     /// Whether word `w` has tag `tag` (one of the `raw_layout::TAG_*`).
-    fn w_has_tag(&mut self, w: V, tag: u64) -> V {
+    pub(crate) fn w_has_tag(&mut self, w: V, tag: u64) -> V {
         let t = self.tag_of(w);
         self.b.ins().icmp_imm_s(IntCC::Equal, t, tag as i64)
     }

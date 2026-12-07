@@ -150,7 +150,71 @@ fn boxing(rep: Rep) -> Option<Boxing> {
         Rep::Int32 => Some(Boxing::Int32),
         Rep::Float64 => Some(Boxing::Float64),
         Rep::Bool => Some(Boxing::Bool),
-        Rep::Tagged => None,
+        Rep::Tagged | Rep::Word => None,
+    }
+}
+
+/// The load of a typed-array element of type `ty` (`signed`) at `addr`:
+/// an `i32` (`int`) or an `f64` (NaNs canonicalized).
+fn element_load(
+    tx: &mut Tx<'_, '_>,
+    ty: cranelift_codegen::ir::Type,
+    signed: bool,
+    int: bool,
+    addr: V,
+) -> V {
+    if ty == types::F64 {
+        // A NaN's payload could look like a tagged word.
+        let x = tx.b.ins().load(types::F64, raw(), addr, 0);
+        tx.canonical_nan(x)
+    } else if ty == types::F32 {
+        let x = tx.b.ins().load(types::F32, raw(), addr, 0);
+        let x = tx.b.ins().fpromote(types::F64, x);
+        tx.canonical_nan(x)
+    } else {
+        let x = match (ty.bits(), signed) {
+            (8, true) => tx.b.ins().sload8(types::I32, raw(), addr, 0),
+            (8, false) => tx.b.ins().uload8(types::I32, raw(), addr, 0),
+            (16, true) => tx.b.ins().sload16(types::I32, raw(), addr, 0),
+            (16, false) => tx.b.ins().uload16(types::I32, raw(), addr, 0),
+            _ => tx.b.ins().load(types::I32, raw(), addr, 0),
+        };
+        match (int, signed) {
+            (true, _) => x,
+            (false, true) => tx.b.ins().fcvt_from_sint(types::F64, x),
+            (false, false) => tx.b.ins().fcvt_from_uint(types::F64, x),
+        }
+    }
+}
+
+/// The store of Number `f` (an `f64`) into a typed-array element of kind
+/// `n` (of type `ty`) at `addr`, converted as the kind says.
+fn element_store(tx: &mut Tx<'_, '_>, n: usize, ty: cranelift_codegen::ir::Type, f: V, addr: V) {
+    if ty == types::F64 {
+        tx.b.ins().store(raw(), f, addr, 0);
+    } else if ty == types::F32 {
+        let y = tx.b.ins().fdemote(types::F32, f);
+        tx.b.ins().store(raw(), y, addr, 0);
+    } else if n == UINT8_CLAMPED {
+        let i = tx.b.ins();
+        let zero = i.f64const(0.0);
+        let pos = tx.b.ins().fcmp(FloatCC::GreaterThan, f, zero);
+        let max = tx.b.ins().f64const(255.0);
+        let c = tx.b.ins().fmin(f, max);
+        let c = tx.b.ins().nearest(c);
+        let c = tx.b.ins().select(pos, c, zero);
+        let y = tx.b.ins().fcvt_to_uint_sat(types::I32, c);
+        let y = tx.b.ins().ireduce(types::I8, y);
+        tx.b.ins().store(raw(), y, addr, 0);
+    } else {
+        // ToInt32 modulo 2^n.
+        let y = tx.float_to_int32(f);
+        let y = if ty == types::I32 {
+            y
+        } else {
+            tx.b.ins().ireduce(ty, y)
+        };
+        tx.b.ins().store(raw(), y, addr, 0);
     }
 }
 
@@ -415,6 +479,56 @@ impl Lower<'_, '_, '_> {
                 let (n, ok) = self.tx.int_arith(op, x, y);
                 self.tx.guard(ok, fail);
                 Some(n)
+            }
+            Op::Int32Arith(k) => {
+                let (x, y) = (a(self, 0), a(self, 1));
+                let i = self.tx.b.ins();
+                Some(match k {
+                    Arith::Add => i.iadd(x, y),
+                    Arith::Sub => i.isub(x, y),
+                    _ => i.imul(x, y),
+                })
+            }
+            Op::Int32Step(delta) => {
+                let x = a(self, 0);
+                Some(self.tx.b.ins().iadd_imm_s(x, i64::from(delta)))
+            }
+            Op::TypedView => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let w = a(self, 0);
+                Some(self.typed_view(w, fail))
+            }
+            Op::TypedLength | Op::TypedKind => {
+                let o = self.tx.obj_layout().expect("typed arrays need the layout");
+                let icl = o.ic.expect("typed arrays need the inline-cache layout");
+                let w = a(self, 0);
+                let ob = self.tx.word_known_object(&o, w);
+                Some(self.tx.typed_meta(&o, &icl, ob, d.op == Op::TypedKind))
+            }
+            Op::TypedLoadAt { int, bounds } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (base, tk, len) = (a(self, 0), a(self, 1), a(self, 2));
+                let i = self.view_index(d.args[3], len, bounds, fail);
+                Some(self.typed_load_at(int, base, tk, i, fail))
+            }
+            Op::TypedStoreAt { bounds } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (base, tk, len) = (a(self, 0), a(self, 1), a(self, 2));
+                let i = self.view_index(d.args[3], len, bounds, fail);
+                let f = a(self, 5);
+                self.typed_store_at(base, tk, i, f, fail);
+                None
+            }
+            Op::CheckBounds => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let len = a(self, 1);
+                self.view_index(d.args[0], len, true, fail);
+                None
+            }
+            Op::CheckIvBounds { cmp, dec, step, k } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                self.check_iv_bounds(&d.args, cmp, dec, step, k, fail);
+                None
             }
             Op::CheckedInt32Rem => {
                 let (x, y) = (a(self, 0), a(self, 1));
@@ -1097,6 +1211,222 @@ impl Lower<'_, '_, '_> {
         self.tx.typed_element(&o, &icl, ob, i, fail)
     }
 
+    /// `Op::TypedView` of word `w`: the address of element 0, or a jump
+    /// to `fail`.
+    fn typed_view(&mut self, w: V, fail: Block) -> V {
+        let o = self.tx.obj_layout().expect("typed arrays need the layout");
+        let icl = o.ic.expect("typed arrays need the inline-cache layout");
+        let is_obj = self.tx.w_has_tag(w, L::TAG_OBJECT);
+        self.tx.guard(is_obj, fail);
+        let (index, generation) = self.tx.word_handle(w);
+        let ob = self.tx.cell_at(
+            &o,
+            index,
+            generation,
+            oxide_js_vm::jit::CELL_OBJECT,
+            o.l.object,
+            fail,
+            None,
+        );
+        let k = self
+            .tx
+            .b
+            .ins()
+            .uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let ta = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
+        self.tx.guard(ta, fail);
+        self.tx.typed_view(&o, &icl, ob, fail)
+    }
+
+    /// The element index `idx` (an `Int32` or `Float64` value) of a view
+    /// of `len` (an `i32`) elements as an `i64`; with `bounds`, a jump to
+    /// `fail` unless it is an integral value in `[0, len)` (without, a pass
+    /// proved that).
+    fn view_index(&mut self, idx: ValueId, len: V, bounds: bool, fail: Block) -> V {
+        let v = self.val(idx);
+        let int = self.g.inst(idx).rep == Rep::Int32;
+        let b = &mut self.tx;
+        let i = if int {
+            // Unsigned: a negative index is above any length.
+            b.b.ins().uextend(types::I64, v)
+        } else {
+            let i = b.b.ins().fcvt_to_sint_sat(types::I64, v);
+            if bounds {
+                let back = b.b.ins().fcvt_from_sint(types::F64, i);
+                let exact = b.b.ins().fcmp(FloatCC::Equal, back, v);
+                b.guard(exact, fail);
+            }
+            i
+        };
+        if bounds {
+            let l = b.b.ins().uextend(types::I64, len);
+            let inb = b.b.ins().icmp(IntCC::UnsignedLessThan, i, l);
+            b.guard(inb, fail);
+        }
+        i
+    }
+
+    /// The load of element `i` (an `i64` in bounds) of the view at `base`
+    /// with kind `tk`: an `i32` (`int`: the int32 element kinds; others
+    /// jump to `fail`) or an `f64` (NaNs canonicalized).
+    fn typed_load_at(&mut self, int: bool, base: V, tk: V, i: V, fail: Block) -> V {
+        let tx = &mut self.tx;
+        let done = tx.b.create_block();
+        let r =
+            tx.b.append_block_param(done, if int { types::I32 } else { types::F64 });
+        let blocks: Vec<Block> = KINDS.iter().map(|_| tx.b.create_block()).collect();
+        tx.kind_switch(tk, &blocks, fail);
+        for (n, kind) in KINDS.iter().enumerate() {
+            tx.b.switch_to_block(blocks[n]);
+            let Some((ty, signed)) = *kind else {
+                tx.b.ins().jump(fail, &[]);
+                continue;
+            };
+            if int && (ty.is_float() || (ty.bits() == 32 && !signed)) {
+                tx.b.ins().jump(fail, &[]);
+                continue;
+            }
+            let at =
+                tx.b.ins()
+                    .ishl_imm_s(i, i64::from(ty.bytes().trailing_zeros()));
+            let addr = tx.b.ins().iadd(base, at);
+            let x = element_load(tx, ty, signed, int, addr);
+            tx.b.ins().jump(done, &[BlockArg::Value(x)]);
+        }
+        tx.b.switch_to_block(done);
+        r
+    }
+
+    /// The store of Number `f` (an `f64`) into element `i` (an `i64` in
+    /// bounds) of the view at `base` with kind `tk`.
+    fn typed_store_at(&mut self, base: V, tk: V, i: V, f: V, fail: Block) {
+        let blocks: Vec<Block> = KINDS.iter().map(|_| self.tx.b.create_block()).collect();
+        self.tx.kind_switch(tk, &blocks, fail);
+        let cont = self.tx.b.create_block();
+        for (n, kind) in KINDS.iter().enumerate() {
+            self.tx.b.switch_to_block(blocks[n]);
+            let Some((ty, _)) = *kind else {
+                self.tx.b.ins().jump(fail, &[]);
+                continue;
+            };
+            let at = self
+                .tx
+                .b
+                .ins()
+                .ishl_imm_s(i, i64::from(ty.bytes().trailing_zeros()));
+            let addr = self.tx.b.ins().iadd(base, at);
+            element_store(&mut self.tx, n, ty, f, addr);
+            self.tx.b.ins().jump(cont, &[]);
+        }
+        self.tx.b.switch_to_block(cont);
+    }
+
+    /// `Op::CheckIvBounds` (operands `p0`, `bound`, `q0`, the length,
+    /// `inv`), in `f64` arithmetic (exact for the integers that pass):
+    /// jumps to `fail` unless `p0` is integral and either the loop runs no
+    /// iteration or `q0` and `inv` are small integers and every index
+    /// `q0 + inv + step * t + k` of the iterations `t` in `0..=tmax` it may
+    /// run is in `[0, length)`.
+    #[allow(clippy::too_many_arguments)]
+    fn check_iv_bounds(
+        &mut self,
+        args: &[ValueId],
+        cmp: Cmp,
+        dec: bool,
+        step: i32,
+        k: i32,
+        fail: Block,
+    ) {
+        let f = |lo: &mut Self, v: ValueId| -> (V, bool) {
+            let x = lo.val(v);
+            if lo.g.inst(v).rep == Rep::Int32 {
+                (lo.tx.b.ins().fcvt_from_sint(types::F64, x), true)
+            } else {
+                (x, false)
+            }
+        };
+        let (p0, p_int) = f(self, args[0]);
+        let (bound, _) = f(self, args[1]);
+        let (q0, q_int) = f(self, args[2]);
+        let (len, _) = f(self, args[3]);
+        let (inv, inv_int) = f(self, args[4]);
+        macro_rules! ins {
+            () => {
+                self.tx.b.ins()
+            };
+        }
+        // Integral `p0` and `q0` (false for NaN and the infinities' checks
+        // below fail anyway).
+        let integral = |lo: &mut Self, x: V| {
+            let t = lo.tx.b.ins().trunc(x);
+            lo.tx.b.ins().fcmp(FloatCC::Equal, t, x)
+        };
+        let mut ok = ins!().iconst(types::I8, 1);
+        if !p_int {
+            let c = integral(self, p0);
+            ok = ins!().band(ok, c);
+        }
+        // Integral and small `q0` and `inv`, and a small `p0`: the loop's
+        // double additions of them are exact (a double `p` of 2^53 would
+        // stop counting while another induction variable goes on).
+        let lim = ins!().f64const(2_147_483_648.0);
+        let mut small = ins!().iconst(types::I8, 1);
+        for (x, int) in [(q0, q_int), (inv, inv_int), (p0, p_int)] {
+            if int {
+                continue;
+            }
+            let c = integral(self, x);
+            let a = ins!().fabs(x);
+            let s = ins!().fcmp(FloatCC::LessThan, a, lim);
+            let c = ins!().band(c, s);
+            small = ins!().band(small, c);
+        }
+        // The last iteration `tmax` (for an integral `p0`).
+        let one = ins!().f64const(1.0);
+        let tmax = match (dec, cmp) {
+            (false, Cmp::Lt) => {
+                let c = ins!().ceil(bound);
+                let c = ins!().fsub(c, one);
+                ins!().fsub(c, p0)
+            }
+            (false, _) => {
+                let c = ins!().floor(bound);
+                ins!().fsub(c, p0)
+            }
+            (true, Cmp::Gt) => {
+                let c = ins!().floor(bound);
+                let c = ins!().fsub(p0, c);
+                ins!().fsub(c, one)
+            }
+            (true, _) => {
+                let c = ins!().ceil(bound);
+                ins!().fsub(p0, c)
+            }
+        };
+        let zero = ins!().f64const(0.0);
+        // No iteration: `tmax < 0`, or NaN (a NaN bound fails every test).
+        let runs = ins!().fcmp(FloatCC::GreaterThanOrEqual, tmax, zero);
+        let kf = ins!().f64const(f64::from(k));
+        let sf = ins!().f64const(f64::from(step));
+        let qa = ins!().fadd(q0, inv);
+        let qa = ins!().fadd(qa, kf);
+        let span = ins!().fmul(sf, tmax);
+        let qb = ins!().fadd(qa, span);
+        let (lo_q, hi_q) = if step > 0 { (qa, qb) } else { (qb, qa) };
+        let above = ins!().fcmp(FloatCC::GreaterThanOrEqual, lo_q, zero);
+        let below = ins!().fcmp(FloatCC::LessThan, hi_q, len);
+        let inb = ins!().band(above, below);
+        let skip = ins!().bxor_imm_s(runs, 1);
+        let inb = ins!().band(inb, small);
+        let body_ok = ins!().bor(skip, inb);
+        let ok = ins!().band(ok, body_ok);
+        self.tx.guard(ok, fail);
+    }
+
     /// opt1's typed-array load: an `i32` (`int`: the int32 element kinds;
     /// others jump to `fail`) or an `f64` (NaNs canonicalized).
     fn typed_load(&mut self, reg: u32, int: bool, idx: ValueId, fail: Block) -> V {
@@ -1118,28 +1448,7 @@ impl Lower<'_, '_, '_> {
                 tx.b.ins().jump(fail, &[]);
                 continue;
             }
-            let x = if ty == types::F64 {
-                // A NaN's payload could look like a tagged word.
-                let x = tx.b.ins().load(types::F64, raw(), addr, 0);
-                tx.canonical_nan(x)
-            } else if ty == types::F32 {
-                let x = tx.b.ins().load(types::F32, raw(), addr, 0);
-                let x = tx.b.ins().fpromote(types::F64, x);
-                tx.canonical_nan(x)
-            } else {
-                let x = match (ty.bits(), signed) {
-                    (8, true) => tx.b.ins().sload8(types::I32, raw(), addr, 0),
-                    (8, false) => tx.b.ins().uload8(types::I32, raw(), addr, 0),
-                    (16, true) => tx.b.ins().sload16(types::I32, raw(), addr, 0),
-                    (16, false) => tx.b.ins().uload16(types::I32, raw(), addr, 0),
-                    _ => tx.b.ins().load(types::I32, raw(), addr, 0),
-                };
-                match (int, signed) {
-                    (true, _) => x,
-                    (false, true) => tx.b.ins().fcvt_from_sint(types::F64, x),
-                    (false, false) => tx.b.ins().fcvt_from_uint(types::F64, x),
-                }
-            };
+            let x = element_load(tx, ty, signed, int, addr);
             tx.b.ins().jump(done, &[BlockArg::Value(x)]);
         }
         tx.b.switch_to_block(done);
@@ -1159,32 +1468,7 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.ins().jump(fail, &[]);
                 continue;
             };
-            if ty == types::F64 {
-                self.tx.b.ins().store(raw(), f, addr, 0);
-            } else if ty == types::F32 {
-                let y = self.tx.b.ins().fdemote(types::F32, f);
-                self.tx.b.ins().store(raw(), y, addr, 0);
-            } else if n == UINT8_CLAMPED {
-                let i = self.tx.b.ins();
-                let zero = i.f64const(0.0);
-                let pos = self.tx.b.ins().fcmp(FloatCC::GreaterThan, f, zero);
-                let max = self.tx.b.ins().f64const(255.0);
-                let c = self.tx.b.ins().fmin(f, max);
-                let c = self.tx.b.ins().nearest(c);
-                let c = self.tx.b.ins().select(pos, c, zero);
-                let y = self.tx.b.ins().fcvt_to_uint_sat(types::I32, c);
-                let y = self.tx.b.ins().ireduce(types::I8, y);
-                self.tx.b.ins().store(raw(), y, addr, 0);
-            } else {
-                // ToInt32 modulo 2^n.
-                let y = self.tx.float_to_int32(f);
-                let y = if ty == types::I32 {
-                    y
-                } else {
-                    self.tx.b.ins().ireduce(ty, y)
-                };
-                self.tx.b.ins().store(raw(), y, addr, 0);
-            }
+            element_store(&mut self.tx, n, ty, f, addr);
             self.tx.b.ins().jump(cont, &[]);
         }
         self.tx.b.switch_to_block(cont);

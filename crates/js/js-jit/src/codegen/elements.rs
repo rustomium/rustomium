@@ -293,6 +293,102 @@ impl Tx<'_, '_> {
         a
     }
 
+    /// The view of typed array `ob` (JSIR's `TypedView`, design-jsir.md
+    /// §14.29): the address of element 0, or a jump to `miss`
+    /// (length-tracking view, detached buffer, view out of its buffer's
+    /// bounds, more than `i32::MAX` elements, an unknown kind). The checks
+    /// of [`Tx::typed_element`] without the index.
+    pub(crate) fn typed_view(&mut self, o: &ObjLayout, icl: &IcLayout, ob: V, miss: Block) -> V {
+        let il = &icl.l;
+        let tp = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, off(o.l.kind + o.f.kind_box));
+        let tk = self.b.ins().uload8(types::I32, mem(), tp, off(il.ta_kind));
+        let lt = self
+            .b
+            .ins()
+            .uload8(types::I32, mem(), tp, off(il.ta_length) + icl.optu_tag);
+        let fixed = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, lt, i64::from(icl.optu_some));
+        let small = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThan, tk, KINDS.len() as i64);
+        let ok = self.b.ins().band(fixed, small);
+        self.guard(ok, miss);
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, mem(), tp, off(il.ta_length) + icl.optu_value);
+        let int = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, len, i64::from(i32::MAX));
+        self.guard(int, miss);
+        let offset = self.b.ins().load(types::I64, mem(), tp, off(il.ta_offset));
+        let bi = self.b.ins().load(types::I32, mem(), tp, off(il.ta_buffer));
+        let bg = self
+            .b
+            .ins()
+            .load(types::I32, mem(), tp, off(il.ta_buffer) + 4);
+        let bo = self.cell_at(o, bi, bg, CELL_OBJECT, o.l.object, miss, None);
+        let bk = self.b.ins().uload8(types::I32, mem(), bo, off(o.l.kind));
+        let is_buf = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, bk, i64::from(kind_tags::ARRAY_BUFFER));
+        self.guard(is_buf, miss);
+        let bp = self
+            .b
+            .ins()
+            .load(PTR, mem(), bo, off(o.l.kind + o.f.kind_box));
+        let ptr = self.b.ins().load(PTR, mem(), bp, off(il.ab_addr));
+        let blen = self.b.ins().load(types::I64, mem(), bp, off(il.ab_len));
+        let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, ptr, 0);
+        self.guard(ok, miss);
+        let shift = self.kind_shift(tk);
+        let span = self.b.ins().ishl(len, shift);
+        let end = self.b.ins().iadd(offset, span);
+        let within = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, end, blen);
+        self.guard(within, miss);
+        self.b.ins().iadd(ptr, offset)
+    }
+
+    /// The element count (an `i32`) or kind (an `i32`, `kind`) of typed
+    /// array `ob`, whose view passed ([`Tx::typed_view`]).
+    pub(crate) fn typed_meta(&mut self, o: &ObjLayout, icl: &IcLayout, ob: V, kind: bool) -> V {
+        let il = &icl.l;
+        let tp = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, off(o.l.kind + o.f.kind_box));
+        if kind {
+            return self.b.ins().uload8(types::I32, mem(), tp, off(il.ta_kind));
+        }
+        let len = self
+            .b
+            .ins()
+            .load(types::I64, mem(), tp, off(il.ta_length) + icl.optu_value);
+        self.b.ins().ireduce(types::I32, len)
+    }
+
+    /// log2 of the element size of kind `tk` (an `i32` below
+    /// `KINDS.len()`), as an `i64`.
+    pub(crate) fn kind_shift(&mut self, tk: V) -> V {
+        // By kind (0..=9): 0 0 0 1 1 2 2 1 2 3.
+        let tk64 = self.b.ins().uextend(types::I64, tk);
+        let sh = self.b.ins().imul_imm_s(tk64, 2);
+        let table = self
+            .b
+            .ins()
+            .iconst(types::I64, 0b11_10_01_10_10_01_01_00_00_00);
+        let shift = self.b.ins().ushr(table, sh);
+        self.b.ins().band_imm_s(shift, 3)
+    }
+
     /// For typed array `ob` and index `i`: its element kind (an `i32`) and
     /// the address of element `i`, or a jump to `miss` (length-tracking
     /// view, detached buffer, view out of its buffer's bounds, index out of
