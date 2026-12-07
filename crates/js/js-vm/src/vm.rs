@@ -751,6 +751,12 @@ impl Vm {
         self.interrupt.clone()
     }
 
+    /// The interrupt flag itself (see [`Vm::interrupt_handle`]), whose
+    /// address stays the same for the VM's life: compiled code polls it.
+    pub fn interrupt_flag(&self) -> &AtomicBool {
+        &self.interrupt
+    }
+
     /// Re-anchors the native stack measurement at the current position.
     pub fn reset_stack_base(&mut self) {
         self.stack_base = stack_position();

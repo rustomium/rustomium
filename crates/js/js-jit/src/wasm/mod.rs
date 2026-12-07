@@ -162,6 +162,14 @@ fn compile_one(isa: &OwnedTargetIsa, ctx: &mut Context, func: Function) -> Code 
     }
 }
 
+/// `OXJS_WASM_FUEL=1`: compiled code counts fuel in its context at loop
+/// back-edges and function entries (the old safepoint scheme: a load, a
+/// store and a compare each) instead of polling the VM's interrupt flag.
+fn fuel_counter() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_WASM_FUEL").is_some_and(|v| v != "0"))
+}
+
 /// `OXJS_WASM_JIT_LOG=1` (diagnostic): report functions that fail to
 /// compile on stderr.
 fn log_failures() -> bool {
@@ -299,6 +307,7 @@ fn compile_module(
             cc,
             config: jit.target_config(),
             guarded,
+            fuel: fuel_counter(),
         };
         let results = compile_all(&isa, &info, &m.code, &mask);
         let mut failed = Vec::new();

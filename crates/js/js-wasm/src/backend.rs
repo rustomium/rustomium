@@ -21,8 +21,9 @@
 //! * It holds no reference values (functions using references are not
 //!   compiled), so garbage collection during calls out of compiled code
 //!   needs no cooperation.
-//! * It charges the VM's step budget and checks for interrupts at loop
-//!   back-edges and function entries ([`crate::runtime::safepoint`]).
+//! * It checks for interrupts (and charges the VM's step budget when one is
+//!   set) at loop back-edges and function entries
+//!   ([`crate::runtime::safepoint`]).
 //! * Traps and exceptions come back as [`Exit`].
 
 use std::rc::Rc;

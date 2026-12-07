@@ -11,8 +11,9 @@
 //! bounds-checked explicitly against the memory length cached in a
 //! variable (reloaded after every call); traps store their code in the
 //! context and return, and callers check the context after every call.
-//! Loop back-edges and function entries charge fuel; the entry also checks
-//! the native stack against the context's limit.
+//! Loop back-edges and function entries poll the VM's interrupt flag (or
+//! charge fuel, `OXJS_WASM_FUEL=1`); the entry also checks the native stack
+//! against the context's limit.
 
 use std::collections::HashMap;
 
@@ -181,6 +182,9 @@ pub(crate) struct ModuleInfo<'a> {
     /// the guard region covers are not bounds-checked, and its base never
     /// moves.
     pub(crate) guarded: bool,
+    /// Charge fuel at safepoint polls (`OXJS_WASM_FUEL=1`) instead of
+    /// polling the interrupt flag.
+    pub(crate) fuel: bool,
 }
 
 impl ModuleInfo<'_> {
@@ -217,6 +221,7 @@ pub(crate) fn translate(
         mem_len: Variable::from_u32(0),
         funcs: Variable::from_u32(0),
         globals: Variable::from_u32(0),
+        poll: Variable::from_u32(0),
         sigs: HashMap::new(),
         helper_sigs: HashMap::new(),
         terminated: false,
@@ -231,6 +236,9 @@ pub(crate) fn translate(
     tx.b.def_var(tx.funcs, f);
     let g = tx.b.ins().load(PTR, flags(), ctx, rt::OFF_GLOBALS);
     tx.b.def_var(tx.globals, g);
+    tx.poll = tx.b.declare_var(PTR);
+    let p = tx.b.ins().load(PTR, flags(), ctx, rt::OFF_POLL);
+    tx.b.def_var(tx.poll, p);
     tx.reload_mem();
     // Parameters and locals.
     let offs = code.local_offsets();
@@ -329,6 +337,8 @@ struct Tx<'a, 'f> {
     mem_len: Variable,
     funcs: Variable,
     globals: Variable,
+    /// The context's `poll` pointer (loaded at the entry).
+    poll: Variable,
     sigs: HashMap<u32, SigRef>,
     helper_sigs: HashMap<&'static str, SigRef>,
     /// The current block ended (the following ops are dead until the next
@@ -451,24 +461,39 @@ impl Tx<'_, '_> {
         self.b.inst_results(inst).first().copied()
     }
 
-    /// Charges one unit of fuel; calls the safepoint when it runs out.
+    /// A safepoint poll (loop back-edges and function entries): calls
+    /// [`rt`]'s poll helper when the byte the context's `poll` points at
+    /// is set (an interrupt is pending, or the VM counts steps). With
+    /// `OXJS_WASM_FUEL=1` (`ModuleInfo::fuel`), charges one unit of fuel
+    /// in the context instead and calls the fuel helper when it runs out.
     fn fuel(&mut self) {
-        let f = self
-            .b
-            .ins()
-            .load(types::I64, flags(), self.ctx, rt::OFF_FUEL);
-        let f = self.b.ins().iadd_imm_s(f, -1);
-        self.b.ins().store(flags(), f, self.ctx, rt::OFF_FUEL);
-        let out = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, f, 0);
-        let slow = self.b.create_block();
-        let cont = self.b.create_block();
+        let (slow, cont) = (self.b.create_block(), self.b.create_block());
         self.b.set_cold_block(slow);
-        self.b.ins().brif(out, slow, &[], cont, &[]);
+        let helper = if self.info.fuel {
+            let f = self
+                .b
+                .ins()
+                .load(types::I64, flags(), self.ctx, rt::OFF_FUEL);
+            let f = self.b.ins().iadd_imm_s(f, -1);
+            self.b.ins().store(flags(), f, self.ctx, rt::OFF_FUEL);
+            let out = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, f, 0);
+            self.b.ins().brif(out, slow, &[], cont, &[]);
+            self.info.helpers.fuel
+        } else {
+            // Written by other threads: a volatile load is never merged
+            // with an earlier one or moved out of the loop.
+            let p = self.b.use_var(self.poll);
+            let byte = self
+                .b
+                .ins()
+                .load(types::I8, flags().with_volatile(true), p, 0);
+            self.b.ins().brif(byte, slow, &[], cont, &[]);
+            self.info.helpers.poll
+        };
         self.b.switch_to_block(slow);
         let s = self.helper_sig("fuel", &[PTR], Some(types::I32));
-        let addr = self.info.helpers.fuel;
         let ctx = self.ctx;
-        let st = self.call_helper(s, addr, &[ctx]).expect("status");
+        let st = self.call_helper(s, helper, &[ctx]).expect("status");
         self.check(st);
         self.reload_mem();
         self.b.ins().jump(cont, &[]);

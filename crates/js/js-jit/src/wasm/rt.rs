@@ -17,6 +17,10 @@
 //!   before returning; compiled code reloads them after every helper and
 //!   call, and checks every access against `mem_len` (except for guarded
 //!   memories, see `guard`).
+//! * `poll` points at a byte that is non-zero when compiled code must call
+//!   [`h_poll`] at its next loop back-edge or function entry: the VM's
+//!   interrupt flag (set by the watchdog, the profiler, `Halt` requests),
+//!   or `poll_always` while the VM counts steps (see [`Instance::call`]).
 //! * The `globals` and `globals_hi` arrays hold pointers to the value cells
 //!   (low and high halves) of the instance's globals, which the instance
 //!   keeps alive.
@@ -57,6 +61,7 @@ pub(crate) struct WasmCtx {
     mem_base: *mut u8,
     mem_len: u64,
     fuel: i64,
+    poll: *const u8,
     /// 0, a [`Trap`] code, [`TRAP_EXIT`] or [`TRAP_PANIC`].
     trap: u64,
     stack_limit: u64,
@@ -71,12 +76,15 @@ pub(crate) struct WasmCtx {
     exit: Option<Exit>,
     panic: Option<Box<dyn Any + Send>>,
     root_mark: usize,
+    /// Always 1: what `poll` points at while the VM counts steps.
+    poll_always: u8,
 }
 
 /// Field offsets for the code generator.
 pub(crate) const OFF_MEM_BASE: i32 = offset_of!(WasmCtx, mem_base) as i32;
 pub(crate) const OFF_MEM_LEN: i32 = offset_of!(WasmCtx, mem_len) as i32;
 pub(crate) const OFF_FUEL: i32 = offset_of!(WasmCtx, fuel) as i32;
+pub(crate) const OFF_POLL: i32 = offset_of!(WasmCtx, poll) as i32;
 pub(crate) const OFF_TRAP: i32 = offset_of!(WasmCtx, trap) as i32;
 pub(crate) const OFF_STACK_LIMIT: i32 = offset_of!(WasmCtx, stack_limit) as i32;
 pub(crate) const OFF_FUNCS: i32 = offset_of!(WasmCtx, funcs) as i32;
@@ -93,6 +101,8 @@ pub(crate) struct Helpers {
     pub(crate) call_indirect: i64,
     /// [`h_fuel`]: `(ctx) -> status`.
     pub(crate) fuel: i64,
+    /// [`h_poll`]: `(ctx) -> status`.
+    pub(crate) poll: i64,
     /// [`h_memory_grow`]: `(ctx, delta) -> old pages or -1`.
     pub(crate) memory_grow: i64,
     /// [`h_memory_fill`], [`h_memory_copy`]: `(ctx, a, b, n) -> status`.
@@ -117,6 +127,7 @@ impl Helpers {
             call: h_call as *const () as i64,
             call_indirect: h_call_indirect as *const () as i64,
             fuel: h_fuel as *const () as i64,
+            poll: h_poll as *const () as i64,
             memory_grow: h_memory_grow as *const () as i64,
             memory_fill: h_memory_fill as *const () as i64,
             memory_copy: h_memory_copy as *const () as i64,
@@ -162,6 +173,7 @@ impl Instance {
             mem_base: null_mut(),
             mem_len: 0,
             fuel: 0,
+            poll: std::ptr::null(),
             trap: 0,
             stack_limit: 0,
             funcs: module.entries.as_ptr(),
@@ -173,6 +185,7 @@ impl Instance {
             exit: None,
             panic: None,
             root_mark: 0,
+            poll_always: 1,
         };
         Instance {
             module,
@@ -231,10 +244,17 @@ impl oxide_js_wasm::CompiledInstance for Instance {
         // restores the fields it changes (calls nest through JS).
         let saved = unsafe {
             let c = &mut *ctx;
-            let saved = (c.vm, c.inst, c.fuel, c.root_mark, c.stack_limit);
+            let saved = (c.vm, c.inst, c.fuel, c.root_mark, c.stack_limit, c.poll);
             c.vm = &raw mut *vm;
             c.inst = std::ptr::from_ref(inst);
             c.fuel = i64::from(FUEL);
+            // Polls see the interrupt flag; while the VM counts steps,
+            // every poll calls `h_poll`, which charges them.
+            c.poll = if vm.steps_left == u64::MAX {
+                vm.interrupt_flag().as_ptr().cast::<u8>().cast_const()
+            } else {
+                &raw const c.poll_always
+            };
             c.trap = 0;
             c.root_mark = mark;
             c.stack_limit = STACK_LIMIT.with(Cell::get) as u64;
@@ -276,7 +296,7 @@ impl oxide_js_wasm::CompiledInstance for Instance {
             }
             let r = (c.trap, c.exit.take(), c.panic.take());
             c.trap = 0;
-            (c.vm, c.inst, c.fuel, c.root_mark, c.stack_limit) = saved;
+            (c.vm, c.inst, c.fuel, c.root_mark, c.stack_limit, c.poll) = saved;
             if !c.vm.is_null() {
                 // An outer activation of this instance resumes in a helper,
                 // which refreshes the memory view itself.
@@ -393,6 +413,31 @@ unsafe extern "C" fn h_fuel(ctx: *mut WasmCtx) -> u32 {
     unsafe {
         (*ctx).fuel = i64::from(FUEL);
         helper(ctx, |vm, _| safepoint(vm, u64::from(FUEL.unsigned_abs())))
+    }
+}
+
+/// A poll found its byte set: an interrupt is pending (the safepoint
+/// handles it), or the VM counts steps (one per poll, charged every
+/// [`FUEL`] polls).
+unsafe extern "C" fn h_poll(ctx: *mut WasmCtx) -> u32 {
+    // SAFETY: compiled code passes its context.
+    unsafe {
+        let steps = if (*ctx).poll == &raw const (*ctx).poll_always {
+            (*ctx).fuel -= 1;
+            if (*ctx).fuel > 0
+                && !(*(*ctx).vm)
+                    .interrupt_flag()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return 0;
+            }
+            let used = i64::from(FUEL) - (*ctx).fuel.max(0);
+            (*ctx).fuel = i64::from(FUEL);
+            used as u64
+        } else {
+            0
+        };
+        helper(ctx, |vm, _| safepoint(vm, steps))
     }
 }
 

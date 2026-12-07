@@ -197,3 +197,53 @@ fn interrupt_handle_stops_a_compiled_loop() {
     assert!(start.elapsed() < Duration::from_secs(10));
     assert!(p.is_halted());
 }
+
+/// A wasm module whose export `spin` loops forever (`loop br 0 end`).
+const WASM_LOOP: &str = "<script>var m = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,8,1,4,115,112,105,110,0,0,10,9,1,7,0,3,64,12,0,11,11])); new WebAssembly.Instance(m).exports.spin();</script>";
+
+#[test]
+fn stop_request_stops_a_wasm_loop() {
+    let mut p = page();
+    let (n, events, stop) = notice(Duration::from_millis(50));
+    p.set_slow_script_notice(Some(n));
+    p.set_time_budget(Some(Duration::from_secs(60)));
+    let s = stop.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        s.store(true, Ordering::Relaxed);
+    });
+    let start = Instant::now();
+    p.feed(WASM_LOOP);
+    let took = start.elapsed();
+    stopper.join().unwrap();
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert!(errors(&p).iter().any(|e| e.contains("ran too long")));
+    assert_eq!(*events.lock().unwrap(), vec![true, false]);
+    p.feed("<script>var after = 1;</script>");
+    assert!(errors(&p).iter().all(|e| !e.contains("after")));
+}
+
+#[test]
+fn hard_limit_stops_a_wasm_loop() {
+    let mut p = page();
+    p.set_time_budget(Some(Duration::from_millis(400)));
+    let start = Instant::now();
+    p.feed(WASM_LOOP);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(errors(&p).iter().any(|e| e.contains("ran too long")));
+}
+
+#[test]
+fn interrupt_handle_stops_a_wasm_loop() {
+    let mut p = page();
+    let flag = p.interrupt_handle();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let start = Instant::now();
+    p.feed(WASM_LOOP);
+    stopper.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(p.is_halted());
+}

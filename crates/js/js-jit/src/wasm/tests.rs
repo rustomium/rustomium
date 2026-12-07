@@ -43,4 +43,5 @@ fn compiles_and_runs() {
 }
 
 mod guard;
+mod interrupt;
 mod simd;
