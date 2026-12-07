@@ -83,10 +83,22 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Wake the accept loop.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(t) = self.thread.take() else { return };
+        // Wake the accept loop with a connection. Loopback can drop a SYN
+        // (seen on Windows under load): the connect then waits for
+        // retransmissions or fails after ~21 s, and an unconditional join
+        // would hang for good. So connect with a short timeout, retry a few
+        // times, and leave the thread behind if it does not end.
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        for _ in 0..10 {
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(500));
+            for _ in 0..20 {
+                if t.is_finished() {
+                    let _ = t.join();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }
