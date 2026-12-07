@@ -519,6 +519,94 @@ impl Lower<'_, '_, '_> {
                 self.typed_store_at(base, tk, i, f, fail);
                 None
             }
+            Op::DenseView { store } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("elements need the layout");
+                let w = a(self, 0);
+                let ob = self.word_object(w, fail);
+                Some(self.tx.dense_view(&o, ob, store, fail))
+            }
+            Op::CheckPacked => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("elements need the layout");
+                let w = a(self, 0);
+                let ob = self.tx.word_known_object(&o, w);
+                self.tx.check_packed(&o, ob, fail);
+                None
+            }
+            Op::DenseLength => {
+                let o = self.tx.obj_layout().expect("elements need the layout");
+                let w = a(self, 0);
+                let ob = self.tx.word_known_object(&o, w);
+                Some(self.tx.dense_len(&o, ob))
+            }
+            Op::DenseLoadAt { bounds } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (base, len) = (a(self, 0), a(self, 1));
+                let i = self.view_index(d.args[2], len, bounds, fail);
+                let e = self.dense_addr(base, i);
+                let w = self.tx.load_word(e);
+                let present = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, w, L::EMPTY as i64);
+                self.tx.guard(present, fail);
+                Some(w)
+            }
+            Op::DenseStoreAt { bounds } => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let (base, len) = (a(self, 0), a(self, 1));
+                let i = self.view_index(d.args[2], len, bounds, fail);
+                let e = self.dense_addr(base, i);
+                let cur = self.tx.load_word(e);
+                let present = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, cur, L::EMPTY as i64);
+                self.tx.guard(present, fail);
+                let x = a(self, 4);
+                match boxing(g.inst(d.args[4]).rep) {
+                    Some(bx) => self.tx.store_boxed(e, x, bx),
+                    None => {
+                        let o = self.tx.obj_layout().expect("elements need the layout");
+                        let w = a(self, 3);
+                        self.tx.dense_store_tagged(&o, w, x, e);
+                    }
+                }
+                None
+            }
+            Op::LoadArrayLength => {
+                let fail = self.exit(d.state.expect("checks have a state"));
+                let o = self.tx.obj_layout().expect("Array length needs the layout");
+                let w = a(self, 0);
+                let ob = self.word_object(w, fail);
+                let k = self
+                    .tx
+                    .b
+                    .ins()
+                    .uload8(types::I32, mem(), ob, o.l.kind as i32);
+                let arr = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+                self.tx.guard(arr, fail);
+                let len = self.tx.b.ins().load(
+                    types::I32,
+                    mem(),
+                    ob,
+                    (o.l.kind + o.l.array_length) as i32,
+                );
+                let small = self
+                    .tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, len, 0);
+                self.tx.guard(small, fail);
+                Some(len)
+            }
             Op::CheckBounds => {
                 let fail = self.exit(d.state.expect("checks have a state"));
                 let len = a(self, 1);
@@ -1211,15 +1299,14 @@ impl Lower<'_, '_, '_> {
         self.tx.typed_element(&o, &icl, ob, i, fail)
     }
 
-    /// `Op::TypedView` of word `w`: the address of element 0, or a jump
-    /// to `fail`.
-    fn typed_view(&mut self, w: V, fail: Block) -> V {
-        let o = self.tx.obj_layout().expect("typed arrays need the layout");
-        let icl = o.ic.expect("typed arrays need the inline-cache layout");
+    /// The address of the live cell-table object word `w` refers to, or
+    /// a jump to `fail` (not an object, a dead handle, a compact object).
+    fn word_object(&mut self, w: V, fail: Block) -> V {
+        let o = self.tx.obj_layout().expect("objects need the layout");
         let is_obj = self.tx.w_has_tag(w, L::TAG_OBJECT);
         self.tx.guard(is_obj, fail);
         let (index, generation) = self.tx.word_handle(w);
-        let ob = self.tx.cell_at(
+        self.tx.cell_at(
             &o,
             index,
             generation,
@@ -1227,7 +1314,21 @@ impl Lower<'_, '_, '_> {
             o.l.object,
             fail,
             None,
-        );
+        )
+    }
+
+    /// The address of dense element `i` (an `i64`) of a view at `base`.
+    fn dense_addr(&mut self, base: V, i: V) -> V {
+        let byte = self.tx.b.ins().imul_imm_s(i, L::SIZE as i64);
+        self.tx.b.ins().iadd(base, byte)
+    }
+
+    /// `Op::TypedView` of word `w`: the address of element 0, or a jump
+    /// to `fail`.
+    fn typed_view(&mut self, w: V, fail: Block) -> V {
+        let o = self.tx.obj_layout().expect("typed arrays need the layout");
+        let icl = o.ic.expect("typed arrays need the inline-cache layout");
+        let ob = self.word_object(w, fail);
         let k = self
             .tx
             .b

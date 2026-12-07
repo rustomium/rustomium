@@ -297,6 +297,49 @@ pub(crate) enum Op {
         step: i32,
         k: i32,
     },
+    /// The address of dense element 0 of the object operand (a word), or a
+    /// deopt: not a live ordinary object or Array whose elements are dense,
+    /// more than `i32::MAX` elements; `store`: an extensible Array whose
+    /// elements are no longer than its `length` (design-jsir.md §5.5,
+    /// §14.30). An element vector moves or changes length only when an
+    /// operation adds or removes elements ([`super::effects::may_change_elements`]:
+    /// a bridge, `push`, an inlined callee's appending store), and a
+    /// collection moves no element storage, so the address and
+    /// [`Op::DenseLength`] stay valid up to the next such operation.
+    DenseView {
+        store: bool,
+    },
+    /// Deopts unless the object operand is an Array whose dense elements
+    /// are exactly as long as its `length` (design-jsir.md §5.5's
+    /// `CheckPacked`): then a loop test `i < a.length` bounds the elements.
+    /// Operands: the object word and its [`Op::DenseView`] (which passed).
+    /// No result.
+    CheckPacked,
+    /// The length of the dense elements of an object (an int32 in
+    /// `[0, i32::MAX]`). Operands: the object word and its
+    /// [`Op::DenseView`] (which passed).
+    DenseLength,
+    /// A dense element through a view: the element's word, or a deopt for
+    /// a hole. Operands: the view's address and length, the index (`Int32`
+    /// or `Float64`), the object word (which keeps the elements alive
+    /// across safepoints). `bounds`: the index is checked (an integral
+    /// value in `[0, length)`, else a deopt); without, a pass proved or
+    /// hoisted it.
+    DenseLoadAt {
+        bounds: bool,
+    },
+    /// Stores into a present dense element through a view (a deopt for a
+    /// hole: storing there may reach a setter on the prototype chain).
+    /// Operands as [`Op::DenseLoadAt`], then the value (`Int32` or
+    /// `Float64`, boxed as it is stored, or a tagged word, with the GC
+    /// write barrier). No result.
+    DenseStoreAt {
+        bounds: bool,
+    },
+    /// The `length` of the Array operand (a word; an int32), or a deopt
+    /// (stage (e)'s [`Op::ArrayLength`] on a value, so the passes can hoist
+    /// it and relate it to the elements' length).
+    LoadArrayLength,
     /// Stores the Number operand (`Int32` or `Float64`) into the own data
     /// property inline-cache site `ic` holds for the object in register
     /// `reg` (the site read at run time: opt1's numeric `SetNamed`).
@@ -490,6 +533,15 @@ pub(crate) enum Op {
     Insn(u32),
 }
 
+/// [`Graph::quiet`]: the bridge may run JavaScript.
+pub(crate) const QUIET_NONE: u8 = 0;
+/// [`Graph::quiet`]: the bridge runs no JavaScript, but may add elements
+/// (an Array literal's elements).
+pub(crate) const QUIET_ELEMENTS: u8 = 1;
+/// [`Graph::quiet`]: the bridge runs no JavaScript and changes no object's
+/// elements (it may allocate, and throw).
+pub(crate) const QUIET_ALL: u8 = 2;
+
 /// [`Op::CallLazy`] kinds.
 pub(crate) const LAZY_CALL: u8 = 0;
 pub(crate) const LAZY_GET: u8 = 1;
@@ -518,6 +570,8 @@ impl Op {
                 | Op::TypedStoreAt { .. }
                 | Op::CheckBounds
                 | Op::CheckIvBounds { .. }
+                | Op::DenseStoreAt { .. }
+                | Op::CheckPacked
         )
     }
 
@@ -552,6 +606,11 @@ impl Op {
                 | Op::TypedStoreAt { .. }
                 | Op::CheckBounds
                 | Op::CheckIvBounds { .. }
+                | Op::DenseView { .. }
+                | Op::DenseLoadAt { .. }
+                | Op::DenseStoreAt { .. }
+                | Op::LoadArrayLength
+                | Op::CheckPacked
         )
     }
 
@@ -625,7 +684,9 @@ impl Op {
             | Op::NewThis
             | Op::IsObject
             | Op::NoFields
-            | Op::TypedView => Rep::Tagged,
+            | Op::TypedView
+            | Op::DenseView { .. }
+            | Op::LoadArrayLength => Rep::Tagged,
             _ => return None,
         })
     }
@@ -653,10 +714,14 @@ impl Op {
             Op::TypedLoadAt { .. } => 5,
             Op::TypedStoreAt { .. } => 6,
             Op::CheckIvBounds { .. } => 5,
+            Op::DenseLoadAt { .. } => 4,
+            Op::DenseStoreAt { .. } => 5,
             Op::CheckedInt32Arith(_)
             | Op::Int32Arith(_)
             | Op::TypedLength
             | Op::TypedKind
+            | Op::DenseLength
+            | Op::CheckPacked
             | Op::CheckBounds
             | Op::CheckedInt32Rem
             | Op::Int32Bits(_)
@@ -792,6 +857,13 @@ pub(crate) struct Graph {
     /// Bytecode instructions whose checks are not hoisted (a hoisted one
     /// failed before: `REASON_HOISTED`).
     pub(crate) no_hoist: Vec<bool>,
+    /// `length` loads whose hoisted [`Op::CheckPacked`] failed before
+    /// (`REASON_HOISTED | REASON_PACKED`).
+    pub(crate) no_packed: Vec<bool>,
+    /// Per bytecode instruction, what its bridge ([`Op::Insn`]) may do
+    /// besides reading and writing the frame ([`super::effects::bridge_quiet`]):
+    /// [`QUIET_NONE`], [`QUIET_ELEMENTS`] or [`QUIET_ALL`].
+    pub(crate) quiet: Vec<u8>,
     /// The values stored in extra root slots at each safepoint (computed
     /// last, [`super::passes::roots`]).
     pub(crate) roots: super::passes::roots::Roots,

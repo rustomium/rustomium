@@ -604,8 +604,8 @@ fn named_loads_of_generic_code_do_not_deopt() {
 /// (checked against the interpreter and the other modes by
 /// [`check_jsir`]), the deopts of the warm run and its stage (e) totals
 /// (views hoisted, checks hoisted, overflow checks and bounds checks
-/// removed).
-fn warm_deopts(src: &str) -> (String, u64, [usize; 4]) {
+/// removed, dense views, Array lengths and `CheckPacked`s hoisted).
+fn warm_deopts(src: &str) -> (String, u64, [usize; 7]) {
     let (r, _) = check_jsir(src);
     // A baseline threshold of at least 4: code compiled sooner is never
     // watched, and without feedback element accesses are not typed.
@@ -744,4 +744,114 @@ fn int32_overflow_checks_removed_only_when_proved() {
          out.push(top(2147483647), bot(-2147483648), mul(-1, 3), mul(46341, 2), sh(2147483647, 4), sh(-2147483648, 4), cnt(65536 * 2), dec(-1)); \
          out.join('|')",
     );
+}
+
+// ------------------------------------------- stage (e), part 2: dense arrays
+
+/// Whether dense accesses deopt on misses (`OXJS_IR_DENSE`).
+fn dense_counted() -> bool {
+    counted() && crate::ir::analysis::dense_deopts()
+}
+
+#[test]
+fn dense_loops_with_hoisted_views_lengths_and_bounds() {
+    // Loops over Arrays whose accesses never miss: the views and lengths
+    // leave the loops, `i < a.length` proves the accesses in bounds (a
+    // packed check), other tests hoist the check, a dense loop with a
+    // typed-array access no longer runs JavaScript (its view leaves too),
+    // tagged stores take the write barrier, and nothing deopts.
+    let (r, deopts, totals) = warm_deopts(
+        "function sum(a) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i]; return s; } \
+         function scale(a, n, f) { for (var i = 0; i < n; i++) a[i] = a[i] * f; return a[0] + a[n - 1]; } \
+         function down(a) { var s = 0; for (var j = a.length - 1; j >= 0; j--) s = s * 0.5 + a[j]; return s; } \
+         function mix(a, t, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i] * t[i]; return s; } \
+         function copy(a, b) { for (var i = 0; i < a.length; i++) b[i] = a[i]; return b[b.length - 1]; } \
+         function obj(o, n) { var s = 0; for (var i = 0; i < n; i++) s += o[i]; return s; } \
+         function step2(a) { var s = 0; for (var i = 0; i < a.length; i += 2) s += a[i] + a[i + 1]; return s; } \
+         function inner(m) { var s = 0; for (var i = 0; i < m.length; i++) { var row = m[i]; for (var j = 0; j < row.length; j++) s += row[j] * (i + 1); } return s; } \
+         var a = [], t = new Float64Array(32), o = {}, objs = [], m = []; \
+         for (var k = 0; k < 32; k++) { a.push(k * 0.5); t[k] = k; o[k] = k + 1; objs.push({ v: k }); } \
+         for (var k = 0; k < 4; k++) m.push([k, k + 1, k + 2]); \
+         var out = []; \
+         for (var k = 0; k < 60; k++) { \
+           out[0] = sum(a); out[1] = scale(a.slice(), 32, 1.5); out[2] = down(a); out[3] = mix(a, t, 32); \
+           var b = objs.map(function () { return 0; }); out[4] = copy(objs, b).v; out[5] = obj(o, 32); \
+           out[6] = step2(a); out[7] = inner(m); out[8] = sum([]); out[9] = down([]); } \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+    if dense_counted() {
+        assert_eq!(deopts, 0, "{r} {totals:?}");
+        // Views of every loop's arrays, `a.length` in sum, down, copy,
+        // step2 and inner, packed checks with them; the typed view of mix.
+        // (`down` reads `a.length` before its loop; `inner`'s outer loop
+        // does not keep `m` invariant: the inner loop's entry reloads it.)
+        assert!(
+            totals[4] >= 8 && totals[5] >= 4 && totals[6] >= 4,
+            "{totals:?}"
+        );
+        assert!(totals[0] >= 1, "{totals:?}");
+        // Hoisted for every loop but step2's (its test steps by 2).
+        assert!(totals[1] >= 7, "{totals:?}");
+    }
+}
+
+#[test]
+fn dense_misses_deopt_and_then_take_the_bridge() {
+    // Holes, reads past the end, other receivers (a typed array, an
+    // ordinary object for a store, a string, a sparse array, a frozen
+    // array), an indexed getter on Array.prototype seen through a hole:
+    // the first miss deopts, the next compilation bridges them, and the
+    // results are the interpreter's.
+    let (r, deopts, _) = warm_deopts(
+        "function sum(a, n) { var s = 0; for (var i = 0; i < n; i++) { var x = a[i]; s += (x === undefined ? 100 : x); } return s; } \
+         function fill(a, n, v) { for (var i = 0; i < n; i++) a[i] = v + i; return a; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8], out = []; \
+         for (var k = 0; k < 40; k++) { out[0] = sum(a, 8); out[1] = fill([0, 0, 0, 0], 4, k).join(':'); } \
+         out.push(sum([1, , 3], 3), sum(a, 12), sum(new Float64Array(4).fill(2), 4), sum({ 0: 5, 1: 6 }, 2), sum('abc', 3)); \
+         var sp = []; sp[100000] = 1; out.push(sum(sp, 3)); \
+         var b = fill([0, 0, 0, 0], 4, 10); out.push(b.join(':')); fill(b, 6, 1); out.push(b.join(':')); \
+         var f = Object.freeze([1, 2, 3]); try { fill(f, 3, 7); } catch (e) { out.push('frozen'); } out.push(f.join(':')); \
+         var ne = Object.preventExtensions([1, 2, 3]); fill(ne, 3, 7); out.push(ne.join(':')); \
+         var oo = { 0: 1, 1: 2 }; fill(oo, 2, 9); out.push(oo[0] + ':' + oo[1]); \
+         Object.defineProperty(Array.prototype, 1, { get: function () { return 42; }, set: function (v) { out.push('set' + v); }, configurable: true }); \
+         out.push(sum([1, , 3], 3)); fill([0, , 0], 3, 5); \
+         for (var k = 0; k < 40; k++) { out[2] = sum(a, 8); out[3] = sum([7, , 7], 3); } \
+         out.join()",
+    );
+    assert!(r.contains("set6"), "{r}");
+    if dense_counted() {
+        // Each function: a failed hoisted check at most, then its dense
+        // deopt; after that the bridge.
+        assert!(deopts <= 4, "{deopts} deopts: {r}");
+    }
+}
+
+#[test]
+fn dense_lengths_that_change_inside_loops() {
+    // `push`, `pop`, appends, `length` stores and callees that shrink the
+    // array inside the loop: the views stay in the loop (or the bridge
+    // takes the access) and every access sees the current elements; an
+    // Array with trailing holes fails the packed check once.
+    let (r, _, totals) = warm_deopts(
+        "function pushes(a, n) { var s = 0; for (var i = 0; i < n; i++) { a.push(i * 2); s += a[i]; } return s + ':' + a.length; } \
+         function pops(a) { var s = 0; while (a.length > 0) { s += a[a.length - 1]; a.pop(); } return s; } \
+         function trunc(a) { var s = 0; for (var i = 0; i < a.length; i++) { s += a[i]; if (i == 3) a.length = 5; } return s; } \
+         function grow(a, n) { for (var i = 0; i < n; i++) a[a.length] = i; return a.length; } \
+         function cb(a, g) { var s = 0; for (var i = 0; i < a.length; i++) { s += a[i]; g(a); } return s; } \
+         function holes(a) { var s = 0; for (var i = 0; i < a.length; i++) s = (s + (a[i] | 0)) | 0; return s; } \
+         function swap(a, n) { var s = 0; for (var i = 0; i < n; i++) { s += a[i]; if (i == 2) a = [9, 9, 9, 9, 9, 9, 9, 9]; } return s; } \
+         var out = []; var shift = function (a) { a.shift(); }, nop = function () {}; \
+         for (var k = 0; k < 40; k++) { \
+           out[0] = pushes([1, 2, 3], 10); out[1] = pops([1, 2, 3, 4, 5]); out[2] = trunc([1, 2, 3, 4, 5, 6, 7, 8]); \
+           out[3] = grow([], 10); out[4] = cb([1, 2, 3, 4], nop); out[5] = holes([1, 2, 3, 4]); out[6] = swap([1, 2, 3, 4, 5, 6, 7, 8], 8); } \
+         var h = [1, 2, 3, 4]; h.length = 8; \
+         out.push(cb([1, 2, 3, 4, 5, 6], shift), holes(h), holes([1, , 3, , 5]), trunc([1, 2, 3]), swap([1, 2, 3], 3)); \
+         for (var k = 0; k < 40; k++) out[7] = holes(h); \
+         out.join()",
+    );
+    assert!(r.starts_with("string "), "{r}");
+    if dense_counted() {
+        assert!(totals[4] > 0 && totals[5] > 0, "{totals:?}");
+    }
 }

@@ -1554,6 +1554,62 @@ impl Gen {
         )
     }
 
+    /// A loop over dense Arrays for stage (e)'s second part (design-jsir.md
+    /// §14.30). With `w` false (the first calls) every access hits: packed
+    /// Arrays of at least 8 elements, indexes in bounds; with `w` true,
+    /// holey and trailing-hole Arrays, an ordinary object with indexed
+    /// properties, offsets and bounds past the ends, `length` stores, so
+    /// the compiled accesses miss and deopt. Bodies have loads, numeric and
+    /// tagged stores, `push` / `pop`, appends and an Array replaced
+    /// mid-loop.
+    fn dense_loop(&mut self) -> String {
+        let arr = self.pick(&["da", "da", "dh", "dt", "dob"]);
+        let start = self.pick(&["0", "1", "-1", "a|0", "c", "7", "da.length - 1"]);
+        let bound = self.pick(&[
+            "8",
+            "7",
+            "n",
+            "b",
+            "da.length",
+            "dh.length",
+            "dt.length",
+            "9",
+            "NaN",
+            "0",
+        ]);
+        let k = self.pick(&["0", "1", "-1", "2", "c", "0.5"]);
+        let (cmp, step, s0, b0) = match self.next() % 5 {
+            0 => ("<", "j++", "0", "da.length"),
+            1 => ("<=", "j++", "0", "da.length - 1"),
+            2 => ("<", "j += 2", "0", "da.length"),
+            3 => (">", "j--", "da.length - 1", "-1"),
+            _ => (">=", "j--", "da.length - 1", "0"),
+        };
+        let e = self.expr(1);
+        let body = match self.next() % 12 {
+            0 | 1 => "s = s + (X[j + K] | 0);".to_string(),
+            2 => "s = s + X[j] * 0.5 + (j & 3);".to_string(),
+            3 => format!("X[j + K] = {e}; s = s + (j & 3);"),
+            4 => "X[j] = X[j] * 2 + 1; s = (s + (X[j] | 0)) | 0;".to_string(),
+            5 => "dm[j & 7] = { v: j }; dm[(j + 1) & 7] = 'x' + j; s = s + (X[j] & 1);".to_string(),
+            6 => "if (da.length < 40) da.push(j); s = s + (da[j & 7] | 0) + (X[j] | 0);".to_string(),
+            7 => "if (w || da.length > 8) da.pop(); s = s + (X[j] | 0) + da.length;".to_string(),
+            8 => format!("if (w && j == {k}) X.length = 5; s = s + (X[j] | 0);"),
+            9 => "if (da.length < 40) da[da.length] = j; s = s + da.length + (X[j] | 0);".to_string(),
+            10 => "if (j == 3) da = [9, 8, 7, 6, 5, 4, 3, 2, 1]; s = s + (da[j & 7] | 0) + (X[j + K] | 0);".to_string(),
+            _ => "s = s + (dh[j & 7] | 0) + (X[j] | 0) + X.length;".to_string(),
+        };
+        // The test on `X.length` itself, read in the loop (up loops).
+        let test = if cmp.starts_with('<') && self.next().is_multiple_of(2) {
+            format!("j {cmp} X.length{}", if cmp == "<=" { " - 1" } else { "" })
+        } else {
+            format!("j {cmp} B")
+        };
+        format!(
+            "var X = w ? {arr} : da, K = w ? {k} : 0, S = w ? {start} : {s0}, B = w ? {bound} : {b0};              var lim = 0; for (var j = S; {test}; {step}) {{ if (++lim > 12) break; {body} }} "
+        )
+    }
+
     fn program(&mut self) -> String {
         let mut body = String::new();
         for _ in 0..(2 + self.next() % 4) {
@@ -1636,6 +1692,45 @@ fn opt_differential_fuzz_loops() {
         assert!(t[0] > 0 && t[1] > 0, "{t:?}");
     }
     eprintln!("stage (e) totals: {t:?}");
+}
+
+/// The fuzzer of [`opt_differential_fuzz`] with loops over dense Arrays
+/// (stage (e), second part: dense views, Array lengths and bounds checks
+/// in loops, misses that deopt).
+#[test]
+fn opt_differential_fuzz_dense_loops() {
+    let seed = std::env::var("OPT_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0xde_75e5u64);
+    let count = std::env::var("OPT_FUZZ_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let t0 = crate::ir::passes::bounds::totals();
+    let mut g = Gen(seed);
+    for _ in 0..count {
+        let mut body = String::new();
+        for _ in 0..(1 + g.next() % 3) {
+            body.push_str(&g.dense_loop());
+        }
+        let p = format!(
+            "function f(n, a, b, w) {{ var c = 3, s = 0; var da = [], dh = [], dt = [], dm = [], dob = {{}};              for (var i = 0; i < 8; i++) {{ da.push(i * 1.5 - 2); dh[i] = i * 3; dt.push(i); dm.push(i); dob[i] = i + 0.25; }}              delete dh[2]; delete dh[5]; dt.length = 11;              for (var i = 0; i < n; i++) {{ {body} if (!(s === s)) s = 0; }}              return [s, da.join(), dh.join(), dt.join(), dm.map(x => typeof x == 'object' ? x.v : x).join()].map(v => Object.is(v, -0) ? '-0' : String(v)).join(' '); }}              var out = []; for (var k = 0; k < 36; k++) out.push(f((k % 6) * 7 + 1, k % 6, 8.5 - k % 6, k >= 26)); out.join(';')"
+        );
+        if std::env::var_os("OPT_FUZZ_PRINT").is_some() {
+            eprintln!("{p}");
+        }
+        check(&p);
+    }
+    let t1 = crate::ir::passes::bounds::totals();
+    let t: [usize; 7] = std::array::from_fn(|i| t1[i] - t0[i]);
+    if crate::ir::deopt_mode().is_none()
+        && crate::ir::analysis::dense_deopts()
+        && crate::ir::passes::enabled("ranges")
+    {
+        assert!(t[4] > 0 && t[1] > 0, "{t:?}");
+    }
+    eprintln!("stage (e) dense totals: {t:?}");
 }
 
 #[test]

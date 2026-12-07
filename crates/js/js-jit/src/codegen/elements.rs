@@ -293,6 +293,98 @@ impl Tx<'_, '_> {
         a
     }
 
+    /// The dense view of object `ob` (JSIR's `DenseView`, design-jsir.md
+    /// §14.30): the address of dense element 0, or a jump to `miss`: not
+    /// an ordinary object or Array with dense elements, more than
+    /// `i32::MAX` elements; `store`: not an extensible Array whose elements
+    /// are no longer than its `length`.
+    pub(crate) fn dense_view(&mut self, o: &ObjLayout, ob: V, store: bool, miss: Block) -> V {
+        let k = self.b.ins().uload8(types::I32, mem(), ob, off(o.l.kind));
+        let arr = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        let mut ok = if store {
+            arr
+        } else {
+            let ord = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ORDINARY));
+            self.b.ins().bor(ord, arr)
+        };
+        if store {
+            let ext = self
+                .b
+                .ins()
+                .uload8(types::I32, mem(), ob, off(o.l.extensible));
+            let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+            ok = self.b.ins().band(ok, ext);
+        }
+        let e = self.b.ins().iadd_imm_s(ob, o.l.elements as i64);
+        let t = self.b.ins().uload8(types::I32, mem(), e, 0);
+        let is_dense = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, t, i64::from(ELEMENTS_DENSE));
+        ok = self.b.ins().band(ok, is_dense);
+        // The kind and the tag first: the length is read only from an
+        // Array's dense elements.
+        self.guard(ok, miss);
+        let v = self.b.ins().iadd_imm_s(e, o.l.dense as i64);
+        let len = self.b.ins().load(types::I64, mem(), v, o.vec_len);
+        let mut fits =
+            self.b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, len, i64::from(i32::MAX));
+        if store {
+            let alen = self
+                .b
+                .ins()
+                .load(types::I32, mem(), ob, off(o.l.kind + o.l.array_length));
+            let alen = self.b.ins().uextend(types::I64, alen);
+            let c = self.b.ins().icmp(IntCC::UnsignedLessThanOrEqual, len, alen);
+            fits = self.b.ins().band(fits, c);
+        }
+        self.guard(fits, miss);
+        self.b.ins().load(PTR, mem(), v, o.vec_ptr)
+    }
+
+    /// Jumps to `miss` unless object `ob` (whose dense view passed) is an
+    /// Array whose dense elements are as long as its `length` (JSIR's
+    /// `CheckPacked`).
+    pub(crate) fn check_packed(&mut self, o: &ObjLayout, ob: V, miss: Block) {
+        let k = self.b.ins().uload8(types::I32, mem(), ob, off(o.l.kind));
+        let arr = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        let alen = self
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, off(o.l.kind + o.l.array_length));
+        let alen = self.b.ins().uextend(types::I64, alen);
+        let v = self
+            .b
+            .ins()
+            .iadd_imm_s(ob, (o.l.elements + o.l.dense) as i64);
+        let len = self.b.ins().load(types::I64, mem(), v, o.vec_len);
+        let same = self.b.ins().icmp(IntCC::Equal, len, alen);
+        let ok = self.b.ins().band(arr, same);
+        self.guard(ok, miss);
+    }
+
+    /// The length (an `i32`) of the dense elements of object `ob`, whose
+    /// dense view passed.
+    pub(crate) fn dense_len(&mut self, o: &ObjLayout, ob: V) -> V {
+        let v = self
+            .b
+            .ins()
+            .iadd_imm_s(ob, (o.l.elements + o.l.dense) as i64);
+        let len = self.b.ins().load(types::I64, mem(), v, o.vec_len);
+        self.b.ins().ireduce(types::I32, len)
+    }
+
     /// The view of typed array `ob` (JSIR's `TypedView`, design-jsir.md
     /// §14.29): the address of element 0, or a jump to `miss`
     /// (length-tracking view, detached buffer, view out of its buffer's

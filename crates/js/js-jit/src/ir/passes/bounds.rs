@@ -37,11 +37,21 @@
 //! The access then has no check of its own. A hoisted check that fails
 //! deopts with `REASON_HOISTED | pc` of the access; the next compilation
 //! keeps that access's check in the loop.
+//!
+//! **Dense elements** (design-jsir.md §14.30) go the same way: a dense
+//! access whose site never missed is a [`Op::DenseView`] (the object's
+//! checks, the address of its elements) with its [`Op::DenseLength`] and
+//! the access; the view stays valid until an operation that may change
+//! elements ([`may_change_elements`]). [`hoist_dense`] moves the views and
+//! the Arrays' `length` loads out of loops that change no elements, with a
+//! `CheckPacked` when both move (the loop test on `length` then bounds the
+//! accesses); [`share_views`] shares them; [`hoist_bounds`] hoists their
+//! bounds checks. The hole check stays in every access.
 
 use std::collections::HashMap;
 
-use super::super::analysis::REASON_HOISTED;
-use super::super::effects::may_run_js;
+use super::super::analysis::{REASON_HOISTED, REASON_PACKED};
+use super::super::effects::{may_change_elements, may_run_js};
 use super::super::graph::{Arith, BlockId, Cmp, Graph, Loop, Op, Term, ValueId};
 use super::super::state::{FrameState, Mode};
 use super::super::types::{Rep, Type};
@@ -53,6 +63,11 @@ pub(crate) struct Stats {
     pub(crate) views_hoisted: usize,
     pub(crate) views_shared: usize,
     pub(crate) checks_hoisted: usize,
+    /// Dense views and Array lengths moved to preheaders, and
+    /// `CheckPacked`s made there.
+    pub(crate) dense_hoisted: usize,
+    pub(crate) lengths_hoisted: usize,
+    pub(crate) packed: usize,
 }
 
 /// Whether anything in `body` (a loop's blocks) may run JavaScript.
@@ -60,7 +75,20 @@ pub(crate) fn runs_js(g: &Graph, body: &[bool]) -> bool {
     g.blocks.iter().enumerate().any(|(bi, b)| {
         body[bi]
             && (matches!(b.term, Term::Bridge { .. })
-                || b.insts.iter().any(|&v| may_run_js(g.inst(v).op)))
+                || b.insts.iter().any(|&v| may_run_js(g, g.inst(v).op)))
+    })
+}
+
+/// Whether anything in `body` (a loop's blocks) may add or remove
+/// elements, move an element vector or change an Array's `length`
+/// ([`may_change_elements`]).
+pub(crate) fn changes_elements(g: &Graph, body: &[bool]) -> bool {
+    g.blocks.iter().enumerate().any(|(bi, b)| {
+        body[bi]
+            && (matches!(b.term, Term::Bridge { .. })
+                || b.insts
+                    .iter()
+                    .any(|&v| may_change_elements(g, g.inst(v).op)))
     })
 }
 
@@ -86,6 +114,192 @@ fn hoisted_state(g: &mut Graph, l: &Loop, pc: u32) -> super::super::graph::State
 
 fn no_hoist(g: &Graph, pc: u32) -> bool {
     g.no_hoist.get(pc as usize).copied().unwrap_or(true)
+}
+
+/// What [`hoist_dense`] found of one object in a loop.
+struct DenseUses {
+    o: ValueId,
+    /// The views, the first one's pc, whether one is for a store, whether
+    /// one of their accesses must not be hoisted.
+    views: Vec<ValueId>,
+    view_pc: u32,
+    store: bool,
+    stop: bool,
+    /// The `length` loads, the first one's pc, whether one must not be
+    /// hoisted.
+    lens: Vec<ValueId>,
+    len_pc: u32,
+    len_stop: bool,
+}
+
+/// Moves the dense views ([`Op::DenseView`], with their lengths) of
+/// objects defined outside loops that change no elements
+/// ([`changes_elements`]), and the `length` loads of such Arrays
+/// ([`Op::LoadArrayLength`]), to the loops' preheaders (inner loops
+/// first), with the loop's entry state and the `REASON_HOISTED` reason of
+/// their instruction. When both move, an [`Op::CheckPacked`] (reason
+/// `REASON_HOISTED | REASON_PACKED` of the `length` load) makes the
+/// hoisted `length` the view's length, so a loop test `i < a.length`
+/// bounds the accesses ([`super::ranges`]). Returns how many views and
+/// lengths moved and how many `CheckPacked`s were made.
+pub(crate) fn hoist_dense(g: &mut Graph) -> (usize, usize, usize) {
+    let mut moved = (0, 0, 0);
+    if g.loops.is_empty() {
+        return moved;
+    }
+    for (li, body) in loops_inner_first(g) {
+        if changes_elements(g, &body) {
+            continue;
+        }
+        let order = g.rpo();
+        let idom = idoms(g, &order);
+        let l = g.loops[li].clone();
+        if idom[l.header.index()] != Some(l.pre) {
+            continue;
+        }
+        let mut objs: Vec<DenseUses> = Vec::new();
+        for (bi, b) in g.blocks.iter().enumerate() {
+            if !body[bi] || !dominates(&idom, l.pre, BlockId(bi as u32)) {
+                continue;
+            }
+            for &v in &b.insts {
+                let d = g.inst(v);
+                let store = match d.op {
+                    Op::DenseView { store } => Some(store),
+                    Op::LoadArrayLength => None,
+                    _ => continue,
+                };
+                let o = d.args[0];
+                if body[g.inst(o).block.index()] {
+                    continue;
+                }
+                let stop = no_hoist(g, d.pc);
+                let i = match objs.iter().position(|x| x.o == o) {
+                    Some(i) => i,
+                    None => {
+                        objs.push(DenseUses {
+                            o,
+                            views: Vec::new(),
+                            view_pc: d.pc,
+                            store: false,
+                            stop: false,
+                            lens: Vec::new(),
+                            len_pc: d.pc,
+                            len_stop: false,
+                        });
+                        objs.len() - 1
+                    }
+                };
+                let x = &mut objs[i];
+                match store {
+                    Some(st) => {
+                        if x.views.is_empty() {
+                            x.view_pc = d.pc;
+                        }
+                        x.views.push(v);
+                        x.store |= st;
+                        x.stop |= stop;
+                    }
+                    None => {
+                        if x.lens.is_empty() {
+                            x.len_pc = d.pc;
+                        }
+                        x.lens.push(v);
+                        x.len_stop |= stop;
+                    }
+                }
+            }
+        }
+        let mut map: HashMap<ValueId, ValueId> = HashMap::new();
+        let mut gone: Vec<ValueId> = Vec::new();
+        for x in objs {
+            let mut len0 = None;
+            if !x.lens.is_empty() && !x.len_stop {
+                let st = hoisted_state(g, &l, x.len_pc);
+                let v = g.push(
+                    l.pre,
+                    Op::LoadArrayLength,
+                    vec![x.o],
+                    Rep::Int32,
+                    Type::INT32,
+                    Some(st),
+                    l.pc,
+                );
+                for &w in &x.lens {
+                    map.insert(w, v);
+                    gone.push(w);
+                }
+                len0 = Some(v);
+                moved.1 += 1;
+            }
+            if x.views.is_empty() || x.stop {
+                continue;
+            }
+            let st = hoisted_state(g, &l, x.view_pc);
+            let view = g.push(
+                l.pre,
+                Op::DenseView { store: x.store },
+                vec![x.o],
+                Rep::Word,
+                Type::ANY,
+                Some(st),
+                l.pc,
+            );
+            let packed =
+                len0.filter(|_| !g.no_packed.get(x.len_pc as usize).copied().unwrap_or(true));
+            let len = match packed {
+                Some(n) => {
+                    let st = g.add_state(FrameState {
+                        reason: REASON_HOISTED | REASON_PACKED | x.len_pc,
+                        ..g.state(st).clone()
+                    });
+                    g.push(
+                        l.pre,
+                        Op::CheckPacked,
+                        vec![x.o, view],
+                        Rep::Tagged,
+                        Type::BOT,
+                        Some(st),
+                        l.pc,
+                    );
+                    moved.2 += 1;
+                    n
+                }
+                None => g.push(
+                    l.pre,
+                    Op::DenseLength,
+                    vec![x.o, view],
+                    Rep::Int32,
+                    Type::INT32,
+                    None,
+                    l.pc,
+                ),
+            };
+            moved.0 += 1;
+            for &v in &x.views {
+                map.insert(v, view);
+                gone.push(v);
+            }
+            // The lengths of the moved views.
+            for b in &g.blocks {
+                for &w in &b.insts {
+                    let d = g.inst(w);
+                    if d.op == Op::DenseLength && map.get(&d.args[1]) == Some(&view) {
+                        map.insert(w, len);
+                        gone.push(w);
+                    }
+                }
+            }
+        }
+        if gone.is_empty() {
+            continue;
+        }
+        for b in g.blocks.iter_mut() {
+            b.insts.retain(|v| !gone.contains(v));
+        }
+        g.substitute(&|v| map.get(&v).copied().unwrap_or(v));
+    }
+    moved
 }
 
 /// Moves the views (and their kinds and lengths) of arrays defined
@@ -194,9 +408,15 @@ pub(crate) fn hoist_views(g: &mut Graph) -> usize {
     moved
 }
 
+/// [`share_views`]' keys of typed-array views, kinds and lengths (the
+/// others are dense ones, which operations that change elements end).
+const TYPED_TAGS: u8 = 2;
+
 /// Replaces views, kinds and lengths available on every path (with no
-/// operation that may run JavaScript since) by the earlier value.
-/// Returns how many were replaced.
+/// operation that may run JavaScript since; for dense views and lengths and
+/// Array lengths, none that may change elements) by the earlier value, and
+/// drops a `CheckPacked` of an object that passed one. Returns how many
+/// were replaced.
 pub(crate) fn share_views(g: &mut Graph) -> usize {
     type Avail = HashMap<(u8, ValueId), ValueId>;
     let order = g.rpo();
@@ -216,6 +436,7 @@ pub(crate) fn share_views(g: &mut Graph) -> usize {
         header_of[l.header.index()] = Some(li);
     }
     let pure_loop: Vec<bool> = bodies.iter().map(|b| !runs_js(g, b)).collect();
+    let fixed_elems: Vec<bool> = bodies.iter().map(|b| !changes_elements(g, b)).collect();
     let mut out: Vec<Option<Avail>> = vec![None; n];
     let mut subst: HashMap<ValueId, ValueId> = HashMap::new();
     let mut dead: Vec<ValueId> = Vec::new();
@@ -236,7 +457,13 @@ pub(crate) fn share_views(g: &mut Graph) -> usize {
                 .iter()
                 .all(|&(p, _)| p == l.pre || rank[p.index()] >= rank[bi]);
             match (&out[l.pre.index()], only && pure_loop[li]) {
-                (Some(o), true) => o.clone(),
+                (Some(o), true) => {
+                    let mut o = o.clone();
+                    if !fixed_elems[li] {
+                        o.retain(|k, _| k.0 <= TYPED_TAGS);
+                    }
+                    o
+                }
                 _ => Avail::new(),
             }
         } else if is_entry[bi] || back || preds[bi].is_empty() {
@@ -258,8 +485,17 @@ pub(crate) fn share_views(g: &mut Graph) -> usize {
                 Op::TypedView => 0,
                 Op::TypedKind => 1,
                 Op::TypedLength => 2,
-                op if may_run_js(op) => {
+                Op::DenseView { store: false } => 3,
+                Op::DenseLength => 4,
+                Op::LoadArrayLength => 5,
+                Op::DenseView { store: true } => 6,
+                Op::CheckPacked => 7,
+                op if may_run_js(g, op) => {
                     a.clear();
+                    continue;
+                }
+                op if may_change_elements(g, op) => {
+                    a.retain(|k, _| k.0 <= TYPED_TAGS);
                     continue;
                 }
                 _ => continue,
@@ -272,6 +508,10 @@ pub(crate) fn share_views(g: &mut Graph) -> usize {
                 }
                 None => {
                     a.insert((tag, o), v);
+                    // A store view serves loads too.
+                    if tag == 6 {
+                        a.entry((3, o)).or_insert(v);
+                    }
                 }
             }
         }
@@ -573,6 +813,9 @@ pub(crate) fn hoist_bounds(g: &mut Graph) -> usize {
                     Op::TypedLoadAt { bounds: true, .. } | Op::TypedStoreAt { bounds: true } => {
                         (d.args[2], d.args[3])
                     }
+                    Op::DenseLoadAt { bounds: true } | Op::DenseStoreAt { bounds: true } => {
+                        (d.args[1], d.args[2])
+                    }
                     _ => continue,
                 };
                 if body[g.inst(len).block.index()] || no_hoist(g, d.pc) {
@@ -643,6 +886,8 @@ pub(crate) fn hoist_bounds(g: &mut Graph) -> usize {
             d.op = match d.op {
                 Op::TypedLoadAt { int, .. } => Op::TypedLoadAt { int, bounds: false },
                 Op::TypedStoreAt { .. } => Op::TypedStoreAt { bounds: false },
+                Op::DenseLoadAt { .. } => Op::DenseLoadAt { bounds: false },
+                Op::DenseStoreAt { .. } => Op::DenseStoreAt { bounds: false },
                 o => o,
             };
             hoisted += 1;
@@ -658,6 +903,7 @@ pub(crate) fn run(g: &mut Graph) -> (Stats, super::ranges::Stats) {
         views_hoisted: hoist_views(g),
         ..Stats::default()
     };
+    (s.dense_hoisted, s.lengths_hoisted, s.packed) = hoist_dense(g);
     s.views_shared = share_views(g);
     let r = super::ranges::run(g);
     s.checks_hoisted = hoist_bounds(g);
@@ -668,6 +914,9 @@ pub(crate) fn run(g: &mut Graph) -> (Stats, super::ranges::Stats) {
         v[1] += s.checks_hoisted;
         v[2] += r.overflow;
         v[3] += r.bounds;
+        v[4] += s.dense_hoisted;
+        v[5] += s.lengths_hoisted;
+        v[6] += s.packed;
         t.set(v)
     });
     (s, r)
@@ -676,13 +925,14 @@ pub(crate) fn run(g: &mut Graph) -> (Stats, super::ranges::Stats) {
 #[cfg(test)]
 thread_local! {
     /// Views hoisted, checks hoisted, overflow checks and bounds checks
-    /// removed by the compilations of this thread (tests compile
-    /// synchronously when the opt threshold is even).
-    static TOTALS: std::cell::Cell<[usize; 4]> = const { std::cell::Cell::new([0; 4]) };
+    /// removed, dense views, Array lengths and `CheckPacked`s hoisted by
+    /// the compilations of this thread (tests compile synchronously when
+    /// the opt threshold is even).
+    static TOTALS: std::cell::Cell<[usize; 7]> = const { std::cell::Cell::new([0; 7]) };
 }
 
 /// [`TOTALS`] so far.
 #[cfg(test)]
-pub(crate) fn totals() -> [usize; 4] {
+pub(crate) fn totals() -> [usize; 7] {
     TOTALS.with(std::cell::Cell::get)
 }

@@ -846,6 +846,12 @@ impl JitInfo {
     /// Feedback bit: this property access had a compact object as its
     /// receiver (`docs/design-nursery.md` stage 4a).
     pub const SEEN_COMPACT: u8 = 64;
+    /// Feedback bit: this `GetKeyed` / `SetKeyed` left the inline element
+    /// paths (a hole, an index outside the elements, a receiver without
+    /// dense elements, a key that is not an index): the optimizing tier
+    /// keeps the VM bridge for its misses instead of deoptimizing
+    /// (docs/design-jsir.md §14.30).
+    pub const SEEN_DENSE_MISS: u8 = 128;
 
     /// Starts recording feedback for a code block of `len` instructions
     /// (the VM does this once the code is warm): from then on, an

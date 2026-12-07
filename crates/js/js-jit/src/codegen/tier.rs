@@ -273,32 +273,7 @@ impl Tx<'_, '_> {
             repr,
             PTR,
             |t| {
-                let l = &o.l;
-                let vm = t.vm_addr();
-                let flags = t.b.ins().load(PTR, mem(), vm, l.heap_flags as i32);
-                let i = t.b.ins().band_imm_s(w, 0xFFFF_FFFF);
-                let fa = t.b.ins().iadd(flags, i);
-                let f = t.b.ins().uload8(types::I32, mem(), fa, 0);
-                let f = t.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
-                let needs =
-                    t.b.ins()
-                        .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
-                let is_obj = t.w_has_tag(x, L::TAG_OBJECT);
-                let (is_cell, compact) = t.split_compact(x, is_obj);
-                let si = t.b.ins().band_imm_s(x, 0xFFFF_FFFF);
-                let zero = t.b.ins().iconst(types::I64, 0);
-                let si = t.b.ins().select(is_cell, si, zero);
-                let sa = t.b.ins().iadd(flags, si);
-                let sf = t.b.ins().uload8(types::I32, mem(), sa, 0);
-                let sf = t.b.ins().band_imm_s(sf, i64::from(l.old_flag));
-                let young = t.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
-                let young_obj = t.b.ins().band(is_cell, young);
-                // A compact object (no flag byte here): the helper decides.
-                let young_obj = t.b.ins().bor(young_obj, compact);
-                let prim = t.w_is_prim(x);
-                let dirty = t.b.ins().bor(young_obj, prim);
-                let dirty = t.b.ins().band(needs, dirty);
-                t.field_barrier_if(dirty, wa, xa);
+                t.table_barrier(o, w, x, wa, xa);
                 // Heap addresses after the call.
                 let ob = t.word_known_object(o, w);
                 t.data_slot_addr_const(o, ob, slot, fail)
@@ -315,6 +290,51 @@ impl Tx<'_, '_> {
             },
         );
         self.copy_raw_out(va, xa);
+    }
+
+    /// The GC write barrier for storing tagged word `x` (spilled at `xa`)
+    /// into the cell-table object `w` (spilled at `wa`): its flags tested
+    /// inline, `h_field_barrier` when it is old and not remembered and `x`
+    /// is a young object or a string, symbol or BigInt.
+    fn table_barrier(&mut self, o: &ObjLayout, w: V, x: V, wa: V, xa: V) {
+        let l = &o.l;
+        let vm = self.vm_addr();
+        let flags = self.b.ins().load(PTR, mem(), vm, l.heap_flags as i32);
+        let i = self.b.ins().band_imm_s(w, 0xFFFF_FFFF);
+        let fa = self.b.ins().iadd(flags, i);
+        let f = self.b.ins().uload8(types::I32, mem(), fa, 0);
+        let f = self.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
+        let needs = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
+        let is_obj = self.w_has_tag(x, L::TAG_OBJECT);
+        let (is_cell, compact) = self.split_compact(x, is_obj);
+        let si = self.b.ins().band_imm_s(x, 0xFFFF_FFFF);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let si = self.b.ins().select(is_cell, si, zero);
+        let sa = self.b.ins().iadd(flags, si);
+        let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
+        let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
+        let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
+        let young_obj = self.b.ins().band(is_cell, young);
+        // A compact object (no flag byte here): the helper decides.
+        let young_obj = self.b.ins().bor(young_obj, compact);
+        let prim = self.w_is_prim(x);
+        let dirty = self.b.ins().bor(young_obj, prim);
+        let dirty = self.b.ins().band(needs, dirty);
+        self.field_barrier_if(dirty, wa, xa);
+    }
+
+    /// Stores tagged word `x` into the dense element at `addr` of the
+    /// cell-table object `w` (JSIR's `DenseStoreAt`): the write barrier
+    /// ([`Tx::table_barrier`]; its helper moves no element storage), then
+    /// the store with the escape marking of primitive-table entries.
+    pub(crate) fn dense_store_tagged(&mut self, o: &ObjLayout, w: V, x: V, addr: V) {
+        let wa = self.spill(w, 0);
+        let xa = self.spill(x, 1);
+        self.table_barrier(o, w, x, wa, xa);
+        self.copy_raw_out(addr, xa);
     }
 
     /// Calls `h_field_barrier` for the object at `wa` and the value at

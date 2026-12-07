@@ -692,9 +692,10 @@ pub(crate) fn stats_line(line: &str) {
 /// failed), Cranelift IR instructions of the translation (0: not
 /// recorded) and the function's name, tab-separated.
 /// A deopt reason as text for `OXJS_JIT_STATS`: `entry`, `inline:<insn>`,
-/// `hoisted:<insn>` or the variant of the instruction at its pc.
+/// `hoisted:<insn>`, `packed:<insn>`, `dense:<insn>` or the variant of the instruction at
+/// its pc.
 fn deopt_kind(code: &CodeBlock, r: u32) -> String {
-    use opt::{REASON_ENTRY, REASON_HOISTED, REASON_INLINE};
+    use opt::{REASON_DENSE, REASON_ENTRY, REASON_HOISTED, REASON_INLINE, REASON_PACKED};
     if r & REASON_ENTRY != 0 {
         return "entry".into();
     }
@@ -708,8 +709,12 @@ fn deopt_kind(code: &CodeBlock, r: u32) -> String {
     );
     if r & REASON_INLINE != 0 {
         format!("inline:{name}")
+    } else if r & REASON_HOISTED != 0 && r & REASON_PACKED != 0 {
+        format!("packed:{name}")
     } else if r & REASON_HOISTED != 0 {
         format!("hoisted:{name}")
+    } else if r & REASON_DENSE != 0 {
+        format!("dense:{name}")
     } else {
         name
     }

@@ -240,7 +240,7 @@ impl Vm {
             }
             Insn::GetKeyed { obj, ic } => {
                 let code = self.frames[fi].code.clone();
-                return self.jit_get_keyed_in(rb, obj, &code.keyed[ic as usize]);
+                return self.jit_get_keyed_in(fi, rb, obj, &code.keyed[ic as usize]);
             }
             Insn::SetKeyed { obj, key } => return self.jit_set_keyed_in(fi, rb, obj, key),
             Insn::Call {
@@ -1152,7 +1152,7 @@ impl Vm {
         let fi = self.frames.len() - 1;
         let rb = self.frames[fi].regs;
         self.frames[fi].pc = pc as usize + 1;
-        let r = self.jit_get_keyed_in(rb, obj, site);
+        let r = self.jit_get_keyed_in(fi, rb, obj, site);
         self.jit_flow(pc, r)
     }
 
@@ -1277,7 +1277,13 @@ impl Vm {
         self.env_slot_set_raw(e, slot, r);
     }
 
-    fn jit_get_keyed_in(&mut self, rb: usize, obj: u32, site: &KeyedCache) -> JsResult<Flow> {
+    fn jit_get_keyed_in(
+        &mut self,
+        fi: usize,
+        rb: usize,
+        obj: u32,
+        site: &KeyedCache,
+    ) -> JsResult<Flow> {
         if let (Some(o), Some(n)) = (
             self.stack[rb + obj as usize].as_object(),
             self.acc.as_number(),
@@ -1299,6 +1305,7 @@ impl Vm {
                 }
             }
         }
+        self.note_dense_miss(fi);
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.acc_val();
         let v = self.get_keyed(&o, &k, site)?;
@@ -1333,12 +1340,22 @@ impl Vm {
                 }
             }
         }
+        self.note_dense_miss(fi);
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.shapes.prims.val(&self.stack[rb + key as usize]);
         let v = self.acc_val();
         let strict = self.frames[fi].code.strict;
         self.set_keyed(&o, &k, v, strict)?;
         Ok(Flow::Next)
+    }
+
+    /// Records [`JitInfo::SEEN_DENSE_MISS`] for the element access frame
+    /// `fi` is executing (its pc is already past it).
+    fn note_dense_miss(&self, fi: usize) {
+        let f = &self.frames[fi];
+        f.code
+            .jit
+            .note(f.pc.wrapping_sub(1), JitInfo::SEEN_DENSE_MISS);
     }
 
     fn jit_get_named_in(

@@ -1117,6 +1117,7 @@ impl Vm {
                                 }
                             }
                         }
+                        code.jit.note(pc - 1, JitInfo::SEEN_DENSE_MISS);
                         self.frames[fi].pc = pc;
                         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
                         let k = self.acc_val();
@@ -1161,6 +1162,7 @@ impl Vm {
                                 }
                             }
                         }
+                        code.jit.note(pc - 1, JitInfo::SEEN_DENSE_MISS);
                         self.frames[fi].pc = pc;
                         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
                         let k = self.shapes.prims.val(&self.stack[rb + key as usize]);

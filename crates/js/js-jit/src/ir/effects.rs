@@ -8,7 +8,7 @@
 
 use oxide_js_bytecode::code::Insn;
 
-use super::graph::Op;
+use super::graph::{Graph, Op, QUIET_ALL, QUIET_ELEMENTS, QUIET_NONE};
 
 /// Abstract heap locations (a subset of §3.2's table: the ones stage (a)'s
 /// operations touch).
@@ -179,7 +179,21 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             flags: flag::DEOPT,
             ..Effects::PURE
         },
-        Op::TypedLength | Op::TypedKind => Effects {
+        Op::DenseView { .. } | Op::DenseLoadAt { .. } | Op::LoadArrayLength | Op::CheckPacked => {
+            Effects {
+                reads: loc::HEAP,
+                flags: flag::DEOPT,
+                ..Effects::PURE
+            }
+        }
+        // The write barrier's helper allocates nothing and reaches no
+        // safepoint.
+        Op::DenseStoreAt { .. } => Effects {
+            reads: loc::HEAP,
+            writes: loc::HEAP,
+            flags: flag::DEOPT,
+        },
+        Op::TypedLength | Op::TypedKind | Op::DenseLength => Effects {
             reads: loc::HEAP,
             ..Effects::PURE
         },
@@ -202,13 +216,45 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
     }
 }
 
-/// Whether `op` may run JavaScript (design-jsir.md §3.2's `RUNS_JS`): a
-/// bridge (light ones included, to be safe), a call or anything else the
-/// summary marks so. Only JavaScript can detach, resize or transfer an
-/// `ArrayBuffer`, so a typed array's view ([`Op::TypedView`]) stays valid
-/// between two such operations.
-pub(crate) fn may_run_js(op: Op) -> bool {
-    matches!(op, Op::Insn(_)) || of(op, None).flags & flag::RUNS_JS != 0
+/// Whether `op` of `g` may run JavaScript (design-jsir.md §3.2's
+/// `RUNS_JS`): a bridge of an instruction that may ([`Graph::quiet`]), a
+/// call or anything else the summary marks so. Only JavaScript can detach,
+/// resize or transfer an `ArrayBuffer`, so a typed array's view
+/// ([`Op::TypedView`]) stays valid between two such operations.
+pub(crate) fn may_run_js(g: &Graph, op: Op) -> bool {
+    match op {
+        Op::Insn(pc) => g.quiet.get(pc as usize).is_none_or(|&q| q == QUIET_NONE),
+        _ => of(op, None).flags & flag::RUNS_JS != 0,
+    }
+}
+
+/// What the bridge of `insn` may do ([`Graph::quiet`]): the light
+/// instructions (`codegen::light`: the VM runs them without calling into
+/// JavaScript or pushing a frame) and the environment slot accesses
+/// (`Vm::jit_lda_env`, `Vm::jit_sta_env`) run no JavaScript; of those, the
+/// ones that build Array literals or define properties of object literals
+/// may add elements.
+pub(crate) fn bridge_quiet(insn: &Insn) -> u8 {
+    match insn {
+        Insn::ArrayPush(_) | Insn::ArrayHole(_) | Insn::DefineNamed { .. } => QUIET_ELEMENTS,
+        Insn::LdaEnv { .. } | Insn::StaEnv { .. } => QUIET_ALL,
+        i if crate::codegen::light(i) => QUIET_ALL,
+        _ => QUIET_NONE,
+    }
+}
+
+/// Whether `op` may add or remove an object's elements, move its element
+/// vector or change an Array's `length` or extensibility: anything that
+/// may run JavaScript ([`may_run_js`]), `push`, and an inlined callee's
+/// element store (it appends on a miss). Stores into present elements
+/// ([`Op::StoreDenseElement`], [`Op::DenseStoreAt`]) change none of it,
+/// and a collection moves no element storage, so a dense view
+/// ([`Op::DenseView`]) stays valid between two such operations.
+pub(crate) fn may_change_elements(g: &Graph, op: Op) -> bool {
+    match op {
+        Op::Insn(pc) => g.quiet.get(pc as usize).is_none_or(|&q| q != QUIET_ALL),
+        _ => may_run_js(g, op) || matches!(op, Op::ArrayPush { .. } | Op::StoreElementV),
+    }
 }
 
 /// The flags of `e` as text (`OXJS_IR_DUMP`).

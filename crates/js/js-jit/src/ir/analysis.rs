@@ -705,6 +705,25 @@ pub(crate) const REASON_INLINE: u32 = 1 << 25;
 /// for the instruction at the pc (in the low bits): the next compilation
 /// hoists none of its checks.
 pub(crate) const REASON_HOISTED: u32 = 1 << 26;
+/// Deopt reason of a dense element access compiled to deoptimize on a
+/// miss (a hole, an index outside the elements, another receiver;
+/// design-jsir.md §14.30), for the instruction at the pc (in the low
+/// bits): the next compilation keeps the VM bridge for its misses.
+pub(crate) const REASON_DENSE: u32 = 1 << 27;
+/// With [`REASON_HOISTED`]: the hoisted `CheckPacked` of the Array whose
+/// `length` the instruction at the pc loads failed (its elements are
+/// shorter: trailing holes); the next compilation hoists that length and
+/// the Array's views without it (design-jsir.md §14.30).
+pub(crate) const REASON_PACKED: u32 = 1 << 28;
+
+/// Whether dense element accesses may deoptimize on a miss
+/// (design-jsir.md §14.30; `OXJS_IR_DENSE=0`: they take the VM bridge as
+/// before, which makes their loops run JavaScript as far as the passes
+/// know). Needs `ir::ranges`.
+pub(crate) fn dense_deopts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::ranges() && super::env_flag("OXJS_IR_DENSE").unwrap_or(true))
+}
 
 /// What the optimizing tier knows about a code block.
 #[derive(Debug)]
@@ -733,6 +752,9 @@ pub(crate) struct Plan {
     pub(crate) entry_failed: Vec<bool>,
     /// Instructions whose hoisted checks failed (see [`REASON_HOISTED`]).
     pub(crate) no_hoist: Vec<bool>,
+    /// `length` loads whose hoisted `CheckPacked` failed
+    /// ([`REASON_PACKED`]).
+    pub(crate) no_packed: Vec<bool>,
     /// The entry points the compiled code has (a subset of `entry`: pc 0,
     /// the handler targets and at most one loop header, the OSR entry of
     /// design-jsir.md §7.3); set by the caller of [`analyze`] (all of
@@ -752,6 +774,10 @@ pub(crate) struct Plan {
     pub(crate) typed: Vec<bool>,
     /// Typed-array loads of int32 element kinds only (others deoptimize).
     pub(crate) typed_int: Vec<bool>,
+    /// Dense element accesses whose misses deoptimize
+    /// ([`REASON_DENSE`]): the site's feedback saw no miss, and none of its
+    /// dense deopts happened before (others take the VM bridge on a miss).
+    pub(crate) dense: Vec<bool>,
     /// `GetNamed` of an Array's `length` (an unboxed int32).
     pub(crate) array_length: Vec<bool>,
     /// `Math` calls run inline.
@@ -1216,12 +1242,25 @@ pub(crate) fn analyze(
     let mut failed_pc = vec![false; n];
     let mut force_boxed = vec![false; nr];
     let mut no_hoist = vec![false; n];
+    let mut no_packed = vec![false; n];
+    let mut dense_failed = vec![false; n];
     for &f in failed {
         if f & REASON_INLINE != 0 {
             continue;
         }
+        if f & REASON_DENSE != 0 {
+            if let Some(b) = dense_failed.get_mut((f & 0xff_ffff) as usize) {
+                *b = true;
+            }
+            continue;
+        }
         if f & REASON_HOISTED != 0 {
-            if let Some(b) = no_hoist.get_mut((f & 0xff_ffff) as usize) {
+            let flags = if f & REASON_PACKED != 0 {
+                &mut no_packed
+            } else {
+                &mut no_hoist
+            };
+            if let Some(b) = flags.get_mut((f & 0xff_ffff) as usize) {
                 *b = true;
             }
             continue;
@@ -1532,6 +1571,26 @@ pub(crate) fn analyze(
         })
         .collect();
 
+    // Dense element accesses whose misses deoptimize: watched sites that
+    // ran and never left the inline element paths (design-jsir.md §14.30;
+    // after dense deopts at two places, none: neighbouring sites tend to
+    // miss the same way).
+    let dense_off = dense_failed.iter().filter(|&&b| b).count() >= 2 || !dense_deopts();
+    let dense: Vec<bool> = (0..n)
+        .map(|pc| {
+            inline
+                && !dense_off
+                && !failed_pc[pc]
+                && !dense_failed[pc]
+                && matches!(insns[pc], Insn::GetKeyed { .. } | Insn::SetKeyed { .. })
+                && feedback.and_then(|f| f.get(pc)).is_some_and(|&b| {
+                    b & JitInfo::SEEN != 0
+                        && b & JitInfo::SEEN_ELEMENT != 0
+                        && b & (JitInfo::SEEN_DENSE_MISS | JitInfo::SEEN_TYPED_ARRAY) == 0
+                })
+        })
+        .collect();
+
     // `length` loads whose site saw Arrays.
     let array_length: Vec<bool> = insns
         .iter()
@@ -1797,6 +1856,7 @@ pub(crate) fn analyze(
         mustdef,
         live,
         no_hoist,
+        no_packed,
         code_entry,
         entry_failed: (0..nr as u32)
             .map(|r| {
@@ -1810,6 +1870,7 @@ pub(crate) fn analyze(
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
         typed,
         typed_int,
+        dense,
         array_length,
         math,
         strcall,

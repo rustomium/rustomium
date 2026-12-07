@@ -37,10 +37,15 @@
 //! facts are SSA values: a length value is one view's, see
 //! [`super::bounds`]).
 //!
-//! What is deliberately not done: ranges of doubles; symbolic facts from
-//! loop tests (`i < n` with `n` a view's length needs a native typed-array
-//! `length`, which the builder does not have); anything about dense
-//! elements (their loads are not checks, §14.29).
+//! Symbolic facts from comparisons (§14.30): on the edges of a test
+//! `x < y` (`<=`, `>`, `>=`, negated on the other edge) of int32s, `x`
+//! written `root + k` gives the fact `root + k < y` used as above, so a
+//! loop test `i < a.length` bounds `a[i]` when the access's length is the
+//! hoisted `length` itself (a dense view with a `CheckPacked`).
+//!
+//! What is deliberately not done: ranges of doubles; a typed array's
+//! `length` as a loop bound (it is a prototype getter, so `i < a.length`
+//! is not the view's length value).
 
 use std::collections::HashMap;
 
@@ -456,7 +461,11 @@ impl Walk<'_> {
                     _ => FULL,
                 }
             }
-            Op::ArrayLength(_) | Op::StrLength(_) | Op::TypedLength => (0, MAX),
+            Op::ArrayLength(_)
+            | Op::StrLength(_)
+            | Op::TypedLength
+            | Op::DenseLength
+            | Op::LoadArrayLength => (0, MAX),
             Op::CharCodeAt { .. } => (0, 0xFFFF),
             _ => FULL,
         })
@@ -470,6 +479,9 @@ impl Walk<'_> {
         let (bounds, len, idx) = match d.op {
             Op::TypedLoadAt { bounds, .. } | Op::TypedStoreAt { bounds } => {
                 (bounds, d.args[2], d.args[3])
+            }
+            Op::DenseLoadAt { bounds } | Op::DenseStoreAt { bounds } => {
+                (bounds, d.args[1], d.args[2])
             }
             _ => return,
         };
@@ -485,11 +497,7 @@ impl Walk<'_> {
             self.changes.push(Change::Bounds(v));
         }
         // After the access: `root + k` is in `[0, len)`.
-        let old = self.ub.get(&(root, len)).copied();
-        if old.is_none_or(|m| m < k) {
-            self.ub_undo.push(((root, len), old));
-            self.ub.insert((root, len), k);
-        }
+        self.below(root, len, k);
         let old = self.lb.get(&root).copied();
         if old.is_none_or(|m| m > k) {
             self.lb_undo.push((root, old));
@@ -499,6 +507,54 @@ impl Walk<'_> {
         if self.g.inst(idx).rep == Rep::Int32 {
             self.refine(idx, (0, lr.1 - 1));
         }
+    }
+
+    /// Records that `root + k < len` (scoped).
+    fn below(&mut self, root: ValueId, len: ValueId, k: i64) {
+        let old = self.ub.get(&(root, len)).copied();
+        if old.is_none_or(|m| m < k) {
+            self.ub_undo.push(((root, len), old));
+            self.ub.insert((root, len), k);
+        }
+    }
+
+    /// The symbolic facts an edge of `p`'s terminator implies (`then`: the
+    /// true edge): `(root, len, k)` for `root + k < len`, from a comparison
+    /// of int32s (or of int32s converted to doubles, never NaN, so the
+    /// negation holds too). A loop test `i < a.length` thus bounds `a[i]`
+    /// when the access's length is the same value (design-jsir.md §5.5:
+    /// a hoisted `CheckPacked`, [`super::bounds::hoist_dense`]).
+    fn edge_bounds(&self, p: BlockId, then: bool) -> Option<(ValueId, ValueId, i64)> {
+        let Term::Branch { cond, .. } = self.g.block(p).term else {
+            return None;
+        };
+        let (mut c, mut sense) = (cond, then);
+        while let Op::BoolNot = self.g.inst(c).op {
+            c = self.g.inst(c).args[0];
+            sense = !sense;
+        }
+        let d = self.g.inst(c);
+        let (cmp, x, y) = match d.op {
+            Op::Int32Compare(cmp) => (cmp, d.args[0], d.args[1]),
+            Op::Float64Compare(cmp) => {
+                let int = |v: ValueId| match self.g.inst(v).op {
+                    Op::Int32ToFloat64 => Some(self.g.inst(v).args[0]),
+                    _ => None,
+                };
+                (cmp, int(d.args[0])?, int(d.args[1])?)
+            }
+            _ => return None,
+        };
+        let c = if sense { cmp } else { negate(cmp) };
+        let (a, b, k) = match c {
+            Cmp::Lt => (x, y, 0),
+            Cmp::Le => (x, y, -1),
+            Cmp::Gt => (y, x, 0),
+            Cmp::Ge => (y, x, -1),
+            _ => return None,
+        };
+        let (root, ka) = affine(self.g, a, true);
+        (self.g.inst(root).rep == Rep::Int32).then_some((root, b, ka + k))
     }
 
     fn overflow(&mut self, v: ValueId) {
@@ -611,6 +667,9 @@ impl Walk<'_> {
             {
                 for (v, r) in self.edge_facts(p, ei == 0) {
                     self.refine(v, r);
+                }
+                if let Some((root, len, k)) = self.edge_bounds(p, ei == 0) {
+                    self.below(root, len, k);
                 }
             }
             for &v in &g.block(b).insts {
@@ -748,6 +807,8 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 d.op = match d.op {
                     Op::TypedLoadAt { int, .. } => Op::TypedLoadAt { int, bounds: false },
                     Op::TypedStoreAt { .. } => Op::TypedStoreAt { bounds: false },
+                    Op::DenseLoadAt { .. } => Op::DenseLoadAt { bounds: false },
+                    Op::DenseStoreAt { .. } => Op::DenseStoreAt { bounds: false },
                     o => o,
                 };
                 stats.bounds += 1;

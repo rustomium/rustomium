@@ -23,7 +23,8 @@ use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::value::{RawValue, raw_layout as L};
 
 use super::analysis::{
-    self as opt, OpKind, Plan, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty, unary_kind,
+    self as opt, OpKind, Plan, REASON_DENSE, REASON_ENTRY, Rep as PRep, Ty, binary_kind, number_ty,
+    unary_kind,
 };
 use super::graph::{
     Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term, ValueId, recv_kinds,
@@ -535,6 +536,13 @@ pub(crate) fn build(
         });
     }
     b.g.no_hoist = plan.no_hoist.clone();
+    b.g.no_packed = plan.no_packed.clone();
+    b.g.quiet = b
+        .src
+        .insns
+        .iter()
+        .map(super::effects::bridge_quiet)
+        .collect();
     Ok(b.g)
 }
 
@@ -1248,6 +1256,41 @@ impl Builder<'_> {
                     self.push_state(op, vec![k.v, f], Rep::Tagged, st);
                 }
             }
+            // Stage (e) (design-jsir.md §14.30): a dense element load whose
+            // site never missed, as a view and an access that deopt on a
+            // miss (so the loop around it runs no JavaScript). The site saw
+            // only index keys (any other key misses), so a key of unknown
+            // type is checked to be a Number.
+            Insn::GetKeyed { obj, .. }
+                if self.objects && self.plan.dense[pc] && !self.unboxed(obj) =>
+            {
+                let st = self.state(Mode::Before, REASON_DENSE | pc as u32, true);
+                let key = self.acc_num();
+                let o = self.tagged_reg(obj);
+                let (view, len) = self.dense_view(o, false, st);
+                let w = self.push_state(
+                    Op::DenseLoadAt { bounds: true },
+                    vec![view, len, key.v, o],
+                    Rep::Tagged,
+                    st,
+                );
+                self.set_acc_word(w);
+            }
+            Insn::SetKeyed { obj, key }
+                if self.objects && self.plan.dense[pc] && !self.unboxed(obj) =>
+            {
+                let st = self.state(Mode::Before, REASON_DENSE | pc as u32, true);
+                let k = self.reg_num(key);
+                let x = if self.acc_unboxed_num() {
+                    self.acc_num().v
+                } else {
+                    self.tagged_acc()
+                };
+                let o = self.tagged_reg(obj);
+                let (view, len) = self.dense_view(o, true, st);
+                let op = Op::DenseStoreAt { bounds: true };
+                self.push_state(op, vec![view, len, k.v, o, x], Rep::Tagged, st);
+            }
             // opt1's dense element load: a present element inline, the
             // bridge on a miss.
             Insn::GetKeyed { obj, .. }
@@ -1358,6 +1401,15 @@ impl Builder<'_> {
                 self.flush(obj);
                 let st = self.deopt_state();
                 let v = self.push_state(Op::StrLength(obj), Vec::new(), Rep::Int32, st);
+                self.set_acc(v);
+            }
+            // Stage (e): on the value, so the passes can hoist it.
+            Insn::GetNamed { obj, .. }
+                if self.plan.array_length[pc] && !self.unboxed(obj) && super::ranges() =>
+            {
+                let st = self.deopt_state();
+                let o = self.tagged_reg(obj);
+                let v = self.push_state(Op::LoadArrayLength, vec![o], Rep::Int32, st);
                 self.set_acc(v);
             }
             Insn::GetNamed { obj, .. } if self.plan.array_length[pc] && !self.unboxed(obj) => {
@@ -1473,6 +1525,21 @@ impl Builder<'_> {
         let kind = self.push(Op::TypedKind, vec![o, base], Rep::Int32, Type::INT32);
         let len = self.push(Op::TypedLength, vec![o, base], Rep::Int32, Type::INT32);
         (base, kind, len)
+    }
+
+    /// The dense view of object word `o` (deopt state `st`; `store`: for
+    /// a store): the address of element 0 and the elements' length
+    /// ([`Op::DenseView`]).
+    fn dense_view(
+        &mut self,
+        o: ValueId,
+        store: bool,
+        st: super::graph::StateId,
+    ) -> (ValueId, ValueId) {
+        let op = Op::DenseView { store };
+        let view = self.push_state(op, vec![o], Rep::Word, st);
+        let len = self.push(Op::DenseLength, vec![o, view], Rep::Int32, Type::INT32);
+        (view, len)
     }
 
     fn site_depth(&self, ic: u32) -> Option<u8> {

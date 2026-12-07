@@ -79,8 +79,16 @@ pub(crate) fn run(g: &mut Graph) -> String {
     if super::ranges() && enabled("ranges") {
         let (b, r) = timed(9, || bounds::run(g));
         out.push_str(&format!(
-            "ranges: {} views hoisted, {} shared, {} overflow checks and {} bounds checks removed, {} bounds checks hoisted ({} passes); ",
-            b.views_hoisted, b.views_shared, r.overflow, r.bounds, b.checks_hoisted, r.passes
+            "ranges: {} views hoisted, {} dense views, {} lengths and {} packed checks hoisted, {} shared, {} overflow checks and {} bounds checks removed, {} bounds checks hoisted ({} passes); ",
+            b.views_hoisted,
+            b.dense_hoisted,
+            b.lengths_hoisted,
+            b.packed,
+            b.views_shared,
+            r.overflow,
+            r.bounds,
+            b.checks_hoisted,
+            r.passes
         ));
     }
     out
