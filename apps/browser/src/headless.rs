@@ -177,7 +177,13 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
     }
     .sanitized();
     let nav_start = SystemTime::now();
-    let mut services = |r: &RendererHandle, msg: FromRenderer| services(r, &net, msg);
+    // The document scroll offset the page scrolled itself to (scripts,
+    // fragment navigation): the screenshot shows the page there.
+    let scrolled = std::cell::Cell::new((0.0f32, 0.0f32));
+    let mut services = |r: &RendererHandle, msg: FromRenderer| match msg {
+        FromRenderer::ScrollTo { x, y } => scrolled.set((x, y)),
+        msg => services(r, &net, msg),
+    };
     let mut outcome = load_blocking_with(
         &renderer,
         NavigationId(1),
@@ -300,8 +306,23 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             } else {
                 viewport.height
             };
+            // At the offset the page scrolled to (clamped as the browser
+            // does), drawn as the browser's compositor draws it there.
+            let (sx, sy) = scrolled.get();
+            let (sx, sy) = if o.full_page {
+                (0.0, 0.0)
+            } else {
+                (
+                    sx.clamp(0.0, (frame.document_width - viewport.width).max(0.0)),
+                    sy.clamp(0.0, (frame.document_height - viewport.height).max(0.0)),
+                )
+            };
             let mut list = DisplayList::new();
+            list.push_transform(rustomium_gfx::Affine::translate(-sx, -sy));
+            list.push_scroll_offset(rustomium_gfx::Vec2::new(sx, sy));
             list.push_list(Arc::clone(&frame.list));
+            list.pop();
+            list.pop();
             let w = (viewport.width * o.scale).round() as u32;
             let h = (height * o.scale).round() as u32;
             CpuRenderer::new().render_with_videos(
