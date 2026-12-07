@@ -169,9 +169,14 @@ pub(crate) async fn fetch(
             request.method, request.mode
         );
     }
+    let start = std::time::Instant::now();
     let result = fetch_url(ctx, request, url, lock, emit).await;
-    if let (Some(u), Err(e)) = (&log, &result) {
-        eprintln!("rustomium: net: failed {u}: {e}");
+    if let Some(u) = &log {
+        let ms = start.elapsed().as_millis();
+        match &result {
+            Err(e) => eprintln!("rustomium: net: failed {u} after {ms} ms: {e}"),
+            Ok(()) => eprintln!("rustomium: net: done {u} in {ms} ms"),
+        }
     }
     result
 }

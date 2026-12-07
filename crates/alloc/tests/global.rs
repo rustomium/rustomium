@@ -205,6 +205,82 @@ fn over_aligned_types() {
 }
 
 #[test]
+fn zeroed_aligned_and_resized_blocks_freed_across_threads() {
+    // Blocks are dirtied and freed by other threads (remote frees) while
+    // threads come and go; `alloc_zeroed` must still clear reused blocks,
+    // aligned blocks keep their alignment, and `realloc` keeps contents.
+    struct Raw(*mut u8, Layout);
+    // SAFETY: plain memory handed to the freeing thread.
+    unsafe impl Send for Raw {}
+    let (tx, rx) = mpsc::sync_channel::<Raw>(4096);
+    let rx = Arc::new(Mutex::new(rx));
+    let freers: Vec<_> = (0..3)
+        .map(|_| {
+            let rx = Arc::clone(&rx);
+            std::thread::spawn(move || {
+                loop {
+                    let Ok(r) = rx.lock().unwrap().recv() else {
+                        break;
+                    };
+                    unsafe {
+                        r.0.write_bytes(0xA5, r.1.size());
+                        GLOBAL.dealloc(r.0, r.1);
+                    }
+                }
+            })
+        })
+        .collect();
+    for wave in 0..12u64 {
+        let handles: Vec<_> = (0..6u64)
+            .map(|t| {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut rng = Rng(wave * 17 + t + 3);
+                    for _ in 0..3000 {
+                        let size = match rng.below(10) {
+                            0..=6 => 1 + rng.below(600) as usize,
+                            7 | 8 => 1 + rng.below(40_000) as usize,
+                            _ => 1 + rng.below(700_000) as usize,
+                        };
+                        let align = 1usize << rng.below(14);
+                        let layout = Layout::from_size_align(size, align).unwrap();
+                        let p = unsafe { GLOBAL.alloc_zeroed(layout) };
+                        assert!(!p.is_null());
+                        assert_eq!(p as usize % align, 0, "{layout:?}");
+                        let s = unsafe { std::slice::from_raw_parts_mut(p, size) };
+                        assert!(s.iter().all(|&x| x == 0), "not zeroed: {layout:?}");
+                        s.fill(t as u8);
+                        let (p, layout) = if rng.below(4) == 0 {
+                            let n = 1 + rng.below(2 * size as u64 + 64) as usize;
+                            let q = unsafe { GLOBAL.realloc(p, layout, n) };
+                            assert!(!q.is_null());
+                            assert_eq!(q as usize % align, 0);
+                            let keep = unsafe { std::slice::from_raw_parts(q, size.min(n)) };
+                            assert!(keep.iter().all(|&x| x == t as u8), "realloc lost data");
+                            (q, Layout::from_size_align(n, align).unwrap())
+                        } else {
+                            (p, layout)
+                        };
+                        if rng.below(3) == 0 {
+                            unsafe { GLOBAL.dealloc(p, layout) };
+                        } else {
+                            tx.send(Raw(p, layout)).unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+    drop(tx);
+    for f in freers {
+        f.join().unwrap();
+    }
+}
+
+#[test]
 fn strings_and_formatting() {
     let mut s = String::new();
     for i in 0..100_000 {
