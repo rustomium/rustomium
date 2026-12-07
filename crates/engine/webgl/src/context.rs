@@ -2593,12 +2593,21 @@ impl Context {
                     self.err(INVALID_OPERATION);
                     return;
                 };
+                // 0: `framebufferTextureLayer()`, whose texture must be a
+                // 3D or 2D array texture.
+                let textarget = match textarget {
+                    0 if matches!(tex.target, TEXTURE_3D | TEXTURE_2D_ARRAY) => tex.target,
+                    0 => {
+                        self.err(INVALID_OPERATION);
+                        return;
+                    }
+                    t => t,
+                };
                 let face_ok = match textarget {
                     TEXTURE_2D => tex.target == TEXTURE_2D,
                     TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z => {
                         tex.target == TEXTURE_CUBE_MAP
                     }
-                    // framebufferTextureLayer passes the texture's own target.
                     TEXTURE_3D | TEXTURE_2D_ARRAY => tex.target == textarget,
                     _ => {
                         self.err(INVALID_ENUM);

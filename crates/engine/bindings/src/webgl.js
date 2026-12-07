@@ -690,7 +690,8 @@
     framebufferTextureLayer(target, attachment, tex, level, layer) {
       const st = S(this); const h = live(st); if (!h) return;
       const id = idOf(st, tex, 'texture', 'framebufferTextureLayer'); if (id < 0) return;
-      N.framebufferTexture(h, u32(target), u32(attachment), id ? 0x806F : 0x0DE1, id, i32(level), i32(layer));
+      // Textarget 0: the texture's own (3D or 2D array) target.
+      N.framebufferTexture(h, u32(target), u32(attachment), id ? 0 : 0x0DE1, id, i32(level), i32(layer));
     },
     invalidateFramebuffer() {},
     invalidateSubFramebuffer() {},

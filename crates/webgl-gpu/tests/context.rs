@@ -320,6 +320,37 @@ fn webgl2_render_to_float_texture_and_lose_context() {
     assert_eq!(c.get_error(), NO_ERROR);
 }
 
+/// `framebufferTextureLayer()` (textarget 0: the texture's own target)
+/// attaches one layer of a 2D array texture; a 2D texture is refused.
+#[test]
+fn webgl2_render_to_a_2d_array_layer() {
+    let Some((mut c, _t)) = context(true, 4, 4) else {
+        return;
+    };
+    let arr = c.create_texture();
+    c.bind_texture(TEXTURE_2D_ARRAY, Some(arr));
+    c.tex_storage(TEXTURE_2D_ARRAY, 1, RGBA8, 4, 4, 3);
+    let fb = c.create_framebuffer();
+    c.bind_framebuffer(FRAMEBUFFER, Some(fb));
+    c.framebuffer_texture(FRAMEBUFFER, COLOR_ATTACHMENT0, 0, Some(arr), 0, 2);
+    assert_eq!(c.get_error(), NO_ERROR);
+    assert_eq!(
+        c.check_framebuffer_status(FRAMEBUFFER),
+        FRAMEBUFFER_COMPLETE
+    );
+    c.clear_color([0.0, 1.0, 0.0, 1.0]);
+    c.clear(COLOR_BUFFER_BIT);
+    assert_eq!(
+        c.read_pixels(0, 0, 1, 1, RGBA, UNSIGNED_BYTE).unwrap(),
+        vec![0, 255, 0, 255]
+    );
+    let flat = c.create_texture();
+    c.bind_texture(TEXTURE_2D, Some(flat));
+    c.tex_storage(TEXTURE_2D, 1, RGBA8, 4, 4, 1);
+    c.framebuffer_texture(FRAMEBUFFER, COLOR_ATTACHMENT0, 0, Some(flat), 0, 0);
+    assert_eq!(c.get_error(), INVALID_OPERATION);
+}
+
 #[test]
 fn uniform_blocks_read_std140_buffers() {
     let Some((mut c, _t)) = context(true, 4, 4) else {
