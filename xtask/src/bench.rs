@@ -1503,7 +1503,20 @@ impl Bench {
         if self.opts.verify_style {
             cmd.env("RUSTOMIUM_VERIFY_STYLE", "1");
         }
-        match proc::run(&mut cmd, timeout + Duration::from_secs(300)) {
+        let run = proc::run(&mut cmd, timeout + Duration::from_secs(300));
+        // `RUSTOMIUM_BENCH_JS_STDERR=<file>`: the child's standard error
+        // (e.g. with `RUSTOMIUM_NET_LOG=1`) is appended there.
+        if let (Ok(r), Some(path)) = (&run, std::env::var_os("RUSTOMIUM_BENCH_JS_STDERR"))
+            && !path.is_empty()
+        {
+            use std::io::Write as _;
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(r.stderr.as_bytes()));
+        }
+        match run {
             Err(e) => js::SuiteResult::failed(e, 0.0).to_json(),
             Ok(r) => match r
                 .stdout
