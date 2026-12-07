@@ -38,6 +38,7 @@ pub mod outline;
 pub mod properties;
 mod rule_map;
 pub mod selectors;
+pub mod shape;
 mod sheet_diff;
 pub mod stylesheet;
 mod stylist;

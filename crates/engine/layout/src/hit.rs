@@ -73,6 +73,7 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
         && (b.style.opacity < 1.0
             || b.transform.is_some()
             || !b.style.backgrounds.mask.layers.is_none()
+            || b.style.svg.clip_shape.is_some()
             || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
                 && b.style.z_index.is_some()))
@@ -153,6 +154,15 @@ impl<'t> HitTester<'t> {
         {
             let inv = transform::invert(&transform::around(m, abs.origin()))?;
             self.point = transform::apply(&inv, self.point);
+        }
+        // CSS Masking 1 §5.1: the clipped-out part of the box and its
+        // descendants is not hit.
+        if sc
+            .clip_path_shape(abs)
+            .is_some_and(|s| !s.contains(self.point.x, self.point.y))
+        {
+            self.point = saved;
+            return None;
         }
         let hit = self.stacking_context_inner(sc, abs, owner_of(sc, owner), depth);
         self.point = saved;

@@ -28,7 +28,10 @@
 //! their fragment is (a child of the containing block).
 //!
 //! Transformed boxes (`BoxFragment::transform`) create stacking contexts
-//! and paint inside a gfx transform layer (CSS Transforms 1 §6). Replaced
+//! and paint inside a gfx transform layer (CSS Transforms 1 §6). So do
+//! boxes with a `clip-path` basic shape, which clips the stacking context
+//! (its `position: fixed` descendants too, unlike `overflow`; CSS Masking 1
+//! §5.1). Replaced
 //! images honour `object-fit` / `object-position` (CSS Images 3 §5.5).
 //!
 //! Flex and grid items paint atomically like inline-blocks, in `order`-modified
@@ -64,8 +67,9 @@ pub use cache::{PaintCache, PaintCacheStats};
 
 use rustomium_dom::NodeId;
 use rustomium_gfx::{
-    Affine, Border, Color, CornerRadii, DisplayList, Glyph, GlyphRun, Image, Insets, LineCap, Path,
-    Point as GPoint, Rect as GRect, Shape, Size as GSize, StickyConstraint, StrokeStyle, Vec2,
+    Affine, Border, Color, CornerRadii, DisplayList, FillRule, Glyph, GlyphRun, Image, Insets,
+    LineCap, Path, Point as GPoint, Rect as GRect, Shape, Size as GSize, StickyConstraint,
+    StrokeStyle, Vec2,
 };
 use rustomium_layout::{
     BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect, TextFragment,
@@ -479,6 +483,43 @@ fn css_clip(b: &BoxFragment, abs: Rect) -> Option<GRect> {
     Some(GRect::new(x0, y0, x1.max(x0), y1.max(y0)))
 }
 
+/// The `clip-path` basic shape (or reference box) of a box at absolute
+/// border box `abs` (CSS Masking 1 §5.1). It clips the box and all its
+/// descendants, `position: fixed` ones included (they paint inside the
+/// stacking context it creates).
+fn clip_path(b: &BoxFragment, abs: Rect) -> Option<(Shape, FillRule)> {
+    use rustomium_style::shape::ResolvedShape;
+    Some(match b.clip_path_shape(abs)? {
+        ResolvedShape::Rect {
+            rect: (x, y, w, h),
+            radii,
+        } => {
+            let rect = GRect::new(x, y, x + w, y + h);
+            // Corners are circular in gfx: the horizontal radii, as for
+            // `border-radius` (see `radii`).
+            let rad = CornerRadii::new(radii[0].0, radii[1].0, radii[2].0, radii[3].0);
+            let shape = if rad.is_zero() {
+                Shape::Rect(rect)
+            } else {
+                Shape::RoundedRect(rect, rad)
+            };
+            (shape, FillRule::NonZero)
+        }
+        ResolvedShape::Ellipse { cx, cy, rx, ry } => (
+            Shape::Ellipse(GRect::new(cx - rx, cy - ry, cx + rx, cy + ry)),
+            FillRule::NonZero,
+        ),
+        ResolvedShape::Polygon { rule, points } => {
+            let pts: Vec<GPoint> = points.iter().map(|&(x, y)| GPoint::new(x, y)).collect();
+            let rule = match rule {
+                rustomium_style::svg::SvgFillRule::NonZero => FillRule::NonZero,
+                rustomium_style::svg::SvgFillRule::EvenOdd => FillRule::EvenOdd,
+            };
+            (Shape::Path(Path::polygon(&pts)), rule)
+        }
+    })
+}
+
 /// The gfx transform of a transformed box at absolute border-box `abs`.
 fn box_transform(b: &BoxFragment, abs: Rect) -> Option<Affine> {
     let m = *b.transform.as_deref()?;
@@ -516,6 +557,7 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
         && (b.style.opacity < 1.0
             || b.transform.is_some()
             || b.style.svg.filter.is_some()
+            || b.style.svg.clip_shape.is_some()
             || background::has_mask(&b.style)
             || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
@@ -702,6 +744,10 @@ impl<'o> Painter<'_, 'o> {
         }
         if let Some(c) = css_clip(sc, abs) {
             self.list.push_clip(Shape::Rect(c));
+            pushes += 1;
+        }
+        if let Some((shape, rule)) = clip_path(sc, abs) {
+            self.list.push_clip_with_rule(shape, rule);
             pushes += 1;
         }
         let opacity = sc.style.opacity;

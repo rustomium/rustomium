@@ -148,6 +148,27 @@ impl BoxFragment {
                 || self.style.overflow_y != Overflow::Visible)
     }
 
+    /// The `clip-path` basic shape (or reference box) of this box when its
+    /// border box is at `abs` (CSS Masking 1 §5.1), in the coordinates of
+    /// `abs`; `None` without one (or for inline boxes and the viewport).
+    pub fn clip_path_shape(&self, abs: Rect) -> Option<rustomium_style::shape::ResolvedShape> {
+        use rustomium_style::shape::ShapeBox;
+        if matches!(
+            self.kind,
+            BoxFragmentKind::Inline | BoxFragmentKind::Viewport
+        ) {
+            return None;
+        }
+        let c = self.style.svg.clip_shape.as_deref()?;
+        let r = match c.reference {
+            ShapeBox::Border | ShapeBox::Fill | ShapeBox::Stroke | ShapeBox::View => abs,
+            ShapeBox::Padding => abs.deflate(self.border),
+            ShapeBox::Content => abs.deflate(self.border).deflate(self.padding),
+            ShapeBox::Margin => abs.inflate(self.margin),
+        };
+        Some(c.resolve((r.x, r.y, r.width, r.height)))
+    }
+
     /// The resolved collapsed-border segments of a table (empty otherwise).
     pub fn collapsed_border_segments(&self) -> &[CollapsedBorderSegment] {
         self.collapsed_borders.as_deref().map_or(&[], Vec::as_slice)

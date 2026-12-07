@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- A sticky header whose ad slot is a fixed box inside a `clip-path:
+     inset(0)` wrapper (edition.cnn.com): the clip-path clips the fixed box
+     to the wrapper, so once the header scrolls up only the part of the ad
+     still over the wrapper shows, and the content below the nav is not
+     covered (nor hit). -->
+<title>loading</title>
+<style>
+  body { margin: 0; height: 3000px }
+  .outer { position: sticky; top: -200px; z-index: 10; pointer-events: none }
+  .wrap { clip-path: inset(0); height: 200px }
+  .ad { position: fixed; top: 0; left: 0; width: 100%; height: 200px; z-index: 1;
+        background: rgb(0, 0, 0); pointer-events: auto }
+  .nav { position: sticky; top: 0; z-index: 100; height: 40px; background: rgb(0, 0, 255) }
+  .content { height: 2000px; background: rgb(0, 200, 0) }
+</style>
+<header class="outer"><div class="wrap"><div class="ad" id="ad"></div></div><nav class="nav"></nav></header>
+<div class="content" id="content"></div>
+<script>
+  addEventListener("click", (e) => { document.title = "clicked " + e.target.id; });
+  addEventListener("scroll", () => { document.title = "scroll y=" + scrollY; });
+  addEventListener("load", () => { document.title = "ready"; });
+</script>

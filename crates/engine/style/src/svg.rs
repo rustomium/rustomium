@@ -333,9 +333,11 @@ pub struct SvgValues {
     pub stop_color: SvgColor,
     /// `stop-opacity`, clamped to 0–1.
     pub stop_opacity: f32,
-    /// `clip-path` as a URL reference (`None` = `none`; basic shapes are
-    /// not supported).
+    /// `clip-path` as a URL reference (`None`: `none` or a shape).
     pub clip_path: Option<Arc<str>>,
+    /// `clip-path` as a basic shape and/or reference box (`None`: `none`
+    /// or a URL; see [`crate::shape`]).
+    pub clip_shape: Option<Arc<crate::shape::ClipShape>>,
     /// `cx`.
     pub cx: LengthPercentage,
     /// `cy`.
@@ -397,6 +399,7 @@ impl SvgValues {
             stop_color: SvgColor::Color(Rgba::BLACK),
             stop_opacity: 1.0,
             clip_path: None,
+            clip_shape: None,
             cx: LengthPercentage::ZERO,
             cy: LengthPercentage::ZERO,
             r: LengthPercentage::ZERO,
@@ -420,6 +423,7 @@ impl SvgValues {
             && self.stop_color == SvgColor::Color(Rgba::BLACK)
             && self.stop_opacity == 1.0
             && self.clip_path.is_none()
+            && self.clip_shape.is_none()
             && self.cx == LengthPercentage::ZERO
             && self.cy == LengthPercentage::ZERO
             && self.r == LengthPercentage::ZERO
@@ -573,6 +577,8 @@ pub enum SvgValue {
     Linejoin(StrokeLinejoin),
     /// Marker properties and `clip-path`: a URL (`None` = `none`).
     Url(Option<Arc<str>>),
+    /// `clip-path`: a basic shape and/or reference box.
+    ClipShape(Box<crate::shape::SpecifiedClipShape>),
     /// `paint-order`.
     PaintOrder(PaintOrder),
     /// `text-anchor`.
@@ -949,7 +955,16 @@ pub(crate) fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<Sv
                 ("arcs", StrokeLinejoin::Arcs),
             ],
         )?),
-        L::MarkerStart | L::MarkerMid | L::MarkerEnd | L::ClipPath => {
+        L::ClipPath => {
+            if input.expect_ident("none") {
+                V::Url(None)
+            } else if let Some(u) = parse_url(input) {
+                V::Url(Some(u))
+            } else {
+                V::ClipShape(Box::new(crate::shape::parse_clip_shape(input)?))
+            }
+        }
+        L::MarkerStart | L::MarkerMid | L::MarkerEnd => {
             if input.expect_ident("none") {
                 V::Url(None)
             } else {
@@ -1161,7 +1176,14 @@ pub(crate) fn apply(
         (L::MarkerStart, V::Url(u)) => s.marker_start = u.clone(),
         (L::MarkerMid, V::Url(u)) => s.marker_mid = u.clone(),
         (L::MarkerEnd, V::Url(u)) => s.marker_end = u.clone(),
-        (L::ClipPath, V::Url(u)) => s.clip_path = u.clone(),
+        (L::ClipPath, V::Url(u)) => {
+            s.clip_path = u.clone();
+            s.clip_shape = None;
+        }
+        (L::ClipPath, V::ClipShape(c)) => {
+            s.clip_path = None;
+            s.clip_shape = Some(Arc::new(c.compute(ctx)));
+        }
         (L::PaintOrder, V::PaintOrder(o)) => s.paint_order = *o,
         (L::TextAnchor, V::TextAnchor(a)) => s.text_anchor = *a,
         (L::DominantBaseline, V::DominantBaseline(b)) => s.dominant_baseline = *b,
@@ -1194,7 +1216,10 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::VectorEffect => d.vector_effect = s.vector_effect,
         L::StopColor => d.stop_color = s.stop_color,
         L::StopOpacity => d.stop_opacity = s.stop_opacity,
-        L::ClipPath => d.clip_path = s.clip_path.clone(),
+        L::ClipPath => {
+            d.clip_path = s.clip_path.clone();
+            d.clip_shape = s.clip_shape.clone();
+        }
         L::Filter => d.filter = s.filter.clone(),
         L::FloodColor => {
             d.flood_color = s.flood_color;

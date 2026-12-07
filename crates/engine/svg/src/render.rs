@@ -146,6 +146,14 @@ fn passes_conditions(e: &ElementData) -> bool {
     true
 }
 
+/// The boxes of an SVG element (see `Renderer::reference_box`).
+#[derive(Clone, Copy)]
+enum SvgBox {
+    Fill,
+    Stroke,
+    View,
+}
+
 pub(crate) fn fill_rule(r: SvgFillRule) -> FillRule {
     match r {
         SvgFillRule::NonZero => FillRule::NonZero,
@@ -245,6 +253,7 @@ impl<'a> Renderer<'a> {
                 svg.stop_color = own.stop_color;
                 svg.stop_opacity = own.stop_opacity;
                 svg.clip_path = own.clip_path.clone();
+                svg.clip_shape = own.clip_shape.clone();
                 svg.cx = own.cx;
                 svg.cy = own.cy;
                 svg.r = own.r;
@@ -509,13 +518,37 @@ impl<'a> Renderer<'a> {
         if !t.is_transformed() && attr.is_none_or(|a| a == Affine::IDENTITY) {
             return Affine::IDENTITY;
         }
-        let reference = match t.transform_box {
-            TransformBox::FillBox | TransformBox::ContentBox => self
+        let reference = self.reference_box(
+            node,
+            e,
+            style,
+            st,
+            match t.transform_box {
+                TransformBox::FillBox | TransformBox::ContentBox => SvgBox::Fill,
+                TransformBox::StrokeBox | TransformBox::BorderBox => SvgBox::Stroke,
+                TransformBox::ViewBox => SvgBox::View,
+            },
+        );
+        css_matrix(t, reference, attr)
+    }
+
+    /// An SVG element's fill, stroke or view box (for `transform-box` and
+    /// the reference box of `clip-path` shapes), in its user space.
+    fn reference_box(
+        &mut self,
+        node: NodeId,
+        e: &ElementData,
+        style: &Style,
+        st: &State,
+        which: SvgBox,
+    ) -> Rect {
+        match which {
+            SvgBox::Fill => self
                 .bbox(node, style, st)
                 .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
             // The stroke box (approximated: the fill box grown by half the
             // stroke width); `border-box` means `stroke-box` in SVG.
-            TransformBox::StrokeBox | TransformBox::BorderBox => {
+            SvgBox::Stroke => {
                 let b = self
                     .bbox(node, style, st)
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
@@ -531,9 +564,59 @@ impl<'a> Renderer<'a> {
                 };
                 b.inflate(w, w)
             }
-            TransformBox::ViewBox => Rect::new(0.0, 0.0, st.vw, st.vh),
+            SvgBox::View => Rect::new(0.0, 0.0, st.vw, st.vh),
+        }
+    }
+
+    /// The `clip-path` basic shape of an SVG element (CSS Masking 1 §5.1),
+    /// in its user space: the shape and its fill rule. Without a CSS box,
+    /// `content-box` and `padding-box` mean `fill-box`, `border-box` and
+    /// `margin-box` mean `stroke-box`.
+    fn shape_clip(
+        &mut self,
+        node: NodeId,
+        e: &ElementData,
+        style: &Style,
+        st: &State,
+    ) -> Option<(Shape, rustomium_gfx::FillRule)> {
+        use rustomium_style::shape::{ResolvedShape, ShapeBox};
+        let c = style.svg.clip_shape.clone()?;
+        let which = match c.reference {
+            ShapeBox::Fill | ShapeBox::Content | ShapeBox::Padding => SvgBox::Fill,
+            ShapeBox::Stroke | ShapeBox::Border | ShapeBox::Margin => SvgBox::Stroke,
+            ShapeBox::View => SvgBox::View,
         };
-        css_matrix(t, reference, attr)
+        let r = self.reference_box(node, e, style, st, which);
+        let nonzero = rustomium_gfx::FillRule::NonZero;
+        Some(match c.resolve((r.x0, r.y0, r.width(), r.height())) {
+            ResolvedShape::Rect {
+                rect: (x, y, w, h),
+                radii,
+            } => {
+                let rect = Rect::new(x, y, x + w, y + h);
+                let rad =
+                    rustomium_gfx::CornerRadii::new(radii[0].0, radii[1].0, radii[2].0, radii[3].0);
+                if rad.is_zero() {
+                    (Shape::Rect(rect), nonzero)
+                } else {
+                    (Shape::RoundedRect(rect, rad), nonzero)
+                }
+            }
+            ResolvedShape::Ellipse { cx, cy, rx, ry } => (
+                Shape::Ellipse(Rect::new(cx - rx, cy - ry, cx + rx, cy + ry)),
+                nonzero,
+            ),
+            ResolvedShape::Polygon { rule, points } => {
+                let pts: Vec<rustomium_gfx::Point> = points
+                    .iter()
+                    .map(|&(x, y)| rustomium_gfx::Point::new(x, y))
+                    .collect();
+                (
+                    Shape::Path(rustomium_gfx::Path::polygon(&pts)),
+                    fill_rule(rule),
+                )
+            }
+        })
     }
 
     /// Applies an element's transform, clip path, mask and opacity around
@@ -582,11 +665,22 @@ impl<'a> Renderer<'a> {
         } else {
             None
         };
+        // A basic shape clips like a `<clipPath>`, outside it.
+        let shaped = match self.shape_clip(node, e, style, &inner) {
+            Some((shape, rule)) => {
+                self.list.push_clip_with_rule(shape, rule);
+                true
+            }
+            None => false,
+        };
         let mut clip_token = None;
         if let Some(c) = clip {
             match self.begin_clip(c, bbox, &inner) {
                 Some(t) => clip_token = Some(t),
                 None => {
+                    if shaped {
+                        self.list.pop();
+                    }
                     if transformed {
                         self.list.pop();
                     }
@@ -601,6 +695,9 @@ impl<'a> Renderer<'a> {
                 None => {
                     if let Some(t) = clip_token {
                         self.abort_group(t);
+                    }
+                    if shaped {
+                        self.list.pop();
                     }
                     if transformed {
                         self.list.pop();
@@ -636,6 +733,9 @@ impl<'a> Renderer<'a> {
         }
         if let Some(t) = clip_token {
             self.end_clip(t, &inner);
+        }
+        if shaped {
+            self.list.pop();
         }
         if transformed {
             self.list.pop();

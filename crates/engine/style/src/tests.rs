@@ -1591,6 +1591,87 @@ fn aspect_ratio_and_object_fit() {
 }
 
 #[test]
+fn clip_path_basic_shapes() {
+    use crate::shape::{BasicShape, ResolvedShape, ShapeBox, ShapeRadius};
+    let shape = |decl: &str| styled(decl).svg.clip_shape.clone();
+    // CNN's header ad wrapper.
+    let c = shape("clip-path: inset(0)").expect("inset(0)");
+    assert_eq!(c.reference, ShapeBox::Border);
+    assert_eq!(
+        c.resolve((10.0, 20.0, 100.0, 50.0)),
+        ResolvedShape::Rect {
+            rect: (10.0, 20.0, 100.0, 50.0),
+            radii: [(0.0, 0.0); 4]
+        }
+    );
+    let c = shape("clip-path: inset(10px 20% round 5px / 1em) padding-box").expect("inset");
+    assert_eq!(c.reference, ShapeBox::Padding);
+    let ResolvedShape::Rect { rect, radii } = c.resolve((0.0, 0.0, 100.0, 100.0)) else {
+        panic!("not a rect");
+    };
+    assert_eq!(rect, (20.0, 10.0, 60.0, 80.0));
+    assert_eq!(radii[2], (5.0, 16.0));
+    // `rect()` and `xywh()` compute to `inset()`.
+    let r = shape("clip-path: rect(10px auto 30px 5%)").expect("rect");
+    assert_eq!(
+        r.resolve((0.0, 0.0, 100.0, 100.0)),
+        ResolvedShape::Rect {
+            rect: (5.0, 10.0, 95.0, 20.0),
+            radii: [(0.0, 0.0); 4]
+        }
+    );
+    let x = shape("clip-path: xywh(1px 2px 50% 10px)").expect("xywh");
+    assert_eq!(
+        x.resolve((0.0, 0.0, 100.0, 100.0)),
+        ResolvedShape::Rect {
+            rect: (1.0, 2.0, 50.0, 10.0),
+            radii: [(0.0, 0.0); 4]
+        }
+    );
+    let c = shape("clip-path: circle(closest-side at 25% 10px)").expect("circle");
+    assert!(matches!(
+        c.shape,
+        Some(BasicShape::Circle {
+            radius: ShapeRadius::ClosestSide,
+            ..
+        })
+    ));
+    assert_eq!(
+        c.resolve((0.0, 0.0, 100.0, 100.0)),
+        ResolvedShape::Ellipse {
+            cx: 25.0,
+            cy: 10.0,
+            rx: 10.0,
+            ry: 10.0
+        }
+    );
+    let e = shape("clip-path: ellipse(50% 20px)").expect("ellipse");
+    assert_eq!(
+        e.resolve((0.0, 0.0, 200.0, 100.0)),
+        ResolvedShape::Ellipse {
+            cx: 100.0,
+            cy: 50.0,
+            rx: 100.0,
+            ry: 20.0
+        }
+    );
+    let p = shape("clip-path: polygon(evenodd, 0 0, 100% 0, 0 100%)").expect("polygon");
+    let resolved = p.resolve((0.0, 0.0, 10.0, 10.0));
+    assert!(resolved.contains(2.0, 2.0));
+    assert!(!resolved.contains(8.0, 8.0));
+    // A box alone clips to that box.
+    let b = shape("clip-path: content-box").expect("box");
+    assert_eq!((&b.shape, b.reference), (&None, ShapeBox::Content));
+    // URLs and `none` are not shapes; invalid shapes are dropped.
+    let s = styled("clip-path: url(#c)");
+    assert!(s.svg.clip_shape.is_none() && s.svg.clip_path.as_deref() == Some("#c"));
+    assert!(shape("clip-path: inset(0); clip-path: none").is_none());
+    assert!(shape("clip-path: circle(-5px)").is_none());
+    assert!(shape("clip-path: inset(0) inset(1px)").is_none());
+    assert!(shape("clip-path: polygon(0 0, 10px)").is_none());
+}
+
+#[test]
 fn clip_rect() {
     let s = styled("clip: rect(15px, auto, 2em, 5px)");
     let c = s.clip.expect("clip");

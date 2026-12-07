@@ -196,3 +196,38 @@ fn fixed_boxes_of_a_frame_stay_in_its_viewport() {
     assert_eq!(wait_title(&r, "kid"), "kid clicked kf");
     let _ = r.shutdown();
 }
+
+#[test]
+fn clip_path_clips_fixed_descendants() {
+    let r = renderer();
+    let out = load(&r, &page_url("fixed-clip-path.html"));
+    assert_eq!(out.title, "ready");
+    let painted = Arc::clone(&out.frame.as_ref().expect("frame").list);
+    // At the top: the ad (black) over the wrapper, the nav, the content.
+    let img = composite(&painted, 0.0);
+    assert_eq!(img.pixel(400, 100), BLACK);
+    assert_eq!(img.pixel(400, 220), BLUE);
+    assert_eq!(img.pixel(400, 300), GREEN);
+
+    r.send(ToRenderer::Scroll { x: 0.0, y: 100.0 });
+    assert_eq!(wait_title(&r, "scroll"), "scroll y=100");
+    // At 100, the wrapper is at -100..100: only that part of the fixed ad
+    // shows, the nav is under it and the content right under the nav (the
+    // ad's lower 60 px are clipped out). Both as the compositor draws the
+    // list painted at 0 and as painted at 100.
+    let shows = |img: &RgbaImage| {
+        [img.pixel(400, 50), img.pixel(400, 120), img.pixel(400, 170)] == [BLACK, BLUE, GREEN]
+    };
+    let img = composite(&painted, 100.0);
+    assert!(shows(&img), "{:?}", img.pixel(400, 170));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shows(&composite(&next_frame(&r), 100.0)) {
+        assert!(Instant::now() < deadline, "the ad covers the content");
+    }
+    // The clipped-out part of the ad is not hit.
+    click(&r, 400.0, 100.0 + 170.0);
+    assert_eq!(wait_title(&r, "clicked"), "clicked content");
+    click(&r, 400.0, 100.0 + 50.0);
+    assert_eq!(wait_title(&r, "clicked"), "clicked ad");
+    let _ = r.shutdown();
+}
