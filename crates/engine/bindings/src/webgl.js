@@ -969,6 +969,7 @@
             noteEvictions();
             st.h = nh; st.lost = false; st.lostFired = false; st.lostByExt = false; st.lostReported = false;
             st.objects = new Map(); st.exts = new Map();
+            if (typeof G.WeakRef === 'function') LIVE.push(new G.WeakRef(st));
             if (st.canvas && st.canvas.dispatchEvent) st.canvas.dispatchEvent(new WebGLContextEvent('webglcontextrestored', { statusMessage: '' }));
           }, 0);
         };
