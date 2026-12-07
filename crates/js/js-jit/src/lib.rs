@@ -362,6 +362,13 @@ impl JsirStats {
             ld(&rt::LAZY_SLOW),
             ld(&rt::LAZY_ACCESSORS)
         ));
+        stats_line(&format!(
+            "oxjs-jit-stats: jsir escape (process): {} allocations sunk, {} escaped, {} slow paths deopt, {} objects materialized",
+            ld(&ir::passes::escape::SUNK),
+            ld(&ir::passes::escape::ESCAPED),
+            ld(&ir::passes::escape::ARMS),
+            ld(&rt::MATERIALIZED)
+        ));
         let mut r: Vec<_> = self.reasons.iter().collect();
         r.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         for (k, n) in r.iter().take(10) {

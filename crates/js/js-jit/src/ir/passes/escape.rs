@@ -920,6 +920,9 @@ impl Walk<'_, '_> {
         if !handled {
             for &a in &args {
                 if let Some(o) = self.al(a) {
+                    if debug() && !self.r.escaped[o] {
+                        eprintln!("; escape: operand of {:?}", g.inst(v).op);
+                    }
                     self.escape(o);
                 }
             }
