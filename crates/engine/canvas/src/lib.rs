@@ -27,9 +27,9 @@ use std::sync::Arc;
 pub use rustomium_gfx::canvas::{
     CanvasGradient, CanvasImage, CanvasPaint, CanvasPath, CanvasPattern, CanvasSurface, Clip,
     ClipPath, CompositeOp, DrawState, FilterOp, GradientGeometry, IDENTITY, Matrix, PathEl, Shadow,
-    Smoothing, StrokeParams, TransferFn, invert, multiply, premultiply, size_ok,
+    Smoothing, StrokeParams, TransferFn, invert, multiply, premultiply, size_ok, unpremultiply,
 };
-pub use rustomium_gfx::{FillRule, Image, LineCap, LineJoin};
+pub use rustomium_gfx::{FillRule, Image, LineCap, LineJoin, RgbaImage};
 
 use crate::color::Rgba8;
 use crate::font::FontSpec;

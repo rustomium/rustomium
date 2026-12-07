@@ -914,6 +914,17 @@ impl Context {
         true
     }
 
+    /// Loses the context for good (the per-link context limit: a newer
+    /// context needed its place). The service frees its resources.
+    pub fn force_lose(&mut self, why: &str) {
+        if self.lost {
+            return;
+        }
+        self.batch.clear();
+        self.transport.send(ToGl::Destroy { context: self.id });
+        self.lose_now_because(why);
+    }
+
     /// Whether `restoreContext()` may run.
     pub fn can_restore(&self) -> bool {
         self.lost && self.lost_by_extension

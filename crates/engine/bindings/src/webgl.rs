@@ -22,7 +22,7 @@ use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 use rustomium_dom::NodeId;
 use rustomium_webgl::context::{Context, Location, Param, Pixels};
 use rustomium_webgl::glsl::{Scalar, Ty};
-use rustomium_webgl::protocol::ContextAttrs;
+use rustomium_webgl::protocol::{ContextAttrs, MAX_CONTEXTS};
 
 /// The script-facing implementation, in JavaScript.
 pub const WEBGL_PRELUDE: &str = include_str!("webgl.js");
@@ -42,8 +42,49 @@ impl HostPayload for GlPayload {}
 /// WebGL contexts of a realm (weak), for presenting and painting.
 #[derive(Debug, Default)]
 pub struct WebGlRegistry {
-    contexts: Vec<Weak<RefCell<Context>>>,
+    contexts: Vec<(Weak<RefCell<Context>>, Output)>,
     canvases: HashMap<NodeId, Weak<RefCell<Context>>>,
+}
+
+/// Where the frames of a context go.
+#[derive(Debug)]
+enum Output {
+    /// Its surface, painted by a `<canvas>` of this realm (or nothing).
+    Surface,
+    /// Nowhere: an `OffscreenCanvas` that was not transferred from a
+    /// `<canvas>` (its pixels are read by `transferToImageBitmap()`,
+    /// `drawImage()` & co.). Its commands are flushed after each task.
+    Offscreen,
+    /// A placeholder `<canvas>` of another thread (an `OffscreenCanvas`
+    /// transferred to a worker): a snapshot of each new frame.
+    Linked(std::sync::Arc<crate::canvas::PlaceholderSlot>),
+}
+
+thread_local! {
+    /// The contexts of this thread's GL link, oldest first (the limit of
+    /// [`MAX_CONTEXTS`] live contexts is per link).
+    static LIVE: RefCell<Vec<Weak<RefCell<Context>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes room for one more context on this thread's link: past
+/// [`MAX_CONTEXTS`] live contexts the oldest is lost (as browsers do;
+/// the realm that owns it learns it from `isLost`, see `webgl.js`).
+fn evict_for_new_context() {
+    LIVE.with(|live| {
+        let mut live = live.borrow_mut();
+        live.retain(|w| {
+            w.upgrade()
+                .is_some_and(|c| c.try_borrow().map_or(true, |c| !c.is_lost()))
+        });
+        while live.len() >= MAX_CONTEXTS {
+            let oldest = live.remove(0);
+            if let Some(c) = oldest.upgrade()
+                && let Ok(mut c) = c.try_borrow_mut()
+            {
+                c.force_lose("too many active WebGL contexts: the oldest was lost");
+            }
+        }
+    });
 }
 
 fn gl_of(vm: &Vm, v: &Value) -> Option<Rc<RefCell<Context>>> {
@@ -200,8 +241,10 @@ fn n_constants(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.create(canvas, webgl2, alpha, depth, stencil, antialias,
-/// premultipliedAlpha, preserveDrawingBuffer, width, height)` → handle or
-/// an error string.
+/// premultipliedAlpha, preserveDrawingBuffer, width, height, offscreen,
+/// link)` → handle or an error string. `canvas` is the element that
+/// paints the context (if any); `offscreen`: no surface presents its
+/// frames; `link`: the placeholder slot of another thread that does.
 fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(host) = crate::view::host_of(vm) else {
         return Ok(Value::str("WebGL is not available here"));
@@ -218,16 +261,29 @@ fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         preserve_drawing_buffer: b(c, 7),
     };
     let id = NEXT_CONTEXT.fetch_add(1, Ordering::Relaxed);
+    evict_for_new_context();
     let ctx = match Context::new(transport, id, attrs, b(c, 1), u(c, 8), u(c, 9)) {
         Ok(ctx) => ctx,
         Err(e) => return Ok(Value::str(&e)),
     };
     let ctx = Rc::new(RefCell::new(ctx));
+    LIVE.with(|l| l.borrow_mut().push(Rc::downgrade(&ctx)));
+    let link = num(c, 11);
+    let output = if link > 0.0 {
+        match crate::canvas::placeholder_slot(link as u64) {
+            Some(slot) => Output::Linked(slot),
+            None => Output::Offscreen,
+        }
+    } else if b(c, 10) {
+        Output::Offscreen
+    } else {
+        Output::Surface
+    };
     let env = crate::state::env(vm);
     {
         let mut reg = env.webgl.borrow_mut();
-        reg.contexts.retain(|w| w.strong_count() > 0);
-        reg.contexts.push(Rc::downgrade(&ctx));
+        reg.contexts.retain(|(w, _)| w.strong_count() > 0);
+        reg.contexts.push((Rc::downgrade(&ctx), output));
         if let Some(node) = crate::rt::wrap::node_of_value(vm, &c.arg(0)) {
             reg.canvases.insert(node, Rc::downgrade(&ctx));
         }
@@ -260,6 +316,12 @@ natives! {
     n_lose(g, vm, c) {
         let _ = (vm, c);
         Ok(Value::Bool(g.lose_context()))
+    }
+    n_commit(g, vm, c) {
+        let _ = c;
+        g.present();
+        crate::state::env(vm).canvas_dirty.set(true);
+        undef()
     }
     n_extensions(g, vm, c) {
         let list: Vec<Value> = g.supported_extensions().into_iter().map(Value::str).collect();
@@ -686,7 +748,8 @@ fn source_rgba(vm: &Vm, v: &Value) -> Option<(u32, u32, Vec<u8>)> {
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("constants", 0, n_constants),
-    ("create", 10, n_create),
+    ("create", 12, n_create),
+    ("commit", 1, n_commit),
     ("resize", 3, n_resize),
     ("size", 1, n_size),
     ("isLost", 1, n_is_lost),
@@ -820,18 +883,43 @@ pub(crate) fn install_webgl_prelude(vm: &mut Vm) {
 /// and handles context loss reported by the service. Call after each
 /// script task (the compositor shows the new image without a repaint).
 pub fn present_all(env: &crate::Env) {
-    let live: Vec<Rc<RefCell<Context>>> = {
+    type Slot = Option<std::sync::Arc<crate::canvas::PlaceholderSlot>>;
+    let live: Vec<(Rc<RefCell<Context>>, bool, Slot)> = {
         let mut reg = env.webgl.borrow_mut();
-        reg.contexts.retain(|w| w.strong_count() > 0);
+        reg.contexts.retain(|(w, _)| w.strong_count() > 0);
         reg.canvases.retain(|_, w| w.strong_count() > 0);
-        reg.contexts.iter().filter_map(Weak::upgrade).collect()
+        reg.contexts
+            .iter()
+            .filter_map(|(w, out)| {
+                let c = w.upgrade()?;
+                Some(match out {
+                    Output::Surface => (c, true, None),
+                    Output::Offscreen => (c, false, None),
+                    Output::Linked(slot) => (c, true, Some(slot.clone())),
+                })
+            })
+            .collect()
     };
-    for c in live {
+    for (c, presents, slot) in live {
         let Ok(mut c) = c.try_borrow_mut() else {
             continue;
         };
         c.poll();
-        c.present();
+        if !presents {
+            c.flush();
+            continue;
+        }
+        let sent = c.present();
+        if sent && let Some(slot) = slot {
+            let frame = c.snapshot().map(|(width, height, data)| {
+                rustomium_canvas::Image::from_rgba(rustomium_canvas::RgbaImage {
+                    width,
+                    height,
+                    data,
+                })
+            });
+            crate::canvas::push_placeholder_frame(&slot, frame);
+        }
     }
 }
 
@@ -863,5 +951,5 @@ pub fn has_contexts(env: &crate::Env) -> bool {
         .borrow()
         .contexts
         .iter()
-        .any(|w| w.strong_count() > 0)
+        .any(|(w, _)| w.strong_count() > 0)
 }

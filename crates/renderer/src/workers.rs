@@ -101,6 +101,11 @@ fn essence(content_type: Option<&str>) -> String {
 }
 
 impl WorkerEnvironment for RendererWorkerEnvironment {
+    // Each worker thread has its own GL link (and context limit).
+    fn webgl_transport(&self) -> Option<std::rc::Rc<dyn rustomium_webgl::context::Transport>> {
+        crate::webgl::transport()
+    }
+
     fn websocket_connect(
         &self,
         request: rustomium_bindings::websocket::SocketRequest,

@@ -15,6 +15,7 @@ workspace = true
 rustomium-base.workspace = true
 rustomium-dom.workspace = true
 rustomium-bindings.workspace = true
+rustomium-webgl.workspace = true
 rustomium-html-parser.workspace = true
 rustomium-url.workspace = true
 # Page, worker and service worker runtimes compile hot code with the

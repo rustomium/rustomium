@@ -172,7 +172,7 @@
 
   // Whether the bitmap of a canvas record (element or OffscreenCanvas) is
   // origin-clean: a context that drew cross-origin content taints it.
-  const recordClean = (r) => !(r && r.ctx && CTX.has(r.ctx) && CTX.get(r.ctx).tainted);
+  const recordClean = (r) => !(r && ((r.ctx && CTX.has(r.ctx) && CTX.get(r.ctx).tainted) || r.bitmapClean === false));
   const securityError = () => domError('SecurityError', 'The canvas has been tainted by cross-origin data.');
 
   // An image source: [nativeSource, width, height, originClean] or null
@@ -193,6 +193,10 @@
       const r = OFFSCREEN.get(image);
       if (r.detached) throw domError('InvalidStateError', 'The OffscreenCanvas is detached.');
       if (r.w === 0 || r.hgt === 0) throw domError('InvalidStateError', 'The source canvas has no pixels.');
+      if (isWebGL(r)) {
+        const bh = webglBitmap(r);
+        return bh ? [bh, r.w, r.hgt, true] : null;
+      }
       return [offscreenBitmap(image).h, r.w, r.hgt, recordClean(r)];
     }
     if (image instanceof ImageBitmap) {
@@ -1140,6 +1144,34 @@
   defineContext(OffscreenCanvasRenderingContext2D, 'OffscreenCanvasRenderingContext2D');
   finish(OffscreenCanvasRenderingContext2D, 'OffscreenCanvasRenderingContext2D');
 
+  // ------------------------------------------------------------ ImageBitmapRenderingContext
+  // https://html.spec.whatwg.org/multipage/canvas.html#the-imagebitmaprenderingcontext-interface
+  const BITMAP_RENDERERS = new WeakMap(); // context -> { canvas, r }
+  class ImageBitmapRenderingContext {
+    constructor() { illegal(); }
+    get canvas() {
+      const c = BITMAP_RENDERERS.get(this); if (!c) throw new TypeError('Illegal invocation');
+      return c.canvas;
+    }
+    transferFromImageBitmap(bitmap) {
+      const c = BITMAP_RENDERERS.get(this); if (!c) throw new TypeError('Illegal invocation');
+      need(arguments, 1, 'transferFromImageBitmap', 'ImageBitmapRenderingContext');
+      if (bitmap === null) { N.showBitmap(c.r.h, null); c.r.bitmapClean = true; return; }
+      if (!(bitmap instanceof ImageBitmap)) throw new TypeError("Failed to execute 'transferFromImageBitmap' on 'ImageBitmapRenderingContext': parameter 1 is not of type 'ImageBitmap'.");
+      const b = BITMAPS.get(bitmap);
+      if (b.closed) throw domError('InvalidStateError', 'The input ImageBitmap has been detached.');
+      c.r.bitmapClean = b.clean !== false;
+      N.showBitmap(c.r.h, b.h);
+      b.closed = true;
+    }
+  }
+  finish(ImageBitmapRenderingContext, 'ImageBitmapRenderingContext');
+  function newBitmapRenderer(canvas, r) {
+    const ctx = Object.create(ImageBitmapRenderingContext.prototype);
+    BITMAP_RENDERERS.set(ctx, { canvas, r });
+    return ctx;
+  }
+
   // ------------------------------------------------------------ OffscreenCanvas
   const ET = typeof G.EventTarget === 'function' ? G.EventTarget : Object;
   function offscreenBitmap(oc) {
@@ -1153,6 +1185,12 @@
     }
     return r;
   }
+  function offscreenResize(r, w, h) {
+    r.w = w; r.hgt = h;
+    if (isWebGL(r)) { G.__rustomiumWebGL.resize(r.ctx, w, h); return; }
+    if (r.h) N.resize(r.h, r.w, r.hgt);
+    if (r.ctx && CTX.has(r.ctx)) resetJsState(CTX.get(r.ctx));
+  }
   class OffscreenCanvas extends ET {
     constructor(width, height) {
       need(arguments, 2, 'constructor', 'OffscreenCanvas');
@@ -1164,17 +1202,12 @@
     get width() { const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation'); return r.w; }
     set width(v) {
       const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation');
-      const w = enforce(v, 'The width', true);
-      r.w = w;
-      if (r.h) N.resize(r.h, r.w, r.hgt);
-      if (r.ctx) resetJsState(CTX.get(r.ctx));
+      offscreenResize(r, enforce(v, 'The width', true), r.hgt);
     }
     get height() { const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation'); return r.hgt; }
     set height(v) {
       const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation');
-      r.hgt = enforce(v, 'The height', true);
-      if (r.h) N.resize(r.h, r.w, r.hgt);
-      if (r.ctx) resetJsState(CTX.get(r.ctx));
+      offscreenResize(r, r.w, enforce(v, 'The height', true));
     }
     getContext(contextId, options) {
       const r = OFFSCREEN.get(this); if (!r) throw new TypeError('Illegal invocation');
@@ -1184,9 +1217,30 @@
         throw new TypeError(`Failed to execute 'getContext' on 'OffscreenCanvas': The provided value '${id}' is not a valid enum value of type OffscreenRenderingContextType.`);
       }
       if (r.detached) throw domError('InvalidStateError', 'OffscreenCanvas object is detached.');
-      contextOptions(options);
       if (r.mode && r.mode !== id) return null;
+      if (id === 'webgl' || id === 'webgl2') {
+        if (!r.ctx) {
+          const W = G.__rustomiumWebGL;
+          // The frames of a transferred <canvas> of this thread are
+          // painted by the placeholder element; one of another thread
+          // gets snapshots through its link.
+          const ctx = W ? W.create(this, id === 'webgl2', options, r.placeholder || null, r.link || 0) : null;
+          if (!ctx) return null;
+          r.ctx = ctx;
+          r.mode = id;
+        }
+        return r.ctx;
+      }
+      if (id === 'bitmaprenderer') {
+        if (!r.ctx) {
+          offscreenBitmap(this);
+          r.ctx = newBitmapRenderer(this, r);
+          r.mode = id;
+        }
+        return r.ctx;
+      }
       if (id !== '2d') return null;
+      contextOptions(options);
       if (!r.ctx) {
         offscreenBitmap(this);
         r.ctx = newContext(OffscreenCanvasRenderingContext2D, this, r.h, false, options);
@@ -1199,8 +1253,15 @@
       if (r.detached) throw domError('InvalidStateError', 'Cannot transfer an ImageBitmap from a detached OffscreenCanvas.');
       if (!r.ctx) throw domError('InvalidStateError', 'Cannot transfer an ImageBitmap from an OffscreenCanvas with no context.');
       if (r.w === 0 || r.hgt === 0) throw domError('InvalidStateError', 'The OffscreenCanvas has no pixels.');
+      if (isWebGL(r)) {
+        // The drawing buffer becomes the bitmap; a new (cleared) one
+        // replaces it unless preserveDrawingBuffer.
+        const bh = webglBitmap(r) || N.bitmapFromData(new ArrayBuffer(r.w * r.hgt * 4), 0, r.w, r.hgt);
+        G.__rustomiumWebGL.commit(r.ctx);
+        return new ImageBitmap(KEY, bh, r.w, r.hgt, true);
+      }
       const h = N.transferToBitmap(r.h);
-      resetJsState(CTX.get(r.ctx));
+      if (CTX.has(r.ctx)) resetJsState(CTX.get(r.ctx));
       return new ImageBitmap(KEY, h, r.w, r.hgt, recordClean(r));
     }
     convertToBlob(options) {
@@ -1215,7 +1276,8 @@
           if (options.type !== undefined) type = String(options.type).toLowerCase();
           if (options.quality !== undefined) quality = +options.quality;
         }
-        const enc = N.encode(r.h, r.w, r.hgt, type, quality);
+        const src = isWebGL(r) ? webglBitmap(r) : offscreenBitmap(this).h;
+        const enc = N.encode(src, r.w, r.hgt, type, quality);
         if (!enc) throw domError('EncodingError', 'The canvas could not be encoded.');
         resolve(new G.Blob([enc[0]], { type: enc[1] }));
       });
@@ -1272,6 +1334,15 @@
             elementBitmap(e);
             r.ctx = newContext(CanvasRenderingContext2D, e, r.h, true, options);
             r.mode = '2d';
+          }
+          return r.ctx;
+        }
+        if (id === 'bitmaprenderer') {
+          if (r.mode && r.mode !== id) return null;
+          if (!r.ctx) {
+            elementBitmap(e);
+            r.ctx = newBitmapRenderer(e, r);
+            r.mode = id;
           }
           return r.ctx;
         }
@@ -1417,6 +1488,7 @@
   global('CanvasRenderingContext2D', CanvasRenderingContext2D);
   global('OffscreenCanvasRenderingContext2D', OffscreenCanvasRenderingContext2D);
   global('OffscreenCanvas', OffscreenCanvas);
+  global('ImageBitmapRenderingContext', ImageBitmapRenderingContext);
   global('CanvasGradient', CanvasGradient);
   global('CanvasPattern', CanvasPattern);
   global('TextMetrics', TextMetrics);

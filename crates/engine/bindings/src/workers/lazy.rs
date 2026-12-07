@@ -172,6 +172,7 @@ const CANVAS_GLOBALS: &[&str] = &[
     "CanvasRenderingContext2D",
     "OffscreenCanvasRenderingContext2D",
     "OffscreenCanvas",
+    "ImageBitmapRenderingContext",
     "CanvasGradient",
     "CanvasPattern",
     "TextMetrics",

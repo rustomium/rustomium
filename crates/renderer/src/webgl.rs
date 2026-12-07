@@ -7,6 +7,7 @@
 //! then shared by every context of this thread.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,13 +28,18 @@ type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 struct Broker {
     sender: Option<(Sender<FromRenderer>, Option<Waker>)>,
-    /// The browser's answer (`Some(None)`: refused).
-    answer: Option<Option<TransferToken>>,
+    /// The browser's answers in order (`None`: refused). Threads (the
+    /// page and workers with `OffscreenCanvas` contexts) may connect at
+    /// the same time; each takes one answer.
+    answers: VecDeque<Option<TransferToken>>,
+    /// Connections asked for and not answered yet.
+    waiting: usize,
 }
 
 static BROKER: Mutex<Broker> = Mutex::new(Broker {
     sender: None,
-    answer: None,
+    answers: VecDeque::new(),
+    waiting: 0,
 });
 static ANSWERED: Condvar = Condvar::new();
 
@@ -44,7 +50,12 @@ pub(crate) fn init(sender: Sender<FromRenderer>, waker: Option<Waker>) {
 
 /// Hands the browser's answer to the waiting page thread (forwarder).
 pub(crate) fn deliver(token: Option<TransferToken>) {
-    BROKER.lock().unwrap_or_else(PoisonError::into_inner).answer = Some(token);
+    let mut b = BROKER.lock().unwrap_or_else(PoisonError::into_inner);
+    // An answer nobody waits for any more (timed out) is dropped.
+    if b.waiting > b.answers.len() {
+        b.answers.push_back(token);
+    }
+    drop(b);
     ANSWERED.notify_all();
 }
 
@@ -85,21 +96,23 @@ pub(crate) fn transport() -> Option<Rc<dyn Transport>> {
 
 fn connect() -> Option<TransferToken> {
     let mut b = BROKER.lock().unwrap_or_else(PoisonError::into_inner);
-    b.answer = None;
     let (sender, waker) = b.sender.clone()?;
     if sender.send(FromRenderer::WebGlConnect).is_err() {
         return None;
     }
+    b.waiting += 1;
     if let Some(w) = &waker {
         w();
     }
     let deadline = Instant::now() + CONNECT_WAIT;
     loop {
-        if let Some(a) = b.answer.take() {
+        if let Some(a) = b.answers.pop_front() {
+            b.waiting -= 1;
             return a;
         }
         let now = Instant::now();
         if now >= deadline {
+            b.waiting -= 1;
             return None;
         }
         b = ANSWERED

@@ -992,6 +992,20 @@ fn encoded(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Option<(Vec<u8>, &'static s
         Value::Number(n) => Some(n),
         _ => None,
     };
+    if let Some(image) = bitmap_of(vm, &c.arg(0)) {
+        // A bitmap handle (a WebGL canvas's snapshot).
+        return Ok(image.and_then(|i| {
+            let (w, h) = (i.width(), i.height());
+            let data: Vec<u8> = i
+                .premultiplied_pixels()?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&p| rustomium_canvas::unpremultiply(p))
+                .collect();
+            rustomium_canvas::encode_image(w, h, data, &mime, quality)
+        }));
+    }
     Ok(match ctx_of(vm, &c.arg(0)) {
         Some(ctx) => ctx.borrow_mut().encode(&mime, quality),
         None => {
@@ -1350,6 +1364,19 @@ fn n_attach_link(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         ));
     }
     Ok(Value::Undefined)
+}
+
+/// Shows `frame` in a placeholder `<canvas>` (a WebGL `OffscreenCanvas`
+/// of another thread presented a frame).
+pub(crate) fn push_placeholder_frame(
+    slot: &PlaceholderSlot,
+    frame: Option<rustomium_canvas::Image>,
+) {
+    *lock(&slot.frame) = frame;
+    slot.dirty.store(true, Ordering::Release);
+    if let Some(inbox) = lock(&slot.inbox).as_ref() {
+        inbox.notify();
+    }
 }
 
 /// Pushes the bitmaps of transferred `OffscreenCanvas`es that changed to

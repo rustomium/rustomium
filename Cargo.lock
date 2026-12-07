@@ -5281,6 +5281,7 @@ dependencies = [
  "rustomium-html-parser",
  "rustomium-storage",
  "rustomium-url",
+ "rustomium-webgl",
 ]
 
 [[package]]

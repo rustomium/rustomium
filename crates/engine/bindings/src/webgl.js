@@ -964,8 +964,9 @@
           if (!st.lostByExt || !st.lostFired) { st.pendingError ||= 0x0502; return; }
           if (!st.restorable) return;
           setTimeout(() => {
-            const nh = N.create(st.canvas, st.webgl2, ...attrArgs(st.attrs), ...canvasSize(st.canvas));
+            const nh = N.create(st.paint || st.canvas, st.webgl2, ...attrArgs(st.attrs), ...canvasSize(st.canvas), st.offscreen, st.link);
             if (typeof nh === 'string') return;
+            noteEvictions();
             st.h = nh; st.lost = false; st.lostFired = false; st.lostByExt = false; st.lostReported = false;
             st.objects = new Map(); st.exts = new Map();
             if (st.canvas && st.canvas.dispatchEvent) st.canvas.dispatchEvent(new WebGLContextEvent('webglcontextrestored', { statusMessage: '' }));
@@ -1043,11 +1044,35 @@
     };
   }
 
-  // Called by the canvas prelude from getContext().
+  // Contexts of this realm, oldest first (weakly): creating a context past
+  // the limit loses the oldest live one of the thread (natives), which
+  // learns it here: "lose the context" (isContextLost() is true at once,
+  // `webglcontextlost` fires from a task).
+  let LIVE = [];
+  function noteEvictions() {
+    LIVE = LIVE.filter((ref) => {
+      const st = ref.deref();
+      if (!st) return false;
+      if (st.lost) return !st.lostFired;
+      if (N.isLost(st.h)) {
+        st.lost = true;
+        setTimeout(() => fireLost(st), 0);
+      }
+      return true;
+    });
+  }
+
+  // Called by the canvas prelude from getContext(). `canvas` is the
+  // HTMLCanvasElement or OffscreenCanvas; an OffscreenCanvas has no
+  // display surface unless `paint` (the placeholder <canvas> of this
+  // thread it was transferred from) or `link` (a placeholder of another
+  // thread) present its frames.
   const bridge = {
-    create(canvas, webgl2, options) {
+    create(canvas, webgl2, options, paint, link) {
       const attrs = attrsOf(options);
-      const h = N.create(canvas, webgl2, ...attrArgs(attrs), ...canvasSize(canvas));
+      const isOffscreen = !!(G.OffscreenCanvas && canvas instanceof G.OffscreenCanvas);
+      const offscreen = isOffscreen && !paint && !link;
+      const h = N.create(paint || canvas, webgl2, ...attrArgs(attrs), ...canvasSize(canvas), offscreen, link || 0);
       if (typeof h === 'string' || !h) {
         try {
           if (canvas && canvas.dispatchEvent) canvas.dispatchEvent(new WebGLContextEvent('webglcontextcreationerror', { statusMessage: typeof h === 'string' ? h : '' }));
@@ -1056,11 +1081,20 @@
       }
       const C = webgl2 ? WebGL2RenderingContext : WebGLRenderingContext;
       const ctx = Object.create(C.prototype);
-      STATE.set(ctx, {
-        h, canvas, webgl2, attrs, iface: C.name, objects: new Map(), exts: new Map(),
+      const st = {
+        h, canvas, paint: paint || null, offscreen, link: link || 0, webgl2, attrs, iface: C.name, objects: new Map(), exts: new Map(),
         lost: false, lostFired: false, lostReported: false, restorable: false, lostByExt: false, pendingError: 0,
-      });
+      };
+      STATE.set(ctx, st);
+      noteEvictions();
+      if (typeof G.WeakRef === 'function') LIVE.push(new G.WeakRef(st));
       return ctx;
+    },
+    // transferToImageBitmap(): the drawing buffer was taken; a new one
+    // (cleared unless preserveDrawingBuffer) replaces it.
+    commit(ctx) {
+      const st = STATE.get(ctx);
+      if (st && !st.lost) N.commit(st.h);
     },
     resize(ctx, w, h) {
       const st = STATE.get(ctx);

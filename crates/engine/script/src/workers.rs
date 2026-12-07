@@ -104,6 +104,10 @@ struct WorkerView {
 }
 
 impl ViewHost for WorkerView {
+    fn webgl_transport(&self) -> Option<std::rc::Rc<dyn rustomium_webgl::context::Transport>> {
+        self.environment.webgl_transport()
+    }
+
     fn net_request(&self, id: u64, mut request: NetRequest) -> bool {
         if request.origin.is_empty() {
             request.origin.clone_from(&self.origin);
@@ -505,7 +509,9 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         }
         page.set_time(clock());
         page.run_until_idle();
-        // Transferred OffscreenCanvases present their new frames.
+        // WebGL contexts (of OffscreenCanvases) flush and present what the
+        // task drew; transferred OffscreenCanvases present their new frames.
+        rustomium_bindings::webgl::present_all(&page.env);
         rustomium_bindings::canvas::commit_placeholders(&page.env);
         forward_console(&mut page, &agent, &label, start.console_to_stderr);
         if start.control.is_terminated() || page.is_halted() || agent.is_closing() {

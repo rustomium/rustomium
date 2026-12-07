@@ -169,6 +169,12 @@ pub trait WorkerEnvironment: Send + Sync + std::fmt::Debug {
     fn storage(&self) -> Option<Rc<dyn crate::storage::StorageBackend>> {
         None
     }
+    /// The link to the GL service for WebGL contexts of `OffscreenCanvas`es
+    /// on the calling worker thread (see
+    /// [`crate::ViewHost::webgl_transport`]); the default has none.
+    fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
+        None
+    }
 }
 
 /// The environment used when the embedder provides none: worker scripts
