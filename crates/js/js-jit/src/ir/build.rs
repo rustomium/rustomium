@@ -2895,7 +2895,14 @@ impl Builder<'_> {
                 }
                 Insn::GetKeyed { obj, ic } => {
                     let site = s.keyed_addr(ic).unwrap_or(0);
-                    let w = self.push(Op::LoadElementV { site }, vec![regs[obj as usize], acc], Rep::Tagged, Type::ANY);
+                    let typed = super::inline_typed_loads()
+                        && s.may_see(p, oxide_js_bytecode::code::JitInfo::SEEN_TYPED_ARRAY);
+                    let w = self.push(
+                        Op::LoadElementV { site, typed },
+                        vec![regs[obj as usize], acc],
+                        Rep::Tagged,
+                        Type::ANY,
+                    );
                     acc = self.inl_fast(lv, p, &regs, acc, w);
                 }
                 Insn::SetKeyed { obj, key } => {

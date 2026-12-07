@@ -1022,9 +1022,9 @@ impl Lower<'_, '_, '_> {
                 let (x, y) = (a(self, 0), a(self, 1));
                 Some(self.eq_words(op, x, y))
             }
-            Op::LoadElementV { site } => {
+            Op::LoadElementV { site, typed } => {
                 let (o, k) = (a(self, 0), a(self, 1));
-                Some(self.load_element_v(o, k, site))
+                Some(self.load_element_v(o, k, site, typed))
             }
             Op::StoreElementV => {
                 let (o, k, x) = (a(self, 0), a(self, 1), a(self, 2));
@@ -1696,8 +1696,9 @@ impl Lower<'_, '_, '_> {
     }
 
     /// `Op::LoadElementV`: the present dense element of object word `ob`
-    /// at key word `k` (an index Number), or the hole word.
-    fn load_element_v(&mut self, ob: V, k: V, site: i64) -> V {
+    /// at key word `k` (an index Number), with `typed` an in-bounds element
+    /// of a typed array, or the hole word.
+    fn load_element_v(&mut self, ob: V, k: V, site: i64, typed: bool) -> V {
         let (done, miss, r) = self.hit_miss(types::I64);
         let f = self.tx.word_to_number(k, Some(miss));
         let i = self.f64_index(f, miss);
@@ -1711,6 +1712,40 @@ impl Lower<'_, '_, '_> {
         let out = self.tx.b.append_block_param(fin, types::I64);
         self.tx.b.ins().brif(hit, fin, &[BlockArg::Value(r)], slow, &[]);
         self.tx.b.switch_to_block(slow);
+        if typed && let Some(icl) = self.tx.obj_layout().and_then(|o| o.ic) {
+            // A typed array's element (design-jsir.md §14.32): as the
+            // baseline's keyed load, without a helper call.
+            let o = self.tx.obj_layout().expect("checked");
+            let helper = self.tx.cold_block();
+            let f = self.tx.word_to_number(k, Some(helper));
+            let i = self.f64_index(f, helper);
+            let obj = self.word_object(ob, helper);
+            let kind = self
+                .tx
+                .b
+                .ins()
+                .uload8(types::I32, mem(), obj, o.l.kind as i32);
+            let ta =
+                self.tx
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, kind, i64::from(kind_tags::TYPED_ARRAY));
+            self.tx.guard(ta, helper);
+            let (tk, addr) = self.tx.typed_element(&o, &icl, obj, i, helper);
+            let blocks: Vec<Block> = KINDS.iter().map(|_| self.tx.b.create_block()).collect();
+            self.tx.kind_switch(tk, &blocks, helper);
+            for (n, kind) in KINDS.iter().enumerate() {
+                self.tx.b.switch_to_block(blocks[n]);
+                let Some((ty, signed)) = *kind else {
+                    self.tx.b.ins().jump(helper, &[]);
+                    continue;
+                };
+                let x = element_load(&mut self.tx, ty, signed, false, addr);
+                let w = self.tx.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
+                self.tx.b.ins().jump(fin, &[BlockArg::Value(w)]);
+            }
+            self.tx.b.switch_to_block(helper);
+        }
         let oa = self.tx.spill(ob, 0);
         let ka = self.tx.spill(k, 1);
         let s = self.tx.b.ins().iconst(types::I64, site);

@@ -249,6 +249,14 @@ pub(crate) fn ranges() -> bool {
     *ON.get_or_init(|| env_flag("OXJS_IR_RANGES").unwrap_or(true))
 }
 
+/// Typed-array elements read in machine code by inlined callees' keyed
+/// loads whose site saw a typed array (`OXJS_IR_INLINE_TYPED=0`: the
+/// frame-free helper per load, design-jsir.md §14.28, §14.32).
+pub(crate) fn inline_typed_loads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_IR_INLINE_TYPED").unwrap_or(true))
+}
+
 /// Whether phi representations are selected per value (`reps`;
 /// `OXJS_IR_PHI_REPS=0`: the plan's per-register ones only).
 pub(crate) fn phi_reps() -> bool {

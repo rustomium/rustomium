@@ -437,8 +437,14 @@ pub(crate) enum Op {
     /// the present dense element of the ordinary object or Array; on a miss
     /// `rt::h_keyed_get_v` (holes and indexes past the elements, string
     /// keys through the keyed site at `site`, 0: none); the hole if that
-    /// misses too. Operands: the object and key words.
-    LoadElementV { site: i64 },
+    /// misses too. Operands: the object and key words. `typed`: the
+    /// callee's site saw a typed array, whose in-bounds elements (not the
+    /// BigInt kinds) are read in machine code before the helper
+    /// (design-jsir.md §14.32).
+    LoadElementV {
+        site: i64,
+        typed: bool,
+    },
     /// [`Op::StoreDenseElement`] on words (an inlined callee's
     /// `SetKeyed`): stores into an existing element below an extensible
     /// Array's length, with the write barrier; on a miss
