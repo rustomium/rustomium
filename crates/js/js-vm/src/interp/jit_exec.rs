@@ -59,6 +59,18 @@ impl Vm {
         super::note_non_number(&f.code, f.pc.wrapping_sub(1), l, r);
     }
 
+    /// The realm of the top frame (0 without frames).
+    pub fn jit_top_realm(&self) -> u32 {
+        self.frames.last().map_or(0, |f| f.realm)
+    }
+
+    /// Whether realm `id` was detached by the host
+    /// ([`Vm::detach_realm`]) or freed: code that ran in it runs again
+    /// only if another realm shares it (cached code).
+    pub fn jit_realm_detached(&self, id: u32) -> bool {
+        self.realms.get(id as usize).is_none_or(|r| r.detached || r.dead)
+    }
+
     /// The code block of the top frame (for a JIT tiering it up).
     pub fn jit_top_code(&self) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
         self.frames.last().map(|f| f.code.clone())

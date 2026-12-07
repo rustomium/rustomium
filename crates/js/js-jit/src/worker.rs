@@ -17,6 +17,7 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use cranelift_codegen::Context;
@@ -46,6 +47,36 @@ pub(crate) struct Job {
     /// function `index`, through JSIR), or `None` for a baseline
     /// compilation.
     pub(crate) plan: Option<Box<crate::opt::Plan>>,
+    /// When the job was queued (set by [`submit`]).
+    pub(crate) submitted: std::time::Instant,
+    /// Cleared when the JIT that submitted the job is dropped: the job is
+    /// then skipped (with [`queue_policy`]).
+    pub(crate) owner: Arc<AtomicBool>,
+    /// An optimized compilation's request state, shared with the JIT.
+    pub(crate) ticket: Option<Arc<Ticket>>,
+}
+
+/// The state of a queued optimized compilation shared by the JIT's thread
+/// and the workers (design-jsir.md §14.27).
+#[derive(Default)]
+pub(crate) struct Ticket {
+    /// Set by the JIT's thread when the result is no longer wanted (the
+    /// code block is gone, the function went cold or got other code): the
+    /// job is skipped if no worker started it yet.
+    pub(crate) cancel: AtomicBool,
+    /// How often the function asked for its code while it waited (each
+    /// time after `OPT_POLL` more baseline calls or loop iterations): the
+    /// queue runs the hottest request first.
+    pub(crate) heat: AtomicU32,
+}
+
+/// `OXJS_IR_QUEUE` (design-jsir.md §14.27): `1` (default) runs the queued
+/// optimized compilations hottest first and skips those that were
+/// cancelled or whose JIT is gone; `0` runs them first in, first out, all
+/// of them.
+pub(crate) fn queue_policy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_IR_QUEUE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// What became of a JSIR compilation: `Ok(IR instructions)`, or why it was
@@ -133,6 +164,10 @@ pub(crate) struct Done {
     /// The materialization descriptors the code embeds (design-jsir.md
     /// §14.26): kept with the code.
     pub(crate) mats: crate::rt::MatDescs,
+    /// Time from submission to a worker taking the job.
+    pub(crate) queued: std::time::Duration,
+    /// The job was cancelled before a worker started it (no code).
+    pub(crate) skipped: bool,
 }
 
 /// The pending jobs: baseline compilations go before optimized ones (an
@@ -154,21 +189,52 @@ struct Queue {
 /// The queue (`None` if no worker thread could start).
 static QUEUE: OnceLock<Option<Arc<Queue>>> = OnceLock::new();
 
-/// Queues `job`; gives it back if there is no worker thread.
-pub(crate) fn submit(job: Box<Job>) -> Result<(), Box<Job>> {
+/// Queues `job`; gives it back if there is no worker thread. Returns the
+/// numbers of baseline and optimized jobs waiting before it (statistics).
+pub(crate) fn submit(mut job: Box<Job>) -> Result<(usize, usize), Box<Job>> {
     let Some(queue) = QUEUE.get_or_init(start) else {
         return Err(job);
     };
     let Ok(mut jobs) = queue.jobs.lock() else {
         return Err(job);
     };
+    let lens = (jobs.baseline.len(), jobs.opt.len());
+    job.submitted = std::time::Instant::now();
     if job.plan.is_some() {
         jobs.opt.push_back(job);
     } else {
         jobs.baseline.push_back(job);
     }
     queue.ready.notify_one();
-    Ok(())
+    Ok(lens)
+}
+
+/// The next job: baseline jobs first, then the optimized job whose
+/// function asked most often while it waited (first in, first out without
+/// [`queue_policy`]).
+fn next(jobs: &mut Pending) -> Option<Box<Job>> {
+    if let Some(j) = jobs.baseline.pop_front() {
+        return Some(j);
+    }
+    if !queue_policy() {
+        return jobs.opt.pop_front();
+    }
+    let heat = |j: &Job| j.ticket.as_ref().map_or(0, |t| t.heat.load(Ordering::Relaxed));
+    let mut best: Option<(usize, u32)> = None;
+    for (k, j) in jobs.opt.iter().enumerate() {
+        let h = heat(j);
+        if best.is_none_or(|(_, b)| h > b) {
+            best = Some((k, h));
+        }
+    }
+    jobs.opt.remove(best?.0)
+}
+
+/// Whether `job` is no longer wanted (with [`queue_policy`]).
+fn unwanted(job: &Job) -> bool {
+    queue_policy()
+        && (!job.owner.load(Ordering::Relaxed)
+            || job.ticket.as_ref().is_some_and(|t| t.cancel.load(Ordering::Relaxed)))
 }
 
 /// Starts the worker threads: one per four cores, at most two (compiled
@@ -216,7 +282,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
                 return;
             };
             loop {
-                if let Some(job) = jobs.baseline.pop_front().or_else(|| jobs.opt.pop_front()) {
+                if let Some(job) = next(&mut jobs) {
                     break job;
                 }
                 jobs = match queue.ready.wait(jobs) {
@@ -225,8 +291,26 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
                 };
             }
         };
-        ctx.clear();
         let start = std::time::Instant::now();
+        let queued = start - job.submitted;
+        if unwanted(&job) {
+            if job.owner.load(Ordering::Relaxed) {
+                let _ = job.reply.send(Done {
+                    index: job.index,
+                    opt: job.plan.is_some(),
+                    jsir: None,
+                    code: None,
+                    time: std::time::Duration::ZERO,
+                    translate: std::time::Duration::ZERO,
+                    clif: 0,
+                    mats: Vec::new(),
+                    queued,
+                    skipped: true,
+                });
+            }
+            continue;
+        }
+        ctx.clear();
         let mut clif = 0;
         let mut jsir = None;
         let mut translate = std::time::Duration::ZERO;
@@ -271,6 +355,8 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
             translate,
             clif,
             mats,
+            queued,
+            skipped: false,
         });
     }
 }

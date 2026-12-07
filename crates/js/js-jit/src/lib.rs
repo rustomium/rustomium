@@ -187,7 +187,12 @@ struct Inner {
     /// The background optimized compilations by function: module id,
     /// entry points, statistics, the address of their [`rt::Deps`] (0:
     /// none).
-    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>, Option<NameAndSize>, usize)>,
+    opt_pending: std::collections::HashMap<u32, OptPending>,
+    /// Cleared when the JIT is dropped: its queued jobs are skipped
+    /// (`worker::queue_policy`).
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When `cancel_unwanted` last looked at `opt_pending`.
+    scanned: std::time::Instant,
     /// Code blocks of inlined callees (optimized code embeds the addresses
     /// of their inline-cache sites).
     inlined: Vec<Rc<CodeBlock>>,
@@ -388,6 +393,44 @@ fn opt_retired_count() -> u64 {
 
 /// A function's name and instruction count (statistics).
 type NameAndSize = (String, usize);
+
+/// A background optimized compilation (`Inner::opt_pending`): module id,
+/// entry points, statistics, the address of its [`rt::Deps`] (0: none),
+/// and what the queue policy needs (design-jsir.md §14.27).
+struct OptPending {
+    id: FuncId,
+    entries: Vec<bool>,
+    info: Option<NameAndSize>,
+    deps: usize,
+    ticket: std::sync::Arc<worker::Ticket>,
+    /// The function's code block: a request whose block is gone is
+    /// cancelled.
+    code: std::rc::Weak<CodeBlock>,
+    /// When it was submitted.
+    requested: std::time::Instant,
+    /// When the function last asked for its code (`requested` at first).
+    asked: std::time::Instant,
+    /// The realm of the frame that asked: a request from a realm the host
+    /// detached since is cancelled.
+    realm: u32,
+    /// Why it was cancelled (statistics), if it was.
+    cancelled: Option<&'static str>,
+}
+
+/// `OXJS_IR_QUEUE_COLD_MS` (design-jsir.md §14.27, default 100; 0: never):
+/// a queued optimized compilation whose function did not ask for its code
+/// within this many milliseconds (fewer than `OPT_POLL` baseline calls and
+/// loop iterations since the request or its previous asking) is
+/// cancelled; the function asks again if it gets hot again.
+fn queue_cold_ms() -> u64 {
+    static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("OXJS_IR_QUEUE_COLD_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(100)
+    })
+}
 
 /// What `OXJS_JIT_STATS=1` records about one compiled function.
 struct FuncStats {
@@ -864,6 +907,8 @@ impl Jit {
                 inline_driven: 0,
                 inline_driven_refused: 0,
                 opt_pending: std::collections::HashMap::new(),
+                alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                scanned: std::time::Instant::now(),
                 inlined: Vec::new(),
                 new_sites: RefCell::new(std::collections::HashMap::new()),
                 lazy_sites: RefCell::new(std::collections::HashMap::new()),
@@ -988,6 +1033,11 @@ impl Jit {
             }
             rt::OPT_COMPILING => {
                 if let Some(i) = self.inner.borrow_mut().as_mut() {
+                    if let Some(p) = i.opt_pending.get_mut(&slot.func) {
+                        p.ticket.heat.fetch_add(1, Ordering::Relaxed);
+                        p.asked = std::time::Instant::now();
+                    }
+                    i.cancel_unwanted(Some(vm));
                     i.poll();
                 }
                 if slot.state.get() == rt::OPT_COMPILING {
@@ -1284,12 +1334,15 @@ impl Inner {
             index,
             reply: self.done_tx.clone(),
             plan: None,
+            submitted: std::time::Instant::now(),
+            owner: self.alive.clone(),
+            ticket: None,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
             // thread; the result is installed by `poll`.
             match worker::submit(job) {
-                Ok(()) => {
+                Ok(_) => {
                     self.funcs.push(std::ptr::null());
                     if self.stats.is_some() {
                         let i = index as usize;
@@ -1383,11 +1436,12 @@ impl Inner {
     fn compile_opt(
         &mut self,
         slot: &rt::OptSlot,
-        code: &CodeBlock,
+        code_rc: &Rc<CodeBlock>,
         vm: &Vm,
         osr: u32,
         deps: &DepRecords,
     ) -> Option<bool> {
+        let code: &CodeBlock = code_rc;
         let i = slot.func as usize;
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
@@ -1564,8 +1618,10 @@ impl Inner {
             src.layouts = layout_candidates(&src, vm);
         }
         if self.background && !dump && !ir_dump {
+            self.cancel_unwanted(Some(vm));
             let entries = plan.code_entry.clone();
             let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
+            let ticket = std::sync::Arc::new(worker::Ticket::default());
             let job = Box::new(worker::Job {
                 src,
                 sig,
@@ -1577,6 +1633,9 @@ impl Inner {
                 index: slot.func,
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
+                submitted: std::time::Instant::now(),
+                owner: self.alive.clone(),
+                ticket: Some(ticket.clone()),
             });
             if stats_enabled() {
                 stats_line(&format!(
@@ -1592,10 +1651,31 @@ impl Inner {
                         .join(" ")
                 ));
             }
-            if worker::submit(job).is_ok() {
+            if let Ok((base_q, opt_q)) = worker::submit(job) {
                 jitmap::line(format_args!("queued\t{}\t{i}", self.jit_id));
                 let info = stats_enabled().then(|| (name.clone(), code.insns.len()));
-                self.opt_pending.insert(slot.func, (id, entries, info, data.deps));
+                if matches!(stats_target(), Some(Some(_))) {
+                    stats_line(&format!(
+                        "oxjs-jit-optq\t{}\t{base_q}\t{opt_q}\t{}\t{name}",
+                        unix_ms(),
+                        code.insns.len()
+                    ));
+                }
+                self.opt_pending.insert(
+                    slot.func,
+                    OptPending {
+                        id,
+                        entries,
+                        info,
+                        deps: data.deps,
+                        ticket,
+                        code: Rc::downgrade(code_rc),
+                        requested: std::time::Instant::now(),
+                        asked: std::time::Instant::now(),
+                        realm: vm.jit_top_realm(),
+                        cancelled: None,
+                    },
+                );
                 self.pending += 1;
                 slot.state.set(rt::OPT_COMPILING);
                 return Some(true);
@@ -2469,8 +2549,50 @@ impl Inner {
         )
     }
 
+    /// Cancels the queued optimized compilations that are no longer wanted
+    /// (design-jsir.md §14.27, with `worker::queue_policy`): the code block
+    /// is gone, the slot is no longer waiting for this compilation, the
+    /// realm that asked was detached (with `vm`), or the function went cold
+    /// while it waited (`queue_cold_ms`). Looks at most once a millisecond.
+    fn cancel_unwanted(&mut self, vm: Option<&Vm>) {
+        if self.opt_pending.is_empty() || !worker::queue_policy() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if now - self.scanned < std::time::Duration::from_millis(1) {
+            return;
+        }
+        self.scanned = now;
+        let cold = queue_cold_ms();
+        for (&f, p) in &mut self.opt_pending {
+            if p.cancelled.is_some() {
+                continue;
+            }
+            let why = if p.code.strong_count() == 0 {
+                Some("gone")
+            } else if self
+                .slots
+                .get(f as usize)
+                .is_none_or(|s| s.state.get() != rt::OPT_COMPILING)
+            {
+                Some("superseded")
+            } else if vm.is_some_and(|vm| vm.jit_realm_detached(p.realm)) {
+                Some("detached")
+            } else if cold > 0 && now - p.asked >= std::time::Duration::from_millis(cold) {
+                Some("cold")
+            } else {
+                None
+            };
+            if why.is_some() {
+                p.cancelled = why;
+                p.ticket.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Installs the background compilations that finished.
     fn poll(&mut self) {
+        self.cancel_unwanted(None);
         let Some(Ok(m)) = self.module.as_mut() else {
             return;
         };
@@ -2480,9 +2602,54 @@ impl Inner {
             self.pending = self.pending.saturating_sub(1);
             let i = done.index as usize;
             if done.opt {
-                let Some((id, entries, info, deps)) = self.opt_pending.remove(&done.index) else {
+                let Some(OptPending {
+                    id,
+                    entries,
+                    info,
+                    deps,
+                    ticket,
+                    requested,
+                    cancelled,
+                    ..
+                }) = self.opt_pending.remove(&done.index)
+                else {
                     continue;
                 };
+                if matches!(stats_target(), Some(Some(_))) {
+                    let state = self.slots.get(i).map_or(0, |s| s.state.get());
+                    let outcome = if done.skipped {
+                        cancelled.unwrap_or("skipped")
+                    } else if done.code.is_none() {
+                        "failed"
+                    } else if state != rt::OPT_COMPILING {
+                        "stale"
+                    } else if cancelled.is_some() {
+                        "late-cancel"
+                    } else {
+                        "installed"
+                    };
+                    let (name, insns) = info.as_ref().map_or(("?", 0), |(n, k)| (n.as_str(), *k));
+                    stats_line(&format!(
+                        "oxjs-jit-opt\t{}\t{outcome}\t{insns}\t{}\t{}\t{}\t{}\t{name}",
+                        unix_ms(),
+                        done.queued.as_micros(),
+                        done.time.as_micros(),
+                        requested.elapsed().as_micros(),
+                        ticket.heat.load(Ordering::Relaxed)
+                    ));
+                }
+                if done.skipped {
+                    // Cancelled before it ran: the function may ask again
+                    // once it is hot again.
+                    if let Some(s) = self.slots.get(i)
+                        && s.state.get() == rt::OPT_COMPILING
+                    {
+                        s.state.set(rt::OPT_IDLE);
+                        let t = i64::from(self.opt_threshold.unwrap_or(DEFAULT_OPT_THRESHOLD));
+                        s.counter.set(t.max(1));
+                    }
+                    continue;
+                }
                 let tier = "jsir";
                 if let Some(j) = &done.jsir {
                     let (name, insns) = info.as_ref().map_or(("?", 0), |(n, k)| (n.as_str(), *k));
@@ -2661,6 +2828,7 @@ impl Drop for Jit {
         let Some(inner) = self.inner.get_mut().take() else {
             return;
         };
+        inner.alive.store(false, Ordering::Relaxed);
         jitmap::line(format_args!("free\t{}", self.id));
         if let Some(st) = &inner.stats {
             print_stats(st, &inner.failed);

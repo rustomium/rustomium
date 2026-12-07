@@ -1898,8 +1898,9 @@ extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
     crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
     if crate::stats_enabled() {
         crate::stats_line(&format!(
-            "oxjs-jit-stats: deopt in function {} at {reason:#x}",
-            slot.func
+            "oxjs-jit-stats: deopt in function {} at {reason:#x} t {}",
+            slot.func,
+            crate::unix_ms()
         ));
     }
     if let Ok(mut f) = slot.failed.try_borrow_mut()
