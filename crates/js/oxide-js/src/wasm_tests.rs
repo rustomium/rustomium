@@ -158,6 +158,38 @@ fn calls_and_values() {
     );
 }
 
+/// Functions compiled lazily (the compiled tier's default): exports called
+/// right after instantiation, from JS imports while compiled frames are
+/// suspended below them, and through `Table.prototype.get`.
+#[test]
+fn lazily_compiled_functions_from_js() {
+    check(
+        r#"(module
+  (import "env" "cb" (func $cb (param i32) (result i32)))
+  (table (export "tab") 2 funcref)
+  (elem (i32.const 0) $fib $viajs)
+  (func $fib (export "fib") (param i32) (result i32)
+    (if (result i32) (i32.lt_u (local.get 0) (i32.const 2))
+      (then (local.get 0))
+      (else (i32.add (call $fib (i32.sub (local.get 0) (i32.const 1)))
+                     (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+  (func $viajs (export "viajs") (param i32) (result i32)
+    (i32.add (call $cb (local.get 0)) (i32.const 1)))
+  (func (export "late") (param i32) (result i32) (i32.mul (local.get 0) (i32.const 10)))
+  (func (export "boom") (param i32) (result i32) unreachable))"#,
+        "let inst;
+        const imports = { env: { cb: x => inst.exports.late(x) + inst.exports.tab.get(0)(10) } };
+        inst = new WebAssembly.Instance(new WebAssembly.Module(BYTES), imports);
+        ok(inst.exports.viajs(3) === 30 + 55 + 1, 'export calling JS calling uncompiled exports');
+        ok(inst.exports.tab.get(1)(2) === 20 + 55 + 1, 'through the table');
+        ok(inst.exports.fib(20) === 6765, 'recursion');
+        throws(() => inst.exports.boom(1), WebAssembly.RuntimeError, 'trap on first call');
+        throws(() => inst.exports.boom(1), WebAssembly.RuntimeError, 'trap again');
+        const other = new WebAssembly.Instance(new WebAssembly.Module(BYTES), imports).exports;
+        ok(other.fib(10) === 55, 'second instance');",
+    );
+}
+
 #[test]
 fn memory_buffer_aliasing_and_grow() {
     check(

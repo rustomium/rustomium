@@ -496,6 +496,16 @@ to every realm: `Module`, `Instance`, `Memory`, `Table`, `Global`, `CompileError
   the memory length, fuel at loop back-edges and function entries (interrupts and the step
   budget stop runaway loops), a native-stack check per call (`RangeError`). The new unsafe code
   is confined to one private module (`oxide_js_jit::wasm::rt`).
+- Lazy and background compilation (`oxide_js_jit::wasm::lazy`; `OXJS_WASM_LAZY=0` restores
+  compiling every function when the module is created): creating a module validates it and
+  compiles nothing. A process-wide pool of at most four below-normal-priority threads
+  (`OXJS_WASM_JIT_THREADS`) compiles functions largest first; a function called before that is
+  compiled on the VM thread (with a loop: at its first call; without: after four interpreted
+  calls, the pool being asked for it first), small ones as baseline code (no optimization,
+  single-pass register allocation; `OXJS_WASM_BASELINE=0` turns it off) that the pool's optimized
+  code replaces. Code is installed on the VM thread only, in batches; entries not installed yet
+  are per-type thunks that compile on demand. `ModuleRt::module` and `ModuleRt::code` are now
+  `Arc`s (shared with the pool). `OXJS_WASM_JIT_STATS=1` prints compile and install statistics.
 - `Memory.prototype.buffer` is a real `ArrayBuffer` holding the linear memory (scripts cannot
   detach it; growing moves the bytes to a new buffer and detaches the old one). Traps become
   `WebAssembly.RuntimeError`s, call stack exhaustion a `RangeError`. References held by running

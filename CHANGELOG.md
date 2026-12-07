@@ -5,6 +5,17 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Changed
+
+- **Large WebAssembly modules start much sooner**: creating a module now
+  validates it and returns; its functions are compiled in the background
+  (at most four threads, below normal priority) and when first called,
+  small ones first as quick baseline code that optimized code replaces
+  shortly after. MediaPipe's 15 MB hand-tracking module instantiates in
+  about 0.24 s instead of 1.9 s, and the virtual theremin's first hand
+  detection comes about 0.9 s earlier. `OXJS_WASM_LAZY=0` compiles
+  everything up front as before.
+
 ## [0.1.0-alpha.10.1] - 2026-12-07
 
 ### Changed

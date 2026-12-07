@@ -105,8 +105,10 @@
 //! * `serde_json`: `Value::from_json` / `Value::to_json` (`serde_json::Value` conversions).
 //! * `wasm` (default): the `WebAssembly` global (`oxide-js-wasm`): MVP and
 //!   the common post-MVP features, run by an interpreter or, with `jit` on,
-//!   compiled to machine code by Cranelift when a module is created
-//!   (`OXJS_WASM_JIT=0` keeps WebAssembly interpreted).
+//!   compiled to machine code by Cranelift, in the background and when
+//!   functions are first called (`OXJS_WASM_JIT=0` keeps WebAssembly
+//!   interpreted; `OXJS_WASM_LAZY=0` compiles every function when a
+//!   module is created).
 //! * `jit` (default): the Cranelift baseline JIT (`oxide-js-jit`, x86-64
 //!   and AArch64). Hot functions are compiled on a background thread and
 //!   then run as machine code. On unless turned off with
