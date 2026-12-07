@@ -350,6 +350,92 @@ impl Font {
         self.0.unscaled.scale(size)
     }
 
+    /// The box `[x0, y0, x1, y1]` (y down, as drawn) that contains the
+    /// control points of the unhinted outlines of `glyphs`, each placed with
+    /// its baseline origin at `(x, y)`, at `size` pixels and this face's
+    /// variation coordinates (as a glyph run draws them). `Some(None)` when
+    /// no glyph has an outline; `None` when the extent is unknown: a glyph
+    /// that is drawn from colour layers or a bitmap, or unreadable data.
+    pub fn ink_bounds(
+        &self,
+        size: f32,
+        glyphs: impl IntoIterator<Item = (u32, f32, f32)>,
+    ) -> Option<Option<[f32; 4]>> {
+        use skrifa::outline::{DrawSettings, OutlinePen};
+        #[derive(Default)]
+        struct Bounds(Option<[f32; 4]>);
+        impl Bounds {
+            fn add(&mut self, x: f32, y: f32) {
+                let b = self.0.get_or_insert([x, y, x, y]);
+                b[0] = b[0].min(x);
+                b[1] = b[1].min(y);
+                b[2] = b[2].max(x);
+                b[3] = b[3].max(y);
+            }
+        }
+        impl OutlinePen for Bounds {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.add(x, y);
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.add(x, y);
+            }
+            fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+                self.add(cx0, cy0);
+                self.add(x, y);
+            }
+            fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+                self.add(cx0, cy0);
+                self.add(cx1, cy1);
+                self.add(x, y);
+            }
+            fn close(&mut self) {}
+        }
+        let font = skrifa::FontRef::from_index(self.0.blob.as_ref(), self.0.index).ok()?;
+        let coords: Vec<NormalizedCoord> = self
+            .0
+            .coords
+            .iter()
+            .map(|&c| NormalizedCoord::from_bits(c))
+            .collect();
+        let location = LocationRef::new(&coords);
+        let outlines = font.outline_glyphs();
+        let colors = font.color_glyphs();
+        let bitmaps = font.bitmap_strikes();
+        let has_bitmaps = !bitmaps.is_empty();
+        let mut all: Option<[f32; 4]> = None;
+        for (id, x, y) in glyphs {
+            let gid = skrifa::GlyphId::new(id);
+            if colors.get(gid).is_some()
+                || (has_bitmaps && bitmaps.glyph_for_size(Size::new(size), gid).is_some())
+            {
+                return None;
+            }
+            let Some(outline) = outlines.get(gid) else {
+                continue;
+            };
+            let mut pen = Bounds::default();
+            outline
+                .draw(DrawSettings::unhinted(Size::new(size), location), &mut pen)
+                .ok()?;
+            let Some(b) = pen.0 else {
+                continue;
+            };
+            // Font units are y up.
+            let g = [x + b[0], y - b[3], x + b[2], y - b[1]];
+            all = Some(match all {
+                None => g,
+                Some(a) => [
+                    a[0].min(g[0]),
+                    a[1].min(g[1]),
+                    a[2].max(g[2]),
+                    a[3].max(g[3]),
+                ],
+            });
+        }
+        Some(all)
+    }
+
     /// Returns `true` if the font maps `c` to a glyph.
     pub fn covers(&self, c: char) -> bool {
         if let Some(r) = &self.0.unicode_range

@@ -112,6 +112,49 @@ pub fn filter_extent(ops: &[FilterOp]) -> u32 {
     }
 }
 
+/// How far (in whole pixels) the output of `ops` can differ from
+/// transparent black beyond the pixels where the input is not transparent,
+/// as [`apply_filters`] computes it; `None` if the filters can paint where
+/// the input is transparent (a colour matrix or transfer function that
+/// raises alpha, a convolution, non-finite parameters), or reach too far.
+///
+/// Within that reach, a layer that holds every non-transparent input
+/// pixel filters to the same pixels as any larger layer.
+pub(crate) fn filter_reach(ops: &[FilterOp]) -> Option<u32> {
+    // The radius `blur_xy` uses for a standard deviation.
+    let radius = |s: f64| -> Option<u64> {
+        let s = s as f32;
+        if s.is_nan() || s <= 0.0 {
+            return Some(0);
+        }
+        let r = (s * 3.0).ceil();
+        (r <= 65536.0).then_some(r as u64)
+    };
+    let mut reach: u64 = 0;
+    for op in ops {
+        reach += match op {
+            FilterOp::Blur(x, y) => radius(*x)?.max(radius(*y)?),
+            FilterOp::DropShadow { dx, dy, sigma, .. } => {
+                let (ox, oy) = (dx.round() as i64, dy.round() as i64);
+                radius(sigma.0)?.max(radius(sigma.1)?) + ox.unsigned_abs().max(oy.unsigned_abs())
+            }
+            // Alpha is m[19] where the input is transparent.
+            FilterOp::ColorMatrix(m) if m.iter().all(|v| v.is_finite()) && m[19] <= 0.0 => 0,
+            FilterOp::LuminanceToAlpha => 0,
+            FilterOp::Transfer(f)
+                if f[3].apply(0.0) <= 0.0 && f.iter().all(|t| t.apply(0.0).is_finite()) =>
+            {
+                0
+            }
+            _ => return None,
+        };
+        if reach > 65536 {
+            return None;
+        }
+    }
+    Some(reach as u32)
+}
+
 /// Applies `ops` in order to a premultiplied RGBA8 layer of `w` × `h`.
 pub fn apply_filters(layer: &mut [u8], w: u32, h: u32, ops: &[FilterOp]) {
     if ops.is_empty() || w == 0 || h == 0 {

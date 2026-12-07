@@ -859,22 +859,54 @@ fn cmd_bounds(cmd: &Cmd<'_>, st: &DrawState<'_>) -> PixelBox {
         }
         r
     };
+    // How far a stroke reaches beyond the control box of its path.
+    let reach = |stroke: &Stroke| {
+        let mut k: f64 = 1.0;
+        if stroke.join == Join::Miter {
+            k = k.max(stroke.miter_limit);
+        }
+        if stroke.start_cap == Cap::Square || stroke.end_cap == Cap::Square {
+            k = k.max(std::f64::consts::SQRT_2);
+        }
+        // Half a unit more for the tolerance of the stroker.
+        stroke.width / 2.0 * k + 0.5
+    };
     let r = match cmd {
         Cmd::Fill(path, _) => control_box(path),
         Cmd::Stroke(path, stroke) => control_box(path).map(|r| {
-            let mut k: f64 = 1.0;
-            if stroke.join == Join::Miter {
-                k = k.max(stroke.miter_limit);
-            }
-            if stroke.start_cap == Cap::Square || stroke.end_cap == Cap::Square {
-                k = k.max(std::f64::consts::SQRT_2);
-            }
-            // Half a unit more for the tolerance of the stroker.
-            let reach = stroke.width / 2.0 * k + 0.5;
+            let reach = reach(stroke);
             affine(&st.transform).transform_rect_bbox(r.inflate(reach, reach))
         }),
         Cmd::Image(_, _, d) => Some(affine(&st.transform).transform_rect_bbox(*d)),
-        Cmd::Glyphs(..) => None,
+        Cmd::Glyphs(runs, text, stroke) => {
+            let mut all: Option<kurbo::Rect> = None;
+            for run in runs.iter() {
+                let (ox, oy) = (run.origin.x, run.origin.y);
+                let glyphs = run.glyphs.iter().map(|g| (g.id, g.x + ox, g.y + oy));
+                // Unknown extent (colour or bitmap glyphs): unbounded.
+                let Some(b) = run.font.ink_bounds(run.size, glyphs) else {
+                    return UNBOUNDED;
+                };
+                if let Some(b) = b {
+                    let r = kurbo::Rect::new(
+                        f64::from(b[0]),
+                        f64::from(b[1]),
+                        f64::from(b[2]),
+                        f64::from(b[3]),
+                    );
+                    all = Some(all.map_or(r, |a| a.union(r)));
+                }
+            }
+            let Some(mut r) = all else {
+                // Nothing has an outline: nothing is drawn.
+                return [0.0; 4];
+            };
+            if let Some(s) = stroke {
+                let reach = reach(s);
+                r = r.inflate(reach, reach);
+            }
+            Some((affine(&st.transform) * affine(text)).transform_rect_bbox(r))
+        }
     };
     match r {
         Some(r) if r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() => {
@@ -900,6 +932,10 @@ pub struct CanvasSurface {
     /// reference for [`Clipping`]).
     #[cfg(test)]
     clip_per_draw: bool,
+    /// Tests: shadows, filters and other composite operations over the
+    /// whole bitmap (the reference for the bounded layers).
+    #[cfg(test)]
+    full_canvas: bool,
     resources: Resources,
     level: Level,
     version: u64,
@@ -938,6 +974,8 @@ impl CanvasSurface {
             pending: false,
             #[cfg(test)]
             clip_per_draw: false,
+            #[cfg(test)]
+            full_canvas: false,
             resources: Resources::new(),
             level: Level::try_detect().unwrap_or(Level::baseline()),
             version: 0,
@@ -1188,10 +1226,35 @@ impl CanvasSurface {
             return;
         }
         self.flush();
-        let (w, h) = (self.width, self.height);
         let mask = self.clip_coverage(st.clip);
-        if !st.filter.is_empty() {
+        #[cfg(test)]
+        if self.full_canvas {
+            self.draw_full(cmd, paint, st, shadow, mask.as_deref());
+            return;
+        }
+        if st.filter.is_empty() {
+            self.draw_layered(cmd, paint, st, shadow, mask.as_deref());
+        } else {
             self.draw_filtered(cmd, paint, st, shadow, mask.as_deref());
+        }
+        self.pixmap.set_may_have_transparency(true);
+        self.touch();
+    }
+
+    /// The reference for [`Self::draw_layered`] and
+    /// [`Self::draw_filtered`]: every layer covers the whole bitmap.
+    #[cfg(test)]
+    fn draw_full(
+        &mut self,
+        cmd: &Cmd<'_>,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+        shadow: Option<Shadow>,
+        mask: Option<&[u8]>,
+    ) {
+        let (w, h) = (self.width, self.height);
+        if !st.filter.is_empty() {
+            self.draw_filtered_full(cmd, paint, st, shadow, mask);
             return;
         }
         let layer = self.render_layer(w, h, |ctx, res| {
@@ -1210,18 +1273,17 @@ impl CanvasSurface {
                     emit(ctx, res, cmd, paint, st, device);
                 });
                 let s = shadow_layer(&padded, pw, ph, pad, w, h, &sh, (0, 0));
-                composite(&mut self.pixmap, &s, st.op, mask.as_deref());
+                composite(&mut self.pixmap, &s, st.op, mask);
             }
         }
-        composite(&mut self.pixmap, &layer, st.op, mask.as_deref());
+        composite(&mut self.pixmap, &layer, st.op, mask);
         self.pixmap.set_may_have_transparency(true);
         self.touch();
     }
 
-    /// Draws with a filter (HTML canvas drawing model): the shape is
-    /// rendered with room around the bitmap for what the filter pulls in,
-    /// filtered, multiplied by `globalAlpha`, shadowed and composited.
-    fn draw_filtered(
+    /// The reference for [`Self::draw_filtered`].
+    #[cfg(test)]
+    fn draw_filtered_full(
         &mut self,
         cmd: &Cmd<'_>,
         paint: &CanvasPaint,
@@ -1271,6 +1333,163 @@ impl CanvasSurface {
         composite(&mut self.pixmap, &layer, st.op, mask);
         self.pixmap.set_may_have_transparency(true);
         self.touch();
+    }
+
+    /// Draws with a shadow or a composite operation other than
+    /// `source-over` (HTML canvas drawing model: the shadow, then the
+    /// shape, each composited within the clip).
+    ///
+    /// Layers cover only the pixels the draw can reach: the bounds of the
+    /// command on the bitmap, and for the shadow those bounds offset and
+    /// widened by the blur (rendered from wherever the shape lies, on the
+    /// bitmap or not). An unbounded operation still applies to the whole
+    /// bitmap, where the layer is transparent.
+    fn draw_layered(
+        &mut self,
+        cmd: &Cmd<'_>,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+        shadow: Option<Shadow>,
+        mask: Option<&[u8]>,
+    ) {
+        let canvas = IBox::new(0, 0, i64::from(self.width), i64::from(self.height));
+        let bounds = IBox::from_pixel_box(cmd_bounds(cmd, st));
+        let within = |b: IBox| bounds.map_or(b, |c| b.intersect(c));
+        let plan = shadow.and_then(|sh| {
+            // The shadow is rendered offset, with room for the blur, so
+            // shapes outside the bitmap still cast it.
+            let sigma = sh.blur / 2.0;
+            let pad = ((sigma * 3.0).ceil() as u32 + 1).min(4096);
+            let (pw, ph) = (self.width + 2 * pad, self.height + 2 * pad);
+            if pw > u32::from(u16::MAX) || ph > u32::from(u16::MAX) {
+                return None;
+            }
+            let plan = ShadowPlan::new(sh, pw.max(ph))?;
+            let (ox, oy) = plan.offset;
+            // The shape pixels the shadow comes from.
+            Some((plan, canvas.inflate(i64::from(pad)).translate(-ox, -oy)))
+        });
+        let shape_box = within(canvas);
+        // Where the shadow lands, and the shape pixels it comes from.
+        let shadow_boxes = plan.as_ref().map(|(p, limit)| {
+            let r = p.reach();
+            let (ox, oy) = p.offset;
+            let out = within(*limit)
+                .translate(ox, oy)
+                .inflate(r)
+                .intersect(canvas);
+            let src = within(out.translate(-ox, -oy).inflate(r).intersect(*limit));
+            (out, src)
+        });
+        let render = |this: &mut Self, at: IBox| {
+            let px = this.render_box(at, |ctx, res, device| {
+                emit(ctx, res, cmd, paint, st, device);
+            });
+            Layer { px, at }
+        };
+        // One layer for the shape and its shadow when the two overlap
+        // enough, else one each.
+        let (layer, source) = match shadow_boxes {
+            Some((_, src)) if src.is_empty() || shape_box.contains_box(src) => {
+                (render(self, shape_box), None)
+            }
+            Some((_, src)) => {
+                let hull = shape_box.hull(src);
+                let fits = hull.w() <= i64::from(u16::MAX) && hull.h() <= i64::from(u16::MAX);
+                if shape_box.is_empty() || (fits && hull.area() <= shape_box.area() + src.area()) {
+                    let hull = if shape_box.is_empty() { src } else { hull };
+                    (render(self, hull), None)
+                } else {
+                    (render(self, shape_box), Some(render(self, src)))
+                }
+            }
+            None => (render(self, shape_box), None),
+        };
+        if let (Some((plan, limit)), Some((out, _))) = (&plan, shadow_boxes) {
+            let src = source.as_ref().unwrap_or(&layer);
+            let s = shadow_box(src, *limit, plan, out);
+            composite_box(&mut self.pixmap, canvas, &s, out, st.op, mask);
+        }
+        composite_box(&mut self.pixmap, canvas, &layer.px, layer.at, st.op, mask);
+    }
+
+    /// Draws with a filter (HTML canvas drawing model): the shape is
+    /// rendered with room around the bitmap for what the filter pulls in,
+    /// filtered, multiplied by `globalAlpha`, shadowed and composited.
+    ///
+    /// When the filter leaves transparent pixels transparent beyond a known
+    /// reach, the layer covers only the bounds of the command widened by
+    /// that reach.
+    fn draw_filtered(
+        &mut self,
+        cmd: &Cmd<'_>,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+        shadow: Option<Shadow>,
+        mask: Option<&[u8]>,
+    ) {
+        let (w, h) = (self.width, self.height);
+        let canvas = IBox::new(0, 0, i64::from(w), i64::from(h));
+        let mut pad = crate::canvas_filter::filter_extent(st.filter);
+        if let Some(sh) = &shadow {
+            let s = (sh.blur / 2.0 * 3.0).ceil() + sh.offset_x.abs().max(sh.offset_y.abs());
+            pad += if s.is_finite() {
+                (s as u32).min(1024)
+            } else {
+                1024
+            };
+        }
+        if w + 2 * pad > u32::from(u16::MAX) || h + 2 * pad > u32::from(u16::MAX) {
+            pad = 0;
+        }
+        let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+        // What the filter can see: the bitmap and the room around it.
+        let limit = canvas.inflate(i64::from(pad));
+        let at = match (
+            IBox::from_pixel_box(cmd_bounds(cmd, st)),
+            crate::canvas_filter::filter_reach(st.filter),
+        ) {
+            (Some(b), Some(reach)) => b.inflate(i64::from(reach)).intersect(limit),
+            _ => limit,
+        };
+        let opaque = DrawState {
+            alpha: 1.0,
+            ..st.clone()
+        };
+        let mut px = self.render_box(at, |ctx, res, device| {
+            emit(ctx, res, cmd, paint, &opaque, device);
+        });
+        if !at.is_empty() {
+            crate::canvas_filter::apply_filters(&mut px, at.w() as u32, at.h() as u32, st.filter);
+        }
+        if st.alpha < 1.0 {
+            for v in &mut px {
+                *v = (f32::from(*v) * st.alpha).round() as u8;
+            }
+        }
+        let layer = Layer { px, at };
+        if let Some(plan) = shadow.and_then(|sh| ShadowPlan::new(sh, pw.max(ph))) {
+            let (ox, oy) = plan.offset;
+            let out = at.translate(ox, oy).inflate(plan.reach()).intersect(canvas);
+            let s = shadow_box(&layer, limit, &plan, out);
+            composite_box(&mut self.pixmap, canvas, &s, out, st.op, mask);
+        }
+        composite_box(&mut self.pixmap, canvas, &layer.px, layer.at, st.op, mask);
+    }
+
+    /// Renders the bitmap box `at` (which may extend past the bitmap) into
+    /// a fresh transparent layer; `f` draws through the device transform
+    /// it is given.
+    fn render_box(
+        &mut self,
+        at: IBox,
+        f: impl FnOnce(&mut RenderContext, &mut Resources, kurbo::Affine),
+    ) -> Vec<u8> {
+        if at.is_empty() {
+            return Vec::new();
+        }
+        let device = kurbo::Affine::translate((-at.x0 as f64, -at.y0 as f64));
+        self.render_layer(at.w() as u32, at.h() as u32, |ctx, res| f(ctx, res, device))
     }
 
     /// Renders into a fresh transparent layer of `w` × `h`.
@@ -1765,8 +1984,10 @@ pub fn unpremultiply(p: [u8; 4]) -> [u8; 4] {
     }
 }
 
-/// The shadow of a layer: its alpha, blurred, offset and coloured.
-/// `offset` shifts the layer (when it was not rendered offset).
+/// The shadow of a whole-bitmap layer (the reference for
+/// [`shadow_box`]): its alpha, blurred, offset and coloured. `offset`
+/// shifts the layer (when it was not rendered offset).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn shadow_layer(
     layer: &[u8],
@@ -1788,7 +2009,8 @@ fn shadow_layer(
     // Canvas spec: a Gaussian with standard deviation shadowBlur / 2.
     let sigma = (sh.blur / 2.0) as f32;
     if sigma > 0.0 {
-        alpha = blur(&alpha, pw, ph, sigma);
+        let radius = ((sigma * 3.0).ceil() as usize).min(pw.max(ph));
+        alpha = blur(&alpha, pw, ph, sigma, radius);
     }
     let [r, g, b, a] = sh.color;
     let (w, h, pad) = (w as usize, h as usize, pad as usize);
@@ -1815,10 +2037,212 @@ fn shadow_layer(
     out
 }
 
-/// A separable Gaussian blur of a coverage map.
-fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    let radius = (sigma * 3.0).ceil() as usize;
-    let radius = radius.min(w.max(h));
+/// A device-space box of whole pixels, `[x0, x1) × [y0, y1)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IBox {
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
+}
+
+impl IBox {
+    const EMPTY: IBox = IBox {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    fn new(x0: i64, y0: i64, x1: i64, y1: i64) -> IBox {
+        let b = IBox { x0, y0, x1, y1 };
+        if b.is_empty() { IBox::EMPTY } else { b }
+    }
+
+    /// The box of a [`PixelBox`] (`None` when it is unbounded).
+    fn from_pixel_box(b: PixelBox) -> Option<IBox> {
+        if !b.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        // Far beyond any bitmap and its padding, and safe to offset.
+        const FAR: f64 = (1u64 << 40) as f64;
+        let c = |v: f64| v.clamp(-FAR, FAR) as i64;
+        Some(IBox::new(c(b[0]), c(b[1]), c(b[2]), c(b[3])))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn w(&self) -> i64 {
+        (self.x1 - self.x0).max(0)
+    }
+
+    fn h(&self) -> i64 {
+        (self.y1 - self.y0).max(0)
+    }
+
+    fn area(&self) -> i64 {
+        self.w() * self.h()
+    }
+
+    fn intersect(&self, o: IBox) -> IBox {
+        IBox::new(
+            self.x0.max(o.x0),
+            self.y0.max(o.y0),
+            self.x1.min(o.x1),
+            self.y1.min(o.y1),
+        )
+    }
+
+    /// The smallest box holding both.
+    fn hull(&self, o: IBox) -> IBox {
+        if self.is_empty() {
+            return o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        IBox::new(
+            self.x0.min(o.x0),
+            self.y0.min(o.y0),
+            self.x1.max(o.x1),
+            self.y1.max(o.y1),
+        )
+    }
+
+    fn inflate(&self, n: i64) -> IBox {
+        if self.is_empty() {
+            return *self;
+        }
+        IBox::new(self.x0 - n, self.y0 - n, self.x1 + n, self.y1 + n)
+    }
+
+    fn translate(&self, dx: i64, dy: i64) -> IBox {
+        if self.is_empty() {
+            return *self;
+        }
+        IBox::new(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
+    }
+
+    fn contains(&self, x: i64, y: i64) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
+
+    fn contains_box(&self, o: IBox) -> bool {
+        o.is_empty() || (o.x0 >= self.x0 && o.y0 >= self.y0 && o.x1 <= self.x1 && o.y1 <= self.y1)
+    }
+}
+
+/// A premultiplied RGBA layer covering the bitmap box `at` (transparent
+/// everywhere else).
+struct Layer {
+    px: Vec<u8>,
+    at: IBox,
+}
+
+impl Layer {
+    fn get(&self, x: i64, y: i64) -> [u8; 4] {
+        if !self.at.contains(x, y) {
+            return [0; 4];
+        }
+        let i = ((y - self.at.y0) * self.at.w() + (x - self.at.x0)) as usize * 4;
+        [self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]
+    }
+}
+
+/// How a shadow is made from a layer.
+struct ShadowPlan {
+    shadow: Shadow,
+    /// The offset, in whole pixels.
+    offset: (i64, i64),
+    /// Canvas spec: a Gaussian with standard deviation shadowBlur / 2.
+    sigma: f32,
+    /// The radius of the blur kernel (`None`: no blur).
+    radius: Option<usize>,
+}
+
+impl ShadowPlan {
+    /// The plan for `shadow`, for a reference layer whose longer side is
+    /// `side` (the kernel is never wider).
+    fn new(shadow: Shadow, side: u32) -> Option<ShadowPlan> {
+        const FAR: i64 = 1 << 40;
+        let offset = (
+            (shadow.offset_x.round() as i64).clamp(-FAR, FAR),
+            (shadow.offset_y.round() as i64).clamp(-FAR, FAR),
+        );
+        let sigma = (shadow.blur / 2.0) as f32;
+        let radius = (sigma > 0.0).then(|| ((sigma * 3.0).ceil() as usize).min(side as usize));
+        Some(ShadowPlan {
+            shadow,
+            offset,
+            sigma,
+            radius,
+        })
+    }
+
+    /// How far the blur reaches.
+    fn reach(&self) -> i64 {
+        self.radius.unwrap_or(0) as i64
+    }
+}
+
+/// The shadow of `layer` over the bitmap box `out`: its alpha, blurred,
+/// offset and coloured. Only layer pixels within `limit` cast it (the
+/// pixels a whole-bitmap reference layer holds), so that the result is
+/// that of [`shadow_layer`] on the reference.
+fn shadow_box(layer: &Layer, limit: IBox, plan: &ShadowPlan, out: IBox) -> Vec<u8> {
+    let mut px = vec![0u8; out.area() as usize * 4];
+    let (ox, oy) = plan.offset;
+    let r = plan.reach();
+    // The source pixels the blur needs: outside them the reference holds
+    // nothing (outside the layer) or ends (outside `limit`).
+    let d = out
+        .translate(-ox, -oy)
+        .inflate(r)
+        .intersect(limit)
+        .intersect(layer.at.inflate(r));
+    if d.is_empty() {
+        return px;
+    }
+    let (dw, dh) = (d.w() as usize, d.h() as usize);
+    let mut alpha = vec![0f32; dw * dh];
+    let src = d.intersect(layer.at);
+    for y in src.y0..src.y1 {
+        for x in src.x0..src.x1 {
+            let i = (y - d.y0) as usize * dw + (x - d.x0) as usize;
+            alpha[i] = f32::from(layer.get(x, y)[3]) / 255.0;
+        }
+    }
+    if let Some(radius) = plan.radius {
+        alpha = blur(&alpha, dw, dh, plan.sigma, radius);
+    }
+    let [r, g, b, a] = plan.shadow.color;
+    let ow = out.w() as usize;
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            let (sx, sy) = (x - ox, y - oy);
+            if !d.contains(sx, sy) {
+                continue;
+            }
+            let k = alpha[(sy - d.y0) as usize * dw + (sx - d.x0) as usize] * a;
+            if k <= 0.0 {
+                continue;
+            }
+            let i = ((y - out.y0) as usize * ow + (x - out.x0) as usize) * 4;
+            let q = |c: f32| (c * k * 255.0).round().clamp(0.0, 255.0) as u8;
+            px[i] = q(r);
+            px[i + 1] = q(g);
+            px[i + 2] = q(b);
+            px[i + 3] = (k * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    px
+}
+
+/// A separable Gaussian blur of a coverage map (a kernel of `radius`;
+/// outside the map counts as transparent).
+fn blur(src: &[f32], w: usize, h: usize, sigma: f32, radius: usize) -> Vec<f32> {
     let kernel: Vec<f32> = (0..=2 * radius)
         .map(|i| {
             let d = i as f32 - radius as f32;
@@ -1857,8 +2281,10 @@ fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     out
 }
 
-/// Composites a premultiplied `src` layer onto `dst` with `op`, limited to
-/// the clip coverage `mask` (both the size of `dst`).
+/// Composites a premultiplied whole-bitmap `src` layer onto `dst` with
+/// `op`, limited to the clip coverage `mask` (both the size of `dst`): the
+/// reference for [`composite_box`].
+#[cfg(test)]
 fn composite(dst: &mut Pixmap, src: &[u8], op: CompositeOp, mask: Option<&[u8]>) {
     let unbounded = op.unbounded();
     let d = dst.data_as_u8_slice_mut();
@@ -1869,37 +2295,81 @@ fn composite(dst: &mut Pixmap, src: &[u8], op: CompositeOp, mask: Option<&[u8]>)
         .zip(src.as_chunks::<4>().0)
         .enumerate()
     {
-        let cov = mask.map_or(255, |m| m[i]);
-        if cov == 0 || (!unbounded && sp[3] == 0) {
-            continue;
+        composite_one(dp, sp, op, mask.map_or(255, |m| m[i]), unbounded);
+    }
+}
+
+/// Composites a premultiplied layer `src` covering the box `at` (and
+/// transparent elsewhere) onto `dst` (the box `canvas`) with `op`, limited
+/// to the clip coverage `mask`. An unbounded operation applies to the
+/// whole bitmap.
+fn composite_box(
+    dst: &mut Pixmap,
+    canvas: IBox,
+    src: &[u8],
+    at: IBox,
+    op: CompositeOp,
+    mask: Option<&[u8]>,
+) {
+    let unbounded = op.unbounded();
+    let area = if unbounded {
+        canvas
+    } else {
+        at.intersect(canvas)
+    };
+    if area.is_empty() {
+        return;
+    }
+    let cw = canvas.w() as usize;
+    let aw = at.w();
+    let d = dst.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+    let s = src.as_chunks::<4>().0;
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let i = y as usize * cw + x as usize;
+            let sp = if at.contains(x, y) {
+                s[((y - at.y0) * aw + (x - at.x0)) as usize]
+            } else {
+                [0; 4]
+            };
+            composite_one(&mut d[i], &sp, op, mask.map_or(255, |m| m[i]), unbounded);
         }
-        let s = [
-            f32::from(sp[0]) / 255.0,
-            f32::from(sp[1]) / 255.0,
-            f32::from(sp[2]) / 255.0,
-            f32::from(sp[3]) / 255.0,
-        ];
-        let b = [
-            f32::from(dp[0]) / 255.0,
-            f32::from(dp[1]) / 255.0,
-            f32::from(dp[2]) / 255.0,
-            f32::from(dp[3]) / 255.0,
-        ];
-        let mut r = composite_px(s, b, op);
-        if cov < 255 {
-            let k = f32::from(cov) / 255.0;
-            for c in 0..4 {
-                r[c] = b[c] + (r[c] - b[c]) * k;
-            }
-        }
+    }
+}
+
+/// Composites one premultiplied pixel `sp` onto `dp` with `op`, under
+/// clip coverage `cov`.
+#[inline]
+fn composite_one(dp: &mut [u8; 4], sp: &[u8; 4], op: CompositeOp, cov: u8, unbounded: bool) {
+    if cov == 0 || (!unbounded && sp[3] == 0) {
+        return;
+    }
+    let s = [
+        f32::from(sp[0]) / 255.0,
+        f32::from(sp[1]) / 255.0,
+        f32::from(sp[2]) / 255.0,
+        f32::from(sp[3]) / 255.0,
+    ];
+    let b = [
+        f32::from(dp[0]) / 255.0,
+        f32::from(dp[1]) / 255.0,
+        f32::from(dp[2]) / 255.0,
+        f32::from(dp[3]) / 255.0,
+    ];
+    let mut r = composite_px(s, b, op);
+    if cov < 255 {
+        let k = f32::from(cov) / 255.0;
         for c in 0..4 {
-            dp[c] = (r[c] * 255.0).round().clamp(0.0, 255.0) as u8;
+            r[c] = b[c] + (r[c] - b[c]) * k;
         }
-        // Keep the premultiplied invariant.
-        let a = dp[3];
-        for v in &mut dp[..3] {
-            *v = (*v).min(a);
-        }
+    }
+    for c in 0..4 {
+        dp[c] = (r[c] * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    // Keep the premultiplied invariant.
+    let a = dp[3];
+    for v in &mut dp[..3] {
+        *v = (*v).min(a);
     }
 }
 
@@ -2447,12 +2917,11 @@ mod tests {
             }
             assert!(touched > 0, "case {case}");
         }
-        // Glyph runs and geometry that overflows have no bounds.
+        // Glyph runs without outlines draw nothing; geometry that
+        // overflows has no bounds.
         let state = st(&none);
-        assert_eq!(
-            cmd_bounds(&Cmd::Glyphs(&[], &IDENTITY, None), &state),
-            UNBOUNDED
-        );
+        let b = cmd_bounds(&Cmd::Glyphs(&[], &IDENTITY, None), &state);
+        assert!(b[0] >= b[2] || b[1] >= b[3], "{b:?}");
         let mut far = rect(30.0, 30.0, 10.0, 10.0);
         far.els[1] = PathEl::LineTo(f64::MAX, 30.0);
         let far = far.to_bez();
@@ -2840,5 +3309,452 @@ mod tests {
         assert_eq!(image.straight_rgba().unwrap(), s.unpremultiplied());
         // Cached until the pixels change.
         assert_eq!(s.snapshot().unwrap(), image);
+    }
+
+    // ---- bounded layers (shadows, filters, other composite operations) ----
+
+    const ALL_OPS: [CompositeOp; 27] = {
+        use CompositeOp as C;
+        [
+            C::SourceOver,
+            C::Clear,
+            C::SourceIn,
+            C::SourceOut,
+            C::SourceAtop,
+            C::DestinationOver,
+            C::DestinationIn,
+            C::DestinationOut,
+            C::DestinationAtop,
+            C::Lighter,
+            C::Copy,
+            C::Xor,
+            C::Multiply,
+            C::Screen,
+            C::Overlay,
+            C::Darken,
+            C::Lighten,
+            C::ColorDodge,
+            C::ColorBurn,
+            C::HardLight,
+            C::SoftLight,
+            C::Difference,
+            C::Exclusion,
+            C::Hue,
+            C::Saturation,
+            C::Color,
+            C::Luminosity,
+        ]
+    };
+
+    /// Runs `script` on a surface with bounded layers and on one whose
+    /// layers cover the whole bitmap (as they once did), over a
+    /// non-trivial backdrop, and returns both bitmaps.
+    fn layered(w: u32, h: u32, script: impl Fn(&mut CanvasSurface)) -> (Vec<u8>, Vec<u8>) {
+        let render = |full: bool| {
+            let mut s = CanvasSurface::new(w, h).unwrap();
+            s.full_canvas = full;
+            let none = Clip::default();
+            s.fill_path(
+                &rect(0.0, 0.0, f64::from(w) * 0.6, f64::from(h)),
+                FillRule::NonZero,
+                &CanvasPaint::Solid([0.2, 0.4, 0.9, 0.6]),
+                &st(&none),
+            );
+            s.fill_path(
+                &circle(f64::from(w) * 0.7, f64::from(h) * 0.5, f64::from(h) * 0.3),
+                FillRule::NonZero,
+                &CanvasPaint::Solid([0.9, 0.7, 0.1, 1.0]),
+                &st(&none),
+            );
+            script(&mut s);
+            s.get_image_data(0, 0, w, h)
+        };
+        (render(false), render(true))
+    }
+
+    /// The bitmaps of [`layered`] are the same, within `tolerance` per
+    /// byte: the layers are rendered at another origin, which may move a
+    /// coverage or an image sample by a rounding step (paths, text and
+    /// filters are drawn the same in practice; transformed images differ
+    /// by up to 3 on a few edge pixels).
+    fn assert_layered_close(what: &str, got: &(Vec<u8>, Vec<u8>), tolerance: u8) {
+        for (i, (a, b)) in got.0.iter().zip(&got.1).enumerate() {
+            assert!(
+                a.abs_diff(*b) <= tolerance,
+                "{what}: byte {i} (pixel {}): {a} {b}",
+                i / 4
+            );
+        }
+    }
+
+    fn assert_layered_same(what: &str, got: &(Vec<u8>, Vec<u8>)) {
+        assert_layered_close(what, got, 1);
+        assert!(got.0.iter().any(|&v| v != 0), "{what}: blank");
+    }
+
+    fn shadow(blur: f64, dx: f64, dy: f64) -> Option<Shadow> {
+        Some(Shadow {
+            color: [0.1, 0.0, 0.3, 0.8],
+            offset_x: dx,
+            offset_y: dy,
+            blur,
+        })
+    }
+
+    const SHADOWS: [(f64, f64, f64); 6] = [
+        (4.0, 0.0, 0.0),
+        (10.0, 3.0, -2.0),
+        (0.0, 5.0, 4.0),
+        (2.5, -7.4, 0.6),
+        (60.0, 0.0, 0.0),
+        (6.0, 45.0, 30.0),
+    ];
+
+    #[test]
+    fn shadows_of_bounded_layers_match_the_whole_bitmap() {
+        let none = Clip::default();
+        let rot = [0.8, 0.6, -0.6, 0.8, 30.0, 5.0];
+        let image =
+            CanvasImage::from_premultiplied(2, 2, [255, 0, 0, 255, 0, 0, 255, 255].repeat(2))
+                .unwrap();
+        for (blur, dx, dy) in SHADOWS {
+            for shape in 0..8 {
+                let got = layered(120, 90, |s| {
+                    let mut state = st(&none);
+                    state.shadow = shadow(blur, dx, dy);
+                    let paint = CanvasPaint::Solid([0.0, 0.8, 0.2, 0.9]);
+                    match shape {
+                        // Inside, partly outside, and wholly outside with
+                        // its shadow inside.
+                        0 => s.fill_path(
+                            &circle(40.3, 50.6, 12.2),
+                            FillRule::NonZero,
+                            &paint,
+                            &state,
+                        ),
+                        1 => s.fill_path(
+                            &rect(-8.0, 70.5, 30.0, 40.0),
+                            FillRule::NonZero,
+                            &paint,
+                            &state,
+                        ),
+                        2 => s.fill_path(
+                            &circle(-30.0, -20.0, 15.0),
+                            FillRule::NonZero,
+                            &paint,
+                            &state,
+                        ),
+                        3 => {
+                            state.transform = rot;
+                            let style = StrokeParams {
+                                width: 3.5,
+                                ..StrokeParams::default()
+                            };
+                            s.stroke_path(&circle(30.0, 20.0, 14.0), &style, &paint, &state);
+                        }
+                        4 => {
+                            state.transform = rot;
+                            state.alpha = 0.7;
+                            s.draw_image(
+                                &image,
+                                [0.0, 0.0, 2.0, 2.0],
+                                [10.0, 10.0, 25.0, 17.0],
+                                &state,
+                            );
+                        }
+                        5 => {
+                            // Larger than the bitmap.
+                            s.fill_path(
+                                &circle(60.0, 45.0, 120.0),
+                                FillRule::EvenOdd,
+                                &paint,
+                                &state,
+                            );
+                        }
+                        6 => {
+                            state.transform = rot;
+                            let g = CanvasPaint::Gradient(Arc::new(CanvasGradient {
+                                geometry: GradientGeometry::Radial {
+                                    x0: 30.0,
+                                    y0: 30.0,
+                                    r0: 2.0,
+                                    x1: 35.0,
+                                    y1: 30.0,
+                                    r1: 25.0,
+                                },
+                                stops: vec![
+                                    (0.0, [1.0, 0.0, 0.0, 1.0]),
+                                    (1.0, [0.0, 0.0, 1.0, 0.3]),
+                                ],
+                            }));
+                            s.fill_path(&circle(60.0, 45.0, 30.0), FillRule::NonZero, &g, &state);
+                        }
+                        _ => {
+                            let p = CanvasPaint::Pattern(Arc::new(CanvasPattern {
+                                image: image.clone(),
+                                repeat_x: true,
+                                repeat_y: true,
+                                transform: [3.0, 0.0, 0.0, 3.0, 1.0, 2.0],
+                            }));
+                            s.fill_path(
+                                &rect(70.0, 20.0, 40.0, 30.0),
+                                FillRule::NonZero,
+                                &p,
+                                &state,
+                            );
+                        }
+                    }
+                });
+                let what = format!("shadow {blur} {dx} {dy}, shape {shape}");
+                if shape == 4 {
+                    assert_layered_close(&what, &got, 3);
+                } else {
+                    assert_layered_same(&what, &got);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_shadows_of_bounded_layers_match_the_whole_bitmap() {
+        let clips = [
+            fractional_clip(7),
+            clip_of(8, vec![circle(70.0, 50.0, 35.0)]),
+        ];
+        for clip in &clips {
+            for (blur, dx, dy) in SHADOWS {
+                let got = layered(200, 120, |s| {
+                    let mut state = st(clip);
+                    state.shadow = shadow(blur, dx, dy);
+                    let paint = CanvasPaint::Solid([0.0, 0.8, 0.2, 0.9]);
+                    s.fill_path(&circle(50.3, 40.6, 22.2), FillRule::NonZero, &paint, &state);
+                    s.fill_path(
+                        &rect(150.0, 90.0, 80.0, 50.0),
+                        FillRule::NonZero,
+                        &paint,
+                        &state,
+                    );
+                });
+                assert_layered_same(&format!("clip {}, shadow {blur} {dx} {dy}", clip.id), &got);
+            }
+        }
+    }
+
+    #[test]
+    fn composite_operations_of_bounded_layers_match_the_whole_bitmap() {
+        let none = Clip::default();
+        let clip = fractional_clip(9);
+        for op in ALL_OPS {
+            for (case, sh) in [None, shadow(4.0, 3.0, 2.0), shadow(0.0, -6.0, 0.0)]
+                .into_iter()
+                .enumerate()
+            {
+                for clip in [&none, &clip] {
+                    let got = layered(200, 120, |s| {
+                        let mut state = st(clip);
+                        state.op = op;
+                        state.shadow = sh;
+                        let paint = CanvasPaint::Solid([0.8, 0.1, 0.5, 0.7]);
+                        s.fill_path(&circle(60.3, 50.6, 20.2), FillRule::NonZero, &paint, &state);
+                        // Wholly outside: an unbounded operation still
+                        // applies everywhere.
+                        s.fill_path(
+                            &circle(-60.0, 50.0, 10.0),
+                            FillRule::NonZero,
+                            &paint,
+                            &state,
+                        );
+                    });
+                    let what = format!("{op:?} case {case} clip {}", clip.id);
+                    if op.unbounded() {
+                        // These may leave the bitmap blank.
+                        assert_layered_close(&what, &got, 1);
+                    } else {
+                        assert_layered_same(&what, &got);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filters_of_bounded_layers_match_the_whole_bitmap() {
+        let none = Clip::default();
+        let clip = clip_of(10, vec![circle(70.0, 50.0, 40.0)]);
+        let mut raise_alpha = saturate_identity();
+        raise_alpha[19] = 0.2;
+        let filters: Vec<Vec<FilterOp>> = vec![
+            vec![FilterOp::Blur(3.0, 3.0)],
+            vec![FilterOp::Blur(0.5, 0.5), FilterOp::Blur(0.5, 2.0)],
+            vec![FilterOp::DropShadow {
+                dx: 6.0,
+                dy: -4.0,
+                sigma: (2.0, 2.0),
+                color: [0.0, 0.0, 0.0, 0.7],
+            }],
+            vec![
+                FilterOp::ColorMatrix(crate::canvas_filter::saturate_matrix(0.3)),
+                FilterOp::Blur(1.0, 1.0),
+            ],
+            vec![FilterOp::LuminanceToAlpha],
+            vec![FilterOp::Transfer(Box::new([
+                TransferFn::Linear(0.5, 0.2),
+                TransferFn::Identity,
+                TransferFn::Gamma(1.0, 2.0, 0.0),
+                TransferFn::Linear(0.8, 0.0),
+            ]))],
+            // These paint where the input is transparent: the whole bitmap.
+            vec![FilterOp::ColorMatrix(raise_alpha)],
+            vec![FilterOp::Transfer(Box::new([
+                TransferFn::Identity,
+                TransferFn::Identity,
+                TransferFn::Identity,
+                TransferFn::Linear(1.0, 0.1),
+            ]))],
+            vec![FilterOp::Convolve {
+                order_x: 3,
+                order_y: 3,
+                kernel: vec![0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0],
+                divisor: 5.0,
+                bias: 0.0,
+                preserve_alpha: false,
+            }],
+        ];
+        for (i, filter) in filters.iter().enumerate() {
+            for sh in [None, shadow(4.0, 5.0, 3.0)] {
+                for op in [CompositeOp::SourceOver, CompositeOp::Xor, CompositeOp::Copy] {
+                    for clip in [&none, &clip] {
+                        let got = layered(140, 100, |s| {
+                            let mut state = st(clip);
+                            state.filter = filter;
+                            state.shadow = sh;
+                            state.op = op;
+                            state.alpha = 0.8;
+                            let paint = CanvasPaint::Solid([0.8, 0.1, 0.5, 0.9]);
+                            s.fill_path(
+                                &circle(50.3, 40.6, 18.2),
+                                FillRule::NonZero,
+                                &paint,
+                                &state,
+                            );
+                            s.fill_path(
+                                &rect(-10.0, 80.0, 30.0, 30.0),
+                                FillRule::NonZero,
+                                &paint,
+                                &state,
+                            );
+                        });
+                        let what = format!("filter {i} {sh:?} {op:?} clip {}", clip.id);
+                        assert_layered_same(&what, &got);
+                    }
+                }
+            }
+        }
+    }
+
+    fn saturate_identity() -> [f32; 20] {
+        crate::canvas_filter::saturate_matrix(1.0)
+    }
+
+    /// A system font's glyph run of `text`, if there is a font.
+    fn text_runs(text: &str, size: f32) -> Option<Vec<GlyphRun>> {
+        let mut ctx = rustomium_text::FontContext::with_system_fonts();
+        let style = rustomium_text::TextStyle {
+            size,
+            ..rustomium_text::TextStyle::default()
+        };
+        let shaped = ctx.shape(text, &style);
+        let mut list = crate::display_list::DisplayList::new();
+        list.text(
+            &shaped,
+            crate::geom::Point::new(0.0, 0.0),
+            crate::geom::Color::BLACK,
+        );
+        let runs: Vec<GlyphRun> = list
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                crate::display_list::DisplayItem::Glyphs(run) => Some(run.clone()),
+                _ => None,
+            })
+            .collect();
+        (!runs.is_empty()).then_some(runs)
+    }
+
+    #[test]
+    fn glyph_bounds_cover_the_drawn_pixels() {
+        let Some(runs) = text_runs("Wgjq|Å@", 23.0) else {
+            eprintln!("no font: skipped");
+            return;
+        };
+        let none = Clip::default();
+        let paint = CanvasPaint::Solid([1.0, 0.0, 0.0, 1.0]);
+        let stroke = StrokeParams {
+            width: 4.0,
+            join: LineJoin::Miter,
+            miter_limit: 10.0,
+            ..StrokeParams::default()
+        }
+        .to_kurbo();
+        for case in 0..4 {
+            let mut s = CanvasSurface::new(200, 120).unwrap();
+            let mut state = st(&none);
+            if case >= 2 {
+                state.transform = [0.8, 0.6, -0.6, 0.8, 60.0, 5.0];
+            }
+            let text = [1.2, 0.0, 0.3, 1.0, 20.3, 60.7];
+            let cmd = Cmd::Glyphs(&runs, &text, (case % 2 == 1).then_some(&stroke));
+            s.draw(&cmd, &paint, &state);
+            let b = cmd_bounds(&cmd, &state);
+            assert!(b != UNBOUNDED);
+            let data = s.get_image_data(0, 0, 200, 120);
+            let mut touched = 0;
+            for (i, p) in data.as_chunks::<4>().0.iter().enumerate() {
+                if p[3] != 0 {
+                    touched += 1;
+                    let (x, y) = ((i % 200) as f64, (i / 200) as f64);
+                    assert!(
+                        x > b[0] && x + 1.0 < b[2] && y > b[1] && y + 1.0 < b[3],
+                        "case {case}: pixel ({x}, {y}) outside {b:?}"
+                    );
+                }
+            }
+            assert!(touched > 0, "case {case}");
+        }
+    }
+
+    #[test]
+    fn text_shadows_of_bounded_layers_match_the_whole_bitmap() {
+        let Some(runs) = text_runs("Step 12", 13.0) else {
+            eprintln!("no font: skipped");
+            return;
+        };
+        let none = Clip::default();
+        let clip = fractional_clip(11);
+        for (blur, dx, dy) in SHADOWS {
+            for clip in [&none, &clip] {
+                let got = layered(200, 120, |s| {
+                    let mut state = st(clip);
+                    state.shadow = shadow(blur, dx, dy);
+                    let paint = CanvasPaint::Solid([1.0, 1.0, 1.0, 1.0]);
+                    for (i, (x, y)) in [(20.5, 30.0), (150.0, 115.0), (-10.0, 60.0)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let text = [1.0, 0.0, 0.0, 1.0, x, y];
+                        state.transform = if i == 1 {
+                            [0.9, 0.3, -0.3, 0.9, 5.0, -20.0]
+                        } else {
+                            IDENTITY
+                        };
+                        s.draw_glyphs(&runs, &text, None, &paint, &state);
+                    }
+                });
+                assert_layered_same(
+                    &format!("text shadow {blur} {dx} {dy} clip {}", clip.id),
+                    &got,
+                );
+            }
+        }
     }
 }
