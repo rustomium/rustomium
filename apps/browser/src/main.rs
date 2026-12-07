@@ -440,7 +440,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         });
     }
     if let (Some(path), Some(url)) = (&args.screenshot, &url) {
-        return headless::screenshot_url(&headless::UrlScreenshot {
+        let code = headless::screenshot_url(&headless::UrlScreenshot {
             url: url.clone(),
             output: path.clone(),
             width: args.width,
@@ -459,6 +459,9 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
             },
             disk_cache: args.disk_cache_dir.as_ref().map(std::path::PathBuf::from),
         });
+        // The page may have opened (fake) capture devices.
+        capture::shutdown();
+        return code;
     }
     if let Some(path) = &args.screenshot {
         let image = render_screenshot(&ScreenshotOptions {

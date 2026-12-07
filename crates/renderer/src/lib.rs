@@ -119,7 +119,8 @@ use rustomium_ipc::{ChildExit, ChildProcess, Killer, LaunchError, ProcessKind, P
 use rustomium_net::{NetClient, SiteLock};
 
 pub use headless::{
-    LoadOutcome, Services, load_blocking, load_blocking_with, refuse_services, settle_after_load,
+    LoadOutcome, Services, load_blocking, load_blocking_with, refuse_page_request, refuse_services,
+    settle_after_load,
     settle_after_load_with,
 };
 pub use layout_host::LayoutHost;

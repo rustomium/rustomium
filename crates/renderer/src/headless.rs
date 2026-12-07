@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::protocol::{FromRenderer, LoadState, NavigationId, ToRenderer, Viewport};
+use crate::protocol::{
+    FromRenderer, LoadState, NavigationId, PageReply, PageRequest, ToRenderer, Viewport,
+};
 use crate::{Frame, RendererHandle};
 
 /// What [`load_blocking`] observed.
@@ -83,13 +85,40 @@ fn follow(
 /// do not handle themselves (media players, WebGL, …).
 pub type Services<'a> = &'a mut dyn FnMut(&RendererHandle, FromRenderer);
 
+/// The answer of a browser without UI to page request `request`: no
+/// files, permissions denied, no capture, no devices (`None`: nothing to
+/// answer). Answering at once keeps promises such as `getUserMedia()`'s
+/// from waiting forever.
+pub fn refuse_page_request(request: &PageRequest) -> Option<PageReply> {
+    use rustomium_media::capture::request::CaptureError;
+    Some(match request {
+        PageRequest::ChooseFiles { .. } => PageReply::Files(Vec::new()),
+        PageRequest::Permission { .. } => PageReply::Permission("denied".into()),
+        PageRequest::Fullscreen { .. } => PageReply::Fullscreen(false),
+        PageRequest::Print | PageRequest::Notification { .. } => PageReply::Done,
+        PageRequest::KeyboardLayout => {
+            PageReply::KeyboardLayout(crate::system_info::keyboard_layout())
+        }
+        PageRequest::Battery => PageReply::Battery(crate::system_info::battery()),
+        PageRequest::Media { .. } => PageReply::Media(Err(CaptureError::denied())),
+        PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
+        PageRequest::StopCapture { .. } => return None,
+    })
+}
+
 /// The services of a bare headless load: none. Media players, audio
 /// outputs and the GL link are refused at once, so pages see unsupported
 /// media (`MEDIA_ERR_SRC_NOT_SUPPORTED`) and `null` WebGL contexts instead
-/// of waiting for an answer that never comes.
+/// of waiting for an answer that never comes; page requests get
+/// [`refuse_page_request`]'s answers.
 pub fn refuse_services(renderer: &RendererHandle, msg: FromRenderer) {
     use rustomium_media::{MediaReply, MediaRequest};
     match msg {
+        FromRenderer::PageRequest { id, request, .. } if id != 0 => {
+            if let Some(reply) = refuse_page_request(&request) {
+                renderer.send(ToRenderer::PageReply { id, reply });
+            }
+        }
         FromRenderer::Media(MediaRequest::CreatePlayer { request }) => {
             renderer.send(ToRenderer::Media(MediaReply::PlayerRefused { request }));
         }

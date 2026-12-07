@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustomium_gfx::{CpuRenderer, DisplayList, Size};
 use rustomium_net::{NetConfig, SiteLock};
 use rustomium_renderer::{
-    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking_with,
-    settle_after_load_with,
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, ToRenderer, Viewport,
+    load_blocking_with, settle_after_load_with,
 };
 use rustomium_text::FontContext;
 use rustomium_ui::{
@@ -74,6 +74,35 @@ fn services(renderer: &RendererHandle, net: &rustomium_net::NetClient, msg: From
             }
         }
         FromRenderer::WebGlConnect => crate::webgl::connect(renderer),
+        // getUserMedia(): a screenshot has no prompt; with the fake UI
+        // answering "allow" (tests, `RUSTOMIUM_FAKE_MEDIA_UI=allow`) a
+        // secure page gets its devices (the fake ones with
+        // `RUSTOMIUM_FAKE_MEDIA`), else it is denied at once.
+        FromRenderer::PageRequest {
+            id,
+            request: rustomium_renderer::protocol::PageRequest::Media { origin, request },
+            url,
+        } if id != 0 => {
+            let secure = rustomium_url::Url::parse(&url).is_ok_and(|u| {
+                u.scheme() == "https"
+                    || (u.scheme() == "http"
+                        && matches!(u.hostname().as_str(), "localhost" | "127.0.0.1" | "[::1]"))
+            });
+            if secure
+                && crate::capture::fake_ui() == Some(true)
+                && crate::media::ensure_host(renderer, net, 1)
+            {
+                let sender = renderer.sender();
+                crate::capture::open_then(1, renderer.id(), origin, *request, move |reply| {
+                    let _ = sender.send(ToRenderer::PageReply { id, reply });
+                });
+            } else {
+                let reply = rustomium_renderer::protocol::PageReply::Media(Err(
+                    rustomium_media::capture::request::CaptureError::denied(),
+                ));
+                renderer.send(ToRenderer::PageReply { id, reply });
+            }
+        }
         other => rustomium_renderer::refuse_services(renderer, other),
     }
 }
@@ -229,7 +258,18 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             extra.len()
         );
         let _ = std::io::stdout().flush();
-        std::thread::sleep(hold);
+        // The page keeps running meanwhile: its requests (media players,
+        // WebGL contexts, getUserMedia) are still answered. The screenshot
+        // shows the frame of the settled load, as without the hold.
+        let mut held = outcome.clone();
+        settle_after_load_with(
+            &renderer,
+            NavigationId(1),
+            &mut held,
+            hold,
+            hold,
+            &mut services,
+        );
     }
     // WebGL canvases: their surfaces live on the GPU, which the CPU
     // renderer below cannot sample; read them back while the renderer

@@ -195,6 +195,21 @@ pub(crate) fn open(
     waker: Waker,
 ) {
     let tx = sender();
+    open_then(tab, renderer, origin, request, move |reply| {
+        let _ = tx.send((tab, renderer, id, reply));
+        waker();
+    });
+}
+
+/// Opens the devices of a granted request on a thread and hands the
+/// `getUserMedia()` answer to `done` there.
+pub(crate) fn open_then(
+    tab: u64,
+    renderer: u64,
+    origin: String,
+    request: CaptureRequest,
+    done: impl FnOnce(PageReply) + Send + 'static,
+) {
     let _ = std::thread::Builder::new()
         .name("rustomium-capture-open".into())
         .spawn(move || {
@@ -202,8 +217,7 @@ pub(crate) fn open(
                 Ok(tracks) => PageReply::Media(Ok(tracks)),
                 Err(e) => PageReply::Media(Err(e)),
             };
-            let _ = tx.send((tab, renderer, id, reply));
-            waker();
+            done(reply);
         });
 }
 
