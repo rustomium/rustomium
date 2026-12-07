@@ -70,13 +70,14 @@ pub(crate) struct Ticket {
     pub(crate) heat: AtomicU32,
 }
 
-/// `OXJS_IR_QUEUE` (design-jsir.md §14.27): `1` (default) runs the queued
-/// optimized compilations hottest first and skips those that were
-/// cancelled or whose JIT is gone; `0` runs them first in, first out, all
-/// of them.
+/// `OXJS_IR_QUEUE=1` (design-jsir.md §14.27) runs the queued optimized
+/// compilations hottest first and skips those that were cancelled or whose
+/// JIT is gone; by default (`0`) they run first in, first out, all of them
+/// (the policy cut worker time and install latency on Speedometer but did
+/// not move its score).
 pub(crate) fn queue_policy() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_QUEUE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("OXJS_IR_QUEUE").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// What became of a JSIR compilation: `Ok(IR instructions)`, or why it was
