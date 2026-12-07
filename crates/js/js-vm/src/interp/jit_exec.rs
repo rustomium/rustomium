@@ -672,6 +672,111 @@ impl Vm {
         }
     }
 
+    /// For escape analysis (design-jsir.md §5.4, §14.31), when the
+    /// optimizing tier takes its snapshot: the prototype a receiver of
+    /// `new` of the constructor with handle bits `bits` gets now (its
+    /// `prototype`, else `%Object.prototype%` of its realm, as a raw value
+    /// word) and the shape
+    /// of an object with that prototype and no properties. `None` if the
+    /// object is not a live bytecode function, its `prototype` is not
+    /// created yet, or no such shape exists yet. Only reads.
+    pub fn jit_receiver_shape(&self, bits: u64) -> Option<(u64, u32)> {
+        let o = crate::value::ObjRef::from_bits(bits);
+        if !self.is_live_object(o) || o.0.is_compact() || self.proto_pending(o) {
+            return None;
+        }
+        let ob = self.obj_for_kind(o);
+        let ObjectKind::Function(fd) = &ob.kind else {
+            return None;
+        };
+        let realm = fd.realm;
+        let p = match self
+            .obj(o)
+            .props
+            .get_data(&self.shapes, &self.keys.prototype)
+        {
+            Some(Value::Object(p)) => p,
+            Some(_) => self.realms.get(realm as usize)?.intrinsics.object_prototype,
+            None => return None,
+        };
+        let s = self.shapes.empty_shape_with_proto(Some(p))?;
+        Some((RawValue::Object(p).bits(), s))
+    }
+
+    /// The prototype `new func(...)` gives its receiver
+    /// (`GetPrototypeFromConstructor` with `%Object.prototype%` as the
+    /// default; [`Vm::jit_construct_this`] without the allocation): the
+    /// object, or the hole if `func` is not an object or the lookup
+    /// failed. `func` is a bytecode constructor whose `prototype` is a
+    /// data property (no JavaScript runs); its prototype object may be
+    /// created here.
+    pub fn jit_ctor_proto(&mut self, func: &RawValue) -> RawValue {
+        let Some(o) = func.as_object() else {
+            return RawValue::Empty;
+        };
+        match self.get_prototype_from_constructor(o, |i| i.object_prototype) {
+            Ok(p) => RawValue::Object(p),
+            Err(_) => RawValue::Empty,
+        }
+    }
+
+    /// Materializes an object that optimized code did not allocate
+    /// (design-jsir.md §5.4, §7.1: a sunk allocation, when compiled code
+    /// leaves): the receiver `new` of constructor `ctor` would have created
+    /// with prototype `proto` (allocated as [`Vm::jit_construct_this`]
+    /// does, sized by the constructor's receiver site), then the
+    /// properties of shape `shape` defined in order as writable,
+    /// enumerable, configurable data properties, each with the word at
+    /// its slot in `words` (valid raw values). The VM chooses the
+    /// representation (compact or not, dictionary mode) as for any object
+    /// built that way. No JavaScript runs; allocation never collects.
+    /// Returns the object, or `undefined` if `proto` is not an object.
+    pub fn jit_materialize_receiver(
+        &mut self,
+        ctor: RawValue,
+        proto: RawValue,
+        shape: u32,
+        words: &[RawValue],
+    ) -> RawValue {
+        let Some(p) = proto.as_object() else {
+            return RawValue::Undefined;
+        };
+        let code = match ctor.as_object() {
+            Some(c) if self.is_live_object(c) => match &self.obj_for_kind(c).kind {
+                ObjectKind::Function(fd) => Some(fd.code.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let o = match code {
+            Some(code) => self.new_receiver(&code, p),
+            None => self.alloc(crate::object::JsObject::new(Some(p), ObjectKind::Ordinary)),
+        };
+        self.jit_define_shape_props(o, shape, words);
+        RawValue::Object(o)
+    }
+
+    /// Defines on fresh ordinary object `o` the properties of shape
+    /// `shape`, in order, as writable, enumerable, configurable data
+    /// properties with the words at their slots in `words`.
+    fn jit_define_shape_props(&mut self, o: crate::value::ObjRef, shape: u32, words: &[RawValue]) {
+        let props: Vec<(crate::value::PropertyKey, u32)> = self
+            .shapes
+            .shape_props(shape)
+            .iter()
+            .enumerate()
+            .map(|(pos, (k, _))| (k.clone(), self.shapes.shape_slot(shape, pos as u32)))
+            .collect();
+        for (k, slot) in props {
+            let w = words
+                .get(slot as usize)
+                .copied()
+                .unwrap_or(RawValue::Undefined);
+            let v = self.val(&w);
+            let _ = self.create_data_property(o, k, v);
+        }
+    }
+
     /// [`Vm::jit_push_inlined`] for a `new` that optimized code ran inline:
     /// pushes the constructor's frame for the `New` at `op` (`op.this`
     /// unused) as a construct frame with receiver `this` and `new.target`

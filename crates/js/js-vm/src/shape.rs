@@ -825,6 +825,13 @@ impl Shapes {
         self.proto_shape(sh.layout, bits)
     }
 
+    /// The shape of an object with prototype `proto` and no properties,
+    /// if it exists (read only: what `alloc_shape(0, proto, ..)` returns
+    /// without making a new shape).
+    pub fn empty_shape_with_proto(&self, proto: Option<ObjRef>) -> Option<ShapeId> {
+        self.find_proto_shape(0, proto_bits(proto))
+    }
+
     /// The shape of canonical `layout` with prototype bits `bits`, if it
     /// exists.
     #[inline]
