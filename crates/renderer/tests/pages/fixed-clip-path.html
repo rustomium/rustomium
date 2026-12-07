@@ -3,9 +3,12 @@
      inset(0)` wrapper (edition.cnn.com): the clip-path clips the fixed box
      to the wrapper, so once the header scrolls up only the part of the ad
      still over the wrapper shows, and the content below the nav is not
-     covered (nor hit). -->
+     covered (nor hit). The root's `overflow-x: hidden` applies to the
+     viewport: the header still sticks, and the fixed ad still paints in
+     the wrapper. -->
 <title>loading</title>
 <style>
+  html { overflow-x: hidden }
   body { margin: 0; height: 3000px }
   .outer { position: sticky; top: -200px; z-index: 10; pointer-events: none }
   .wrap { clip-path: inset(0); height: 200px }

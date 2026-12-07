@@ -38,7 +38,18 @@ pub(crate) fn resolve_pending(
         crate::transform::is_transformed(&frag.style) && frag.kind != BoxFragmentKind::Inline;
     // Boxes passed up through a clipping box that is not their containing
     // block are not painted at their slot (see `BoxFragment::in_slot`).
-    let clips = frag.clips_overflow() || (frag.is_abspos && frag.style.clip.is_some());
+    // The root element's `overflow` applies to the viewport (CSS Overflow
+    // 3 §3.3), which never clips fixed boxes: with `html { overflow-x:
+    // hidden }` they still paint at their slot, inside the stacking
+    // contexts (and `clip-path`s) of their ancestors.
+    let root_element = frag.node.is_some()
+        && frag.pseudo.is_none()
+        && ctx
+            .tree
+            .root()
+            .is_some_and(|r| ctx.tree.get(r).node == frag.node);
+    let clips =
+        (frag.clips_overflow() && !root_element) || (frag.is_abspos && frag.style.clip.is_some());
     let pass_up = |mut p: PendingAbs| {
         p.crossed_clip |= clips;
         p

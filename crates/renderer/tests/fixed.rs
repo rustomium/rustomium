@@ -229,5 +229,21 @@ fn clip_path_clips_fixed_descendants() {
     assert_eq!(wait_title(&r, "clicked"), "clicked content");
     click(&r, 400.0, 100.0 + 50.0);
     assert_eq!(wait_title(&r, "clicked"), "clicked ad");
+
+    // At 300 the header is stuck at -200: the nav at the top, the ad
+    // clipped away entirely, the content right below.
+    r.send(ToRenderer::Scroll { x: 0.0, y: 300.0 });
+    assert_eq!(wait_title(&r, "scroll"), "scroll y=300");
+    let shows = |img: &RgbaImage| [img.pixel(400, 20), img.pixel(400, 100)] == [BLUE, GREEN];
+    let img = composite(&painted, 300.0);
+    assert!(
+        shows(&img),
+        "{:?}",
+        [img.pixel(400, 20), img.pixel(400, 100)]
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !shows(&composite(&next_frame(&r), 300.0)) {
+        assert!(Instant::now() < deadline, "the header does not stick");
+    }
     let _ = r.shutdown();
 }
