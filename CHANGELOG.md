@@ -5,6 +5,38 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.10.1] - 2026-12-07
+
+### Changed
+
+- **WebAssembly runs faster**: compiled code no longer checks memory bounds
+  on every access (guard pages catch out-of-bounds accesses on Windows and
+  Linux x64; `OXJS_WASM_GUARD_PAGES=0` turns this off), and loops poll an
+  interrupt flag instead of counting steps (`OXJS_WASM_FUEL=1` restores the
+  counter). The wasm sieve, matmul and fib kernels are 13–28 % faster.
+- **JavaScript array loops run faster** (JSIR stage (e), bounds and ranges):
+  bounds checks of typed and ordinary arrays move out of loops, overflow
+  checks that range analysis proves unnecessary are removed, and misses on
+  ordinary arrays deoptimize instead of calling back into the interpreter.
+  JetStream gaussian-blur is twice as fast, navier-stokes 1.8×, SunSpider
+  numeric tests about 10 %. `OXJS_IR_RANGES=0` / `OXJS_IR_DENSE=0` turn it off.
+
+### Added
+
+- **Relaxed SIMD** (WebAssembly `relaxed_simd`, including fused multiply-add)
+  in the validator, the interpreter and the compiled tier, with Chrome's
+  x86-64 results; every relaxed spec test passes.
+- **`clip-path` basic shapes**: `inset()`, `rect()`, `xywh()`, `circle()`,
+  `ellipse()` and `polygon()` with reference boxes, clipping painting, hit
+  testing and fixed-position descendants.
+
+### Fixed
+
+- CNN's header ad no longer covers the news when scrolling: sticky boxes
+  stick to the viewport rather than the root element, and fixed boxes under
+  `html { overflow-x: hidden }` paint at their place in the stacking order.
+- `--content-only` screenshots show the page where it scrolled itself.
+
 ## [0.1.0-alpha.10] - 2026-12-07
 
 ### Added
