@@ -797,6 +797,18 @@ fn host_isa() -> Option<OwnedTargetIsa> {
 /// The host ISA; `fast`: without optimization passes (see
 /// [`LARGE_FUNCTION`]).
 fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
+    host_isa_for(fast, regalloc_override())
+}
+
+/// The host ISA for code compiled as fast as possible and replaced later
+/// (WebAssembly's baseline code, see `wasm::lazy`): no optimization passes
+/// and regalloc2's single-pass allocator.
+#[cfg(feature = "wasm")]
+fn host_isa_baseline() -> Option<OwnedTargetIsa> {
+    host_isa_for(true, Some("single_pass"))
+}
+
+fn host_isa_for(fast: bool, regalloc: Option<&str>) -> Option<OwnedTargetIsa> {
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         return None;
     }
@@ -818,7 +830,7 @@ fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
     flags.set("probestack_strategy", "inline").ok()?;
     // `OXJS_JIT_REGALLOC=single_pass` (diagnostic): regalloc2's
     // single-pass allocator instead of the default backtracking one.
-    if let Some(alg) = regalloc_override() {
+    if let Some(alg) = regalloc {
         flags.set("regalloc_algorithm", alg).ok()?;
     }
     flags

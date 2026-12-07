@@ -173,8 +173,14 @@ pub(crate) fn unsupported_simd(code: &FuncCode) -> String {
 /// What translation needs about the module.
 pub(crate) struct ModuleInfo<'a> {
     pub(crate) module: &'a Module,
-    /// Whether each defined function is compiled.
+    /// Whether each defined function is compiled (lazily: will be when
+    /// first called, see `lazy`).
     pub(crate) compiled: &'a [bool],
+    /// The module's code is installed lazily (see `super::lazy`): the
+    /// function table entry of a compiled function may still be the
+    /// thunk of its signature ([`lazy_thunk`]), so a direct call first
+    /// stores the callee's index in the context, where the thunk finds it.
+    pub(crate) lazy: bool,
     pub(crate) helpers: Helpers,
     pub(crate) cc: CallConv,
     pub(crate) config: TargetFrontendConfig,
@@ -311,6 +317,54 @@ pub(crate) fn trampoline(
 }
 
 /// Stores `v` of type `t` as a full 64-bit slot.
+/// Generates the lazy thunk of function type `ft`: the function table
+/// entry of every function of that type not installed yet (lazy code, see
+/// `super::lazy`). Called like the function itself, it calls the call
+/// helper on the function whose index the caller stored in the context
+/// (`rt::OFF_CALLEE`), which compiles and installs it, and returns its
+/// results like the function would (the caller checks the context's trap
+/// field after every call).
+pub(crate) fn lazy_thunk(
+    info: &ModuleInfo<'_>,
+    ft: &FuncType,
+    fctx: &mut FunctionBuilderContext,
+) -> Function {
+    let mut func = Function::new();
+    func.signature = func_signature(info.cc, ft);
+    let mut b = FunctionBuilder::new(&mut func, fctx);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let ctx = b.block_params(entry)[0];
+    let params: Vec<V> = b.block_params(entry)[1..].to_vec();
+    let n = ft.param_slots().max(ft.result_slots()).max(1);
+    let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, n * 8, 4));
+    let buf = b.ins().stack_addr(PTR, ss, 0);
+    let mut off = 0i32;
+    for (&t, &v) in ft.params.iter().zip(&params) {
+        store_slot(&mut b, v, t, buf, off);
+        off += 8 * t.slots() as i32;
+    }
+    let f = b.ins().load(types::I32, flags(), ctx, rt::OFF_CALLEE);
+    let hs = b.import_signature(sig(info.cc, &[PTR, types::I32, PTR], Some(types::I32)));
+    let callee = b.ins().iconst(PTR, info.helpers.call);
+    b.ins().call_indirect(hs, callee, &[ctx, f, buf]);
+    if ft.results.len() == 1 {
+        let ty = ty_of(ft.results[0]);
+        let v = b.ins().load(ty, flags_for(ty), buf, 0);
+        b.ins().return_(&[v]);
+    } else {
+        for i in 0..ft.result_slots() as i32 {
+            let v = b.ins().load(types::I64, flags(), buf, 8 * i);
+            b.ins().store(flags(), v, ctx, rt::OFF_RET + 8 * i);
+        }
+        b.ins().return_(&[]);
+    }
+    b.seal_all_blocks();
+    b.finalize(info.config);
+    func
+}
+
 fn store_slot(b: &mut FunctionBuilder<'_>, v: V, t: ValType, p: V, off: i32) {
     let w = match t {
         ValType::I32 => b.ins().uextend(types::I64, v),
@@ -909,51 +963,62 @@ impl Tx<'_, '_> {
         let ft = self.info.module.func_type(f).expect("function").clone();
         let imported = self.info.imported();
         let direct = f >= imported && self.info.compiled[(f - imported) as usize];
-        if direct {
-            let d = f - imported;
-            let s = match self.sigs.get(&f) {
-                Some(s) => *s,
-                None => {
-                    let s = self.b.import_signature(func_signature(self.info.cc, &ft));
-                    self.sigs.insert(f, s);
-                    s
-                }
-            };
-            let funcs = self.b.use_var(self.funcs);
-            let callee = self.b.ins().load(PTR, flags(), funcs, (d * 8) as i32);
-            let mut args = vec![self.ctx];
+        if !direct {
+            self.call_out(f, base, &ft);
+            return;
+        }
+        let d = f - imported;
+        let s = match self.sigs.get(&f) {
+            Some(s) => *s,
+            None => {
+                let s = self.b.import_signature(func_signature(self.info.cc, &ft));
+                self.sigs.insert(f, s);
+                s
+            }
+        };
+        let funcs = self.b.use_var(self.funcs);
+        let callee = self.b.ins().load(PTR, flags(), funcs, (d * 8) as i32);
+        if self.info.lazy {
+            // For the thunk the entry may still be (see `lazy_thunk`).
+            let fi = self.b.ins().iconst(types::I32, i64::from(f));
+            self.b.ins().store(flags(), fi, self.ctx, rt::OFF_CALLEE);
+        }
+        let mut args = vec![self.ctx];
+        let mut slot = base;
+        for &t in ft.params.iter() {
+            args.push(self.get(slot, t));
+            slot += t.slots();
+        }
+        let call = self.b.ins().call_indirect(s, callee, &args);
+        let results = self.b.inst_results(call).to_vec();
+        self.check_ctx_trap();
+        self.reload_mem();
+        if ft.results.len() == 1 {
+            self.set(base, ft.results[0], results[0]);
+        } else {
             let mut slot = base;
-            for &t in ft.params.iter() {
-                args.push(self.get(slot, t));
+            for &t in ft.results.iter() {
+                let ty = ty_of(t);
+                let off = rt::OFF_RET + 8 * (slot - base) as i32;
+                let v = self.b.ins().load(ty, flags_for(ty), self.ctx, off);
+                self.set(slot, t, v);
                 slot += t.slots();
             }
-            let call = self.b.ins().call_indirect(s, callee, &args);
-            let results = self.b.inst_results(call).to_vec();
-            self.check_ctx_trap();
-            self.reload_mem();
-            if ft.results.len() == 1 {
-                self.set(base, ft.results[0], results[0]);
-            } else {
-                let mut slot = base;
-                for &t in ft.results.iter() {
-                    let ty = ty_of(t);
-                    let off = rt::OFF_RET + 8 * (slot - base) as i32;
-                    let v = self.b.ins().load(ty, flags_for(ty), self.ctx, off);
-                    self.set(slot, t, v);
-                    slot += t.slots();
-                }
-            }
-        } else {
-            let (ss, buf) = self.spill_args(&ft, base);
-            let hs = self.helper_sig("call", &[PTR, types::I32, PTR], Some(types::I32));
-            let fi = self.b.ins().iconst(types::I32, i64::from(f));
-            let addr = self.info.helpers.call;
-            let ctx = self.ctx;
-            let st = self.call_helper(hs, addr, &[ctx, fi, buf]).expect("status");
-            self.check(st);
-            self.reload_mem();
-            self.unspill_results(&ft, base, ss);
         }
+    }
+
+    /// Calls function `f` through the call helper (an import, a function
+    /// that is not compiled, or one not installed yet).
+    fn call_out(&mut self, f: u32, base: u32, ft: &FuncType) {
+        let (ss, buf) = self.spill_args(ft, base);
+        let hs = self.helper_sig("call", &[PTR, types::I32, PTR], Some(types::I32));
+        let fi = self.b.ins().iconst(types::I32, i64::from(f));
+        let addr = self.info.helpers.call;
+        let ctx = self.ctx;
+        let st = self.call_helper(hs, addr, &[ctx, fi, buf]).expect("status");
+        self.check(st);
+        self.reload_mem();
+        self.unspill_results(ft, base, ss);
     }
 
     fn bool32(&mut self, c: V) -> V {

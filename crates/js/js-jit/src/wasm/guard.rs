@@ -48,7 +48,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 use oxide_js_vm::object::ExternalBytes;
 
@@ -208,36 +208,99 @@ impl Drop for GuardMemory {
 
 /// Where the heap accesses of a module's compiled code are: per function,
 /// its code range and the sorted offsets of its trapping accesses.
+///
+/// Code is installed in batches over the module's life (lazy and
+/// background compilation, see `super::lazy`), so the map is a list of
+/// immutable segments, one per batch, that only grows: a new segment is
+/// linked in front with one atomic store, and the fault handler (which may
+/// interrupt compiled code at any point) only follows pointers to fully
+/// built segments. Segments are freed with the map, when no code of the
+/// module can run any more.
 #[derive(Debug, Default)]
 pub(crate) struct CodeMap {
+    head: AtomicPtr<Segment>,
+}
+
+/// A function's code range and the sorted offsets of its heap accesses.
+type FuncAccesses = (usize, usize, Box<[u32]>);
+
+/// One batch of functions of a [`CodeMap`].
+struct Segment {
+    /// The lowest start and highest end of the batch's functions.
+    lo: usize,
+    hi: usize,
     /// `(start, end, offsets)`, sorted by `start`.
-    funcs: Vec<(usize, usize, Box<[u32]>)>,
+    funcs: Box<[FuncAccesses]>,
+    next: *mut Segment,
 }
 
 impl CodeMap {
-    /// Adds the function at `start` of `len` bytes with access offsets
-    /// `offsets`.
-    pub(crate) fn add(&mut self, start: usize, len: usize, mut offsets: Vec<u32>) {
-        if offsets.is_empty() {
+    /// Adds a batch of functions: `(start, len, access offsets)` each.
+    pub(crate) fn add_batch(&self, batch: Vec<(usize, usize, Vec<u32>)>) {
+        let mut funcs: Vec<FuncAccesses> = batch
+            .into_iter()
+            .filter(|f| !f.2.is_empty())
+            .map(|(start, len, mut offsets)| {
+                offsets.sort_unstable();
+                (start, start + len, offsets.into_boxed_slice())
+            })
+            .collect();
+        if funcs.is_empty() {
             return;
         }
-        offsets.sort_unstable();
-        self.funcs
-            .push((start, start + len, offsets.into_boxed_slice()));
-    }
-
-    /// Sorts the functions (after the last [`CodeMap::add`]).
-    pub(crate) fn finish(&mut self) {
-        self.funcs.sort_unstable_by_key(|f| f.0);
+        funcs.sort_unstable_by_key(|f| f.0);
+        let lo = funcs[0].0;
+        let hi = funcs.iter().map(|f| f.1).max().unwrap_or(lo);
+        let seg = Box::into_raw(Box::new(Segment {
+            lo,
+            hi,
+            funcs: funcs.into_boxed_slice(),
+            next: std::ptr::null_mut(),
+        }));
+        let mut head = self.head.load(Ordering::Acquire);
+        loop {
+            // SAFETY: `seg` is ours until it is published below.
+            unsafe { (*seg).next = head };
+            match self
+                .head
+                .compare_exchange_weak(head, seg, Ordering::Release, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(h) => head = h,
+            }
+        }
     }
 
     /// Whether `pc` is a heap access of this code.
     fn is_access(&self, pc: usize) -> bool {
-        let i = self.funcs.partition_point(|f| f.0 <= pc);
-        let Some((start, end, offsets)) = i.checked_sub(1).map(|i| &self.funcs[i]) else {
-            return false;
-        };
-        pc < *end && offsets.binary_search(&((pc - start) as u32)).is_ok()
+        let mut p = self.head.load(Ordering::Acquire);
+        while !p.is_null() {
+            // SAFETY: published segments are complete and live as long as
+            // the map (see the type's docs).
+            let seg = unsafe { &*p };
+            if (seg.lo..seg.hi).contains(&pc) {
+                let i = seg.funcs.partition_point(|f| f.0 <= pc);
+                if let Some((start, end, offsets)) = i.checked_sub(1).map(|i| &seg.funcs[i])
+                    && pc < *end
+                {
+                    return offsets.binary_search(&((pc - start) as u32)).is_ok();
+                }
+            }
+            p = seg.next;
+        }
+        false
+    }
+}
+
+impl Drop for CodeMap {
+    fn drop(&mut self) {
+        let mut p = *self.head.get_mut();
+        while !p.is_null() {
+            // SAFETY: every segment was leaked from a box by `add_batch`
+            // and is freed once, here (`&mut self`: no reader is left).
+            let seg = unsafe { Box::from_raw(p) };
+            p = seg.next;
+        }
     }
 }
 

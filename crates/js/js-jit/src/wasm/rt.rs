@@ -24,8 +24,11 @@
 //! * The `globals` and `globals_hi` arrays hold pointers to the value cells
 //!   (low and high halves) of the instance's globals, which the instance
 //!   keeps alive.
-//! * The entries of `funcs` are the finalized code of the module, which
-//!   the compiled module keeps alive as long as any instance of it exists.
+//! * The entries of `funcs` are null or the finalized code of the module,
+//!   which the compiled module keeps alive as long as any instance of it
+//!   exists. Lazy code (see `lazy`) sets entries on the VM's thread
+//!   while compiled code of the module is suspended (in a helper or below
+//!   a call out), never while it runs.
 //! * Panics never unwind through compiled frames: helpers catch them and
 //!   [`Instance::call`] resumes them once compiled code has returned.
 
@@ -70,6 +73,9 @@ pub(crate) struct WasmCtx {
     /// The high halves of the globals (`v128`).
     globals_hi: *const *mut u64,
     ret: [u64; MAX_RET],
+    /// The function a direct call of lazy code calls (stored by the
+    /// caller for the lazy thunk, see `codegen::lazy_thunk`).
+    callee: u32,
     // ---- not read by compiled code
     vm: *mut Vm,
     inst: *const Rc<InstanceRt>,
@@ -91,6 +97,7 @@ pub(crate) const OFF_FUNCS: i32 = offset_of!(WasmCtx, funcs) as i32;
 pub(crate) const OFF_GLOBALS: i32 = offset_of!(WasmCtx, globals) as i32;
 pub(crate) const OFF_GLOBALS_HI: i32 = offset_of!(WasmCtx, globals_hi) as i32;
 pub(crate) const OFF_RET: i32 = offset_of!(WasmCtx, ret) as i32;
+pub(crate) const OFF_CALLEE: i32 = offset_of!(WasmCtx, callee) as i32;
 
 /// Addresses of the helpers, embedded in compiled code.
 #[derive(Debug, Clone, Copy)]
@@ -176,10 +183,12 @@ impl Instance {
             poll: std::ptr::null(),
             trap: 0,
             stack_limit: 0,
-            funcs: module.entries.as_ptr(),
+            // `Cell<*const u8>` has the layout of `*const u8`.
+            funcs: module.entries.as_ptr().cast(),
             globals: globals.as_ptr(),
             globals_hi: globals_hi.as_ptr(),
             ret: [0; MAX_RET],
+            callee: 0,
             vm: null_mut(),
             inst: std::ptr::null(),
             exit: None,
@@ -223,12 +232,14 @@ impl oxide_js_wasm::CompiledInstance for Instance {
         index: u32,
         slots: &mut [u64],
     ) -> Result<(), Exit> {
-        let Some(&tramp) = self.module.trampolines.get(index as usize) else {
+        if index as usize >= self.module.trampolines.len() {
             return Err(Exit::Trap(Trap::Unreachable));
-        };
+        }
+        // Lazy code is compiled and installed here if it was not yet.
+        let tramp = self.module.entry(index as usize);
         if tramp.is_null() {
-            // The variant that checks bounds (see `Shared::instantiate`)
-            // could not compile this function.
+            // The function failed to compile (in the variant that checks
+            // bounds, see `Shared::instantiate`, or lazily).
             return run_interpreted(vm, inst, index, slots);
         }
         vm.check_stack()?;
@@ -575,6 +586,30 @@ fn trap_now(ctx: *mut WasmCtx, t: Trap) -> u32 {
     // SAFETY: helpers pass their (valid) context.
     unsafe { (*ctx).trap = u64::from(t.code()) };
     t.code()
+}
+
+/// Lowers the priority of the calling thread (a background compilation
+/// thread, see `lazy`) below normal, so that it yields to the browser's
+/// own threads and the rest of the machine.
+pub(crate) fn lower_thread_priority() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: changes the priority of the calling thread only (the
+        // pseudo-handle needs no closing).
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `gettid` has no preconditions; `setpriority` on a thread
+        // id changes the nice value of that thread only.
+        unsafe {
+            let tid = libc::gettid();
+            libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 10);
+        }
+    }
 }
 
 /// Releases the executable memory of a module.

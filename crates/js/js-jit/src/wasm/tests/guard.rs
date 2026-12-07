@@ -15,7 +15,7 @@ use oxide_js_wasm::runtime::{Exit, InstanceRt, ModuleRt, call_func, instantiate}
 
 use super::super::guard;
 
-static LOCK: Mutex<()> = Mutex::new(());
+pub(super) static LOCK: Mutex<()> = Mutex::new(());
 
 /// Encodes WebAssembly text.
 pub(super) fn wat(src: &str) -> Vec<u8> {
