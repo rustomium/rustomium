@@ -16,8 +16,9 @@
 //!   may run other code (which may grow or move the memory) sets them again
 //!   before returning; compiled code reloads them after every helper and
 //!   call, and checks every access against `mem_len`.
-//! * The `globals` array holds pointers to the value cells of the
-//!   instance's globals, which the instance keeps alive.
+//! * The `globals` and `globals_hi` arrays hold pointers to the value cells
+//!   (low and high halves) of the instance's globals, which the instance
+//!   keeps alive.
 //! * The entries of `funcs` are the finalized code of the module, which
 //!   the compiled module keeps alive as long as any instance of it exists.
 //! * Panics never unwind through compiled frames: helpers catch them and
@@ -60,6 +61,8 @@ pub(crate) struct WasmCtx {
     stack_limit: u64,
     funcs: *const *const u8,
     globals: *const *mut u64,
+    /// The high halves of the globals (`v128`).
+    globals_hi: *const *mut u64,
     ret: [u64; MAX_RET],
     // ---- not read by compiled code
     vm: *mut Vm,
@@ -77,6 +80,7 @@ pub(crate) const OFF_TRAP: i32 = offset_of!(WasmCtx, trap) as i32;
 pub(crate) const OFF_STACK_LIMIT: i32 = offset_of!(WasmCtx, stack_limit) as i32;
 pub(crate) const OFF_FUNCS: i32 = offset_of!(WasmCtx, funcs) as i32;
 pub(crate) const OFF_GLOBALS: i32 = offset_of!(WasmCtx, globals) as i32;
+pub(crate) const OFF_GLOBALS_HI: i32 = offset_of!(WasmCtx, globals_hi) as i32;
 pub(crate) const OFF_RET: i32 = offset_of!(WasmCtx, ret) as i32;
 
 /// Addresses of the helpers, embedded in compiled code.
@@ -144,13 +148,15 @@ fn stack_position() -> usize {
 pub(crate) struct Instance {
     module: Rc<CompiledWasm>,
     ctx: Box<UnsafeCell<WasmCtx>>,
-    /// Storage of the `globals` array.
+    /// Storage of the `globals` and `globals_hi` arrays.
     _globals: Box<[*mut u64]>,
+    _globals_hi: Box<[*mut u64]>,
 }
 
 impl Instance {
     pub(crate) fn new(module: Rc<CompiledWasm>, inst: &InstanceRt) -> Instance {
         let globals: Box<[*mut u64]> = inst.globals.iter().map(|g| g.lo.as_ptr()).collect();
+        let globals_hi: Box<[*mut u64]> = inst.globals.iter().map(|g| g.hi.as_ptr()).collect();
         let ctx = WasmCtx {
             mem_base: null_mut(),
             mem_len: 0,
@@ -159,6 +165,7 @@ impl Instance {
             stack_limit: 0,
             funcs: module.entries.as_ptr(),
             globals: globals.as_ptr(),
+            globals_hi: globals_hi.as_ptr(),
             ret: [0; MAX_RET],
             vm: null_mut(),
             inst: std::ptr::null(),
@@ -170,6 +177,7 @@ impl Instance {
             module,
             ctx: Box::new(UnsafeCell::new(ctx)),
             _globals: globals,
+            _globals_hi: globals_hi,
         }
     }
 }

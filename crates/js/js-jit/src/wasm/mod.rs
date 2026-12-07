@@ -89,8 +89,26 @@ fn compile_one(isa: &OwnedTargetIsa, ctx: &mut Context, func: Function) -> Code 
             cc.code_buffer().to_vec(),
             u64::from(cc.buffer.min_alignment),
         )),
-        _ => None,
+        Ok(_) => {
+            if log_failures() {
+                eprintln!("wasm jit: function needs relocations (libcalls); interpreted");
+            }
+            None
+        }
+        Err(e) => {
+            if log_failures() {
+                eprintln!("wasm jit: compile error: {e:?}");
+            }
+            None
+        }
     }
+}
+
+/// `OXJS_WASM_JIT_LOG=1` (diagnostic): report functions that fail to
+/// compile on stderr.
+fn log_failures() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_WASM_JIT_LOG").is_some_and(|v| v != "0"))
 }
 
 /// Translates and compiles the functions of `mask` (body and trampoline
@@ -130,7 +148,15 @@ fn compile_all(
                 let tramp = compile_one(isa, &mut ctx, t);
                 (body, tramp)
             }));
-            let (body, tramp) = r.unwrap_or_else(|_| {
+            let (body, tramp) = r.unwrap_or_else(|p| {
+                if log_failures() {
+                    let msg = p
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| p.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    eprintln!("wasm jit: function {i} panicked in translation: {msg}");
+                }
                 // The contexts may be in any state after a panic.
                 ctx = Context::new();
                 fctx = FunctionBuilderContext::new();
@@ -163,6 +189,16 @@ impl Backend for WasmJit {
             .iter()
             .map(|c| codegen::compilable(module, c))
             .collect();
+        if log_failures() {
+            for (i, c) in m.code.iter().enumerate() {
+                if !mask[i] {
+                    eprintln!(
+                        "wasm jit: function {i} not compilable{}",
+                        codegen::unsupported_simd(c)
+                    );
+                }
+            }
+        }
         let isa = crate::host_isa()?;
         let cc: CallConv = isa.default_call_conv();
         let n = m.code.len();

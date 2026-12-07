@@ -30,6 +30,8 @@ use oxide_js_wasm::types::{FuncType, ValType};
 
 use super::rt::{self, Helpers};
 
+mod simd;
+
 const PTR: Type = types::I64;
 
 fn ty_of(t: ValType) -> Type {
@@ -38,9 +40,23 @@ fn ty_of(t: ValType) -> Type {
         ValType::I64 => types::I64,
         ValType::F32 => types::F32,
         ValType::F64 => types::F64,
+        // Lane views are bitcasts of this (see `simd`).
+        ValType::V128 => types::I8X16,
         // Never compiled (see `compilable`).
         _ => types::I64,
     }
+}
+
+/// Whether compiled code may use `v128` (`OXJS_WASM_SIMD_JIT=0` leaves
+/// functions using it to the interpreter).
+fn simd_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_WASM_SIMD_JIT").map_or(true, |v| v != "0"))
+}
+
+/// Whether `t` is a value type compiled code handles.
+fn handled(t: ValType) -> bool {
+    t.is_num() || t == ValType::V128 && simd_enabled()
 }
 
 /// The signature of a compiled function of type `ft`.
@@ -74,26 +90,39 @@ fn flags() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
+/// Flags of `v128` accesses: they never trap, but may be unaligned (an
+/// aligned access could be folded into an SSE operand, which faults on
+/// unaligned addresses).
+fn vflags() -> MemFlagsData {
+    MemFlagsData::new().with_notrap()
+}
+
+/// Flags for an access of type `t`.
+fn flags_for(t: Type) -> MemFlagsData {
+    if t.is_vector() { vflags() } else { flags() }
+}
+
 /// Whether defined function `code` can be compiled.
 pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
     let ft = &m.types[code.ty as usize];
     if code.uses_refs
-        || code.uses_simd
+        || code.uses_simd && !simd_enabled()
         || ft.results.len() > 1 && ft.result_slots() as usize > rt::MAX_RET
-        || code.locals.iter().any(|t| !t.is_num())
+        || code.locals.iter().any(|t| !handled(*t))
         || code.ops.len() > 2_000_000
     {
         return false;
     }
-    let num = |t: &ValType| t.is_num();
+    let num = |t: &ValType| handled(*t);
     code.ops.iter().all(|op| match op {
         Op::Copy { t, .. }
         | Op::Const { t, .. }
         | Op::Select { t, .. }
         | Op::GlobalGet { t, .. }
         | Op::GlobalSet { t, .. } => num(t),
-        Op::Load { k, m, .. } => *k != LoadKind::V128 && *m == 0,
-        Op::Store { k, m, .. } => *k != StoreKind::V128 && *m == 0,
+        Op::Load { m, .. } | Op::Store { m, .. } => *m == 0,
+        Op::ConstV128 { .. } => simd_enabled(),
+        Op::Simd { op, imm, .. } => simd_enabled() && simd::compilable(code, *op, *imm),
         Op::MemorySize { m, .. } | Op::MemoryGrow { m, .. } | Op::MemoryFill { m, .. } => *m == 0,
         Op::MemoryInit { m, .. } => *m == 0,
         Op::MemoryCopy { dm, sm, .. } => *dm == 0 && *sm == 0,
@@ -104,9 +133,7 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
             let ty = &m.types[code.indirect[*site as usize].ty as usize];
             ty.params.iter().chain(ty.results.iter()).all(num)
         }
-        Op::ConstV128 { .. }
-        | Op::Simd { .. }
-        | Op::TableGet { .. }
+        Op::TableGet { .. }
         | Op::TableSet { .. }
         | Op::TableGrow { .. }
         | Op::TableFill { .. }
@@ -115,6 +142,31 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         | Op::RefFunc { .. } => false,
         _ => true,
     })
+}
+
+/// Whether non-memory SIMD instruction `op` is compiled (tests).
+#[cfg(test)]
+pub(crate) fn simd_op_compiled(op: u16) -> bool {
+    simd::supported(op)
+}
+
+/// The SIMD instructions of `code` that are not compiled (diagnostics).
+pub(crate) fn unsupported_simd(code: &FuncCode) -> String {
+    let mut ops: Vec<u16> = code
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Simd { op, imm, .. } if !simd::compilable(code, *op, *imm) => Some(*op),
+            _ => None,
+        })
+        .collect();
+    ops.sort_unstable();
+    ops.dedup();
+    if ops.is_empty() {
+        String::new()
+    } else {
+        format!(" (SIMD ops {ops:?})")
+    }
 }
 
 /// What translation needs about the module.
@@ -220,8 +272,8 @@ pub(crate) fn trampoline(
     let mut args = vec![ctx];
     let mut off = 0i32;
     for &t in ft.params.iter() {
-        args.push(b.ins().load(ty_of(t), flags(), buf, off));
-        off += 8;
+        args.push(b.ins().load(ty_of(t), flags_for(ty_of(t)), buf, off));
+        off += 8 * t.slots() as i32;
     }
     let funcs = b.ins().load(PTR, flags(), ctx, rt::OFF_FUNCS);
     let callee = b.ins().load(PTR, flags(), funcs, (index * 8) as i32);
@@ -231,12 +283,9 @@ pub(crate) fn trampoline(
     if ft.results.len() == 1 {
         store_slot(&mut b, results[0], ft.results[0], buf, 0);
     } else {
-        for (i, &t) in ft.results.iter().enumerate() {
-            let v = b
-                .ins()
-                .load(types::I64, flags(), ctx, rt::OFF_RET + 8 * i as i32);
-            let _ = t;
-            b.ins().store(flags(), v, buf, 8 * i as i32);
+        for i in 0..ft.result_slots() as i32 {
+            let v = b.ins().load(types::I64, flags(), ctx, rt::OFF_RET + 8 * i);
+            b.ins().store(flags(), v, buf, 8 * i);
         }
     }
     b.ins().return_(&[]);
@@ -254,6 +303,10 @@ fn store_slot(b: &mut FunctionBuilder<'_>, v: V, t: ValType, p: V, off: i32) {
             b.ins().uextend(types::I64, i)
         }
         ValType::F64 => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
+        ValType::V128 => {
+            b.ins().store(vflags(), v, p, off);
+            return;
+        }
         _ => v,
     };
     b.ins().store(flags(), w, p, off);
@@ -304,6 +357,7 @@ impl Tx<'_, '_> {
         match t {
             types::F32 => self.b.ins().f32const(0.0),
             types::F64 => self.b.ins().f64const(0.0),
+            t if t.is_vector() => self.vconst(t, 0),
             _ => self.b.ins().iconst(t, 0),
         }
     }
@@ -557,6 +611,12 @@ impl Tx<'_, '_> {
                 self.reload_mem();
                 self.unspill_results(&ft, base, buf.0);
             }
+            Op::ConstV128 { d, idx } => {
+                let v = self.code.v128[idx as usize];
+                let c = self.vconst(types::I8X16, v);
+                self.set(d, ValType::V128, c);
+            }
+            Op::Simd { op, d, a, imm } => self.simd(op, d, a, imm),
             Op::Copy { d, s, t } => {
                 let v = self.get(s, t);
                 self.set(d, t, v);
@@ -577,6 +637,22 @@ impl Tx<'_, '_> {
                 let bv = self.get(b, t);
                 let r = self.b.ins().select(cv, av, bv);
                 self.set(d, t, r);
+            }
+            Op::GlobalGet {
+                d,
+                g,
+                t: ValType::V128,
+            } => {
+                let v = self.global_get_v128(g);
+                self.set(d, ValType::V128, v);
+            }
+            Op::GlobalSet {
+                s,
+                g,
+                t: ValType::V128,
+            } => {
+                let v = self.get(s, ValType::V128);
+                self.global_set_v128(g, v);
             }
             Op::GlobalGet { d, g, t } => {
                 let p = self.global_ptr(g);
@@ -606,7 +682,7 @@ impl Tx<'_, '_> {
                     LoadKind::I64U16 => i.uload16(types::I64, mf, p, 0),
                     LoadKind::I64S32 => i.sload32(mf, p, 0),
                     LoadKind::I64U32 => i.uload32(mf, p, 0),
-                    LoadKind::V128 => unreachable!("not compiled"),
+                    LoadKind::V128 => i.load(types::I8X16, vflags(), p, 0),
                 };
                 self.set(d, k.ty(), v);
             }
@@ -621,7 +697,7 @@ impl Tx<'_, '_> {
                     StoreKind::I32As8 | StoreKind::I64As8 => i.istore8(mf, val, p, 0),
                     StoreKind::I32As16 | StoreKind::I64As16 => i.istore16(mf, val, p, 0),
                     StoreKind::I64As32 => i.istore32(mf, val, p, 0),
-                    StoreKind::V128 => unreachable!("not compiled"),
+                    StoreKind::V128 => i.store(vflags(), val, p, 0),
                 };
             }
             Op::MemorySize { d, .. } => {
@@ -717,10 +793,10 @@ impl Tx<'_, '_> {
             return;
         }
         let mut slot = 0;
-        for (i, &t) in ft.results.iter().enumerate() {
+        for &t in ft.results.iter() {
             let v = self.get(slot, t);
             let ctx = self.ctx;
-            store_slot(&mut self.b, v, t, ctx, rt::OFF_RET + 8 * i as i32);
+            store_slot(&mut self.b, v, t, ctx, rt::OFF_RET + 8 * slot as i32);
             slot += t.slots();
         }
         self.b.ins().return_(&[]);
@@ -729,7 +805,7 @@ impl Tx<'_, '_> {
     /// Stores the arguments at `base..` into a stack buffer for a helper;
     /// returns the slot and its address.
     fn spill_args(&mut self, ft: &FuncType, base: u32) -> (cranelift_codegen::ir::StackSlot, V) {
-        let n = ft.params.len().max(ft.results.len()).max(1) as u32;
+        let n = ft.param_slots().max(ft.result_slots()).max(1);
         let ss = self.b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             n * 8,
@@ -737,9 +813,9 @@ impl Tx<'_, '_> {
         ));
         let addr = self.b.ins().stack_addr(PTR, ss, 0);
         let mut slot = base;
-        for (i, &t) in ft.params.iter().enumerate() {
+        for &t in ft.params.iter() {
             let v = self.get(slot, t);
-            store_slot(&mut self.b, v, t, addr, 8 * i as i32);
+            store_slot(&mut self.b, v, t, addr, 8 * (slot - base) as i32);
             slot += t.slots();
         }
         (ss, addr)
@@ -748,8 +824,12 @@ impl Tx<'_, '_> {
     fn unspill_results(&mut self, ft: &FuncType, base: u32, ss: cranelift_codegen::ir::StackSlot) {
         let addr = self.b.ins().stack_addr(PTR, ss, 0);
         let mut slot = base;
-        for (i, &t) in ft.results.iter().enumerate() {
-            let v = self.b.ins().load(ty_of(t), flags(), addr, 8 * i as i32);
+        for &t in ft.results.iter() {
+            let ty = ty_of(t);
+            let v = self
+                .b
+                .ins()
+                .load(ty, flags_for(ty), addr, 8 * (slot - base) as i32);
             self.set(slot, t, v);
             slot += t.slots();
         }
@@ -785,11 +865,10 @@ impl Tx<'_, '_> {
                 self.set(base, ft.results[0], results[0]);
             } else {
                 let mut slot = base;
-                for (i, &t) in ft.results.iter().enumerate() {
-                    let v =
-                        self.b
-                            .ins()
-                            .load(ty_of(t), flags(), self.ctx, rt::OFF_RET + 8 * i as i32);
+                for &t in ft.results.iter() {
+                    let ty = ty_of(t);
+                    let off = rt::OFF_RET + 8 * (slot - base) as i32;
+                    let v = self.b.ins().load(ty, flags_for(ty), self.ctx, off);
                     self.set(slot, t, v);
                     slot += t.slots();
                 }

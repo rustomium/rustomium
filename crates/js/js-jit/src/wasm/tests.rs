@@ -6,7 +6,7 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::vm::HostHooks;
 use oxide_js_wasm::runtime::{ModuleRt, call_func, instantiate};
 
-fn vm() -> Vm {
+pub(super) fn vm() -> Vm {
     let mut vm = Vm::new(HostHooks {
         init_realm: |vm, r| {
             oxide_js_builtins::init_realm(vm, r);
@@ -41,3 +41,5 @@ fn compiles_and_runs() {
     call_func(&mut vm, &f, &mut slots).expect("call");
     assert_eq!(slots[0] as u32, 42);
 }
+
+mod simd;

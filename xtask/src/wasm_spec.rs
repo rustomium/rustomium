@@ -131,7 +131,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 fn run_jobs(jobs: &[(PathBuf, Tier)], opts: &Options) -> Vec<(String, Outcome)> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // `XTASK_JOBS=n` caps the worker threads (default: all cores).
+    let threads = std::env::var("XTASK_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let next = AtomicUsize::new(0);
     let out = Mutex::new(Vec::new());
     let previous_hook = std::panic::take_hook();
