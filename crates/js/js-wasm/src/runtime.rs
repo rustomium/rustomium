@@ -34,6 +34,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use oxide_js_vm::bigint::BigInt;
 use oxide_js_vm::object::{ArrayBufferData, Bytes, HostClass, HostData, HostPayload, JsObject};
@@ -176,10 +177,11 @@ pub fn sig_id(t: &FuncType) -> u32 {
 /// A validated module, shared by its instances (and `WebAssembly.Module`
 /// objects).
 pub struct ModuleRt {
-    /// The decoded module (function bodies dropped).
-    pub module: Module,
+    /// The decoded module (function bodies dropped). Shared, like `code`,
+    /// with a compiled tier's background compilation threads.
+    pub module: Arc<Module>,
     /// Compiled function bodies (defined functions).
-    pub code: Vec<FuncCode>,
+    pub code: Arc<[FuncCode]>,
     /// Signature id of each type index.
     pub sigs: Vec<u32>,
     /// Compiled code, if a backend compiled the module.
@@ -210,8 +212,8 @@ impl ModuleRt {
         let sigs = module.types.iter().map(sig_id).collect();
         let n = code.len();
         Ok(ModuleRt {
-            module,
-            code,
+            module: Arc::new(module),
+            code: code.into(),
             sigs,
             compiled: None,
             compiled_mask: vec![false; n],
