@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html><head><title>start</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  div { position: absolute; width: 100px; height: 100px; }
+</style></head>
+<body>
+<div id="a" style="left: 0; top: 0; background: red"></div>
+<div id="b" style="left: 200px; top: 0; background: blue"></div>
+<div id="c" style="left: 0; top: 200px; background: green"></div>
+<script>
+  const log = [];
+  const add = (s) => { if (log[log.length - 1] !== s) log.push(s); };
+  const name = (n) => n === document ? 'document' : n.id || n.nodeName.toLowerCase();
+  const types = ['pointerdown', 'pointermove', 'pointerup', 'pointerover', 'pointerout',
+    'gotpointercapture', 'lostpointercapture', 'mousemove', 'mousedown', 'mouseup'];
+  for (const t of types) {
+    document.addEventListener(t, (e) => {
+      const id = e.pointerId === undefined ? '' : ':' + e.pointerId;
+      add(t + '@' + name(e.target) + id);
+    });
+  }
+  const errorName = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+  // Without a pressed button, capture fails silently.
+  a.setPointerCapture(1);
+  add('idle has=' + a.hasPointerCapture(1));
+  add('unknown=' + errorName(() => a.setPointerCapture(7)));
+  add('release unknown=' + errorName(() => a.releasePointerCapture(7)));
+  add('detached=' + errorName(() => document.createElement('div').setPointerCapture(1)));
+  add('has unknown=' + a.hasPointerCapture(7));
+  a.addEventListener('pointerdown', (e) => {
+    a.setPointerCapture(e.pointerId);
+    add('has=' + a.hasPointerCapture(e.pointerId));
+  });
+  c.addEventListener('pointerdown', (e) => c.setPointerCapture(e.pointerId));
+  c.addEventListener('pointermove', (e) => { if (c.hasPointerCapture(e.pointerId)) c.remove(); });
+  document.addEventListener('pointerup', () => {
+    setTimeout(() => {
+      add('after has=' + a.hasPointerCapture(1));
+      document.title = 'log ' + log.join(' ');
+      log.length = 0;
+    }, 0);
+  });
+</script>
+</body></html>

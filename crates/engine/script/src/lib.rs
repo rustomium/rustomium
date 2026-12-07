@@ -1274,6 +1274,48 @@ impl Page {
         result
     }
 
+    /// Runs Pointer Events' "process pending pointer capture" steps for
+    /// the mouse pointer before a pointer event with the init members
+    /// `init` (firing `lostpointercapture` / `gotpointercapture`), after
+    /// the implicit release of capture first when `release` (right after
+    /// `pointerup` or `pointercancel`), followed by a microtask
+    /// checkpoint. Returns the element that captures the pointer: the
+    /// target of its pointer events instead of the hit-test result.
+    pub fn process_pointer_capture(
+        &mut self,
+        init: &[(&str, InitValue)],
+        release: bool,
+    ) -> Option<NodeId> {
+        let mut result = None;
+        self.guard(|vm, s| {
+            let o = vm.new_object();
+            vm.root(&Value::Object(o));
+            for (k, v) in init {
+                let v = match v {
+                    InitValue::Number(n) => Value::Number(*n),
+                    InitValue::Bool(b) => Value::Bool(*b),
+                    InitValue::Str(t) => Value::str(t),
+                    InitValue::Node(Some(n)) if s.env.dom.borrow().contains(*n) => {
+                        rustomium_bindings::wrap(vm, *n)
+                    }
+                    InitValue::Node(_) => Value::Null,
+                };
+                vm.define_value(o, PropertyKey::from(*k), v, oxide_js::vm::shape::attrs::WEC);
+            }
+            let r = rustomium_bindings::view::call_hook(
+                vm,
+                "processPointerCapture",
+                &[Value::Object(o), Value::Bool(release)],
+            )?;
+            result = r.and_then(|v| rustomium_bindings::rt::wrap::node_of_value(vm, &v));
+            loader::microtask_checkpoint(vm, s)
+        });
+        result.filter(|&n| {
+            let dom = self.env.dom.borrow();
+            dom.contains(n) && dom.is_connected(n)
+        })
+    }
+
     /// Calls a hook of the script preludes (`editInput`,
     /// `clipboardAction`, `lightDismiss`, `escape`, …) with the given
     /// arguments, followed by a microtask checkpoint. Returns the hook's

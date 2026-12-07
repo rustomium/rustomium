@@ -665,6 +665,70 @@
     const e = trusted(new Ctor(type, init));
     return N.dispatch(target, e);
   });
+  // Pointer capture (https://w3c.github.io/pointerevents/#pointer-capture).
+  // The one active pointer is the mouse, pointerId 1 (as the embedder
+  // dispatches it). Its pending and current capture target overrides:
+  const capture = { pending: null, current: null, buttons: 0 };
+  const MOUSE_POINTER = 1;
+  const capturedPointer = (pointerId, what) => {
+    // `long pointerId`.
+    const id = Number(pointerId) | 0;
+    if (id !== MOUSE_POINTER) {
+      throw domError(`Failed to execute '${what}' on 'Element': No active pointer with the given id is found.`, 'NotFoundError');
+    }
+    return id;
+  };
+  // A pending target that left its document is cleared.
+  const pendingCapture = () => {
+    if (capture.pending && !capture.pending.isConnected) capture.pending = null;
+    return capture.pending;
+  };
+  method(EP, 'setPointerCapture', function setPointerCapture(pointerId) {
+    capturedPointer(pointerId, 'setPointerCapture');
+    if (!this.isConnected) {
+      throw domError("Failed to execute 'setPointerCapture' on 'Element': InvalidStateError", 'InvalidStateError');
+    }
+    // Only while a button is pressed; otherwise it fails silently.
+    if (capture.buttons === 0) return;
+    capture.pending = this;
+  });
+  method(EP, 'releasePointerCapture', function releasePointerCapture(pointerId) {
+    capturedPointer(pointerId, 'releasePointerCapture');
+    if (pendingCapture() !== this) return;
+    capture.pending = null;
+  });
+  method(EP, 'hasPointerCapture', function hasPointerCapture(pointerId) {
+    if ((Number(pointerId) | 0) !== MOUSE_POINTER) return false;
+    return pendingCapture() === this;
+  });
+  const fireCapture = (target, type, init) => {
+    const e = trusted(new (G.PointerEvent || MouseEvent)(type, Object.assign({}, init, {
+      bubbles: true, cancelable: false, composed: true, detail: 0, view: G,
+    })));
+    N.dispatch(target, e);
+  };
+  // "Process pending pointer capture" before a pointer event with these
+  // init members (`release`: after `pointerup` / `pointercancel`, the
+  // implicit release first). Returns the capture target (null: none).
+  N.setHook('processPointerCapture', function (init, release) {
+    if (typeof init.buttons === 'number') capture.buttons = init.buttons;
+    if (release) capture.pending = null;
+    // A capture target that left its document hands over to the document.
+    if (capture.current && !capture.current.isConnected) {
+      capture.current = capture.current.ownerDocument || doc();
+    }
+    const pending = pendingCapture();
+    if (capture.current && capture.current !== pending) {
+      const lost = capture.current;
+      capture.current = null;
+      fireCapture(lost, 'lostpointercapture', init);
+    }
+    if (pending && pending !== capture.current) fireCapture(pending, 'gotpointercapture', init);
+    capture.current = pendingCapture();
+    // Listeners of the capture events may have changed it again: that is
+    // processed with the next pointer event.
+    return capture.current && capture.current.isConnected ? capture.current : null;
+  });
   N.setHook('scrolled', function () {
     const d = doc();
     if (d) N.dispatch(d, trusted(new Event('scroll', { bubbles: true })));

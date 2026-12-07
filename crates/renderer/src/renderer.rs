@@ -1326,9 +1326,53 @@ impl Renderer {
         if !self.has_page() {
             return;
         }
-        let target = pos.and_then(|(x, y)| self.element_at(x, y));
-        let old = self.input.hover;
+        let hit = pos.and_then(|(x, y)| self.element_at(x, y));
         let (x, y) = pos.unwrap_or((-1.0, -1.0));
+        // A captured pointer is over its capture target (boundary events
+        // included), wherever it is.
+        let target = self.pointer_capture_target(hit, x, y, false).or(hit);
+        self.pointer_moved_to(target, x, y);
+    }
+
+    /// Process pending pointer capture before a pointer event of the
+    /// mouse at (x, y) over `hit` (after the implicit release of capture
+    /// first when `release`): the capture target, if the pointer is
+    /// captured. Pointer events and their compatibility mouse events go
+    /// to it instead of the hit-test result (Pointer Events 3 §9, §11).
+    fn pointer_capture_target(
+        &mut self,
+        hit: Option<NodeId>,
+        x: f32,
+        y: f32,
+        release: bool,
+    ) -> Option<NodeId> {
+        let probe = hit.or(self.input.hover)?;
+        let init = self.mouse_init(probe, x, y, 0, 0, None);
+        let doc = self.doc.as_mut()?;
+        let r = doc
+            .with_page(|p| p.process_pointer_capture(&init, release))
+            .flatten();
+        doc.after_script();
+        r
+    }
+
+    /// Moves the pointer over `target` (the hit-test result or the capture
+    /// target): boundary events from the previous target, then
+    /// `pointermove` and `mousemove`.
+    fn pointer_moved_to(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+        self.pointer_boundary(target, x, y);
+        if let Some(t) = target {
+            let init = self.mouse_init(t, x, y, 0, 0, None);
+            self.dispatch(t, "pointermove", &init);
+            self.dispatch(t, "mousemove", &init);
+        }
+    }
+
+    /// Boundary events (`pointerout`, `pointerleave`, `pointerover`,
+    /// `pointerenter` and their mouse events) for the pointer moving from
+    /// the previous target to `target`.
+    fn pointer_boundary(&mut self, target: Option<NodeId>, x: f32, y: f32) {
+        let old = self.input.hover;
         if target != old {
             let old_chain = self.element_chain(old);
             let new_chain = self.element_chain(target);
@@ -1355,11 +1399,6 @@ impl Renderer {
             self.input.hover = target;
         }
         self.update_element_state();
-        if let Some(t) = target {
-            let init = self.mouse_init(t, x, y, 0, 0, None);
-            self.dispatch(t, "pointermove", &init);
-            self.dispatch(t, "mousemove", &init);
-        }
     }
 
     fn activate(&mut self) {
@@ -1400,9 +1439,14 @@ impl Renderer {
             return;
         }
         self.activate();
-        let Some(target) = self.element_at(x, y) else {
+        let hit = self.element_at(x, y);
+        let captured = self.pointer_capture_target(hit, x, y, false);
+        let Some(target) = captured.or(hit) else {
             return;
         };
+        if captured.is_some() {
+            self.pointer_boundary(Some(target), x, y);
+        }
         let init = self.mouse_init(target, x, y, button.dom_button(), 1, None);
         let (pointer, mouse) = if down {
             ("pointerdown", "mousedown")
@@ -1410,6 +1454,9 @@ impl Renderer {
             ("pointerup", "mouseup")
         };
         let p = self.dispatch(target, pointer, &init);
+        if !down {
+            self.release_pointer_capture(hit, x, y, captured.is_some());
+        }
         if down && button == MouseButton::Primary {
             self.light_dismiss(Some(target));
         }
@@ -1432,6 +1479,16 @@ impl Renderer {
                 let count = self.press_count(x, y);
                 self.selection_press(x, y, modifiers, count);
             }
+        }
+    }
+
+    /// The implicit release of pointer capture right after `pointerup`:
+    /// `lostpointercapture`, then boundary events to where the pointer is
+    /// (`hit`) if it was captured.
+    fn release_pointer_capture(&mut self, hit: Option<NodeId>, x: f32, y: f32, captured: bool) {
+        let after = self.pointer_capture_target(hit, x, y, true);
+        if captured && after.is_none() && self.has_page() {
+            self.pointer_boundary(hit, x, y);
         }
     }
 
