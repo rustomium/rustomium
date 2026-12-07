@@ -22,7 +22,7 @@ use oxide_js_wasm::ir::FuncCode;
 use oxide_js_wasm::simd::SimdImm;
 use oxide_js_wasm::types::ValType;
 
-use super::{Tx, flags, vflags};
+use super::{Tx, flags};
 
 const I8X16: Type = types::I8X16;
 const I16X8: Type = types::I16X8;
@@ -526,29 +526,29 @@ impl Tx<'_, '_> {
             9 | 86 | 90 | 92 => 4,
             _ => 8,
         };
-        let p = self.mem_addr(a, offset, size);
-        let mf = flags();
+        let (p, o) = self.mem_addr(a, offset, size);
+        let (mf, vf) = (self.hflags(types::I64), self.hflags(I8X16));
         let r = match op {
-            0 => self.b.ins().load(I8X16, vflags(), p, 0),
-            1 => self.b.ins().sload8x8(vflags(), p, 0),
-            2 => self.b.ins().uload8x8(vflags(), p, 0),
-            3 => self.b.ins().sload16x4(vflags(), p, 0),
-            4 => self.b.ins().uload16x4(vflags(), p, 0),
-            5 => self.b.ins().sload32x2(vflags(), p, 0),
-            6 => self.b.ins().uload32x2(vflags(), p, 0),
+            0 => self.b.ins().load(I8X16, vf, p, o),
+            1 => self.b.ins().sload8x8(vf, p, o),
+            2 => self.b.ins().uload8x8(vf, p, o),
+            3 => self.b.ins().sload16x4(vf, p, o),
+            4 => self.b.ins().uload16x4(vf, p, o),
+            5 => self.b.ins().sload32x2(vf, p, o),
+            6 => self.b.ins().uload32x2(vf, p, o),
             7..=10 => {
                 let (t, ty) = lane_types(op - 7);
-                let s = self.b.ins().load(t, mf, p, 0);
+                let s = self.b.ins().load(t, mf, p, o);
                 self.b.ins().splat(ty, s)
             }
             11 => {
                 let v = self.vget(a + 1, I8X16);
-                self.b.ins().store(vflags(), v, p, 0);
+                self.b.ins().store(vf, v, p, o);
                 return;
             }
             84..=87 => {
                 let (t, ty) = lane_types(op - 84);
-                let s = self.b.ins().load(t, mf, p, 0);
+                let s = self.b.ins().load(t, mf, p, o);
                 let v = self.vget(a + 1, ty);
                 self.b.ins().insertlane(v, s, lane)
             }
@@ -556,15 +556,15 @@ impl Tx<'_, '_> {
                 let (_, ty) = lane_types(op - 88);
                 let v = self.vget(a + 1, ty);
                 let s = self.b.ins().extractlane(v, lane);
-                self.b.ins().store(mf, s, p, 0);
+                self.b.ins().store(mf, s, p, o);
                 return;
             }
             92 => {
-                let s = self.b.ins().load(types::I32, mf, p, 0);
+                let s = self.b.ins().load(types::I32, mf, p, o);
                 self.b.ins().scalar_to_vector(I32X4, s)
             }
             _ => {
-                let s = self.b.ins().load(types::I64, mf, p, 0);
+                let s = self.b.ins().load(types::I64, mf, p, o);
                 self.b.ins().scalar_to_vector(I64X2, s)
             }
         };

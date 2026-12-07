@@ -34,7 +34,7 @@ fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let family = string(vm, &c.arg(0))?;
     let data = match c.arg(1) {
         Value::Object(o) => match &vm.obj_for_kind(o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(b) => b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => Vec::new(),
         },
         _ => Vec::new(),

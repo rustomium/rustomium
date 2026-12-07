@@ -2,8 +2,8 @@
 //! block compiled code works on, the entry, and the helpers compiled code
 //! calls.
 //!
-//! This is the only module of the WebAssembly tier with `unsafe` code. Its
-//! invariants:
+//! This module and `guard` (guard-page memories and their fault handler)
+//! hold the `unsafe` code of the WebAssembly tier. Its invariants:
 //!
 //! * Compiled code is entered only through [`Instance::call`], which points
 //!   the instance's context block at the `&mut Vm` and the instance it was
@@ -15,7 +15,8 @@
 //!   `ArrayBuffer`): [`Instance::call`] sets them, and every helper that
 //!   may run other code (which may grow or move the memory) sets them again
 //!   before returning; compiled code reloads them after every helper and
-//!   call, and checks every access against `mem_len`.
+//!   call, and checks every access against `mem_len` (except for guarded
+//!   memories, see `guard`).
 //! * The `globals` and `globals_hi` arrays hold pointers to the value cells
 //!   (low and high halves) of the instance's globals, which the instance
 //!   keeps alive.
@@ -35,11 +36,11 @@ use std::rc::Rc;
 
 use oxide_js_vm::Vm;
 use oxide_js_wasm::runtime::{
-    Exit, FUEL, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr, safepoint,
-    table_init,
+    Exit, FUEL, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr,
+    run_interpreted, safepoint, table_init,
 };
 
-use super::CompiledWasm;
+use super::{CompiledWasm, guard};
 
 /// Most result slots a compiled function returns through the context.
 pub(crate) const MAX_RET: usize = 64;
@@ -213,7 +214,9 @@ impl oxide_js_wasm::CompiledInstance for Instance {
             return Err(Exit::Trap(Trap::Unreachable));
         };
         if tramp.is_null() {
-            return Err(Exit::Trap(Trap::Unreachable));
+            // The variant that checks bounds (see `Shared::instantiate`)
+            // could not compile this function.
+            return run_interpreted(vm, inst, index, slots);
         }
         vm.check_stack()?;
         let ctx = self.ctx.get();
@@ -245,11 +248,32 @@ impl oxide_js_wasm::CompiledInstance for Instance {
         // host's default calling convention (`extern "C"`). `slots` has
         // room for the arguments and results (the runtime's contract).
         let f = unsafe { std::mem::transmute::<*const u8, Trampoline>(tramp) };
-        // SAFETY: see above; the context outlives the call.
-        unsafe { f(ctx, slots.as_mut_ptr()) };
+        let faulted = if self.module.guarded {
+            // SAFETY: as above; the module (and its code map) outlives the
+            // call, and its code was compiled for the guarded memory 0
+            // whose reservation starts at `mem_base` (guarded code is only
+            // bound to instances with a guarded memory 0 or none).
+            unsafe {
+                let base = (*ctx).mem_base as usize;
+                guard::enter(
+                    tramp,
+                    ctx.cast(),
+                    slots.as_mut_ptr(),
+                    &self.module.code_map,
+                    base,
+                )
+            }
+        } else {
+            // SAFETY: see above; the context outlives the call.
+            unsafe { f(ctx, slots.as_mut_ptr()) };
+            false
+        };
         // SAFETY: as above; compiled code has returned.
         let (trap, exit, panic) = unsafe {
             let c = &mut *ctx;
+            if faulted {
+                c.trap = u64::from(Trap::MemoryOutOfBounds.code());
+            }
             let r = (c.trap, c.exit.take(), c.panic.take());
             c.trap = 0;
             (c.vm, c.inst, c.fuel, c.root_mark, c.stack_limit) = saved;

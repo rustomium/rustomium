@@ -509,7 +509,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,
@@ -522,7 +522,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
 fn bytes(vm: &Vm, v: &Value) -> Vec<u8> {
     match v {
         Value::Object(o) => match &vm.obj_for_kind(*o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(b) => b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => Vec::new(),
         },
         _ => Vec::new(),

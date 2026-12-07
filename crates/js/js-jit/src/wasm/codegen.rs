@@ -177,6 +177,10 @@ pub(crate) struct ModuleInfo<'a> {
     pub(crate) helpers: Helpers,
     pub(crate) cc: CallConv,
     pub(crate) config: TargetFrontendConfig,
+    /// Memory 0 is guarded (see `super::guard`): accesses whose offset
+    /// the guard region covers are not bounds-checked, and its base never
+    /// moves.
+    pub(crate) guarded: bool,
 }
 
 impl ModuleInfo<'_> {
@@ -217,6 +221,7 @@ pub(crate) fn translate(
         helper_sigs: HashMap::new(),
         terminated: false,
         index,
+        loaded_mem: false,
     };
     tx.mem_base = tx.b.declare_var(PTR);
     tx.mem_len = tx.b.declare_var(types::I64);
@@ -331,6 +336,8 @@ struct Tx<'a, 'f> {
     terminated: bool,
     #[allow(dead_code)]
     index: u32,
+    /// The memory variables were defined (at the entry).
+    loaded_mem: bool,
 }
 
 impl Tx<'_, '_> {
@@ -372,6 +379,12 @@ impl Tx<'_, '_> {
     }
 
     fn reload_mem(&mut self) {
+        if self.info.guarded && self.loaded_mem {
+            // The base of a guarded memory never moves, and its length
+            // is only read by `memory.size` (from the context).
+            return;
+        }
+        self.loaded_mem = true;
         let base = self.b.ins().load(PTR, flags(), self.ctx, rt::OFF_MEM_BASE);
         let len = self
             .b
@@ -518,25 +531,47 @@ impl Tx<'_, '_> {
         }
     }
 
-    fn mem_addr(&mut self, a: u32, off: u32, size: u32) -> V {
+    /// The address of an access of `size` bytes at index slot `a` plus
+    /// static offset `off`, as a pointer and an offset to put in the
+    /// access; traps if it is out of bounds, unless memory 0 is guarded
+    /// and the guard region covers the offset (the access then faults).
+    fn mem_addr(&mut self, a: u32, off: u32, size: u32) -> (V, i32) {
         let addr = self.get(a, ValType::I32);
         let ea = self.b.ins().uextend(types::I64, addr);
-        let end = self
-            .b
-            .ins()
-            .iadd_imm_s(ea, i64::from(off) + i64::from(size));
-        let len = self.b.use_var(self.mem_len);
-        let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, len);
-        self.trap_if(oob, Trap::MemoryOutOfBounds);
+        let guarded = self.info.guarded;
+        if !(guarded && super::guard::folds_offset(off, size)) {
+            let end = self
+                .b
+                .ins()
+                .iadd_imm_s(ea, i64::from(off) + i64::from(size));
+            let len = if guarded {
+                // Not kept in a variable for guarded memories (see
+                // `reload_mem`).
+                let ctx = self.ctx;
+                self.b.ins().load(types::I64, flags(), ctx, rt::OFF_MEM_LEN)
+            } else {
+                self.b.use_var(self.mem_len)
+            };
+            let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, len);
+            self.trap_if(oob, Trap::MemoryOutOfBounds);
+        }
         let base = self.b.use_var(self.mem_base);
         let p = self.b.ins().iadd(base, ea);
-        if off == 0 {
-            p
-        } else {
-            self.b.ins().iadd_imm_s(p, i64::from(off))
+        match i32::try_from(off) {
+            Ok(o) => (p, o),
+            Err(_) => (self.b.ins().iadd_imm_s(p, i64::from(off)), 0),
         }
     }
 
+    /// Flags of a heap access of type `t`: one that may fault (recorded
+    /// as a trap site) for a guarded memory, otherwise `flags_for(t)`.
+    fn hflags(&self, t: Type) -> MemFlagsData {
+        if self.info.guarded {
+            MemFlagsData::new()
+        } else {
+            flags_for(t)
+        }
+    }
     fn global_ptr(&mut self, g: u32) -> V {
         let gs = self.b.use_var(self.globals);
         self.b.ins().load(PTR, flags(), gs, (g * 8) as i32)
@@ -665,43 +700,50 @@ impl Tx<'_, '_> {
                 store_slot(&mut self.b, v, t, p, 0);
             }
             Op::Load { k, d, a, off, .. } => {
-                let p = self.mem_addr(a, off, k.size());
+                let (p, o) = self.mem_addr(a, off, k.size());
+                let (mf, vf) = (self.hflags(types::I64), self.hflags(types::I8X16));
                 let i = self.b.ins();
                 let v = match k {
-                    LoadKind::I32 => i.load(types::I32, mf, p, 0),
-                    LoadKind::I64 => i.load(types::I64, mf, p, 0),
-                    LoadKind::F32 => i.load(types::F32, mf, p, 0),
-                    LoadKind::F64 => i.load(types::F64, mf, p, 0),
-                    LoadKind::I32S8 => i.sload8(types::I32, mf, p, 0),
-                    LoadKind::I32U8 => i.uload8(types::I32, mf, p, 0),
-                    LoadKind::I32S16 => i.sload16(types::I32, mf, p, 0),
-                    LoadKind::I32U16 => i.uload16(types::I32, mf, p, 0),
-                    LoadKind::I64S8 => i.sload8(types::I64, mf, p, 0),
-                    LoadKind::I64U8 => i.uload8(types::I64, mf, p, 0),
-                    LoadKind::I64S16 => i.sload16(types::I64, mf, p, 0),
-                    LoadKind::I64U16 => i.uload16(types::I64, mf, p, 0),
-                    LoadKind::I64S32 => i.sload32(mf, p, 0),
-                    LoadKind::I64U32 => i.uload32(mf, p, 0),
-                    LoadKind::V128 => i.load(types::I8X16, vflags(), p, 0),
+                    LoadKind::I32 => i.load(types::I32, mf, p, o),
+                    LoadKind::I64 => i.load(types::I64, mf, p, o),
+                    LoadKind::F32 => i.load(types::F32, mf, p, o),
+                    LoadKind::F64 => i.load(types::F64, mf, p, o),
+                    LoadKind::I32S8 => i.sload8(types::I32, mf, p, o),
+                    LoadKind::I32U8 => i.uload8(types::I32, mf, p, o),
+                    LoadKind::I32S16 => i.sload16(types::I32, mf, p, o),
+                    LoadKind::I32U16 => i.uload16(types::I32, mf, p, o),
+                    LoadKind::I64S8 => i.sload8(types::I64, mf, p, o),
+                    LoadKind::I64U8 => i.uload8(types::I64, mf, p, o),
+                    LoadKind::I64S16 => i.sload16(types::I64, mf, p, o),
+                    LoadKind::I64U16 => i.uload16(types::I64, mf, p, o),
+                    LoadKind::I64S32 => i.sload32(mf, p, o),
+                    LoadKind::I64U32 => i.uload32(mf, p, o),
+                    LoadKind::V128 => i.load(types::I8X16, vf, p, o),
                 };
                 self.set(d, k.ty(), v);
             }
             Op::Store { k, a, v, off, .. } => {
-                let p = self.mem_addr(a, off, k.size());
+                let (p, o) = self.mem_addr(a, off, k.size());
                 let val = self.get(v, k.ty());
+                let (mf, vf) = (self.hflags(types::I64), self.hflags(types::I8X16));
                 let i = self.b.ins();
                 match k {
                     StoreKind::I32 | StoreKind::I64 | StoreKind::F32 | StoreKind::F64 => {
-                        i.store(mf, val, p, 0)
+                        i.store(mf, val, p, o)
                     }
-                    StoreKind::I32As8 | StoreKind::I64As8 => i.istore8(mf, val, p, 0),
-                    StoreKind::I32As16 | StoreKind::I64As16 => i.istore16(mf, val, p, 0),
-                    StoreKind::I64As32 => i.istore32(mf, val, p, 0),
-                    StoreKind::V128 => i.store(vflags(), val, p, 0),
+                    StoreKind::I32As8 | StoreKind::I64As8 => i.istore8(mf, val, p, o),
+                    StoreKind::I32As16 | StoreKind::I64As16 => i.istore16(mf, val, p, o),
+                    StoreKind::I64As32 => i.istore32(mf, val, p, o),
+                    StoreKind::V128 => i.store(vf, val, p, o),
                 };
             }
             Op::MemorySize { d, .. } => {
-                let len = self.b.use_var(self.mem_len);
+                let len = if self.info.guarded {
+                    let ctx = self.ctx;
+                    self.b.ins().load(types::I64, flags(), ctx, rt::OFF_MEM_LEN)
+                } else {
+                    self.b.use_var(self.mem_len)
+                };
                 let pages = self.b.ins().ushr_imm_u(len, 16);
                 let r = self.b.ins().ireduce(types::I32, pages);
                 self.set(d, ValType::I32, r);

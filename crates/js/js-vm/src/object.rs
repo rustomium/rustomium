@@ -403,14 +403,217 @@ pub enum CoroutineKind {
 /// ArrayBuffer storage.
 #[derive(Debug)]
 pub struct ArrayBufferData {
-    /// Bytes (`None` = detached).
-    pub bytes: Option<Vec<u8>>,
+    /// Bytes (absent = detached).
+    pub bytes: Bytes,
     /// `[[ArrayBufferMaxByteLength]]` for resizable buffers.
     pub max_len: Option<usize>,
     /// SharedArrayBuffer.
     pub shared: bool,
     /// `[[ArrayBufferDetachKey]]` is not undefined (non-detachable host buffers).
     pub detach_key: Value,
+}
+
+/// Storage that an embedder keeps outside the Rust heap for an
+/// `ArrayBuffer` (WebAssembly memories in address-space reservations with
+/// guard pages). Its bytes stay at the same address for its lifetime.
+pub trait ExternalBytes: std::fmt::Debug {
+    /// The bytes.
+    fn as_slice(&self) -> &[u8];
+    /// The bytes, mutably.
+    fn as_mut_slice(&mut self) -> &mut [u8];
+    /// Resizes the storage in place to `len` bytes (new bytes are zero);
+    /// false if it cannot.
+    fn resize(&mut self, len: usize) -> bool;
+    /// Bytes of address space reserved (memory reports; at least the
+    /// length).
+    fn reserved(&self) -> usize;
+    /// The concrete type (embedders recognise their own storage).
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// What holds the bytes of a [`Bytes`].
+#[derive(Debug, Default)]
+enum Store {
+    #[default]
+    Detached,
+    Heap(Vec<u8>),
+    External(Box<dyn ExternalBytes>),
+}
+
+/// The bytes of an `ArrayBuffer`: absent (detached), a heap vector, or
+/// [`ExternalBytes`]. Their address and length are mirrored in plain
+/// fields, which compiled code reads in place (see
+/// [`crate::jit::JitIcLayout`]); every change of the storage goes through
+/// this type, which updates them.
+#[derive(Debug, Default)]
+pub struct Bytes {
+    /// Address of the first byte; 0 when absent (never 0 when present).
+    pub(crate) addr: usize,
+    /// Length in bytes; 0 when absent.
+    pub(crate) len: usize,
+    store: Store,
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(v: Vec<u8>) -> Bytes {
+        Bytes::with(Store::Heap(v))
+    }
+}
+
+impl From<Option<Vec<u8>>> for Bytes {
+    fn from(v: Option<Vec<u8>>) -> Bytes {
+        Bytes::from_option(v)
+    }
+}
+
+impl From<Box<dyn ExternalBytes>> for Bytes {
+    fn from(e: Box<dyn ExternalBytes>) -> Bytes {
+        Bytes::with(Store::External(e))
+    }
+}
+
+impl Bytes {
+    fn with(store: Store) -> Bytes {
+        let mut b = Bytes {
+            addr: 0,
+            len: 0,
+            store,
+        };
+        b.sync();
+        b
+    }
+
+    /// Absent bytes (a detached buffer).
+    pub fn none() -> Bytes {
+        Bytes::default()
+    }
+
+    /// Bytes from an optional vector (`None`: absent).
+    pub fn from_option(v: Option<Vec<u8>>) -> Bytes {
+        v.map_or_else(Bytes::none, Bytes::from)
+    }
+
+    fn sync(&mut self) {
+        let (addr, len) = match &self.store {
+            Store::Detached => (0, 0),
+            // A vector's pointer is never null (dangling when empty).
+            Store::Heap(v) => (v.as_ptr() as usize, v.len()),
+            Store::External(e) => {
+                let s = e.as_slice();
+                (s.as_ptr() as usize, s.len())
+            }
+        };
+        self.addr = addr;
+        self.len = len;
+    }
+
+    /// Whether the bytes are absent (detached).
+    pub fn is_none(&self) -> bool {
+        matches!(self.store, Store::Detached)
+    }
+
+    /// Whether the bytes are present.
+    pub fn is_some(&self) -> bool {
+        !self.is_none()
+    }
+
+    /// The bytes, if present.
+    pub fn get(&self) -> Option<&[u8]> {
+        match &self.store {
+            Store::Detached => None,
+            Store::Heap(v) => Some(v),
+            Store::External(e) => Some(e.as_slice()),
+        }
+    }
+
+    /// The bytes, mutably, if present.
+    pub fn get_mut(&mut self) -> Option<&mut [u8]> {
+        match &mut self.store {
+            Store::Detached => None,
+            Store::Heap(v) => Some(v),
+            Store::External(e) => Some(e.as_mut_slice()),
+        }
+    }
+
+    /// The length (0 when absent).
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no bytes (or they are absent).
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Takes the bytes out, leaving them absent.
+    pub fn take(&mut self) -> Bytes {
+        std::mem::take(self)
+    }
+
+    /// The bytes as a vector (external storage is copied); `None` when
+    /// absent.
+    pub fn into_vec(self) -> Option<Vec<u8>> {
+        match self.store {
+            Store::Detached => None,
+            Store::Heap(v) => Some(v),
+            Store::External(e) => Some(e.as_slice().to_vec()),
+        }
+    }
+
+    /// Takes the bytes out as a vector (see [`Bytes::into_vec`]), leaving
+    /// them absent.
+    pub fn take_vec(&mut self) -> Option<Vec<u8>> {
+        self.take().into_vec()
+    }
+
+    /// Resizes the bytes to `len` (new bytes are zero); false if they are
+    /// absent or cannot be resized (allocation failure, external storage
+    /// at its limit).
+    pub fn resize(&mut self, len: usize) -> bool {
+        let ok = match &mut self.store {
+            Store::Detached => false,
+            Store::Heap(v) => {
+                if len > v.len() && v.try_reserve_exact(len - v.len()).is_err() {
+                    false
+                } else {
+                    v.resize(len, 0);
+                    true
+                }
+            }
+            Store::External(e) => e.resize(len),
+        };
+        self.sync();
+        ok
+    }
+
+    /// Runs `f` on the heap vector (`None` for absent or external bytes).
+    pub fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<u8>) -> R) -> Option<R> {
+        let r = match &mut self.store {
+            Store::Heap(v) => Some(f(v)),
+            _ => None,
+        };
+        self.sync();
+        r
+    }
+
+    /// The external storage, if the bytes are external.
+    pub fn external(&self) -> Option<&dyn ExternalBytes> {
+        match &self.store {
+            Store::External(e) => Some(&**e),
+            _ => None,
+        }
+    }
+
+    /// Bytes of memory the storage occupies (memory reports): a vector's
+    /// capacity, or the length of external storage (what it commits; see
+    /// [`ExternalBytes::reserved`] for its address space).
+    pub fn footprint(&self) -> usize {
+        match &self.store {
+            Store::Detached => 0,
+            Store::Heap(v) => v.capacity(),
+            Store::External(e) => e.as_slice().len(),
+        }
+    }
 }
 
 /// Typed array element types.

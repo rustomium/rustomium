@@ -273,9 +273,7 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
         }
         ObjectKind::Promise(p) => boxed(size_of_val(&**p)) + p.reactions.capacity() * 64,
         ObjectKind::Proxy(p) => boxed(size_of_val(&**p)),
-        ObjectKind::ArrayBuffer(b) => {
-            boxed(size_of_val(&**b)) + b.bytes.as_ref().map_or(0, Vec::capacity)
-        }
+        ObjectKind::ArrayBuffer(b) => boxed(size_of_val(&**b)) + b.bytes.footprint(),
         ObjectKind::TypedArray(t) => boxed(size_of_val(&**t)),
         ObjectKind::DataView(d) => boxed(size_of_val(&**d)),
         ObjectKind::Coroutine(c) => {

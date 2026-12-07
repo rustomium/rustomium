@@ -1034,7 +1034,9 @@ fn n_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let data = c.arg(2);
     let (binary, bytes) = match &data {
         Value::Object(o) => match &vm.obj_for_kind(*o).kind {
-            ObjectKind::ArrayBuffer(b) => (true, b.bytes.clone().unwrap_or_default()),
+            ObjectKind::ArrayBuffer(b) => {
+                (true, b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default())
+            }
             _ => (false, arg_string(vm, &data)?.into_bytes()),
         },
         other => (false, arg_string(vm, other)?.into_bytes()),
@@ -1203,7 +1205,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

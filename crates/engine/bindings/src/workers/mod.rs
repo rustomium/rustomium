@@ -796,7 +796,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

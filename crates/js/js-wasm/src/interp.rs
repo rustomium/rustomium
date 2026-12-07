@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use oxide_js_vm::object::Bytes;
 use oxide_js_vm::{ObjRef, Value, Vm};
 
 use crate::ir::{BinOp, LoadKind, Op, StoreKind, UnOp};
@@ -44,7 +45,7 @@ struct Frame {
 /// The linear memory the activation took out of its buffer.
 struct Mem {
     owner: Option<Rc<MemoryInst>>,
-    bytes: Vec<u8>,
+    bytes: Bytes,
 }
 
 impl Mem {
@@ -101,7 +102,7 @@ pub(crate) fn run(
     }];
     let mut mem = Mem {
         owner: None,
-        bytes: Vec::new(),
+        bytes: Bytes::none(),
     };
     mem.switch(vm, inst);
     let mark = vm.root_stack_mark();
@@ -711,7 +712,13 @@ fn execute(
                     let addr = stack[base + a as usize];
                     let d = base + d as usize;
                     if m == 0 {
-                        load(k, &mem.bytes, addr, off, &mut stack[d..])?;
+                        load(
+                            k,
+                            mem.bytes.get().unwrap_or_default(),
+                            addr,
+                            off,
+                            &mut stack[d..],
+                        )?;
                     } else {
                         with_mem(vm, &inst, mem, m, |b| {
                             load(k, b, addr, off, &mut stack[d..])
@@ -722,7 +729,13 @@ fn execute(
                     let addr = stack[base + a as usize];
                     let v = base + v as usize;
                     if m == 0 {
-                        store(k, &mut mem.bytes, addr, off, &stack[v..])?;
+                        store(
+                            k,
+                            mem.bytes.get_mut().unwrap_or_default(),
+                            addr,
+                            off,
+                            &stack[v..],
+                        )?;
                     } else {
                         with_mem(vm, &inst, mem, m, |b| store(k, b, addr, off, &stack[v..]))?;
                     }
@@ -739,7 +752,7 @@ fn execute(
                         match mi.grow_bytes(&mut mem.bytes, delta) {
                             Some(old) => {
                                 if delta > 0 {
-                                    mi.replace_buffer(vm, None);
+                                    mi.replace_buffer(vm, Bytes::none());
                                 }
                                 old
                             }
@@ -878,7 +891,16 @@ fn execute(
                 Op::Simd { op, d, a, imm } => {
                     let m = crate::simd::mem_index(code, imm, op);
                     if m == 0 {
-                        crate::simd::exec(op, d, a, imm, base, stack, code, &mut mem.bytes)?;
+                        crate::simd::exec(
+                            op,
+                            d,
+                            a,
+                            imm,
+                            base,
+                            stack,
+                            code,
+                            mem.bytes.get_mut().unwrap_or_default(),
+                        )?;
                     } else {
                         with_mem(vm, &inst, mem, m, |b| {
                             crate::simd::exec(op, d, a, imm, base, stack, code, b)
@@ -950,14 +972,14 @@ fn with_mem<R>(
     inst: &InstanceRt,
     mem: &mut Mem,
     m: u32,
-    f: impl FnOnce(&mut Vec<u8>) -> R,
+    f: impl FnOnce(&mut [u8]) -> R,
 ) -> R {
     let mi = &inst.mems[m as usize];
     if mem.owner.as_ref().is_some_and(|o| Rc::ptr_eq(o, mi)) {
-        return f(&mut mem.bytes);
+        return f(mem.bytes.get_mut().unwrap_or_default());
     }
     let mut b = mi.take_bytes(vm);
-    let r = f(&mut b);
+    let r = f(b.get_mut().unwrap_or_default());
     mi.put_bytes(vm, b);
     r
 }

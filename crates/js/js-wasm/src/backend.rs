@@ -14,6 +14,10 @@
 //! * It reads and writes linear memory in place, in the `ArrayBuffer` of
 //!   the instance's memory ([`crate::runtime::memory_ptr`]), and refreshes
 //!   its view after anything that may run other code (calls, `memory.grow`).
+//!   A memory whose storage came from [`Backend::new_memory`]
+//!   ([`crate::runtime::MemoryInst::guarded`]) keeps its address when it
+//!   grows, and compiled code may leave the bounds checks of its accesses
+//!   to the guard pages.
 //! * It holds no reference values (functions using references are not
 //!   compiled), so garbage collection during calls out of compiled code
 //!   needs no cooperation.
@@ -24,6 +28,7 @@
 use std::rc::Rc;
 
 use oxide_js_vm::Vm;
+use oxide_js_vm::object::ExternalBytes;
 
 use crate::runtime::{Exit, InstanceRt, ModuleRt};
 
@@ -32,6 +37,16 @@ pub trait Backend {
     /// Compiles the functions of `m` (whose `compiled` field is not set
     /// yet). Returns `None` if nothing could be compiled.
     fn compile(&self, m: &ModuleRt) -> Option<Rc<dyn CompiledModule>>;
+
+    /// Storage for a new linear memory of `len` bytes that may grow to
+    /// `max` bytes, which compiled code can access without bounds checks
+    /// (an address-space reservation with guard pages); `None` (the
+    /// default): the memory is a heap vector. The storage must keep its
+    /// address for its whole life.
+    fn new_memory(&self, len: usize, max: usize) -> Option<Box<dyn ExternalBytes>> {
+        let _ = (len, max);
+        None
+    }
 }
 
 /// The compiled code of a module.

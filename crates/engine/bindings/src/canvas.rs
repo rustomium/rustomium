@@ -184,7 +184,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,
@@ -197,7 +197,7 @@ fn buffer_bytes(vm: &Vm, v: &Value, offset: usize, len: usize) -> Option<Vec<u8>
     let Value::Object(o) = v else { return None };
     match &vm.obj_for_kind(*o).kind {
         ObjectKind::ArrayBuffer(b) => {
-            let bytes = b.bytes.as_ref()?;
+            let bytes = b.bytes.get()?;
             bytes
                 .get(offset..offset.checked_add(len)?)
                 .map(<[u8]>::to_vec)
@@ -1426,7 +1426,7 @@ fn n_decode_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let bytes = match c.arg(0) {
         Value::Object(o) => match &vm.obj_for_kind(o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(b) => b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => return Ok(Value::Null),
         },
         _ => return Ok(Value::Null),

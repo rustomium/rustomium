@@ -348,17 +348,10 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .load(PTR, mem(), bo, off(o.l.kind + o.f.kind_box));
-        let bytes = self.b.ins().iadd_imm_s(bp, il.ab_bytes as i64);
-        // Present (not detached): see `rt::ic_probe`.
-        let ptr = self.b.ins().load(PTR, mem(), bytes, o.vec_ptr);
-        let cap = self.b.ins().load(types::I64, mem(), bytes, o.vec_cap);
-        let blen = self.b.ins().load(types::I64, mem(), bytes, o.vec_len);
-        let nonnull = self.b.ins().icmp_imm_s(IntCC::NotEqual, ptr, 0);
-        let capok = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cap, 0);
-        let ok = self.b.ins().band(nonnull, capok);
+        // Present (not detached): a non-zero address.
+        let ptr = self.b.ins().load(PTR, mem(), bp, off(il.ab_addr));
+        let blen = self.b.ins().load(types::I64, mem(), bp, off(il.ab_len));
+        let ok = self.b.ins().icmp_imm_s(IntCC::NotEqual, ptr, 0);
         self.guard(ok, miss);
         // log2 of the element size by kind (0..=9): 0 0 0 1 1 2 2 1 2 3.
         let tk64 = self.b.ins().uextend(types::I64, tk);

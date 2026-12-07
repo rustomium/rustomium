@@ -3931,6 +3931,7 @@ dependencies = [
  "cranelift-jit",
  "cranelift-module",
  "cranelift-native",
+ "libc",
  "oxide-js-builtins",
  "oxide-js-bytecode",
  "oxide-js-parser",
@@ -3938,6 +3939,8 @@ dependencies = [
  "oxide-js-wasm",
  "region",
  "wasmtime-internal-jit-icache-coherence",
+ "wast",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

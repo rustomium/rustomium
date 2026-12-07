@@ -1543,7 +1543,9 @@ fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
         Value::Object(o) => {
             let o = *o;
             match &vm.obj_for_kind(o).kind {
-                ObjectKind::ArrayBuffer(b) => Ok(Some(b.bytes.clone().unwrap_or_default())),
+                ObjectKind::ArrayBuffer(b) => {
+                    Ok(Some(b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default()))
+                }
                 _ => {
                     let s = string(vm, v)?;
                     Ok(Some(s.into_bytes()))
@@ -1674,7 +1676,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

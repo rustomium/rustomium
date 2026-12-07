@@ -268,7 +268,7 @@ fn describe_object(vm: &mut Vm, o: ObjRef) -> (Option<&'static str>, String, Str
         ObjectKind::Promise(_) => K::Promise,
         ObjectKind::Proxy(_) => K::Proxy,
         ObjectKind::TypedArray(t) => K::Typed(t.kind.name(), t.length),
-        ObjectKind::ArrayBuffer(b) => K::Buffer(b.bytes.as_ref().map_or(0, Vec::len), b.shared),
+        ObjectKind::ArrayBuffer(b) => K::Buffer(b.bytes.len(), b.shared),
         ObjectKind::DataView(_) => K::DataView,
         ObjectKind::Coroutine(_) => K::Generator,
         ObjectKind::Host(h) => K::Host(h.class.name, crate::rt::wrap::external_of(h)),

@@ -30,10 +30,18 @@ region.workspace = true
 wasmtime-internal-jit-icache-coherence.workspace = true
 oxide-js-wasm = { workspace = true, optional = true }
 
+# Guard-page memories of the WebAssembly tier (`wasm::guard`).
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [features]
 # The compiled tier of WebAssembly (`oxide-js-wasm`).
 wasm = ["dep:oxide-js-wasm"]
 
 [dev-dependencies]
+wast = { version = "263.0.0", default-features = false, features = ["wasm-module"] }
 oxide-js-builtins.workspace = true
 oxide-js-parser.workspace = true

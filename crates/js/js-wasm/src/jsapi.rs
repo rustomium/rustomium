@@ -239,7 +239,7 @@ pub fn buffer_source_bytes(vm: &mut Vm, v: &Value) -> JsResult<Vec<u8>> {
     };
     let buf = |vm: &Vm, b: ObjRef| -> Vec<u8> {
         match &vm.obj_for_kind(b).kind {
-            ObjectKind::ArrayBuffer(d) => d.bytes.clone().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(d) => d.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => Vec::new(),
         }
     };
@@ -790,7 +790,7 @@ fn module_custom_sections(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             let b = vm.alloc(JsObject::new(
                 Some(proto),
                 ObjectKind::ArrayBuffer(Box::new(oxide_js_vm::object::ArrayBufferData {
-                    bytes: Some(data.clone()),
+                    bytes: Some(data.clone()).into(),
                     max_len: None,
                     shared: false,
                     detach_key: Value::Undefined,

@@ -7,10 +7,19 @@
 //! (`codegen`) and compiled by Cranelift on scoped worker threads in
 //! parallel, together with an entry trampoline per function. The machine
 //! code of a module lives in its own executable memory, freed when the
-//! module and all its instances are gone. See `rt` for the runtime side
-//! (the only `unsafe` code of the tier).
+//! module and all its instances are gone. See `rt` for the runtime side.
+//!
+//! Memories the tier creates ([`Backend::new_memory`]) are address-space
+//! reservations with guard pages on x86-64 Windows and Linux (`guard`),
+//! and modules are compiled for them: accesses with offsets below 2 GiB
+//! are not bounds-checked, an out-of-bounds one faults and becomes a trap.
+//! An instance whose memory is not guarded (`OXJS_WASM_GUARD_PAGES=0`,
+//! past the reservation budget, other hosts) runs a variant of the module
+//! compiled with bounds checks. `rt` and `guard` hold the tier's `unsafe`
+//! code.
 
 mod codegen;
+mod guard;
 mod rt;
 
 use std::rc::Rc;
@@ -22,6 +31,7 @@ use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Module};
+use oxide_js_vm::object::ExternalBytes;
 use oxide_js_wasm::runtime::{InstanceRt, ModuleRt};
 use oxide_js_wasm::{Backend, CompiledInstance, CompiledModule};
 
@@ -45,6 +55,11 @@ pub(crate) struct CompiledWasm {
     entries: Box<[*const u8]>,
     /// Entry trampoline of each defined function (null: interpreted).
     trampolines: Box<[*const u8]>,
+    /// Compiled for a guarded memory 0 (see `guard`): accesses with small
+    /// offsets are not bounds-checked.
+    guarded: bool,
+    /// Where the unchecked accesses are (`guarded`).
+    code_map: guard::CodeMap,
 }
 
 impl std::fmt::Debug for CompiledWasm {
@@ -63,24 +78,60 @@ impl Drop for CompiledWasm {
     }
 }
 
-/// `Rc<CompiledWasm>` behind the `CompiledModule` trait.
-struct Shared(Rc<CompiledWasm>);
+/// `Rc<CompiledWasm>` behind the `CompiledModule` trait, with the variant
+/// that checks bounds, compiled when a guarded module is instantiated
+/// with a memory that is not guarded (one created past the reservation
+/// budget, say).
+struct Shared {
+    code: Rc<CompiledWasm>,
+    checked: std::cell::RefCell<Option<Rc<CompiledWasm>>>,
+}
 
 impl CompiledModule for Shared {
     fn is_compiled(&self, index: u32) -> bool {
-        self.0
+        self.code
             .entries
             .get(index as usize)
             .is_some_and(|p| !p.is_null())
     }
 
     fn instantiate(&self, inst: &InstanceRt) -> Box<dyn CompiledInstance> {
-        Box::new(rt::Instance::new(self.0.clone(), inst))
+        let unguarded = inst.mems.first().is_some_and(|m| !m.guarded);
+        if !self.code.guarded || !unguarded {
+            return Box::new(rt::Instance::new(self.code.clone(), inst));
+        }
+        let mut checked = self.checked.borrow_mut();
+        let code = checked
+            .get_or_insert_with(|| {
+                // The same functions, so that the module's compiled mask
+                // stays true; any that fails now is interpreted by
+                // `rt::Instance::call`.
+                let mask: Vec<bool> = self.code.entries.iter().map(|p| !p.is_null()).collect();
+                compile_module(&inst.module, mask, false, 3).map_or_else(
+                    || {
+                        Rc::new(CompiledWasm {
+                            module: None,
+                            entries: vec![std::ptr::null(); mask_len(&self.code)].into(),
+                            trampolines: vec![std::ptr::null(); mask_len(&self.code)].into(),
+                            guarded: false,
+                            code_map: guard::CodeMap::default(),
+                        })
+                    },
+                    Rc::new,
+                )
+            })
+            .clone();
+        Box::new(rt::Instance::new(code, inst))
     }
 }
 
-/// Machine code of one function: bytes and alignment.
-type Code = Option<(Vec<u8>, u64)>;
+fn mask_len(c: &CompiledWasm) -> usize {
+    c.entries.len()
+}
+
+/// Machine code of one function: bytes, alignment, and the offsets of
+/// its heap accesses that may fault (guarded code).
+type Code = Option<(Vec<u8>, u64, Vec<u32>)>;
 
 fn compile_one(isa: &OwnedTargetIsa, ctx: &mut Context, func: Function) -> Code {
     ctx.clear();
@@ -89,6 +140,12 @@ fn compile_one(isa: &OwnedTargetIsa, ctx: &mut Context, func: Function) -> Code 
         Ok(cc) if cc.buffer.relocs().is_empty() => Some((
             cc.code_buffer().to_vec(),
             u64::from(cc.buffer.min_alignment),
+            cc.buffer
+                .traps()
+                .iter()
+                .filter(|t| t.code == cranelift_codegen::ir::TrapCode::HEAP_OUT_OF_BOUNDS)
+                .map(|t| t.offset)
+                .collect(),
         )),
         Ok(_) => {
             if log_failures() {
@@ -185,7 +242,7 @@ fn compile_all(
 impl Backend for WasmJit {
     fn compile(&self, m: &ModuleRt) -> Option<Rc<dyn CompiledModule>> {
         let module = &m.module;
-        let mut mask: Vec<bool> = m
+        let mask: Vec<bool> = m
             .code
             .iter()
             .map(|c| codegen::compilable(module, c))
@@ -200,85 +257,114 @@ impl Backend for WasmJit {
                 }
             }
         }
-        let isa = crate::host_isa()?;
-        let cc: CallConv = isa.default_call_conv();
-        let n = m.code.len();
-        let imported = module.imported_funcs;
-        // Compiled functions call each other directly, so a function that
-        // fails to compile is left to the interpreter and the others are
-        // compiled again knowing it.
-        for _attempt in 0..3 {
-            if !mask.iter().any(|&b| b) {
-                return None;
-            }
-            let mut jit = JITModule::new(JITBuilder::with_isa(
-                isa.clone(),
-                cranelift_module::default_libcall_names(),
-            ));
-            let info = codegen::ModuleInfo {
-                module,
-                compiled: &mask,
-                helpers: rt::Helpers::new(),
-                cc,
-                config: jit.target_config(),
+        let code = compile_module(m, mask, guard::enabled(), 3)?;
+        Some(Rc::new(Shared {
+            code: Rc::new(code),
+            checked: std::cell::RefCell::new(None),
+        }))
+    }
+
+    fn new_memory(&self, len: usize, max: usize) -> Option<Box<dyn ExternalBytes>> {
+        guard::GuardMemory::new(len, max).map(|m| Box::new(m) as Box<dyn ExternalBytes>)
+    }
+}
+
+/// Compiles the functions of `mask` of `m` (for a guarded memory 0 if
+/// `guarded`). Compiled functions call each other directly, so a function
+/// that fails to compile is left to the interpreter and the others are
+/// compiled again knowing it, up to `attempts` times.
+fn compile_module(
+    m: &ModuleRt,
+    mut mask: Vec<bool>,
+    guarded: bool,
+    attempts: usize,
+) -> Option<CompiledWasm> {
+    let module = &m.module;
+    let isa = crate::host_isa()?;
+    let cc: CallConv = isa.default_call_conv();
+    let n = m.code.len();
+    let imported = module.imported_funcs;
+    for _attempt in 0..attempts {
+        if !mask.iter().any(|&b| b) {
+            return None;
+        }
+        let mut jit = JITModule::new(JITBuilder::with_isa(
+            isa.clone(),
+            cranelift_module::default_libcall_names(),
+        ));
+        let info = codegen::ModuleInfo {
+            module,
+            compiled: &mask,
+            helpers: rt::Helpers::new(),
+            cc,
+            config: jit.target_config(),
+            guarded,
+        };
+        let results = compile_all(&isa, &info, &m.code, &mask);
+        let mut failed = Vec::new();
+        let mut bodies: Vec<Option<FuncId>> = vec![None; n];
+        let mut tramps: Vec<Option<FuncId>> = vec![None; n];
+        let mut accesses: Vec<(usize, usize, Vec<u32>)> = Vec::new();
+        for (i, body, tramp) in results {
+            let (Some((bb, ba, traps)), Some((tb, ta, _))) = (body, tramp) else {
+                failed.push(i);
+                continue;
             };
-            let results = compile_all(&isa, &info, &m.code, &mask);
-            let mut failed = Vec::new();
-            let mut bodies: Vec<Option<FuncId>> = vec![None; n];
-            let mut tramps: Vec<Option<FuncId>> = vec![None; n];
-            for (i, body, tramp) in results {
-                let (Some((bb, ba)), Some((tb, ta))) = (body, tramp) else {
-                    failed.push(i);
-                    continue;
-                };
-                let sig = codegen::func_signature(
-                    cc,
-                    module.func_type(imported + i as u32).expect("type"),
-                );
-                let ids = jit.declare_anonymous_function(&sig).ok().zip(
-                    jit.declare_anonymous_function(&codegen::trampoline_signature(cc))
-                        .ok(),
-                );
-                let Some((id, tid)) = ids else {
-                    failed.push(i);
-                    continue;
-                };
-                if jit.define_function_bytes(id, ba, &bb, &[]).is_err()
-                    || jit.define_function_bytes(tid, ta, &tb, &[]).is_err()
-                {
-                    failed.push(i);
-                    continue;
-                }
-                bodies[i] = Some(id);
-                tramps[i] = Some(tid);
-            }
-            if !failed.is_empty() {
-                rt::free(jit);
-                for i in failed {
-                    mask[i] = false;
-                }
+            let sig =
+                codegen::func_signature(cc, module.func_type(imported + i as u32).expect("type"));
+            let ids = jit.declare_anonymous_function(&sig).ok().zip(
+                jit.declare_anonymous_function(&codegen::trampoline_signature(cc))
+                    .ok(),
+            );
+            let Some((id, tid)) = ids else {
+                failed.push(i);
+                continue;
+            };
+            if jit.define_function_bytes(id, ba, &bb, &[]).is_err()
+                || jit.define_function_bytes(tid, ta, &tb, &[]).is_err()
+            {
+                failed.push(i);
                 continue;
             }
-            if jit.finalize_definitions().is_err() {
-                rt::free(jit);
-                return None;
-            }
-            let entries: Box<[*const u8]> = bodies
-                .iter()
-                .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
-                .collect();
-            let trampolines: Box<[*const u8]> = tramps
-                .iter()
-                .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
-                .collect();
-            return Some(Rc::new(Shared(Rc::new(CompiledWasm {
-                module: Some(jit),
-                entries,
-                trampolines,
-            }))));
+            bodies[i] = Some(id);
+            tramps[i] = Some(tid);
+            accesses.push((i, bb.len(), traps));
         }
-        None
+        if !failed.is_empty() {
+            rt::free(jit);
+            for i in failed {
+                mask[i] = false;
+            }
+            continue;
+        }
+        if jit.finalize_definitions().is_err() {
+            rt::free(jit);
+            return None;
+        }
+        let entries: Box<[*const u8]> = bodies
+            .iter()
+            .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
+            .collect();
+        let trampolines: Box<[*const u8]> = tramps
+            .iter()
+            .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
+            .collect();
+        let mut code_map = guard::CodeMap::default();
+        if guarded {
+            for (i, len, traps) in accesses {
+                code_map.add(entries[i] as usize, len, traps);
+            }
+            code_map.finish();
+        }
+        return Some(CompiledWasm {
+            module: Some(jit),
+            entries,
+            trampolines,
+            guarded,
+            code_map,
+        });
     }
+    None
 }
 
 #[cfg(test)]

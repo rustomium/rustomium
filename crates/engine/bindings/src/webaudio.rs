@@ -256,7 +256,7 @@ fn floats(vm: &Vm, v: &Value) -> Option<Vec<f64>> {
     let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
         return None;
     };
-    let bytes = b.bytes.as_ref()?;
+    let bytes = b.bytes.get()?;
     let size = kind.size();
     let n = len.unwrap_or(bytes.len().saturating_sub(off) / size);
     let slice = bytes.get(off..off + n * size)?;
@@ -286,7 +286,7 @@ fn f32s(vm: &Vm, v: &Value) -> Option<Vec<f32>> {
         let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
             return None;
         };
-        let bytes = b.bytes.as_ref()?;
+        let bytes = b.bytes.get()?;
         let n = len.unwrap_or(bytes.len().saturating_sub(off) / 4);
         let slice = bytes.get(off..off + n * 4)?;
         return Some(
@@ -311,7 +311,7 @@ fn typed_len(vm: &Vm, v: &Value) -> Option<(usize, TypedKind)> {
     let ObjectKind::ArrayBuffer(b) = &vm.obj_for_kind(buf).kind else {
         return None;
     };
-    let total = b.bytes.as_ref()?.len();
+    let total = b.bytes.get()?.len();
     Some((len.unwrap_or(total.saturating_sub(off) / kind.size()), kind))
 }
 
@@ -325,7 +325,7 @@ fn write_typed(vm: &mut Vm, v: &Value, f: &dyn Fn(usize) -> Option<Vec<u8>>) {
     let ObjectKind::ArrayBuffer(b) = &mut vm.obj_mut(buf).kind else {
         return;
     };
-    let Some(bytes) = b.bytes.as_mut() else {
+    let Some(bytes) = b.bytes.get_mut() else {
         return;
     };
     let size = kind.size();
@@ -342,7 +342,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,
@@ -1191,7 +1191,7 @@ fn n_decode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let ctx = id_of(vm, &c.arg(0))?;
     let bytes = match c.arg(1) {
         Value::Object(o) => match &vm.obj_for_kind(o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(b) => b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default(),
             _ => Vec::new(),
         },
         _ => Vec::new(),

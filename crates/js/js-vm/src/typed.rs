@@ -69,7 +69,7 @@ impl Vm {
     /// Byte length of an ArrayBuffer (`None` if detached).
     pub fn buffer_len(&self, b: ObjRef) -> Option<usize> {
         match &self.obj_for_kind(b).kind {
-            ObjectKind::ArrayBuffer(d) => d.bytes.as_ref().map(Vec::len),
+            ObjectKind::ArrayBuffer(d) => d.bytes.get().map(<[u8]>::len),
             _ => None,
         }
     }
@@ -108,7 +108,7 @@ impl Vm {
         let ObjectKind::ArrayBuffer(d) = &self.obj_for_kind(buf).kind else {
             return None;
         };
-        let bytes = d.bytes.as_ref()?;
+        let bytes = d.bytes.get()?;
         let at = offset + i * kind.size();
         let b = bytes.get(at..at + kind.size())?;
         Some(raw_to_value(kind, b))
@@ -122,7 +122,7 @@ impl Vm {
         let mut bytes = [0u8; 8];
         encode_value(kind, v, &mut bytes);
         if let ObjectKind::ArrayBuffer(d) = &mut self.obj_mut(buf).kind
-            && let Some(data) = d.bytes.as_mut()
+            && let Some(data) = d.bytes.get_mut()
         {
             let at = offset + i * kind.size();
             if let Some(dst) = data.get_mut(at..at + kind.size()) {
@@ -141,7 +141,7 @@ impl Vm {
         let ObjectKind::ArrayBuffer(d) = &self.try_obj(t.buffer)?.kind else {
             return None;
         };
-        let bytes = d.bytes.as_ref()?;
+        let bytes = d.bytes.get()?;
         let size = t.kind.size();
         let len = match t.length {
             Some(l) if t.offset + l * size <= bytes.len() => l,
@@ -170,7 +170,7 @@ impl Vm {
         let ObjectKind::ArrayBuffer(d) = &mut self.obj_mut(buf).kind else {
             return false;
         };
-        let Some(bytes) = d.bytes.as_mut() else {
+        let Some(bytes) = d.bytes.get_mut() else {
             return false;
         };
         let len = match length {

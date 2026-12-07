@@ -61,7 +61,7 @@ pub(crate) fn install_262(vm: &mut Vm, realm: RealmId) {
         };
         match &mut vm.obj_mut(b).kind {
             ObjectKind::ArrayBuffer(d) if !d.shared => {
-                d.bytes = None;
+                d.bytes = oxide_js_vm::object::Bytes::none();
                 Ok(Value::Null)
             }
             _ => Err(vm.type_error("not an ArrayBuffer")),

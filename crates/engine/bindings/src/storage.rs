@@ -92,7 +92,9 @@ fn uint(vm: &mut Vm, v: &Value) -> JsResult<u64> {
 fn bytes(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
     match v {
         Value::Object(o) => match &vm.obj_for_kind(*o).kind {
-            ObjectKind::ArrayBuffer(b) => Some(b.bytes.clone().unwrap_or_default()),
+            ObjectKind::ArrayBuffer(b) => {
+                Some(b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default())
+            }
             _ => None,
         },
         _ => None,
@@ -104,7 +106,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

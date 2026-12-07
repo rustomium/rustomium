@@ -24,12 +24,7 @@ pub(crate) fn init(vm: &mut Vm) {
 /// (shared, detached, byte length, max length) of an ArrayBuffer object.
 pub(crate) fn buf_info(vm: &Vm, o: ObjRef) -> Option<(bool, bool, usize, Option<usize>)> {
     match &vm.obj_for_kind(o).kind {
-        ObjectKind::ArrayBuffer(d) => Some((
-            d.shared,
-            d.bytes.is_none(),
-            d.bytes.as_ref().map_or(0, Vec::len),
-            d.max_len,
-        )),
+        ObjectKind::ArrayBuffer(d) => Some((d.shared, d.bytes.is_none(), d.bytes.len(), d.max_len)),
         _ => None,
     }
 }
@@ -45,17 +40,17 @@ pub(crate) fn is_fixed_length(vm: &Vm, b: ObjRef) -> bool {
 }
 
 /// The bytes of a (non-detached) buffer.
-pub(crate) fn bytes(vm: &Vm, b: ObjRef) -> Option<&Vec<u8>> {
+pub(crate) fn bytes(vm: &Vm, b: ObjRef) -> Option<&[u8]> {
     match &vm.obj_for_kind(b).kind {
-        ObjectKind::ArrayBuffer(d) => d.bytes.as_ref(),
+        ObjectKind::ArrayBuffer(d) => d.bytes.get(),
         _ => None,
     }
 }
 
 /// Mutable bytes of a (non-detached) buffer.
-pub(crate) fn bytes_mut(vm: &mut Vm, b: ObjRef) -> Option<&mut Vec<u8>> {
+pub(crate) fn bytes_mut(vm: &mut Vm, b: ObjRef) -> Option<&mut [u8]> {
     match &mut vm.obj_mut(b).kind {
-        ObjectKind::ArrayBuffer(d) => d.bytes.as_mut(),
+        ObjectKind::ArrayBuffer(d) => d.bytes.get_mut(),
         _ => None,
     }
 }
@@ -134,7 +129,7 @@ pub(crate) fn new_buffer(
     vm.alloc(JsObject::new(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(vec![0; len]),
+            bytes: Some(vec![0; len]).into(),
             max_len: max,
             shared,
             detach_key: Value::Undefined,
@@ -310,8 +305,10 @@ fn array_buffer_resize(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     if new_len > MAX_ALLOC {
         return Err(vm.range_error("Array buffer allocation failed"));
     }
-    if let Some(d) = bytes_mut(vm, b) {
-        d.resize(new_len, 0);
+    if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(b).kind
+        && !d.bytes.resize(new_len)
+    {
+        return Err(vm.range_error("Array buffer allocation failed"));
     }
     Ok(Value::Undefined)
 }
@@ -413,7 +410,7 @@ fn array_buffer_transfer(vm: &mut Vm, c: &CallCtx<'_>, mode: TransferMode) -> R 
         .unwrap_or(vm.intrinsics().object);
     let n = allocate_buffer(vm, ab, new_len, new_max, false)?;
     let old = match &mut vm.obj_mut(o).kind {
-        ObjectKind::ArrayBuffer(d) => d.bytes.take().unwrap_or_default(),
+        ObjectKind::ArrayBuffer(d) => d.bytes.take_vec().unwrap_or_default(),
         _ => Vec::new(),
     };
     if let Some(d) = bytes_mut(vm, n) {
@@ -529,8 +526,10 @@ fn init_shared_array_buffer(vm: &mut Vm) {
         if new_len > MAX_ALLOC {
             return Err(vm.range_error("Array buffer allocation failed"));
         }
-        if let Some(d) = bytes_mut(vm, b) {
-            d.resize(new_len, 0);
+        if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(b).kind
+            && !d.bytes.resize(new_len)
+        {
+            return Err(vm.range_error("Array buffer allocation failed"));
         }
         Ok(Value::Undefined)
     });

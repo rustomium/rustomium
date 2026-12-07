@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxide_js_vm::bigint::BigInt;
-use oxide_js_vm::object::{ArrayBufferData, HostClass, HostData, HostPayload, JsObject};
+use oxide_js_vm::object::{ArrayBufferData, Bytes, HostClass, HostData, HostPayload, JsObject};
 use oxide_js_vm::{ErrorType, Halt, JsResult, ObjRef, ObjectKind, Throw, Value, Vm};
 
 use crate::backend::{CompiledInstance, CompiledModule};
@@ -368,6 +368,10 @@ pub struct MemoryInst {
     pub max: Option<u32>,
     /// The `WebAssembly.Memory` object.
     pub obj: Cell<Option<ObjRef>>,
+    /// The bytes are the compiled tier's storage with guard pages
+    /// ([`crate::Backend::new_memory`]) for the memory's whole life:
+    /// compiled code may access them without bounds checks.
+    pub guarded: bool,
 }
 
 /// `[[ArrayBufferDetachKey]]` of memory buffers (scripts may not detach
@@ -376,20 +380,31 @@ pub const MEMORY_DETACH_KEY: &str = "WebAssembly.Memory";
 
 impl MemoryInst {
     /// A memory of type `ty`, zero-filled; `None` if it cannot be
-    /// allocated.
+    /// allocated. Its bytes are guard-page storage from the VM's compiled
+    /// tier when that offers it, a heap vector otherwise.
     pub fn new(vm: &mut Vm, ty: &MemType) -> Option<MemoryInst> {
         if ty.limits.min > RUNTIME_MAX_PAGES {
             return None;
         }
         let len = ty.limits.min as usize * PAGE_SIZE;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).ok()?;
-        bytes.resize(len, 0);
-        let buffer = new_buffer(vm, Some(bytes));
+        let max = ty.limits.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_PAGES) as usize * PAGE_SIZE;
+        let ext = crate::jsapi::backend(vm).and_then(|b| b.new_memory(len, max));
+        let guarded = ext.is_some();
+        let bytes = match ext {
+            Some(e) => Bytes::from(e),
+            None => {
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(len).ok()?;
+                bytes.resize(len, 0);
+                Bytes::from(bytes)
+            }
+        };
+        let buffer = new_buffer(vm, bytes);
         Some(MemoryInst {
             buffer: Cell::new(buffer),
             max: ty.limits.max,
             obj: Cell::new(None),
+            guarded,
         })
     }
 
@@ -397,7 +412,7 @@ impl MemoryInst {
     /// interpreter).
     pub fn byte_len(&self, vm: &Vm) -> usize {
         match &vm.obj_for_kind(self.buffer.get()).kind {
-            ObjectKind::ArrayBuffer(d) => d.bytes.as_ref().map_or(0, Vec::len),
+            ObjectKind::ArrayBuffer(d) => d.bytes.len(),
             _ => 0,
         }
     }
@@ -419,43 +434,41 @@ impl MemoryInst {
     }
 
     /// Takes the bytes out of the buffer (the interpreter's view).
-    pub fn take_bytes(&self, vm: &mut Vm) -> Vec<u8> {
+    pub fn take_bytes(&self, vm: &mut Vm) -> Bytes {
         match &mut vm.obj_mut(self.buffer.get()).kind {
-            ObjectKind::ArrayBuffer(d) => d.bytes.take().unwrap_or_default(),
-            _ => Vec::new(),
+            ObjectKind::ArrayBuffer(d) => d.bytes.take(),
+            _ => Bytes::none(),
         }
     }
 
     /// Puts bytes taken with [`MemoryInst::take_bytes`] back.
-    pub fn put_bytes(&self, vm: &mut Vm, bytes: Vec<u8>) {
+    pub fn put_bytes(&self, vm: &mut Vm, bytes: Bytes) {
         if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(self.buffer.get()).kind {
-            d.bytes = Some(bytes);
+            d.bytes = bytes;
         }
     }
 
     /// Grows `bytes` (this memory's contents, taken out of its buffer or
     /// not) by `delta` pages; returns the old size in pages, or `None`.
-    pub fn grow_bytes(&self, bytes: &mut Vec<u8>, delta: u32) -> Option<u32> {
+    pub fn grow_bytes(&self, bytes: &mut Bytes, delta: u32) -> Option<u32> {
         let old = (bytes.len() / PAGE_SIZE) as u32;
         let new = u64::from(old) + u64::from(delta);
         let limit = u64::from(self.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_PAGES));
         if new > limit {
             return None;
         }
-        if delta > 0 {
-            let add = delta as usize * PAGE_SIZE;
-            bytes.try_reserve_exact(add).ok()?;
-            bytes.resize(bytes.len() + add, 0);
+        if delta > 0 && !bytes.resize(new as usize * PAGE_SIZE) {
+            return None;
         }
         Some(old)
     }
 
     /// Replaces the buffer by a new `ArrayBuffer` holding `bytes`; the old
     /// one is left detached.
-    pub fn replace_buffer(&self, vm: &mut Vm, bytes: Option<Vec<u8>>) {
+    pub fn replace_buffer(&self, vm: &mut Vm, bytes: Bytes) {
         let old = self.buffer.get();
         if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(old).kind {
-            d.bytes = None;
+            d.bytes = Bytes::none();
         }
         let b = new_buffer(vm, bytes);
         self.buffer.set(b);
@@ -470,7 +483,7 @@ impl MemoryInst {
         match self.grow_bytes(&mut bytes, delta) {
             Some(old) => {
                 if delta > 0 || always_refresh {
-                    self.replace_buffer(vm, Some(bytes));
+                    self.replace_buffer(vm, bytes);
                 } else {
                     self.put_bytes(vm, bytes);
                 }
@@ -485,7 +498,7 @@ impl MemoryInst {
 }
 
 /// A new memory `ArrayBuffer` (non-detachable by scripts).
-fn new_buffer(vm: &mut Vm, bytes: Option<Vec<u8>>) -> ObjRef {
+fn new_buffer(vm: &mut Vm, bytes: Bytes) -> ObjRef {
     let proto = vm.intrinsics().array_buffer_prototype;
     vm.alloc(JsObject::new(
         Some(proto),
@@ -502,7 +515,7 @@ fn new_buffer(vm: &mut Vm, bytes: Option<Vec<u8>>) -> ObjRef {
 /// until anything else runs (any call into the VM).
 pub fn memory_ptr(vm: &mut Vm, mem: &MemoryInst) -> (*mut u8, usize) {
     match &mut vm.obj_mut(mem.buffer.get()).kind {
-        ObjectKind::ArrayBuffer(d) => match d.bytes.as_mut() {
+        ObjectKind::ArrayBuffer(d) => match d.bytes.get_mut() {
             Some(b) => (b.as_mut_ptr(), b.len()),
             None => (std::ptr::null_mut(), 0),
         },
@@ -949,7 +962,7 @@ pub fn instantiate(
             let mut bytes = mem.take_bytes(vm);
             let r = memory_init(
                 &bytes_of(&inst, i),
-                &mut bytes,
+                bytes.get_mut().unwrap_or_default(),
                 off,
                 0,
                 d.bytes.len() as u32,
@@ -1009,6 +1022,17 @@ pub const FUEL: i32 = 10_000;
 /// Charges `n` steps and checks for interrupts (slow-script stop).
 pub fn safepoint(vm: &mut Vm, n: u64) -> Result<(), Exit> {
     vm.tick(n).map_err(Exit::Throw)
+}
+
+/// Runs defined function `index` of `inst` in the interpreter (for a
+/// compiled tier that has no code for it after all).
+pub fn run_interpreted(
+    vm: &mut Vm,
+    inst: &Rc<InstanceRt>,
+    index: u32,
+    slots: &mut [u64],
+) -> Result<(), Exit> {
+    crate::interp::run(vm, inst, index, slots)
 }
 
 /// Calls function `f` with arguments in `slots` (which must have room for

@@ -2007,7 +2007,7 @@ pub(crate) fn n_respond(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             let body = match body {
                 Value::Object(b) => match &vm.obj_for_kind(b).kind {
                     oxide_js::vm::object::ObjectKind::ArrayBuffer(d) => {
-                        d.bytes.clone().unwrap_or_default()
+                        d.bytes.get().map(<[u8]>::to_vec).unwrap_or_default()
                     }
                     _ => Vec::new(),
                 },

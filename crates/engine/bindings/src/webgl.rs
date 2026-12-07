@@ -144,7 +144,7 @@ fn bytes(vm: &Vm, c: &CallCtx<'_>, at: usize) -> Option<Vec<u8>> {
     match &vm.obj_for_kind(o).kind {
         ObjectKind::ArrayBuffer(b) => b
             .bytes
-            .as_ref()?
+            .get()?
             .get(off..off.checked_add(len)?)
             .map(<[u8]>::to_vec),
         _ => None,
@@ -156,7 +156,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

@@ -1938,7 +1938,9 @@ fn n_parse_vtt(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             return Ok(Value::Null);
         };
         match &vm.obj_for_kind(o).kind {
-            oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => {
+                b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default()
+            }
             _ => return Ok(Value::Null),
         }
     };
@@ -2376,7 +2378,7 @@ fn n_mse_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 match &vm.obj_for_kind(o).kind {
                     oxide_js::vm::ObjectKind::ArrayBuffer(b) => b
                         .bytes
-                        .as_ref()
+                        .get()
                         .and_then(|b| b.get(offset..offset.checked_add(len)?))
                         .map(<[u8]>::to_vec),
                     _ => None,

@@ -42,4 +42,5 @@ fn compiles_and_runs() {
     assert_eq!(slots[0] as u32, 42);
 }
 
+mod guard;
 mod simd;

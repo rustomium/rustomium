@@ -555,9 +555,9 @@ pub struct JitFrameLayout {
 ///   (a [`TypedKind`](crate::object::TypedKind) byte) at `ta_kind`, buffer
 ///   handle at `ta_buffer`, byte offset (`usize`) at `ta_offset` and the
 ///   `Option<usize>` length at `ta_length`; an ArrayBuffer's box holds the
-///   [`ArrayBufferData`](crate::object::ArrayBufferData) with its
-///   `Option<Vec<u8>>` bytes at `ab_bytes` (the backend measures that
-///   option's layout).
+///   [`ArrayBufferData`](crate::object::ArrayBufferData), whose bytes'
+///   address (`usize`, 0 when detached) is at `ab_addr` and length
+///   (`usize`) at `ab_len` (see [`Bytes`](crate::object::Bytes)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct JitIcLayout {
@@ -582,7 +582,8 @@ pub struct JitIcLayout {
     pub ta_buffer: usize,
     pub ta_offset: usize,
     pub ta_length: usize,
-    pub ab_bytes: usize,
+    pub ab_addr: usize,
+    pub ab_len: usize,
 }
 
 /// Tag of a [`Cell`](crate::heap::Cell) holding an environment.
@@ -726,7 +727,7 @@ impl Vm {
     /// (see [`JitIcLayout`]); `None` if it cannot be measured.
     pub fn jit_ic_layout(&self) -> Option<JitIcLayout> {
         use crate::heap::{Cell, DeclEnv, Env, EnvKind};
-        use crate::object::{ArrayBufferData, TypedArrayData};
+        use crate::object::{ArrayBufferData, Bytes, TypedArrayData};
         use crate::realm::{LexBinding, Realm};
         use std::mem::offset_of;
         let genv = self.realms.first()?.global_env;
@@ -765,7 +766,8 @@ impl Vm {
             ta_buffer: offset_of!(TypedArrayData, buffer),
             ta_offset: offset_of!(TypedArrayData, offset),
             ta_length: offset_of!(TypedArrayData, length),
-            ab_bytes: offset_of!(ArrayBufferData, bytes),
+            ab_addr: offset_of!(ArrayBufferData, bytes) + offset_of!(Bytes, addr),
+            ab_len: offset_of!(ArrayBufferData, bytes) + offset_of!(Bytes, len),
         })
     }
 

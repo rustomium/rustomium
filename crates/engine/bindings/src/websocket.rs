@@ -250,7 +250,7 @@ fn n_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let message = match &data {
         Value::Object(o) => match &vm.obj_for_kind(*o).kind {
             ObjectKind::ArrayBuffer(b) => {
-                SocketMessage::Binary(b.bytes.clone().unwrap_or_default())
+                SocketMessage::Binary(b.bytes.get().map(<[u8]>::to_vec).unwrap_or_default())
             }
             _ => SocketMessage::Text(arg_string(vm, &data)?),
         },
@@ -326,7 +326,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     Value::Object(vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

@@ -302,8 +302,8 @@ fn obj(vm: &mut Vm, v: &Value) -> JsResult<ObjRef> {
 fn buffer_bytes(vm: &mut Vm, v: &Value) -> JsResult<Vec<u8>> {
     let o = obj(vm, v)?;
     match &vm.obj_for_kind(o).kind {
-        ObjectKind::ArrayBuffer(b) => match &b.bytes {
-            Some(bytes) => Ok(bytes.clone()),
+        ObjectKind::ArrayBuffer(b) => match b.bytes.get() {
+            Some(bytes) => Ok(bytes.to_vec()),
             None => Err(clone_error(
                 vm,
                 "An ArrayBuffer is detached and could not be cloned.",
@@ -621,7 +621,7 @@ pub(crate) fn new_array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     let o = vm.new_object_with(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(bytes),
+            bytes: Some(bytes).into(),
             max_len: None,
             shared: false,
             detach_key: Value::Undefined,

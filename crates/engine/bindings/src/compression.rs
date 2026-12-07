@@ -451,7 +451,7 @@ fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_push(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let data = match c.arg(1) {
         Value::Object(o) => match &mut vm.obj_mut(o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.take().unwrap_or_default(),
+            ObjectKind::ArrayBuffer(b) => b.bytes.take_vec().unwrap_or_default(),
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -477,7 +477,7 @@ fn n_pull(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             Ok(Value::Object(vm.new_object_with(
                 Some(proto),
                 ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-                    bytes: Some(bytes),
+                    bytes: Some(bytes).into(),
                     max_len: None,
                     shared: false,
                     detach_key: Value::Undefined,
