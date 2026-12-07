@@ -105,6 +105,17 @@ fn script_ordering_defer_async_and_load_events() {
 }
 
 #[test]
+fn body_onload_attribute_runs_on_window_load() {
+    let mut p = page_with(&[]);
+    p.load(
+        r#"<head><script>function init() { console.log('init', this === window, document.readyState) }</script></head>
+           <body onload="init()" onclick="console.log('click')"><p>x</p></body>"#,
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["init true complete"]);
+}
+
+#[test]
 fn parser_blocking_script_delivered_later() {
     let host = MapHost {
         files: HashMap::new(),

@@ -103665,6 +103665,8 @@ dom/events/relatedTarget.window.html#Reset targets before activation behavior
 dom/events/relatedTarget.window.html#Retarget a shadow-tree relatedTarget
 dom/events/scrolling/iframe-chains.html#Wheel scroll in iframe chains to containing element.
 dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html
+dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html#Scroll event fired for <input> element.
+dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html#Scroll event fired for <textarea> element.
 dom/events/scrolling/save-iframe-scroll-offset-when-display-none.html#Ensure that the scroll position is not lost when the local iframe is set to display:none and shown again.
 dom/events/scrolling/save-iframe-scroll-offset-when-display-none.html#Ensure that the scroll position is not lost when the remote iframe is set to display:none and shown again.
 dom/events/scrolling/scroll-cross-origin-iframes.html#Verify sibling cross-origin iframes can wheel-scroll.
@@ -103681,15 +103683,46 @@ dom/events/scrolling/scrollend-event-fired-after-instant-scroll-in-microtask.htm
 dom/events/scrolling/scrollend-event-fired-after-instant-scroll-in-microtask.html#scrolling state is false at the end of the test
 dom/events/scrolling/scrollend-event-fired-after-layout-clamping.html#scrollend event fires when layout clamps scroll offset
 dom/events/scrolling/scrollend-event-fired-after-sequence-of-scrolls.tentative.html
+dom/events/scrolling/scrollend-event-fired-after-sequence-of-scrolls.tentative.html#Move down, up and down again, receive scrollend event only once
+dom/events/scrolling/scrollend-event-fired-after-sequence-of-scrolls.tentative.html#Move right, left and right again, receive scrollend event only once
 dom/events/scrolling/scrollend-event-fired-after-snap.html
+dom/events/scrolling/scrollend-event-fired-after-snap.html#Tests that scrollend is fired after fling snap animation completion.
+dom/events/scrolling/scrollend-event-fired-after-snap.html#Tests that scrollend is fired after scroll snap animation completion.
 dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html
+dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html#scrollend event fired after load for mandatory snap point
 dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollBy with behavior 'auto' on root.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollBy with behavior 'auto' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollBy with behavior 'smooth' on root.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollBy with behavior 'smooth' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollTo with behavior 'auto' on root.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollTo with behavior 'auto' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollTo with behavior 'smooth' on root.
+dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html#Tests scrollend event for calling scrollTo with behavior 'smooth' on subframe.
 dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollLeft] behavior:'auto' on root.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollLeft] behavior:'auto' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollLeft] behavior:'smooth' on root.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollLeft] behavior:'smooth' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollTop] behavior:'auto' on root.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollTop] behavior:'auto' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollTop] behavior:'smooth' on root.
+dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html#Tests scrollend event for [scrollTop] behavior:'smooth' on subframe.
 dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html#Tests scrollend event for nested scrollIntoView.
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html#Tests scrollend event for scrollIntoView with behavior 'auto' on root.
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html#Tests scrollend event for scrollIntoView with behavior 'auto' on subframe.
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html#Tests scrollend event for scrollIntoView with behavior 'smooth' on root.
+dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html#Tests scrollend event for scrollIntoView with behavior 'smooth' on subframe.
 dom/events/scrolling/scrollend-event-fired-to-document.html
+dom/events/scrolling/scrollend-event-fired-to-document.html#testing, horizontal
+dom/events/scrolling/scrollend-event-fired-to-document.html#testing, vertical
 dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html
+dom/events/scrolling/scrollend-event-fired-to-element-with-overscroll-behavior.html#Tests that the scroll is not propagated beyond div with non-auto overscroll-behavior.
 dom/events/scrolling/scrollend-event-fired-to-window.html
+dom/events/scrolling/scrollend-event-fired-to-window.html#testing, vertical
 dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html
+dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html#scrollend event is fired after repeated Page Down key presses reach the end of the scroll region.
 dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#Tests that the target_div within iframe gets scrollend event when clicking scrollbar.
@@ -103699,8 +103732,18 @@ dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#Tests that the 
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#Tests that the target_div within iframe gets scrollend event when touch dragging.
 dom/events/scrolling/scrollend-event-fires-to-iframe-window.html#scrollend fires to iframe window on mousewheelscroll
 dom/events/scrolling/scrollend-event-for-user-scroll.html
+dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when mouse wheel scrolling.
+dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when sending DOWN key to the target.
+dom/events/scrolling/scrollend-event-for-user-scroll.html#Tests that the target_div gets scrollend event when touch dragging.
 dom/events/scrolling/scrollend-event-handler-content-attributes.html
+dom/events/scrolling/scrollend-event-handler-content-attributes.html#Tests scrollend event is fired to document event handler property
+dom/events/scrolling/scrollend-event-handler-content-attributes.html#Tests scrollend event is fired to element event handler property
+dom/events/scrolling/scrollend-event-handler-content-attributes.html#Tests scrollend event is handled by event handler content attribute.
+dom/events/scrolling/scrollend-event-handler-content-attributes.html#Tests scrollend event is not fired to document body event handler content attribute.
 dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html
+dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html#No scrollend is received after removing parent div
+dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html#No scrollend is received after removing scrolling element
+dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html#scrollend is received after removing descendant div
 dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html#No scroll via keys on div shouldn't fire scrollend.
 dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html#No scroll via keys on document shouldn't fire scrollend.
 dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html#No scroll via wheel on div shouldn't fire scrollend.
@@ -103718,12 +103761,19 @@ dom/events/scrolling/wheel-event-composed.html
 dom/events/scrolling/wheel-event-composed.html#wheel event must be composed
 dom/events/scrolling/wheel-event-no-scroll-after-prevent-default.html#When `preventDefault` is called on a WheelEvent, scrolling should be prevented.
 dom/events/scrolling/wheel-event-transactions-basic.html
+dom/events/scrolling/wheel-event-transactions-basic.html#The wheel event transactions target may not be a scroll frame
+dom/events/scrolling/wheel-event-transactions-basic.html#Wheel events should be captured to one target #1
+dom/events/scrolling/wheel-event-transactions-basic.html#Wheel events should be captured to one target #2
 dom/events/scrolling/wheel-event-transactions-multiple-action-chains.html#Two separate webdriver action chains should have different wheel event transactions
 dom/events/scrolling/wheel-event-transactions-target-display-change.html
+dom/events/scrolling/wheel-event-transactions-target-display-change.html#Modify the initial wheel event target to display:contents
+dom/events/scrolling/wheel-event-transactions-target-display-change.html#Modify the initial wheel event target to display:none
 dom/events/scrolling/wheel-event-transactions-target-elements.html#Wheel event transactions target elements
 dom/events/scrolling/wheel-event-transactions-target-move.html#Move the initial wheel event target.
 dom/events/scrolling/wheel-event-transactions-target-removal.html#Remove the initial wheel event target.
 dom/events/scrolling/wheel-event-transactions-target-resize.html
+dom/events/scrolling/wheel-event-transactions-target-resize.html#Resize the initial target and use a passive:false listener
+dom/events/scrolling/wheel-event-transactions-target-resize.html#Resize the initial target and use a passive:true listener
 dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-end-event.html#dispatchEvent of a webkitAnimationEnd event does trigger a prefixed event handler or listener
 dom/events/webkit-animation-end-event.html#event types for prefixed and unprefixed animationend event handlers should be named appropriately
@@ -110212,7 +110262,6 @@ html/canvas/element/manual/imagebitmap/createImageBitmap-invalid-args.html#creat
 html/canvas/element/manual/imagebitmap/createImageBitmap-invalid-args.html#createImageBitmap with null image source.
 html/canvas/element/manual/imagebitmap/createImageBitmap-invalid-args.html#createImageBitmap with undefined image source.
 html/canvas/element/manual/imagebitmap/createImageBitmap-origin.sub.html
-html/canvas/element/manual/imagebitmap/createImageBitmap-origin.sub.html#cross-origin HTMLImageElement: origin unclear bitmaprenderer.transferFromImageBitmap
 html/canvas/element/manual/imagebitmap/createImageBitmap-origin.sub.html#cross-origin HTMLVideoElement: origin unclear 2dContext.drawImage
 html/canvas/element/manual/imagebitmap/createImageBitmap-origin.sub.html#cross-origin HTMLVideoElement: origin unclear bitmaprenderer.transferFromImageBitmap
 html/canvas/element/manual/imagebitmap/createImageBitmap-origin.sub.html#cross-origin HTMLVideoElement: origin unclear getImageData
@@ -112770,141 +112819,7 @@ html/dom/partial-updates/tentative/fragment/src-streaming.html#External template
 html/dom/partial-updates/tentative/fragment/streaming-target-marker-removed.html#Streaming target end marker can be removed mid-stream safely, falling back to appending
 html/dom/partial-updates/tentative/template-for-case-sensitive-dom-inserted.html#marker/end/start PI targets are parsed as lower case, but attributes are case-sensitive
 html/dom/partial-updates/tentative/template-for-case-sensitive.html#marker/end/start PI targets, attributes and their values are case-sensitive
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to ""
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "+100"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to ".5"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "5%"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "NO-REFERRER"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "UNSAFE-URL"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ame-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "no-referrer"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "no-referrer-when-downgrade\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "no-referrer\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "nsafe-url"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "o-referrer"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "o-referrer-when-downgrade"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "origin\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "rigin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "rigin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "same-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "same-origin\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "strict-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "strict-origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "strict-origin\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "trict-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "trict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "unsafe-url"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "unsafe-url\0"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xno-referrer"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xno-referrer-when-downgrade"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xorigin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xorigin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xsame-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xstrict-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xstrict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "xunsafe-url"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ſame-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ſtrict-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to "ſtrict-origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to -Infinity
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to 1.5
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to 7
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to Infinity
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to NaN
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to false
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to true
-html/dom/reflection-embedded.html#area.referrerPolicy: IDL set to undefined
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "NO-REFERRER"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "UNSAFE-URL"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "no-referrer"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "same-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "strict-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#area.referrerPolicy: setAttribute() to "unsafe-url"
 html/dom/reflection-embedded.html#audio.crossOrigin: IDL set to undefined
-html/dom/reflection-embedded.html#audio.loading: IDL get with DOM attribute unset
-html/dom/reflection-embedded.html#audio.loading: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#audio.loading: IDL set to ""
-html/dom/reflection-embedded.html#audio.loading: IDL set to "+100"
-html/dom/reflection-embedded.html#audio.loading: IDL set to ".5"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "5%"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "EAGER"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "LAZY"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "\0"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "ager"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "azy"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "eager"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "eager\0"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "lazy"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "lazy\0"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "xeager"
-html/dom/reflection-embedded.html#audio.loading: IDL set to "xlazy"
-html/dom/reflection-embedded.html#audio.loading: IDL set to -Infinity
-html/dom/reflection-embedded.html#audio.loading: IDL set to 1.5
-html/dom/reflection-embedded.html#audio.loading: IDL set to 7
-html/dom/reflection-embedded.html#audio.loading: IDL set to Infinity
-html/dom/reflection-embedded.html#audio.loading: IDL set to NaN
-html/dom/reflection-embedded.html#audio.loading: IDL set to false
-html/dom/reflection-embedded.html#audio.loading: IDL set to null
-html/dom/reflection-embedded.html#audio.loading: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#audio.loading: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#audio.loading: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#audio.loading: IDL set to true
-html/dom/reflection-embedded.html#audio.loading: IDL set to undefined
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to ""
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "+100"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to ".5"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "5%"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "EAGER"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "LAZY"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "\0"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "ager"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "azy"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "eager"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "eager\0"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "lazy"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "lazy\0"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "xeager"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to "xlazy"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to -Infinity
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to 1.5
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to 7
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to Infinity
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to NaN
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to false
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to null
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to object "[object Object]"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to object "test-toString"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to object "test-valueOf"
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to true
-html/dom/reflection-embedded.html#audio.loading: setAttribute() to undefined
 html/dom/reflection-embedded.html#canvas.height: IDL set to 2147483648
 html/dom/reflection-embedded.html#canvas.height: IDL set to 4294967295
 html/dom/reflection-embedded.html#canvas.height: setAttribute() to " \v7"
@@ -112959,321 +112874,14 @@ html/dom/reflection-embedded.html#canvas.width: setAttribute() to " 7"
 html/dom/reflection-embedded.html#canvas.width: setAttribute() to " 7"
 html/dom/reflection-embedded.html#canvas.width: setAttribute() to "　7"
 html/dom/reflection-embedded.html#canvas.width: setAttribute() to "﻿7"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to ""
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "+100"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to ".5"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "5%"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "NO-REFERRER"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "UNSAFE-URL"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ame-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "no-referrer"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "no-referrer-when-downgrade\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "no-referrer\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "nsafe-url"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "o-referrer"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "o-referrer-when-downgrade"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "origin\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "rigin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "rigin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "same-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "same-origin\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "strict-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "strict-origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "strict-origin\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "trict-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "trict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "unsafe-url"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "unsafe-url\0"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xno-referrer"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xno-referrer-when-downgrade"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xorigin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xorigin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xsame-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xstrict-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xstrict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "xunsafe-url"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ſame-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ſtrict-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to "ſtrict-origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to -Infinity
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to 1.5
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to 7
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to Infinity
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to NaN
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to false
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to true
-html/dom/reflection-embedded.html#iframe.referrerPolicy: IDL set to undefined
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "NO-REFERRER"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "UNSAFE-URL"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "no-referrer"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "same-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "strict-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#iframe.referrerPolicy: setAttribute() to "unsafe-url"
 html/dom/reflection-embedded.html#img.crossOrigin: IDL set to undefined
-html/dom/reflection-embedded.html#img.decoding: IDL get with DOM attribute unset
-html/dom/reflection-embedded.html#img.decoding: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#img.decoding: IDL set to ""
-html/dom/reflection-embedded.html#img.decoding: IDL set to "+100"
-html/dom/reflection-embedded.html#img.decoding: IDL set to ".5"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "5%"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "ASYNC"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "AUTO"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "SYNC"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "\0"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "async"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "async\0"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "auto"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "auto\0"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "aſync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "sync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "sync\0"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "uto"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "xasync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "xauto"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "xsync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "ync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to "ſync"
-html/dom/reflection-embedded.html#img.decoding: IDL set to -Infinity
-html/dom/reflection-embedded.html#img.decoding: IDL set to 1.5
-html/dom/reflection-embedded.html#img.decoding: IDL set to 7
-html/dom/reflection-embedded.html#img.decoding: IDL set to Infinity
-html/dom/reflection-embedded.html#img.decoding: IDL set to NaN
-html/dom/reflection-embedded.html#img.decoding: IDL set to false
-html/dom/reflection-embedded.html#img.decoding: IDL set to null
-html/dom/reflection-embedded.html#img.decoding: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#img.decoding: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#img.decoding: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#img.decoding: IDL set to true
-html/dom/reflection-embedded.html#img.decoding: IDL set to undefined
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to ""
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "+100"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to ".5"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "5%"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "ASYNC"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "AUTO"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "SYNC"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "\0"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "async"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "async\0"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "auto"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "auto\0"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "aſync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "sync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "sync\0"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "uto"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "xasync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "xauto"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "xsync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "ync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to "ſync"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to -Infinity
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to 1.5
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to 7
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to Infinity
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to NaN
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to false
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to null
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to object "[object Object]"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to object "test-toString"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to object "test-valueOf"
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to true
-html/dom/reflection-embedded.html#img.decoding: setAttribute() to undefined
 html/dom/reflection-embedded.html#img.height: IDL set to 2147483648
 html/dom/reflection-embedded.html#img.height: IDL set to 4294967295
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to ""
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "+100"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to ".5"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "5%"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "NO-REFERRER"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "UNSAFE-URL"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ame-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "no-referrer"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "no-referrer-when-downgrade\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "no-referrer\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "nsafe-url"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "o-referrer"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "o-referrer-when-downgrade"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "origin\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "rigin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "rigin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "same-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "same-origin\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "strict-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "strict-origin-when-cross-origin\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "strict-origin\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "trict-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "trict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "unsafe-url"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "unsafe-url\0"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xno-referrer"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xno-referrer-when-downgrade"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xorigin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xorigin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xsame-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xstrict-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xstrict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "xunsafe-url"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ſame-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ſtrict-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to "ſtrict-origin-when-croſſ-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to -Infinity
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to 1.5
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to 7
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to Infinity
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to NaN
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to false
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to true
-html/dom/reflection-embedded.html#img.referrerPolicy: IDL set to undefined
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "NO-REFERRER"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "SAME-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "STRICT-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "UNSAFE-URL"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "no-referrer"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "no-referrer-when-downgrade"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "same-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "strict-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "strict-origin-when-cross-origin"
-html/dom/reflection-embedded.html#img.referrerPolicy: setAttribute() to "unsafe-url"
 html/dom/reflection-embedded.html#img.width: IDL set to 2147483648
 html/dom/reflection-embedded.html#img.width: IDL set to 4294967295
 html/dom/reflection-embedded.html#video.crossOrigin: IDL set to undefined
-html/dom/reflection-embedded.html#video.loading: IDL get with DOM attribute unset
-html/dom/reflection-embedded.html#video.loading: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#video.loading: IDL set to ""
-html/dom/reflection-embedded.html#video.loading: IDL set to "+100"
-html/dom/reflection-embedded.html#video.loading: IDL set to ".5"
-html/dom/reflection-embedded.html#video.loading: IDL set to "5%"
-html/dom/reflection-embedded.html#video.loading: IDL set to "EAGER"
-html/dom/reflection-embedded.html#video.loading: IDL set to "LAZY"
-html/dom/reflection-embedded.html#video.loading: IDL set to "\0"
-html/dom/reflection-embedded.html#video.loading: IDL set to "ager"
-html/dom/reflection-embedded.html#video.loading: IDL set to "azy"
-html/dom/reflection-embedded.html#video.loading: IDL set to "eager"
-html/dom/reflection-embedded.html#video.loading: IDL set to "eager\0"
-html/dom/reflection-embedded.html#video.loading: IDL set to "lazy"
-html/dom/reflection-embedded.html#video.loading: IDL set to "lazy\0"
-html/dom/reflection-embedded.html#video.loading: IDL set to "xeager"
-html/dom/reflection-embedded.html#video.loading: IDL set to "xlazy"
-html/dom/reflection-embedded.html#video.loading: IDL set to -Infinity
-html/dom/reflection-embedded.html#video.loading: IDL set to 1.5
-html/dom/reflection-embedded.html#video.loading: IDL set to 7
-html/dom/reflection-embedded.html#video.loading: IDL set to Infinity
-html/dom/reflection-embedded.html#video.loading: IDL set to NaN
-html/dom/reflection-embedded.html#video.loading: IDL set to false
-html/dom/reflection-embedded.html#video.loading: IDL set to null
-html/dom/reflection-embedded.html#video.loading: IDL set to object "[object Object]"
-html/dom/reflection-embedded.html#video.loading: IDL set to object "test-toString"
-html/dom/reflection-embedded.html#video.loading: IDL set to object "test-valueOf"
-html/dom/reflection-embedded.html#video.loading: IDL set to true
-html/dom/reflection-embedded.html#video.loading: IDL set to undefined
-html/dom/reflection-embedded.html#video.loading: setAttribute() to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-embedded.html#video.loading: setAttribute() to ""
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "+100"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to ".5"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "5%"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "EAGER"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "LAZY"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "\0"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "ager"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "azy"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "eager"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "eager\0"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "lazy"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "lazy\0"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "xeager"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to "xlazy"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to -Infinity
-html/dom/reflection-embedded.html#video.loading: setAttribute() to 1.5
-html/dom/reflection-embedded.html#video.loading: setAttribute() to 7
-html/dom/reflection-embedded.html#video.loading: setAttribute() to Infinity
-html/dom/reflection-embedded.html#video.loading: setAttribute() to NaN
-html/dom/reflection-embedded.html#video.loading: setAttribute() to false
-html/dom/reflection-embedded.html#video.loading: setAttribute() to null
-html/dom/reflection-embedded.html#video.loading: setAttribute() to object "[object Object]"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to object "test-toString"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to object "test-valueOf"
-html/dom/reflection-embedded.html#video.loading: setAttribute() to true
-html/dom/reflection-embedded.html#video.loading: setAttribute() to undefined
 html/dom/reflection-forms-weekmonth.html#input.size: IDL set to 2147483648
 html/dom/reflection-forms-weekmonth.html#input.size: IDL set to 4294967295
-html/dom/reflection-forms.html#form.autocomplete: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-forms.html#form.autocomplete: IDL set to ""
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "+100"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to ".5"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "5%"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "ON"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "\0"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "ff"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "n"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "off"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "off\0"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "on"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "on\0"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "xoff"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to "xon"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to -Infinity
-html/dom/reflection-forms.html#form.autocomplete: IDL set to 1.5
-html/dom/reflection-forms.html#form.autocomplete: IDL set to 7
-html/dom/reflection-forms.html#form.autocomplete: IDL set to Infinity
-html/dom/reflection-forms.html#form.autocomplete: IDL set to NaN
-html/dom/reflection-forms.html#form.autocomplete: IDL set to false
-html/dom/reflection-forms.html#form.autocomplete: IDL set to null
-html/dom/reflection-forms.html#form.autocomplete: IDL set to object "[object Object]"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to object "test-toString"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to object "test-valueOf"
-html/dom/reflection-forms.html#form.autocomplete: IDL set to true
-html/dom/reflection-forms.html#form.autocomplete: IDL set to undefined
 html/dom/reflection-forms.html#input.size: IDL set to 2147483648
 html/dom/reflection-forms.html#input.size: IDL set to 4294967295
 html/dom/reflection-forms.html#input.switch: IDL get with DOM attribute unset
@@ -113315,16 +112923,6 @@ html/dom/reflection-forms.html#input.switch: setAttribute() to true
 html/dom/reflection-forms.html#input.switch: setAttribute() to undefined
 html/dom/reflection-forms.html#input.switch: typeof IDL attribute
 html/dom/reflection-forms.html#progress.max: setAttribute() to "1.e2"
-html/dom/reflection-forms.html#textarea.cols: IDL set to 0
-html/dom/reflection-forms.html#textarea.cols: IDL set to 1
-html/dom/reflection-forms.html#textarea.cols: IDL set to 2147483647
-html/dom/reflection-forms.html#textarea.cols: IDL set to 2147483648
-html/dom/reflection-forms.html#textarea.cols: IDL set to 4294967295
-html/dom/reflection-forms.html#textarea.rows: IDL set to 0
-html/dom/reflection-forms.html#textarea.rows: IDL set to 1
-html/dom/reflection-forms.html#textarea.rows: IDL set to 2147483647
-html/dom/reflection-forms.html#textarea.rows: IDL set to 2147483648
-html/dom/reflection-forms.html#textarea.rows: IDL set to 4294967295
 html/dom/reflection-metadata.html#link.as: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
 html/dom/reflection-metadata.html#link.as: IDL set to "+100"
 html/dom/reflection-metadata.html#link.as: IDL set to ".5"
@@ -113504,83 +113102,6 @@ html/dom/reflection-metadata.html#link.as: setAttribute() to object "test-valueO
 html/dom/reflection-metadata.html#link.as: setAttribute() to true
 html/dom/reflection-metadata.html#link.as: setAttribute() to undefined
 html/dom/reflection-metadata.html#link.crossOrigin: IDL set to undefined
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to ""
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "+100"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to ".5"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "5%"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "NO-REFERRER"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "SAME-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "STRICT-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "UNSAFE-URL"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ame-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "no-referrer"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "no-referrer-when-downgrade"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "no-referrer-when-downgrade\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "no-referrer\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "nsafe-url"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "o-referrer"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "o-referrer-when-downgrade"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "origin-when-cross-origin\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "origin-when-croſſ-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "origin\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "rigin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "rigin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "same-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "same-origin\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "strict-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "strict-origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "strict-origin-when-cross-origin\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "strict-origin\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "trict-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "trict-origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "unsafe-url"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "unsafe-url\0"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xno-referrer"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xno-referrer-when-downgrade"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xorigin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xorigin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xsame-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xstrict-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xstrict-origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "xunsafe-url"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ſame-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ſtrict-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to "ſtrict-origin-when-croſſ-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to -Infinity
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to 1.5
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to 7
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to Infinity
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to NaN
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to false
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to object "[object Object]"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to object "test-toString"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to object "test-valueOf"
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to true
-html/dom/reflection-metadata.html#link.referrerPolicy: IDL set to undefined
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "NO-REFERRER"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "SAME-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "STRICT-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "UNSAFE-URL"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "no-referrer"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "no-referrer-when-downgrade"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "same-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "strict-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "strict-origin-when-cross-origin"
-html/dom/reflection-metadata.html#link.referrerPolicy: setAttribute() to "unsafe-url"
 html/dom/reflection-misc.html#script.crossOrigin: IDL set to undefined
 html/dom/reflection-misc.html#undefinedelement.enterKeyHint: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
 html/dom/reflection-misc.html#undefinedelement.enterKeyHint: IDL set to "+100"
@@ -113748,10 +113269,6 @@ html/dom/reflection-misc.html#undefinedelement.inputMode: setAttribute() to obje
 html/dom/reflection-misc.html#undefinedelement.inputMode: setAttribute() to object "test-valueOf"
 html/dom/reflection-misc.html#undefinedelement.inputMode: setAttribute() to true
 html/dom/reflection-misc.html#undefinedelement.inputMode: setAttribute() to undefined
-html/dom/reflection-obsolete.html#marquee.scrollAmount: IDL set to 2147483648
-html/dom/reflection-obsolete.html#marquee.scrollAmount: IDL set to 4294967295
-html/dom/reflection-obsolete.html#marquee.scrollDelay: IDL set to 2147483648
-html/dom/reflection-obsolete.html#marquee.scrollDelay: IDL set to 4294967295
 html/dom/reflection-sections.html##document.alinkColor (<body alink>): IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
 html/dom/reflection-sections.html##document.alinkColor (<body alink>): IDL set to ""
 html/dom/reflection-sections.html##document.alinkColor (<body alink>): IDL set to "+100"
@@ -113985,247 +113502,6 @@ html/dom/reflection-sections.html##document.vlinkColor (<body vlink>): setAttrib
 html/dom/reflection-sections.html##document.vlinkColor (<body vlink>): setAttribute() to object "test-valueOf"
 html/dom/reflection-sections.html##document.vlinkColor (<body vlink>): setAttribute() to true
 html/dom/reflection-sections.html##document.vlinkColor (<body vlink>): setAttribute() to undefined
-html/dom/reflection-tabular.html#col.span: IDL set to "-0"
-html/dom/reflection-tabular.html#col.span: IDL set to 0
-html/dom/reflection-tabular.html#col.span: IDL set to 1001
-html/dom/reflection-tabular.html#col.span: IDL set to 2147483647
-html/dom/reflection-tabular.html#col.span: IDL set to 2147483648
-html/dom/reflection-tabular.html#col.span: IDL set to 4294967295
-html/dom/reflection-tabular.html#col.span: setAttribute() to "-0"
-html/dom/reflection-tabular.html#col.span: setAttribute() to "0"
-html/dom/reflection-tabular.html#col.span: setAttribute() to 0
-html/dom/reflection-tabular.html#col.span: setAttribute() to 1001
-html/dom/reflection-tabular.html#col.span: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#col.span: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#col.span: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#col.span: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#colgroup.span: IDL set to "-0"
-html/dom/reflection-tabular.html#colgroup.span: IDL set to 0
-html/dom/reflection-tabular.html#colgroup.span: IDL set to 1001
-html/dom/reflection-tabular.html#colgroup.span: IDL set to 2147483647
-html/dom/reflection-tabular.html#colgroup.span: IDL set to 2147483648
-html/dom/reflection-tabular.html#colgroup.span: IDL set to 4294967295
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to "-0"
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to "0"
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 0
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 1001
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#colgroup.span: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#td.colSpan: IDL set to "-0"
-html/dom/reflection-tabular.html#td.colSpan: IDL set to 0
-html/dom/reflection-tabular.html#td.colSpan: IDL set to 1001
-html/dom/reflection-tabular.html#td.colSpan: IDL set to 2147483647
-html/dom/reflection-tabular.html#td.colSpan: IDL set to 2147483648
-html/dom/reflection-tabular.html#td.colSpan: IDL set to 4294967295
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to "-0"
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to "0"
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 0
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 1001
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#td.colSpan: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#td.rowSpan: IDL set to 2147483647
-html/dom/reflection-tabular.html#td.rowSpan: IDL set to 2147483648
-html/dom/reflection-tabular.html#td.rowSpan: IDL set to 4294967295
-html/dom/reflection-tabular.html#td.rowSpan: IDL set to 65535
-html/dom/reflection-tabular.html#td.rowSpan: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#td.rowSpan: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#td.rowSpan: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#td.rowSpan: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#td.rowSpan: setAttribute() to 65535
-html/dom/reflection-tabular.html#td.scope: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-tabular.html#td.scope: IDL set to ""
-html/dom/reflection-tabular.html#td.scope: IDL set to "+100"
-html/dom/reflection-tabular.html#td.scope: IDL set to ".5"
-html/dom/reflection-tabular.html#td.scope: IDL set to "5%"
-html/dom/reflection-tabular.html#td.scope: IDL set to "COL"
-html/dom/reflection-tabular.html#td.scope: IDL set to "COLGROUP"
-html/dom/reflection-tabular.html#td.scope: IDL set to "ROW"
-html/dom/reflection-tabular.html#td.scope: IDL set to "ROWGROUP"
-html/dom/reflection-tabular.html#td.scope: IDL set to "\0"
-html/dom/reflection-tabular.html#td.scope: IDL set to "col"
-html/dom/reflection-tabular.html#td.scope: IDL set to "col\0"
-html/dom/reflection-tabular.html#td.scope: IDL set to "colgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to "colgroup\0"
-html/dom/reflection-tabular.html#td.scope: IDL set to "ol"
-html/dom/reflection-tabular.html#td.scope: IDL set to "olgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to "ow"
-html/dom/reflection-tabular.html#td.scope: IDL set to "owgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to "row"
-html/dom/reflection-tabular.html#td.scope: IDL set to "row\0"
-html/dom/reflection-tabular.html#td.scope: IDL set to "rowgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to "rowgroup\0"
-html/dom/reflection-tabular.html#td.scope: IDL set to "xcol"
-html/dom/reflection-tabular.html#td.scope: IDL set to "xcolgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to "xrow"
-html/dom/reflection-tabular.html#td.scope: IDL set to "xrowgroup"
-html/dom/reflection-tabular.html#td.scope: IDL set to -Infinity
-html/dom/reflection-tabular.html#td.scope: IDL set to 1.5
-html/dom/reflection-tabular.html#td.scope: IDL set to 7
-html/dom/reflection-tabular.html#td.scope: IDL set to Infinity
-html/dom/reflection-tabular.html#td.scope: IDL set to NaN
-html/dom/reflection-tabular.html#td.scope: IDL set to false
-html/dom/reflection-tabular.html#td.scope: IDL set to object "[object Object]"
-html/dom/reflection-tabular.html#td.scope: IDL set to object "test-toString"
-html/dom/reflection-tabular.html#td.scope: IDL set to object "test-valueOf"
-html/dom/reflection-tabular.html#td.scope: IDL set to true
-html/dom/reflection-tabular.html#td.scope: IDL set to undefined
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "COL"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "COLGROUP"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "ROW"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "ROWGROUP"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "col"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "colgroup"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "row"
-html/dom/reflection-tabular.html#td.scope: setAttribute() to "rowgroup"
-html/dom/reflection-tabular.html#th.colSpan: IDL set to "-0"
-html/dom/reflection-tabular.html#th.colSpan: IDL set to 0
-html/dom/reflection-tabular.html#th.colSpan: IDL set to 1001
-html/dom/reflection-tabular.html#th.colSpan: IDL set to 2147483647
-html/dom/reflection-tabular.html#th.colSpan: IDL set to 2147483648
-html/dom/reflection-tabular.html#th.colSpan: IDL set to 4294967295
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to "-0"
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to "0"
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 0
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 1001
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#th.colSpan: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#th.rowSpan: IDL set to 2147483647
-html/dom/reflection-tabular.html#th.rowSpan: IDL set to 2147483648
-html/dom/reflection-tabular.html#th.rowSpan: IDL set to 4294967295
-html/dom/reflection-tabular.html#th.rowSpan: IDL set to 65535
-html/dom/reflection-tabular.html#th.rowSpan: setAttribute() to 2147483647
-html/dom/reflection-tabular.html#th.rowSpan: setAttribute() to 2147483648
-html/dom/reflection-tabular.html#th.rowSpan: setAttribute() to 4294967295
-html/dom/reflection-tabular.html#th.rowSpan: setAttribute() to 4294967296
-html/dom/reflection-tabular.html#th.rowSpan: setAttribute() to 65535
-html/dom/reflection-tabular.html#th.scope: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-tabular.html#th.scope: IDL set to ""
-html/dom/reflection-tabular.html#th.scope: IDL set to "+100"
-html/dom/reflection-tabular.html#th.scope: IDL set to ".5"
-html/dom/reflection-tabular.html#th.scope: IDL set to "5%"
-html/dom/reflection-tabular.html#th.scope: IDL set to "COL"
-html/dom/reflection-tabular.html#th.scope: IDL set to "COLGROUP"
-html/dom/reflection-tabular.html#th.scope: IDL set to "ROW"
-html/dom/reflection-tabular.html#th.scope: IDL set to "ROWGROUP"
-html/dom/reflection-tabular.html#th.scope: IDL set to "\0"
-html/dom/reflection-tabular.html#th.scope: IDL set to "col"
-html/dom/reflection-tabular.html#th.scope: IDL set to "col\0"
-html/dom/reflection-tabular.html#th.scope: IDL set to "colgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to "colgroup\0"
-html/dom/reflection-tabular.html#th.scope: IDL set to "ol"
-html/dom/reflection-tabular.html#th.scope: IDL set to "olgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to "ow"
-html/dom/reflection-tabular.html#th.scope: IDL set to "owgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to "row"
-html/dom/reflection-tabular.html#th.scope: IDL set to "row\0"
-html/dom/reflection-tabular.html#th.scope: IDL set to "rowgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to "rowgroup\0"
-html/dom/reflection-tabular.html#th.scope: IDL set to "xcol"
-html/dom/reflection-tabular.html#th.scope: IDL set to "xcolgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to "xrow"
-html/dom/reflection-tabular.html#th.scope: IDL set to "xrowgroup"
-html/dom/reflection-tabular.html#th.scope: IDL set to -Infinity
-html/dom/reflection-tabular.html#th.scope: IDL set to 1.5
-html/dom/reflection-tabular.html#th.scope: IDL set to 7
-html/dom/reflection-tabular.html#th.scope: IDL set to Infinity
-html/dom/reflection-tabular.html#th.scope: IDL set to NaN
-html/dom/reflection-tabular.html#th.scope: IDL set to false
-html/dom/reflection-tabular.html#th.scope: IDL set to object "[object Object]"
-html/dom/reflection-tabular.html#th.scope: IDL set to object "test-toString"
-html/dom/reflection-tabular.html#th.scope: IDL set to object "test-valueOf"
-html/dom/reflection-tabular.html#th.scope: IDL set to true
-html/dom/reflection-tabular.html#th.scope: IDL set to undefined
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "COL"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "COLGROUP"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "ROW"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "ROWGROUP"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "col"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "colgroup"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "row"
-html/dom/reflection-tabular.html#th.scope: setAttribute() to "rowgroup"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to " \0\x01\x02\x03\x04\x05\x06\x07 \b\t\n\v\f\r\x0e\x0f \x10\x11\x12\x13\x14\x15\x16\x17 \x18\x19\x1a\x1b\x1c\x1d\x1e\x1f  foo "
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to ""
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "+100"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to ".5"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "5%"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "NO-REFERRER"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "SAME-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "STRICT-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "UNSAFE-URL"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ame-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "no-referrer"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "no-referrer-when-downgrade"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "no-referrer-when-downgrade\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "no-referrer\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "nsafe-url"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "o-referrer"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "o-referrer-when-downgrade"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "origin-when-cross-origin\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "origin-when-croſſ-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "origin\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "rigin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "rigin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "same-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "same-origin\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "strict-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "strict-origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "strict-origin-when-cross-origin\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "strict-origin\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "trict-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "trict-origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "unsafe-url"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "unsafe-url\0"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xno-referrer"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xno-referrer-when-downgrade"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xorigin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xorigin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xsame-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xstrict-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xstrict-origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "xunsafe-url"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ſame-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ſtrict-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to "ſtrict-origin-when-croſſ-origin"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to -Infinity
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to 1.5
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to 7
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to Infinity
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to NaN
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to false
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to object "[object Object]"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to object "test-toString"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to object "test-valueOf"
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to true
-html/dom/reflection-text.html#a.referrerPolicy: IDL set to undefined
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "NO-REFERRER"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "NO-REFERRER-WHEN-DOWNGRADE"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "SAME-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "STRICT-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "STRICT-ORIGIN-WHEN-CROSS-ORIGIN"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "UNSAFE-URL"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "no-referrer"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "no-referrer-when-downgrade"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "origin"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "same-origin"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "strict-origin"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "strict-origin-when-cross-origin"
-html/dom/reflection-text.html#a.referrerPolicy: setAttribute() to "unsafe-url"
 html/dom/render-blocking/blocking-idl-attr.html#Supported tokens of the 'blocking' IDL attribute of the link element
 html/dom/render-blocking/blocking-idl-attr.html#Supported tokens of the 'blocking' IDL attribute of the script element
 html/dom/render-blocking/blocking-idl-attr.html#Supported tokens of the 'blocking' IDL attribute of the style element
@@ -114331,15 +113607,12 @@ html/dom/self-origin.sub.html#Should have the right origin for sandboxed iframe
 html/dom/self-origin.sub.html#about:blank subframe origins
 html/dom/self-origin.sub.html#srcdoc subframe origins
 html/dom/usvstring-reflection.https.html#Document URLs: unpaired surrogate codepoint should be replaced with U+FFFD
-html/dom/usvstring-reflection.https.html#EventSource : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#RegisterProtocolHandler URL: unpaired surrogate codepoint should not make any exceptions.
 html/dom/usvstring-reflection.https.html#UnregisterProtocolHandler URL: unpaired surrogate codepoint should not make any exceptions.
-html/dom/usvstring-reflection.https.html#base : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#document.open : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#location.hash : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#location.href : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#storage event : unpaired surrogate codepoint should be replaced with U+FFFD
-html/dom/usvstring-reflection.https.html#websocket url : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#window.open : unpaired surrogate codepoint should be replaced with U+FFFD
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html#postMessaging resizable ArrayBuffer to OOPIF
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.html

@@ -646,8 +646,14 @@ pub fn content_handler_changed(vm: &mut Vm, el: NodeId, event: &str) {
 /// Before dispatching `type_` at a node: compiles a content attribute
 /// handler set by the parser that was not compiled yet.
 fn ensure_content_handler(vm: &mut Vm, item: ObjRef, type_: &str) {
-    let Some(node) = rt::wrap::node_of_value(vm, &Value::Object(item)) else {
-        return;
+    let node = match rt::wrap::node_of_value(vm, &Value::Object(item)) {
+        Some(n) => n,
+        // A window: its forwarded handlers come from the content
+        // attributes of the body element (`<body onload>`).
+        None => match forwarded_body(vm, item, type_) {
+            Some(n) => n,
+            None => return,
+        },
     };
     let has_attr = crate::dom::node::with_dom(vm, |d| {
         d.contains(node)
@@ -664,6 +670,24 @@ fn ensure_content_handler(vm: &mut Vm, item: ObjRef, type_: &str) {
     if !known {
         content_handler_changed(vm, node, type_);
     }
+}
+
+/// The body element (a `body` or `frameset` child of the document element)
+/// of the document of window global `global`, when `type_` is a handler
+/// it forwards to the window.
+fn forwarded_body(vm: &mut Vm, global: ObjRef, type_: &str) -> Option<NodeId> {
+    if !WINDOW_FORWARDED.contains(&type_) {
+        return None;
+    }
+    let env = env(vm);
+    let doc = crate::frames::window_for_global(&env, global)?
+        .document
+        .get()?;
+    let dom = env.dom.borrow();
+    let root = dom.document_element(doc)?;
+    dom.children(root)
+        .into_iter()
+        .find(|&c| dom.is_html_element(c, "body") || dom.is_html_element(c, "frameset"))
 }
 
 /// Adds a listener ("add an event listener").
