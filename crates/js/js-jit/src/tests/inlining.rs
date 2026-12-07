@@ -249,6 +249,28 @@ fn value_operations_in_inlined_callees() {
 }
 
 #[test]
+fn typed_array_loads_in_inlined_callees() {
+    // segmentation's `costBetween`: an element of a typed array read by an
+    // inlined callee (the frame-free helper, no frame materialized), of
+    // every element kind; then misses the VM runs (an index past the end,
+    // a negative and a fractional index, BigInt elements).
+    let (r, inlined, _) = inl_default(
+        "function M(n) { this.m = []; for (var i = 0; i < n; i++) { var a = new Float32Array(n - i); for (var j = 0; j < a.length; j++) a[j] = (i + 1) / (j + 3); this.m.push(a); } } \
+         M.prototype.at = function (f, t) { if (f >= this.m.length) return 0; return this.m[f][t - f]; }; \
+         function el(a, i) { return a[i]; } \
+         function run(m, arrs, n) { var s = 0; for (var i = 0; i < n; i++) { s += m.at(i % 5, i % 5 + i % 3); for (var k = 0; k < arrs.length; k++) s += el(arrs[k], i % 4); } return s.toFixed(4); } \
+         var m = new M(6); \
+         var arrs = [new Int8Array([-1, 2, -3, 4]), new Uint8ClampedArray([250, 1, 2, 3]), new Uint16Array([65535, 1, 2, 3]), new Int32Array([-7, 8, 9, 10]), new Uint32Array([4294967295, 1, 2, 3]), new Float64Array([0.5, NaN, 1.5, 2.5])]; \
+         arrs[5][1] = 0.25; \
+         var r = []; for (var k = 0; k < 150; k++) r.push(run(m, arrs, 12)); \
+         r.push(el(new Int8Array(2), 5), el(new Int8Array(2), -1), el(new Int8Array(2), 0.5), String(el(new BigInt64Array([5n, 6n]), 1))); \
+         r.push(m.at(1, 9)); \
+         for (var k = 0; k < 20; k++) r.push(run(m, arrs, 12)); r.slice(148).join()",
+    );
+    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+}
+
+#[test]
 fn construct_known_plain_and_object_returning_constructors() {
     // `new V(...)` in an inlined callee and in the compiled function: the
     // receiver from `NewObject` with the constructor's prototype, the body

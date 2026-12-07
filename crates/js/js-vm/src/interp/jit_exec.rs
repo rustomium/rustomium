@@ -718,6 +718,7 @@ impl Vm {
     /// dense path, without a frame (design-jsir.md §14.24): an index of an
     /// ordinary object or Array with dense elements (a hole or an index past
     /// them is `undefined` when no prototype can have indexed properties),
+    /// an in-bounds element of a typed array other than the BigInt kinds,
     /// or a string key the keyed site `site` or the keyed megamorphic cache
     /// answers. `None`: the VM must run the instruction (getters, exotic
     /// objects, other keys). Runs no JavaScript and allocates nothing.
@@ -730,7 +731,9 @@ impl Vm {
             }
             let ob = self.obj(o);
             if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
-                return None;
+                // An in-bounds element of a typed array (not BigInt kinds:
+                // their values would allocate).
+                return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
             }
             let d = ob.props.dense()?;
             return match d.get(i) {
