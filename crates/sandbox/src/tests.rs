@@ -163,6 +163,11 @@ fn home_dir() -> PathBuf {
 }
 
 fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
+    run_probe_with(sandboxed, &[])
+}
+
+/// [`run_probe`] with extra environment variables for the child.
+fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>, Vec<String>) {
     // A secret in the profile: the temp directory lives there on Windows;
     // on Unix use a dot-directory under $HOME.
     let dir = if cfg!(windows) {
@@ -176,7 +181,7 @@ fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let port = listener.local_addr().expect("addr").port();
 
-    let launcher = OsProcessLauncher::current_exe()
+    let mut launcher = OsProcessLauncher::current_exe()
         .expect("exe")
         .sandboxed(sandboxed)
         .with_args(vec![
@@ -186,6 +191,9 @@ fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
             "--test-threads=1".into(),
         ])
         .env(ROLE_ENV, if sandboxed { "sandboxed" } else { "control" });
+    for (k, v) in env {
+        launcher = launcher.env(*k, *v);
+    }
     let child = launcher
         .launch::<Probe, Report>(ProcessKind::Renderer, |_| {})
         .expect("launch");
@@ -255,6 +263,49 @@ fn sandboxed_renderer_cannot_escape() {
             "sandboxed child could {name}: {results:?} (layers {applied:?})"
         );
     }
+}
+
+/// A renderer the OS cannot start in its sandbox (simulated: the child
+/// exits with STATUS_DLL_INIT_FAILED at the full tier) is started again
+/// one tier weaker, still sandboxed, and the launcher keeps that tier.
+#[cfg(windows)]
+#[test]
+fn renderer_that_cannot_start_falls_back_one_tier() {
+    let (results, applied) = run_probe_with(true, &[(fallback::FORCE_FAIL_ENV, "1")]);
+    assert_eq!(
+        applied,
+        ["appcontainer", "low-integrity", "job"],
+        "{results:?}"
+    );
+    for (name, ok) in &results {
+        let allowed = name == JIT_ATTEMPT || name.contains("font");
+        assert!(
+            allowed || !*ok,
+            "weakened sandbox let the child {name}: {results:?}"
+        );
+    }
+}
+
+/// When no tier works the child's own exit is reported, nothing runs
+/// unsandboxed.
+#[cfg(windows)]
+#[test]
+fn renderer_that_cannot_start_at_any_tier_is_reported() {
+    let launcher = OsProcessLauncher::current_exe()
+        .expect("exe")
+        .with_args(vec![
+            "tests::escape_child".into(),
+            "--exact".into(),
+            "--test-threads=1".into(),
+        ])
+        .env(ROLE_ENV, "sandboxed")
+        .env(fallback::FORCE_FAIL_ENV, "99");
+    let child = launcher
+        .launch::<Probe, Report>(ProcessKind::Renderer, |_| {})
+        .expect("launch");
+    let exit = child.join();
+    assert!(format!("{exit:?}").contains("0xc0000142"), "{exit:?}");
+    assert_eq!(launcher.session.tier(Level::Strict), 3);
 }
 
 /// Role of the test process that starts the `console_child` example from

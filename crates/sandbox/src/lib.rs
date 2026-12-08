@@ -30,6 +30,8 @@
 
 // This crate is one of the few allowed to use `unsafe`; every block needs a `// SAFETY:` comment.
 
+#[cfg(windows)]
+mod fallback;
 pub mod keystore;
 pub mod known_folders;
 #[cfg(target_os = "linux")]
@@ -172,11 +174,13 @@ pub fn lockdown_level(level: Level) -> io::Result<Report> {
     }
     #[cfg(windows)]
     {
+        // Before anything else: the test knob that fails here, and the
+        // layers the parent chose (see `fallback`).
+        let applied = fallback::child_layers()
+            .unwrap_or_else(|| vec!["restricted-token", "low-integrity", "job"]);
         windows::lower_token()?;
-        Ok(Report {
-            level,
-            applied: vec!["restricted-token", "low-integrity", "job"],
-        })
+        os::signal_started();
+        Ok(Report { level, applied })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -199,6 +203,9 @@ pub struct OsProcessLauncher {
     args: Option<Vec<String>>,
     extra_args: Vec<String>,
     env: Vec<(String, String)>,
+    /// The sandbox tiers in use, shared with clones (see `fallback`).
+    #[cfg(windows)]
+    session: Arc<fallback::Session>,
 }
 
 impl OsProcessLauncher {
@@ -212,6 +219,8 @@ impl OsProcessLauncher {
             args: None,
             extra_args: Vec::new(),
             env: Vec::new(),
+            #[cfg(windows)]
+            session: Arc::default(),
         }
     }
 
@@ -271,7 +280,17 @@ impl OsProcessLauncher {
         self
     }
 
-    fn command(&self, kind: ProcessKind) -> io::Result<os::Command> {
+    /// The level a `kind` child is sandboxed at (`None`: unsandboxed).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn sandbox_level(&self, kind: ProcessKind) -> Option<Level> {
+        self.level
+            .or(Level::for_kind(kind))
+            .filter(|_| self.sandbox)
+    }
+
+    /// The command for a `kind` child at sandbox tier `tier` (see
+    /// `fallback`), and on Windows the configuration it gets.
+    fn command(&self, kind: ProcessKind, tier: u8) -> io::Result<(os::Command, Option<Tier>)> {
         let mut cmd = os::Command::new(&self.exe);
         match &self.args {
             Some(args) => {
@@ -294,65 +313,86 @@ impl OsProcessLauncher {
             cmd.env(k.clone(), v.clone());
         }
         #[cfg(windows)]
-        if self.sandbox
-            && let Some(level) = self.level.or(Level::for_kind(kind))
+        if let Some(level) = self.sandbox_level(kind)
+            && let Some(config) = fallback::config(level, kind, tier)
         {
-            let appcontainer = match level {
-                Level::Strict if std::env::var_os("RUSTOMIUM_NO_APPCONTAINER").is_none() => {
+            use fallback::Config;
+            let appcontainer = match config {
+                Config::AppContainerLockdown | Config::AppContainer => {
                     windows::appcontainer(&self.exe).ok()
                 }
                 _ => None,
             };
-            match appcontainer {
+            let config = match (config, appcontainer) {
                 // AppContainer: low integrity, no capabilities (so no
                 // network), file access only where granted; renderers on
                 // a token that opens no files at all once they run
                 // (`windows::lockdown_tokens`).
-                Some(sid) => {
-                    if kind == ProcessKind::Renderer
-                        && std::env::var_os("RUSTOMIUM_NO_RENDERER_LOCKDOWN").is_none()
-                    {
+                (Config::AppContainerLockdown | Config::AppContainer, Some(sid)) => {
+                    if config == Config::AppContainerLockdown {
                         let (primary, initial) = windows::lockdown_tokens(&sid)?;
                         cmd.token(primary);
                         cmd.thread_token(initial);
                     }
                     cmd.appcontainer(sid);
+                    config
                 }
-                None => {
-                    let (primary, initial) = windows::tokens(level)?;
+                // No AppContainer profile: the restricted token.
+                (Config::AppContainerLockdown | Config::AppContainer, None) => {
+                    let (primary, initial) = windows::tokens(Level::Strict)?;
+                    cmd.token(primary);
+                    cmd.thread_token(initial.ok_or_else(|| io::Error::other("no initial token"))?);
+                    Config::RestrictedUsers
+                }
+                (c, _) => {
+                    let token_level = match c {
+                        Config::RestrictedUsers => Level::Strict,
+                        Config::LowIntegrity => Level::Medium,
+                        _ => Level::Device,
+                    };
+                    let (primary, initial) = windows::tokens(token_level)?;
                     cmd.token(primary);
                     if let Some(initial) = initial {
                         cmd.thread_token(initial);
                     }
+                    c
                 }
-            }
+            };
             cmd.job(windows::job(level)?);
+            cmd.started_signal();
+            cmd.env(fallback::TIER_ENV, tier.to_string());
+            cmd.env(fallback::LAYERS_ENV, config.layers().join(","));
+            return Ok((
+                cmd,
+                Some(Tier {
+                    level,
+                    tier,
+                    config,
+                }),
+            ));
         }
-        Ok(cmd)
+        let _ = tier;
+        Ok((cmd, None))
     }
-}
 
-/// Attempts to start a child again after a transient "file not found"
-/// (see `OsProcessLauncher::launch`).
-const LAUNCH_RETRIES: u64 = 3;
-
-impl ProcessLauncher for OsProcessLauncher {
-    fn launch<ToChild: Message, FromChild: Message>(
+    /// Starts a `kind` child at sandbox tier `tier` (retrying a transient
+    /// "file not found", see [`ProcessLauncher::launch`]).
+    fn spawn(
         &self,
         kind: ProcessKind,
-        _main: ChildMain<ToChild, FromChild>,
-    ) -> Result<ChildProcess<ToChild, FromChild>, LaunchError> {
+        tier: u8,
+    ) -> Result<(os::LinkEnd, os::OsChild, os::Transferer, Option<Tier>), LaunchError> {
         let err = |step: &'static str| {
             move |e: io::Error| {
                 LaunchError::new(format!("{} process: {step}: {e}", kind.switch_value()))
             }
         };
         let mut attempt = 0;
-        let (parent, process, transferer) = loop {
+        loop {
             let (parent, child) = os::os_link().map_err(err("link"))?;
-            let cmd = self.command(kind).map_err(err("sandbox"))?;
+            let (cmd, config) = self.command(kind, tier).map_err(err("sandbox"))?;
             match os::spawn(cmd, child) {
-                Ok((process, transferer)) => break (parent, process, transferer),
+                Ok((process, transferer)) => return Ok((parent, process, transferer, config)),
                 // Windows deletes an AppContainer's object directory once
                 // no token of the container is left; while that deletion
                 // completes, starting a process into the container fails
@@ -378,14 +418,108 @@ impl ProcessLauncher for OsProcessLauncher {
                     )));
                 }
             }
+        }
+    }
+}
+
+/// The sandbox configuration a Windows child was started with.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+struct Tier {
+    level: Level,
+    tier: u8,
+    config: fallback::Config,
+}
+
+#[cfg(not(windows))]
+type Tier = std::convert::Infallible;
+
+/// Attempts to start a child again after a transient "file not found"
+/// (see `OsProcessLauncher::launch`).
+const LAUNCH_RETRIES: u64 = 3;
+
+impl ProcessLauncher for OsProcessLauncher {
+    fn launch<ToChild: Message, FromChild: Message>(
+        &self,
+        kind: ProcessKind,
+        _main: ChildMain<ToChild, FromChild>,
+    ) -> Result<ChildProcess<ToChild, FromChild>, LaunchError> {
+        #[cfg(windows)]
+        let mut tier = self
+            .sandbox_level(kind)
+            .map_or(0, |level| self.session.tier(level));
+        #[cfg(not(windows))]
+        let tier = 0;
+        let (parent, process) = loop {
+            let (parent, process, transferer, config) = self.spawn(kind, tier)?;
+            #[cfg(windows)]
+            if let Some(t) = config
+                && let Some(next) = self.check_start(kind, &process, t)
+            {
+                tier = next;
+                continue;
+            }
+            let _ = config;
+            break (parent, (process, transferer));
         };
-        let endpoint = parent.into_endpoint().map_err(err("link"))?;
+        let (process, transferer) = process;
+        let endpoint = parent
+            .into_endpoint()
+            .map_err(|e| LaunchError::new(format!("{} process: link: {e}", kind.switch_value())))?;
         Ok(ChildProcess::from_os(
             kind,
             endpoint,
             Arc::new(process),
             transferer,
         ))
+    }
+}
+
+#[cfg(windows)]
+impl OsProcessLauncher {
+    /// For the first child of a sandbox tier: waits until it reaches
+    /// `main`. If the OS could not start it in its sandbox, logs why and
+    /// returns the weaker tier to retry at (see `fallback`); a child that
+    /// died otherwise before `main` is only logged (its exit is reported
+    /// as usual).
+    fn check_start(&self, kind: ProcessKind, process: &os::OsChild, t: Tier) -> Option<u8> {
+        if self.session.proven(t.level) {
+            return None;
+        }
+        let code = match process.wait_started(fallback::START_TIMEOUT) {
+            os::Started::Yes | os::Started::Unknown => {
+                self.session.mark_started(t.level, t.tier);
+                return None;
+            }
+            os::Started::Exited(code) => code,
+        };
+        eprintln!(
+            "{}",
+            fallback::describe_early_exit(kind, t.level, t.tier, t.config, code)
+        );
+        if !fallback::is_loader_failure(code) {
+            return None;
+        }
+        let Some(next) = fallback::weaker(t.level, kind, t.tier) else {
+            eprintln!(
+                "rustomium: {} processes cannot start in any sandbox configuration on this \
+                 system; start rustomium with --no-sandbox to run them without the sandbox",
+                kind.switch_value()
+            );
+            return None;
+        };
+        let weaker = fallback::config(t.level, kind, next)?;
+        self.session.weaken(t.level, t.tier, next);
+        eprintln!(
+            "rustomium: sandbox weakened for {:?}-level processes until the browser restarts: \
+             now {} instead of {}, because a {} process could not start with it ({code:#x} {})",
+            t.level,
+            weaker.layers().join(", "),
+            t.config.layers().join(", "),
+            kind.switch_value(),
+            fallback::status_name(code),
+        );
+        Some(next)
     }
 }
 

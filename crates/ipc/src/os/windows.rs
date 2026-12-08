@@ -191,6 +191,28 @@ pub(crate) fn transfer_file(target: &Target, section: &FileSection) -> io::Resul
     )
 }
 
+/// Sets the started event the parent passed in `super::STARTED_ENV`, if
+/// any (once: the handle is closed).
+pub(crate) fn signal_started() {
+    use std::sync::Once;
+    use windows_sys::Win32::System::Threading::SetEvent;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let Some(v) = std::env::var_os(super::STARTED_ENV) else {
+            return;
+        };
+        let Some(h) = v.to_str().and_then(|v| v.parse::<usize>().ok()) else {
+            return;
+        };
+        // SAFETY: the parent duplicated an event handle with this value
+        // into this process for this purpose; nothing else owns it, and it
+        // is taken once (`ONCE`).
+        let event = unsafe { own(h as HANDLE) };
+        // SAFETY: a valid event handle.
+        unsafe { SetEvent(event.as_raw_handle() as HANDLE) };
+    });
+}
+
 /// Takes ownership of a handle value that the parent process duplicated
 /// into this process for one transfer token.
 ///
@@ -555,6 +577,9 @@ pub(crate) struct PlatformOptions {
     /// Job object the child is assigned to before it runs. Kept open for
     /// the child's lifetime (kill-on-close jobs end the child with it).
     pub(crate) job: Option<OwnedHandle>,
+    /// Give the child an event to set once it runs (see
+    /// [`Child::wait_started`]).
+    pub(crate) started_event: bool,
 }
 
 /// A running child process.
@@ -568,6 +593,19 @@ pub(crate) struct Child {
     job_port: Option<OwnedHandle>,
     /// The job reported that the child hit its memory limit.
     memory_limit: std::sync::atomic::AtomicBool,
+    /// The event the child sets once it runs (`super::signal_started`).
+    started: Option<OwnedHandle>,
+}
+
+/// What [`Child::wait_started`] saw first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// The child reached its `main` and said so.
+    Yes,
+    /// The child exited first, with this exit code.
+    Exited(u32),
+    /// Neither happened in time (or the child was not given the event).
+    Unknown,
 }
 
 /// `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT` and `JOB_OBJECT_MSG_JOB_MEMORY_LIMIT`.
@@ -748,6 +786,23 @@ pub(crate) fn spawn(
     if let Some(e) = &stderr {
         inherit.push(e.as_raw_handle() as HANDLE);
     }
+    // The started event: ours, and the child's inheritable copy.
+    let started = if options.started_event {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: null attributes and name: an unnamed, non-inheritable,
+        // manual-reset event, initially not set.
+        let h = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if h.is_null() {
+            return Err(last_error());
+        }
+        // SAFETY: CreateEventW succeeded; the handle is ours.
+        let ours = unsafe { own(h) };
+        let theirs = dup_inheritable(ours.as_handle())?;
+        inherit.push(theirs.as_raw_handle() as HANDLE);
+        Some((ours, theirs))
+    } else {
+        None
+    };
 
     let mut cmdline = String::new();
     quote_arg(&program.to_string_lossy(), &mut cmdline);
@@ -773,6 +828,13 @@ pub(crate) fn spawn(
         .collect();
     vars.extend(env.iter().map(|(k, v)| (k.into(), v.into())));
     vars.push((CHANNEL_ENV.into(), channel.into()));
+    vars.retain(|(k, _)| !k.eq_ignore_ascii_case(super::STARTED_ENV));
+    if let Some((_, theirs)) = &started {
+        vars.push((
+            super::STARTED_ENV.into(),
+            (theirs.as_raw_handle() as usize).to_string().into(),
+        ));
+    }
     for (k, v) in &vars {
         block.extend(k.encode_wide());
         block.push(u16::from(b'='));
@@ -967,6 +1029,7 @@ pub(crate) fn spawn(
             _job: options.job,
             job_port,
             memory_limit: std::sync::atomic::AtomicBool::new(false),
+            started: started.map(|(ours, _)| ours),
         },
         Target { process },
     ))
@@ -1005,6 +1068,30 @@ impl Child {
             }
         }
         self.memory_limit.load(Ordering::Relaxed)
+    }
+
+    /// Waits until the child set its started event or exited, at most
+    /// `timeout`.
+    pub(crate) fn wait_started(&self, timeout: Duration) -> Started {
+        use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+        let Some(event) = &self.started else {
+            return Started::Unknown;
+        };
+        let handles = [
+            event.as_raw_handle() as HANDLE,
+            self.process.as_raw_handle() as HANDLE,
+        ];
+        let ms = timeout.as_millis().min(u128::from(INFINITE - 1)) as u32;
+        // SAFETY: two valid handles (event, process) in a local array;
+        // wait for any of them.
+        let r = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, ms) };
+        if r == WAIT_OBJECT_0 {
+            Started::Yes
+        } else if r == WAIT_OBJECT_0 + 1 {
+            Started::Exited(self.wait(Some(Duration::ZERO)).unwrap_or(u32::MAX))
+        } else {
+            Started::Unknown
+        }
     }
 
     /// Waits for the exit code (`None` on timeout).

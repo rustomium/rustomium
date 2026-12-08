@@ -124,6 +124,21 @@ use crate::process::OUT_OF_MEMORY;
 /// Environment variable through which a child finds its bootstrap link.
 pub const CHANNEL_ENV: &str = "RUSTOMIUM_IPC_CHANNEL";
 
+/// Environment variable with the handle of the event a child sets once it
+/// runs (Windows, see [`Command::started_signal`] and [`signal_started`]).
+pub const STARTED_ENV: &str = "RUSTOMIUM_IPC_STARTED";
+
+#[cfg(windows)]
+pub use windows::Started;
+
+/// Tells the parent that this child got as far as its `main` (sets the
+/// event of [`Command::started_signal`]; a no-op without one, and outside
+/// Windows).
+pub fn signal_started() {
+    #[cfg(windows)]
+    windows::signal_started();
+}
+
 /// Writes length-prefixed frames to a pipe; shared by cloned senders.
 pub(crate) struct FrameWriter {
     out: Mutex<Box<dyn Write + Send>>,
@@ -744,6 +759,16 @@ impl Command {
         self
     }
 
+    /// Gives the child an event that [`signal_started`] sets, so that the
+    /// parent can tell a child that died before its `main` (such as a
+    /// process the OS could not initialize in its sandbox) from one that
+    /// runs: [`OsChild::wait_started`].
+    #[cfg(windows)]
+    pub fn started_signal(&mut self) -> &mut Command {
+        self.platform.started_event = true;
+        self
+    }
+
     /// Assigns the child to this job object before it runs. The job handle
     /// is kept open as long as the [`OsChild`] lives.
     #[cfg(windows)]
@@ -757,6 +782,15 @@ impl Command {
 #[derive(Debug)]
 pub struct OsChild {
     child: sys::Child,
+}
+
+impl OsChild {
+    /// Waits at most `timeout` until the child calls [`signal_started`]
+    /// or exits (see [`Command::started_signal`]).
+    #[cfg(windows)]
+    pub fn wait_started(&self, timeout: Duration) -> Started {
+        self.child.wait_started(timeout)
+    }
 }
 
 impl ChildControl for OsChild {
