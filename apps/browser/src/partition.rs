@@ -218,7 +218,7 @@ pub(crate) fn end_private_session() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -289,7 +289,7 @@ mod tests {
     /// Cookies set in the private partition never reach the normal one
     /// and the other way round; a new private session starts empty.
     /// The tests share the process-wide private session.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
     #[test]
     fn private_and_normal_partitions_do_not_share_cookies() {

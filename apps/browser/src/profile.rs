@@ -99,10 +99,17 @@ fn with_permissions<R>(
 }
 
 /// The stored decision on permission `name` for `origin` in `partition`.
+/// Private windows inherit the profile's blocks but not its allows (as
+/// Chrome does): their own decision if they made one, else `denied` when
+/// the profile denies it. Nothing they decide is written back.
 pub(crate) fn permission(partition: Partition, origin: &str, name: &str) -> Option<String> {
     if partition.is_private() {
-        return crate::partition::with_private_permissions(|v| {
+        let own = crate::partition::with_private_permissions(|v| {
             v.permission(origin, name).map(str::to_owned)
+        });
+        return own.or_else(|| {
+            with_permissions(|v| v.permission(origin, name).map(str::to_owned), false)
+                .filter(|s| s == "denied")
         });
     }
     with_permissions(|v| v.permission(origin, name).map(str::to_owned), false)
@@ -122,7 +129,15 @@ pub(crate) fn set_permission(partition: Partition, origin: &str, name: &str, sta
 /// Every stored decision of `partition` as (origin, name, state).
 pub(crate) fn permission_entries(partition: Partition) -> Vec<(String, String, String)> {
     if partition.is_private() {
-        return crate::partition::with_private_permissions(|v| v.permission_entries());
+        // Its own decisions, and the profile's blocks it has not decided
+        // on (see `permission`).
+        let mut own = crate::partition::with_private_permissions(|v| v.permission_entries());
+        let inherited: Vec<_> = with_permissions(|v| v.permission_entries(), false)
+            .into_iter()
+            .filter(|(o, n, s)| s == "denied" && !own.iter().any(|(oo, on, _)| oo == o && on == n))
+            .collect();
+        own.extend(inherited);
+        return own;
     }
     with_permissions(|v| v.permission_entries(), false)
 }
@@ -1119,6 +1134,43 @@ mod tests {
             Some(("history", "delete"))
         );
         assert_eq!(host_and_path("https://history/"), None);
+    }
+
+    #[test]
+    fn private_windows_inherit_blocks_only() {
+        let _serial = crate::partition::tests::SERIAL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let blocked = "https://blocked.inherit.test";
+        let allowed = "https://allowed.inherit.test";
+        let get = |p, o| permission(p, o, "notifications");
+        set_permission(Partition::Normal, blocked, "notifications", Some("denied"));
+        set_permission(Partition::Normal, allowed, "notifications", Some("granted"));
+        // The block is inherited, the allow is not.
+        assert_eq!(get(Partition::Private, blocked).as_deref(), Some("denied"));
+        assert_eq!(get(Partition::Private, allowed), None);
+        let entries = permission_entries(Partition::Private);
+        assert!(entries.contains(&(blocked.into(), "notifications".into(), "denied".into())));
+        assert!(!entries.iter().any(|(o, _, _)| o == allowed));
+        // A private decision wins there and is not written back.
+        set_permission(
+            Partition::Private,
+            blocked,
+            "notifications",
+            Some("granted"),
+        );
+        set_permission(Partition::Private, allowed, "notifications", Some("denied"));
+        assert_eq!(get(Partition::Private, blocked).as_deref(), Some("granted"));
+        let own = permission_entries(Partition::Private);
+        assert_eq!(own.iter().filter(|(o, _, _)| o == blocked).count(), 1);
+        assert_eq!(get(Partition::Normal, blocked).as_deref(), Some("denied"));
+        assert_eq!(get(Partition::Normal, allowed).as_deref(), Some("granted"));
+        // A new private session starts from the profile's blocks again.
+        crate::partition::end_private_session();
+        assert_eq!(get(Partition::Private, blocked).as_deref(), Some("denied"));
+        assert_eq!(get(Partition::Private, allowed), None);
+        set_permission(Partition::Normal, blocked, "notifications", None);
+        set_permission(Partition::Normal, allowed, "notifications", None);
     }
 
     #[test]
