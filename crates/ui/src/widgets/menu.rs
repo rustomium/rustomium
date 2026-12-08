@@ -201,6 +201,10 @@ pub struct ContextMenu {
     size: Size,
     /// The entry pressed with the pointer (activates on release over it).
     armed: Option<usize>,
+    /// A middle click activates entries too ([`ContextMenu::set_middle_click`]).
+    middle_click: bool,
+    /// The last activation was a middle click.
+    by_middle: bool,
 }
 
 impl ContextMenu {
@@ -236,7 +240,21 @@ impl ContextMenu {
             at: Point::new(0.0, 0.0),
             size: Size::new(MIN_WIDTH, 10.0),
             armed: None,
+            middle_click: false,
+            by_middle: false,
         }
+    }
+
+    /// Lets a middle click choose an entry (bookmark menus: open in a new
+    /// tab); see [`ContextMenu::activated_by_middle`].
+    pub fn set_middle_click(&mut self, on: bool) {
+        self.middle_click = on;
+    }
+
+    /// Whether the last [`MenuResponse::Activated`] came from a middle
+    /// click.
+    pub fn activated_by_middle(&self) -> bool {
+        self.by_middle
     }
 
     /// Whether it is open.
@@ -412,6 +430,7 @@ impl ContextMenu {
 
     /// Activates entry `index` if it is enabled (closing the menu).
     pub fn activate(&mut self, ui: &mut Ui, index: usize) -> MenuResponse {
+        self.by_middle = false;
         if !self.items.get(index).is_some_and(|i| i.enabled) {
             return MenuResponse::Handled;
         }
@@ -490,11 +509,14 @@ impl ContextMenu {
                 let Some(armed) = self.armed.take() else {
                     return MenuResponse::Ignored;
                 };
-                if *button == PointerButton::Middle {
+                let middle = *button == PointerButton::Middle;
+                if middle && !self.middle_click {
                     return MenuResponse::Handled;
                 }
                 if hit_row(ui, &self.rows, *pos) == Some(armed) {
-                    return self.activate(ui, armed);
+                    let r = self.activate(ui, armed);
+                    self.by_middle = middle;
+                    return r;
                 }
                 MenuResponse::Handled
             }

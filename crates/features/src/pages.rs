@@ -7,7 +7,6 @@
 //! intercepts, carries out and answers with the updated page. Web pages
 //! cannot navigate to internal pages, so they cannot trigger these.
 
-use crate::bookmarks::Bookmark;
 use crate::history::Entry;
 use crate::search::{CUSTOM, Provider};
 
@@ -180,44 +179,6 @@ pub fn history_page(entries: &[Entry], query: &str, message: Option<&str>) -> St
         body.push_str("</ul>");
     }
     page("History", &body)
-}
-
-/// `rustomium://bookmarks`.
-pub fn bookmarks_page(list: &[Bookmark], message: Option<&str>, export: Option<&str>) -> String {
-    let mut body = note(message);
-    if list.is_empty() {
-        body.push_str(
-            "<p class=muted>No bookmarks yet. Use the star in the address bar to add one.</p>",
-        );
-    } else {
-        body.push_str("<ul class=list id=bookmarks>");
-        for b in list {
-            let folder = if b.folder.is_empty() {
-                String::new()
-            } else {
-                format!("{} · ", escape(&b.folder))
-            };
-            body.push_str(&format!(
-                "<li><a class=title href=\"{}\">{}</a> <a class=muted href=\"rustomium://bookmarks/remove?id={}\">remove</a><div class=url>{folder}{}</div></li>",
-                escape(&b.url),
-                escape(&b.title),
-                b.id,
-                escape(&b.url)
-            ));
-        }
-        body.push_str("</ul>");
-    }
-    body.push_str(
-        "<h2>Import and export</h2>\
-         <form action=\"rustomium://bookmarks/import\" method=get>Import a bookmarks HTML file: \
-         <input type=text name=file placeholder=\"C:\\path\\bookmarks.html\"> <button>Import</button></form>\
-         <form action=\"rustomium://bookmarks/export\" method=get>Export to a file: \
-         <input type=text name=file placeholder=\"C:\\path\\bookmarks.html\"> <button>Export</button></form>",
-    );
-    if let Some(html) = export {
-        body.push_str(&format!("<pre>{}</pre>", escape(html)));
-    }
-    page("Bookmarks", &body)
 }
 
 /// The download, cache and password sections of `rustomium://settings`.

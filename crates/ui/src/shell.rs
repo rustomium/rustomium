@@ -21,6 +21,7 @@ use crate::widget::{
 use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 
 mod access;
+mod bookmarks;
 mod drag;
 mod edit_menu;
 mod omnibox;
@@ -29,6 +30,9 @@ mod pdf_bar;
 mod prompt;
 
 pub use access::ShellAccessTree;
+pub use bookmarks::{
+    BOOKMARKS_BAR_HEIGHT, BookmarkCommand, BookmarkEditorView, BookmarkFolder, BookmarkItem,
+};
 pub use drag::DetachedTab;
 pub use edit_menu::FieldMenuAction;
 pub use omnibox::{
@@ -190,6 +194,9 @@ pub enum ShellCommand {
     /// The omnibox star (or Ctrl+D): bookmark the active page or remove
     /// its bookmark (FEA-002).
     ToggleBookmark,
+    /// Bookmarks bar, star dialog and bookmark menus
+    /// (`shell/bookmarks.rs`).
+    Bookmark(BookmarkCommand),
     /// An action in the downloads bubble (FEA-004).
     Download(DownloadCommand),
     /// The answer to the "Save password?" bubble (FEA-007).
@@ -554,6 +561,8 @@ pub struct BrowserShell {
     field_menu: edit_menu::FieldMenu,
     /// The omnibox dropdown and inline completion.
     autocomplete: omnibox::Autocomplete,
+    /// The bookmarks bar and the star's dialog.
+    bookmarks: bookmarks::BookmarksUi,
 }
 
 /// Widgets and state of the find bar (UI-046).
@@ -672,6 +681,9 @@ impl BrowserShell {
         let profile = ui.add(toolbar, Button::new(Icon::Profile).icon_size(22.0), button);
         let menu = ui.add(toolbar, Button::new(Icon::Menu), button);
 
+        // The bookmarks bar (hidden until the application shows it).
+        let bookmarks_bar = bookmarks::BookmarksUi::add_bar(&mut ui, root);
+
         // Divider and content.
         let divider = ui.add(
             root,
@@ -730,6 +742,7 @@ impl BrowserShell {
         let drag = drag::DragState::new(&mut ui, strip);
         let overlays = overlays::Overlays::new(&mut ui, toolbar, content, m.button_size);
         let autocomplete = omnibox::Autocomplete::new(&mut ui, content);
+        let bookmarks = bookmarks::BookmarksUi::new(&mut ui, bookmarks_bar, content);
         let field_menu =
             edit_menu::FieldMenu::new(crate::widgets::ContextMenu::new(&mut ui, content, "Edit"));
 
@@ -782,6 +795,7 @@ impl BrowserShell {
             overlays,
             field_menu,
             autocomplete,
+            bookmarks,
         };
         shell.rebuild_tabs();
         shell.sync_omnibox();
@@ -836,6 +850,7 @@ impl BrowserShell {
                 s.visible = false;
             }
         }
+        self.set_bookmarks_bar(false, 0, Vec::new());
         self.ui.invalidate();
     }
 
@@ -955,6 +970,7 @@ impl BrowserShell {
     pub fn paint(&mut self) -> DisplayList {
         self.apply_drag_offsets();
         self.position_overlays();
+        self.position_bookmarks();
         self.position_dropdown();
         self.field_menu.menu.position(&mut self.ui);
         self.ui.paint()
@@ -1023,6 +1039,10 @@ impl BrowserShell {
             self.ui.request_redraw();
             return;
         }
+        if self.bookmark_input(event) {
+            self.ui.request_redraw();
+            return;
+        }
         let dropdown = match event {
             InputEvent::Key(key) => self.omnibox_key(key),
             _ => self.omnibox_pointer(event),
@@ -1065,6 +1085,10 @@ impl BrowserShell {
                 WindowRegion::Client => {}
             },
             InputEvent::Key(key) if self.focus_key(key) => {
+                self.ui.request_redraw();
+                return;
+            }
+            InputEvent::Key(key) if self.bookmark_key(key) => {
                 self.ui.request_redraw();
                 return;
             }
@@ -1128,6 +1152,7 @@ impl BrowserShell {
             _ => {}
         }
         self.overlay_pointer_down(event);
+        self.bookmark_pointer_down(event);
         if self.content_pointer(event) {
             return;
         }
@@ -1704,6 +1729,11 @@ impl BrowserShell {
                 self.commands.push(ShellCommand::HardReload);
                 return true;
             }
+            if key.is_char('b') && mods.shift {
+                self.commands
+                    .push(ShellCommand::Bookmark(BookmarkCommand::ToggleBar));
+                return true;
+            }
         }
         if mods.command() {
             if key.is_char('t') && !mods.shift {
@@ -1796,6 +1826,9 @@ impl BrowserShell {
             match action.kind {
                 ActionKind::Click if self.field_menu_click(source) => {}
                 ActionKind::Click if self.overlay_click(source) => {}
+                ActionKind::Click if self.bookmark_click(source) => {}
+                ActionKind::MiddleClick if self.bookmark_middle_click(source) => {}
+                ActionKind::Submit(_) if self.bookmark_submit(source) => {}
                 ActionKind::Click if self.pdf_click(source) => {}
                 ActionKind::Submit(ref text) if self.pdf_submit(source, text) => {}
                 ActionKind::Submit(_) if self.prompt_submit(source) => {}
@@ -1827,12 +1860,16 @@ impl BrowserShell {
                     } else if source == self.menu {
                         self.commands.push(ShellCommand::OpenMenu);
                     } else if source == self.omnibox {
-                        // The star (not a click into the text).
+                        // The star (not a click into the text): opens its
+                        // dialog, or closes it.
                         let star = self
                             .ui
                             .widget_mut::<TextField>(self.omnibox)
                             .is_some_and(|f| f.take_trailing_click());
-                        if star {
+                        if !star {
+                        } else if self.bookmark_editor_open() {
+                            self.close_bookmark_editor(true);
+                        } else {
                             self.commands.push(ShellCommand::ToggleBookmark);
                         }
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {

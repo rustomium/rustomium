@@ -390,3 +390,47 @@ fn shell_private_window() {
     shell.set_private();
     check("shell-private", &render_shell(&mut shell, &options));
 }
+
+fn bookmark(id: i64, title: &str, folder: bool) -> rustomium_ui::BookmarkItem {
+    rustomium_ui::BookmarkItem {
+        id,
+        title: title.into(),
+        url: (!folder).then(|| format!("https://{}.example/", id)),
+        children: Vec::new(),
+    }
+}
+
+#[test]
+fn shell_bookmarks_bar_and_dialog() {
+    use rustomium_ui::{BookmarkEditorView, BookmarkFolder};
+    // The bar with a folder and more bookmarks than fit (» at the end),
+    // and the star's dialog under the (active) star.
+    let mut shell = plain_shell(900.0, 340.0);
+    let mut items = vec![
+        bookmark(1, "Rust language", false),
+        bookmark(2, "Work", true),
+        bookmark(3, "News & weather", false),
+    ];
+    for i in 0..8 {
+        items.push(bookmark(10 + i, &format!("Bookmark {i}"), false));
+    }
+    shell.set_bookmarks_bar(true, 2, items);
+    shell.set_bookmarked(true);
+    shell.show_bookmark_editor(Some(BookmarkEditorView {
+        id: 1,
+        title: "Rust language".into(),
+        folder: 2,
+        folders: vec![BookmarkFolder {
+            id: 2,
+            title: "Bookmarks bar".into(),
+            depth: 0,
+        }],
+        added: true,
+    }));
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 340,
+        ..ScreenshotOptions::default()
+    };
+    check("shell-bookmarks", &render_shell(&mut shell, &options));
+}

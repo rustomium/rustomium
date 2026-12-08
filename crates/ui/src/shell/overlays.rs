@@ -1234,6 +1234,8 @@ impl BrowserShell {
             self.overlays.prompt.bubble(),
             self.field_menu.menu.surface(),
             self.autocomplete.bubble(),
+            self.bookmarks.editor_bubble(),
+            self.bookmarks.menu_surface(),
         ];
         if let Some(open) = self.overlays.open {
             bubbles.push(self.overlays.bubble_of(open));
@@ -1273,6 +1275,7 @@ impl BrowserShell {
             self.overlays.autofill_bubble,
             self.overlays.menu_bubble,
             self.overlays.prompt.bubble(),
+            self.bookmarks.editor_bubble(),
         ]
     }
 

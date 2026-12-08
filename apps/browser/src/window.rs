@@ -33,6 +33,7 @@ use crate::tab::{NavAction, Tab, TabUpdate};
 
 mod accessibility;
 mod automation;
+mod bookmarks;
 mod devtools;
 mod features;
 mod manager;
@@ -107,6 +108,9 @@ struct WindowState {
     /// The profile partition of the window's tabs (private windows use the
     /// in-memory one, see `crate::partition`).
     partition: Partition,
+    /// The bookmarks version the bar and star show
+    /// (`crate::profile::bookmarks_version`; 0: not yet).
+    bookmarks_shown: u64,
 }
 
 struct App {
@@ -345,6 +349,7 @@ impl App {
             devtools_for: init.devtools_for,
             access,
             partition: init.partition,
+            bookmarks_shown: 0,
         })
     }
 
@@ -599,6 +604,7 @@ impl App {
         self.poll_page_requests();
         self.save_session();
         self.refresh_downloads(false);
+        self.refresh_bookmarks();
     }
 
     /// Drains the current window's tabs' renderer messages into its shell.
@@ -1025,12 +1031,12 @@ impl App {
                     && !t.url.is_empty()
                     && !t.url.starts_with("rustomium:")
                 {
-                    let on = crate::profile::toggle_bookmark(&t.url, &t.title);
-                    state.shell.set_bookmarked(on);
+                    bookmarks::star(&mut state.shell, &t.url, &t.title);
                 }
             }
             // Handled by `feature_command` above.
             ShellCommand::Download(_)
+            | ShellCommand::Bookmark(_)
             | ShellCommand::Pdf { .. }
             | ShellCommand::PasswordPrompt(_)
             | ShellCommand::AutofillPick { .. }
@@ -1507,6 +1513,7 @@ impl ApplicationHandler<WakeUp> for App {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         self.update_visibility();
+        self.refresh_bookmarks();
         // The task manager samples while it is open (window/tasks.rs).
         if let Some(at) = self.tick_task_manager(event_loop) {
             wake = Some(wake.map_or(at, |w| w.min(at)));
@@ -1547,7 +1554,11 @@ impl ApplicationHandler<WakeUp> for App {
         for state in &mut self.windows {
             state.shell.set_time(now);
             // Omnibox suggestions, once the user paused typing.
-            crate::omnibox::answer(&mut state.shell, &self.options.search_template);
+            crate::omnibox::answer(
+                &mut state.shell,
+                &self.options.search_template,
+                state.partition,
+            );
             if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }

@@ -40,6 +40,10 @@ pub struct Values {
     /// Compile hot page JavaScript to machine code with the baseline JIT
     /// (`None`: yes). `--jit` / `--no-jit` override it for one run.
     pub javascript_jit: Option<bool>,
+    /// Show the bookmarks bar under the toolbar (Ctrl+Shift+B).
+    pub show_bookmarks_bar: bool,
+    /// The folder the star button last saved to (its id).
+    pub bookmark_folder: Option<i64>,
     /// Site permissions: origin → permission name (`notifications`,
     /// `popups`, `autoplay`) → `granted` or `denied`. Undecided permissions
     /// are absent (a request prompts; `autoplay` follows the default

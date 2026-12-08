@@ -108,6 +108,7 @@ impl App {
                 }
             }
             ShellCommand::Menu(cmd) => self.menu_command(event_loop, *cmd),
+            ShellCommand::Bookmark(cmd) => self.bookmark_command(cmd),
             ShellCommand::PagePrompt(answer) => self.prompt_answered(answer),
             ShellCommand::PopupsBlockedClicked => self.popups_clicked(),
             ShellCommand::HardReload => {

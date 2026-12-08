@@ -42,6 +42,8 @@ pub enum SuggestionKind {
     Url,
     /// A page from the history (Shift+Delete removes it).
     History,
+    /// A bookmark.
+    Bookmark,
 }
 
 /// A row of the omnibox dropdown.
@@ -231,6 +233,7 @@ impl Widget for SuggestionRow {
             SuggestionKind::Search => Icon::Search,
             SuggestionKind::Url => Icon::Globe,
             SuggestionKind::History => Icon::History,
+            SuggestionKind::Bookmark => Icon::Star,
         };
         let c = Point::new(r.x0 + 22.0, r.center().y);
         draw_icon(
@@ -258,12 +261,12 @@ impl Widget for SuggestionRow {
                 x += dash.width;
             }
             // The URL in the accent colour, search hints in grey.
-            let color = if s.kind == SuggestionKind::History {
+            let color = if matches!(s.kind, SuggestionKind::History | SuggestionKind::Bookmark) {
                 p.accent
             } else {
                 p.text_secondary
             };
-            let query = if s.kind == SuggestionKind::History {
+            let query = if matches!(s.kind, SuggestionKind::History | SuggestionKind::Bookmark) {
                 self.query.as_str()
             } else {
                 ""
@@ -290,6 +293,8 @@ impl Widget for SuggestionRow {
         sem.selected = Some(self.selected);
         if s.kind == SuggestionKind::History {
             sem.description = Some("History, Shift+Delete removes it".into());
+        } else if s.kind == SuggestionKind::Bookmark {
+            sem.description = Some("Bookmark".into());
         }
         Some(sem)
     }

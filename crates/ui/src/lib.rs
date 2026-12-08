@@ -35,7 +35,8 @@ pub use clipboard::{Clipboard, MemoryClipboard};
 pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{
-    AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
+    AutofillItem, BOOKMARKS_BAR_HEIGHT, BookmarkCommand, BookmarkEditorView, BookmarkFolder,
+    BookmarkItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
     Favicon, FieldMenuAction, MAX_SUGGESTIONS, MenuCommand, OMNIBOX_DEBOUNCE, OmniboxQuery,
     OmniboxSuggestion, PagePromptView, PasswordPromptCommand, PasswordPromptView, PdfAction,
     PdfState, PromptAnswer, PromptButton, PromptField, ResizeEdge, ScreenshotOptions,

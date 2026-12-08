@@ -417,16 +417,24 @@ pub(crate) fn record_visit(url: &str, title: &str) {
     }
 }
 
-/// The omnibox's history matches for `input` (none in private sessions).
+/// The omnibox's history matches for `input` in a window of `partition`
+/// (none in private sessions and private windows: they must not show
+/// what was visited in normal windows).
 pub(crate) fn omnibox_matches(
     input: &str,
     limit: usize,
+    partition: Partition,
 ) -> rustomium_features::history::OmniboxMatches {
     data()
-        .and_then(|d| {
-            lock(&d.history)
-                .omnibox_matches(input, d.profile.is_private(), now(), limit)
-                .ok()
+        .map(|d| {
+            crate::omnibox::history_matches(
+                &lock(&d.history),
+                input,
+                limit,
+                d.profile.is_private(),
+                partition,
+                now(),
+            )
         })
         .unwrap_or_default()
 }
@@ -445,19 +453,76 @@ pub(crate) fn set_title(url: &str, title: &str) {
     }
 }
 
-/// Whether `url` is bookmarked (the omnibox star).
-pub(crate) fn is_bookmarked(url: &str) -> bool {
-    data().is_some_and(|d| lock(&d.bookmarks).contains(url))
+/// Bumped whenever the bookmarks change (windows refresh their bar and
+/// star).
+static BOOKMARKS_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Changes whenever the bookmarks do.
+pub(crate) fn bookmarks_version() -> u64 {
+    BOOKMARKS_VERSION.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Toggles the bookmark of `url`; returns whether it is bookmarked now.
-pub(crate) fn toggle_bookmark(url: &str, title: &str) -> bool {
-    match data() {
-        Some(d) => lock(&d.bookmarks)
-            .toggle(url, title, now())
-            .unwrap_or(false),
-        None => false,
+fn bookmarks_changed() {
+    BOOKMARKS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Runs `f` with the bookmarks. Private windows use the same (normal)
+/// bookmarks, as in other browsers: a bookmark added there is kept.
+pub(crate) fn with_bookmarks<R>(f: impl FnOnce(&Bookmarks) -> R) -> Option<R> {
+    data().map(|d| f(&lock(&d.bookmarks)))
+}
+
+/// Runs `f`, which changes the bookmarks, and tells the windows.
+pub(crate) fn change_bookmarks<R>(f: impl FnOnce(&Bookmarks) -> R) -> Option<R> {
+    let r = with_bookmarks(f);
+    bookmarks_changed();
+    r
+}
+
+/// Whether `url` is bookmarked (the omnibox star).
+pub(crate) fn is_bookmarked(url: &str) -> bool {
+    with_bookmarks(|b| b.contains(url)).unwrap_or(false)
+}
+
+/// The folder the star saves to (the last one chosen).
+pub(crate) fn bookmark_folder() -> i64 {
+    data()
+        .and_then(|d| lock(&d.prefs).values.bookmark_folder)
+        .unwrap_or(rustomium_features::bookmarks::BAR)
+}
+
+/// Remembers the folder chosen in the star's dialog.
+pub(crate) fn set_bookmark_folder(folder: i64) {
+    if let Some(d) = data() {
+        let mut prefs = lock(&d.prefs);
+        if prefs.values.bookmark_folder != Some(folder) {
+            prefs.values.bookmark_folder = Some(folder);
+            let _ = prefs.save();
+        }
     }
+}
+
+/// Whether the bookmarks bar is shown.
+pub(crate) fn show_bookmarks_bar() -> bool {
+    data().is_some_and(|d| lock(&d.prefs).values.show_bookmarks_bar)
+}
+
+/// Shows or hides the bookmarks bar (in every window, saved).
+pub(crate) fn set_show_bookmarks_bar(on: bool) {
+    if let Some(d) = data() {
+        let mut prefs = lock(&d.prefs);
+        prefs.values.show_bookmarks_bar = on;
+        let _ = prefs.save();
+    }
+    bookmarks_changed();
+}
+
+/// The address bar's bookmark matches for `input`.
+pub(crate) fn bookmark_matches(
+    input: &str,
+    limit: usize,
+) -> Vec<rustomium_features::bookmarks::Node> {
+    with_bookmarks(|b| b.suggest(input, limit).unwrap_or_default()).unwrap_or_default()
 }
 
 /// Whether the first-run search engine choice should be shown.
@@ -614,50 +679,12 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
             let entries = lock(&d.history).search(&q, 500).unwrap_or_default();
             Internal::Html(pages::history_page(&entries, &q, msg))
         }
-        ("bookmarks", "remove") => {
-            if let Some(id) = pages::query_param(url, "id").and_then(|i| i.parse().ok()) {
-                let _ = lock(&d.bookmarks).remove(id);
-            }
-            Internal::Redirect("rustomium://bookmarks/".into())
-        }
-        ("bookmarks", "import") => {
-            let file = pages::query_param(url, "file").unwrap_or_default();
-            let text = match std::fs::read(file.trim()) {
-                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-                Err(e) => {
-                    return Some(Internal::Redirect(format!(
-                        "rustomium://bookmarks/?message={}",
-                        pages::encode_component(&format!("Cannot read the file: {e}"))
-                    )));
-                }
-            };
-            let n = lock(&d.bookmarks)
-                .import_netscape(&text, now())
-                .unwrap_or(0);
-            Internal::Redirect(format!(
-                "rustomium://bookmarks/?message={}",
-                pages::encode_component(&format!("Imported {n} bookmarks"))
-            ))
-        }
-        ("bookmarks", "export") => {
-            let html = lock(&d.bookmarks).export_netscape().unwrap_or_default();
-            let file = pages::query_param(url, "file").unwrap_or_default();
-            let message = if file.trim().is_empty() {
-                "Choose a file name".to_owned()
-            } else {
-                match std::fs::write(file.trim(), html) {
-                    Ok(()) => format!("Exported to {}", file.trim()),
-                    Err(e) => format!("Cannot write the file: {e}"),
-                }
-            };
-            Internal::Redirect(format!(
-                "rustomium://bookmarks/?message={}",
-                pages::encode_component(&message)
-            ))
-        }
         ("bookmarks", _) => {
-            let list = lock(&d.bookmarks).list().unwrap_or_default();
-            Internal::Html(pages::bookmarks_page(&list, msg, None))
+            let page = crate::bookmarks::manager(&lock(&d.bookmarks), path, url, msg);
+            if !path.is_empty() {
+                bookmarks_changed();
+            }
+            page
         }
         ("settings", "search") => {
             let engine = pages::query_param(url, "engine").unwrap_or_default();

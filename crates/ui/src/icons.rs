@@ -65,6 +65,10 @@ pub enum Icon {
     Minus,
     /// Arrows out to two bars (fit to width).
     FitWidth,
+    /// A folder (bookmark folders).
+    Folder,
+    /// » Two chevrons (more bookmarks than fit in the bar).
+    MoreChevrons,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -401,6 +405,27 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
         }
         Icon::Minus => {
             line(&mut path, rect, &[(4.5, 10.0), (15.5, 10.0)]);
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::Folder => {
+            line(
+                &mut path,
+                rect,
+                &[
+                    (3.0, 5.5),
+                    (8.0, 5.5),
+                    (9.6, 7.2),
+                    (17.0, 7.2),
+                    (17.0, 15.0),
+                    (3.0, 15.0),
+                    (3.0, 5.5),
+                ],
+            );
+            list.stroke(Shape::Path(path), color, StrokeStyle::round(1.5 * s));
+        }
+        Icon::MoreChevrons => {
+            line(&mut path, rect, &[(5.0, 6.0), (9.0, 10.0), (5.0, 14.0)]);
+            line(&mut path, rect, &[(11.0, 6.0), (15.0, 10.0), (11.0, 14.0)]);
             list.stroke(Shape::Path(path), color, stroke);
         }
         Icon::FitWidth => {
