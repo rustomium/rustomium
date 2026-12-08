@@ -106,7 +106,7 @@ impl WindowState {
 /// Where a window's frames go.
 enum Presenter {
     /// The browser's own window renderer.
-    Local(WindowSurface),
+    Local(Box<WindowSurface>),
     /// The GPU process (docs/design-gpu-process.md).
     Remote(Box<crate::gpu::RemoteSurface>),
 }
@@ -441,7 +441,7 @@ impl App {
         for reason in surface.fallback_reasons() {
             eprintln!("rustomium: not using {reason}");
         }
-        Ok(Presenter::Local(surface))
+        Ok(Presenter::Local(Box::new(surface)))
     }
 
     /// Handles what the GPU process reported: windows to attach, frames
@@ -484,11 +484,11 @@ impl App {
                         redraw.push(i);
                     }
                 }
-                GpuEvent::Presented { id, seq } => {
+                GpuEvent::Presented { id, seq, damage } => {
                     if let Some(i) = remote(&mut self.windows, id)
                         && let Presenter::Remote(r) = &mut self.windows[i].surface
                     {
-                        r.on_presented(seq);
+                        r.on_presented(seq, damage);
                         if r.presented() == 1 {
                             if self.windows.len() == 1 {
                                 eprintln!(
@@ -548,7 +548,7 @@ impl App {
                     .gpu
                     .create_surface(window.clone(), size.width, size.height)
                 {
-                    Ok(s) => self.windows[i].surface = Presenter::Local(s),
+                    Ok(s) => self.windows[i].surface = Presenter::Local(Box::new(s)),
                     Err(e) => eprintln!("rustomium: cannot render the window: {e}"),
                 }
                 window.set_visible(true);

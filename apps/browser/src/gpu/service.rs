@@ -456,6 +456,7 @@ fn present(
         gpu_frames: renderer.gpu_frames(),
         backend: renderer.gpu_backend().map(backend_name),
         description: target.description(),
+        damage: target.damage_stats(),
     });
     Ok(())
 }

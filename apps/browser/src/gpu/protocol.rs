@@ -280,6 +280,8 @@ pub(crate) enum FromGpu {
         backend: Option<String>,
         /// The presentation path (`GPU: <adapter> (...)`, `CPU (...)`).
         description: String,
+        /// What the surface's frames changed and drew so far.
+        damage: rustomium_gfx::DamageStats,
     },
 }
 
@@ -389,6 +391,7 @@ mod tests {
             gpu_frames: 1,
             backend: backend.map(str::to_owned),
             description: "GPU".into(),
+            damage: Default::default(),
         };
         assert!(presented(Some("dx12")).valid(known));
         assert!(!presented(Some(&"x".repeat(100))).valid(known));

@@ -369,7 +369,7 @@ impl App {
                 "{{\"frames\":{},\"scale\":{scale},\"inner_size\":[{},{}],\
                  \"inner_position\":{inner_pos},\"outer_position\":{outer_pos},\
                  \"focused\":{},\"occluded\":{},\"active\":{active},\"content\":{content},\
-                 \"fullscreen\":{},\"popups_blocked\":{},\"private\":{},\"tabs\":[{}],                 \"gpu_presented\":{}}}",
+                 \"fullscreen\":{},\"popups_blocked\":{},\"private\":{},\"tabs\":[{}],                 \"gpu_presented\":{},\"damage\":{}}}",
                 state.frames,
                 inner.width,
                 inner.height,
@@ -383,6 +383,10 @@ impl App {
                     super::Presenter::Remote(r) => r.presented().to_string(),
                     super::Presenter::Local(_) => "null".to_owned(),
                 },
+                damage_json(match &state.surface {
+                    super::Presenter::Remote(r) => r.damage(),
+                    super::Presenter::Local(s) => s.damage_stats(),
+                }),
             ));
         }
         let audio = crate::media::audio_if_started().map_or("null".to_owned(), |a| {
@@ -422,6 +426,15 @@ impl App {
 
 fn pt(x: f32, y: f32) -> rustomium_gfx::Point {
     rustomium_gfx::Point::new(x, y)
+}
+
+/// A window's damage counters: frames drawn whole, in part, or not at
+/// all (unchanged), and pixels drawn by the last and all frames.
+fn damage_json(d: rustomium_gfx::DamageStats) -> String {
+    format!(
+        "{{\"frames\":{},\"full\":{},\"partial\":{},\"unchanged\":{},\"last_px\":{},\"total_px\":{}}}",
+        d.frames, d.full, d.partial, d.unchanged, d.last_px, d.total_px
+    )
 }
 
 fn rect_json(r: rustomium_gfx::Rect) -> String {

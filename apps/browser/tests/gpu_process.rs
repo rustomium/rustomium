@@ -369,3 +369,58 @@ fn settings_switch_the_gpu_process_for_the_next_start() {
     assert!(gpu_pid(&state).is_some(), "{state}");
     b.quit();
 }
+
+/// Writes `html` to a file in `data` and returns its URL.
+fn page_url(data: &Path, html: &str) -> String {
+    let page = data.join("page.html");
+    std::fs::write(&page, html).unwrap();
+    format!("file:///{}", page.display().to_string().replace('\\', "/"))
+}
+
+/// A small box sliding back and forth on a large page.
+const SMALL_ANIMATION: &str = "<!doctype html><title>small</title><style>
+@keyframes s { from { transform: translateX(0); opacity: .3 } to { transform: translateX(40px); opacity: 1 } }
+.a { width: 20px; height: 20px; background: red; animation: s 1s infinite alternate linear }
+</style><h1>Small damage</h1><p>Some text that does not move.</p><div class=a></div>
+<div style=\"height: 3000px; background: linear-gradient(#eee, #39f)\"></div>";
+
+/// A small infinite animation re-rasterizes only around itself: most
+/// frames are partial and each draws a small part of the window, with the
+/// GPU process and without it.
+#[test]
+#[ignore = "opens a window"]
+fn small_animations_draw_small_damage() {
+    let _gpu = support::gpu_lock();
+    for flag in ["--gpu-process", "--in-process-gpu"] {
+        let data = scratch(&format!("damage{flag}"));
+        let url = page_url(&data, SMALL_ANIMATION);
+        let mut b = Browser::launch_with(&data, &[], Some(flag), &url);
+        b.wait_for("the page", |s| {
+            s["windows"][0]["tabs"][0]["title"] == "small"
+                && s["windows"][0]["tabs"][0]["loading"] == false
+        });
+        let damage = |s: &Value, k: &str| s["windows"][0]["damage"][k].as_u64().unwrap();
+        // (The first frames are drawn whole.)
+        let before = b.wait_for("the animation", |s| damage(s, "partial") >= 5);
+        let after = b.wait_for("partial frames", |s| {
+            damage(s, "partial") >= damage(&before, "partial") + 30
+        });
+        let inner = &after["windows"][0]["inner_size"];
+        let area = inner[0].as_u64().unwrap() * inner[1].as_u64().unwrap();
+        let partial = damage(&after, "partial") - damage(&before, "partial");
+        let full = damage(&after, "full") - damage(&before, "full");
+        let px = damage(&after, "total_px") - damage(&before, "total_px");
+        let frames = partial + full;
+        assert!(
+            full * 10 <= partial,
+            "{flag}: mostly partial: {before} {after}"
+        );
+        assert!(
+            px / frames <= area / 20,
+            "{flag}: {} px a frame of {area}: {after}",
+            px / frames
+        );
+        assert!(damage(&after, "last_px") <= area / 20, "{flag}: {after}");
+        b.quit();
+    }
+}

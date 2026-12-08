@@ -188,8 +188,13 @@ impl Child {
 pub(crate) enum GpuEvent {
     /// The GPU process made a window for surface `id`.
     Window { id: u64, window: u64 },
-    /// Frame `seq` of surface `id` was presented.
-    Presented { id: u64, seq: u64 },
+    /// Frame `seq` of surface `id` was presented; what the surface's
+    /// frames changed and drew so far.
+    Presented {
+        id: u64,
+        seq: u64,
+        damage: rustomium_gfx::DamageStats,
+    },
     /// Surface `id` failed (its window gets a new surface).
     Failed { id: u64 },
     /// The display starts a new frame (see [`FromGpu::BeginFrame`]).
@@ -479,6 +484,7 @@ impl GpuHost {
             last_sent: None,
             cell: self.sender_cell.clone(),
             presented: 0,
+            damage: Default::default(),
         };
         self.open(&mut s);
         s
@@ -553,6 +559,7 @@ impl GpuHost {
                     gpu_frames,
                     backend,
                     description,
+                    damage,
                 } => {
                     child.gpu_frames = gpu_frames;
                     child.device(&mut self.guard, backend, description);
@@ -561,7 +568,7 @@ impl GpuHost {
                     {
                         g.confirm();
                     }
-                    out.push(GpuEvent::Presented { id, seq });
+                    out.push(GpuEvent::Presented { id, seq, damage });
                 }
             }
         }
@@ -816,6 +823,8 @@ pub(crate) struct RemoteSurface {
     cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
     /// Frames presented.
     presented: u64,
+    /// See [`RemoteSurface::damage`].
+    damage: rustomium_gfx::DamageStats,
 }
 
 impl std::fmt::Debug for RemoteSurface {
@@ -862,6 +871,12 @@ impl RemoteSurface {
     /// Frames presented so far.
     pub(crate) fn presented(&self) -> u64 {
         self.presented
+    }
+
+    /// What the frames changed and drew in the GPU process (as of the
+    /// last frame presented).
+    pub(crate) fn damage(&self) -> rustomium_gfx::DamageStats {
+        self.damage
     }
 
     /// Whether a frame can be sent now: attached, the last one presented,
@@ -921,7 +936,8 @@ impl RemoteSurface {
     }
 
     /// Frame `seq` was presented.
-    pub(crate) fn on_presented(&mut self, seq: u64) {
+    pub(crate) fn on_presented(&mut self, seq: u64, damage: rustomium_gfx::DamageStats) {
+        self.damage = damage;
         if self.in_flight.is_some_and(|(s, _)| s == seq) {
             self.in_flight = None;
             self.presented += 1;
@@ -1026,6 +1042,7 @@ mod tests {
             last_sent: None,
             cell: Arc::default(),
             presented: 0,
+            damage: Default::default(),
         };
         assert!(!s.ready(), "not attached yet");
         s.attached = true;
@@ -1036,11 +1053,11 @@ mod tests {
         assert!(!s.ready());
         s.set_dirty();
         assert!(!s.wants_frame(), "one frame in flight");
-        s.on_presented(2);
+        s.on_presented(2, Default::default());
         assert!(!s.ready(), "another frame's ack");
         assert!(!s.hung(sent + Duration::from_secs(1)));
         assert!(s.hung(sent + HANG_TIMEOUT + Duration::from_secs(1)));
-        s.on_presented(1);
+        s.on_presented(1, Default::default());
         assert!(s.wants_frame());
         assert_eq!(s.presented(), 1);
         // Paced by the display clock: one frame per display frame.
