@@ -15,9 +15,23 @@ libraries have their own changelogs and versions.
   cookie jar. Private windows record no history and no session-restore
   entries and neither save nor fill passwords; their downloads are saved
   to disk but listed only in private windows. Everything goes when the
-  last private window closes. Private windows have a dark violet frame and
-  a "Private" label, and tabs cannot be dragged between private and normal
-  windows.
+  last private window closes. Sites blocked in normal windows (for example
+  notifications) stay blocked there; sites allowed in normal windows are
+  asked again, and nothing decided in a private window is kept. Private
+  windows have a dark violet frame and a "Private" label, and tabs cannot
+  be dragged between private and normal windows.
+- **Bookmarks with folders.** The star in the address bar (or Ctrl+D)
+  bookmarks the page and opens a dialog to rename it, pick its folder or
+  remove it. The **bookmarks bar** (Ctrl+Shift+B) shows the bookmarks bar
+  folder under the toolbar: folders open menus, a middle click opens a
+  bookmark in a new tab, bookmarks that do not fit are in the » menu, and
+  dragging a bookmark onto another moves it. The bookmark manager
+  (`rustomium://bookmarks`) has the folder tree, search, rename, move, new
+  folders, and delete with undo. **Import** from Chrome, Edge, Brave or
+  Chromium (their `Bookmarks` file), Firefox (`places.sqlite`, read from a
+  copy so Firefox may keep running) or any bookmarks HTML file; **export**
+  to bookmarks HTML. The address bar suggests bookmarks. Bookmarks from
+  earlier versions are moved to the bookmarks bar.
 
 ### Security
 
@@ -31,6 +45,10 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **The star bookmarked and unbookmarked the page in one click**, and a
+  click into the address text toggled the bookmark too.
+- **Private windows suggested pages from the normal history** in the
+  address bar. They now suggest bookmarks only.
 - **Crash at start on some Intel GPUs** (access violation in `igvk64.dll`):
   on Windows the GPU now uses D3D12 only, as other browsers use Direct3D
   there; the Vulkan driver is no longer loaded unless `WGPU_BACKEND=vulkan`
