@@ -1549,10 +1549,8 @@ fn ports<'a>(
                 let d = cx.enter_scroller(g);
                 transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
             }
-            DisplayItem::List(sub) => {
-                if nesting < MAX_LIST_NESTING && visible.area() > 0.0 {
-                    ports(sub, transform, visible, cx, nesting + 1, out);
-                }
+            DisplayItem::List(sub) if nesting < MAX_LIST_NESTING && visible.area() > 0.0 => {
+                ports(sub, transform, visible, cx, nesting + 1, out);
             }
             _ => {}
         }
