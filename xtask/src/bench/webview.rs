@@ -100,8 +100,11 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
         }
     }
     // (With `RUSTOMIUM_VERIFY_STYLE`, the renderer prints its totals when
-    // it exits: wait for it.)
-    if std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some() {
+    // it exits, with `RUSTOMIUM_MEM_STATS` its memory breakdown: wait for
+    // it.)
+    if std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some()
+        || std::env::var_os("RUSTOMIUM_MEM_STATS").is_some()
+    {
         view.close(Duration::from_secs(60));
     }
     println!("{out}");
