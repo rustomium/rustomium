@@ -1004,3 +1004,59 @@ fn keys_scroll_the_last_clicked_scroller_then_the_page() {
         Some((3, vec![(1, Vec2::ZERO)]))
     );
 }
+
+#[test]
+fn page_is_drawn_at_whole_device_pixels() {
+    // At 1.5x the content area's top (in logical px) falls between device
+    // pixels; the page, which snaps its boxes to the device grid, is
+    // placed on it, so a box's edges stay crisp (a sticky header and the
+    // overflow clip above it share an edge, with no seam between them).
+    use rustomium_gfx::{Color, DisplayList, Rect};
+    use rustomium_ui::{PageView, ScreenshotOptions, TabInfo, render_shell};
+    use std::sync::Arc;
+
+    let mut s = shell(true);
+    s.set_tabs(vec![TabInfo::with_url("Page", "https://example.com/")], 0);
+    let id = s.tabs()[0].id;
+    let mut list = DisplayList::new();
+    list.fill_rect(Rect::new(0.0, 10.0, 200.0, 20.0), Color::rgb(255, 0, 0));
+    s.set_page(
+        id,
+        Some(PageView {
+            list: Arc::new(list),
+            document_size: Size::new(1280.0, 800.0),
+            background: Color::WHITE,
+            scroll_regions: Vec::new(),
+            scrollers: Vec::new(),
+            scroll_seq: 0,
+        }),
+    );
+    let scale = 1.5;
+    let options = ScreenshotOptions {
+        width: 1280,
+        height: 800,
+        scale,
+        ..ScreenshotOptions::default()
+    };
+    let image = render_shell(&mut s, &options);
+    let top = s.content_rect().y0;
+    assert_ne!(
+        (top * scale).fract(),
+        0.0,
+        "content top {top} is on the grid"
+    );
+    // The red box's column: only red and white, no blended edge rows.
+    let x = ((s.content_rect().x0 + 100.0) * scale) as u32;
+    let y0 = (top * scale) as u32;
+    let mut red = 0;
+    // (From the row below the content area's edge.)
+    for y in y0 + 1..y0 + 60 {
+        let p = image.pixel(x, y);
+        match p {
+            [255, 0, 0, 255] => red += 1,
+            [255, 255, 255, 255] => {}
+            _ => panic!("blended pixel {p:?} at device row {y}"),
+        }
+    }
+    assert_eq!(red, 15);
+}

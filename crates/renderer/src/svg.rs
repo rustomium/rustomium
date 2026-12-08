@@ -263,7 +263,8 @@ impl rustomium_svg::ForeignObjects for ImageForeign<'_> {
             &tree,
             rustomium_paint::PaintOptions {
                 images: Some(&NoImages),
-                widgets: None,
+                // (Drawn into another list at any scale: whole CSS px.)
+                ..Default::default()
             },
         )))
     }
@@ -305,7 +306,8 @@ impl rustomium_svg::ForeignObjects for Provider<'_> {
             &tree,
             rustomium_paint::PaintOptions {
                 images: Some(self),
-                widgets: None,
+                // (Drawn into another list at any scale: whole CSS px.)
+                ..Default::default()
             },
         );
         self.foreign_depth.set(depth);

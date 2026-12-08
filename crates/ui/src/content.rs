@@ -212,6 +212,9 @@ pub(crate) struct ContentView {
     pub(crate) bar_hover: Option<(u64, Axis)>,
     /// A drag of an `overflow` scroller's thumb.
     pub(crate) bar_drag: Option<BarDrag>,
+    /// Device pixels per logical px (`0`: 1): the page is drawn at whole
+    /// device pixels, the grid it snaps its boxes to.
+    pub(crate) device_scale: f32,
 }
 
 impl ContentView {
@@ -233,11 +236,21 @@ impl Widget for ContentView {
             return;
         };
         state.bars.clear();
+        let s = if self.device_scale.is_finite() && self.device_scale > 0.0 {
+            self.device_scale
+        } else {
+            1.0
+        };
         if let Some(page) = &state.page {
             let scroll = state.scroll(cx.time);
             cx.list.fill_rect(rect, page.background);
             cx.list.push_clip(Shape::Rect(rect));
-            let (tx, ty) = ((rect.x0 - scroll.x).round(), (rect.y0 - scroll.y).round());
+            // At whole device pixels (the content area's top need not be
+            // at one at fractional scales): the page snaps its boxes to
+            // the device grid, so an overflow clip and a sticky header at
+            // its top share an edge.
+            let snap = |v: f32| (v * s).round() / s;
+            let (tx, ty) = (snap(rect.x0 - scroll.x), snap(rect.y0 - scroll.y));
             cx.list.push_transform(Affine::translate(tx, ty));
             // Sticky boxes follow the offset the page is drawn at.
             cx.list

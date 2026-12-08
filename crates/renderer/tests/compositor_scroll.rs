@@ -323,3 +323,62 @@ fn sticky_headers_scrollbars_and_keys_in_overflow_scrollers() {
     }
     let _ = r.shutdown();
 }
+
+#[test]
+fn sticky_header_meets_the_scrollport_edge_at_fractional_scales() {
+    // At 1.5x a scroller's border box top falls between device pixels
+    // and its 1px border is one device pixel (2/3 px). Its clip (the
+    // border box, snapped, less the border) and the sticky header at the
+    // padding box's top must share a device pixel edge: no row of the
+    // scrolled (red) content between the border (blue) and the header
+    // (green), as painted and while the compositor scrolls.
+    const SCALE: f32 = 1.5;
+    let r = renderer();
+    let viewport = Viewport {
+        scale: SCALE,
+        ..VIEWPORT
+    };
+    let url = page_url("compositor_sticky_seam.html");
+    let out = load_blocking(&r, NavigationId(1), &url, viewport, Duration::from_secs(60));
+    assert!(
+        out.complete && out.title.starts_with("ready"),
+        "{}",
+        out.title
+    );
+    let frame = match out.frame {
+        Some(f) if f.scrollers.first().is_some_and(|s| s.offset.y == 100.0) => f,
+        _ => frame_where(&r, |f| {
+            f.scrollers.first().is_some_and(|s| s.offset.y == 100.0)
+        }),
+    };
+    let table = frame.scrollers[0];
+    assert_eq!(table.main_thread, MainThreadReasons::NONE, "{table:?}");
+    let draw = |offsets: ScrollerOffsets| {
+        let mut ui = DisplayList::new();
+        ui.push_scroll_offset(Vec2::ZERO);
+        ui.push_scroller_offsets(Arc::new(offsets));
+        ui.push_list(Arc::clone(&frame.list));
+        ui.pop();
+        ui.pop();
+        CpuRenderer::deterministic().render(&ui, 1200, 900, SCALE, Color::WHITE)
+    };
+    // Border box top 10.3 px: device 15.45, snapped to 15; the border is
+    // device row 15, the header rows 16 to 60 (30 px).
+    let check = |img: &RgbaImage, what: &str| {
+        let x = 75;
+        assert_eq!(img.pixel(x, 14), [255, 255, 255, 255], "{what}: above");
+        assert_eq!(img.pixel(x, 15), BLUE, "{what}: border");
+        for y in 16..61 {
+            assert_eq!(img.pixel(x, y), GREEN, "{what}: header row {y}");
+        }
+        assert_eq!(img.pixel(x, 61), RED, "{what}: content below");
+    };
+    check(&draw(ScrollerOffsets::default()), "as painted");
+    // The compositor scrolls the table on by 50 px (75 device px) and back
+    // up by 37 px (a fractional device offset).
+    for y in [150.0, 63.0] {
+        let offsets = ScrollerOffsets::new(vec![(table.id, Vec2::new(0.0, y))]);
+        check(&draw(offsets), &format!("scrolled to {y}"));
+    }
+    let _ = r.shutdown();
+}

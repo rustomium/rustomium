@@ -1184,6 +1184,7 @@ impl Ctx {
         let options = PaintOptions {
             images: Some(&provider),
             widgets: Some(&painter),
+            device_scale: 1.0,
         };
         let list = rustomium_paint::paint_with_options(&tree, options);
         if crate::stylecheck::paint_enabled() {
@@ -1684,6 +1685,7 @@ impl rustomium_svg::ForeignObjects for Images<'_> {
             PaintOptions {
                 images: Some(self),
                 widgets: None,
+                device_scale: 1.0,
             },
         )))
     }

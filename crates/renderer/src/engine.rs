@@ -1936,6 +1936,7 @@ impl Engine {
         let options = PaintOptions {
             images: Some(&provider),
             widgets: Some(&highlight_painter),
+            device_scale: self.viewport.scale,
         };
         let mut list = if paint_cache_enabled() {
             rustomium_paint::paint_cached(tree, options, &mut self.paint_cache)

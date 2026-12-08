@@ -390,6 +390,7 @@ impl App {
         let scale = state.window.scale_factor() as f32;
         let paint_span =
             rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Shell paint");
+        state.shell.set_device_scale(scale);
         let list = state.shell.paint();
         drop(paint_span);
         let background = state.shell.background();

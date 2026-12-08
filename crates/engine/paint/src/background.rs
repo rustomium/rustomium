@@ -51,6 +51,9 @@ pub(crate) struct BgContext<'a> {
     pub images: Option<&'a dyn ImageProvider>,
     /// The initial viewport in document coordinates (for `fixed`).
     pub viewport: Rect,
+    /// Device pixels per CSS px (box edges snap to them, see
+    /// [`crate::snap`]).
+    pub scale: f32,
 }
 
 /// A layer's image, resolved.
@@ -999,7 +1002,7 @@ pub(crate) fn paint_canvas(
     }) else {
         return;
     };
-    let root_abs = snap(root.rect);
+    let root_abs = snap(root.rect, cx.scale);
     // The `<body>` whose background propagated, if the root's own is empty.
     let source = if !root.style.background_color.is_transparent() || has_images(&root.style) {
         root
@@ -1292,13 +1295,13 @@ fn mask_extent(b: &BoxFragment, abs: Rect) -> Rect {
 
 /// Starts the isolated group of a masked box (balanced by [`end_mask`]
 /// followed by one `Pop`).
-pub(crate) fn begin_mask(list: &mut DisplayList, b: &BoxFragment, abs: Rect) {
-    list.push_clip(Shape::Rect(to_grect(mask_extent(b, snap(abs)))));
+pub(crate) fn begin_mask(list: &mut DisplayList, b: &BoxFragment, abs: Rect, scale: f32) {
+    list.push_clip(Shape::Rect(to_grect(mask_extent(b, snap(abs, scale)))));
 }
 
 /// Applies the mask layers of `b` to the group started by [`begin_mask`].
 pub(crate) fn end_mask(list: &mut DisplayList, b: &BoxFragment, abs: Rect, cx: &BgContext<'_>) {
-    let abs = snap(abs);
+    let abs = snap(abs, cx.scale);
     let mask = &b.style.backgrounds.mask;
     let layers: &ImageLayers = &mask.layers;
     let extent = mask_extent(b, abs);

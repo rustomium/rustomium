@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0 }
+  /* At 1.5x: the border box's top (10.3px) is between device pixels and
+     the 1px border is one device pixel (2/3 px). */
+  #t { overflow: auto; width: 300px; height: 200px; position: absolute; left: 0; top: 10.3px;
+       border: 1px solid rgb(0, 0, 255); background: white }
+  table { border-collapse: collapse; border-spacing: 0; width: 280px }
+  th { position: sticky; top: 0; height: 30px; padding: 0; background: rgb(0, 255, 0) }
+  td { height: 40px; padding: 0; background: rgb(255, 0, 0) }
+</style>
+<div id="t"><table>
+  <thead><tr><th></th><th></th></tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<script>
+  const rows = document.getElementById("rows");
+  for (let i = 0; i < 20; i++) rows.insertAdjacentHTML("beforeend", "<tr><td></td><td></td></tr>");
+  document.getElementById("t").scrollTop = 100;
+  document.title = "ready";
+</script>

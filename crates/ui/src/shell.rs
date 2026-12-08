@@ -966,6 +966,12 @@ impl BrowserShell {
         self.ui.theme().palette.frame
     }
 
+    /// Sets the device scale the shell is drawn at (device pixels per
+    /// logical px): the page is placed at whole device pixels.
+    pub fn set_device_scale(&mut self, scale: f32) {
+        self.content_view().device_scale = scale;
+    }
+
     /// Paints the shell.
     pub fn paint(&mut self) -> DisplayList {
         self.apply_drag_offsets();
@@ -2507,8 +2513,9 @@ pub fn render_shell_with_videos(
     videos: &dyn rustomium_gfx::VideoFrames,
 ) -> rustomium_gfx::RgbaImage {
     shell.set_size(Size::new(options.width as f32, options.height as f32));
-    let list = shell.paint();
     let scale = options.scale.max(0.1);
+    shell.set_device_scale(scale);
+    let list = shell.paint();
     let width = (options.width as f32 * scale).round() as u32;
     let height = (options.height as f32 * scale).round() as u32;
     rustomium_gfx::CpuRenderer::deterministic().render_with_videos(

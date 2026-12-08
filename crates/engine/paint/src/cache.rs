@@ -67,6 +67,9 @@ pub struct PaintCache {
     stats: PaintCacheStats,
     /// Contexts painting fewer items are not kept.
     min_items: usize,
+    /// The device scale of the last paint (box edges are snapped to
+    /// it, so kept items are for that scale only).
+    scale: f32,
 }
 
 impl std::fmt::Debug for PaintCache {
@@ -303,6 +306,7 @@ impl Default for PaintCache {
             generation: 0,
             stats: PaintCacheStats::default(),
             min_items: MIN_ITEMS,
+            scale: 1.0,
         }
     }
 }
@@ -343,7 +347,11 @@ impl PaintCache {
     }
 
     /// Starts a paint.
-    pub(crate) fn begin(&mut self) {
+    pub(crate) fn begin(&mut self, scale: f32) {
+        if scale != self.scale {
+            self.entries.clear();
+            self.scale = scale;
+        }
         self.generation += 1;
     }
 

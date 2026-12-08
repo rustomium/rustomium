@@ -198,6 +198,21 @@ pub struct PaintOptions<'a> {
     pub images: Option<&'a dyn ImageProvider>,
     /// Form-control widgets; without one they paint only their CSS boxes.
     pub widgets: Option<&'a dyn WidgetPainter>,
+    /// Device pixels per CSS px the list will be drawn at (`0` or not
+    /// finite: 1). Box edges are snapped to whole device pixels, like
+    /// the border widths style computes (CSS Values 4 §6.2).
+    pub device_scale: f32,
+}
+
+impl PaintOptions<'_> {
+    /// [`PaintOptions::device_scale`], defaulted.
+    fn scale(&self) -> f32 {
+        if self.device_scale.is_finite() && self.device_scale > 0.0 {
+            self.device_scale
+        } else {
+            1.0
+        }
+    }
 }
 
 impl std::fmt::Debug for PaintOptions<'_> {
@@ -205,6 +220,7 @@ impl std::fmt::Debug for PaintOptions<'_> {
         f.debug_struct("PaintOptions")
             .field("images", &self.images.is_some())
             .field("widgets", &self.widgets.is_some())
+            .field("device_scale", &self.device_scale)
             .finish()
     }
 }
@@ -243,9 +259,10 @@ pub fn paint_cached(
     let recorded = PaintOptions {
         images: options.images.map(|_| &recorder as &dyn ImageProvider),
         widgets: options.widgets.map(|_| &recorder as &dyn WidgetPainter),
+        device_scale: options.device_scale,
     };
     let mut list = DisplayList::new();
-    cache.begin();
+    cache.begin(options.scale());
     paint_inner(tree, recorded, &mut list, Some((cache, &recorder)));
     cache.end();
     list
@@ -397,17 +414,28 @@ fn color(c: Rgba) -> Color {
     Color::rgba(ch(c.r), ch(c.g), ch(c.b), ch(c.a))
 }
 
-/// Snaps a rectangle's edges to whole pixels, as browsers do when painting
-/// boxes, so abutting boxes and backgrounds under same-sized children do
-/// not leave anti-aliased seams.
-fn snap(r: Rect) -> Rect {
+/// Snaps a rectangle's edges to whole device pixels (`scale` device px per
+/// CSS px), as browsers do when painting boxes, so abutting boxes and
+/// backgrounds under same-sized children do not leave anti-aliased seams.
+/// Snapping to the device grid (not whole CSS px) keeps an overflow clip
+/// (the snapped border box less its border, whose widths are whole device
+/// pixels) on the same edge as a box placed at the padding box's top, such
+/// as a sticky header, at fractional scales: otherwise the scrolled content
+/// shows through a seam between them.
+fn snap(r: Rect, scale: f32) -> Rect {
     if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
         return r;
     }
-    let x0 = r.x.round();
-    let y0 = r.y.round();
-    let x1 = r.right().round();
-    let y1 = r.bottom().round();
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let round = |v: f32| (v * s).round() / s;
+    let x0 = round(r.x);
+    let y0 = round(r.y);
+    let x1 = round(r.right());
+    let y1 = round(r.bottom());
     Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
@@ -724,6 +752,7 @@ impl<'o> Painter<'_, 'o> {
         background::BgContext {
             images: self.options.images,
             viewport: self.viewport,
+            scale: self.options.scale(),
         }
     }
 }
@@ -747,7 +776,8 @@ impl<'o> Painter<'_, 'o> {
         if !b.clips_overflow() {
             return 0;
         }
-        self.list.push_clip(Self::clip_shape(b, abs));
+        self.list
+            .push_clip(Self::clip_shape(b, abs, self.options.scale()));
         match scroller(b) {
             Some((id, painted)) => {
                 self.list.push_scroller(id, painted);
@@ -757,8 +787,8 @@ impl<'o> Painter<'_, 'o> {
         }
     }
 
-    fn clip_shape(b: &BoxFragment, abs: Rect) -> Shape {
-        let abs = snap(abs);
+    fn clip_shape(b: &BoxFragment, abs: Rect, scale: f32) -> Shape {
+        let abs = snap(abs, scale);
         let pr = abs.deflate(b.border);
         let rad = radii(&b.style, abs);
         if rad.is_zero() {
@@ -823,7 +853,7 @@ impl<'o> Painter<'_, 'o> {
         }
         let masked = sc.kind != BoxFragmentKind::Viewport && background::has_mask(&sc.style);
         if masked {
-            background::begin_mask(self.list, sc, abs);
+            background::begin_mask(self.list, sc, abs, self.options.scale());
             pushes += 1;
         }
         // Filter Effects 1 §4: the filter applies to the stacking context's
@@ -1064,14 +1094,14 @@ impl<'o> Painter<'_, 'o> {
         let abs = b.rect.translate(origin.x, origin.y);
         let child_clip = if let Some((id, painted)) = scroller(b) {
             // The clips so far, then the scroller's own, then its group.
-            let pr = snap(abs).deflate(b.border);
+            let pr = snap(abs, self.options.scale()).deflate(b.border);
             let mut steps = clip.steps.as_deref().cloned().unwrap_or_default();
             let rect = clip.rect.map_or(pr, |c| c.intersect(&pr));
             steps.push(ClipStep::Clip(Shape::Rect(grect(rect))));
             for s in clip.rounded.iter().flat_map(|r| r.iter()) {
                 steps.push(ClipStep::Clip(s.clone()));
             }
-            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs) {
+            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs, self.options.scale()) {
                 steps.push(ClipStep::Clip(shape));
             }
             steps.push(ClipStep::Scroller(id, painted));
@@ -1081,13 +1111,13 @@ impl<'o> Painter<'_, 'o> {
                 rounded: None,
             }
         } else if b.clips_overflow() {
-            let pr = snap(abs).deflate(b.border);
+            let pr = snap(abs, self.options.scale()).deflate(b.border);
             let mut c = Clip {
                 steps: clip.steps,
                 rect: Some(clip.rect.map_or(pr, |c| c.intersect(&pr))),
                 rounded: clip.rounded,
             };
-            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs) {
+            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs, self.options.scale()) {
                 let mut v = c.rounded.as_deref().cloned().unwrap_or_default();
                 v.push(shape);
                 c.rounded = Some(std::rc::Rc::new(v));
@@ -1288,7 +1318,9 @@ impl<'o> Painter<'_, 'o> {
         if b.style.visibility != Visibility::Visible {
             return;
         }
-        let content = snap(abs).deflate(b.border).deflate(b.padding);
+        let content = snap(abs, self.options.scale())
+            .deflate(b.border)
+            .deflate(b.padding);
         if content.is_empty() {
             return;
         }
@@ -1298,12 +1330,24 @@ impl<'o> Painter<'_, 'o> {
             self.video(b, abs, content, video, provider.image(node));
             // `<video controls>`: the control bar over the video.
             if let Some(widgets) = self.options.widgets {
-                widgets.paint_widget(node, &b.style, grect(snap(abs)), grect(content), self.list);
+                widgets.paint_widget(
+                    node,
+                    &b.style,
+                    grect(snap(abs, self.options.scale())),
+                    grect(content),
+                    self.list,
+                );
             }
             return;
         }
         if let (Some(widgets), Some(node)) = (self.options.widgets, b.node)
-            && widgets.paint_widget(node, &b.style, grect(snap(abs)), grect(content), self.list)
+            && widgets.paint_widget(
+                node,
+                &b.style,
+                grect(snap(abs, self.options.scale())),
+                grect(content),
+                self.list,
+            )
         {
             return;
         }
@@ -1404,7 +1448,7 @@ impl<'o> Painter<'_, 'o> {
         } else {
             rustomium_gfx::ImageSmoothing::Smooth
         };
-        let rad = radii(&b.style, snap(abs));
+        let rad = radii(&b.style, snap(abs, self.options.scale()));
         let rounded = !rad.is_zero();
         if rounded {
             let (bw, p) = (b.border, b.padding);
@@ -1489,7 +1533,7 @@ impl<'o> Painter<'_, 'o> {
 
     /// Background and borders of a box (no fieldset legend gap).
     fn box_decorations_plain(&mut self, b: &BoxFragment, abs: Rect) {
-        let abs = snap(abs);
+        let abs = snap(abs, self.options.scale());
         let style = &b.style;
         if style.visibility != Visibility::Visible || abs.width < 0.0 || abs.height < 0.0 {
             return;
@@ -1673,7 +1717,7 @@ impl<'o> Painter<'_, 'o> {
             return;
         }
         for seg in b.collapsed_border_segments() {
-            let r = snap(seg.rect.translate(abs.x, abs.y));
+            let r = snap(seg.rect.translate(abs.x, abs.y), self.options.scale());
             if r.is_empty() {
                 continue;
             }
