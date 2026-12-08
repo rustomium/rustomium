@@ -832,3 +832,23 @@ fn private_window_shortcut_and_look() {
     assert_eq!(s.ui().theme(), &Theme::private());
     let _ = s.paint();
 }
+
+#[test]
+fn the_star_is_clicked_once_and_only_on_the_star() {
+    let mut s = shell(true);
+    s.paint();
+    let omnibox = s.omnibox();
+    let r = s.ui().rect(omnibox);
+    // One press on the star: one request (it used to come twice, on the
+    // press and on the release, which added and removed the bookmark).
+    click(&mut s, Point::new(r.x1 - 16.0, r.center().y));
+    let stars = |cmds: Vec<ShellCommand>| {
+        cmds.iter()
+            .filter(|c| **c == ShellCommand::ToggleBookmark)
+            .count()
+    };
+    assert_eq!(stars(s.take_commands()), 1);
+    // A click into the text is no star click.
+    click(&mut s, Point::new(r.x0 + 120.0, r.center().y));
+    assert_eq!(stars(s.take_commands()), 0);
+}

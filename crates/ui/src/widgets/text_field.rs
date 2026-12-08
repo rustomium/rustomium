@@ -68,6 +68,8 @@ pub struct TextField {
     /// The trailing icon is "on" (drawn in the accent colour, e.g. a
     /// bookmarked page's star). Clicking the icon emits a click action.
     pub trailing_active: bool,
+    /// The trailing icon was pressed ([`TextField::take_trailing_click`]).
+    trailing_clicked: bool,
     /// Font size.
     pub size: f32,
     /// A password field: the text shows as bullets.
@@ -96,6 +98,7 @@ impl TextField {
             leading_icon: None,
             trailing_icon: None,
             trailing_active: false,
+            trailing_clicked: false,
             size: 14.0,
             secret: false,
             committed: String::new(),
@@ -157,6 +160,13 @@ impl TextField {
     pub fn leading_icon(mut self, icon: Icon) -> Self {
         self.leading_icon = Some(icon);
         self
+    }
+
+    /// Whether the field's `Click` came from its trailing icon (true once
+    /// per press; the field also clicks on every release, like any
+    /// widget, and that is no press on the icon).
+    pub fn take_trailing_click(&mut self) -> bool {
+        std::mem::take(&mut self.trailing_clicked)
     }
 
     /// Sets the trailing icon.
@@ -668,6 +678,7 @@ impl Widget for TextField {
                 cx.request_redraw();
                 if self.trailing_icon.is_some() && pos.x >= cx.rect.x1 - 40.0 {
                     // The trailing icon is a button (the omnibox star).
+                    self.trailing_clicked = true;
                     cx.emit(ActionKind::Click);
                     return true;
                 }

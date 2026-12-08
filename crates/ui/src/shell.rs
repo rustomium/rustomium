@@ -1827,7 +1827,14 @@ impl BrowserShell {
                     } else if source == self.menu {
                         self.commands.push(ShellCommand::OpenMenu);
                     } else if source == self.omnibox {
-                        self.commands.push(ShellCommand::ToggleBookmark);
+                        // The star (not a click into the text).
+                        let star = self
+                            .ui
+                            .widget_mut::<TextField>(self.omnibox)
+                            .is_some_and(|f| f.take_trailing_click());
+                        if star {
+                            self.commands.push(ShellCommand::ToggleBookmark);
+                        }
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {
                         self.close_tab(i);
                     } else if let Some(i) =
