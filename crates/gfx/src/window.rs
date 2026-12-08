@@ -44,10 +44,11 @@ use vello::{AaConfig, RenderParams, Renderer, Scene};
 
 use crate::GfxError;
 use crate::cpu::CpuRenderer;
+use crate::damage::{Damage, DamageRect, DamageStats, DamageTracker, show_damage};
 use crate::display_list::DisplayList;
 use crate::encode::to_color;
 use crate::geom::Color;
-use crate::gpu::{new_vello_renderer, write_rgba};
+use crate::gpu::{RegionRaster, new_vello_renderer, write_rgba};
 use crate::gpu_video::{Gpu, GpuVideos, SceneCache, finish_render, prepare_scene};
 use crate::video::{NoVideo, VideoFrames};
 
@@ -210,6 +211,16 @@ impl WindowSurface {
         &self.fallbacks
     }
 
+    /// What the window's frames changed and drew (see
+    /// [`crate::damage`]).
+    pub fn damage_stats(&self) -> DamageStats {
+        match &self.kind {
+            SurfaceKind::Gpu(g) => g.damage.stats(),
+            SurfaceKind::Cpu(c) => c.damage.stats(),
+            SurfaceKind::None => DamageStats::default(),
+        }
+    }
+
     /// GPU rendering measurements (zero on the CPU path): scenes encoded
     /// so far, and the time the last render spent preparing the scene
     /// (encoding, video uploads) and drawing it (Vello, present), in µs.
@@ -256,11 +267,21 @@ struct GpuSurface {
     generation: u64,
     /// Consecutive failed frames.
     failures: u32,
+    /// What each frame changes: only that is drawn into `target`, which
+    /// keeps the window's pixels between frames.
+    damage: DamageTracker,
+    /// Draws damaged regions into `target`.
+    regions: RegionRaster,
+    /// `target` changed since it was last presented.
+    unpresented: bool,
 }
 
 struct CpuSurface {
     surface: softbuffer::Surface<SharedWindow, SharedWindow>,
     _context: softbuffer::Context<SharedWindow>,
+    /// The window's pixels (drawn where frames change them).
+    frame: Option<crate::RgbaImage>,
+    damage: DamageTracker,
 }
 
 impl WindowRenderer {
@@ -810,6 +831,9 @@ impl GpuSurface {
             config,
             generation: dev.generation,
             failures: 0,
+            damage: DamageTracker::new(),
+            regions: RegionRaster::default(),
+            unpresented: true,
         })
     }
 
@@ -821,6 +845,7 @@ impl GpuSurface {
         self.target_view = self
             .target
             .create_view(&wgpu::TextureViewDescriptor::default());
+        self.damage.invalidate();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -831,20 +856,77 @@ impl GpuSurface {
         list: &DisplayList,
         scale: f32,
         background: Color,
-        (width, height): (u32, u32),
+        size: (u32, u32),
         videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
         let start = std::time::Instant::now();
+        let damage_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Damage");
+        let damage = self.damage.update(list, scale, size, background);
+        let (draw, tints) = if show_damage() {
+            let draw = self.damage.with_flashed(damage.clone(), size);
+            (draw, self.damage.flash(&damage, size))
+        } else {
+            (damage, Vec::new())
+        };
+        drop(damage_span);
+        let frame = Frame {
+            list,
+            scale,
+            background,
+            size,
+            videos,
+        };
+        let mut result = match &draw {
+            Damage::None => Ok(()),
+            Damage::Full => self.draw_whole(dev, cpu, &frame),
+            Damage::Rects(rects) => {
+                let rects: Vec<_> = rects.iter().map(|r| (*r, None)).collect();
+                self.draw_regions(dev, cpu, &frame, &rects)
+            }
+        };
+        if result.is_ok() && !tints.is_empty() {
+            let tints: Vec<_> = tints.into_iter().map(|(r, c)| (r, Some(c))).collect();
+            result = self.draw_regions(dev, cpu, &frame, &tints);
+        }
+        if draw != Damage::None || result.is_err() {
+            finish_render(&mut dev.videos, &mut dev.renderer);
+        }
+        let drawn = std::time::Instant::now();
+        if result.is_err() {
+            // What the target holds is unknown.
+            self.damage.invalidate();
+        } else if draw != Damage::None {
+            self.unpresented = true;
+        }
+        if result.is_ok() && self.unpresented {
+            result = self.present(dev);
+        }
+        self.timings = (
+            (drawn - start).as_micros() as u64,
+            drawn.elapsed().as_micros() as u64,
+        );
+        result
+    }
+
+    /// Draws all of `frame` into the target.
+    fn draw_whole(
+        &mut self,
+        dev: &mut GpuDevice,
+        cpu: &mut CpuRenderer,
+        frame: &Frame<'_>,
+    ) -> Result<(), GfxError> {
+        let (width, height) = frame.size;
         let prepare_span =
             rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Encode scene");
         let stats = prepare_scene(
             &mut self.scene,
             &mut self.cache,
             &mut dev.videos,
-            list,
-            scale,
-            (width, height),
-            videos,
+            frame.list,
+            frame.scale,
+            frame.size,
+            frame.videos,
             &mut Gpu {
                 device: &dev.device,
                 queue: &dev.queue,
@@ -852,37 +934,100 @@ impl GpuSurface {
             },
         );
         drop(prepare_span);
-        let prepared = std::time::Instant::now();
-        let result = self.draw(
-            dev,
-            cpu,
-            list,
-            scale,
-            background,
-            (width, height),
-            videos,
-            stats,
-        );
-        finish_render(&mut dev.videos, &mut dev.renderer);
-        self.timings = (
-            (prepared - start).as_micros() as u64,
-            prepared.elapsed().as_micros() as u64,
-        );
-        result
+        let mut raster =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster");
+        raster.arg("gpu", stats.fits_gpu());
+        if stats.fits_gpu() {
+            dev.renderer
+                .render_to_texture(
+                    &dev.device,
+                    &dev.queue,
+                    &self.scene,
+                    &self.target_view,
+                    &RenderParams {
+                        base_color: to_color(frame.background),
+                        width,
+                        height,
+                        antialiasing_method: AaConfig::Area,
+                    },
+                )
+                .map_err(|e| GfxError::Gpu(e.to_string()))
+        } else {
+            self.draw_on_cpu(dev, cpu, frame, &stats);
+            Ok(())
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
+    /// Vello's buffers have fixed sizes, and it draws nothing at all for a
+    /// scene that overflows them (the window would keep showing the
+    /// previous frame): such frames are drawn on the CPU.
+    fn draw_on_cpu(
+        &mut self,
+        dev: &GpuDevice,
+        cpu: &mut CpuRenderer,
+        frame: &Frame<'_>,
+        stats: &crate::SceneStats,
+    ) {
+        if self.cpu_frames == 0 {
+            eprintln!(
+                "rustomium: a frame is too complex for the GPU rasterizer \
+                 ({stats:?}); drawing such frames on the CPU"
+            );
+        }
+        self.cpu_frames += 1;
+        let (width, height) = frame.size;
+        let image = cpu.render_with_videos(
+            frame.list,
+            width,
+            height,
+            frame.scale,
+            frame.background,
+            frame.videos,
+        );
+        write_rgba(&dev.queue, &self.target, &image);
+    }
+
+    /// Draws the regions `rects` of `frame` into the target, each tinted
+    /// with its colour if it has one ([`show_damage`]).
+    fn draw_regions(
         &mut self,
         dev: &mut GpuDevice,
         cpu: &mut CpuRenderer,
-        list: &DisplayList,
-        scale: f32,
-        background: Color,
-        (width, height): (u32, u32),
-        videos: &dyn VideoFrames,
-        stats: crate::SceneStats,
+        frame: &Frame<'_>,
+        rects: &[(DamageRect, Option<Color>)],
     ) -> Result<(), GfxError> {
+        let mut raster =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster regions");
+        raster.arg("regions", rects.len());
+        for (i, &(rect, tint)) in rects.iter().enumerate() {
+            let drawn = self.regions.draw(
+                &mut Gpu {
+                    device: &dev.device,
+                    queue: &dev.queue,
+                    renderer: &mut dev.renderer,
+                },
+                &mut dev.videos,
+                i == 0,
+                frame.list,
+                frame.scale,
+                frame.background,
+                frame.size,
+                frame.videos,
+                rect,
+                tint,
+                &self.target,
+            )?;
+            if !drawn {
+                let stats = crate::scene_stats(frame.list, frame.scale, frame.size);
+                self.draw_on_cpu(dev, cpu, frame, &stats);
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows the target in the window.
+    fn present(&mut self, dev: &GpuDevice) -> Result<(), GfxError> {
         let acquire = rustomium_base::trace::span(
             rustomium_base::trace::Category::Gpu,
             "Acquire surface texture",
@@ -903,39 +1048,6 @@ impl GpuSurface {
             other => return Err(GfxError::Gpu(format!("surface error: {other:?}"))),
         };
         drop(acquire);
-        let mut raster =
-            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster");
-        raster.arg("gpu", stats.fits_gpu());
-        if stats.fits_gpu() {
-            dev.renderer
-                .render_to_texture(
-                    &dev.device,
-                    &dev.queue,
-                    &self.scene,
-                    &self.target_view,
-                    &RenderParams {
-                        base_color: to_color(background),
-                        width,
-                        height,
-                        antialiasing_method: AaConfig::Area,
-                    },
-                )
-                .map_err(|e| GfxError::Gpu(e.to_string()))?;
-        } else {
-            // Vello's buffers have fixed sizes, and it draws nothing at all
-            // for a scene that overflows them (the window would keep
-            // showing the previous frame): draw this one on the CPU.
-            if self.cpu_frames == 0 {
-                eprintln!(
-                    "rustomium: a frame is too complex for the GPU rasterizer \
-                     ({stats:?}); drawing such frames on the CPU"
-                );
-            }
-            self.cpu_frames += 1;
-            let image = cpu.render_with_videos(list, width, height, scale, background, videos);
-            write_rgba(&dev.queue, &self.target, &image);
-        }
-        drop(raster);
         let _present = rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Present");
         let mut encoder = dev
             .device
@@ -949,8 +1061,18 @@ impl GpuSurface {
             .copy(&dev.device, &mut encoder, &self.target_view, &view);
         dev.queue.submit([encoder.finish()]);
         dev.queue.present(surface_texture);
+        self.unpresented = false;
         Ok(())
     }
+}
+
+/// One frame to draw.
+struct Frame<'a> {
+    list: &'a DisplayList,
+    scale: f32,
+    background: Color,
+    size: (u32, u32),
+    videos: &'a dyn VideoFrames,
 }
 
 /// Vello renders with a compute shader into a storage texture (or the CPU
@@ -986,6 +1108,8 @@ impl CpuSurface {
         Ok(CpuSurface {
             surface,
             _context: context,
+            frame: None,
+            damage: DamageTracker::new(),
         })
     }
 
@@ -993,6 +1117,8 @@ impl CpuSurface {
         if let Err(e) = self.surface.resize(nonzero(width), nonzero(height)) {
             eprintln!("rustomium: cannot resize the CPU surface: {e}");
         }
+        self.frame = None;
+        self.damage.invalidate();
     }
 
     fn render(
@@ -1009,26 +1135,114 @@ impl CpuSurface {
             width.min(u32::from(u16::MAX)),
             height.min(u32::from(u16::MAX)),
         );
+        let damage = self.damage.update(list, scale, (w, h), background);
+        let (mut draw, tints) = if show_damage() {
+            let draw = self.damage.with_flashed(damage.clone(), (w, h));
+            (draw, self.damage.flash(&damage, (w, h)))
+        } else {
+            (damage, Vec::new())
+        };
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|f| (f.width, f.height) != (w, h))
+        {
+            draw = Damage::Full;
+        }
         let raster =
             rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster (CPU)");
-        let image = cpu.render_with_videos(list, w, h, scale, background, videos);
+        let rects: Vec<DamageRect> = match &draw {
+            Damage::None => Vec::new(),
+            Damage::Full => {
+                self.frame = Some(cpu.render_with_videos(list, w, h, scale, background, videos));
+                vec![DamageRect::new(0, 0, w, h)]
+            }
+            Damage::Rects(rects) => {
+                let frame = self.frame.as_mut().expect("a frame");
+                for r in rects {
+                    let image = cpu.render_region(list, w, h, scale, background, videos, *r);
+                    blit(frame, &image, r.x, r.y);
+                }
+                rects.clone()
+            }
+        };
+        let frame = self.frame.as_mut().expect("a frame");
+        for (r, tint) in &tints {
+            tint_rect(frame, *r, *tint);
+        }
         drop(raster);
+        if rects.is_empty() {
+            return Ok(());
+        }
         let _present = rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Present");
         let err = |e: softbuffer::SoftBufferError| GfxError::Gpu(format!("softbuffer: {e}"));
         let mut buffer = self.surface.buffer_mut().map_err(err)?;
+        // A buffer that still holds the last frame only needs the changed
+        // regions; others get everything.
+        let rects = if buffer.age() == 1 {
+            rects
+        } else {
+            vec![DamageRect::new(0, 0, w, h)]
+        };
         // softbuffer pixels are 0x00RRGGBB; the image is opaque (cleared to
         // the background), so alpha is dropped.
         let stride = width as usize;
-        for (y, row) in image.data.chunks_exact(w as usize * 4).enumerate() {
-            let start = y * stride;
-            let Some(dst) = buffer.get_mut(start..start + w as usize) else {
-                break;
-            };
-            for (d, [r, g, b, _]) in dst.iter_mut().zip(row.as_chunks::<4>().0) {
-                *d = (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b);
+        for r in &rects {
+            for y in r.y..r.y + r.height {
+                let src = (y as usize * w as usize + r.x as usize) * 4;
+                let Some(row) = frame.data.get(src..src + r.width as usize * 4) else {
+                    break;
+                };
+                let start = y as usize * stride + r.x as usize;
+                let Some(dst) = buffer.get_mut(start..start + r.width as usize) else {
+                    break;
+                };
+                for (d, [r, g, b, _]) in dst.iter_mut().zip(row.as_chunks::<4>().0) {
+                    *d = (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b);
+                }
             }
         }
-        buffer.present().map_err(err)
+        let damage: Vec<softbuffer::Rect> = rects
+            .iter()
+            .filter_map(|r| {
+                Some(softbuffer::Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: NonZeroU32::new(r.width)?,
+                    height: NonZeroU32::new(r.height)?,
+                })
+            })
+            .collect();
+        buffer.present_with_damage(&damage).map_err(err)
+    }
+}
+
+/// Copies `src` into `dst` at (`x`, `y`).
+fn blit(dst: &mut crate::RgbaImage, src: &crate::RgbaImage, x: u32, y: u32) {
+    let (dw, sw) = (dst.width as usize, src.width as usize);
+    for row in 0..src.height as usize {
+        let d = ((y as usize + row) * dw + x as usize) * 4;
+        let s = row * sw * 4;
+        if let (Some(d), Some(s)) = (dst.data.get_mut(d..d + sw * 4), src.data.get(s..s + sw * 4)) {
+            d.copy_from_slice(s);
+        }
+    }
+}
+
+/// Blends `tint` over the region `r` of `image` ([`show_damage`]).
+fn tint_rect(image: &mut crate::RgbaImage, r: DamageRect, tint: Color) {
+    let a = u32::from(tint.a);
+    let w = image.width as usize;
+    for y in r.y..(r.y + r.height).min(image.height) {
+        for x in r.x..(r.x + r.width).min(image.width) {
+            let i = (y as usize * w + x as usize) * 4;
+            for (c, t) in image.data[i..i + 3]
+                .iter_mut()
+                .zip([tint.r, tint.g, tint.b])
+            {
+                *c = ((u32::from(*c) * (255 - a) + u32::from(t) * a) / 255) as u8;
+            }
+        }
     }
 }
 
