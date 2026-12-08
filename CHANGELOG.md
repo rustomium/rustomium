@@ -43,6 +43,17 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Scrollable boxes scroll smoothly while the page is busy**: wheel and
+  touchpad scrolling of `overflow: auto` / `scroll` boxes (chat panes,
+  sidebars, code blocks, app layouts that scroll a `<div>` instead of the
+  page) is now done by the browser, like page scrolling: the box moves in
+  the next frame even while scripts run, and the page then gets its
+  `scroll` event and the new `scrollTop`. At a box's end the wheel goes on
+  to the enclosing box or the page; `overscroll-behavior: contain` stops
+  it there. Boxes with a `wheel` listener that can cancel the event, with
+  `position: sticky` content or a `background-attachment: local` image,
+  and boxes inside frames are still scrolled by the page's renderer as
+  before. `RUSTOMIUM_INPUT_LOG=1` logs the offsets the browser sends.
 - **Large WebAssembly modules start much sooner**: creating a module now
   validates it and returns; its functions are compiled in the background
   (at most four threads, below normal priority) and when first called,
