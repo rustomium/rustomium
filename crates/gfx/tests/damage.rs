@@ -742,4 +742,147 @@ mod gpu {
         }
         eprintln!("GPU regions: worst channel difference {worst}, {off} channels differ");
     }
+
+    /// The 3D engine utilization of this process over `secs` seconds
+    /// (Windows performance counters), while `work` runs.
+    #[cfg(windows)]
+    fn gpu_busy(secs: u32, mut work: impl FnMut()) -> (f64, u32) {
+        let pid = std::process::id();
+        let script = format!(
+            "(Get-Counter '\\GPU Engine(pid_{pid}_*engtype_3D)\\Utilization Percentage' \
+             -SampleInterval 1 -MaxSamples {secs}).CounterSamples | \
+             ForEach-Object {{ $_.CookedValue }}"
+        );
+        let counter = std::thread::spawn(move || {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        });
+        let mut frames = 0;
+        while !counter.is_finished() {
+            work();
+            frames += 1;
+        }
+        let out = counter.join().unwrap();
+        let values: Vec<f64> = out
+            .lines()
+            .filter_map(|l| l.trim().replace(',', ".").parse().ok())
+            .collect();
+        // Several engine instances per sample: their sum, per sample.
+        (values.iter().sum::<f64>() / f64::from(secs), frames)
+    }
+
+    /// What a small change costs on this GPU, drawn whole against drawn
+    /// as its region, on a 1920x1200 page of 4000 rounded boxes: wall
+    /// time per frame (waiting for the GPU each time) and, on Windows,
+    /// GPU time per frame from the 3D engine's utilization:
+    /// `cargo test -p rustomium-gfx --test damage --release -- --ignored --nocapture region_raster_cost`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn region_raster_cost() {
+        let Some((_lock, device, queue)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (w, h) = (1920u32, 1200u32);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            view_formats: &[],
+        });
+        let frame = |n: u32| {
+            let mut l = DisplayList::new();
+            for i in 0..4000u32 {
+                let (x, y) = ((i % 80) as f32 * 24.0, (i / 80) as f32 * 24.0);
+                let c = Color::rgb((i * 7 % 255) as u8, (i * 13 % 255) as u8, 160);
+                l.fill_rounded_rect(Rect::new(x + 2.0, y + 2.0, x + 22.0, y + 22.0), 5.0, c);
+            }
+            let x = 100.0 + (n % 40) as f32;
+            l.fill_rounded_rect(Rect::new(x, 100.0, x + 20.0, 120.0), 10.0, RED);
+            l
+        };
+        let frames: Vec<DisplayList> = (0..60).map(frame).collect();
+        let mut renderer = TextureRenderer::new(&device).unwrap();
+        let wait = || device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut n = 0usize;
+        let mut whole = || {
+            let l = &frames[n % frames.len()];
+            n += 1;
+            renderer
+                .render(&device, &queue, l, 1.0, Color::WHITE, &texture)
+                .unwrap();
+            wait();
+        };
+        whole();
+        let start = std::time::Instant::now();
+        for _ in 0..60 {
+            whole();
+        }
+        let whole_wall = start.elapsed() / 60;
+        #[cfg(windows)]
+        let whole_gpu = gpu_busy(4, &mut whole);
+        drop(whole);
+        let mut renderer = TextureRenderer::new(&device).unwrap();
+        let mut t = DamageTracker::new();
+        let mut n = 0usize;
+        let mut px = 0;
+        let mut partial = || {
+            let l = &frames[n % frames.len()];
+            n += 1;
+            match t.update(l, 1.0, (w, h), Color::WHITE) {
+                Damage::Rects(rects) => {
+                    for r in rects {
+                        px += r.area();
+                        renderer
+                            .render_region(&device, &queue, l, 1.0, Color::WHITE, &texture, r)
+                            .unwrap();
+                    }
+                }
+                _ => renderer
+                    .render(&device, &queue, l, 1.0, Color::WHITE, &texture)
+                    .unwrap(),
+            }
+            wait();
+        };
+        partial();
+        let start = std::time::Instant::now();
+        for _ in 0..60 {
+            partial();
+        }
+        let partial_wall = start.elapsed() / 60;
+        #[cfg(windows)]
+        let partial_gpu = gpu_busy(4, &mut partial);
+        drop(partial);
+        let mut t = DamageTracker::new();
+        let start = std::time::Instant::now();
+        for l in &frames {
+            t.update(l, 1.0, (w, h), Color::WHITE);
+        }
+        let diff = start.elapsed() / frames.len() as u32;
+        eprintln!(
+            "wall: whole frame {whole_wall:?}, damaged region {partial_wall:?} \
+             (of which damage tracking {diff:?}), {} px a frame",
+            px / (n as u64)
+        );
+        #[cfg(windows)]
+        for (what, (busy, frames)) in [("whole", whole_gpu), ("region", partial_gpu)] {
+            eprintln!(
+                "GPU {what}: {busy:.1}% busy, {:.3} ms a frame",
+                busy / 100.0 * 4000.0 / f64::from(frames)
+            );
+        }
+    }
 }

@@ -34,7 +34,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::Hasher;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -321,11 +321,17 @@ impl DamageTracker {
             size,
             background,
         };
+        if self.forced.unwrap_or_else(full_redraw_forced) {
+            // (Nothing to compare with: skip the recording.)
+            self.ops.clear();
+            self.frame = None;
+            return Damage::Full;
+        }
         let mut ops = Vec::with_capacity(self.ops.len());
         record(list, scale, size, self.serial, &mut ops);
         let old = std::mem::replace(&mut self.ops, ops);
         let previous = self.frame.replace(key);
-        if self.forced.unwrap_or_else(full_redraw_forced) || previous != Some(key) {
+        if previous != Some(key) {
             return Damage::Full;
         }
         if size.0 == 0 || size.1 == 0 {
@@ -411,7 +417,7 @@ impl Recorder<'_> {
         (Some(r), b)
     }
 
-    fn draw(&mut self, bounds: kurbo::Rect, transform: kurbo::Affine, h: DefaultHasher) {
+    fn draw(&mut self, bounds: kurbo::Rect, transform: kurbo::Affine, h: OpHasher) {
         let mut h = h;
         affine(&mut h, transform);
         if let (Some(b), _) = self.device(bounds, transform) {
@@ -422,7 +428,7 @@ impl Recorder<'_> {
         }
     }
 
-    fn push(&mut self, clip: &BezPath, transform: kurbo::Affine, h: DefaultHasher) {
+    fn push(&mut self, clip: &BezPath, transform: kurbo::Affine, h: OpHasher) {
         let mut h = h;
         path(&mut h, clip);
         affine(&mut h, transform);
@@ -438,24 +444,71 @@ impl Recorder<'_> {
     }
 }
 
-fn hasher(tag: u8) -> DefaultHasher {
-    let mut h = DefaultHasher::new();
+/// A fast hasher for operation keys (`DefaultHasher`'s SipHash made the
+/// recording cost more than raster on large pages). Each word is mixed by
+/// a folded 128-bit multiply; keys only need to tell frames apart.
+#[derive(Default)]
+struct OpHasher(u64);
+
+const MIX: u64 = 0x5851_f42d_4c95_7f2d;
+
+fn fold(a: u64, b: u64) -> u64 {
+    let p = u128::from(a) * u128::from(b);
+    (p as u64) ^ ((p >> 64) as u64)
+}
+
+impl Hasher for OpHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.write_u64(u64::from_le_bytes(*c));
+        }
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(b) ^ ((rest.len() as u64) << 59));
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v) | 0x100);
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v) | (1 << 40));
+    }
+
+    fn write_i32(&mut self, v: i32) {
+        self.write_u32(v as u32);
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = fold(self.0 ^ v, MIX).wrapping_add(v.rotate_left(29));
+    }
+
+    fn finish(&self) -> u64 {
+        fold(self.0 ^ 0x2d35_8dcc_aa6c_78a5, 0x8bb8_4b93_962e_acc9)
+    }
+}
+
+fn hasher(tag: u8) -> OpHasher {
+    let mut h = OpHasher::default();
     h.write_u8(tag);
     h
 }
 
-fn affine(h: &mut DefaultHasher, a: kurbo::Affine) {
+fn affine(h: &mut OpHasher, a: kurbo::Affine) {
     for c in a.as_coeffs() {
         h.write_u64(c.to_bits());
     }
 }
 
-fn point(h: &mut DefaultHasher, p: kurbo::Point) {
+fn point(h: &mut OpHasher, p: kurbo::Point) {
     h.write_u64(p.x.to_bits());
     h.write_u64(p.y.to_bits());
 }
 
-fn path(h: &mut DefaultHasher, p: &BezPath) {
+fn path(h: &mut OpHasher, p: &BezPath) {
     for el in p.elements() {
         match *el {
             PathEl::MoveTo(a) => {
@@ -483,7 +536,7 @@ fn path(h: &mut DefaultHasher, p: &BezPath) {
     h.write_u8(5);
 }
 
-fn color(h: &mut DefaultHasher, c: PColor) {
+fn color(h: &mut OpHasher, c: PColor) {
     for v in c.components {
         h.write_u32(v.to_bits());
     }
@@ -491,7 +544,7 @@ fn color(h: &mut DefaultHasher, c: PColor) {
 
 /// Feeds formatted text to a hasher (for values without a cheaper key:
 /// gradients, stroke styles).
-struct HashWriter<'a>(&'a mut DefaultHasher);
+struct HashWriter<'a>(&'a mut OpHasher);
 
 impl std::fmt::Write for HashWriter<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
@@ -500,11 +553,11 @@ impl std::fmt::Write for HashWriter<'_> {
     }
 }
 
-fn debug(h: &mut DefaultHasher, v: &dyn std::fmt::Debug) {
+fn debug(h: &mut OpHasher, v: &dyn std::fmt::Debug) {
     let _ = write!(HashWriter(h), "{v:?}");
 }
 
-fn brush(h: &mut DefaultHasher, b: &peniko::Brush) {
+fn brush(h: &mut OpHasher, b: &peniko::Brush) {
     match b {
         peniko::Brush::Solid(c) => {
             h.write_u8(0);
@@ -517,13 +570,13 @@ fn brush(h: &mut DefaultHasher, b: &peniko::Brush) {
     }
 }
 
-fn rect(h: &mut DefaultHasher, r: kurbo::Rect) {
+fn rect(h: &mut OpHasher, r: kurbo::Rect) {
     for v in [r.x0, r.y0, r.x1, r.y1] {
         h.write_u64(v.to_bits());
     }
 }
 
-fn image(h: &mut DefaultHasher, i: &Image) {
+fn image(h: &mut OpHasher, i: &Image) {
     h.write_u64(i.id());
     h.write_u32(i.width());
     h.write_u32(i.height());
