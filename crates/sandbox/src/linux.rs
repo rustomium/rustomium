@@ -166,7 +166,7 @@ fn landlock(level: Level) -> Result<bool, io::Error> {
             .map_err(os_err)?
             .add_rules(path_beneath_rules(["/dev/null"], AccessFs::from_all(abi)))
             .map_err(os_err)?,
-        Level::Medium | Level::Device => created
+        Level::Medium | Level::Gpu | Level::Device => created
             .add_rules(path_beneath_rules(["/"], AccessFs::from_read(abi)))
             .map_err(os_err)?
             .add_rules(path_beneath_rules(["/dev/null"], AccessFs::from_all(abi)))
@@ -333,7 +333,7 @@ fn seccomp_program(level: Level) -> Result<Option<BpfProgram>, io::Error> {
         rules.insert(nr, Vec::new());
     }
     match level {
-        Level::Medium | Level::Device => {
+        Level::Medium | Level::Gpu | Level::Device => {
             for nr in network_syscalls() {
                 rules.insert(nr, Vec::new());
             }

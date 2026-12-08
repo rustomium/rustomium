@@ -500,6 +500,23 @@ fn process_type_switches() {
     assert_eq!(child_process_type(&args(&["https://example.com"])), None);
     assert_eq!(Level::for_kind(ProcessKind::Browser), None);
     assert_eq!(Level::for_kind(ProcessKind::Renderer), Some(Level::Strict));
+    assert_eq!(Level::for_kind(ProcessKind::Gpu), Some(Level::Gpu));
+    assert!(
+        Level::Gpu.memory_limit() > Level::Medium.memory_limit()
+            || cfg!(target_pointer_width = "32")
+    );
+}
+
+/// The GPU process gets a limited low-integrity token (no AppContainer,
+/// no win32k lockdown), then the medium-integrity one.
+#[cfg(windows)]
+#[test]
+fn gpu_level_tiers() {
+    let gpu = |tier| fallback::config(Level::Gpu, ProcessKind::Gpu, tier);
+    assert_eq!(gpu(0), Some(fallback::Config::LowIntegrity));
+    assert_eq!(gpu(1), Some(fallback::Config::MediumIntegrity));
+    assert_eq!(gpu(2), None);
+    assert!(!gpu(0).unwrap().layers().contains(&"win32k-lockdown"));
 }
 
 #[cfg(target_os = "macos")]

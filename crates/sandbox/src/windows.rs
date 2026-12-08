@@ -120,7 +120,7 @@ pub(crate) fn tokens(level: Level) -> io::Result<(OwnedHandle, Option<OwnedHandl
     let primary = restricted_token(level, Restrict::Users)?;
     let initial = match level {
         Level::Strict => Some(impersonation(restricted_token(level, Restrict::Initial)?)?),
-        Level::Medium | Level::Device => None,
+        Level::Medium | Level::Gpu | Level::Device => None,
     };
     Ok((primary, initial))
 }
@@ -326,7 +326,7 @@ fn restricted_token(level: Level, restrict_to: Restrict) -> io::Result<OwnedHand
                 }
             }
         }
-        Level::Medium | Level::Device => {
+        Level::Medium | Level::Gpu | Level::Device => {
             // Only the administrator-like groups: DISABLE_MAX_PRIVILEGE plus
             // deny-only for every group except Users/Everyone/logon/integrity
             // would break file access granted to the user, which the network

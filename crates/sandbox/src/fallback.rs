@@ -17,6 +17,7 @@
 //! |---|---|
 //! | Strict | AppContainer + lockdown token + win32k lockdown (renderers), AppContainer + lockdown token (renderers), AppContainer, restricted token (restricting SID `Users`), limited low-integrity token |
 //! | Medium | limited low-integrity token, limited medium-integrity token |
+//! | Gpu | limited low-integrity token, limited medium-integrity token |
 //! | Device | limited medium-integrity token |
 //!
 //! Every tier keeps the job object; none is "no sandbox" (that takes
@@ -112,7 +113,7 @@ fn tiers(level: Level) -> &'static [Config] {
             Config::RestrictedUsers,
             Config::LowIntegrity,
         ],
-        Level::Medium => &[Config::LowIntegrity, Config::MediumIntegrity],
+        Level::Medium | Level::Gpu => &[Config::LowIntegrity, Config::MediumIntegrity],
         Level::Device => &[Config::MediumIntegrity],
     }
 }
@@ -188,8 +189,8 @@ pub(crate) fn status_name(code: u32) -> &'static str {
 /// `main`, shared by a launcher and its clones (one browser session).
 #[derive(Debug, Default)]
 pub(crate) struct Session {
-    tier: [AtomicU8; 3],
-    started: [AtomicBool; 3],
+    tier: [AtomicU8; 4],
+    started: [AtomicBool; 4],
 }
 
 fn index(level: Level) -> usize {
@@ -197,6 +198,7 @@ fn index(level: Level) -> usize {
         Level::Strict => 0,
         Level::Medium => 1,
         Level::Device => 2,
+        Level::Gpu => 3,
     }
 }
 

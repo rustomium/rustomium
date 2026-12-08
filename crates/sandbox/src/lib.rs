@@ -19,6 +19,7 @@
 //! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), no win32k system calls (`windows::disable_win32k`; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home or font directory reads |
 //! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
 //! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
+//! | GPU | Gpu | as Network, with a larger memory cap (8 GiB: D3D12 heaps of integrated GPUs count towards it); no win32k lockdown (it creates windows and talks to the display driver) | as Network | as Network |
 //! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | as Medium |
 //!
 //! \* best effort: skipped where the kernel or distribution does not allow it.
@@ -74,6 +75,10 @@ pub enum Level {
     /// Service processes (network): may read files and use the network,
     /// may not write the profile or start programs.
     Medium,
+    /// The GPU process (docs/design-gpu-process.md): as [`Level::Medium`]
+    /// with a larger memory cap. It keeps win32k (windows, the display
+    /// driver), and like every child gets no console handles.
+    Gpu,
     /// Device access (the capture process): as [`Level::Medium`], but at
     /// medium integrity on Windows (camera and audio endpoint activation
     /// refuse low-integrity callers).
@@ -86,7 +91,8 @@ impl Level {
         match kind {
             ProcessKind::Browser => None,
             ProcessKind::Renderer | ProcessKind::Utility => Some(Level::Strict),
-            ProcessKind::Gpu | ProcessKind::Network | ProcessKind::Storage => Some(Level::Medium),
+            ProcessKind::Gpu => Some(Level::Gpu),
+            ProcessKind::Network | ProcessKind::Storage => Some(Level::Medium),
         }
     }
 
@@ -105,6 +111,7 @@ impl Level {
         let gib: usize = match self {
             Level::Strict => 4,
             Level::Medium | Level::Device => 2,
+            Level::Gpu => 8,
         };
         // 32-bit targets cannot express 4 GiB.
         gib.saturating_mul(GIB)
