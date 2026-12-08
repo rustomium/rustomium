@@ -1583,6 +1583,14 @@ impl Computer<'_, '_> {
                 cv.caret_color = c.as_ref().map(|c| self.color(c, cv.color));
             }
             (L::ColorScheme, V::Ui(crate::ui::UiValue::ColorScheme(s))) => cv.color_scheme = *s,
+            (L::ScrollbarWidth, V::Ui(crate::ui::UiValue::ScrollbarWidth(w))) => {
+                cv.scrollbar_width = *w;
+            }
+            (L::ScrollbarColor, V::Ui(crate::ui::UiValue::ScrollbarColor(c))) => {
+                cv.scrollbar_color = c.as_deref().map(|(thumb, track)| {
+                    (self.color(thumb, cv.color), self.color(track, cv.color))
+                });
+            }
             (L::UserSelect, V::Ui(crate::ui::UiValue::UserSelect(u))) => cv.user_select = *u,
             (L::PointerEvents, V::Ui(crate::ui::UiValue::PointerEvents(u))) => {
                 cv.pointer_events = *u;
@@ -1741,6 +1749,8 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::AccentColor => dst.accent_color = src.accent_color,
         L::CaretColor => dst.caret_color = src.caret_color,
         L::ColorScheme => dst.color_scheme = src.color_scheme,
+        L::ScrollbarWidth => dst.scrollbar_width = src.scrollbar_width,
+        L::ScrollbarColor => dst.scrollbar_color = src.scrollbar_color,
         L::UserSelect => dst.user_select = src.user_select,
         L::PointerEvents => dst.pointer_events = src.pointer_events,
         // Font longhands are handled by `apply_font`; logical ones are mapped

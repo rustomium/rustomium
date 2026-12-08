@@ -1218,6 +1218,29 @@ fn overscroll_behavior() {
 }
 
 #[test]
+fn scrollbar_width_and_color() {
+    use crate::computed::Rgba;
+    use crate::ui::ScrollbarWidth as W;
+    let html = format!(
+        "{STD}<style>#x {{ scrollbar-width: thin; scrollbar-color: red rgb(0, 0, 255) }} #z {{ scrollbar-width: none; scrollbar-color: auto }} #w {{ scrollbar-color: red }}</style><div id=x><p id=y></p><p id=z></p><p id=w></p></div>"
+    );
+    let x = style_of(&html, "x");
+    assert_eq!(x.scrollbar_width, W::Thin);
+    assert_eq!(
+        x.scrollbar_color,
+        Some((Rgba::rgb8(255, 0, 0), Rgba::rgb8(0, 0, 255)))
+    );
+    // scrollbar-color is inherited, scrollbar-width is not.
+    let y = style_of(&html, "y");
+    assert_eq!(y.scrollbar_width, W::Auto);
+    assert_eq!(y.scrollbar_color, x.scrollbar_color);
+    let z = style_of(&html, "z");
+    assert_eq!((z.scrollbar_width, z.scrollbar_color), (W::None, None));
+    // One colour is invalid: inherited.
+    assert_eq!(style_of(&html, "w").scrollbar_color, x.scrollbar_color);
+}
+
+#[test]
 fn overflow_wrap() {
     let s = style_of(
         &format!("{STD}<style>#x {{ word-wrap: break-word }}</style><div><p id=x></p></div>"),

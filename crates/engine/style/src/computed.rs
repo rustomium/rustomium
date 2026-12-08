@@ -1937,6 +1937,10 @@ pub struct ComputedValues {
     pub caret_color: Option<Rgba>,
     /// `color-scheme` *(inherited)*.
     pub color_scheme: crate::ui::ColorSchemes,
+    /// `scrollbar-width`.
+    pub scrollbar_width: crate::ui::ScrollbarWidth,
+    /// `scrollbar-color`: thumb and track (`None` = `auto`) *(inherited)*.
+    pub scrollbar_color: Option<(Rgba, Rgba)>,
     /// `user-select` (`auto` resolves against the parent when used).
     pub user_select: crate::ui::UserSelect,
     /// `pointer-events` *(inherited)*.
@@ -2061,6 +2065,8 @@ impl ComputedValues {
                 dark: false,
                 only: false,
             },
+            scrollbar_width: crate::ui::ScrollbarWidth::Auto,
+            scrollbar_color: None,
             user_select: crate::ui::UserSelect::Auto,
             pointer_events: crate::ui::PointerEvents::Auto,
             svg: crate::svg::initial_svg(),
@@ -2102,6 +2108,7 @@ impl ComputedValues {
             accent_color: parent.accent_color,
             caret_color: parent.caret_color,
             color_scheme: parent.color_scheme,
+            scrollbar_color: parent.scrollbar_color,
             pointer_events: parent.pointer_events,
             svg: crate::svg::SvgValues::inherit(&parent.svg),
             cursor: parent.cursor,

@@ -179,6 +179,8 @@ longhands! {
     AccentColor = "accent-color", inherited: true;
     CaretColor = "caret-color", inherited: true;
     ColorScheme = "color-scheme", inherited: true;
+    ScrollbarWidth = "scrollbar-width", inherited: false;
+    ScrollbarColor = "scrollbar-color", inherited: true;
     UserSelect = "user-select", inherited: false;
     PointerEvents = "pointer-events", inherited: true;
     BackgroundImage = "background-image", inherited: false;
@@ -2273,6 +2275,8 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::Appearance => V::Ui(crate::ui::parse_appearance(input)?),
         L::AccentColor | L::CaretColor => V::Ui(crate::ui::parse_auto_color(input)?),
         L::ColorScheme => V::Ui(crate::ui::parse_color_scheme(input)?),
+        L::ScrollbarWidth => V::Ui(crate::ui::parse_scrollbar_width(input)?),
+        L::ScrollbarColor => V::Ui(crate::ui::parse_scrollbar_color(input)?),
         L::UserSelect => V::Ui(crate::ui::parse_user_select(input)?),
         L::PointerEvents => V::Ui(crate::ui::parse_pointer_events(input)?),
         L::BackgroundImage

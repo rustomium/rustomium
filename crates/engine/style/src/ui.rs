@@ -1,6 +1,7 @@
 //! CSS Basic User Interface and Color Adjustment properties used by form
 //! controls: `appearance`, `accent-color`, `caret-color` and
-//! `color-scheme`.
+//! `color-scheme`; and CSS Scrollbars 1 (`scrollbar-width`,
+//! `scrollbar-color`).
 //!
 //! - <https://drafts.csswg.org/css-ui-4/#appearance-switching>
 //! - <https://drafts.csswg.org/css-ui-4/#widget-accent>
@@ -112,6 +113,44 @@ pub enum UiValue {
     AutoColor(Option<SpecifiedColor>),
     /// `color-scheme`.
     ColorScheme(ColorSchemes),
+    /// `scrollbar-width`.
+    ScrollbarWidth(ScrollbarWidth),
+    /// `scrollbar-color`: the thumb's and the track's colours (`None`:
+    /// `auto`).
+    ScrollbarColor(Option<Box<(SpecifiedColor, SpecifiedColor)>>),
+}
+
+/// `scrollbar-width` (CSS Scrollbars 1 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarWidth {
+    /// `auto` (the initial value).
+    #[default]
+    Auto,
+    /// `thin`.
+    Thin,
+    /// `none`: no scrollbar (the box still scrolls).
+    None,
+}
+
+/// Parses `scrollbar-width`.
+pub fn parse_scrollbar_width(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::ScrollbarWidth(match id.as_str() {
+        "auto" => ScrollbarWidth::Auto,
+        "thin" => ScrollbarWidth::Thin,
+        "none" => ScrollbarWidth::None,
+        _ => return None,
+    }))
+}
+
+/// Parses `scrollbar-color`: `auto | <color>{2}` (thumb, then track).
+pub fn parse_scrollbar_color(input: &mut Input<'_>) -> Option<UiValue> {
+    if input.expect_ident("auto") {
+        return Some(UiValue::ScrollbarColor(None));
+    }
+    let thumb = parse_color(input)?;
+    let track = parse_color(input)?;
+    Some(UiValue::ScrollbarColor(Some(Box::new((thumb, track)))))
 }
 
 /// Parses `appearance` (and `-webkit-appearance`).
