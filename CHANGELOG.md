@@ -7,6 +7,15 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **GPU process** (Windows, opt-in: `--gpu-process` or
+  `RUSTOMIUM_GPU_PROCESS=1`): rasterizing, compositing and presenting the
+  page and the browser UI move into a sandboxed `--process-type=gpu` child
+  that draws into a child window of the browser window. If it crashes or
+  hangs the browser restarts it and repaints; a crash guard steps it down
+  from any GPU to Direct3D 12 to the CPU, and after six restarts in two
+  minutes the browser goes back to drawing itself on the CPU.
+  `--in-process-gpu` forces the old path, which stays the default.
+
 - **Private windows** (menu → New private window, Ctrl+Shift+N): their
   tabs get a profile partition of their own that lives in memory only —
   cookies, `localStorage`, IndexedDB, the Cache API, the HTTP cache, HTTP
