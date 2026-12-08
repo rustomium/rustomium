@@ -847,6 +847,17 @@ impl<T: Trace> Heap<T> {
         })
     }
 
+    /// The groups of 64 slots that hold the cells allocated since the last
+    /// collection: how spread out the young cells are (for
+    /// `OXJS_GC_TRACE`; `docs/design-jsir.md` §14.34). Sorts a copy of the
+    /// young list.
+    pub fn young_groups(&self) -> usize {
+        let mut g: Vec<u32> = self.young.iter().map(|&i| i / 64).collect();
+        g.sort_unstable();
+        g.dedup();
+        g.len()
+    }
+
     /// Number of slots (live and free) in the slot table.
     pub fn slot_count(&self) -> usize {
         self.slots.len()

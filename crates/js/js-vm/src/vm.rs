@@ -1477,6 +1477,7 @@ impl Vm {
         let trace = gc_trace();
         let t0 = std::time::Instant::now();
         let stats0 = heap.stats();
+        let young_groups = if trace { heap.young_groups() } else { 0 };
         let mut collection = match kind {
             Some(k) => heap.begin_collection_of(k, mark_roots),
             None => heap.begin_verification(mark_roots),
@@ -1640,7 +1641,7 @@ impl Vm {
         if trace {
             let s = self.heap.stats();
             eprintln!(
-                "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}, realms {}, t {}",
+                "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}, realms {}, t {}, table {}, young groups {}",
                 kind,
                 (t1 - t0).as_secs_f64() * 1e3,
                 sweep.as_secs_f64() * 1e3,
@@ -1653,7 +1654,9 @@ impl Vm {
                 self.realms.iter().filter(|r| !r.dead).count(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis())
+                    .map_or(0, |d| d.as_millis()),
+                self.heap.slot_count(),
+                young_groups
             );
         }
         (kind, Vec::new())
