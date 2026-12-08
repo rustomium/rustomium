@@ -308,9 +308,9 @@ fn settings_switch_the_gpu_process_for_the_next_start() {
         });
         (b, state)
     };
-    let (b, _) = start("rustomium://settings/graphics?submitted=1");
+    let (b, _) = start("rustomium://settings/set?gpu-process=0");
     b.quit();
-    let (b, state) = start("rustomium://settings/graphics?gpu-process=on&submitted=1");
+    let (b, state) = start("rustomium://settings/set?gpu-process=1");
     assert!(state["gpu_process"].is_null(), "switched off: {state}");
     b.quit();
     let (mut b, _) = start(PAGE);

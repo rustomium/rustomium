@@ -514,6 +514,10 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
     if let Some(ms) = args.task_snapshot_ms {
         taskmgr::set_snapshot(ms);
     }
+    let gpu_process = gpu::wanted(args.gpu_process, profile::gpu_process_pref())
+        && !args.single_process
+        && gpu_process_supported();
+    gpu::set_started(gpu_process, args.gpu_process);
     let code = window::run(window::WindowOptions {
         start,
         theme,
@@ -523,9 +527,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         search_template,
         renderer,
         render_path,
-        gpu_process: gpu::wanted(args.gpu_process, profile::gpu_process_pref())
-            && !args.single_process
-            && gpu_process_supported(),
+        gpu_process,
         devtools,
     });
     capture::shutdown();

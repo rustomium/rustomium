@@ -325,6 +325,9 @@ fn same_origin(a: &str, b: &str) -> bool {
 
 /// Whether a page at `from` may navigate its tab to `to` (web pages may
 /// not open local files or internal pages).
+/// The settings page.
+const SETTINGS_URL: &str = "rustomium://settings/";
+
 fn allowed_page_navigation(from: &str, to: &str) -> bool {
     let scheme = |u: &str| u.split(':').next().unwrap_or("").to_ascii_lowercase();
     match scheme(to).as_str() {
@@ -572,6 +575,19 @@ impl Tab {
         let internal = crate::profile::internal_page(url, self.partition);
         if let Some(crate::profile::Internal::Redirect(to)) = internal {
             self.navigate(&to, action, scroll_y);
+            return;
+        }
+        if let Some(crate::profile::Internal::Update(updates)) = internal {
+            // The settings page saved a change: it stays (focus, scroll
+            // and all) and shows the outcome; elsewhere (a typed URL) the
+            // settings are shown.
+            if self.shows_internal_page("rustomium://settings") {
+                for (element, html) in updates {
+                    self.send_existing(ToRenderer::UpdateInternalPage { element, html });
+                }
+            } else {
+                self.navigate(SETTINGS_URL, action, scroll_y);
+            }
             return;
         }
         self.redirect_swaps = 0;
@@ -1570,17 +1586,25 @@ impl Tab {
     /// Replaces the content of element `element` of the page, if the tab
     /// shows the task manager (the live table of `rustomium://tasks`).
     pub(crate) fn update_task_manager(&mut self, element: &str, html: String) {
-        let internal = self
-            .renderer
-            .as_ref()
-            .and_then(RendererHandle::site_lock)
-            .is_some_and(|l| *l == SiteLock::Opaque);
-        if internal && self.url.starts_with(rustomium_features::tasks::TASKS_URL) {
+        if self.shows_internal_page("rustomium://tasks") {
             self.send_existing(ToRenderer::UpdateInternalPage {
                 element: element.to_owned(),
                 html,
             });
         }
+    }
+
+    /// Whether the tab shows the internal page at `prefix` (in an
+    /// internal page renderer).
+    fn shows_internal_page(&self, prefix: &str) -> bool {
+        self.renderer
+            .as_ref()
+            .and_then(RendererHandle::site_lock)
+            .is_some_and(|l| *l == SiteLock::Opaque)
+            && self
+                .url
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
     }
 
     /// Ends the renderer process at once (the task manager's "End

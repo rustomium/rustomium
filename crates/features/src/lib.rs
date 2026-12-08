@@ -19,6 +19,7 @@ pub mod prefs;
 pub mod profile;
 pub mod search;
 pub mod session;
+pub mod settings;
 pub mod tasks;
 
 pub use rustomium_storage::db::rusqlite;

@@ -75,25 +75,52 @@ pub(crate) const DEFAULT: bool = false;
 /// (`--gpu-process` / `--in-process-gpu`), else [`ENV`], else the
 /// profile's preference `pref` (Settings → Graphics), else [`DEFAULT`].
 pub(crate) fn wanted(flag: Option<bool>, pref: Option<bool>) -> bool {
-    let env = std::env::var(ENV).ok().and_then(|v| match v.trim() {
+    flag.or(env_choice()).or(pref).unwrap_or(DEFAULT)
+}
+
+/// [`ENV`]'s choice, if it makes one.
+fn env_choice() -> Option<bool> {
+    std::env::var(ENV).ok().and_then(|v| match v.trim() {
         "1" | "on" | "true" | "yes" => Some(true),
         "0" | "off" | "false" | "no" => Some(false),
         _ => None,
-    });
-    flag.or(env).or(pref).unwrap_or(DEFAULT)
+    })
+}
+
+/// Whether this run started with a GPU process, and whether the command
+/// line or [`ENV`] chose that rather than the preference.
+static STARTED: Mutex<(bool, bool)> = Mutex::new((false, false));
+
+/// Records how this run draws its windows (at startup); `flag` is the
+/// command line's choice.
+pub(crate) fn set_started(in_use: bool, flag: Option<bool>) {
+    *STARTED.lock().unwrap_or_else(PoisonError::into_inner) =
+        (in_use, flag.or(env_choice()).is_some());
+}
+
+/// Whether this run started with a GPU process (Settings → Graphics
+/// shows a restart note while the preference says otherwise).
+pub(crate) fn in_use() -> bool {
+    STARTED.lock().unwrap_or_else(PoisonError::into_inner).0
 }
 
 /// What this run does, for Settings → Graphics.
 static STATUS: Mutex<String> = Mutex::new(String::new());
 
-/// One sentence on how windows are drawn in this run.
+/// One sentence on how windows are drawn in this run (Settings shows
+/// it after "Currently: ").
 pub(crate) fn status() -> String {
-    let s = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut s = STATUS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     if s.is_empty() {
-        "Now: the browser draws its windows itself.".to_owned()
-    } else {
-        s.clone()
+        s = "the browser draws its windows itself.".to_owned();
     }
+    if STARTED.lock().unwrap_or_else(PoisonError::into_inner).1 {
+        s.push_str(" The command line chose this for this run.");
+    }
+    s
 }
 
 fn set_status(s: String) {
@@ -344,17 +371,17 @@ impl GpuHost {
         };
         set_status(if self.given_up {
             format!(
-                "Now: the browser draws its windows itself on the CPU, because the GPU \
+                "the browser draws its windows itself on the CPU, because the GPU \
                  process kept exiting.{restarts}"
             )
         } else {
             match &self.child {
                 Some(c) if !c.description.is_empty() => format!(
-                    "Now: a GPU process{} draws the windows ({}).{restarts}",
+                    "a GPU process{} draws the windows ({}).{restarts}",
                     c.pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
                     c.description
                 ),
-                _ => format!("Now: a GPU process draws the windows.{restarts}"),
+                _ => format!("a GPU process draws the windows.{restarts}"),
             }
         });
     }

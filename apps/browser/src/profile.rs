@@ -590,6 +590,10 @@ pub(crate) enum Internal {
     Html(String),
     /// An action ran: show this URL instead (replacing the entry).
     Redirect(String),
+    /// A setting changed from the page showing `rustomium://settings`:
+    /// the page stays and these elements get new content (id, markup),
+    /// as an HTTP 204 answer would leave the page.
+    Update(Vec<(String, String)>),
 }
 
 fn host_and_path(url: &str) -> Option<(&str, &str)> {
@@ -707,27 +711,7 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
             }
             page
         }
-        ("settings", "search") => {
-            let engine = pages::query_param(url, "engine").unwrap_or_default();
-            let mut prefs = lock(&d.prefs);
-            let result = if engine == search::CUSTOM {
-                prefs.set_search_engine(&pages::query_param(url, "template").unwrap_or_default())
-            } else {
-                prefs.set_search_engine(&engine)
-            };
-            let message = match result {
-                Ok(()) => {
-                    prefs.values.welcome_done = true;
-                    let _ = prefs.save();
-                    "Search engine saved".to_owned()
-                }
-                Err(e) => e,
-            };
-            Internal::Redirect(format!(
-                "rustomium://settings/?message={}",
-                pages::encode_component(&message)
-            ))
-        }
+        ("settings", "set") => settings_set(d, url),
         ("settings", "clear") => {
             let query = url.split_once('?').map_or("", |(_, q)| q);
             let message = match ClearRequest::from_query(query) {
@@ -741,40 +725,6 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
                 "rustomium://settings/?message={}",
                 pages::encode_component(message)
             ))
-        }
-        ("settings", "downloads") => {
-            let mut prefs = lock(&d.prefs);
-            let dir = pages::query_param(url, "dir").unwrap_or_default();
-            let dir = dir.trim();
-            let message = if dir.is_empty() || std::path::Path::new(dir).is_absolute() {
-                prefs.values.download_dir = (!dir.is_empty()).then(|| dir.to_owned());
-                prefs.values.ask_where_to_save = pages::query_param(url, "ask").is_some();
-                let _ = prefs.save();
-                "Download settings saved"
-            } else {
-                "The downloads location must be a full path"
-            };
-            settings_redirect(message)
-        }
-        ("settings", "cache") => {
-            let mb = pages::query_param(url, "mb").and_then(|v| v.trim().parse::<u64>().ok());
-            let message = match mb {
-                Some(mb) if rustomium_features::prefs::CACHE_MB_RANGE.contains(&mb) => {
-                    let mut prefs = lock(&d.prefs);
-                    prefs.values.cache_size_mb = Some(mb);
-                    let _ = prefs.save();
-                    let bytes = prefs.values.cache_bytes();
-                    drop(prefs);
-                    if let Some(c) = &d.http_cache {
-                        c.with(|db| {
-                            let _ = db.set_max_bytes(bytes);
-                        });
-                    }
-                    "Cache size saved"
-                }
-                _ => "Choose a cache size between 16 and 16384 MB",
-            };
-            settings_redirect(message)
         }
         ("settings", "permissions") => {
             if let Some(site) = pages::query_param(url, "allow-autoplay") {
@@ -809,26 +759,11 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
             }
             settings_redirect("Site settings reset")
         }
-        ("settings", "graphics") => {
-            let mut prefs = lock(&d.prefs);
-            prefs.values.gpu_process = Some(pages::query_param(url, "gpu-process").is_some());
-            settings_redirect(match prefs.save() {
-                Ok(()) => "Graphics setting saved; it takes effect when rustOmium is started again",
-                Err(_) => "Could not save the graphics setting",
-            })
-        }
         ("settings", "gpu") => settings_redirect(if crate::crash::retry_gpu() {
             "The graphics card is used again from the next start"
         } else {
             "Could not save the graphics setting"
         }),
-        ("settings", "passwords") => {
-            let mut prefs = lock(&d.prefs);
-            prefs.values.offer_save_passwords = Some(pages::query_param(url, "offer").is_some());
-            prefs.values.autofill_passwords = Some(pages::query_param(url, "autofill").is_some());
-            let _ = prefs.save();
-            settings_redirect("Password settings saved")
-        }
         ("settings", _) => {
             let prefs = lock(&d.prefs);
             let features = pages::FeatureSettings {
@@ -845,10 +780,7 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
                 autofill_passwords: prefs.values.autofill_passwords(),
                 site_permissions: prefs.values.permission_entries(),
                 gpu_fallback: crate::crash::gpu_fallback(),
-                gpu_process: crate::gpu::supported().then(|| pages::GpuProcessSetting {
-                    enabled: prefs.values.gpu_process.unwrap_or(crate::gpu::DEFAULT),
-                    status: crate::gpu::status(),
-                }),
+                gpu_process: gpu_process_setting(&prefs),
             };
             Internal::Html(pages::settings_page_with(
                 search::PROVIDERS,
@@ -878,6 +810,55 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
             Internal::Html(pages::welcome_page(&search::neutral_order(seed)))
         }
     })
+}
+
+/// The Graphics section's GPU process switch, where there can be one.
+fn gpu_process_setting(prefs: &Prefs) -> Option<pages::GpuProcessSetting> {
+    crate::gpu::supported().then(|| pages::GpuProcessSetting {
+        enabled: prefs.values.gpu_process.unwrap_or(crate::gpu::DEFAULT),
+        in_use: crate::gpu::in_use(),
+        status: crate::gpu::status(),
+    })
+}
+
+/// `rustomium://settings/set?<key>=<value>`: a change from the settings
+/// page, saved at once (see [`rustomium_features::settings`]). With
+/// `auto` (the page's script) the page stays and shows the outcome next
+/// to the control; without (the no-script fallback form) the settings
+/// page is shown again with it.
+fn settings_set(d: &Data, url: &str) -> Internal {
+    use rustomium_features::settings;
+    let mut prefs = lock(&d.prefs);
+    let result = settings::apply(&mut prefs, url);
+    let gpu = gpu_process_setting(&prefs);
+    drop(prefs);
+    if let Ok(applied) = &result
+        && let Some(bytes) = applied.cache_bytes
+        && let Some(c) = &d.http_cache
+    {
+        c.with(|db| {
+            let _ = db.set_max_bytes(bytes);
+        });
+    }
+    if pages::query_param(url, "auto").is_none() {
+        return settings_redirect(match &result {
+            Ok(_) => "Settings saved",
+            Err(e) => e,
+        });
+    }
+    let mut updates = Vec::new();
+    if let Some(id) = settings::status_element(url) {
+        updates.push((id, settings::status_html(&result)));
+    }
+    if let (Ok(applied), Some(g)) = (&result, gpu)
+        && applied.gpu_process.is_some()
+    {
+        updates.push((
+            pages::GPU_RESTART_ELEMENT.to_owned(),
+            pages::gpu_restart_note(&g),
+        ));
+    }
+    Internal::Update(updates)
 }
 
 fn settings_redirect(message: &str) -> Internal {
@@ -1189,6 +1170,97 @@ mod tests {
         assert_eq!(get(Partition::Private, allowed), None);
         set_permission(Partition::Normal, blocked, "notifications", None);
         set_permission(Partition::Normal, allowed, "notifications", None);
+    }
+
+    /// The settings page's own script: toggling a checkbox and pressing
+    /// Enter in a field each send a change (no Save button), which the
+    /// browser saves at once.
+    #[test]
+    fn settings_page_saves_a_toggled_checkbox_without_a_save_action() {
+        use std::time::{Duration, Instant};
+
+        use rustomium_features::settings;
+        use rustomium_ipc::{ThreadLauncher, Transport};
+        use rustomium_renderer::{
+            FromRenderer, NavigationId, RendererOptions, ToRenderer, spawn_renderer,
+        };
+
+        let html = pages::settings_page_with(
+            search::PROVIDERS,
+            None,
+            None,
+            false,
+            None,
+            &pages::FeatureSettings::default(),
+        );
+        assert!(!html.contains("<button>Save</button></form>"));
+        // The user's actions: untick "Offer to save passwords", then type
+        // a cache size and press Enter.
+        let actions = "<script>setTimeout(function(){document.getElementById('offer').click();            var mb=document.getElementById('mb');mb.focus();mb.value='100';            mb.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));},50);</script>";
+        let html = html.replace("</main>", &format!("</main>{actions}"));
+        let net = NetClient::launch_in_process(rustomium_net::NetConfig::default()).expect("net");
+        let r = spawn_renderer(
+            &ThreadLauncher {
+                transport: Transport::InProcessSerialized,
+            },
+            net,
+            RendererOptions {
+                system_fonts: false,
+                javascript: true,
+                logging: true,
+            },
+            None,
+        )
+        .expect("renderer");
+        assert!(r.send(ToRenderer::NavigateHtml {
+            id: NavigationId(1),
+            url: "rustomium://settings/".into(),
+            html,
+        }));
+        let mut sent = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while sent.len() < 2 && Instant::now() < deadline {
+            match r.recv_timeout(Duration::from_millis(200)) {
+                Ok(Some(FromRenderer::Navigate { url, replace })) => {
+                    assert!(replace, "{url}");
+                    sent.push(url);
+                }
+                Ok(Some(FromRenderer::FrameReady { .. })) => {
+                    let _ = r.frames().take();
+                }
+                Ok(_) => {}
+                Err(e) => panic!("renderer gone: {e:?}"),
+            }
+        }
+        r.shutdown();
+        assert_eq!(
+            sent,
+            [
+                format!("{}?offer=0&status=status-offer&auto=1", settings::SET_URL),
+                format!("{}?mb=100&status=status-mb&auto=1", settings::SET_URL),
+            ]
+        );
+        // What the browser does with them (`settings_set`).
+        let path = std::env::temp_dir()
+            .join(format!(
+                "rustomium-settings-test-{}-{}",
+                std::process::id(),
+                now()
+            ))
+            .join("Preferences");
+        let mut prefs = Prefs::load(Some(path.clone()), true);
+        for url in &sent {
+            let result = settings::apply(&mut prefs, url);
+            assert!(result.is_ok(), "{url}: {result:?}");
+            assert!(
+                settings::status_element(url).is_some(),
+                "the page shows the outcome"
+            );
+        }
+        let saved = Prefs::load(Some(path.clone()), true).values;
+        assert!(!saved.offer_save_passwords());
+        assert_eq!(saved.cache_size_mb, Some(100));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

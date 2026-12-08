@@ -96,6 +96,11 @@ button { padding: 6px 14px; font-size: 14px; }
 .warn { padding: 8px 12px; border-radius: 6px; background: rgba(234,67,53,0.15); margin: 0 0 16px; }
 li.dangerous .title { color: #d93025; }
 a.action { margin-right: 12px; font-size: 13px; }
+.status { font-size: 13px; margin-left: 6px; }
+.status .ok { color: #188038; }
+.status .error { color: #d93025; }
+.restart { display: inline-block; padding: 6px 10px; border-radius: 6px; background: rgba(251,188,4,0.2); }
+@media (prefers-color-scheme: dark) { .status .ok { color: #81c995; } .status .error { color: #f28b82; } }
 code.secret { font-size: 15px; padding: 2px 6px; background: rgba(127,127,127,0.15); border-radius: 4px; }
 ";
 
@@ -211,8 +216,81 @@ pub struct GpuProcessSetting {
     /// The preference (what the next start does unless the command line
     /// says otherwise).
     pub enabled: bool,
-    /// What this run does (one sentence).
+    /// Whether this run started with a GPU process.
+    pub in_use: bool,
+    /// What this run does (one sentence, e.g. "A GPU process (pid 7)
+    /// draws the windows.").
     pub status: String,
+}
+
+impl GpuProcessSetting {
+    /// Whether the saved preference differs from what this run uses: it
+    /// applies when rustOmium is started again.
+    pub fn restart_needed(&self) -> bool {
+        self.enabled != self.in_use
+    }
+}
+
+/// The id of the Graphics section's restart note.
+pub const GPU_RESTART_ELEMENT: &str = "gpu-restart";
+
+/// The content of the GPU process switch's restart note: empty unless
+/// the saved preference differs from what this run uses.
+pub fn gpu_restart_note(g: &GpuProcessSetting) -> String {
+    if !g.restart_needed() {
+        return String::new();
+    }
+    format!(
+        "<span class=restart>Restart rustOmium to apply: the GPU process is {} from the next start.</span>",
+        if g.enabled { "used" } else { "not used" }
+    )
+}
+
+/// A control's status element (live region): "Saved" or an error, set
+/// by the browser after each change.
+fn status_slot(key: &str) -> String {
+    format!("<span id=status-{key} class=status role=status aria-live=polite></span>")
+}
+
+/// The settings page's script: each control marked `data-auto` saves on
+/// its own (`change`: checkboxes, selects, and text fields on blur; Enter
+/// in a text field), through [`crate::settings::SET_URL`]. The browser
+/// answers in the control's status element without reloading the page.
+const SETTINGS_SCRIPT: &str = "(function(){\
+var last={};\
+function q(k,v){return encodeURIComponent(k)+'='+encodeURIComponent(v);}\
+function auto(el){return el&&el.getAttribute&&el.getAttribute('data-auto')!==null;}\
+function save(el){\
+if(!auto(el))return;\
+var key=el.getAttribute('name');\
+var val=el.type==='checkbox'?(el.checked?'1':'0'):el.value;\
+var query=q(key,val);\
+if(key==='engine'&&val==='custom'){query+='&'+q('template',document.getElementById('template').value);}\
+if(key==='template'&&/^https:\\/\\//.test(val)&&val.indexOf('%s')>=0){document.getElementById('engine').value='custom';}\
+if(last[key]===query)return;\
+last[key]=query;\
+location.replace('rustomium://settings/set?'+query+'&'+q('status','status-'+key)+'&auto=1');\
+}\
+document.addEventListener('change',function(e){save(e.target);});\
+document.addEventListener('keydown',function(e){var t=e.target;\
+if(e.key==='Enter'&&auto(t)&&t.tagName==='INPUT'&&t.type!=='checkbox'){e.preventDefault();save(t);}});\
+document.addEventListener('submit',function(e){if(auto(e.target))e.preventDefault();});\
+})();";
+
+/// A section form: saves on its own with scripts, through its fallback
+/// Save button without (`--disable-javascript`). `checkboxes` lists the
+/// form's checkboxes (an unchecked one is not sent).
+fn auto_form(id: &str, checkboxes: &str, body: &str) -> String {
+    let hidden = if checkboxes.is_empty() {
+        String::new()
+    } else {
+        format!("<input type=hidden name=checkboxes value=\"{checkboxes}\">")
+    };
+    format!(
+        "<form action=\"{}\" method=get id={id} data-auto>{body}{hidden}\
+         <noscript><button>Save</button></noscript></form>",
+        crate::settings::SET_URL
+    )
 }
 
 impl Default for FeatureSettings {
@@ -305,40 +383,68 @@ fn feature_settings_html(f: &FeatureSettings) -> String {
         );
     }
     if let Some(g) = &f.gpu_process {
+        graphics.push_str(&auto_form(
+            "gpu-process-form",
+            "gpu-process",
+            &format!(
+                "<p><label><input type=checkbox name=gpu-process id=gpu-process data-auto{}> Draw windows in a separate \
+                 GPU process (the browser keeps running if the graphics driver crashes)</label> {}</p>",
+                checked(g.enabled),
+                status_slot("gpu-process"),
+            ),
+        ));
         graphics.push_str(&format!(
-            "<form action=\"rustomium://settings/graphics\" method=get id=gpu-process>\
-             <p><label><input type=checkbox name=gpu-process{}> Draw windows in a separate \
-             GPU process (the browser keeps running if the graphics driver crashes)</label></p>\
-             <input type=hidden name=submitted value=1><button>Save</button></form>\
-             <p class=muted>{} Takes effect when rustOmium is started again.</p>",
-            checked(g.enabled),
+            "<p class=muted id=gpu-process-now>Currently: {}</p>\
+             <p id={GPU_RESTART_ELEMENT} role=status aria-live=polite>{}</p>",
             escape(&g.status),
+            gpu_restart_note(g),
         ));
     }
     if !graphics.is_empty() {
         graphics.insert_str(0, "<h2>Graphics</h2>");
     }
+    let downloads = auto_form(
+        "downloads",
+        "ask",
+        &format!(
+            "<p><label for=dir>Location</label> <input type=text name=dir id=dir data-auto value=\"{}\" size=40> {}</p>\
+             <p><label><input type=checkbox name=ask id=ask data-auto{}> Ask where to save each file before downloading</label> {}</p>",
+            escape(&f.download_dir),
+            status_slot("dir"),
+            checked(f.ask_where_to_save),
+            status_slot("ask"),
+        ),
+    );
+    let cache = auto_form(
+        "cache",
+        "",
+        &format!(
+            "<p><label for=mb>Disk cache size (MB)</label> <input type=number name=mb id=mb data-auto min={} max={} value={}> {}</p>",
+            crate::prefs::CACHE_MB_RANGE.start(),
+            crate::prefs::CACHE_MB_RANGE.end(),
+            f.cache_mb,
+            status_slot("mb"),
+        ),
+    );
+    let passwords = auto_form(
+        "passwords",
+        "offer,autofill",
+        &format!(
+            "<p><label><input type=checkbox name=offer id=offer data-auto{}> Offer to save passwords</label> {}<br>\
+             <label><input type=checkbox name=autofill id=autofill data-auto{}> Sign in automatically (fill saved passwords)</label> {}</p>",
+            checked(f.offer_save_passwords),
+            status_slot("offer"),
+            checked(f.autofill_passwords),
+            status_slot("autofill"),
+        ),
+    );
     format!(
-        "<h2>Downloads</h2><form action=\"rustomium://settings/downloads\" method=get id=downloads>\
-         <p>Location: <input type=text name=dir value=\"{}\"> <button>Save</button></p>\
-         <p><label><input type=checkbox name=ask{}> Ask where to save each file before downloading</label></p>\
-         <input type=hidden name=submitted value=1></form>\
-         <p class=muted>Shortcut: Ctrl+J opens <a href=\"rustomium://downloads/\">Downloads</a>.</p>\
-         <h2>Cache</h2><form action=\"rustomium://settings/cache\" method=get id=cache>\
-         <p>Disk cache size: <input type=number name=mb min={} max={} value={}> MB <button>Save</button></p></form>\
+        "<h2>Downloads</h2>{downloads}\
+         <p class=muted>Leave the location empty for the default folder. Shortcut: Ctrl+J opens <a href=\"rustomium://downloads/\">Downloads</a>.</p>\
+         <h2>Cache</h2>{cache}\
          <p class=muted>{used} <a href=\"rustomium://settings/clear?range=all&amp;cache=1\">Clear cached files</a></p>\
-         <h2>Passwords</h2><form action=\"rustomium://settings/passwords\" method=get id=passwords>\
-         <p><label><input type=checkbox name=offer{}> Offer to save passwords</label><br>\
-         <label><input type=checkbox name=autofill{}> Sign in automatically (fill saved passwords)</label></p>\
-         <input type=hidden name=submitted value=1><button>Save</button></form>\
+         <h2>Passwords</h2>{passwords}\
          <p class=muted><a href=\"rustomium://passwords/\">Manage passwords</a></p>{sites}{graphics}",
-        escape(&f.download_dir),
-        checked(f.ask_where_to_save),
-        crate::prefs::CACHE_MB_RANGE.start(),
-        crate::prefs::CACHE_MB_RANGE.end(),
-        f.cache_mb,
-        checked(f.offer_save_passwords),
-        checked(f.autofill_passwords),
     )
 }
 
@@ -375,14 +481,17 @@ pub fn settings_page_with(
             "<p class=muted>This is a private window: changes here last until it closes.</p>",
         );
     }
-    body.push_str("<h2>Search engine</h2><form action=\"rustomium://settings/search\" method=get><select name=engine id=engine>");
+    // Not chosen yet: the default is what searches use, so it shows
+    // (choosing another one is a change that saves).
+    let current = current.or(Some(crate::search::DEFAULT_PROVIDER));
+    let mut options = String::new();
     for p in providers {
         let sel = if current == Some(p.id) {
             " selected"
         } else {
             ""
         };
-        body.push_str(&format!(
+        options.push_str(&format!(
             "<option value=\"{}\"{sel}>{}</option>",
             p.id,
             escape(p.name)
@@ -393,13 +502,24 @@ pub fn settings_page_with(
     } else {
         ""
     };
-    body.push_str(&format!(
-        "<option value=custom{sel}>Custom</option></select> \
-         <input type=text name=template value=\"{}\" placeholder=\"https://search.example/?q=%s\"> <button>Save</button></form>\
-         <p class=muted>Custom addresses must start with https:// and contain %s where the search terms go. \
-         Search suggestions are off: nothing is sent until you search.</p>",
-        escape(custom.unwrap_or(""))
+    body.push_str("<p class=muted>Changes are saved as you make them.</p><h2>Search engine</h2>");
+    body.push_str(&auto_form(
+        "search",
+        "",
+        &format!(
+            "<p><label for=engine>Search with</label> <select name=engine id=engine data-auto>{options}\
+             <option value=custom{sel}>Custom</option></select> {}</p>\
+             <p><label for=template>Custom address</label> <input type=text name=template id=template data-auto value=\"{}\" \
+             placeholder=\"https://search.example/?q=%s\" size=40> {}</p>",
+            status_slot("engine"),
+            escape(custom.unwrap_or("")),
+            status_slot("template"),
+        ),
     ));
+    body.push_str(
+        "<p class=muted>Custom addresses must start with https:// and contain %s where the search terms go. \
+         Search suggestions are off: nothing is sent until you search.</p>",
+    );
     body.push_str(
         "<h2>Clear browsing data</h2><form action=\"rustomium://settings/clear\" method=get>\
          <p>Time range: <select name=range><option value=hour>Last hour</option><option value=day>Last 24 hours</option>\
@@ -411,6 +531,7 @@ pub fn settings_page_with(
          <button>Clear data</button></form>",
     );
     body.push_str(&feature_settings_html(features));
+    body.push_str(&format!("<script>{SETTINGS_SCRIPT}</script>"));
     page("Settings", &body)
 }
 
@@ -531,16 +652,18 @@ mod settings_tests {
         let process = super::FeatureSettings {
             gpu_process: Some(super::GpuProcessSetting {
                 enabled: true,
-                status: "Now: GPU process <1>.".into(),
+                in_use: true,
+                status: "a GPU process <1> draws the windows.".into(),
             }),
             ..super::FeatureSettings::default()
         };
         let process_html =
             super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &process);
         assert!(process_html.contains("<h2>Graphics</h2>"));
-        assert!(process_html.contains("rustomium://settings/graphics"));
-        assert!(process_html.contains("name=gpu-process checked"));
-        assert!(process_html.contains("GPU process &lt;1&gt;"));
+        assert!(process_html.contains("name=gpu-process id=gpu-process data-auto checked"));
+        assert!(process_html.contains("Currently: a GPU process &lt;1&gt; draws the windows."));
+        assert!(!process_html.contains("Restart rustOmium"));
+        assert!(!process_html.contains("started again"));
         let gpu = super::FeatureSettings {
             gpu_fallback: true,
             ..super::FeatureSettings::default()
@@ -550,14 +673,104 @@ mod settings_tests {
         assert!(
             gpu_html.contains("<h2>Graphics</h2>") && gpu_html.contains("rustomium://settings/gpu")
         );
-        assert!(html.contains("rustomium://settings/downloads"));
+        assert!(html.contains("rustomium://settings/set"));
         assert!(html.contains("Downloads &lt;x&gt;"));
-        assert!(html.contains("name=ask checked"));
+        assert!(html.contains("name=ask id=ask data-auto checked"));
         assert!(html.contains("value=256"));
         assert!(html.contains("3.0 MB in use"));
-        assert!(html.contains("name=offer>") && html.contains("name=autofill checked"));
+        assert!(
+            html.contains("name=offer id=offer data-auto>")
+                && html.contains("name=autofill id=autofill data-auto checked")
+        );
         assert!(html.contains("rustomium://passwords/"));
         assert!(html.contains("Site settings") && html.contains("Sites ask when they need them"));
+    }
+
+    #[test]
+    fn settings_save_on_their_own() {
+        let f = super::FeatureSettings {
+            gpu_process: Some(super::GpuProcessSetting {
+                enabled: false,
+                in_use: false,
+                status: "the browser draws its windows itself.".into(),
+            }),
+            ..super::FeatureSettings::default()
+        };
+        let html = super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &f);
+        // No Save button, except the fallback without scripts.
+        let saves = html.matches("<button>Save</button>").count();
+        assert_eq!(
+            saves,
+            html.matches("<noscript><button>Save</button></noscript>")
+                .count()
+        );
+        assert!(saves >= 4);
+        // Every preference control saves on its own and has a status.
+        for key in [
+            "engine",
+            "template",
+            "dir",
+            "ask",
+            "mb",
+            "offer",
+            "autofill",
+            "gpu-process",
+        ] {
+            assert!(
+                html.contains(&format!("name={key} id={key} data-auto")),
+                "{key}"
+            );
+            assert!(
+                html.contains(&format!(
+                    "id=status-{key} class=status role=status aria-live=polite"
+                )),
+                "{key}"
+            );
+        }
+        // Text fields have labels.
+        for key in ["engine", "template", "dir", "mb"] {
+            assert!(html.contains(&format!("<label for={key}>")), "{key}");
+        }
+        assert!(html.contains("<script>") && html.contains("rustomium://settings/set?"));
+        // Actions stay buttons.
+        assert!(
+            html.contains("<button>Clear data</button>") && html.contains("<button>Allow</button>")
+        );
+    }
+
+    #[test]
+    fn restart_note_only_when_the_preference_differs_from_this_run() {
+        let setting = |enabled, in_use| super::GpuProcessSetting {
+            enabled,
+            in_use,
+            status: "s.".into(),
+        };
+        assert!(!setting(true, true).restart_needed());
+        assert!(!setting(false, false).restart_needed());
+        assert!(setting(true, false).restart_needed());
+        assert!(setting(false, true).restart_needed());
+        assert_eq!(super::gpu_restart_note(&setting(true, true)), "");
+        assert!(
+            super::gpu_restart_note(&setting(true, false)).contains("Restart rustOmium to apply")
+        );
+        assert!(super::gpu_restart_note(&setting(false, true)).contains("not used"));
+        let page = |enabled, in_use| {
+            super::settings_page_with(
+                crate::search::PROVIDERS,
+                None,
+                None,
+                false,
+                None,
+                &super::FeatureSettings {
+                    gpu_process: Some(setting(enabled, in_use)),
+                    ..super::FeatureSettings::default()
+                },
+            )
+        };
+        assert!(!page(true, true).contains("Restart rustOmium"));
+        assert!(page(false, true).contains(
+            "<p id=gpu-restart role=status aria-live=polite><span class=restart>Restart rustOmium to apply"
+        ));
     }
 
     #[test]

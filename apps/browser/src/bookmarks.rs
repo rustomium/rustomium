@@ -258,6 +258,7 @@ mod tests {
         match i {
             Internal::Redirect(u) => u,
             Internal::Html(h) => panic!("expected a redirect, got {h}"),
+            Internal::Update(u) => panic!("expected a redirect, got {u:?}"),
         }
     }
 

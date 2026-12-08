@@ -81,6 +81,21 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Settings save on their own**: `rustomium://settings` has no Save
+  buttons any more, as in Chrome and Firefox. Checkboxes and the search
+  engine list save when they change, text and number fields (custom search
+  address, downloads location, cache size) when they lose focus or on
+  Enter. Each control shows "Saved" or, for an invalid value, an error next
+  to it (a live region, so screen readers announce it) and the value is not
+  saved; the page stays where it was instead of reloading. Settings that
+  need a restart (Graphics → "Draw windows in a separate GPU process") say
+  "Restart rustOmium to apply" once they differ from what the running
+  browser uses, and the Graphics line now describes this run ("Currently: a
+  GPU process (pid N) draws the windows …") instead of always adding
+  "Takes effect when rustOmium is started again". Actions (Clear data,
+  Allow a site, Use the graphics card again) stay buttons; with
+  `--disable-javascript` each section falls back to a Save button.
+
 - **Scrollable boxes scroll smoothly while the page is busy**: wheel and
   touchpad scrolling of `overflow: auto` / `scroll` boxes (chat panes,
   sidebars, code blocks, app layouts that scroll a `<div>` instead of the
