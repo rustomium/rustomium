@@ -7,7 +7,8 @@
 //!
 //! Coordinates are logical pixels; the renderer applies the device scale factor.
 //! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushBlend`, `PushTransform`,
-//! `PushScrollOffset`, `PushSticky`, `PushFixed`) must be balanced by `Pop`.
+//! `PushScrollOffset`, `PushSticky`, `PushFixed`, `PushScroller`,
+//! `PushScrollerOffsets`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use rustomium_text::{Font, ShapedText};
 use crate::geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Vec2};
 use crate::image::Image;
 use crate::path::Path;
+use crate::scroll::{ScrollerGroup, ScrollerOffsets};
 use crate::sticky::StickyConstraint;
 
 /// A geometric shape that can be filled, stroked or used as a clip.
@@ -433,6 +435,16 @@ pub enum DisplayItem {
     /// and `painted_scroll`, less what the enclosing sticky and fixed
     /// groups moved. Without a scroll offset, drawn as painted.
     PushFixed(Vec2),
+    /// The content of an `overflow` scroller (inside its clip), painted at
+    /// the scroller's offset `painted`: translated by `painted` minus the
+    /// scroller's offset in the innermost
+    /// [`DisplayItem::PushScrollerOffsets`], so the browser's compositor
+    /// scrolls it without a new list (see [`crate::scroll`]). Without an
+    /// offset for the scroller, drawn as painted.
+    PushScroller(ScrollerGroup),
+    /// The current offsets of the scrollers whose
+    /// [`DisplayItem::PushScroller`] groups are inside. Draws nothing.
+    PushScrollerOffsets(Arc<ScrollerOffsets>),
     /// End the innermost `Push*`.
     Pop,
     /// Draw another (balanced) display list with the current transform,
@@ -490,7 +502,9 @@ impl DisplayList {
             | DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
             | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_) => {
+            | DisplayItem::PushFixed(_)
+            | DisplayItem::PushScroller(_)
+            | DisplayItem::PushScrollerOffsets(_) => {
                 self.depth += 1;
             }
             DisplayItem::Pop => {
@@ -772,6 +786,18 @@ impl DisplayList {
     /// offset `painted_scroll` (see [`DisplayItem::PushFixed`]).
     pub fn push_fixed(&mut self, painted_scroll: Vec2) {
         self.push(DisplayItem::PushFixed(painted_scroll));
+    }
+
+    /// Scrolls subsequent items with scroller `id`, painted at its offset
+    /// `painted` (see [`DisplayItem::PushScroller`]).
+    pub fn push_scroller(&mut self, id: u64, painted: Vec2) {
+        self.push(DisplayItem::PushScroller(ScrollerGroup { id, painted }));
+    }
+
+    /// Draws the scroller groups of subsequent items at `offsets` (see
+    /// [`DisplayItem::PushScrollerOffsets`]).
+    pub fn push_scroller_offsets(&mut self, offsets: Arc<ScrollerOffsets>) {
+        self.push(DisplayItem::PushScrollerOffsets(offsets));
     }
 
     /// Ends the innermost push.

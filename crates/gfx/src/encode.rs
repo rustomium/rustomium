@@ -11,6 +11,7 @@ use crate::display_list::{
 use crate::geom::{Affine, Color, CornerRadii, Point, Rect, Vec2};
 use crate::image::Image;
 use crate::path::{Path, PathEl};
+use crate::scroll::{ScrollerGroup, ScrollerOffsets};
 use crate::sticky::StickyConstraint;
 
 /// Raster operations implemented by each backend. All geometry is in the
@@ -76,11 +77,11 @@ pub(crate) trait Backend {
 
 /// An open push, with the visible area (device space) to restore at its
 /// `Pop`.
-enum Frame {
+enum Frame<'a> {
     Transform(kurbo::Affine),
-    /// A scroll offset or sticky group: the transform and sticky context
-    /// to restore.
-    Sticky(kurbo::Affine, StickyCx),
+    /// A scroll offset, sticky, fixed or scroller group: the transform
+    /// and sticky context to restore.
+    Sticky(kurbo::Affine, StickyCx<'a>),
     Layer(kurbo::Rect),
     /// A group that needs no layer (an opaque group, a clip covering the
     /// visible area).
@@ -90,14 +91,21 @@ enum Frame {
 /// What [`DisplayItem::PushSticky`] and [`DisplayItem::PushFixed`] groups
 /// resolve against: the innermost [`DisplayItem::PushScrollOffset`]
 /// (`None`: they draw as painted) and how far the enclosing sticky and
-/// fixed groups moved.
+/// fixed groups moved; and the offsets [`DisplayItem::PushScroller`]
+/// groups are drawn at (the innermost [`DisplayItem::PushScrollerOffsets`]).
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct StickyCx {
+pub(crate) struct StickyCx<'a> {
     scroll: Option<Vec2>,
     moved: Vec2,
+    scrollers: Option<&'a ScrollerOffsets>,
 }
 
-impl StickyCx {
+impl StickyCx<'_> {
+    /// The translation of a scroller group (zero without offsets for it).
+    fn scroller_delta(&self, g: &ScrollerGroup) -> Vec2 {
+        self.scrollers.map_or(Vec2::ZERO, |o| o.delta(g))
+    }
+
     /// The translation of a sticky group (zero without a scroll offset).
     fn delta(&self, c: &StickyConstraint) -> Vec2 {
         match self.scroll {
@@ -443,11 +451,14 @@ fn group_bounds(
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PushBlend(_)
-            | DisplayItem::PushScrollOffset(_) => {
+            | DisplayItem::PushScrollOffset(_)
+            | DisplayItem::PushScrollerOffsets(_) => {
                 stack.push(None);
             }
             // Moves with the scroll offset: may draw anywhere.
-            DisplayItem::PushSticky(_) | DisplayItem::PushFixed(_) => {
+            DisplayItem::PushSticky(_)
+            | DisplayItem::PushFixed(_)
+            | DisplayItem::PushScroller(_) => {
                 stack.push(None);
                 add(view, &mut bounds);
             }
@@ -515,7 +526,9 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
             DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
             | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_) => stack.push((i, Kind::Moving)),
+            | DisplayItem::PushFixed(_)
+            | DisplayItem::PushScroller(_)
+            | DisplayItem::PushScrollerOffsets(_) => stack.push((i, Kind::Moving)),
             DisplayItem::Pop => {
                 stack.pop();
             }
@@ -527,17 +540,17 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
     out
 }
 
-fn encode_list(
-    list: &DisplayList,
+fn encode_list<'a>(
+    list: &'a DisplayList,
     root: kurbo::Affine,
     mut view: kurbo::Rect,
     backend: &mut impl Backend,
     videos: &mut VideoResolver<'_>,
     nesting: usize,
-    mut sticky: StickyCx,
+    mut sticky: StickyCx<'a>,
 ) {
     let mut transform = root;
-    let mut stack: Vec<Frame> = Vec::new();
+    let mut stack: Vec<Frame<'a>> = Vec::new();
     // While > 0: inside a clipped group entirely outside the view, skipped
     // up to its `Pop` (counts the group's open pushes).
     let mut skip_depth = 0usize;
@@ -554,7 +567,9 @@ fn encode_list(
                 | DisplayItem::PushTransform(_)
                 | DisplayItem::PushScrollOffset(_)
                 | DisplayItem::PushSticky(_)
-                | DisplayItem::PushFixed(_) => skip_depth += 1,
+                | DisplayItem::PushFixed(_)
+                | DisplayItem::PushScroller(_)
+                | DisplayItem::PushScrollerOffsets(_) => skip_depth += 1,
                 DisplayItem::Pop => skip_depth -= 1,
                 _ => {}
             }
@@ -763,7 +778,18 @@ fn encode_list(
                 sticky = StickyCx {
                     scroll: Some(*scroll),
                     moved: Vec2::ZERO,
+                    scrollers: sticky.scrollers,
                 };
+            }
+            DisplayItem::PushScrollerOffsets(offsets) => {
+                stack.push(Frame::Sticky(transform, sticky));
+                sticky.scrollers = Some(offsets);
+            }
+            DisplayItem::PushScroller(g) => {
+                stack.push(Frame::Sticky(transform, sticky));
+                let d = sticky.scroller_delta(g);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
             }
             DisplayItem::PushSticky(c) => {
                 stack.push(Frame::Sticky(transform, sticky));
@@ -1204,6 +1230,190 @@ pub fn scene_stats(list: &DisplayList, scale: f32, size: (u32, u32)) -> SceneSta
         &mut counting,
     );
     counting.stats
+}
+
+/// The scrollers under document point `point` of a page's display list
+/// as the browser's compositor draws it (with the document scrolled to
+/// `scroll` and the scrollers to `offsets`), outermost first: the scroller
+/// groups ([`DisplayItem::PushScroller`]) around the topmost item drawn
+/// there, or the innermost scroller whose clipped area contains the point
+/// if nothing is drawn above it. Empty: no scroller there.
+pub fn scroller_chain_at(
+    list: &DisplayList,
+    point: Point,
+    scroll: Vec2,
+    offsets: &ScrollerOffsets,
+) -> Vec<u64> {
+    let cx = StickyCx {
+        scroll: Some(scroll),
+        moved: Vec2::ZERO,
+        scrollers: Some(offsets),
+    };
+    let mut hit = Hit {
+        point: kp(point),
+        chain: Vec::new(),
+        best: None,
+    };
+    hit.list(list, kurbo::Affine::IDENTITY, cx, 0);
+    hit.best.unwrap_or_default()
+}
+
+/// The state of [`scroller_chain_at`].
+struct Hit {
+    point: kurbo::Point,
+    /// The scroller groups open at the current item.
+    chain: Vec<u64>,
+    /// The chain of the topmost hit so far.
+    best: Option<Vec<u64>>,
+}
+
+/// An open push while hit testing: what to restore at its `Pop`.
+struct HitFrame<'a> {
+    transform: kurbo::Affine,
+    cx: StickyCx<'a>,
+    /// The point was outside an enclosing clip.
+    clipped: bool,
+    chain: usize,
+}
+
+impl Hit {
+    fn list<'a>(
+        &mut self,
+        list: &'a DisplayList,
+        root: kurbo::Affine,
+        mut cx: StickyCx<'a>,
+        nesting: usize,
+    ) {
+        let mut transform = root;
+        let mut local = transform.inverse() * self.point;
+        let mut clipped = false;
+        let mut stack: Vec<HitFrame<'a>> = Vec::new();
+        let base = self.chain.len();
+        let translate = |transform: &mut kurbo::Affine, d: Vec2| {
+            *transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+        };
+        for item in list.items() {
+            let frame = HitFrame {
+                transform,
+                cx,
+                clipped,
+                chain: self.chain.len(),
+            };
+            match item {
+                DisplayItem::Pop => {
+                    if let Some(f) = stack.pop() {
+                        transform = f.transform;
+                        cx = f.cx;
+                        clipped = f.clipped;
+                        self.chain.truncate(f.chain);
+                        local = transform.inverse() * self.point;
+                    }
+                    continue;
+                }
+                DisplayItem::PushClip(shape, rule) => {
+                    stack.push(frame);
+                    if !clipped {
+                        let w = shape_bez(shape).winding(local);
+                        clipped = match rule {
+                            FillRule::NonZero => w == 0,
+                            FillRule::EvenOdd => w % 2 == 0,
+                        };
+                    }
+                }
+                // A mask's items are not drawn.
+                DisplayItem::PushMask(_) => {
+                    stack.push(frame);
+                    clipped = true;
+                }
+                DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) => stack.push(frame),
+                DisplayItem::PushTransform(t) => {
+                    stack.push(frame);
+                    transform *= to_kurbo_affine(*t);
+                }
+                DisplayItem::PushScrollOffset(scroll) => {
+                    stack.push(frame);
+                    cx = StickyCx {
+                        scroll: Some(*scroll),
+                        moved: Vec2::ZERO,
+                        scrollers: cx.scrollers,
+                    };
+                }
+                DisplayItem::PushScrollerOffsets(offsets) => {
+                    stack.push(frame);
+                    cx.scrollers = Some(offsets);
+                }
+                DisplayItem::PushSticky(c) => {
+                    stack.push(frame);
+                    let d = cx.delta(c);
+                    translate(&mut transform, d);
+                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
+                }
+                DisplayItem::PushFixed(painted) => {
+                    stack.push(frame);
+                    let d = cx.fixed_delta(*painted);
+                    translate(&mut transform, d);
+                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
+                }
+                DisplayItem::PushScroller(g) => {
+                    stack.push(frame);
+                    let d = cx.scroller_delta(g);
+                    translate(&mut transform, d);
+                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
+                    self.chain.push(g.id);
+                    // Inside the scroller's clip: over its scrollport.
+                    if !clipped {
+                        self.best = Some(self.chain.clone());
+                    }
+                }
+                DisplayItem::List(sub) => {
+                    if !clipped && nesting < MAX_LIST_NESTING {
+                        self.list(sub, transform, cx, nesting + 1);
+                    }
+                    continue;
+                }
+                other => {
+                    if !clipped
+                        && let Some(b) = hit_bounds(other)
+                        && b.contains(local)
+                    {
+                        self.best = Some(self.chain.clone());
+                    }
+                    continue;
+                }
+            }
+            local = transform.inverse() * self.point;
+        }
+        self.chain.truncate(base);
+    }
+}
+
+/// The local area an item covers for hit testing (`None`: nothing).
+fn hit_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
+    match item {
+        // Glyph boxes: from an ascent above to a descent below the
+        // baseline (tighter than the drawing bounds).
+        DisplayItem::Glyphs(run) => {
+            let first = run.glyphs.first()?;
+            let size = f64::from(run.size.abs());
+            let (mut x0, mut x1) = (f64::from(first.x), f64::from(first.x));
+            let (mut y0, mut y1) = (f64::from(first.y), f64::from(first.y));
+            for g in &run.glyphs {
+                x0 = x0.min(f64::from(g.x));
+                x1 = x1.max(f64::from(g.x));
+                y0 = y0.min(f64::from(g.y));
+                y1 = y1.max(f64::from(g.y));
+            }
+            let (ox, oy) = (f64::from(run.origin.x), f64::from(run.origin.y));
+            Some(kurbo::Rect::new(
+                ox + x0,
+                oy + y0 - size,
+                ox + x1 + size * 0.6,
+                oy + y1 + size * 0.3,
+            ))
+        }
+        DisplayItem::RemoteFrame { rect, .. } => Some(kr(*rect)),
+        other => item_bounds(other),
+    }
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ use crate::display_list::{
 };
 use crate::geom::{Affine, Point, Rect, Vec2};
 use crate::image::{Image, RgbaImage};
+use crate::scroll::{ScrollerGroup, ScrollerOffsets};
 use crate::sticky::StickyConstraint;
 
 /// Resources unused for this many frames are released.
@@ -118,6 +119,8 @@ pub enum WireItem {
     PushScrollOffset(Vec2),
     PushSticky(Box<StickyConstraint>),
     PushFixed(Vec2),
+    PushScroller(ScrollerGroup),
+    PushScrollerOffsets(Vec<(u64, Vec2)>),
     Pop,
     List(Vec<WireItem>),
 }
@@ -460,6 +463,10 @@ impl ListEncoder {
                     DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
                     DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
                     DisplayItem::PushFixed(v) => WireItem::PushFixed(*v),
+                    DisplayItem::PushScroller(g) => WireItem::PushScroller(*g),
+                    DisplayItem::PushScrollerOffsets(o) => {
+                        WireItem::PushScrollerOffsets(o.entries().to_vec())
+                    }
                     DisplayItem::Pop => WireItem::Pop,
                     DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
                 })
@@ -981,6 +988,10 @@ impl ListDecoder {
             WireItem::PushScrollOffset(v) => DisplayItem::PushScrollOffset(v),
             WireItem::PushSticky(c) => DisplayItem::PushSticky(c),
             WireItem::PushFixed(v) => DisplayItem::PushFixed(v),
+            WireItem::PushScroller(g) => DisplayItem::PushScroller(g),
+            WireItem::PushScrollerOffsets(o) => {
+                DisplayItem::PushScrollerOffsets(Arc::new(ScrollerOffsets::new(o)))
+            }
             WireItem::Pop => DisplayItem::Pop,
             WireItem::List(_) => return Err(TransferError::new("misplaced list")),
         })

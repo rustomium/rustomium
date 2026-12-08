@@ -1466,7 +1466,9 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Rect> {
                 | DisplayItem::PushBlend(_)
                 | DisplayItem::PushScrollOffset(_)
                 | DisplayItem::PushSticky(_)
-                | DisplayItem::PushFixed(_) => {
+                | DisplayItem::PushFixed(_)
+                | DisplayItem::PushScroller(_)
+                | DisplayItem::PushScrollerOffsets(_) => {
                     stack.push(cur);
                     None
                 }

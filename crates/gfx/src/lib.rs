@@ -41,6 +41,7 @@ mod gpu_video;
 mod gpu_webgl;
 mod image;
 mod path;
+pub mod scroll;
 pub mod sticky;
 pub mod transfer;
 pub mod video;
@@ -54,12 +55,17 @@ pub use display_list::{
 };
 #[cfg(feature = "gpu")]
 pub use dx12::{default_backends, dx12_fxc_fallback, dx12_shader_compiler};
+pub use encode::scroller_chain_at;
 pub use encode::{SceneStats, scene_stats};
 pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 #[cfg(feature = "gpu")]
 pub use gpu::TextureRenderer;
 pub use image::{Image, ImageDiff, RgbaImage};
 pub use path::{Path, PathEl};
+pub use scroll::{
+    CompositorScrollers, MainThreadReasons, Overscroll, ScrollNode, ScrollerGroup, ScrollerOffsets,
+    WheelOutcome,
+};
 pub use sticky::StickyConstraint;
 #[cfg(feature = "gpu")]
 pub use video::GlSurface;
