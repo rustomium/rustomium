@@ -107,3 +107,16 @@ fn bundled_dxc() -> Option<String> {
     }
     dll.into_os_string().into_string().ok()
 }
+
+/// The backends a GPU device uses unless `WGPU_BACKEND` says otherwise: on
+/// Windows D3D12 only, as other browsers use Direct3D there. wgpu's default
+/// also initializes Vulkan, and creating a Vulkan instance loads the Vulkan
+/// driver, which crashes the process on some Intel drivers (`igvk64.dll`)
+/// before any adapter is chosen. `WGPU_BACKEND=vulkan` still selects it.
+pub fn default_backends() -> wgpu::Backends {
+    wgpu::Backends::from_env().unwrap_or(if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else {
+        wgpu::Backends::default()
+    })
+}

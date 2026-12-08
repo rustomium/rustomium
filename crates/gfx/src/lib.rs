@@ -53,7 +53,7 @@ pub use display_list::{
     Gradient, GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
 };
 #[cfg(feature = "gpu")]
-pub use dx12::{dx12_fxc_fallback, dx12_shader_compiler};
+pub use dx12::{default_backends, dx12_fxc_fallback, dx12_shader_compiler};
 pub use encode::{SceneStats, scene_stats};
 pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 #[cfg(feature = "gpu")]

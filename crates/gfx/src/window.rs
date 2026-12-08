@@ -289,9 +289,9 @@ impl WindowRenderer {
     /// the first seconds) counts as a failure; [`CRASH_GUARD_STARTS`] in a
     /// row step down, with [`RenderPath::Auto`]:
     ///
-    /// 1. on Windows, from any backend (wgpu takes Vulkan first) to D3D12
-    ///    only: a crash in a Vulkan driver keeps the GPU (elsewhere this
-    ///    step is skipped);
+    /// 1. on Windows, from any backend to D3D12 only: a crash in a Vulkan
+    ///    driver keeps the GPU (D3D12 is already the default there unless
+    ///    `WGPU_BACKEND` asks for more; elsewhere this step is skipped);
     /// 2. to the CPU — until the build changes, [`CRASH_GUARD_RETRY_SECS`]
     ///    pass (then one more unconfirmed start disables it again), the GPU
     ///    is asked for explicitly ([`RenderPath::Hardware`]: it uses D3D12
@@ -628,9 +628,7 @@ impl GpuDevice {
         // default backends (e.g. lavapipe on Vulkan). Only the backends
         // asked for are initialized: creating a Vulkan instance alone loads
         // and initializes the Vulkan driver.
-        let mut backends = backends
-            .or_else(wgpu::Backends::from_env)
-            .unwrap_or_default();
+        let mut backends = backends.unwrap_or_else(crate::default_backends);
         if software && cfg!(windows) {
             backends = wgpu::Backends::DX12;
         }

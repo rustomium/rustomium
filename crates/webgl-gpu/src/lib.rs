@@ -41,7 +41,7 @@ impl Gpu {
     /// software fallback adapter (WARP on Windows, lavapipe elsewhere), as
     /// Chrome falls back to SwiftShader. Returns the adapter's description.
     pub fn headless() -> Result<(Gpu, String), String> {
-        let backends = wgpu::Backends::from_env().unwrap_or_default();
+        let backends = rustomium_gfx::default_backends();
         let open = |shader_compiler: wgpu::Dx12Compiler| {
             let mut backend_options = wgpu::BackendOptions::from_env_or_default();
             backend_options.dx12.shader_compiler = shader_compiler;

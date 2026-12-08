@@ -5,6 +5,13 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Crash at start on some Intel GPUs** (access violation in `igvk64.dll`):
+  on Windows the GPU now uses D3D12 only, as other browsers use Direct3D
+  there; the Vulkan driver is no longer loaded unless `WGPU_BACKEND=vulkan`
+  asks for it. Before, those machines needed `--disable-gpu`.
+
 ### Changed
 
 - **Large WebAssembly modules start much sooner**: creating a module now
