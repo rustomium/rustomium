@@ -49,6 +49,9 @@ libraries have their own changelogs and versions.
   click into the address text toggled the bookmark too.
 - **Private windows suggested pages from the normal history** in the
   address bar. They now suggest bookmarks only.
+- **DevTools clients waiting for `DOMContentLoaded` hung** (Puppeteer's
+  and Playwright's default wait) on pages that finished loading at once,
+  common for small pages with `--headless`.
 - **Crash at start on some Intel GPUs** (access violation in `igvk64.dll`):
   on Windows the GPU now uses D3D12 only, as other browsers use Direct3D
   there; the Vulkan driver is no longer loaded unless `WGPU_BACKEND=vulkan`
