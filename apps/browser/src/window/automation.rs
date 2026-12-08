@@ -401,13 +401,15 @@ impl App {
         });
         let gpu = self.gpu_host.as_ref().map_or("null".to_owned(), |h| {
             format!(
-                "{{\"pid\":{},\"restarts\":{},\"given_up\":{},\"path\":{},                 \"shared_frames\":{},\"inline_frames\":{}}}",
+                "{{\"pid\":{},\"restarts\":{},\"given_up\":{},\"path\":{},                 \"shared_frames\":{},\"inline_frames\":{},\"begin_frames\":{},\"pacing\":{}}}",
                 h.pid().map_or("null".to_owned(), |p| p.to_string()),
                 h.restart_count,
                 h.given_up(),
                 json_str(h.description()),
                 h.shared_frames,
                 h.inline_frames,
+                h.begin_frames,
+                h.pacing(),
             )
         });
         format!(

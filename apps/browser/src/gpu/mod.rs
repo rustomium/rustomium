@@ -1,4 +1,4 @@
-//! The GPU process (docs/design-gpu-process.md, stage 1): the browser's
+//! The GPU process (docs/design-gpu-process.md, stages 1 and 2): the browser's
 //! side ([`GpuHost`], one per browser; [`RemoteSurface`], one per window)
 //! and the process itself (`service`, Windows only).
 //!
@@ -10,7 +10,10 @@
 //! (`BrowserShell::paint`: UI, page, compositor scroll offsets) and sends
 //! it, encoded like renderer frames, to the GPU process, which presents it
 //! into a child window of its own that the browser re-parents into the
-//! browser window. One frame is in flight per window. A GPU process that
+//! browser window. Frames go through a shared buffer per window, one at a
+//! time; while windows animate or play video the GPU process paces them
+//! with its display clock ([`GpuEvent::BeginFrame`]: one frame per
+//! display frame). A GPU process that
 //! dies is started again and every window gets a new child window and a
 //! full frame; the browser-side crash guard ([`ProcessCrashGuard`]) steps
 //! down after repeated crashes, and after [`MAX_RESTARTS`] the browser
@@ -51,6 +54,14 @@ const RESTART_WINDOW: Duration = Duration::from_secs(120);
 /// A frame unacknowledged for this long means the GPU process hangs: it
 /// is killed and started again.
 pub(crate) const HANG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A window that sent a frame while the GPU process paces frames waits
+/// for the next [`FromGpu::BeginFrame`] before it sends another, but not
+/// longer than this (a clock that stopped does not freeze windows).
+const TICK_TIMEOUT: Duration = Duration::from_millis(100);
+/// [`FromGpu::BeginFrame`]s without work before the browser turns them
+/// off.
+const IDLE_TICKS: u32 = 4;
 
 /// The environment variable that turns the GPU process on (`1`) or off
 /// (`0`).
@@ -131,6 +142,8 @@ pub(crate) enum GpuEvent {
     Presented { id: u64, seq: u64 },
     /// Surface `id` failed (its window gets a new surface).
     Failed { id: u64 },
+    /// The display starts a new frame (see [`FromGpu::BeginFrame`]).
+    BeginFrame,
     /// A new GPU process runs: every surface starts over.
     Restarted,
     /// No more GPU processes: windows present on the CPU themselves.
@@ -150,6 +163,16 @@ pub(crate) struct GpuHost {
     /// Frames sent through frame buffers and in messages (for `state`).
     pub(crate) shared_frames: u64,
     pub(crate) inline_frames: u64,
+    /// The GPU process sends [`FromGpu::BeginFrame`]s.
+    ticks_on: bool,
+    /// The windows want them (animations, videos, frames waiting).
+    ticks_wanted: bool,
+    /// Ticks received since the windows last wanted them.
+    idle_ticks: u32,
+    /// Ticks received (for `state`).
+    pub(crate) begin_frames: u64,
+    /// The display's frame interval (from the ticks; 60 Hz until then).
+    interval: Duration,
     given_up: bool,
     generation: u64,
     next_surface: u64,
@@ -188,6 +211,11 @@ impl GpuHost {
             restart_count: 0,
             shared_frames: 0,
             inline_frames: 0,
+            ticks_on: false,
+            ticks_wanted: false,
+            idle_ticks: 0,
+            begin_frames: 0,
+            interval: Duration::from_micros(16_667),
             given_up: false,
             generation: 0,
             next_surface: 0,
@@ -253,6 +281,7 @@ impl GpuHost {
             .map_err(|e| e.to_string())?;
         self.generation += 1;
         self.live.clear();
+        self.ticks_on = false;
         *self
             .sender_cell
             .lock()
@@ -295,6 +324,49 @@ impl GpuHost {
         self.child.as_ref().map_or("", |c| c.description.as_str())
     }
 
+    /// The display's frame interval.
+    pub(crate) fn frame_interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// Whether frames are paced by the GPU process's display clock.
+    pub(crate) fn pacing(&self) -> bool {
+        self.ticks_on
+    }
+
+    /// Whether some window has work for the next display frame
+    /// (animations, videos, a frame waiting): the GPU process sends
+    /// [`FromGpu::BeginFrame`]s while one has, and a few more after.
+    pub(crate) fn want_begin_frames(&mut self, want: bool) {
+        self.ticks_wanted = want;
+        if !want {
+            return;
+        }
+        self.idle_ticks = 0;
+        if !self.ticks_on
+            && let Some(c) = &self.child
+            && c.sender.send(ToGpu::BeginFrames { on: true }).is_ok()
+        {
+            self.ticks_on = true;
+        }
+    }
+
+    /// A tick arrived: after [`IDLE_TICKS`] unwanted ones they stop.
+    fn ticked(&mut self, interval_us: u64) {
+        self.begin_frames += 1;
+        self.interval = Duration::from_micros(interval_us.clamp(2_000, 100_000));
+        if self.ticks_wanted {
+            return;
+        }
+        self.idle_ticks += 1;
+        if self.ticks_on && self.idle_ticks >= IDLE_TICKS {
+            if let Some(c) = &self.child {
+                let _ = c.sender.send(ToGpu::BeginFrames { on: false });
+            }
+            self.ticks_on = false;
+        }
+    }
+
     /// Kills a GPU process that stopped answering (see [`HANG_TIMEOUT`]).
     pub(crate) fn kill_hung(&mut self) {
         if let Some(c) = &self.child {
@@ -326,6 +398,7 @@ impl GpuHost {
             videos: HashMap::new(),
             gl: HashMap::new(),
             buffer: None,
+            paced: None,
             cell: self.sender_cell.clone(),
             presented: 0,
         };
@@ -345,6 +418,7 @@ impl GpuHost {
         s.videos.clear();
         s.gl.clear();
         s.buffer = None;
+        s.paced = None;
         self.live.insert(s.id);
         let _ = child.sender.send(ToGpu::CreateSurface {
             id: s.id,
@@ -376,6 +450,7 @@ impl GpuHost {
             .drain(..)
             .collect();
         let mut violation = false;
+        let mut tick = None;
         for msg in messages {
             if !msg.valid(|id| self.live.contains(&id)) {
                 violation = true;
@@ -383,6 +458,8 @@ impl GpuHost {
             }
             match msg {
                 FromGpu::SurfaceWindow { id, window } => out.push(GpuEvent::Window { id, window }),
+                // Ticks that queued up while the browser was busy count once.
+                FromGpu::BeginFrame { interval_us } => tick = Some(interval_us),
                 FromGpu::SurfaceFailed { id, error } => {
                     eprintln!("rustomium: GPU process: surface {id}: {error}");
                     self.live.remove(&id);
@@ -418,6 +495,9 @@ impl GpuHost {
         if child.dead.load(Ordering::Acquire) {
             out.retain(|e| !matches!(e, GpuEvent::Presented { .. } | GpuEvent::Window { .. }));
             out.push(self.restart());
+        } else if let Some(interval_us) = tick {
+            self.ticked(interval_us);
+            out.push(GpuEvent::BeginFrame);
         }
         out
     }
@@ -567,6 +647,7 @@ impl GpuHost {
             data,
         };
         if child.sender.send(message).is_ok() {
+            surface.paced = self.ticks_on.then(|| Instant::now() + TICK_TIMEOUT);
             if shared {
                 self.shared_frames += 1;
             } else {
@@ -644,6 +725,9 @@ pub(crate) struct RemoteSurface {
     gl: HashMap<u64, u64>,
     /// The frame buffer the GPU process has (see [`ToGpu::FrameBuffer`]).
     buffer: Option<SharedMemory>,
+    /// A frame went out in this display frame: the next waits for the
+    /// next [`GpuEvent::BeginFrame`] or this deadline.
+    paced: Option<Instant>,
     cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
     /// Frames presented.
     presented: u64,
@@ -695,9 +779,22 @@ impl RemoteSurface {
         self.presented
     }
 
-    /// Whether a frame can be sent now.
+    /// Whether a frame can be sent now: attached, the last one presented,
+    /// and none sent yet in this display frame.
     pub(crate) fn ready(&self) -> bool {
-        self.attached && self.in_flight.is_none()
+        self.attached
+            && self.in_flight.is_none()
+            && self.paced.is_none_or(|at| Instant::now() >= at)
+    }
+
+    /// The display starts a new frame.
+    pub(crate) fn on_begin_frame(&mut self) {
+        self.paced = None;
+    }
+
+    /// Whether a frame waits for the surface.
+    pub(crate) fn dirty(&self) -> bool {
+        self.dirty
     }
 
     /// Asks for a frame as soon as the surface is ready.
@@ -716,9 +813,14 @@ impl RemoteSurface {
             .is_some_and(|(_, at)| now.duration_since(at) > HANG_TIMEOUT)
     }
 
-    /// When the frame in flight becomes overdue.
+    /// When the frame in flight becomes overdue, or a frame that waits
+    /// for a display frame may go anyway.
     pub(crate) fn hang_deadline(&self) -> Option<Instant> {
-        self.in_flight.map(|(_, at)| at + HANG_TIMEOUT)
+        let hang = self.in_flight.map(|(_, at)| at + HANG_TIMEOUT);
+        let tick = self
+            .paced
+            .filter(|_| self.dirty && self.in_flight.is_none());
+        hang.into_iter().chain(tick).min()
     }
 
     /// Frame `seq` was presented.
@@ -818,6 +920,7 @@ mod tests {
             videos: HashMap::new(),
             gl: HashMap::new(),
             buffer: None,
+            paced: None,
             cell: Arc::default(),
             presented: 0,
         };
@@ -837,6 +940,15 @@ mod tests {
         s.on_presented(1);
         assert!(s.wants_frame());
         assert_eq!(s.presented(), 1);
+        // Paced by the display clock: one frame per display frame.
+        s.paced = Some(Instant::now() + TICK_TIMEOUT);
+        s.dirty = true;
+        assert!(!s.ready(), "a frame went out in this display frame");
+        assert!(s.hang_deadline().is_some(), "the loop wakes for it");
+        s.on_begin_frame();
+        assert!(s.wants_frame());
+        s.paced = Some(Instant::now() - Duration::from_millis(1));
+        assert!(s.ready(), "a clock that stopped does not hold frames");
         s.on_failed();
         assert!(!s.ready());
     }

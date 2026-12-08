@@ -49,6 +49,20 @@ fn hwnd(v: isize) -> HWND {
 // GPU process side
 // ---------------------------------------------------------------------------
 
+#[link(name = "dwmapi", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// Blocks until the desktop compositor's next composition pass (one
+    /// per display refresh).
+    fn DwmFlush() -> i32;
+}
+
+/// Waits for the desktop compositor's next frame (`false`: it cannot
+/// tell, e.g. no compositor; the caller sleeps instead).
+pub(crate) fn wait_for_compositor() -> bool {
+    // SAFETY: DwmFlush takes no arguments and only blocks the caller.
+    unsafe { DwmFlush() >= 0 }
+}
+
 enum Request {
     Create(u32, u32, mpsc::Sender<io::Result<isize>>),
     Destroy(isize),

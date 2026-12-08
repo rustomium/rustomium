@@ -59,6 +59,12 @@ pub(crate) enum ToGpu {
         /// Where the bytes are.
         data: FrameData,
     },
+    /// Send [`FromGpu::BeginFrame`] once per display frame (`true`) or
+    /// stop (`false`).
+    BeginFrames {
+        /// On or off.
+        on: bool,
+    },
     /// The window of surface `id` goes away.
     DestroySurface {
         /// The surface.
@@ -253,6 +259,13 @@ pub(crate) enum FromGpu {
         /// Why.
         error: String,
     },
+    /// The display is about to show a new frame (sent while the browser
+    /// asked with [`ToGpu::BeginFrames`]): the moment to draw the next
+    /// frame of animations and videos.
+    BeginFrame {
+        /// The display's frame interval, in µs (measured).
+        interval_us: u64,
+    },
     /// Frame `seq` of surface `id` was presented.
     Presented {
         /// The surface.
@@ -277,6 +290,7 @@ impl FromGpu {
         match self {
             FromGpu::SurfaceWindow { id, window } => known(*id) && *window != 0,
             FromGpu::SurfaceFailed { id, error } => known(*id) && error.len() <= 4096,
+            FromGpu::BeginFrame { .. } => true,
             FromGpu::Device {
                 backend,
                 description,

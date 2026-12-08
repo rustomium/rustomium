@@ -521,7 +521,23 @@ impl App {
                         }
                     }
                 }
+                GpuEvent::BeginFrame => {
+                    for w in &mut self.windows {
+                        if let Presenter::Remote(r) = &mut w.surface {
+                            r.on_begin_frame();
+                        }
+                    }
+                }
                 GpuEvent::GaveUp => gave_up = true,
+            }
+        }
+        // Frames that waited for a display frame (or for the last one to
+        // be presented) go now.
+        for (i, w) in self.windows.iter().enumerate() {
+            if let Presenter::Remote(r) = &w.surface
+                && r.wants_frame()
+            {
+                redraw.push(i);
             }
         }
         if gave_up {
@@ -1795,6 +1811,16 @@ impl ApplicationHandler<WakeUp> for App {
                 wake = Some(wake.map_or(at, |w| w.min(at)));
             }
         }
+        // Windows presented by the GPU process draw animations and videos
+        // on its display clock (`GpuEvent::BeginFrame`): `ticks` says
+        // whether one has something to draw in the next display frame.
+        let paced = self.gpu_host.as_ref().is_some_and(|h| !h.given_up());
+        let frame = self
+            .gpu_host
+            .as_ref()
+            .filter(|_| paced)
+            .map_or(1.0 / 60.0, |h| h.frame_interval().as_secs_f64());
+        let mut ticks = false;
         // Video: draw again when a visible player has a new frame.
         for state in &mut self.windows {
             let minimized = state.window.is_minimized().unwrap_or(false);
@@ -1812,6 +1838,11 @@ impl ApplicationHandler<WakeUp> for App {
             if crate::video::poll(&tab.video_players) {
                 state.request_redraw();
             }
+            // The GPU process's display clock wakes the loop instead.
+            if paced && matches!(state.surface, Presenter::Remote(_)) {
+                ticks = true;
+                continue;
+            }
             let at = Instant::now() + VIDEO_POLL;
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
@@ -1826,15 +1857,28 @@ impl ApplicationHandler<WakeUp> for App {
             if state.shell.needs_redraw() {
                 state.request_redraw();
             }
+            let remote = paced && matches!(state.surface, Presenter::Remote(_));
             if let Some(t) = state.shell.next_frame() {
-                let at = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
-                wake = Some(wake.map_or(at, |w| w.min(at)));
                 // Animations ask for "the next frame" relative to now; draw
                 // when one is due within about a frame.
-                if t <= now + 1.0 / 60.0 {
+                let due = t <= now + frame;
+                if due {
                     state.request_redraw();
                 }
+                // Paced windows are woken by the display clock for frames
+                // that are due.
+                if !(remote && due) {
+                    let at = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
+                    wake = Some(wake.map_or(at, |w| w.min(at)));
+                }
+                ticks |= remote && due;
             }
+            if let Presenter::Remote(r) = &state.surface {
+                ticks |= r.dirty() && !r.ready();
+            }
+        }
+        if let Some(host) = self.gpu_host.as_mut() {
+            host.want_begin_frames(ticks);
         }
         event_loop.set_control_flow(match wake {
             Some(at) => ControlFlow::WaitUntil(at),

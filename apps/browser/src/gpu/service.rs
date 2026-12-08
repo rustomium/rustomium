@@ -5,7 +5,8 @@
 //! browser re-parents into its windows.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rustomium_gfx::transfer::ListDecoder;
 use rustomium_gfx::{
@@ -167,10 +168,82 @@ fn upload(
     }
 }
 
+/// The display clock: while the browser asks for it, a
+/// [`FromGpu::BeginFrame`] per frame of the desktop compositor (which
+/// composes once per display refresh).
+#[derive(Default)]
+struct Clock {
+    on: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// Interval assumed when the compositor cannot tell (60 Hz).
+const DEFAULT_INTERVAL: Duration = Duration::from_micros(16_667);
+
+impl Clock {
+    fn start(sender: Sender<FromGpu>) -> Arc<Clock> {
+        let clock = Arc::new(Clock::default());
+        let c = clock.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rustomium-gpu-clock".into())
+            .spawn(move || c.run(&sender));
+        if let Err(e) = spawned {
+            eprintln!("rustomium gpu process: no display clock: {e}");
+        }
+        clock
+    }
+
+    fn set(&self, on: bool) {
+        *self.on.lock().unwrap_or_else(PoisonError::into_inner) = on;
+        self.changed.notify_all();
+    }
+
+    fn run(&self, sender: &Sender<FromGpu>) {
+        let mut interval = DEFAULT_INTERVAL;
+        let mut last: Option<Instant> = None;
+        loop {
+            {
+                let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
+                if !*on {
+                    last = None;
+                }
+                while !*on {
+                    on = self
+                        .changed
+                        .wait(on)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            let waited = super::win::wait_for_compositor();
+            let mut now = Instant::now();
+            let since = last.map(|l| now.duration_since(l));
+            // No compositor, or one that does not block: sleep a frame.
+            if !waited || since.is_some_and(|d| d < Duration::from_millis(2)) {
+                std::thread::sleep(interval.saturating_sub(since.unwrap_or_default()));
+                now = Instant::now();
+            }
+            if let Some(d) = last.map(|l| now.duration_since(l))
+                && (Duration::from_millis(2)..=Duration::from_millis(100)).contains(&d)
+            {
+                // Smoothed: one late wake-up does not change the rate.
+                interval = (interval * 7 + d) / 8;
+            }
+            last = Some(now);
+            let tick = FromGpu::BeginFrame {
+                interval_us: interval.as_micros() as u64,
+            };
+            if sender.send(tick).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 /// The GPU process's entry point: serves the browser's link until it
 /// closes.
 pub(crate) fn gpu_process_main(endpoint: Endpoint<FromGpu, ToGpu>) {
     let Endpoint { sender, receiver } = endpoint;
+    let clock = Clock::start(sender.clone());
     let windows = match WindowThread::start() {
         Ok(w) => w,
         Err(e) => {
@@ -270,6 +343,7 @@ pub(crate) fn gpu_process_main(endpoint: Endpoint<FromGpu, ToGpu>) {
                     fail(&sender, id, e);
                 }
             }
+            ToGpu::BeginFrames { on } => clock.set(on),
             ToGpu::DestroySurface { id } => {
                 if let Some(s) = surfaces.remove(&id) {
                     drop(s.target);
