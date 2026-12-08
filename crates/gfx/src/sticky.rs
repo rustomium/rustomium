@@ -20,14 +20,25 @@
 //! then ([`fixed_delta`]), so they stay in place in the viewport.
 //! Translations nest: a group moves by what it needs less what the
 //! enclosing sticky and fixed groups (of the same scroll offset) moved.
+//!
+//! A box stuck to an `overflow` scroller the compositor moves (see
+//! [`crate::scroll`]) has a constraint naming that scroller
+//! ([`StickyConstraint::scroller`]): its group sits inside the scroller's
+//! [`DisplayItem::PushScroller`](crate::DisplayItem::PushScroller) group
+//! and resolves against the scroller's current offset (from the
+//! innermost [`DisplayItem::PushScrollerOffsets`](crate::DisplayItem::PushScrollerOffsets)),
+//! in the coordinates of the scroller's content as painted, where the
+//! scrollport moves by the scroll since then. Without an offset for the
+//! scroller it draws as painted.
 
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Rect, Size, Vec2};
 
-/// How a box stuck to the document scroller moves with the scroll offset
-/// (see the module documentation). Coordinates are those of the display
-/// list (document coordinates).
+/// How a box stuck to the document scroller (or to an `overflow`
+/// scroller) moves with the scroll offset (see the module documentation).
+/// Coordinates are those of the display list (document coordinates, as
+/// painted).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StickyConstraint {
     /// The box's border box without its sticky offset.
@@ -41,17 +52,28 @@ pub struct StickyConstraint {
     /// The resolved `top`, `right`, `bottom` and `left` insets (`None`:
     /// `auto`), in CSS px.
     pub insets: [Option<f32>; 4],
-    /// The scrollport's size (the viewport).
+    /// The scrollport's size (the viewport for the document; a
+    /// scroller's padding box less its padding).
     pub viewport: Size,
-    /// The document scroll offset the box was painted at: the items of the
-    /// group already include the box's offset for it.
+    /// The scroll offset the box was painted at: the items of the group
+    /// already include the box's offset for it.
     pub painted_scroll: Vec2,
+    /// The scrollport's origin at scroll offset zero (`(0, 0)` for the
+    /// document): at offset `s` it is at `port_origin + s`.
+    #[serde(default)]
+    pub port_origin: Vec2,
+    /// The `overflow` scroller the box sticks to (its
+    /// [`ScrollerGroup`](crate::ScrollerGroup) id), `None` for the
+    /// document scroller.
+    #[serde(default)]
+    pub scroller: Option<u64>,
 }
 
 impl StickyConstraint {
-    /// The extra translation of the group when the document is scrolled to
-    /// `scroll` and the enclosing sticky groups moved by `outer` from
-    /// where they were painted.
+    /// The extra translation of the group when its scroller (the
+    /// document, or [`StickyConstraint::scroller`]) is scrolled to
+    /// `scroll` and the enclosing sticky groups (of the same scroller)
+    /// moved by `outer` from where they were painted.
     pub fn delta(&self, scroll: Vec2, outer: Vec2) -> Vec2 {
         let shift = |r: Rect, v: Vec2| Rect::new(r.x0 + v.x, r.y0 + v.y, r.x1 + v.x, r.y1 + v.y);
         let limit_now = if self.limit_moves {
@@ -70,12 +92,8 @@ impl StickyConstraint {
     }
 
     fn offset(&self, rect: Rect, limit: Rect, scroll: Vec2) -> Vec2 {
-        let port = Rect::new(
-            scroll.x,
-            scroll.y,
-            scroll.x + self.viewport.width,
-            scroll.y + self.viewport.height,
-        );
+        let (x, y) = (self.port_origin.x + scroll.x, self.port_origin.y + scroll.y);
+        let port = Rect::new(x, y, x + self.viewport.width, y + self.viewport.height);
         let [top, right, bottom, left] = self.insets;
         let (dx, dy) = sticky_offset(
             (rect.x0, rect.y0, rect.x1, rect.y1),
@@ -236,6 +254,8 @@ mod tests {
             insets: [Some(0.0), None, None, None],
             viewport: Size::new(800.0, 600.0),
             painted_scroll: Vec2::new(0.0, 100.0),
+            port_origin: Vec2::new(0.0, 0.0),
+            scroller: None,
         };
         // Painted at scroll 100 with offset 50: scrolled to 200, 100 more.
         let zero = Vec2::new(0.0, 0.0);
@@ -245,5 +265,31 @@ mod tests {
         assert_eq!(c.delta(Vec2::new(0.0, 900.0), zero), Vec2::new(0.0, 380.0));
         // Back at the top: no offset (-50 from where it was painted).
         assert_eq!(c.delta(zero, zero), Vec2::new(0.0, -50.0));
+    }
+
+    #[test]
+    fn scroller_constraint_follows_the_scroller_offset() {
+        // A header at y 120 in a scroller whose scrollport (less padding)
+        // starts at y 100, painted with the scroller at offset 0; its
+        // table ends at y 600.
+        let c = StickyConstraint {
+            rect: Rect::new(10.0, 120.0, 210.0, 140.0),
+            limit: Rect::new(10.0, 120.0, 210.0, 600.0),
+            limit_moves: false,
+            insets: [Some(0.0), None, None, None],
+            viewport: Size::new(300.0, 200.0),
+            painted_scroll: Vec2::new(0.0, 0.0),
+            port_origin: Vec2::new(10.0, 100.0),
+            scroller: Some(7),
+        };
+        let zero = Vec2::new(0.0, 0.0);
+        assert_eq!(c.delta(zero, zero), zero);
+        // Scrolled by 20: the content moved up 20, the header not yet.
+        assert_eq!(c.delta(Vec2::new(0.0, 20.0), zero), zero);
+        // By 100: it stays at the top of the scrollport (80 into the
+        // content as painted).
+        assert_eq!(c.delta(Vec2::new(0.0, 100.0), zero), Vec2::new(0.0, 80.0));
+        // Past the end of its table: stops there.
+        assert_eq!(c.delta(Vec2::new(0.0, 900.0), zero), Vec2::new(0.0, 460.0));
     }
 }

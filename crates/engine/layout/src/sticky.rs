@@ -17,15 +17,21 @@
 //! only the child lists on the paths to sticky boxes are copied. Layout
 //! itself applies it once for the unscrolled document.
 //!
-//! Boxes stuck to the document scroller also record the constraint
+//! Boxes stuck to the document scroller, or to a scroll container the
+//! user can scroll (`overflow: auto` / `scroll`, whose content the
+//! browser's compositor moves), also record the constraint
 //! ([`StickyView`]), so that the painted display list can move them while
-//! the browser's compositor scrolls the page (see `rustomium_paint` and
-//! `rustomium_gfx::sticky`).
+//! the compositor scrolls the page or the box (see `rustomium_paint` and
+//! `rustomium_gfx::sticky`). Boxes with a transformed ancestor inside
+//! their scroll container record none (the compositor would resolve the
+//! constraint in another space): that container stays on the renderer's
+//! main thread.
 //!
 //! Gaps: transforms between a sticky box and its scroll container are
 //! ignored (the offsets are computed in untransformed coordinates), and
 //! vertical writing modes are not considered.
 
+use rustomium_dom::NodeId;
 use rustomium_style::computed::{
     ComputedValues, Display, DisplayInside, DisplayInternal, Position,
 };
@@ -38,43 +44,56 @@ use crate::sizing;
 /// Deepest nesting searched (layout already bounds box depth).
 const MAX_DEPTH: usize = 4096;
 
+/// How far past its end the content of a scroll container that is a
+/// sticky box's containing block is open.
+const OPEN_END: f32 = 1.0e7;
+
 /// The sticky offset of a `position: sticky` box fragment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickyState {
     /// The offset included in the fragment's `rect`.
     pub offset: Point,
-    /// For a box stuck to the document scroller: how the offset changes
-    /// when the document scrolls.
+    /// For a box stuck to the document scroller or to a user scroller:
+    /// how the offset changes when that scroller scrolls.
     pub view: Option<StickyView>,
 }
 
-/// The sticky constraint of a box stuck to the document scroller, in
-/// document coordinates (see the module documentation).
+/// The sticky constraint of a box stuck to the document scroller or to a
+/// user-scrollable scroll container, in document coordinates as laid out
+/// (with the scroll containers at their current offsets; see the module
+/// documentation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StickyView {
     /// Where the box's border box must stay: its containing block's
     /// content box less the box's margins.
     pub limit: Rect,
     /// Whether the containing block is inside the nearest enclosing box
-    /// stuck to the document scroller (so `limit` moves with it).
+    /// stuck to the same scroller (so `limit` moves with it).
     pub limit_moves: bool,
     /// The resolved `top`, `right`, `bottom` and `left` insets (`None`:
     /// `auto`).
     pub insets: [Option<f32>; 4],
-    /// The document scroll offset the offset was computed for.
+    /// The scroller's offset the offset was computed for.
     pub scroll: Point,
-    /// The viewport size (the document's scrollport).
+    /// The size of the scroller's scrollport (less its padding; the
+    /// viewport for the document).
     pub viewport: Size,
+    /// The scrollport's origin minus `scroll` (zero for the document): the
+    /// scrollport at offset `s` is at `port_origin + s` in the
+    /// coordinates of the scroller's content as laid out.
+    pub port_origin: Point,
+    /// The scroll container (`None`: the document scroller).
+    pub scroller: Option<NodeId>,
 }
 
 impl StickyView {
     /// The box's offset if its border box without a sticky offset were
-    /// `rect` with the document scrolled to `scroll` (document
-    /// coordinates; `limit` is as given).
+    /// `rect` with its scroller scrolled to `scroll` (coordinates of the
+    /// scroller's content as laid out; `limit` is as given).
     pub fn offset_at(&self, rect: Rect, limit: Rect, scroll: Point) -> Point {
         let port = Rect::new(
-            scroll.x,
-            scroll.y,
+            self.port_origin.x + scroll.x,
+            self.port_origin.y + scroll.y,
             self.viewport.width,
             self.viewport.height,
         );
@@ -197,9 +216,16 @@ struct Ancestor {
     /// A block-level box (or atomic inline): a containing block for
     /// in-flow content.
     block: bool,
-    /// A box stuck to the document scroller (or a fixed box placed in the
-    /// viewport).
-    stuck_to_document: bool,
+    /// The scroller a box is stuck to (`Some(None)`: the document
+    /// scroller, as for a fixed box placed in the viewport).
+    stuck_to: Option<Option<NodeId>>,
+    /// The element of a scroll container the user can scroll (its
+    /// content is in a scroller group the compositor moves).
+    user_scroller: Option<NodeId>,
+    /// The scroll offset (of scroll containers).
+    scroll_offset: Point,
+    /// The box has a transform.
+    transformed: bool,
 }
 
 fn is_table_part(style: &ComputedValues) -> bool {
@@ -263,8 +289,15 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
                 block: b.kind != BoxFragmentKind::Inline,
                 // Fixed boxes placed in the viewport move with the
                 // document scroll offset too (by all of it).
-                stuck_to_document: b.sticky.as_ref().is_some_and(|s| s.view.is_some())
-                    || (depth == 0 && crate::fixed::is_viewport_fixed(f)),
+                stuck_to: match b.sticky.as_ref().and_then(|s| s.view) {
+                    Some(v) => Some(v.scroller),
+                    None => (depth == 0 && crate::fixed::is_viewport_fixed(f)).then_some(None),
+                },
+                user_scroller: (!root_element && crate::scroll::is_user_scroller(b))
+                    .then_some(b.node)
+                    .flatten(),
+                scroll_offset: b.scroll_offset,
+                transformed: b.transform.is_some(),
             });
         }
         origin = abs.origin();
@@ -326,7 +359,21 @@ fn compute(
     let cb = ancestors
         .iter()
         .rposition(|a| if table_part { a.table } else { a.block })?;
-    let cb_rect = ancestors[cb].content;
+    let mut cb_rect = ancestors[cb].content;
+    if container == Some(cb) {
+        // The scroll container itself: its content scrolls (CSS Position
+        // 3 §3.4: the box stays within the scrollable overflow, which
+        // starts at the content box unscrolled), as Chrome's overflow
+        // rect. (The end is left open: the scrollport stays within the
+        // overflow anyway.)
+        let s = ancestors[cb].scroll_offset;
+        cb_rect = Rect::new(
+            cb_rect.x - s.x,
+            cb_rect.y - s.y,
+            cb_rect.width.max(0.0) + OPEN_END,
+            cb_rect.height.max(0.0) + OPEN_END,
+        );
+    }
     let basis = cb_rect.width.max(0.0);
     let margin = |v| sizing::lpa(v, basis).unwrap_or(0.0);
     let m = &style.margin;
@@ -337,16 +384,40 @@ fn compute(
         margin(m.left),
     ));
     let offset = sticky_offset(abs, limit, port, insets);
-    let view = container.is_none().then(|| {
-        let outer = ancestors.iter().rposition(|a| a.stuck_to_document);
-        StickyView {
-            limit,
-            limit_moves: outer.is_some_and(|o| cb >= o),
-            insets,
-            scroll,
-            viewport,
+    let view = match container {
+        None => {
+            let outer = ancestors.iter().rposition(|a| a.stuck_to == Some(None));
+            Some(StickyView {
+                limit,
+                limit_moves: outer.is_some_and(|o| cb >= o),
+                insets,
+                scroll,
+                viewport,
+                port_origin: Point::ZERO,
+                scroller: None,
+            })
         }
-    });
+        // A user scroller: the compositor moves the box with its content,
+        // unless a transform in between puts it in another space.
+        Some(i) => match ancestors[i].user_scroller {
+            Some(node) if !ancestors[i + 1..].iter().any(|a| a.transformed) => {
+                let outer = ancestors
+                    .iter()
+                    .rposition(|a| a.stuck_to == Some(Some(node)));
+                let s = ancestors[i].scroll_offset;
+                Some(StickyView {
+                    limit,
+                    limit_moves: outer.is_some_and(|o| cb >= o),
+                    insets,
+                    scroll: s,
+                    viewport: Size::new(port.width, port.height),
+                    port_origin: Point::new(port.x - s.x, port.y - s.y),
+                    scroller: Some(node),
+                })
+            }
+            _ => None,
+        },
+    };
     Some(StickyState { offset, view })
 }
 

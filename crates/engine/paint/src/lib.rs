@@ -16,9 +16,10 @@
 //! Stacking contexts are created by positioned boxes with a `z-index`
 //! other than `auto`, `position: fixed` and `sticky`, and `opacity` < 1
 //! (painted inside an opacity group). A sticky box stuck to the document
-//! scroller paints inside a `PushSticky` group carrying its constraint
+//! scroller (or to a user scroller, inside its scroller group) paints
+//! inside a `PushSticky` group carrying its constraint
 //! (`rustomium_layout::StickyView`), so the browser's compositor moves it
-//! while scrolling the page without a new display list; a fixed box placed
+//! while scrolling without a new display list; a fixed box placed
 //! in the viewport paints inside a `PushFixed` group for the same reason.
 //! Positioned boxes with `z-index: auto` are painted as pseudo stacking
 //! contexts; their positioned descendants are hoisted to
@@ -543,17 +544,24 @@ fn box_transform(b: &BoxFragment, abs: Rect) -> Option<Affine> {
 }
 
 /// The compositor's constraint for a sticky box stuck to the document
-/// scroller at absolute border box `abs` (see `rustomium_gfx::sticky`).
+/// scroller or to a user scroller (painted inside that scroller's group)
+/// at absolute border box `abs` (see `rustomium_gfx::sticky`).
 fn sticky_constraint(b: &BoxFragment, abs: Rect, viewport: Rect) -> Option<StickyConstraint> {
     let s = b.sticky.as_deref()?;
     let v = s.view?;
+    let port = match v.scroller {
+        None => GSize::new(viewport.width, viewport.height),
+        Some(_) => GSize::new(v.viewport.width, v.viewport.height),
+    };
     Some(StickyConstraint {
         rect: grect(abs.translate(-s.offset.x, -s.offset.y)),
         limit: grect(v.limit),
         limit_moves: v.limit_moves,
         insets: v.insets,
-        viewport: GSize::new(viewport.width, viewport.height),
+        viewport: port,
         painted_scroll: Vec2::new(v.scroll.x, v.scroll.y),
+        port_origin: Vec2::new(v.port_origin.x, v.port_origin.y),
+        scroller: v.scroller.map(NodeId::to_bits),
     })
 }
 

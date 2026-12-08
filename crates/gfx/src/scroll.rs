@@ -103,8 +103,9 @@ impl MainThreadReasons {
     /// (not passive) on the scroller, an ancestor or a descendant (or on
     /// the window): the page must see the event before anything scrolls.
     pub const BLOCKING_WHEEL_LISTENER: Self = Self(1);
-    /// `position: sticky` boxes inside: their offsets depend on the
-    /// scroller's offset and are applied by layout.
+    /// `position: sticky` boxes stuck to it whose offsets only layout can
+    /// follow (a transformed box between them and the scroller); others
+    /// carry a constraint the compositor resolves (see [`crate::sticky`]).
     pub const STICKY_DESCENDANTS: Self = Self(2);
     /// A `background-attachment: local` background, painted outside the
     /// scroller's group.

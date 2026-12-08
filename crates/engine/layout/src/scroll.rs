@@ -37,8 +37,10 @@ pub struct ScrollContainer {
     pub user: (bool, bool),
     /// The nearest enclosing scroll container (`None`: the document).
     pub parent: Option<NodeId>,
-    /// Whether `position: sticky` boxes are inside (their offsets follow
-    /// its scroll offset through layout).
+    /// Whether `position: sticky` boxes stuck to it are inside whose
+    /// offsets only layout can follow (no [`crate::StickyView`]: a
+    /// transformed box between them and the container). Others move
+    /// with the compositor's offset.
     pub has_sticky: bool,
     /// Whether it has a `background-attachment: local` image (painted
     /// with its content, but outside its scroller group).
@@ -286,7 +288,7 @@ fn collect(
                     offset: (b.scroll_offset.x, b.scroll_offset.y),
                     user,
                     parent,
-                    has_sticky: b.children.has(crate::FragmentKinds::STICKY),
+                    has_sticky: main_thread_sticky(&b.children, 0),
                     local_background: local_background(b),
                     overscroll: b.style.overscroll_behavior,
                 });
@@ -296,6 +298,27 @@ fn collect(
             collect(list, abs.origin(), out, depth + 1, which, inner);
         }
     }
+}
+
+/// Whether `children` (of a scroll container) hold a sticky box stuck to
+/// it without a compositor constraint (not looking inside nested scroll
+/// containers, whose sticky boxes stick to them).
+fn main_thread_sticky(children: &crate::FragmentList, depth: usize) -> bool {
+    if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::STICKY) {
+        return false;
+    }
+    children.iter().any(|c| {
+        if let Fragment::Box(b) = c {
+            if b.sticky.as_ref().is_some_and(|s| s.view.is_none()) {
+                return true;
+            }
+            if is_scroll_container(b) {
+                return false;
+            }
+        }
+        c.child_list()
+            .is_some_and(|l| main_thread_sticky(l, depth + 1))
+    })
 }
 
 /// Whether `b` has a `background-attachment: local` image.

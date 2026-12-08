@@ -92,12 +92,15 @@ enum Frame<'a> {
 /// resolve against: the innermost [`DisplayItem::PushScrollOffset`]
 /// (`None`: they draw as painted) and how far the enclosing sticky and
 /// fixed groups moved; and the offsets [`DisplayItem::PushScroller`]
-/// groups are drawn at (the innermost [`DisplayItem::PushScrollerOffsets`]).
+/// groups are drawn at (the innermost [`DisplayItem::PushScrollerOffsets`]),
+/// which sticky groups of scrollers resolve against, with how far the
+/// sticky groups inside the innermost scroller group moved.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct StickyCx<'a> {
     scroll: Option<Vec2>,
     moved: Vec2,
     scrollers: Option<&'a ScrollerOffsets>,
+    scroller_moved: Vec2,
 }
 
 impl StickyCx<'_> {
@@ -106,12 +109,47 @@ impl StickyCx<'_> {
         self.scrollers.map_or(Vec2::ZERO, |o| o.delta(g))
     }
 
-    /// The translation of a sticky group (zero without a scroll offset).
+    /// The translation of a sticky group (zero without a scroll offset
+    /// for its scroller).
     fn delta(&self, c: &StickyConstraint) -> Vec2 {
-        match self.scroll {
-            Some(scroll) => c.delta(scroll, self.moved),
-            None => Vec2::ZERO,
+        match c.scroller {
+            None => match self.scroll {
+                Some(scroll) => c.delta(scroll, self.moved),
+                None => Vec2::ZERO,
+            },
+            Some(id) => match self.scrollers.and_then(|o| o.get(id)) {
+                Some(now) => c.delta(now, self.scroller_moved),
+                None => Vec2::ZERO,
+            },
         }
+    }
+
+    /// Enters a group translated by `d`.
+    fn moved_by(&mut self, d: Vec2) {
+        self.moved = Vec2::new(self.moved.x + d.x, self.moved.y + d.y);
+        self.scroller_moved = Vec2::new(self.scroller_moved.x + d.x, self.scroller_moved.y + d.y);
+    }
+
+    /// Enters scroller group `g`; returns its translation.
+    fn enter_scroller(&mut self, g: &ScrollerGroup) -> Vec2 {
+        let d = self.scroller_delta(g);
+        self.moved_by(d);
+        self.scroller_moved = Vec2::ZERO;
+        d
+    }
+
+    /// Enters a sticky group; returns its translation.
+    fn enter_sticky(&mut self, c: &StickyConstraint) -> Vec2 {
+        let d = self.delta(c);
+        self.moved_by(d);
+        d
+    }
+
+    /// Enters a fixed group; returns its translation.
+    fn enter_fixed(&mut self, painted: Vec2) -> Vec2 {
+        let d = self.fixed_delta(painted);
+        self.moved_by(d);
+        d
     }
 
     /// The translation of a fixed group painted at document scroll offset
@@ -778,7 +816,7 @@ fn encode_list<'a>(
                 sticky = StickyCx {
                     scroll: Some(*scroll),
                     moved: Vec2::ZERO,
-                    scrollers: sticky.scrollers,
+                    ..sticky
                 };
             }
             DisplayItem::PushScrollerOffsets(offsets) => {
@@ -787,21 +825,18 @@ fn encode_list<'a>(
             }
             DisplayItem::PushScroller(g) => {
                 stack.push(Frame::Sticky(transform, sticky));
-                let d = sticky.scroller_delta(g);
+                let d = sticky.enter_scroller(g);
                 transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
-                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
             }
             DisplayItem::PushSticky(c) => {
                 stack.push(Frame::Sticky(transform, sticky));
-                let d = sticky.delta(c);
+                let d = sticky.enter_sticky(c);
                 transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
-                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
             }
             DisplayItem::PushFixed(painted) => {
                 stack.push(Frame::Sticky(transform, sticky));
-                let d = sticky.fixed_delta(*painted);
+                let d = sticky.enter_fixed(*painted);
                 transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
-                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
             }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
@@ -1249,8 +1284,8 @@ pub fn scroller_chain_at(
 ) -> Vec<u64> {
     let cx = StickyCx {
         scroll: Some(scroll),
-        moved: Vec2::ZERO,
         scrollers: Some(offsets),
+        ..StickyCx::default()
     };
     let mut hit = Hit {
         point: kp(point),
@@ -1338,7 +1373,7 @@ impl Hit {
                     cx = StickyCx {
                         scroll: Some(*scroll),
                         moved: Vec2::ZERO,
-                        scrollers: cx.scrollers,
+                        ..cx
                     };
                 }
                 DisplayItem::PushScrollerOffsets(offsets) => {
@@ -1348,21 +1383,18 @@ impl Hit {
                 }
                 DisplayItem::PushSticky(c) => {
                     stack.push(frame);
-                    let d = cx.delta(c);
+                    let d = cx.enter_sticky(c);
                     translate(&mut transform, d);
-                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
                 }
                 DisplayItem::PushFixed(painted) => {
                     stack.push(frame);
-                    let d = cx.fixed_delta(*painted);
+                    let d = cx.enter_fixed(*painted);
                     translate(&mut transform, d);
-                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
                 }
                 DisplayItem::PushScroller(g) => {
                     stack.push(frame);
-                    let d = cx.scroller_delta(g);
+                    let d = cx.enter_scroller(g);
                     translate(&mut transform, d);
-                    cx.moved = Vec2::new(cx.moved.x + d.x, cx.moved.y + d.y);
                     self.chain.push(g.id);
                     // Inside the scroller's clip: over its scrollport.
                     if !clipped {

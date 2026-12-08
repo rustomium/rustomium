@@ -436,3 +436,71 @@ fn user_scrollers_paint_their_content_in_scroller_groups() {
     assert_eq!(img.pixel(10, 70), [0, 255, 0, 255]);
     assert_eq!(img.pixel(10, 105), [255, 255, 255, 255]);
 }
+
+/// A scroller (padding 10px) holding a sticky header and, further down,
+/// a sticky section with a sticky box of its own inside.
+const STICKY_SCROLLER: &str = r#"<div id=s style="overflow: auto; width: 200px; height: 100px; padding: 10px; background: white">
+    <div style="height: 30px"></div>
+    <div style="position: sticky; top: 0; height: 20px; background: lime"></div>
+    <div style="height: 300px; background: blue"></div>
+    <div style="position: sticky; top: 5px; height: 40px; background: yellow">
+      <div style="height: 10px"></div>
+      <div style="position: sticky; top: 30px; height: 10px; background: red"></div></div></div>"#;
+
+#[test]
+fn compositor_moves_sticky_boxes_with_their_scroller() {
+    let css = "body { margin: 0 } div { display: block }";
+    let painted = rustomium_paint::paint(&tree(STICKY_SCROLLER, css, 400.0, 300.0));
+    let id = painted
+        .items()
+        .iter()
+        .find_map(|i| match i {
+            DisplayItem::PushScroller(g) => Some(g.id),
+            _ => None,
+        })
+        .expect("scroller group");
+    // The sticky boxes carry the scroller in their constraints.
+    let stuck: Vec<_> = painted
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::PushSticky(c) => Some(c.scroller),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stuck, vec![Some(id), Some(id), Some(id)]);
+    let at = |y: f32| {
+        let mut t = tree(STICKY_SCROLLER, css, 400.0, 300.0);
+        let mut offsets = std::collections::HashMap::new();
+        offsets.insert(rustomium_dom::NodeId::from_bits(id), (0.0, y));
+        rustomium_layout::apply_scroll_offsets(&mut t, &offsets);
+        rustomium_layout::apply_sticky_offsets(&mut t, rustomium_layout::Point::ZERO);
+        t
+    };
+    for y in [0.0, 20.0, 100.0, 250.0, 290.0, 400.0] {
+        // (Past 300 the section covers the header.)
+        let img = composite_scrolled(
+            painted.clone(),
+            vec![(id, rustomium_gfx::Vec2::new(0.0, y))],
+        );
+        // The same as painting after the renderer applied the offset.
+        let repainted = composite_scrolled(
+            rustomium_paint::paint(&at(y)),
+            vec![(id, rustomium_gfx::Vec2::new(0.0, y))],
+        );
+        let diff = img.compare(&repainted, 0).expect("same size");
+        assert_eq!(diff.differing_pixels, 0, "at {y}");
+        if (30.0..=250.0).contains(&y) {
+            // Stuck at the top of the scrollport (inside the padding).
+            assert_eq!(img.pixel(50, 15), [0, 255, 0, 255], "at {y}");
+            assert_eq!(img.pixel(50, 35), [0, 0, 255, 255], "at {y}");
+        }
+    }
+    // Painted scrolled, drawn back at the top: the header back in flow.
+    let img = composite_scrolled(
+        rustomium_paint::paint(&at(250.0)),
+        vec![(id, rustomium_gfx::Vec2::ZERO)],
+    );
+    assert_eq!(img.pixel(50, 45), [0, 255, 0, 255]);
+    assert_eq!(img.pixel(50, 15), [255, 255, 255, 255]);
+}

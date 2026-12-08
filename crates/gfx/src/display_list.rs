@@ -426,7 +426,9 @@ pub enum DisplayItem {
     PushScrollOffset(Vec2),
     /// Translate subsequent items by the scroll-dependent offset of a
     /// `position: sticky` box (see [`crate::sticky`]), resolved against the
-    /// innermost [`DisplayItem::PushScrollOffset`].
+    /// innermost [`DisplayItem::PushScrollOffset`], or for a box stuck to
+    /// an `overflow` scroller against that scroller's offset in the
+    /// innermost [`DisplayItem::PushScrollerOffsets`].
     PushSticky(Box<StickyConstraint>),
     /// Keep subsequent items in place in the viewport while the document
     /// scrolls (a `position: fixed` box placed in the viewport, painted at
