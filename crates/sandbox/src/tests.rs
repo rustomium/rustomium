@@ -257,6 +257,87 @@ fn sandboxed_renderer_cannot_escape() {
     }
 }
 
+/// Role of the test process that starts the `console_child` example from
+/// its console.
+#[cfg(windows)]
+const CONSOLE_ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_CONSOLE";
+
+/// The `console_child` example (built by `cargo test` with the tests).
+#[cfg(windows)]
+fn console_child_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // target/<profile>/deps/<test>.exe -> target/<profile>/examples/
+    let exe = exe
+        .parent()?
+        .parent()?
+        .join("examples")
+        .join("console_child.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// The middle process of [`sandboxed_child_starts_from_a_console`]: a test
+/// process in a console of its own (without a window) that starts the
+/// `console_child` example, a GUI-subsystem program like `rustomium.exe`
+/// that attaches to this console and starts a sandboxed child.
+#[cfg(windows)]
+#[test]
+fn console_parent() {
+    let Some(report) = std::env::var_os(CONSOLE_ROLE_ENV) else {
+        return;
+    };
+    let exe = console_child_exe().expect("console_child example");
+    let status = std::process::Command::new(exe)
+        .arg(&report)
+        .status()
+        .expect("console_child runs");
+    println!("console_child: {status:?}");
+}
+
+/// A sandboxed child of a browser whose standard error is a console (started
+/// from cmd.exe or PowerShell in a console window) starts: a console handle
+/// passed to an AppContainer child made it die in kernel32's initialization
+/// with STATUS_DLL_INIT_FAILED (0xC0000142).
+#[cfg(windows)]
+#[test]
+fn sandboxed_child_starts_from_a_console() {
+    use std::os::windows::process::CommandExt;
+    // A console of its own without a window.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if console_child_exe().is_none() {
+        eprintln!("skipped: the console_child example is not built");
+        return;
+    }
+    let report = std::env::temp_dir().join(format!(
+        "rustomium-console-child-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&report);
+    let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args([
+            "tests::console_parent",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CONSOLE_ROLE_ENV, &report)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("console parent runs");
+    let result = std::fs::read_to_string(&report).unwrap_or_default();
+    let _ = std::fs::remove_file(&report);
+    assert!(
+        out.status.success() && result.starts_with("OK"),
+        "{result}
+{:?}
+{}
+{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn process_type_switches() {
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

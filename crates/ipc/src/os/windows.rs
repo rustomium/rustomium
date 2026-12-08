@@ -636,15 +636,21 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// The write end of a pipe whose output is read and discarded by a
-/// background thread (which ends when every writer has closed it).
-fn discard_pipe() -> io::Result<OwnedHandle> {
+/// The write end of a pipe whose output a background thread reads (it
+/// ends when every writer has closed the pipe) and copies to this
+/// process's standard error (`forward`) or discards.
+fn relay_pipe(forward: bool) -> io::Result<OwnedHandle> {
     let (read, write) = pipe()?;
     std::thread::Builder::new()
-        .name("child-stderr-discard".into())
+        .name("child-stderr".into())
         .spawn(move || {
             let mut r = std::fs::File::from(read);
-            let _ = io::copy(&mut r, &mut io::sink());
+            if forward {
+                // `io::stderr` writes to a console with `WriteConsoleW`.
+                let _ = io::copy(&mut r, &mut io::stderr());
+            } else {
+                let _ = io::copy(&mut r, &mut io::sink());
+            }
         })?;
     Ok(write)
 }
@@ -659,6 +665,46 @@ fn is_nul_device(h: HANDLE) -> bool {
     unsafe {
         let mut mode = 0u32;
         GetFileType(h) == FILE_TYPE_CHAR && GetConsoleMode(h, &mut mode) == 0
+    }
+}
+
+/// Whether `h` is a console handle (`CONOUT$`, or the standard handles of a
+/// program started in a console window).
+fn is_console(h: HANDLE) -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleMode;
+    let mut mode = 0u32;
+    // SAFETY: GetConsoleMode accepts any handle value (it fails for
+    // non-console ones) and only writes the mode to a valid local.
+    unsafe { GetConsoleMode(h, &mut mode) != 0 }
+}
+
+/// What a child's standard output and error are, given ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildStderr {
+    /// Our handle, inherited as is (a file or pipe).
+    Inherit,
+    /// A pipe whose output we copy to our standard error: ours is a
+    /// console. A console handle must never reach a child: in an
+    /// AppContainer child, kernel32's process initialization raises
+    /// STATUS_INVALID_HANDLE on it and the child dies before `main` with
+    /// STATUS_DLL_INIT_FAILED (0xC0000142), and only when the browser was
+    /// started from a classic console window (cmd.exe or PowerShell in
+    /// conhost; shells with pipes, such as Git Bash, never pass one).
+    Forward,
+    /// A pipe whose output is discarded: we have no usable standard error
+    /// (missing, or `NUL`, which an AppContainer child cannot write to; a
+    /// child without any standard error fails too).
+    Discard,
+}
+
+/// [`ChildStderr`] for our standard error handle `h`.
+pub(crate) fn child_stderr(h: HANDLE) -> ChildStderr {
+    if h.is_null() || h == INVALID_HANDLE_VALUE || is_nul_device(h) {
+        ChildStderr::Discard
+    } else if is_console(h) {
+        ChildStderr::Forward
+    } else {
+        ChildStderr::Inherit
     }
 }
 
@@ -685,17 +731,14 @@ pub(crate) fn spawn(
     // SAFETY: GetStdHandle has no preconditions; the returned handle is
     // borrowed (not owned) and only duplicated.
     let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-    let stderr = if stderr.is_null() || stderr == INVALID_HANDLE_VALUE || is_nul_device(stderr) {
-        // No usable standard error: missing, or a redirect to `NUL`
-        // (`2>NUL`, `Stdio::null()`). A sandboxed (AppContainer) child can't
-        // write to an inherited NUL device, and a child without any standard
-        // error fails too, so give it a pipe whose output is discarded.
-        discard_pipe()
+    let stderr = match child_stderr(stderr) {
+        ChildStderr::Inherit => {
+            // SAFETY: a valid standard handle stays open for this call.
+            dup_inheritable(unsafe { BorrowedHandle::borrow_raw(stderr as RawHandle) }).ok()
+        }
+        mode => relay_pipe(mode == ChildStderr::Forward)
             .and_then(|w| dup_inheritable(w.as_handle()))
-            .ok()
-    } else {
-        // SAFETY: a valid standard handle stays open for this call.
-        dup_inheritable(unsafe { BorrowedHandle::borrow_raw(stderr as RawHandle) }).ok()
+            .ok(),
     };
 
     let mut inherit: Vec<HANDLE> = vec![
