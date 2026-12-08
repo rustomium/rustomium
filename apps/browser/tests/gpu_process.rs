@@ -1,10 +1,13 @@
-//! The GPU process (docs/design-gpu-process.md, stage 1) end to end: the
+//! The GPU process (docs/design-gpu-process.md, stages 1 and 2) end to end: the
 //! real browser with `--gpu-process`, driven over standard input
 //! (`RUSTOMIUM_AUTOMATION=stdin`). Killing the GPU process leaves the
 //! browser running; a new GPU process presents again (also after a
 //! compositor scroll). A GPU process that keeps crashing on the GPU makes
 //! the crash guard step down to the CPU, and one that crashes whatever it
-//! does makes the browser render on the CPU itself.
+//! does makes the browser render on the CPU itself. Frames go through
+//! shared memory, the display clock paces them while something moves and
+//! stops when nothing does, and the Settings switch turns the GPU process
+//! on and off for the next start.
 //!
 //! Windows only (the GPU process exists only there). Opens real windows,
 //! so it is ignored by default:
@@ -24,8 +27,8 @@ use serde_json::Value;
 mod support;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
-const PAGE: &str = "data:text/html,<title>gp</title><body style=margin:0><h1>GPU process</h1>\
-<div style=height:4000px;background:linear-gradient(red,blue)></div>";
+const PAGE: &str = "data:text/html,<title>gp</title><body%20style=margin:0><h1>GPU%20process</h1>\
+<div%20style=height:4000px;background:linear-gradient(red,blue)></div>";
 
 /// The browser under automation; killed when dropped.
 struct Browser {
@@ -44,12 +47,20 @@ impl Drop for Browser {
 
 impl Browser {
     fn launch(data: &Path, env: &[(&str, &str)]) -> Browser {
+        Browser::launch_with(data, env, Some("--gpu-process"), PAGE)
+    }
+
+    /// The browser with `flag` (`--gpu-process`, `--in-process-gpu` or
+    /// none: the profile's preference) showing `url`.
+    fn launch_with(data: &Path, env: &[(&str, &str)], flag: Option<&str>, url: &str) -> Browser {
         let mut cmd = support::browser();
         cmd.env("RUSTOMIUM_DATA_DIR", data)
             .arg("--profile")
-            .arg(data.join("profile"))
-            .arg("--gpu-process")
-            .arg(PAGE)
+            .arg(data.join("profile"));
+        if let Some(flag) = flag {
+            cmd.arg(flag);
+        }
+        cmd.arg(url)
             .env("RUSTOMIUM_AUTOMATION", "stdin")
             .env_remove("RUSTOMIUM_GPU")
             .env_remove("RUSTOMIUM_GPU_PROCESS")
@@ -241,5 +252,69 @@ fn browser_renders_itself_when_gpu_processes_keep_crashing() {
         s["windows"][0]["frames"].as_u64().unwrap() > frames
             && s["windows"][0]["gpu_presented"].is_null()
     });
+    b.quit();
+}
+
+#[test]
+#[ignore = "opens a window"]
+fn frames_use_shared_memory_and_the_display_clock() {
+    let _gpu = support::gpu_lock();
+    let data = scratch("pacing");
+    // A page that draws every animation frame.
+    let animated = "data:text/html,<div%20id=d>0</div><script>(function%20f(){                    d.textContent=performance.now();requestAnimationFrame(f)})()</script>";
+    let mut b = Browser::launch_with(&data, &[], Some("--gpu-process"), animated);
+    let state = b.wait_for("frames paced by the display clock", |s| {
+        s["gpu_process"]["pacing"] == true
+            && s["gpu_process"]["begin_frames"].as_u64().unwrap() > 10
+            && presented(s) > 10
+    });
+    assert_eq!(state["gpu_process"]["inline_frames"], 0, "{state}");
+    assert!(
+        state["gpu_process"]["shared_frames"].as_u64().unwrap() >= presented(&state),
+        "{state}"
+    );
+    // A static page: the clock stops.
+    b.command(&format!("open {PAGE}"));
+    b.wait_for("the static page", |s| {
+        s["windows"][0]["tabs"].as_array().is_some_and(|tabs| {
+            tabs.iter()
+                .any(|t| t["title"] == "gp" && t["loading"] == false)
+        })
+    });
+    let idle = b.wait_for("the display clock to stop", |s| {
+        s["gpu_process"]["pacing"] == false
+    });
+    // (A tick or two already on the way when the browser said stop may
+    // still arrive; a running clock would send about 60 a second.)
+    std::thread::sleep(Duration::from_secs(1));
+    let later = b.state();
+    let ticks = |s: &Value| s["gpu_process"]["begin_frames"].as_u64().unwrap();
+    assert!(
+        ticks(&later) <= ticks(&idle) + 3,
+        "no ticks while idle: {idle} {later}"
+    );
+    b.quit();
+}
+
+#[test]
+#[ignore = "opens a window"]
+fn settings_switch_the_gpu_process_for_the_next_start() {
+    let _gpu = support::gpu_lock();
+    let data = scratch("settings");
+    let start = |url: &str| {
+        let mut b = Browser::launch_with(&data, &[], None, url);
+        let state = b.wait_for("the page", |s| {
+            s["windows"][0]["tabs"][0]["loading"] == false && s["windows"][0]["frames"] != 0
+        });
+        (b, state)
+    };
+    let (b, _) = start("rustomium://settings/graphics?submitted=1");
+    b.quit();
+    let (b, state) = start("rustomium://settings/graphics?gpu-process=on&submitted=1");
+    assert!(state["gpu_process"].is_null(), "switched off: {state}");
+    b.quit();
+    let (mut b, _) = start(PAGE);
+    let state = b.wait_for("a GPU process", |s| presented(s) >= 1);
+    assert!(gpu_pid(&state).is_some(), "{state}");
     b.quit();
 }
