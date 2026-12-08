@@ -15,12 +15,18 @@
 //!
 //! | Level | Tiers |
 //! |---|---|
-//! | Strict | AppContainer + lockdown token (renderers), AppContainer, restricted token (restricting SID `Users`), limited low-integrity token |
+//! | Strict | AppContainer + lockdown token + win32k lockdown (renderers), AppContainer + lockdown token (renderers), AppContainer, restricted token (restricting SID `Users`), limited low-integrity token |
 //! | Medium | limited low-integrity token, limited medium-integrity token |
 //! | Device | limited medium-integrity token |
 //!
 //! Every tier keeps the job object; none is "no sandbox" (that takes
 //! `--no-sandbox`).
+//!
+//! The win32k lockdown is applied by the child itself (see
+//! [`crate::windows::disable_win32k`]): a child that cannot turn win32k
+//! system calls off exits with [`WIN32K_LOCKDOWN_FAILED`] before it reports
+//! that it runs, which counts as a loader failure, so the launcher drops
+//! that layer first.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
@@ -46,9 +52,21 @@ pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// STATUS_DLL_INIT_FAILED.
 pub(crate) const DLL_INIT_FAILED: u32 = 0xC000_0142;
 
+/// The exit code of a child that could not turn win32k system calls off
+/// (an error code of our own: customer bit set).
+pub(crate) const WIN32K_LOCKDOWN_FAILED: u32 = 0xE057_0032;
+
+/// Turns the win32k lockdown of renderers off (`0`) or on (anything else;
+/// the default).
+pub(crate) const WIN32K_ENV: &str = "RUSTOMIUM_WIN32K_LOCKDOWN";
+
 /// One Windows sandbox configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Config {
+    /// [`Config::AppContainerLockdown`] without win32k system calls
+    /// (`ProcessSystemCallDisablePolicy`, set by the child before it runs
+    /// web content); renderers only.
+    AppContainerLockdownWin32k,
     /// AppContainer on a token that opens no files once started
     /// (`windows::lockdown_tokens`); renderers only.
     AppContainerLockdown,
@@ -66,6 +84,13 @@ impl Config {
     /// The layers in force, for logs and [`crate::Report`].
     pub(crate) fn layers(self) -> &'static [&'static str] {
         match self {
+            Config::AppContainerLockdownWin32k => &[
+                "appcontainer",
+                "lockdown-token",
+                "win32k-lockdown",
+                "low-integrity",
+                "job",
+            ],
             Config::AppContainerLockdown => {
                 &["appcontainer", "lockdown-token", "low-integrity", "job"]
             }
@@ -81,6 +106,7 @@ impl Config {
 fn tiers(level: Level) -> &'static [Config] {
     match level {
         Level::Strict => &[
+            Config::AppContainerLockdownWin32k,
             Config::AppContainerLockdown,
             Config::AppContainer,
             Config::RestrictedUsers,
@@ -91,15 +117,28 @@ fn tiers(level: Level) -> &'static [Config] {
     }
 }
 
+/// Whether renderers get the win32k lockdown ([`WIN32K_ENV`]).
+pub(crate) fn win32k_lockdown() -> bool {
+    std::env::var_os(WIN32K_ENV).is_none_or(|v| v != "0")
+}
+
 /// The configuration of a `kind` child of `level` at `tier` (`None`: no
-/// such tier). The lockdown token is for renderers only; the debugging
-/// variables `RUSTOMIUM_NO_RENDERER_LOCKDOWN` and
-/// `RUSTOMIUM_NO_APPCONTAINER` drop those layers.
+/// such tier). The lockdown token and the win32k lockdown are for
+/// renderers only; [`WIN32K_ENV`] and the debugging variables
+/// `RUSTOMIUM_NO_RENDERER_LOCKDOWN` and `RUSTOMIUM_NO_APPCONTAINER` drop
+/// those layers.
 pub(crate) fn config(level: Level, kind: ProcessKind, tier: u8) -> Option<Config> {
     let mut c = *tiers(level).get(usize::from(tier))?;
-    if c == Config::AppContainerLockdown
-        && (kind != ProcessKind::Renderer
-            || std::env::var_os("RUSTOMIUM_NO_RENDERER_LOCKDOWN").is_some())
+    if c == Config::AppContainerLockdownWin32k
+        && (kind != ProcessKind::Renderer || !win32k_lockdown())
+    {
+        c = Config::AppContainerLockdown;
+    }
+    if matches!(
+        c,
+        Config::AppContainerLockdown | Config::AppContainerLockdownWin32k
+    ) && (kind != ProcessKind::Renderer
+        || std::env::var_os("RUSTOMIUM_NO_RENDERER_LOCKDOWN").is_some())
     {
         c = Config::AppContainer;
     }
@@ -123,7 +162,10 @@ pub(crate) fn weaker(level: Level, kind: ProcessKind, tier: u8) -> Option<u8> {
 pub(crate) fn is_loader_failure(code: u32) -> bool {
     matches!(
         code,
-        DLL_INIT_FAILED | 0xC000_0022 /* ACCESS_DENIED */ | 0xC000_0135 /* DLL_NOT_FOUND */
+        DLL_INIT_FAILED
+            | WIN32K_LOCKDOWN_FAILED
+            | 0xC000_0022 /* ACCESS_DENIED */
+            | 0xC000_0135 /* DLL_NOT_FOUND */
     )
 }
 
@@ -131,6 +173,7 @@ pub(crate) fn is_loader_failure(code: u32) -> bool {
 pub(crate) fn status_name(code: u32) -> &'static str {
     match code {
         DLL_INIT_FAILED => "STATUS_DLL_INIT_FAILED",
+        WIN32K_LOCKDOWN_FAILED => "win32k lockdown failed",
         0xC000_0022 => "STATUS_ACCESS_DENIED",
         0xC000_0135 => "STATUS_DLL_NOT_FOUND",
         0xC000_0005 => "STATUS_ACCESS_VIOLATION",
@@ -198,7 +241,7 @@ pub(crate) fn child_layers() -> Option<Vec<&'static str>> {
     }
     let layers = std::env::var(LAYERS_ENV).ok()?;
     let known = [
-        Config::AppContainerLockdown,
+        Config::AppContainerLockdownWin32k,
         Config::RestrictedUsers,
         Config::LowIntegrity,
     ]
@@ -224,8 +267,7 @@ pub(crate) fn describe_early_exit(
     let name = status_name(code);
     format!(
         "rustomium: a {} process exited with {code:#x}{}{name} before it started: \
-         sandbox {level:?} tier {tier} ({}; no process mitigation policies, \
-         no alternate desktop), Windows build {}; if this repeats, starting rustomium          with --no-sandbox shows whether the sandbox is the cause",
+         sandbox {level:?} tier {tier} ({}; no alternate desktop), Windows build {}; if this repeats, starting rustomium          with --no-sandbox shows whether the sandbox is the cause",
         kind.switch_value(),
         if name.is_empty() { "" } else { " " },
         config.layers().join(", "),

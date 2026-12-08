@@ -22,9 +22,14 @@
 //! memory cap and all UI restrictions (no clipboard, global atoms, desktop
 //! switching, foreign USER handles, system parameters).
 //!
-//! Not done yet (tracked in docs/03 §1): AppContainer (needs ACLs for
-//! "ALL APPLICATION PACKAGES" on the install directory), an alternate
-//! desktop, win32k lockdown and process mitigation policies. Renderers run
+//! Renderers also turn win32k system calls off once started
+//! ([`disable_win32k`]): the browser executable loads `user32.dll` and
+//! `gdi32.dll` (and the system DLLs that import them) on first use only,
+//! so a renderer never loads them, and the policy can be set while they
+//! are not loaded.
+//!
+//! Not done yet (tracked in docs/03 §1): an alternate desktop and the other
+//! process mitigation policies. Renderers run
 //! oxide-js's baseline JIT, so their mitigations must not include the
 //! dynamic-code policy ("arbitrary code guard",
 //! `PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON`):
@@ -409,6 +414,67 @@ fn restricted_token(level: Level, restrict_to: Restrict) -> io::Result<OwnedHand
         })?;
     }
     Ok(restricted)
+}
+
+/// The DLLs whose loading connects a process to win32k (their
+/// initialization makes win32k system calls).
+const WIN32K_MODULES: &[&str] = &["user32.dll", "gdi32.dll", "imm32.dll"];
+
+/// Turns win32k system calls off for the rest of the process's life
+/// (`ProcessSystemCallDisablePolicy`, `DisallowWin32kSystemCalls`): window,
+/// GDI and input calls fail from now on, and `user32.dll` or `gdi32.dll`
+/// can no longer be loaded. Windows refuses (`ERROR_WRITE_PROTECT`) once
+/// `user32.dll` has initialized in the process.
+pub(crate) fn disable_win32k() -> io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        ProcessSystemCallDisablePolicy, SetProcessMitigationPolicy,
+    };
+    // PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY: bit 0 is
+    // DisallowWin32kSystemCalls.
+    let policy: u32 = 1;
+    // SAFETY: the buffer is the policy's 4-byte flags word, valid for the call.
+    check(unsafe {
+        SetProcessMitigationPolicy(
+            ProcessSystemCallDisablePolicy,
+            (&raw const policy).cast(),
+            size_of::<u32>(),
+        )
+    })
+}
+
+/// Whether win32k system calls are off for this process.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn win32k_disabled() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetProcessMitigationPolicy, ProcessSystemCallDisablePolicy,
+    };
+    let mut policy: u32 = 0;
+    // SAFETY: pseudo-handle of this process; the buffer is the policy's
+    // 4-byte flags word.
+    let ok = unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessSystemCallDisablePolicy,
+            (&raw mut policy).cast(),
+            size_of::<u32>(),
+        )
+    };
+    ok != 0 && policy & 1 != 0
+}
+
+/// The DLLs of [`WIN32K_MODULES`] loaded in this process (what keeps
+/// [`disable_win32k`] from working).
+pub(crate) fn win32k_modules() -> Vec<&'static str> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    WIN32K_MODULES
+        .iter()
+        .copied()
+        .filter(|m| {
+            let name = wide(std::ffi::OsStr::new(m));
+            // SAFETY: NUL-terminated name; no reference is taken.
+            !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
+        })
+        .collect()
 }
 
 /// Creates the job object for `level`.

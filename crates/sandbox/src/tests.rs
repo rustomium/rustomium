@@ -17,6 +17,8 @@ const ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_ROLE";
 
 /// The attempt that must succeed in the sandbox too.
 const JIT_ATTEMPT: &str = "run JIT-generated code";
+/// The win32k attempt (Windows; renderers turn win32k system calls off).
+const WIN32K_ATTEMPT: &str = "make a win32k system call";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Probe {
@@ -118,6 +120,8 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
         ("tcp connect".into(), connect),
         ("spawn process".into(), spawn),
     ];
+    #[cfg(windows)]
+    out.push((WIN32K_ATTEMPT.into(), win32k_call()));
     if let Some((dir, file)) = &p.fonts {
         out.push(("read font file".into(), std::fs::read(file).is_ok()));
         out.push((
@@ -128,6 +132,44 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
     out
 }
 
+/// Makes a win32k system call that succeeds in any desktop session
+/// (`NtUserGetDoubleClickTime`, the call behind `GetDoubleClickTime`):
+/// through `user32.dll` where it loads, else through the system call stub
+/// in `win32u.dll` (a renderer on its lockdown token can load neither; the
+/// child loads `win32u.dll` before it locks down). Whether it returned a
+/// double-click time.
+#[cfg(windows)]
+fn win32k_call() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryW,
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let call = |module, name: &std::ffi::CStr| {
+        // SAFETY: `module` is a loaded module; the name is NUL-terminated.
+        let f = unsafe { GetProcAddress(module, name.as_ptr().cast()) };
+        f.is_some_and(|f| {
+            // SAFETY: both functions take no arguments and return a u32.
+            let f: unsafe extern "system" fn() -> u32 = unsafe { std::mem::transmute(f) };
+            // SAFETY: as above.
+            unsafe { f() != 0 }
+        })
+    };
+    // Without the policy, the stub must not run before user32 set the
+    // process up (win32k ends such a process); with it, it fails cleanly.
+    let disabled = windows::win32k_disabled();
+    // SAFETY: NUL-terminated name.
+    let user32 = unsafe { LoadLibraryW(wide("user32.dll").as_ptr()) };
+    if !user32.is_null() {
+        return call(user32, c"GetDoubleClickTime");
+    }
+    // SAFETY: NUL-terminated name; no reference is taken.
+    let win32u = unsafe { GetModuleHandleW(wide("win32u.dll").as_ptr()) };
+    if win32u.is_null() || !disabled {
+        return false;
+    }
+    call(win32u, c"NtUserGetDoubleClickTime")
+}
+
 /// The child side; a no-op unless started by `run_probe`.
 #[test]
 fn escape_child() {
@@ -136,6 +178,14 @@ fn escape_child() {
     };
     let link = os::child_link().expect("bootstrap link");
     let mut applied = Vec::new();
+    // The win32k probe's system call stub, loaded while files can still be
+    // read (loading it makes no win32k call).
+    #[cfg(windows)]
+    {
+        let name: Vec<u16> = "win32u.dll".encode_utf16().chain([0]).collect();
+        // SAFETY: NUL-terminated name.
+        let _ = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) };
+    }
     if role == "sandboxed" {
         // Windows children are sandboxed at creation; others lock down now.
         // (The test harness has started threads, so Linux namespaces are
@@ -246,6 +296,11 @@ fn unsandboxed_control_can_do_everything() {
 fn sandboxed_renderer_cannot_escape() {
     let (results, applied) = run_probe(true);
     eprintln!("sandbox layers: {applied:?}");
+    #[cfg(windows)]
+    assert!(
+        applied.iter().any(|a| a == "win32k-lockdown"),
+        "renderers run without win32k system calls: {applied:?}"
+    );
     for (name, ok) in &results {
         if name == JIT_ATTEMPT {
             assert!(*ok, "sandboxed child cannot {name} (layers {applied:?})");
@@ -266,19 +321,20 @@ fn sandboxed_renderer_cannot_escape() {
 }
 
 /// A renderer the OS cannot start in its sandbox (simulated: the child
-/// exits with STATUS_DLL_INIT_FAILED at the full tier) is started again
-/// one tier weaker, still sandboxed, and the launcher keeps that tier.
+/// exits with STATUS_DLL_INIT_FAILED at the two strongest tiers) is
+/// started again one tier weaker each time, still sandboxed, and the
+/// launcher keeps that tier.
 #[cfg(windows)]
 #[test]
 fn renderer_that_cannot_start_falls_back_one_tier() {
-    let (results, applied) = run_probe_with(true, &[(fallback::FORCE_FAIL_ENV, "1")]);
+    let (results, applied) = run_probe_with(true, &[(fallback::FORCE_FAIL_ENV, "2")]);
     assert_eq!(
         applied,
         ["appcontainer", "low-integrity", "job"],
         "{results:?}"
     );
     for (name, ok) in &results {
-        let allowed = name == JIT_ATTEMPT || name.contains("font");
+        let allowed = name == JIT_ATTEMPT || name.contains("font") || name == WIN32K_ATTEMPT;
         assert!(
             allowed || !*ok,
             "weakened sandbox let the child {name}: {results:?}"
@@ -305,7 +361,38 @@ fn renderer_that_cannot_start_at_any_tier_is_reported() {
         .expect("launch");
     let exit = child.join();
     assert!(format!("{exit:?}").contains("0xc0000142"), "{exit:?}");
-    assert_eq!(launcher.session.tier(Level::Strict), 3);
+    assert_eq!(launcher.session.tier(Level::Strict), 4);
+}
+
+/// The win32k lockdown is the outermost layer of renderers: the first one
+/// to go when a renderer cannot start (here: the child exits at tier 0
+/// only), leaving the lockdown token; other kinds never get it.
+#[cfg(windows)]
+#[test]
+fn win32k_lockdown_is_dropped_first() {
+    let (results, applied) = run_probe_with(true, &[(fallback::FORCE_FAIL_ENV, "1")]);
+    assert_eq!(
+        applied,
+        ["appcontainer", "lockdown-token", "low-integrity", "job"],
+        "{results:?}"
+    );
+    let strict = |kind, tier| fallback::config(Level::Strict, kind, tier);
+    assert_eq!(
+        strict(ProcessKind::Renderer, 0),
+        Some(fallback::Config::AppContainerLockdownWin32k)
+    );
+    assert_eq!(
+        strict(ProcessKind::Utility, 0),
+        Some(fallback::Config::AppContainer)
+    );
+    assert_eq!(
+        fallback::weaker(Level::Strict, ProcessKind::Renderer, 0),
+        Some(1)
+    );
+    assert_eq!(
+        fallback::weaker(Level::Strict, ProcessKind::Utility, 0),
+        Some(3)
+    );
 }
 
 /// Role of the test process that starts the `console_child` example from

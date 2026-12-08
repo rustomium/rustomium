@@ -16,7 +16,7 @@
 //!
 //! | Kind | [`Level`] | Windows | Linux | macOS |
 //! |---|---|---|---|---|
-//! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home or font directory reads |
+//! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), no win32k system calls (`windows::disable_win32k`; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home or font directory reads |
 //! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
 //! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
 //! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | as Medium |
@@ -179,6 +179,18 @@ pub fn lockdown_level(level: Level) -> io::Result<Report> {
         let applied = fallback::child_layers()
             .unwrap_or_else(|| vec!["restricted-token", "low-integrity", "job"]);
         windows::lower_token()?;
+        // The outermost layer of renderers (see `fallback`): a child that
+        // cannot have it exits as if it could not start, and is started
+        // again without it.
+        if applied.contains(&"win32k-lockdown")
+            && let Err(e) = windows::disable_win32k()
+        {
+            eprintln!(
+                "rustomium: cannot turn win32k system calls off: {e} (loaded: {})",
+                windows::win32k_modules().join(", ")
+            );
+            std::process::exit(fallback::WIN32K_LOCKDOWN_FAILED as i32);
+        }
         os::signal_started();
         Ok(Report { level, applied })
     }
@@ -318,9 +330,9 @@ impl OsProcessLauncher {
         {
             use fallback::Config;
             let appcontainer = match config {
-                Config::AppContainerLockdown | Config::AppContainer => {
-                    windows::appcontainer(&self.exe).ok()
-                }
+                Config::AppContainerLockdownWin32k
+                | Config::AppContainerLockdown
+                | Config::AppContainer => windows::appcontainer(&self.exe).ok(),
                 _ => None,
             };
             let config = match (config, appcontainer) {
@@ -328,8 +340,13 @@ impl OsProcessLauncher {
                 // network), file access only where granted; renderers on
                 // a token that opens no files at all once they run
                 // (`windows::lockdown_tokens`).
-                (Config::AppContainerLockdown | Config::AppContainer, Some(sid)) => {
-                    if config == Config::AppContainerLockdown {
+                (
+                    Config::AppContainerLockdownWin32k
+                    | Config::AppContainerLockdown
+                    | Config::AppContainer,
+                    Some(sid),
+                ) => {
+                    if config != Config::AppContainer {
                         let (primary, initial) = windows::lockdown_tokens(&sid)?;
                         cmd.token(primary);
                         cmd.thread_token(initial);
@@ -338,7 +355,12 @@ impl OsProcessLauncher {
                     config
                 }
                 // No AppContainer profile: the restricted token.
-                (Config::AppContainerLockdown | Config::AppContainer, None) => {
+                (
+                    Config::AppContainerLockdownWin32k
+                    | Config::AppContainerLockdown
+                    | Config::AppContainer,
+                    None,
+                ) => {
                     let (primary, initial) = windows::tokens(Level::Strict)?;
                     cmd.token(primary);
                     cmd.thread_token(initial.ok_or_else(|| io::Error::other("no initial token"))?);

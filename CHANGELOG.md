@@ -19,6 +19,16 @@ libraries have their own changelogs and versions.
   a "Private" label, and tabs cannot be dragged between private and normal
   windows.
 
+### Security
+
+- **Windows renderers can no longer make win32k system calls** (the
+  window manager and GDI in the kernel, a frequent target for sandbox
+  escapes): `rustomium.exe` loads `user32.dll`, `gdi32.dll` and the DLLs
+  that pull them in only when the browser process needs them, and
+  renderer processes turn win32k off before they run any page code. If a
+  machine cannot start renderers that way, the sandbox drops this layer
+  first; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off.
+
 ### Fixed
 
 - **Crash at start on some Intel GPUs** (access violation in `igvk64.dll`):

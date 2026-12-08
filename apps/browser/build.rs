@@ -29,6 +29,13 @@ fn main() {
         );
         return;
     }
+    // The DLLs that connect a process to win32k when they load are loaded
+    // on first use: renderer processes never load them, so they can turn
+    // win32k system calls off (rustomium-sandbox's win32k lockdown).
+    for dll in WIN32K_DLLS {
+        println!("cargo:rustc-link-arg-bin=rustomium=/DELAYLOAD:{dll}");
+    }
+    println!("cargo:rustc-link-arg-bin=rustomium=delayimp.lib");
     let Some(rc) = find_rc() else {
         println!(
             "cargo:warning=rustomium.exe built without icon/version resources: rc.exe not found (install the Windows SDK or set RC)"
@@ -78,6 +85,21 @@ fn main() {
         }
     }
 }
+
+/// The imports that load `user32.dll` or `gdi32.dll` at process start:
+/// themselves, and system DLLs that load them (`dxgi.dll`, imported by
+/// wgpu, loads both from its `DllMain`). Only the browser process uses
+/// them. `crates/sandbox/build.rs` has the same list for its tests.
+const WIN32K_DLLS: &[&str] = &[
+    "dxgi.dll",
+    "user32.dll",
+    "gdi32.dll",
+    "imm32.dll",
+    "dwmapi.dll",
+    "uxtheme.dll",
+    "shell32.dll",
+    "ole32.dll",
+];
 
 /// The application manifest: the segment heap (Windows 10 2004 and later;
 /// older versions ignore it). With the default NT heap, allocating and
