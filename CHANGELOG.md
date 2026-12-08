@@ -11,6 +11,11 @@ libraries have their own changelogs and versions.
   on Windows the GPU now uses D3D12 only, as other browsers use Direct3D
   there; the Vulkan driver is no longer loaded unless `WGPU_BACKEND=vulkan`
   asks for it. Before, those machines needed `--disable-gpu`.
+- **Pages never rendered when started from cmd or PowerShell** (tabs died
+  with exit code `0xc0000142`): sandboxed processes no longer receive the
+  console handle; their log output is forwarded through a pipe instead. A
+  sandboxed process that cannot start is now logged, and retried once with
+  a slightly weaker sandbox.
 
 ### Changed
 
