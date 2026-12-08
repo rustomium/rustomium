@@ -1857,7 +1857,10 @@ impl ApplicationHandler<WakeUp> for App {
             if state.shell.needs_redraw() {
                 state.request_redraw();
             }
-            let remote = paced && matches!(state.surface, Presenter::Remote(_));
+            let animating = match &state.surface {
+                Presenter::Remote(r) if paced => r.animating(Duration::from_secs_f64(frame)),
+                _ => false,
+            };
             if let Some(t) = state.shell.next_frame() {
                 // Animations ask for "the next frame" relative to now; draw
                 // when one is due within about a frame.
@@ -1865,16 +1868,20 @@ impl ApplicationHandler<WakeUp> for App {
                 if due {
                     state.request_redraw();
                 }
-                // Paced windows are woken by the display clock for frames
-                // that are due.
-                if !(remote && due) {
+                // A frame right after another (an animation) follows the
+                // GPU process's display clock; a single one (a caret
+                // blink) is drawn at once.
+                let clocked = animating && due;
+                if !clocked {
                     let at = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
                     wake = Some(wake.map_or(at, |w| w.min(at)));
                 }
-                ticks |= remote && due;
+                ticks |= clocked;
             }
+            // Frames that keep coming (an animation in the page, a frame
+            // waiting) follow the display clock too.
             if let Presenter::Remote(r) = &state.surface {
-                ticks |= r.dirty() && !r.ready();
+                ticks |= animating || r.waiting_for_tick();
             }
         }
         if let Some(host) = self.gpu_host.as_mut() {

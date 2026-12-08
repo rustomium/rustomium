@@ -449,6 +449,7 @@ impl GpuHost {
             gl: HashMap::new(),
             buffer: None,
             paced: None,
+            last_sent: None,
             cell: self.sender_cell.clone(),
             presented: 0,
         };
@@ -701,6 +702,8 @@ impl GpuHost {
         };
         if child.sender.send(message).is_ok() {
             surface.paced = self.ticks_on.then(|| Instant::now() + TICK_TIMEOUT);
+            let now = Instant::now();
+            surface.last_sent = Some((surface.last_sent.map(|(_, last)| last), now));
             if shared {
                 self.shared_frames += 1;
             } else {
@@ -781,6 +784,8 @@ pub(crate) struct RemoteSurface {
     /// A frame went out in this display frame: the next waits for the
     /// next [`GpuEvent::BeginFrame`] or this deadline.
     paced: Option<Instant>,
+    /// When the frame before the last and the last went out.
+    last_sent: Option<(Option<Instant>, Instant)>,
     cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
     /// Frames presented.
     presented: u64,
@@ -845,9 +850,21 @@ impl RemoteSurface {
         self.paced = None;
     }
 
-    /// Whether a frame waits for the surface.
-    pub(crate) fn dirty(&self) -> bool {
-        self.dirty
+    /// Whether a frame waits for the next display frame.
+    pub(crate) fn waiting_for_tick(&self) -> bool {
+        self.dirty && self.in_flight.is_none() && self.paced.is_some()
+    }
+
+    /// Whether the last two frames went out within two display frames
+    /// (`interval`) of each other and of now: the next one continues an
+    /// animation (a single frame, such as a caret blink, does not).
+    pub(crate) fn animating(&self, interval: Duration) -> bool {
+        match self.last_sent {
+            Some((Some(prev), last)) => {
+                last.elapsed() <= interval * 2 && last.duration_since(prev) <= interval * 2
+            }
+            _ => false,
+        }
     }
 
     /// Asks for a frame as soon as the surface is ready.
@@ -979,6 +996,7 @@ mod tests {
             gl: HashMap::new(),
             buffer: None,
             paced: None,
+            last_sent: None,
             cell: Arc::default(),
             presented: 0,
         };
