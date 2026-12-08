@@ -11,9 +11,13 @@ use rustomium_gfx::transfer::ListDecoder;
 use rustomium_gfx::{
     GlSurface, Image, RenderPath, VideoFrame, VideoFrames, WindowRenderer, WindowSurface,
 };
+use rustomium_ipc::os::SharedMemory;
 use rustomium_ipc::{Endpoint, Sender};
 
-use super::protocol::{FromGpu, GpuFrame, MAX_SURFACE_SIDE, ToGpu, WireGlImage, backend_name};
+use super::protocol::{
+    FrameData, FromGpu, GpuFrame, MAX_FRAME_BUFFER, MAX_SURFACE_SIDE, ToGpu, WireGlImage,
+    backend_name,
+};
 use super::win::{ChildWindow, WindowThread};
 
 /// One browser window's surface.
@@ -22,6 +26,24 @@ struct Surface {
     /// Created once the browser attached the window.
     target: Option<WindowSurface>,
     decoder: ListDecoder,
+    /// Where the browser writes frames (see [`ToGpu::FrameBuffer`]).
+    buffer: Option<SharedMemory>,
+}
+
+impl Surface {
+    /// The bytes of a frame.
+    fn read(&self, data: FrameData) -> Result<Vec<u8>, String> {
+        match data {
+            FrameData::Inline(bytes) => Ok(bytes),
+            FrameData::Shared { len } => {
+                let buffer = self.buffer.as_ref().ok_or("no frame buffer")?;
+                usize::try_from(len)
+                    .ok()
+                    .and_then(|len| buffer.read(0, len).ok())
+                    .ok_or_else(|| "frame outside its buffer".to_owned())
+            }
+        }
+    }
 }
 
 /// A WebGL image the browser sent: its pixels (premultiplied), as an
@@ -182,6 +204,7 @@ pub(crate) fn gpu_process_main(endpoint: Endpoint<FromGpu, ToGpu>) {
                                 window,
                                 target: None,
                                 decoder: ListDecoder::new(),
+                                buffer: None,
                             },
                         );
                         let _ = sender.send(FromGpu::SurfaceWindow {
@@ -213,11 +236,37 @@ pub(crate) fn gpu_process_main(endpoint: Endpoint<FromGpu, ToGpu>) {
                     }
                 }
             }
-            ToGpu::Frame(frame) => {
+            ToGpu::FrameBuffer { id, buffer } => {
+                let shm = SharedMemory::claim(buffer);
+                let Some(s) = surfaces.get_mut(&id) else {
+                    continue;
+                };
+                match shm {
+                    Ok(shm) if shm.len() <= MAX_FRAME_BUFFER => s.buffer = Some(shm),
+                    Ok(_) => fail(&sender, id, "frame buffer too large".into()),
+                    Err(e) => fail(&sender, id, format!("cannot map the frame buffer: {e}")),
+                }
+            }
+            ToGpu::Frame { id, data } => {
                 let Some(r) = renderer.as_mut() else { continue };
                 test_crash(r);
-                let id = frame.id;
-                if let Err(e) = present(r, &mut surfaces, &mut media, *frame, &sender) {
+                let frame = surfaces
+                    .get(&id)
+                    .ok_or_else(|| "unknown surface".to_owned())
+                    .and_then(|s| s.read(data))
+                    .and_then(|bytes| {
+                        rustomium_ipc::wire::decode::<GpuFrame>(&bytes)
+                            .map_err(|e| format!("undecodable frame: {e}"))
+                    })
+                    .and_then(|f| {
+                        if f.id == id {
+                            Ok(f)
+                        } else {
+                            Err("frame of another surface".into())
+                        }
+                    });
+                let result = frame.and_then(|f| present(r, &mut surfaces, &mut media, f, &sender));
+                if let Err(e) = result {
                     fail(&sender, id, e);
                 }
             }

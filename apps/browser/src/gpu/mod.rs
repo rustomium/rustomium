@@ -25,7 +25,7 @@ use rustomium_gfx::transfer::ListEncoder;
 use rustomium_gfx::{
     Color, DisplayList, GL_SURFACE_BIT, ProcessCrashGuard, RenderPath, VideoFrames,
 };
-use rustomium_ipc::os::Transferer;
+use rustomium_ipc::os::{SharedMemory, Transferer};
 use rustomium_ipc::{Killer, Sender};
 use rustomium_renderer::Waker;
 
@@ -38,7 +38,10 @@ mod win;
 #[cfg(windows)]
 pub(crate) use service::gpu_process_main;
 
-use protocol::{FromGpu, GpuFrame, ToGpu, WireGlImage, WireVideoFrame, backend_of};
+use protocol::{
+    FrameData, FromGpu, GpuFrame, MAX_FRAME_BUFFER, MIN_FRAME_BUFFER, ToGpu, WireGlImage,
+    WireVideoFrame, backend_of,
+};
 
 /// GPU process restarts allowed within [`RESTART_WINDOW`] before the
 /// browser presents on the CPU itself.
@@ -144,6 +147,9 @@ pub(crate) struct GpuHost {
     restarts: VecDeque<Instant>,
     /// Restarts so far (for `state`).
     pub(crate) restart_count: u64,
+    /// Frames sent through frame buffers and in messages (for `state`).
+    pub(crate) shared_frames: u64,
+    pub(crate) inline_frames: u64,
     given_up: bool,
     generation: u64,
     next_surface: u64,
@@ -180,6 +186,8 @@ impl GpuHost {
             waker,
             restarts: VecDeque::new(),
             restart_count: 0,
+            shared_frames: 0,
+            inline_frames: 0,
             given_up: false,
             generation: 0,
             next_surface: 0,
@@ -317,6 +325,7 @@ impl GpuHost {
             dirty: true,
             videos: HashMap::new(),
             gl: HashMap::new(),
+            buffer: None,
             cell: self.sender_cell.clone(),
             presented: 0,
         };
@@ -335,6 +344,7 @@ impl GpuHost {
         s.dirty = true;
         s.videos.clear();
         s.gl.clear();
+        s.buffer = None;
         self.live.insert(s.id);
         let _ = child.sender.send(ToGpu::CreateSurface {
             id: s.id,
@@ -534,7 +544,34 @@ impl GpuHost {
             videos: new_videos,
             gl,
         };
-        if child.sender.send(ToGpu::Frame(Box::new(frame))).is_ok() {
+        let bytes = match rustomium_ipc::wire::encode(&frame) {
+            Ok(b) => b,
+            Err(e) => {
+                // Too large for any buffer: the resources start over.
+                eprintln!("rustomium: cannot send a frame to the GPU process: {e}");
+                surface.encoder = ListEncoder::new();
+                surface.videos.clear();
+                surface.gl.clear();
+                return;
+            }
+        };
+        let data = match surface.buffer_for(bytes.len(), child) {
+            Some(buffer) if buffer.write(0, &bytes).is_ok() => FrameData::Shared {
+                len: bytes.len() as u64,
+            },
+            _ => FrameData::Inline(bytes),
+        };
+        let shared = matches!(data, FrameData::Shared { .. });
+        let message = ToGpu::Frame {
+            id: surface.id,
+            data,
+        };
+        if child.sender.send(message).is_ok() {
+            if shared {
+                self.shared_frames += 1;
+            } else {
+                self.inline_frames += 1;
+            }
             surface.in_flight = Some((surface.seq, Instant::now()));
             surface.dirty = false;
         }
@@ -605,6 +642,8 @@ pub(crate) struct RemoteSurface {
     videos: HashMap<u64, u64>,
     /// WebGL surface generations sent, by key.
     gl: HashMap<u64, u64>,
+    /// The frame buffer the GPU process has (see [`ToGpu::FrameBuffer`]).
+    buffer: Option<SharedMemory>,
     cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
     /// Frames presented.
     presented: u64,
@@ -622,6 +661,30 @@ impl std::fmt::Debug for RemoteSurface {
 }
 
 impl RemoteSurface {
+    /// The frame buffer for a frame of `len` bytes: the current one, or a
+    /// new, larger one given to `child` first (`None`: the frame goes in
+    /// the message).
+    fn buffer_for(&mut self, len: usize, child: &Child) -> Option<&SharedMemory> {
+        if self.buffer.as_ref().is_none_or(|b| b.len() < len) {
+            self.buffer = None;
+            let size = len.max(MIN_FRAME_BUFFER).checked_next_power_of_two()?;
+            if size > MAX_FRAME_BUFFER {
+                return None;
+            }
+            let shm = SharedMemory::create(size).ok()?;
+            let buffer = child.transferer.shared_memory(&shm).ok()?;
+            child
+                .sender
+                .send(ToGpu::FrameBuffer {
+                    id: self.id,
+                    buffer,
+                })
+                .ok()?;
+            self.buffer = Some(shm);
+        }
+        self.buffer.as_ref()
+    }
+
     /// The surface id.
     pub(crate) fn id(&self) -> u64 {
         self.id
@@ -754,6 +817,7 @@ mod tests {
             dirty: true,
             videos: HashMap::new(),
             gl: HashMap::new(),
+            buffer: None,
             cell: Arc::default(),
             presented: 0,
         };

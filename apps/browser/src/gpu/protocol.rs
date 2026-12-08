@@ -3,11 +3,18 @@
 
 use rustomium_gfx::transfer::WireList;
 use rustomium_gfx::{Color, GfxError, VideoFrame, YuvFormat, YuvPlane, YuvToRgb};
+use rustomium_ipc::os::TransferToken;
 use rustomium_renderer::fonts::FontFileGrant;
 use serde::{Deserialize, Serialize};
 
 /// Largest window side the GPU process accepts (device pixels).
 pub(crate) const MAX_SURFACE_SIDE: u32 = 16_384;
+
+/// Size of a surface's first frame buffer (see [`ToGpu::FrameBuffer`]).
+pub(crate) const MIN_FRAME_BUFFER: usize = 8 * 1024 * 1024;
+/// Largest frame buffer: an encoded frame cannot be larger anyway
+/// ([`rustomium_ipc::wire::MAX_MESSAGE_SIZE`]).
+pub(crate) const MAX_FRAME_BUFFER: usize = rustomium_ipc::wire::MAX_MESSAGE_SIZE;
 
 /// The browser's message to the GPU process.
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,13 +42,41 @@ pub(crate) enum ToGpu {
         /// The surface.
         id: u64,
     },
-    /// A frame for a surface.
-    Frame(Box<GpuFrame>),
+    /// The shared buffer that frames of surface `id` are written to from
+    /// now on (replaces the previous one; a new process gets new ones).
+    FrameBuffer {
+        /// The surface.
+        id: u64,
+        /// A [`rustomium_ipc::os::SharedMemory`] section.
+        buffer: TransferToken,
+    },
+    /// A frame for surface `id`: an encoded [`GpuFrame`]. With one frame
+    /// in flight per surface, the buffer is the browser's again once the
+    /// frame was presented ([`FromGpu::Presented`]).
+    Frame {
+        /// The surface.
+        id: u64,
+        /// Where the bytes are.
+        data: FrameData,
+    },
     /// The window of surface `id` goes away.
     DestroySurface {
         /// The surface.
         id: u64,
     },
+}
+
+/// Where the bytes of a [`GpuFrame`] are.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum FrameData {
+    /// At offset 0 of the surface's frame buffer ([`ToGpu::FrameBuffer`]).
+    Shared {
+        /// Length in bytes.
+        len: u64,
+    },
+    /// In the message (a frame larger than any buffer the browser could
+    /// make).
+    Inline(Vec<u8>),
 }
 
 /// One frame of a window: its composited display list and what the list
