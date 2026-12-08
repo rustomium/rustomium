@@ -45,6 +45,11 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **A strip of the scrolled rows showed above sticky headers** in
+  scrolled boxes at fractional display scales (150 %): box edges are now
+  snapped to whole device pixels instead of whole CSS pixels, and the page
+  is drawn at a whole device pixel under the toolbar, so the box's clip
+  and the header meet with no seam.
 - **The star bookmarked and unbookmarked the page in one click**, and a
   click into the address text toggled the bookmark too.
 - **Private windows suggested pages from the normal history** in the
