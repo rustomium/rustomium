@@ -1090,6 +1090,33 @@ impl Vm {
         }
     }
 
+    /// After a call out of inlined code with lazy inlined frames
+    /// (design-jsir.md §14.25, §14.32.1) ended with [`EXIT_THROW`] while
+    /// frames of the callee (from index `entry` up) are still on the stack:
+    /// compiled code passes an exception up as an exit code without running
+    /// the handlers of the frames it leaves, and the interpreter unwinds from
+    /// the top frame later. Those frames would then continue in the
+    /// interpreter, and the callee would return into the caller's frame past
+    /// virtual frames that exist nowhere else. So the frames from `entry` up
+    /// are unwound here: a handler among them continues its frame nested
+    /// until the callee returns (its pc in the caller is returned, the
+    /// result in the accumulator); otherwise they are popped and
+    /// [`EXIT_THROW`] is returned with only the compiled frame left (the
+    /// inlined callees have no handlers).
+    pub fn jit_unwind_nested(&mut self, entry: usize) -> i64 {
+        if self.frames.len() <= entry {
+            return EXIT_THROW;
+        }
+        let Some(t) = self.jit_pending.take() else {
+            let e = self.type_error("internal error: lost JIT exception");
+            return self.jit_throw(e);
+        };
+        match self.unwind(entry, t) {
+            Ok(()) => self.jit_interpret_nested(entry),
+            Err(t) => self.jit_throw(t),
+        }
+    }
+
     /// Number of frames on the frame stack (the backend records it before
     /// running a callee directly, see [`Vm::jit_return`]).
     pub fn jit_depth(&self) -> usize {

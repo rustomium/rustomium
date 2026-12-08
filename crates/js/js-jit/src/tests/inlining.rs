@@ -707,3 +707,41 @@ fn template_race_redo_is_bounded_per_function() {
         assert!(inlined > 0, "nothing inlined after the redo");
     }
 }
+
+#[test]
+fn handler_above_a_call_out_of_inlined_code_returns_into_its_frames() {
+    // The pattern of JetStream's WSL parser that the template retry exposed
+    // (design-jsir.md §14.32.1; it does not depend on the retry): `scope`
+    // inlines `post`, which calls `term` with lazy frames; `term` reaches
+    // the inner `scope2`, whose own call out of its inlined `post2` throws.
+    // Compiled code passes the exception up as an exit code, so `scope2`'s
+    // handler runs only once frames are unwound: that must happen before
+    // the outer call out of inlined code finishes, while the virtual frame
+    // of `post` exists, so that `term` returns into it (before the fix the
+    // handler ran from the interpreter's top-level unwind, `term`'s caller
+    // was gone and the parse went wrong: "want ) got a").
+    let (r, inlined, _) = inl_default(
+        "function SErr(m) { this.m = m; } \
+         function Lexer(toks) { this.toks = toks; this.i = 0; } \
+         Lexer.prototype.next = function () { return this.i >= this.toks.length ? null : this.toks[this.i++]; }; \
+         Lexer.prototype.peek = function () { return this.i >= this.toks.length ? null : this.toks[this.i]; }; \
+         Lexer.prototype.fail = function (m) { throw new SErr(m); }; \
+         Lexer.prototype.scope = function (cb) { var s = this.i; try { return cb(); } catch (e) { if (e instanceof SErr) { this.i = s; return null; } throw e; } }; \
+         Lexer.prototype.scope2 = function (cb) { var s = this.i; try { return cb(); } catch (e) { if (e instanceof SErr) { this.i = s; return null; } throw e; } }; \
+         function parse(toks) { \
+           var lexer = new Lexer(toks); \
+           function consume(t) { var n = lexer.next(); if (n !== t) lexer.fail('want ' + t + ' got ' + n); return n; } \
+           function term() { if (lexer.peek() == '(') { consume('('); var e = expr2(); consume(')'); return '(' + e + ')'; } return lexer.next(); } \
+           function term2() { return lexer.next(); } \
+           function post() { var l = term(); var t = consume('++'); return l + t; } \
+           function post2() { var l = term2(); var t = consume('++'); return l + t; } \
+           function expr2() { var r = lexer.scope2(post2); if (r) return r; return term2(); } \
+           function expr() { var r = lexer.scope(post); if (r) return r; return term(); } \
+           var e = expr(); consume(';'); return e; } \
+         var src = ['(', 'a', ')', ';'], bad = 0, last = ''; \
+         for (var k = 0; k < 400; k++) { var v; try { v = parse(src); } catch (e) { v = e.m; } if (v !== '(a)') { bad++; last = v; } } \
+         bad + ':' + last + ':' + parse(['x', '++', ';'])",
+    );
+    assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
+    assert_eq!(r, "string 0::x++");
+}

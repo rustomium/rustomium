@@ -40,7 +40,8 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::compact_header;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
-    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXIT_FRAMES, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
+    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, JitLayout,
+    NAMED_SHAPED, RETURN_BIT,
 };
 use oxide_js_vm::object::kind_tags;
 
@@ -1104,10 +1105,11 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
 /// [`finish_call`] (the call runs to completion, nested), then the caller
 /// frame's virtual-frames word is cleared and the frame limit gets the
 /// `levels` virtual frames back. Returns 0 when the call
-/// completed (the result in the accumulator), else the exit code (an
-/// exception: the callee's frames stay, the interpreter unwinds them into
-/// the compiled function's frame, which the virtual frames had no handler
-/// above).
+/// completed (the result in the accumulator; a handler in the callee's
+/// frames that caught an exception included, see [`unwind_lazy`]), else the
+/// exit code (an exception: the callee's frames are gone, the interpreter
+/// unwinds from the compiled function's frame, the virtual frames having no
+/// handlers).
 extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: u32) -> i64 {
     if crate::stats_enabled() {
         LAZY_FINISHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1116,6 +1118,9 @@ extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: 
     // a call it pushed itself returned `r` with `depth` frames then.
     unsafe {
         let r = finish_call(ctx, depth as usize, pc, r);
+        // An exception with the callee's frames still on the stack: their
+        // handlers run here, while the virtual frames still exist.
+        let r = unwind_lazy(ctx, (depth as usize).saturating_sub(1), r, pc);
         with_vm_light(ctx, |vm| {
             vm.jit_lazy_done((depth as usize).saturating_sub(2), levels as usize);
             0
@@ -1130,6 +1135,28 @@ extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: 
         debug_assert!(r < 0 && r != EXIT_FRAMES, "lazy call finished with exit code {r}");
         r
     }
+}
+
+/// A call out of inlined code with lazy inlined frames that ended with
+/// exit code `r` (the call at callee pc `pc`; the callee's frame was frame
+/// `entry`): an exception that left frames of the callee on the stack is
+/// unwound through them now ([`Vm::jit_unwind_nested`], design-jsir.md
+/// §14.32.1), as the interpreter would only do once the compiled frame had
+/// left, without its virtual frames: a handler among them finishes the call
+/// (`pc + 1`), else the exception goes on from the compiled frame.
+///
+/// # Safety
+///
+/// As for [`with_vm`].
+unsafe fn unwind_lazy(ctx: *mut Ctx, entry: usize, r: i64, pc: u32) -> i64 {
+    // SAFETY: forwarded from the caller; no reference into the VM is held
+    // while this short borrow exists.
+    if r != EXIT_THROW || unsafe { (*(*ctx).vm).jit_depth() } <= entry {
+        return r;
+    }
+    // SAFETY: as for `with_vm`.
+    let r = unsafe { with_vm(ctx, |vm| vm.jit_unwind_nested(entry)) };
+    if r >= 0 { i64::from(pc) + 1 } else { r }
 }
 
 /// The exit code of [`h_accessor_lazy`] for a store whose site does not
@@ -1204,6 +1231,8 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
             // A callee the interpreter runs: here, nested.
             r = with_vm(ctx, Vm::jit_run_top_nested);
         }
+        // As in `h_finish_lazy`.
+        let r = unwind_lazy(ctx, depth, r, op.pc);
         with_vm_light(ctx, |vm| {
             vm.jit_lazy_done(depth.saturating_sub(1), levels);
             0
