@@ -277,6 +277,28 @@ pub(crate) fn launch_capture() -> Result<
     }
 }
 
+/// Starts the GPU process (docs/design-gpu-process.md): an OS process at
+/// the GPU sandbox level; only in multi-process mode on Windows.
+pub(crate) fn launch_gpu()
+-> Result<ChildProcess<crate::gpu::protocol::ToGpu, crate::gpu::protocol::FromGpu>, LaunchError> {
+    match model() {
+        Model::SingleProcess => Err(LaunchError::new(
+            "single-process mode renders in the browser",
+        )),
+        #[cfg(windows)]
+        Model::MultiProcess(launcher) => launcher
+            .clone()
+            .launch(ProcessKind::Gpu, crate::gpu::gpu_process_main),
+        #[cfg(not(windows))]
+        Model::MultiProcess(_) => Err(LaunchError::new("no GPU process on this platform")),
+    }
+}
+
+/// Whether children run as OS processes (a GPU process needs them).
+pub(crate) fn multi_process() -> bool {
+    matches!(model(), Model::MultiProcess(_))
+}
+
 /// Starts a renderer for documents of `lock`'s site, with a connection to
 /// `storage` (session storage namespace 1) if given.
 pub(crate) fn spawn_renderer(
@@ -401,6 +423,7 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     rustomium_base::trace::set_process_name(match kind {
         ProcessKind::Renderer => "Renderer",
         ProcessKind::Network => "Network",
+        ProcessKind::Gpu => "GPU",
         _ if media => "Media",
         _ if capture => "Capture",
         _ => "Utility",
@@ -469,6 +492,10 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
                 ProcessKind::Utility if capture => rustomium_media::capture::capture_process_main(
                     link.into_endpoint().map_err(|e| e.to_string())?,
                 ),
+                #[cfg(windows)]
+                ProcessKind::Gpu => {
+                    crate::gpu::gpu_process_main(link.into_endpoint().map_err(|e| e.to_string())?)
+                }
                 other => return Err(format!("unsupported process type {}", other.switch_value())),
             }
             Ok(())

@@ -168,6 +168,26 @@ pub(crate) fn read_back(list: &rustomium_gfx::DisplayList) -> HashMap<u64, rusto
     out
 }
 
+/// The generation of surface `key` (it changes with every present).
+pub(crate) fn surface_generation(key: u64) -> Option<u64> {
+    surfaces().get(key).map(|s| s.generation)
+}
+
+/// Surface `key` read back: its size and premultiplied RGBA pixels (the
+/// GPU process draws them while WebGL stays in the browser,
+/// docs/design-gpu-process.md §8).
+pub(crate) fn read_surface(key: u64) -> Option<(u32, u32, Vec<u8>)> {
+    let s = surfaces().get(key)?;
+    let gpu = GPU.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    match s.read(&gpu) {
+        Ok(data) => Some((s.width, s.height, data)),
+        Err(e) => {
+            eprintln!("rustomium: cannot read WebGL surface {key}: {e}");
+            None
+        }
+    }
+}
+
 /// Whether surface `key` presented since the compositor last drew it.
 pub(crate) fn changed(key: u64) -> bool {
     let Some(s) = surfaces().get(key) else {

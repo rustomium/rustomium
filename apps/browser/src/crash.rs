@@ -177,6 +177,19 @@ pub(crate) fn window_renderer(path: RenderPath) -> WindowRenderer {
     }
 }
 
+/// The crash guard of a GPU process (docs/design-gpu-process.md §7): the
+/// same status file as [`window_renderer`]'s, kept by the browser.
+pub(crate) fn process_crash_guard(path: RenderPath) -> Option<rustomium_gfx::ProcessCrashGuard> {
+    let dir = local_data_dir()?;
+    if !matches!(path, RenderPath::Auto | RenderPath::Hardware) {
+        return None;
+    }
+    let guard =
+        rustomium_gfx::ProcessCrashGuard::load(dir.join("gpu-status.txt"), &guard_build(), path);
+    GPU_FALLBACK.store(guard.fell_back(), std::sync::atomic::Ordering::Release);
+    Some(guard)
+}
+
 /// The crash guard chose the CPU for this start (shown in Settings →
 /// Graphics, which offers to try the GPU again).
 static GPU_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -74,18 +74,47 @@ pub(crate) struct WindowOptions {
     pub(crate) renderer: RendererOptions,
     /// Allowed presentation paths (`--disable-gpu`, `RUSTOMIUM_GPU`).
     pub(crate) render_path: RenderPath,
+    /// Rasterize and present in a GPU process (`--gpu-process`,
+    /// docs/design-gpu-process.md).
+    pub(crate) gpu_process: bool,
     /// `--remote-debugging-port`: the DevTools server to start.
     pub(crate) devtools: Option<crate::devtools::Options>,
 }
 
-/// Wakes the event loop when a renderer sent something.
-#[derive(Debug)]
-struct WakeUp;
+/// Wakes the event loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeUp {
+    /// A renderer (or another service) sent something.
+    Renderers,
+    /// The GPU process sent something (presented frames do not make the
+    /// renderers be polled, which would draw again).
+    Gpu,
+}
+
+impl WindowState {
+    /// Asks for a redraw; a window whose frame is still with the GPU
+    /// process is drawn when that one was presented instead (asking the
+    /// OS would only spin: nothing is painted until then).
+    fn request_redraw(&mut self) {
+        match &mut self.surface {
+            Presenter::Remote(r) if !r.ready() => r.set_dirty(),
+            _ => self.window.request_redraw(),
+        }
+    }
+}
+
+/// Where a window's frames go.
+enum Presenter {
+    /// The browser's own window renderer.
+    Local(WindowSurface),
+    /// The GPU process (docs/design-gpu-process.md).
+    Remote(Box<crate::gpu::RemoteSurface>),
+}
 
 struct WindowState {
     id: WindowId,
     window: Arc<Window>,
-    surface: WindowSurface,
+    surface: Presenter,
     shell: BrowserShell,
     cursor: PhysicalPosition<f64>,
     cursor_icon: CursorKind,
@@ -116,6 +145,10 @@ struct WindowState {
 struct App {
     options: WindowOptions,
     gpu: WindowRenderer,
+    /// The GPU process, when windows present through it.
+    gpu_host: Option<crate::gpu::GpuHost>,
+    /// The GPU process woke the event loop (see [`WakeUp::Gpu`]).
+    gpu_wake_pending: Arc<AtomicBool>,
     /// The open windows (UI-004: tabs move between them).
     windows: Vec<WindowState>,
     /// Index of the window being handled (events, commands); out of range
@@ -159,9 +192,22 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
             let _ = proxy
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .send_event(WakeUp);
+                .send_event(WakeUp::Renderers);
         }
     });
+    let gpu_wake_pending = Arc::new(AtomicBool::new(false));
+    let gpu_waker: Waker = {
+        let pending = gpu_wake_pending.clone();
+        let proxy = Mutex::new(event_loop.create_proxy());
+        Arc::new(move || {
+            if !pending.swap(true, Ordering::AcqRel) {
+                let _ = proxy
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .send_event(WakeUp::Gpu);
+            }
+        })
+    };
     // Download progress wakes the event loop too.
     crate::downloads::manager().set_waker(waker.clone());
     let automation = automation::Automation::from_env(waker.clone());
@@ -178,8 +224,28 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         },
         None => None,
     };
+    let gpu_host = if options.gpu_process {
+        crate::gpu::GpuHost::start(
+            options.render_path,
+            crate::crash::process_crash_guard(options.render_path),
+            gpu_waker,
+        )
+    } else {
+        None
+    };
+    let gpu = if gpu_host.is_some() {
+        // WebGL keeps a device of its own in the browser (stage 1), and
+        // the browser renders only if it gives up on GPU processes: on the
+        // CPU, which cannot crash in a driver.
+        crate::webgl::use_headless_device();
+        WindowRenderer::new(RenderPath::Cpu)
+    } else {
+        crate::crash::window_renderer(options.render_path)
+    };
     let mut app = App {
-        gpu: crate::crash::window_renderer(options.render_path),
+        gpu,
+        gpu_host,
+        gpu_wake_pending,
         options,
         windows: Vec::new(),
         current: 0,
@@ -201,6 +267,9 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
     }
     // `RUSTOMIUM_TRACE`: collect while the renderers still run.
     crate::tracing::before_exit();
+    if let Some(host) = &mut app.gpu_host {
+        host.shutdown();
+    }
     app.save_session();
     for state in app.windows.drain(..) {
         for tab in state.tabs {
@@ -282,14 +351,7 @@ impl App {
         ));
         trace(&self.options, "window created");
         let size = window.inner_size();
-        let surface = self
-            .gpu
-            .create_surface(window.clone(), size.width, size.height)
-            .map_err(|e| format!("cannot initialize rendering: {e}"))?;
-        crate::webgl::sync_gpu(&self.gpu);
-        for reason in surface.fallback_reasons() {
-            eprintln!("rustomium: not using {reason}");
-        }
+        let surface = self.presenter_for(&window)?;
         trace(&self.options, "surface and renderer ready");
         let mut shell = BrowserShell::new(ShellOptions {
             theme: self.options.theme.clone(),
@@ -331,7 +393,10 @@ impl App {
             "rustomium: window {}x{} @{scale}x on {}",
             size.width,
             size.height,
-            self.gpu.adapter_info(&surface)
+            match &surface {
+                Presenter::Local(s) => self.gpu.adapter_info(s),
+                Presenter::Remote(_) => "the GPU process".to_owned(),
+            }
         );
         Ok(WindowState {
             id: window.id(),
@@ -351,6 +416,148 @@ impl App {
             partition: init.partition,
             bookmarks_shown: 0,
         })
+    }
+
+    /// Where a new window's frames go: the GPU process, or the browser's
+    /// own window renderer.
+    fn presenter_for(&mut self, window: &Arc<Window>) -> Result<Presenter, String> {
+        let size = window.inner_size();
+        if let Some(host) = self.gpu_host.as_mut().filter(|h| !h.given_up())
+            && let Some(parent) = crate::gpu::native_window(window)
+        {
+            return Ok(Presenter::Remote(Box::new(host.create_surface(
+                parent,
+                size.width,
+                size.height,
+            ))));
+        }
+        let surface = self
+            .gpu
+            .create_surface(window.clone(), size.width, size.height)
+            .map_err(|e| format!("cannot initialize rendering: {e}"))?;
+        if self.gpu_host.is_none() {
+            crate::webgl::sync_gpu(&self.gpu);
+        }
+        for reason in surface.fallback_reasons() {
+            eprintln!("rustomium: not using {reason}");
+        }
+        Ok(Presenter::Local(surface))
+    }
+
+    /// Handles what the GPU process reported: windows to attach, frames
+    /// presented (the next one is sent), restarts (every window starts
+    /// over) and the end of GPU processes (windows render themselves).
+    fn poll_gpu(&mut self) {
+        use crate::gpu::GpuEvent;
+        // Cleared first: a message arriving while this runs wakes the loop
+        // again.
+        self.gpu_wake_pending.store(false, Ordering::Release);
+        let Some(host) = self.gpu_host.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if self
+            .windows
+            .iter()
+            .any(|w| matches!(&w.surface, Presenter::Remote(r) if r.hung(now)))
+        {
+            host.kill_hung();
+        }
+        let mut redraw: Vec<usize> = Vec::new();
+        let mut gave_up = false;
+        let remote = |windows: &mut [WindowState], id: u64| {
+            windows
+                .iter_mut()
+                .enumerate()
+                .find_map(|(i, w)| match &mut w.surface {
+                    Presenter::Remote(r) if r.id() == id => Some(i),
+                    _ => None,
+                })
+        };
+        for event in host.poll() {
+            match event {
+                GpuEvent::Window { id, window } => {
+                    if let Some(i) = remote(&mut self.windows, id)
+                        && let Presenter::Remote(r) = &mut self.windows[i].surface
+                    {
+                        host.adopt(r, window);
+                        redraw.push(i);
+                    }
+                }
+                GpuEvent::Presented { id, seq } => {
+                    if let Some(i) = remote(&mut self.windows, id)
+                        && let Presenter::Remote(r) = &mut self.windows[i].surface
+                    {
+                        r.on_presented(seq);
+                        if r.presented() == 1 {
+                            if self.windows.len() == 1 {
+                                eprintln!(
+                                    "rustomium: first frame presented {} ms after start",
+                                    self.options.start.elapsed().as_millis()
+                                );
+                            }
+                            self.windows[i].window.set_visible(true);
+                            if let Presenter::Remote(r) = &mut self.windows[i].surface {
+                                r.set_dirty();
+                            }
+                            redraw.push(i);
+                        } else if r.wants_frame() {
+                            redraw.push(i);
+                        }
+                    }
+                }
+                GpuEvent::Failed { id } => {
+                    if let Some(i) = remote(&mut self.windows, id)
+                        && let Presenter::Remote(r) = &mut self.windows[i].surface
+                    {
+                        r.on_failed();
+                        host.reopen(r);
+                    }
+                }
+                GpuEvent::Restarted => {
+                    for w in &mut self.windows {
+                        if let Presenter::Remote(r) = &mut w.surface {
+                            host.reopen(r);
+                        }
+                    }
+                }
+                GpuEvent::GaveUp => gave_up = true,
+            }
+        }
+        if gave_up {
+            for i in 0..self.windows.len() {
+                let window = self.windows[i].window.clone();
+                let size = window.inner_size();
+                match self
+                    .gpu
+                    .create_surface(window.clone(), size.width, size.height)
+                {
+                    Ok(s) => self.windows[i].surface = Presenter::Local(s),
+                    Err(e) => eprintln!("rustomium: cannot render the window: {e}"),
+                }
+                window.set_visible(true);
+                redraw.push(i);
+            }
+        }
+        redraw.sort_unstable();
+        redraw.dedup();
+        let current = self.current;
+        for i in redraw {
+            self.current = i;
+            self.redraw();
+        }
+        self.current = current;
+    }
+
+    /// When a frame sent to the GPU process becomes overdue.
+    fn gpu_deadline(&self) -> Option<Instant> {
+        self.windows
+            .iter()
+            .filter_map(|w| match &w.surface {
+                Presenter::Remote(r) => r.hang_deadline(),
+                Presenter::Local(_) => None,
+            })
+            .min()
     }
 
     /// The network service of `partition`'s tabs.
@@ -382,6 +589,14 @@ impl App {
         let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
+        // One frame in flight per window: this one is drawn when the GPU
+        // process presented the last.
+        if let Presenter::Remote(r) = &mut state.surface
+            && !r.ready()
+        {
+            r.set_dirty();
+            return;
+        }
         state
             .shell
             .set_time(self.options.start.elapsed().as_secs_f64());
@@ -412,20 +627,44 @@ impl App {
             }
         }
         let render_started = Instant::now();
-        let render_result = self.gpu.render_with_videos(
-            &mut state.surface,
-            &list,
-            scale,
-            background,
-            &crate::video::Frames,
-        );
-        crate::webgl::sync_gpu(&self.gpu);
+        let inner = state.window.inner_size();
+        let render_result = match &mut state.surface {
+            Presenter::Local(surface) => {
+                let r = self.gpu.render_with_videos(
+                    surface,
+                    &list,
+                    scale,
+                    background,
+                    &crate::video::Frames,
+                );
+                if self.gpu_host.is_none() {
+                    crate::webgl::sync_gpu(&self.gpu);
+                }
+                r
+            }
+            Presenter::Remote(r) => {
+                if let Some(host) = self.gpu_host.as_mut() {
+                    host.send_frame(
+                        r,
+                        &list,
+                        scale,
+                        background,
+                        (inner.width, inner.height),
+                        &crate::video::Frames,
+                    );
+                }
+                Ok(())
+            }
+        };
         if let Err(e) = render_result {
             eprintln!("rustomium: render error: {e}");
         }
         state.frames += 1;
         if crate::video::tracing() {
-            let (encodes, prepare, draw) = state.surface.render_stats();
+            let (encodes, prepare, draw) = match &state.surface {
+                Presenter::Local(s) => s.render_stats(),
+                Presenter::Remote(_) => (0, 0, 0),
+            };
             crate::video::trace_redraw(
                 (render_started - started).as_micros() as u64,
                 render_started.elapsed().as_micros() as u64,
@@ -441,13 +680,16 @@ impl App {
                 started.elapsed().as_millis(),
                 state.shell.active_tab(),
                 self.options.start.elapsed(),
-                rustomium_gfx::scene_stats(&list, scale, state.surface.size()),
+                rustomium_gfx::scene_stats(&list, scale, (inner.width, inner.height)),
             );
         }
-        if state.frames == 1 {
+        // A window presented by the GPU process appears with its first
+        // frame there (see `poll_gpu`).
+        let local = matches!(state.surface, Presenter::Local(_));
+        if state.frames == 1 && local {
             state.window.set_visible(true);
         }
-        if state.frames == 1 && self.windows.len() == 1 {
+        if state.frames == 1 && self.windows.len() == 1 && local {
             eprintln!(
                 "rustomium: first frame presented {} ms after start",
                 self.options.start.elapsed().as_millis()
@@ -846,7 +1088,7 @@ impl App {
         }
         Self::update_chrome(state);
         if state.shell.needs_redraw() {
-            state.window.request_redraw();
+            state.request_redraw();
         }
         for (url, name, referrer) in downloads {
             self.page_download(&url, name, referrer);
@@ -1336,9 +1578,14 @@ impl ApplicationHandler<WakeUp> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: WakeUp) {
-        self.poll_all();
-        self.run_automation(event_loop);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WakeUp) {
+        match event {
+            WakeUp::Renderers => {
+                self.poll_all();
+                self.run_automation(event_loop);
+            }
+            WakeUp::Gpu => self.poll_gpu(),
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1359,8 +1606,12 @@ impl ApplicationHandler<WakeUp> for App {
             WindowEvent::CloseRequested => self.close_window(event_loop, index),
             WindowEvent::Resized(size) => {
                 if let Some(state) = self.windows.get_mut(self.current) {
-                    self.gpu
-                        .resize_surface(&mut state.surface, size.width, size.height);
+                    match &mut state.surface {
+                        Presenter::Local(s) => {
+                            self.gpu.resize_surface(s, size.width, size.height);
+                        }
+                        Presenter::Remote(r) => r.resize((size.width, size.height)),
+                    }
                     let scale = state.window.scale_factor();
                     state.shell.set_size(Size::new(
                         (f64::from(size.width) / scale) as f32,
@@ -1481,6 +1732,9 @@ impl ApplicationHandler<WakeUp> for App {
             self.poll_all();
             self.run_automation(event_loop);
         }
+        if self.gpu_wake_pending.load(Ordering::Acquire) {
+            self.poll_gpu();
+        }
         self.sync_accessibility(event_loop);
         self.run_devtools(event_loop);
         if self.windows.is_empty() {
@@ -1511,6 +1765,14 @@ impl ApplicationHandler<WakeUp> for App {
             self.poll_all();
         }
         if let Some(at) = next_probe(&self.windows) {
+            let at = at.max(Instant::now() + Duration::from_millis(50));
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        // A GPU process that stops answering is restarted.
+        if let Some(at) = self.gpu_deadline() {
+            if at <= Instant::now() {
+                self.poll_gpu();
+            }
             let at = at.max(Instant::now() + Duration::from_millis(50));
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
@@ -1548,7 +1810,7 @@ impl ApplicationHandler<WakeUp> for App {
                 continue;
             }
             if crate::video::poll(&tab.video_players) {
-                state.window.request_redraw();
+                state.request_redraw();
             }
             let at = Instant::now() + VIDEO_POLL;
             wake = Some(wake.map_or(at, |w| w.min(at)));
@@ -1562,7 +1824,7 @@ impl ApplicationHandler<WakeUp> for App {
                 state.partition,
             );
             if state.shell.needs_redraw() {
-                state.window.request_redraw();
+                state.request_redraw();
             }
             if let Some(t) = state.shell.next_frame() {
                 let at = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
@@ -1570,7 +1832,7 @@ impl ApplicationHandler<WakeUp> for App {
                 // Animations ask for "the next frame" relative to now; draw
                 // when one is due within about a frame.
                 if t <= now + 1.0 / 60.0 {
-                    state.window.request_redraw();
+                    state.request_redraw();
                 }
             }
         }

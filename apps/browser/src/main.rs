@@ -16,6 +16,7 @@ mod devtools;
 mod downloads;
 mod fixup;
 mod frame_tree;
+mod gpu;
 mod headless;
 mod history;
 mod media;
@@ -115,6 +116,10 @@ options:
   --exit-after <ms>      close the window after <ms> milliseconds (for testing)
   --disable-gpu          render the window on the CPU (also RUSTOMIUM_GPU=cpu; RUSTOMIUM_GPU=
                          gpu|warp|auto restricts the GPU adapters tried before the CPU)
+  --gpu-process          rasterize and present in a separate GPU process (Windows; a GPU
+                         driver crash then restarts that process, not the browser; also
+                         RUSTOMIUM_GPU_PROCESS=1); --in-process-gpu (or =0) renders in the
+                         browser process (the default for now)
   --bench-json           with --screenshot <url>: print load timings as one JSON line
                          on stdout (used by `cargo xtask bench`)
   --bench-tab <url>      with --screenshot <url>: also load <url> in another renderer
@@ -161,6 +166,8 @@ struct Args {
     no_sandbox: bool,
     enable_logging: bool,
     disable_gpu: bool,
+    /// `--gpu-process` (`Some(true)`) / `--in-process-gpu` (`Some(false)`).
+    gpu_process: Option<bool>,
     bench_json: bool,
     bench_tabs: Vec<String>,
     bench_hold_ms: Option<u64>,
@@ -228,6 +235,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.script_timeout_ms = Some(parse_num::<u64>(&value(arg)?, arg)?.max(1));
             }
             "--disable-gpu" => out.disable_gpu = true,
+            "--gpu-process" => out.gpu_process = Some(true),
+            "--in-process-gpu" => out.gpu_process = Some(false),
             "--single-process" => out.single_process = true,
             "--no-sandbox" => out.no_sandbox = true,
             "--bench-json" => out.bench_json = true,
@@ -513,11 +522,26 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         search_template,
         renderer,
         render_path,
+        gpu_process: gpu::wanted(args.gpu_process)
+            && !args.single_process
+            && gpu_process_supported(),
         devtools,
     });
     capture::shutdown();
     profile::shutdown();
     crash::window_exit(code)
+}
+
+/// Whether a GPU process can be used here (logs why not).
+fn gpu_process_supported() -> bool {
+    if !gpu::supported() {
+        eprintln!("rustomium: no GPU process on this platform yet; rendering in the browser");
+        return false;
+    }
+    if !process::multi_process() {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

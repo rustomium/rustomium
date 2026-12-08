@@ -1,0 +1,779 @@
+//! The GPU process (docs/design-gpu-process.md, stage 1): the browser's
+//! side ([`GpuHost`], one per browser; [`RemoteSurface`], one per window)
+//! and the process itself (`service`, Windows only).
+//!
+//! Off by default: `--gpu-process` or `RUSTOMIUM_GPU_PROCESS=1` turns it
+//! on (Windows, multi-process mode), `--in-process-gpu` or
+//! `RUSTOMIUM_GPU_PROCESS=0` keeps the window renderer in the browser.
+//!
+//! The browser paints each window's composited display list as before
+//! (`BrowserShell::paint`: UI, page, compositor scroll offsets) and sends
+//! it, encoded like renderer frames, to the GPU process, which presents it
+//! into a child window of its own that the browser re-parents into the
+//! browser window. One frame is in flight per window. A GPU process that
+//! dies is started again and every window gets a new child window and a
+//! full frame; the browser-side crash guard ([`ProcessCrashGuard`]) steps
+//! down after repeated crashes, and after [`MAX_RESTARTS`] the browser
+//! gives up and presents on the CPU itself.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::transfer::ListEncoder;
+use rustomium_gfx::{
+    Color, DisplayList, GL_SURFACE_BIT, ProcessCrashGuard, RenderPath, VideoFrames,
+};
+use rustomium_ipc::os::Transferer;
+use rustomium_ipc::{Killer, Sender};
+use rustomium_renderer::Waker;
+
+pub(crate) mod protocol;
+#[cfg(windows)]
+mod service;
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+pub(crate) use service::gpu_process_main;
+
+use protocol::{FromGpu, GpuFrame, ToGpu, WireGlImage, WireVideoFrame, backend_of};
+
+/// GPU process restarts allowed within [`RESTART_WINDOW`] before the
+/// browser presents on the CPU itself.
+pub(crate) const MAX_RESTARTS: usize = 6;
+/// See [`MAX_RESTARTS`].
+const RESTART_WINDOW: Duration = Duration::from_secs(120);
+/// A frame unacknowledged for this long means the GPU process hangs: it
+/// is killed and started again.
+pub(crate) const HANG_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The environment variable that turns the GPU process on (`1`) or off
+/// (`0`).
+pub(crate) const ENV: &str = "RUSTOMIUM_GPU_PROCESS";
+
+/// Whether to use a GPU process: `flag` from the command line
+/// (`--gpu-process` / `--in-process-gpu`), else [`ENV`], else off.
+pub(crate) fn wanted(flag: Option<bool>) -> bool {
+    flag.unwrap_or_else(|| {
+        std::env::var(ENV)
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Whether this platform can present from a GPU process (Windows only in
+/// stage 1, docs/design-gpu-process.md §5).
+pub(crate) fn supported() -> bool {
+    cfg!(windows)
+}
+
+/// The value of `RUSTOMIUM_GPU` that means `path`.
+fn path_name(path: RenderPath) -> &'static str {
+    match path {
+        RenderPath::Auto => "auto",
+        RenderPath::Hardware => "gpu",
+        RenderPath::Software => "warp",
+        RenderPath::Cpu => "cpu",
+    }
+}
+
+/// The running GPU process.
+struct Child {
+    sender: Sender<ToGpu>,
+    transferer: Transferer,
+    killer: Killer,
+    pid: Option<u32>,
+    inbox: Arc<Mutex<VecDeque<FromGpu>>>,
+    dead: Arc<AtomicBool>,
+    /// Increments with every process: surfaces of an older one start over.
+    generation: u64,
+    /// GPU frames it reported.
+    gpu_frames: u64,
+    backend: Option<String>,
+    description: String,
+    /// Keeps the process handle (the endpoint's receiver moved to the
+    /// pump thread).
+    _process: rustomium_ipc::ChildProcess<ToGpu, FromGpu>,
+}
+
+impl Child {
+    /// The process renders with `backend` (`description`).
+    fn device(
+        &mut self,
+        guard: &mut Option<ProcessCrashGuard>,
+        backend: Option<String>,
+        description: String,
+    ) {
+        if backend != self.backend {
+            if let (Some(g), Some(b)) = (guard, backend.as_deref().and_then(backend_of)) {
+                g.using(b);
+            }
+            self.backend = backend;
+        }
+        if self.description != description {
+            eprintln!("rustomium: GPU process presents with {description}");
+            self.description = description;
+        }
+    }
+}
+
+/// What [`GpuHost::poll`] reports to the windows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum GpuEvent {
+    /// The GPU process made a window for surface `id`.
+    Window { id: u64, window: u64 },
+    /// Frame `seq` of surface `id` was presented.
+    Presented { id: u64, seq: u64 },
+    /// Surface `id` failed (its window gets a new surface).
+    Failed { id: u64 },
+    /// A new GPU process runs: every surface starts over.
+    Restarted,
+    /// No more GPU processes: windows present on the CPU themselves.
+    GaveUp,
+}
+
+/// The browser's side of the GPU process.
+pub(crate) struct GpuHost {
+    child: Option<Child>,
+    guard: Option<ProcessCrashGuard>,
+    /// The path asked for, when there is no crash guard.
+    path: RenderPath,
+    waker: Waker,
+    restarts: VecDeque<Instant>,
+    /// Restarts so far (for `state`).
+    pub(crate) restart_count: u64,
+    given_up: bool,
+    generation: u64,
+    next_surface: u64,
+    /// Surfaces of the current process (ids), for validation.
+    live: HashSet<u64>,
+    /// The current process's sender, shared with surfaces (which send
+    /// `DestroySurface` when their window closes).
+    sender_cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
+}
+
+impl std::fmt::Debug for GpuHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuHost")
+            .field("pid", &self.pid())
+            .field("restarts", &self.restart_count)
+            .field("given_up", &self.given_up)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuHost {
+    /// Starts the GPU process (`None` if it cannot start: the caller
+    /// presents in-process). `guard` is the crash guard (see
+    /// [`ProcessCrashGuard`]), `path` the path asked for.
+    pub(crate) fn start(
+        path: RenderPath,
+        guard: Option<ProcessCrashGuard>,
+        waker: Waker,
+    ) -> Option<GpuHost> {
+        let mut host = GpuHost {
+            child: None,
+            guard,
+            path,
+            waker,
+            restarts: VecDeque::new(),
+            restart_count: 0,
+            given_up: false,
+            generation: 0,
+            next_surface: 0,
+            live: HashSet::new(),
+            sender_cell: Arc::default(),
+        };
+        match host.launch() {
+            Ok(()) => Some(host),
+            Err(e) => {
+                eprintln!(
+                    "rustomium: cannot start the GPU process ({e}); rendering in the browser"
+                );
+                None
+            }
+        }
+    }
+
+    /// The path the GPU process uses.
+    fn current_path(&self) -> RenderPath {
+        self.guard
+            .as_ref()
+            .map_or(self.path, ProcessCrashGuard::path)
+    }
+
+    fn launch(&mut self) -> Result<(), String> {
+        let path = self.current_path();
+        let d3d12_only = self
+            .guard
+            .as_ref()
+            .and_then(ProcessCrashGuard::backends)
+            .is_some_and(|b| b == rustomium_gfx::wgpu::Backends::DX12);
+        if let Some(g) = &mut self.guard {
+            g.begin();
+        }
+        let mut process = crate::process::launch_gpu().map_err(|e| e.to_string())?;
+        let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
+        let receiver = std::mem::replace(&mut process.endpoint.receiver, dummy);
+        let inbox: Arc<Mutex<VecDeque<FromGpu>>> = Arc::default();
+        let dead = Arc::new(AtomicBool::new(false));
+        {
+            let (inbox, dead, waker) = (inbox.clone(), dead.clone(), self.waker.clone());
+            std::thread::Builder::new()
+                .name("rustomium-gpu-host".into())
+                .spawn(move || {
+                    while let Ok(msg) = receiver.recv() {
+                        inbox
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push_back(msg);
+                        waker();
+                    }
+                    dead.store(true, Ordering::Release);
+                    waker();
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        let sender = process.endpoint.sender.clone();
+        sender
+            .send(ToGpu::Init {
+                path: path_name(path).to_owned(),
+                d3d12_only,
+            })
+            .map_err(|e| e.to_string())?;
+        self.generation += 1;
+        self.live.clear();
+        *self
+            .sender_cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(sender.clone());
+        eprintln!(
+            "rustomium: GPU process {} started ({})",
+            process
+                .pid()
+                .map_or_else(|| "?".to_owned(), |p| p.to_string()),
+            path_name(path)
+        );
+        self.child = Some(Child {
+            sender,
+            transferer: process.transferer().clone(),
+            killer: process.killer(),
+            pid: process.pid(),
+            inbox,
+            dead,
+            generation: self.generation,
+            gpu_frames: 0,
+            backend: None,
+            description: String::new(),
+            _process: process,
+        });
+        Ok(())
+    }
+
+    /// The GPU process's pid (`None` while there is none).
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.as_ref().and_then(|c| c.pid)
+    }
+
+    /// Whether the browser gave up on GPU processes.
+    pub(crate) fn given_up(&self) -> bool {
+        self.given_up
+    }
+
+    /// The current presentation path's description (for `state`).
+    pub(crate) fn description(&self) -> &str {
+        self.child.as_ref().map_or("", |c| c.description.as_str())
+    }
+
+    /// Kills a GPU process that stopped answering (see [`HANG_TIMEOUT`]).
+    pub(crate) fn kill_hung(&mut self) {
+        if let Some(c) = &self.child {
+            eprintln!("rustomium: the GPU process does not answer; restarting it");
+            c.killer.kill();
+        }
+    }
+
+    /// A surface for a new window (`parent`: its native handle; size in
+    /// device pixels).
+    pub(crate) fn create_surface(
+        &mut self,
+        parent: isize,
+        width: u32,
+        height: u32,
+    ) -> RemoteSurface {
+        self.next_surface += 1;
+        let mut s = RemoteSurface {
+            id: self.next_surface,
+            parent,
+            size: (width.max(1), height.max(1)),
+            window: None,
+            attached: false,
+            generation: 0,
+            encoder: ListEncoder::new(),
+            seq: 0,
+            in_flight: None,
+            dirty: true,
+            videos: HashMap::new(),
+            gl: HashMap::new(),
+            cell: self.sender_cell.clone(),
+            presented: 0,
+        };
+        self.open(&mut s);
+        s
+    }
+
+    /// Asks the current process for `surface`'s window.
+    fn open(&mut self, s: &mut RemoteSurface) {
+        let Some(child) = &self.child else { return };
+        s.window = None;
+        s.attached = false;
+        s.generation = child.generation;
+        s.encoder = ListEncoder::new();
+        s.in_flight = None;
+        s.dirty = true;
+        s.videos.clear();
+        s.gl.clear();
+        self.live.insert(s.id);
+        let _ = child.sender.send(ToGpu::CreateSurface {
+            id: s.id,
+            width: s.size.0,
+            height: s.size.1,
+        });
+    }
+
+    /// Gives `surface` a window in the current process if it has none
+    /// there (after a restart or a failure).
+    pub(crate) fn reopen(&mut self, s: &mut RemoteSurface) {
+        let current = self.child.as_ref().map(|c| c.generation);
+        if current.is_some() && (current != Some(s.generation) || s.window.is_none()) {
+            self.open(s);
+        }
+    }
+
+    /// Handles what the GPU process sent, restarts a dead one; returns
+    /// the events for the windows.
+    pub(crate) fn poll(&mut self) -> Vec<GpuEvent> {
+        let mut out = Vec::new();
+        let Some(child) = &mut self.child else {
+            return out;
+        };
+        let messages: Vec<FromGpu> = child
+            .inbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        let mut violation = false;
+        for msg in messages {
+            if !msg.valid(|id| self.live.contains(&id)) {
+                violation = true;
+                break;
+            }
+            match msg {
+                FromGpu::SurfaceWindow { id, window } => out.push(GpuEvent::Window { id, window }),
+                FromGpu::SurfaceFailed { id, error } => {
+                    eprintln!("rustomium: GPU process: surface {id}: {error}");
+                    self.live.remove(&id);
+                    out.push(GpuEvent::Failed { id });
+                }
+                FromGpu::Device {
+                    backend,
+                    description,
+                } => child.device(&mut self.guard, backend, description),
+                FromGpu::Presented {
+                    id,
+                    seq,
+                    gpu_frames,
+                    backend,
+                    description,
+                } => {
+                    child.gpu_frames = gpu_frames;
+                    child.device(&mut self.guard, backend, description);
+                    if let Some(g) = &mut self.guard
+                        && g.due(gpu_frames)
+                    {
+                        g.confirm();
+                    }
+                    out.push(GpuEvent::Presented { id, seq });
+                }
+            }
+        }
+        if violation {
+            eprintln!("rustomium: the GPU process sent an invalid message; restarting it");
+            child.killer.kill();
+            child.dead.store(true, Ordering::Release);
+        }
+        if child.dead.load(Ordering::Acquire) {
+            out.retain(|e| !matches!(e, GpuEvent::Presented { .. } | GpuEvent::Window { .. }));
+            out.push(self.restart());
+        }
+        out
+    }
+
+    /// The GPU process died: start another one, or give up.
+    fn restart(&mut self) -> GpuEvent {
+        let old = self.child.take();
+        *self
+            .sender_cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        let pid = old.as_ref().and_then(|c| c.pid);
+        if let Some(c) = &old {
+            c.killer.kill();
+        }
+        if let Some(g) = &mut self.guard {
+            // Confirmed processes leave `ok`: this changes nothing then.
+            g.crashed();
+        }
+        let now = Instant::now();
+        while self
+            .restarts
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
+        {
+            self.restarts.pop_front();
+        }
+        if self.restarts.len() >= MAX_RESTARTS {
+            eprintln!(
+                "rustomium: the GPU process exited {MAX_RESTARTS} times in {} s; rendering on the CPU in the browser",
+                RESTART_WINDOW.as_secs()
+            );
+            self.given_up = true;
+            return GpuEvent::GaveUp;
+        }
+        self.restarts.push_back(now);
+        self.restart_count += 1;
+        eprintln!(
+            "rustomium: the GPU process{} exited; starting another one ({})",
+            pid.map(|p| format!(" {p}")).unwrap_or_default(),
+            path_name(self.current_path())
+        );
+        match self.launch() {
+            Ok(()) => GpuEvent::Restarted,
+            Err(e) => {
+                eprintln!(
+                    "rustomium: cannot start the GPU process ({e}); rendering on the CPU in the browser"
+                );
+                self.given_up = true;
+                GpuEvent::GaveUp
+            }
+        }
+    }
+
+    /// Sends `list` as the next frame of `surface` if it can take one
+    /// (else it stays dirty and is drawn when the GPU process caught up).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_frame(
+        &mut self,
+        surface: &mut RemoteSurface,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        size: (u32, u32),
+        videos: &dyn VideoFrames,
+    ) {
+        let Some(child) = &self.child else { return };
+        if !surface.ready() || surface.generation != child.generation {
+            surface.dirty = true;
+            return;
+        }
+        surface.resize(size);
+        let span = rustomium_base::trace::span(
+            rustomium_base::trace::Category::Gpu,
+            "Encode for GPU process",
+        );
+        let wire = surface.encoder.encode(list);
+        let fonts = wire
+            .system_files
+            .iter()
+            .filter_map(|f| rustomium_renderer::fonts::grant_file(f.file, &child.transferer))
+            .collect();
+        let players = list.video_players();
+        let mut new_videos = Vec::new();
+        let mut gl = Vec::new();
+        for &key in &players {
+            if key & GL_SURFACE_BIT != 0 {
+                let Some(generation) = crate::webgl::surface_generation(key) else {
+                    continue;
+                };
+                if surface.gl.get(&key) != Some(&generation)
+                    && let Some((width, height, rgba)) = crate::webgl::read_surface(key)
+                {
+                    surface.gl.insert(key, generation);
+                    gl.push(WireGlImage {
+                        key,
+                        generation,
+                        width,
+                        height,
+                        rgba,
+                    });
+                }
+            } else if let Some(frame) = videos.frame(key)
+                && surface.videos.get(&key) != Some(&frame.id())
+            {
+                surface.videos.insert(key, frame.id());
+                new_videos.push(WireVideoFrame::new(key, &frame));
+            }
+        }
+        surface.videos.retain(|k, _| players.contains(k));
+        surface.gl.retain(|k, _| players.contains(k));
+        drop(span);
+        surface.seq += 1;
+        let frame = GpuFrame {
+            id: surface.id,
+            seq: surface.seq,
+            width: surface.size.0,
+            height: surface.size.1,
+            scale,
+            background,
+            list: wire,
+            fonts,
+            players,
+            videos: new_videos,
+            gl,
+        };
+        if child.sender.send(ToGpu::Frame(Box::new(frame))).is_ok() {
+            surface.in_flight = Some((surface.seq, Instant::now()));
+            surface.dirty = false;
+        }
+    }
+
+    /// Tells the GPU process that the browser attached `surface`'s window.
+    fn attached(&self, surface: &RemoteSurface) {
+        if let Some(c) = &self.child {
+            let _ = c.sender.send(ToGpu::SurfaceAttached { id: surface.id });
+        }
+    }
+
+    /// The GPU process's window for `surface` arrived: re-parent it into
+    /// the browser window (`pid` checks it belongs to the GPU process).
+    pub(crate) fn adopt(&mut self, surface: &mut RemoteSurface, window: u64) {
+        let Some(pid) = self.pid() else { return };
+        #[cfg(windows)]
+        let result = win::adopt(window, pid, surface.parent, surface.size.0, surface.size.1);
+        #[cfg(not(windows))]
+        let result: std::io::Result<()> = {
+            let _ = (pid, window);
+            Err(std::io::Error::other("unsupported"))
+        };
+        match result {
+            Ok(()) => {
+                surface.window = Some(window);
+                surface.attached = true;
+                surface.dirty = true;
+                self.attached(surface);
+            }
+            Err(e) => {
+                eprintln!("rustomium: cannot attach the GPU process's window: {e}; restarting it");
+                self.kill_hung();
+            }
+        }
+    }
+
+    /// The browser is closing normally: a GPU process that is still
+    /// running worked.
+    pub(crate) fn shutdown(&mut self) {
+        if let (Some(g), Some(c)) = (&mut self.guard, &self.child)
+            && !c.dead.load(Ordering::Acquire)
+        {
+            g.confirm();
+        }
+    }
+}
+
+/// A window's surface in the GPU process.
+pub(crate) struct RemoteSurface {
+    id: u64,
+    /// The browser window's native handle.
+    parent: isize,
+    /// Device pixels.
+    size: (u32, u32),
+    /// The GPU process's child window, once it sent it.
+    window: Option<u64>,
+    attached: bool,
+    /// The GPU process generation the window belongs to.
+    generation: u64,
+    encoder: ListEncoder,
+    seq: u64,
+    /// The frame sent and not yet presented, and when it was sent.
+    in_flight: Option<(u64, Instant)>,
+    /// A frame should be sent when possible.
+    dirty: bool,
+    /// Video frame ids sent, by key.
+    videos: HashMap<u64, u64>,
+    /// WebGL surface generations sent, by key.
+    gl: HashMap<u64, u64>,
+    cell: Arc<Mutex<Option<Sender<ToGpu>>>>,
+    /// Frames presented.
+    presented: u64,
+}
+
+impl std::fmt::Debug for RemoteSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteSurface")
+            .field("id", &self.id)
+            .field("size", &self.size)
+            .field("window", &self.window)
+            .field("presented", &self.presented)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteSurface {
+    /// The surface id.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Frames presented so far.
+    pub(crate) fn presented(&self) -> u64 {
+        self.presented
+    }
+
+    /// Whether a frame can be sent now.
+    pub(crate) fn ready(&self) -> bool {
+        self.attached && self.in_flight.is_none()
+    }
+
+    /// Asks for a frame as soon as the surface is ready.
+    pub(crate) fn set_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Whether a frame waits to be drawn and the surface can take it.
+    pub(crate) fn wants_frame(&self) -> bool {
+        self.dirty && self.ready()
+    }
+
+    /// Whether the frame in flight is overdue (the GPU process hangs).
+    pub(crate) fn hung(&self, now: Instant) -> bool {
+        self.in_flight
+            .is_some_and(|(_, at)| now.duration_since(at) > HANG_TIMEOUT)
+    }
+
+    /// When the frame in flight becomes overdue.
+    pub(crate) fn hang_deadline(&self) -> Option<Instant> {
+        self.in_flight.map(|(_, at)| at + HANG_TIMEOUT)
+    }
+
+    /// Frame `seq` was presented.
+    pub(crate) fn on_presented(&mut self, seq: u64) {
+        if self.in_flight.is_some_and(|(s, _)| s == seq) {
+            self.in_flight = None;
+            self.presented += 1;
+        }
+    }
+
+    /// The surface failed in the GPU process: it gets a new one.
+    pub(crate) fn on_failed(&mut self) {
+        self.window = None;
+        self.attached = false;
+        self.in_flight = None;
+        self.dirty = true;
+    }
+
+    /// The window was resized (device pixels): the child window follows
+    /// at once, the swap chain with the next frame.
+    pub(crate) fn resize(&mut self, (width, height): (u32, u32)) {
+        let size = (width.max(1), height.max(1));
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        #[cfg(windows)]
+        if let Some(w) = self.window {
+            win::resize(w, size.0, size.1);
+        }
+        self.dirty = true;
+    }
+}
+
+impl Drop for RemoteSurface {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(w) = self.window {
+            win::release(w);
+        }
+        if let Some(s) = self
+            .cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = s.send(ToGpu::DestroySurface { id: self.id });
+        }
+    }
+}
+
+/// The native handle of a browser window (`None` where the GPU process
+/// cannot present).
+pub(crate) fn native_window(window: &winit::window::Window) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        win::window_of(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knob() {
+        assert!(wanted(Some(true)));
+        assert!(!wanted(Some(false)));
+        for p in [
+            RenderPath::Auto,
+            RenderPath::Hardware,
+            RenderPath::Software,
+            RenderPath::Cpu,
+        ] {
+            assert_eq!(RenderPath::parse(path_name(p)), Some(p));
+        }
+    }
+
+    #[test]
+    fn surfaces_take_one_frame_at_a_time() {
+        let mut s = RemoteSurface {
+            id: 1,
+            parent: 0,
+            size: (10, 10),
+            window: None,
+            attached: false,
+            generation: 1,
+            encoder: ListEncoder::new(),
+            seq: 0,
+            in_flight: None,
+            dirty: true,
+            videos: HashMap::new(),
+            gl: HashMap::new(),
+            cell: Arc::default(),
+            presented: 0,
+        };
+        assert!(!s.ready(), "not attached yet");
+        s.attached = true;
+        assert!(s.wants_frame());
+        let sent = Instant::now();
+        s.in_flight = Some((1, sent));
+        s.dirty = false;
+        assert!(!s.ready());
+        s.set_dirty();
+        assert!(!s.wants_frame(), "one frame in flight");
+        s.on_presented(2);
+        assert!(!s.ready(), "another frame's ack");
+        assert!(!s.hung(sent + Duration::from_secs(1)));
+        assert!(s.hung(sent + HANG_TIMEOUT + Duration::from_secs(1)));
+        s.on_presented(1);
+        assert!(s.wants_frame());
+        assert_eq!(s.presented(), 1);
+        s.on_failed();
+        assert!(!s.ready());
+    }
+}

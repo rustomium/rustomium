@@ -17,6 +17,10 @@ workspace = true
 
 [dependencies]
 serde_json.workspace = true
+# Messages of the GPU process (src/gpu/protocol.rs).
+serde.workspace = true
+# The GPU process's child windows as wgpu/softbuffer targets (src/gpu/win.rs).
+raw-window-handle.workspace = true
 rustomium-base.workspace = true
 rustomium-ipc.workspace = true
 rustomium-sandbox.workspace = true

@@ -13,7 +13,8 @@
 //! - `state`: windows, tabs (title, URL, loading, renderer pid, crashes,
 //!   rectangle, hovered link, audio indicator and its speaker button),
 //!   whether each window is private,
-//!   frames presented, scale, sizes, the audio service's counters (JSON)
+//!   frames presented, scale, sizes, the audio service's counters, the GPU
+//!   process (pid, restarts, path; frames it presented per window) (JSON)
 //! - `move <x> <y>`, `click <x> <y>`, `rclick <x> <y>` (right button),
 //!   `wheel <x> <y> <dy>`
 //! - `key <spec>`: e.g. `ctrl+t`, `ctrl+shift+tab`, `alt+arrowleft`, `enter`
@@ -368,7 +369,7 @@ impl App {
                 "{{\"frames\":{},\"scale\":{scale},\"inner_size\":[{},{}],\
                  \"inner_position\":{inner_pos},\"outer_position\":{outer_pos},\
                  \"focused\":{},\"occluded\":{},\"active\":{active},\"content\":{content},\
-                 \"fullscreen\":{},\"popups_blocked\":{},\"private\":{},\"tabs\":[{}]}}",
+                 \"fullscreen\":{},\"popups_blocked\":{},\"private\":{},\"tabs\":[{}],                 \"gpu_presented\":{}}}",
                 state.frames,
                 inner.width,
                 inner.height,
@@ -378,6 +379,10 @@ impl App {
                 state.shell.popups_blocked_shown(),
                 state.partition.is_private(),
                 tabs.join(","),
+                match &state.surface {
+                    super::Presenter::Remote(r) => r.presented().to_string(),
+                    super::Presenter::Local(_) => "null".to_owned(),
+                },
             ));
         }
         let audio = crate::media::audio_if_started().map_or("null".to_owned(), |a| {
@@ -394,8 +399,17 @@ impl App {
                 s.idle
             )
         });
+        let gpu = self.gpu_host.as_ref().map_or("null".to_owned(), |h| {
+            format!(
+                "{{\"pid\":{},\"restarts\":{},\"given_up\":{},\"path\":{}}}",
+                h.pid().map_or("null".to_owned(), |p| p.to_string()),
+                h.restart_count,
+                h.given_up(),
+                json_str(h.description()),
+            )
+        });
         format!(
-            "{{\"pid\":{},\"windows\":[{}],\"audio\":{audio}}}",
+            "{{\"pid\":{},\"windows\":[{}],\"audio\":{audio},\"gpu_process\":{gpu}}}",
             std::process::id(),
             windows.join(",")
         )
