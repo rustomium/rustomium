@@ -86,6 +86,22 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Only what changed is drawn again.** Windows keep their last frame and
+  re-rasterize only the regions a frame changes (up to four rectangles,
+  through transforms, clips, scrolling, sticky and fixed boxes and effect
+  outsets; videos always), with the GPU process and without it, on the
+  GPU and on the CPU; frames that change nothing are not drawn or
+  presented. A small animation such as Wikipedia's pulsating dot redraws
+  about 0.1–0.2% of the window per frame instead of all of it. Anything
+  unusual (first frame, resize, scale, errors, more than half the window)
+  draws the whole frame. `RUSTOMIUM_SHOW_DAMAGE=1` tints the regions
+  drawn; `RUSTOMIUM_FULL_REDRAW=1` turns it off.
+- **Animations nobody can see produce no frames**: CSS animations of
+  boxes outside the viewport, clipped away by `overflow`, under
+  `visibility: hidden`, opacity 0 or a `scale(0)` sleep until their next
+  keyframe or until a scroll or layout change could show them (their
+  timeline keeps running).
+
 - **Settings save on their own**: `rustomium://settings` has no Save
   buttons any more, as in Chrome and Firefox. Checkboxes and the search
   engine list save when they change, text and number fields (custom search
