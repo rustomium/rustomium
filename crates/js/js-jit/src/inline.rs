@@ -745,8 +745,9 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Frame templates waited for (`OXJS_IR_TEMPLATE_RETRY=1`; off by default
-/// since it hangs JetStream 2.2's WSL subtest, 2026-12-08;
+/// Frame templates waited for (`OXJS_IR_TEMPLATE_RETRY`, default on; it
+/// was off for a day while it hung JetStream 2.2's WSL subtest, a lazy
+/// inlined frames bug it exposed, design-jsir.md §14.32.1;
 /// design-jsir.md §14.32): a JSIR request whose function (or an inlined
 /// callee) has call sites that ran without a template because their
 /// callee had no compiled code yet waits for those templates (at most
@@ -758,7 +759,7 @@ pub(crate) fn template_wait() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_TEMPLATE_RETRY").map_or(false, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("OXJS_IR_TEMPLATE_RETRY").map_or(true, |v| v.trim() != "0"))
 }
 
 thread_local! {
