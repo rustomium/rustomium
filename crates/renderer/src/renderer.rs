@@ -2798,7 +2798,15 @@ impl Renderer {
                 );
             }
             doc.complete_sent = true;
-            doc.interactive_sent = true;
+            // A document that finished before its parse was reported
+            // (fast pages, hidden tabs) still reports `DOMContentLoaded`
+            // first: DevTools clients wait for it.
+            if !std::mem::replace(&mut doc.interactive_sent, true) {
+                self.send(FromRenderer::LoadState {
+                    id: navigation,
+                    state: LoadState::Interactive,
+                });
+            }
             self.send(FromRenderer::LoadState {
                 id: navigation,
                 state: LoadState::Complete,

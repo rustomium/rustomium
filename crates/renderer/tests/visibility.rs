@@ -193,3 +193,34 @@ fn pages_load_hidden_without_frames_and_render_when_shown() {
     assert!(shown.elapsed() < Duration::from_secs(5));
     let _ = r.shutdown();
 }
+
+/// `DOMContentLoaded` is reported before the load ends even when both
+/// happen in one turn (a small page in a hidden tab): DevTools clients
+/// wait for `Page.domContentEventFired`.
+#[test]
+fn fast_pages_report_interactive_before_complete() {
+    let r = renderer();
+    assert!(r.send(ToRenderer::Resize(VIEWPORT)));
+    assert!(r.send(ToRenderer::SetHidden(true)));
+    assert!(r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: "data:text/html,<!doctype html><title>t</title><p>hi".into(),
+    }));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut states = Vec::new();
+    while Instant::now() < deadline && !states.contains(&LoadState::Complete) {
+        match r.recv_timeout(Duration::from_millis(100)) {
+            Ok(Some(FromRenderer::LoadState { state, .. })) => states.push(state),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(
+        states,
+        [
+            LoadState::Loading,
+            LoadState::Interactive,
+            LoadState::Complete
+        ]
+    );
+}
