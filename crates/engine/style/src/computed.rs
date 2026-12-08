@@ -290,6 +290,19 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `overscroll-behavior-x` / `-y` (CSS Overscroll Behavior 1 §3): what
+/// happens when scrolling reaches a scroll container's edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverscrollBehavior {
+    /// Scroll chaining to the enclosing scroll containers.
+    Auto,
+    /// No scroll chaining.
+    Contain,
+    /// No scroll chaining (and no overscroll effects, which we have none
+    /// of).
+    None,
+}
+
 /// `overflow-x` / `overflow-y`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overflow {
@@ -1766,6 +1779,8 @@ pub struct ComputedValues {
     pub overflow_x: Overflow,
     /// `overflow-y`.
     pub overflow_y: Overflow,
+    /// `overscroll-behavior-x` and `-y`.
+    pub overscroll_behavior: (OverscrollBehavior, OverscrollBehavior),
     /// `top` / `right` / `bottom` / `left`.
     pub inset: Sides<LengthPercentageAuto>,
     /// `z-index` (`None` = `auto`).
@@ -1963,6 +1978,7 @@ impl ComputedValues {
             box_sizing: BoxSizing::ContentBox,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            overscroll_behavior: (OverscrollBehavior::Auto, OverscrollBehavior::Auto),
             inset: Sides::all(LengthPercentageAuto::Auto),
             z_index: None,
             width: Size::Auto,

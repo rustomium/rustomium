@@ -43,6 +43,11 @@ pub struct ScrollContainer {
     /// Whether it has a `background-attachment: local` image (painted
     /// with its content, but outside its scroller group).
     pub local_background: bool,
+    /// Its `overscroll-behavior-x` and `-y`.
+    pub overscroll: (
+        rustomium_style::computed::OverscrollBehavior,
+        rustomium_style::computed::OverscrollBehavior,
+    ),
 }
 
 /// The least overflow that lets the user scroll a box with the wheel.
@@ -283,6 +288,7 @@ fn collect(
                     parent,
                     has_sticky: b.children.has(crate::FragmentKinds::STICKY),
                     local_background: local_background(b),
+                    overscroll: b.style.overscroll_behavior,
                 });
             }
         }

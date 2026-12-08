@@ -1199,6 +1199,25 @@ fn style_sharing() {
 }
 
 #[test]
+fn overscroll_behavior() {
+    use crate::computed::OverscrollBehavior as O;
+    let s = style_of(
+        &format!("{STD}<style>#x {{ overscroll-behavior: contain none }}</style><div id=x></div>"),
+        "x",
+    );
+    assert_eq!(s.overscroll_behavior, (O::Contain, O::None));
+    let html = format!(
+        "{STD}<style>#y {{ overscroll-behavior: auto; overscroll-behavior-y: contain }}</style><div id=y><p id=z></p></div>"
+    );
+    assert_eq!(
+        style_of(&html, "y").overscroll_behavior,
+        (O::Auto, O::Contain)
+    );
+    // Not inherited.
+    assert_eq!(style_of(&html, "z").overscroll_behavior, (O::Auto, O::Auto));
+}
+
+#[test]
 fn overflow_wrap() {
     let s = style_of(
         &format!("{STD}<style>#x {{ word-wrap: break-word }}</style><div><p id=x></p></div>"),

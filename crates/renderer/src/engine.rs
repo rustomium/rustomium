@@ -2866,6 +2866,11 @@ fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)
 /// elements.
 pub(crate) fn scroll_tree(tree: &FragmentTree) -> (Vec<rustomium_gfx::ScrollNode>, Vec<NodeId>) {
     use rustomium_gfx::{MainThreadReasons, Overscroll, ScrollNode, Vec2};
+    use rustomium_style::computed::OverscrollBehavior;
+    let overscroll = |o: OverscrollBehavior| match o {
+        OverscrollBehavior::Auto => Overscroll::Auto,
+        OverscrollBehavior::Contain | OverscrollBehavior::None => Overscroll::Contain,
+    };
     rustomium_layout::user_scroll_containers(tree)
         .into_iter()
         .take(crate::protocol::MAX_SCROLLERS)
@@ -2883,7 +2888,7 @@ pub(crate) fn scroll_tree(tree: &FragmentTree) -> (Vec<rustomium_gfx::ScrollNode
                 max: Vec2::new(c.max.0, c.max.1),
                 offset: Vec2::new(c.offset.0, c.offset.1),
                 user: c.user,
-                overscroll: (Overscroll::Auto, Overscroll::Auto),
+                overscroll: (overscroll(c.overscroll.0), overscroll(c.overscroll.1)),
                 main_thread: reasons,
             };
             (node, c.node)
@@ -3108,6 +3113,17 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
     p("box-sizing", keyword(&cv.box_sizing));
     p("overflow-x", keyword(&cv.overflow_x));
     p("overflow-y", keyword(&cv.overflow_y));
+    let (ox, oy) = cv.overscroll_behavior;
+    p("overscroll-behavior-x", keyword(&ox));
+    p("overscroll-behavior-y", keyword(&oy));
+    p(
+        "overscroll-behavior",
+        if ox == oy {
+            keyword(&ox)
+        } else {
+            format!("{} {}", keyword(&ox), keyword(&oy))
+        },
+    );
     p(
         "overflow",
         if cv.overflow_x == cv.overflow_y {

@@ -17,8 +17,8 @@ use crate::computed::{
 use crate::computed::{
     BorderStyle, BoxSizing, Direction, Display, DisplayInside, DisplayInternal, DisplayOutside,
     FontFamily, FontStyle, GenericFamily, ListStylePosition, ListStyleType, Overflow, OverflowWrap,
-    Position, TextDecorationLine, TextDecorationStyle, TextTransform, TextWrapMode, VerticalAlign,
-    Visibility, WhiteSpaceCollapse,
+    OverscrollBehavior, Position, TextDecorationLine, TextDecorationStyle, TextTransform,
+    TextWrapMode, VerticalAlign, Visibility, WhiteSpaceCollapse,
 };
 use crate::input::{Input, contains_var, split_commas};
 use crate::values::{
@@ -65,6 +65,8 @@ longhands! {
     BoxSizing = "box-sizing", inherited: false;
     OverflowX = "overflow-x", inherited: false;
     OverflowY = "overflow-y", inherited: false;
+    OverscrollBehaviorX = "overscroll-behavior-x", inherited: false;
+    OverscrollBehaviorY = "overscroll-behavior-y", inherited: false;
     Top = "top", inherited: false;
     Right = "right", inherited: false;
     Bottom = "bottom", inherited: false;
@@ -599,6 +601,7 @@ pub enum SpecifiedValue {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     OverflowWrap(OverflowWrap),
+    Overscroll(OverscrollBehavior),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),
     /// A non-negative number (`flex-grow`, `flex-shrink`).
@@ -1029,6 +1032,7 @@ shorthands! {
     TextDecoration = "text-decoration";
     ListStyle = "list-style";
     Overflow = "overflow";
+    OverscrollBehavior = "overscroll-behavior";
     TextWrap = "text-wrap";
     Flex = "flex";
     FlexFlow = "flex-flow";
@@ -1140,6 +1144,7 @@ impl ShorthandId {
             ],
             S::ListStyle => vec![L::ListStyleType, L::ListStylePosition, L::ListStyleImage],
             S::Overflow => vec![L::OverflowX, L::OverflowY],
+            S::OverscrollBehavior => vec![L::OverscrollBehaviorX, L::OverscrollBehaviorY],
             S::TextWrap => vec![L::TextWrapMode],
             S::Flex => vec![L::FlexGrow, L::FlexShrink, L::FlexBasis],
             S::FlexFlow => vec![L::FlexDirection, L::FlexWrap],
@@ -1416,6 +1421,18 @@ fn is_background_longhand(id: LonghandId) -> bool {
             | L::ListStyleImage
             | L::TextShadow
             | L::BoxDecorationBreak
+    )
+}
+
+/// `auto | contain | none` (CSS Overscroll Behavior 1).
+fn parse_overscroll_behavior(input: &mut Input<'_>) -> Option<OverscrollBehavior> {
+    keyword(
+        input,
+        &[
+            ("auto", OverscrollBehavior::Auto),
+            ("contain", OverscrollBehavior::Contain),
+            ("none", OverscrollBehavior::None),
+        ],
     )
 }
 
@@ -1986,6 +2003,9 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             ],
         )?),
         L::OverflowX | L::OverflowY => V::Overflow(parse_overflow(input)?),
+        L::OverscrollBehaviorX | L::OverscrollBehaviorY => {
+            V::Overscroll(parse_overscroll_behavior(input)?)
+        }
         L::Top
         | L::Right
         | L::Bottom
@@ -3036,6 +3056,17 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
                         image_value,
                     ]))),
                 ),
+            ]
+        }
+        S::OverscrollBehavior => {
+            let x = parse_overscroll_behavior(i)?;
+            let y = i.try_parse(parse_overscroll_behavior).unwrap_or(x);
+            if !i.is_exhausted() {
+                return None;
+            }
+            vec![
+                (L::OverscrollBehaviorX, V::Overscroll(x)),
+                (L::OverscrollBehaviorY, V::Overscroll(y)),
             ]
         }
         S::Overflow => {
