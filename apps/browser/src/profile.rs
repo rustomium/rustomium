@@ -179,6 +179,12 @@ pub(crate) fn javascript_jit_pref() -> Option<bool> {
     data().map(|d| lock(&d.prefs).values.javascript_jit())
 }
 
+/// The `gpu_process` preference (`None` without a profile or when the
+/// user did not choose).
+pub(crate) fn gpu_process_pref() -> Option<bool> {
+    data().and_then(|d| lock(&d.prefs).values.gpu_process)
+}
+
 /// "Ask where to save each file".
 pub(crate) fn ask_where_to_save() -> bool {
     data().is_some_and(|d| lock(&d.prefs).values.ask_where_to_save)
@@ -803,6 +809,14 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
             }
             settings_redirect("Site settings reset")
         }
+        ("settings", "graphics") => {
+            let mut prefs = lock(&d.prefs);
+            prefs.values.gpu_process = Some(pages::query_param(url, "gpu-process").is_some());
+            settings_redirect(match prefs.save() {
+                Ok(()) => "Graphics setting saved; it takes effect when rustOmium is started again",
+                Err(_) => "Could not save the graphics setting",
+            })
+        }
         ("settings", "gpu") => settings_redirect(if crate::crash::retry_gpu() {
             "The graphics card is used again from the next start"
         } else {
@@ -831,6 +845,10 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
                 autofill_passwords: prefs.values.autofill_passwords(),
                 site_permissions: prefs.values.permission_entries(),
                 gpu_fallback: crate::crash::gpu_fallback(),
+                gpu_process: crate::gpu::supported().then(|| pages::GpuProcessSetting {
+                    enabled: prefs.values.gpu_process.unwrap_or(crate::gpu::DEFAULT),
+                    status: crate::gpu::status(),
+                }),
             };
             Internal::Html(pages::settings_page_with(
                 search::PROVIDERS,

@@ -201,6 +201,18 @@ pub struct FeatureSettings {
     /// Pages are drawn on the CPU because GPU rendering failed in earlier
     /// starts (the Graphics section offers to try the GPU again).
     pub gpu_fallback: bool,
+    /// The GPU process setting, where there can be one.
+    pub gpu_process: Option<GpuProcessSetting>,
+}
+
+/// The GPU process switch of the Graphics section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuProcessSetting {
+    /// The preference (what the next start does unless the command line
+    /// says otherwise).
+    pub enabled: bool,
+    /// What this run does (one sentence).
+    pub status: String,
 }
 
 impl Default for FeatureSettings {
@@ -214,6 +226,7 @@ impl Default for FeatureSettings {
             autofill_passwords: true,
             site_permissions: Vec::new(),
             gpu_fallback: false,
+            gpu_process: None,
         }
     }
 }
@@ -281,15 +294,30 @@ fn feature_settings_html(f: &FeatureSettings) -> String {
         |b| format!("{} in use.", crate::downloads::format_bytes(b)),
     );
     let sites = site_settings_html(&f.site_permissions);
-    let graphics = if f.gpu_fallback {
-        "<h2>Graphics</h2><p>Pages are drawn without the graphics card (slower) because \
-         rendering with it stopped unexpectedly in earlier starts.</p>\
-         <form action=\"rustomium://settings/gpu\" method=get id=gpu>\
-         <input type=hidden name=retry value=1><button>Use the graphics card again</button></form>\
-         <p class=muted>Takes effect when rustOmium is started again.</p>"
-    } else {
-        ""
-    };
+    let mut graphics = String::new();
+    if f.gpu_fallback {
+        graphics.push_str(
+            "<p>Pages are drawn without the graphics card (slower) because \
+             rendering with it stopped unexpectedly in earlier starts.</p>\
+             <form action=\"rustomium://settings/gpu\" method=get id=gpu>\
+             <input type=hidden name=retry value=1><button>Use the graphics card again</button></form>\
+             <p class=muted>Takes effect when rustOmium is started again.</p>",
+        );
+    }
+    if let Some(g) = &f.gpu_process {
+        graphics.push_str(&format!(
+            "<form action=\"rustomium://settings/graphics\" method=get id=gpu-process>\
+             <p><label><input type=checkbox name=gpu-process{}> Draw windows in a separate \
+             GPU process (the browser keeps running if the graphics driver crashes)</label></p>\
+             <input type=hidden name=submitted value=1><button>Save</button></form>\
+             <p class=muted>{} Takes effect when rustOmium is started again.</p>",
+            checked(g.enabled),
+            escape(&g.status),
+        ));
+    }
+    if !graphics.is_empty() {
+        graphics.insert_str(0, "<h2>Graphics</h2>");
+    }
     format!(
         "<h2>Downloads</h2><form action=\"rustomium://settings/downloads\" method=get id=downloads>\
          <p>Location: <input type=text name=dir value=\"{}\"> <button>Save</button></p>\
@@ -496,9 +524,23 @@ mod settings_tests {
             autofill_passwords: true,
             site_permissions: Vec::new(),
             gpu_fallback: false,
+            gpu_process: None,
         };
         let html = super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &f);
         assert!(!html.contains("Graphics"));
+        let process = super::FeatureSettings {
+            gpu_process: Some(super::GpuProcessSetting {
+                enabled: true,
+                status: "Now: GPU process <1>.".into(),
+            }),
+            ..super::FeatureSettings::default()
+        };
+        let process_html =
+            super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &process);
+        assert!(process_html.contains("<h2>Graphics</h2>"));
+        assert!(process_html.contains("rustomium://settings/graphics"));
+        assert!(process_html.contains("name=gpu-process checked"));
+        assert!(process_html.contains("GPU process &lt;1&gt;"));
         let gpu = super::FeatureSettings {
             gpu_fallback: true,
             ..super::FeatureSettings::default()

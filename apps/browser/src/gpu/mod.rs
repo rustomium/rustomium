@@ -67,14 +67,37 @@ const IDLE_TICKS: u32 = 4;
 /// (`0`).
 pub(crate) const ENV: &str = "RUSTOMIUM_GPU_PROCESS";
 
+/// Whether windows are drawn in a GPU process when nothing says
+/// otherwise.
+pub(crate) const DEFAULT: bool = false;
+
 /// Whether to use a GPU process: `flag` from the command line
-/// (`--gpu-process` / `--in-process-gpu`), else [`ENV`], else off.
-pub(crate) fn wanted(flag: Option<bool>) -> bool {
-    flag.unwrap_or_else(|| {
-        std::env::var(ENV)
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
-    })
+/// (`--gpu-process` / `--in-process-gpu`), else [`ENV`], else the
+/// profile's preference `pref` (Settings → Graphics), else [`DEFAULT`].
+pub(crate) fn wanted(flag: Option<bool>, pref: Option<bool>) -> bool {
+    let env = std::env::var(ENV).ok().and_then(|v| match v.trim() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    });
+    flag.or(env).or(pref).unwrap_or(DEFAULT)
+}
+
+/// What this run does, for Settings → Graphics.
+static STATUS: Mutex<String> = Mutex::new(String::new());
+
+/// One sentence on how windows are drawn in this run.
+pub(crate) fn status() -> String {
+    let s = STATUS.lock().unwrap_or_else(PoisonError::into_inner);
+    if s.is_empty() {
+        "Now: the browser draws its windows itself.".to_owned()
+    } else {
+        s.clone()
+    }
+}
+
+fn set_status(s: String) {
+    *STATUS.lock().unwrap_or_else(PoisonError::into_inner) = s;
 }
 
 /// Whether this platform can present from a GPU process (Windows only in
@@ -223,7 +246,10 @@ impl GpuHost {
             sender_cell: Arc::default(),
         };
         match host.launch() {
-            Ok(()) => Some(host),
+            Ok(()) => {
+                host.publish();
+                Some(host)
+            }
             Err(e) => {
                 eprintln!(
                     "rustomium: cannot start the GPU process ({e}); rendering in the browser"
@@ -307,6 +333,30 @@ impl GpuHost {
             _process: process,
         });
         Ok(())
+    }
+
+    /// Updates [`status`].
+    fn publish(&self) {
+        let restarts = match self.restart_count {
+            0 => String::new(),
+            1 => " It was restarted once.".to_owned(),
+            n => format!(" It was restarted {n} times."),
+        };
+        set_status(if self.given_up {
+            format!(
+                "Now: the browser draws its windows itself on the CPU, because the GPU \
+                 process kept exiting.{restarts}"
+            )
+        } else {
+            match &self.child {
+                Some(c) if !c.description.is_empty() => format!(
+                    "Now: a GPU process{} draws the windows ({}).{restarts}",
+                    c.pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+                    c.description
+                ),
+                _ => format!("Now: a GPU process draws the windows.{restarts}"),
+            }
+        });
     }
 
     /// The GPU process's pid (`None` while there is none).
@@ -498,6 +548,9 @@ impl GpuHost {
         } else if let Some(interval_us) = tick {
             self.ticked(interval_us);
             out.push(GpuEvent::BeginFrame);
+        }
+        if out.iter().any(|e| !matches!(e, GpuEvent::BeginFrame)) {
+            self.publish();
         }
         out
     }
@@ -892,8 +945,13 @@ mod tests {
 
     #[test]
     fn knob() {
-        assert!(wanted(Some(true)));
-        assert!(!wanted(Some(false)));
+        assert!(wanted(Some(true), Some(false)));
+        assert!(!wanted(Some(false), Some(true)));
+        if std::env::var_os(ENV).is_none() {
+            assert!(wanted(None, Some(true)));
+            assert!(!wanted(None, Some(false)));
+            assert_eq!(wanted(None, None), DEFAULT);
+        }
         for p in [
             RenderPath::Auto,
             RenderPath::Hardware,

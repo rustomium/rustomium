@@ -119,7 +119,8 @@ options:
   --gpu-process          rasterize and present in a separate GPU process (Windows; a GPU
                          driver crash then restarts that process, not the browser; also
                          RUSTOMIUM_GPU_PROCESS=1); --in-process-gpu (or =0) renders in the
-                         browser process (the default for now)
+                         browser process (the default for now). Without either, Settings →
+                         Graphics decides
   --bench-json           with --screenshot <url>: print load timings as one JSON line
                          on stdout (used by `cargo xtask bench`)
   --bench-tab <url>      with --screenshot <url>: also load <url> in another renderer
@@ -522,7 +523,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         search_template,
         renderer,
         render_path,
-        gpu_process: gpu::wanted(args.gpu_process)
+        gpu_process: gpu::wanted(args.gpu_process, profile::gpu_process_pref())
             && !args.single_process
             && gpu_process_supported(),
         devtools,
