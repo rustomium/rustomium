@@ -77,7 +77,7 @@ fn iteration(
             let mut prev = None;
             let mut fresh = Vec::new();
             for _ in 0..75_000 {
-                let edge = prev.filter(|_| rng.next() % 4 == 0);
+                let edge = prev.filter(|_| rng.next().is_multiple_of(4));
                 let h = cell(heap, edge, own);
                 prev = Some(h);
                 match rng.next() % 100 {
@@ -99,7 +99,7 @@ fn iteration(
                 }
             };
             *cycle += 1;
-            let full = *cycle % 5 == 0;
+            let full = cycle.is_multiple_of(5);
             let kind = if full {
                 CollectionKind::Full
             } else {
