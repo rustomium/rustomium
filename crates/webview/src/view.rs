@@ -106,6 +106,11 @@ pub struct WebView {
     /// The offsets of the page's `overflow` scrollers (scrolled here, as
     /// the document; see `rustomium_gfx::scroll`).
     scrollers: CompositorScrollers,
+    /// The scroller scrolling keys scroll: the focused element's or the
+    /// one last pressed in (`None`: the document).
+    key_scroller: Option<u64>,
+    /// The clock of wheel gestures (scroll latching).
+    clock: Instant,
     reset_scroll_for: Option<NavigationId>,
     restore_scroll: Option<f32>,
     takes_keys: bool,
@@ -226,6 +231,8 @@ impl WebView {
             scroll: (0.0, 0.0),
             sent_scroll: (0.0, 0.0),
             scrollers: CompositorScrollers::new(),
+            key_scroller: None,
+            clock: Instant::now(),
             reset_scroll_for: None,
             restore_scroll: None,
             takes_keys: false,
@@ -644,6 +651,7 @@ impl WebView {
             FromRenderer::Hover(link) => self.push(WebViewEvent::HoveredLinkChanged(link)),
             FromRenderer::Cursor(c) => self.push(WebViewEvent::CursorChanged(c)),
             FromRenderer::TakesKeys(b) => self.takes_keys = b,
+            FromRenderer::FocusScroller(id) => self.key_scroller = id,
             FromRenderer::OpenUrl { url, disposition } => match disposition {
                 Disposition::CurrentTab => {
                     if self.page_navigation(&url, NavigationKind::Link) {
@@ -880,6 +888,7 @@ impl WebView {
             self.reset_scroll_for = Some(id);
             self.title.clear();
             self.takes_keys = false;
+            self.key_scroller = None;
         }
         self.current_from_html = p.html.is_some();
         self.url.clone_from(&url);
@@ -1235,6 +1244,7 @@ impl WebView {
         self.focused = true;
         self.press = Some((x, y, button));
         let (dx, dy) = self.document_point(x, y);
+        self.key_scroller = self.scroller_at(dx, dy);
         self.send(ToRenderer::MouseButton {
             down: true,
             x: dx,
@@ -1296,7 +1306,8 @@ impl WebView {
                     rustomium_gfx::Vec2::new(self.scroll.0, self.scroll.1),
                     &self.scrollers.offsets(0.0),
                 );
-                self.scrollers.wheel(&chain, dx, dy, 0.0, false)
+                let now = self.clock.elapsed().as_secs_f64();
+                self.scrollers.wheel(&chain, dx, dy, now, false)
             }
             _ => WheelOutcome::Document,
         };
@@ -1342,7 +1353,10 @@ impl WebView {
             return;
         }
         let m = event.modifiers;
-        if !self.takes_keys && !(m.ctrl || m.alt || m.meta || m.command) {
+        if !self.takes_keys
+            && !(m.ctrl || m.alt || m.meta || m.command)
+            && !self.key_scroll_scroller(&event)
+        {
             let page = self.viewport.height * 0.875;
             let (x, y) = self.scroll;
             match event.key.as_str() {
@@ -1361,6 +1375,62 @@ impl WebView {
             let _ = y;
         }
         self.key(true, event);
+    }
+
+    /// The innermost `overflow` scroller at document point `(x, y)`.
+    fn scroller_at(&self, x: f32, y: f32) -> Option<u64> {
+        let f = self.frame.as_ref()?;
+        if self.scrollers.is_empty() {
+            return None;
+        }
+        let chain = rustomium_gfx::scroller_chain_at(
+            &f.list,
+            rustomium_gfx::Point::new(x, y),
+            rustomium_gfx::Vec2::new(self.scroll.0, self.scroll.1),
+            &self.scrollers.offsets(0.0),
+        );
+        chain
+            .last()
+            .copied()
+            .filter(|&id| id != rustomium_gfx::scroll::FOREIGN_SCROLLER)
+    }
+
+    /// Scrolling keys for the key scroller (the focused element's or the
+    /// one last pressed in, chaining to the enclosing ones): whether one
+    /// took the key (if not, the document scrolls).
+    fn key_scroll_scroller(&mut self, event: &KeyboardEvent) -> bool {
+        use rustomium_gfx::KeyScroll;
+        let k = match event.key.as_str() {
+            "ArrowDown" => KeyScroll::Line(0.0, 1.0),
+            "ArrowUp" => KeyScroll::Line(0.0, -1.0),
+            "ArrowRight" => KeyScroll::Line(1.0, 0.0),
+            "ArrowLeft" => KeyScroll::Line(-1.0, 0.0),
+            "PageDown" => KeyScroll::Page(1.0),
+            "PageUp" => KeyScroll::Page(-1.0),
+            " " if event.modifiers.shift => KeyScroll::Page(-1.0),
+            " " => KeyScroll::Page(1.0),
+            "Home" => KeyScroll::Start,
+            "End" => KeyScroll::End,
+            _ => return false,
+        };
+        let Some(id) = self.key_scroller else {
+            return false;
+        };
+        let chain = self.scrollers.chain_of(id);
+        match self.scrollers.key(&chain, k, 0.0, false) {
+            WheelOutcome::Scrolled(_) => {
+                if let Some((seq, offsets)) = self.scrollers.take_updates(0.0) {
+                    self.send(ToRenderer::ScrollElements {
+                        seq,
+                        offsets: offsets.iter().map(|(id, v)| (*id, v.x, v.y)).collect(),
+                    });
+                }
+                self.push(WebViewEvent::FrameReady);
+                true
+            }
+            WheelOutcome::Contained => true,
+            WheelOutcome::Document | WheelOutcome::MainThread => false,
+        }
     }
 
     /// A key was released.

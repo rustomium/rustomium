@@ -33,7 +33,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::Vec2;
+use crate::geom::{Size, Vec2};
+use crate::scrollbar::ScrollbarStyle;
 
 /// A scroller's group in a display list: its items are drawn at
 /// `painted`, the scroller's offset when they were painted.
@@ -126,6 +127,14 @@ impl MainThreadReasons {
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// Whether the scroller must be drawn at the offset the renderer
+    /// painted (its content does not all move with its scroller groups):
+    /// offsets the compositor gives it otherwise (keys, scrollbar) only
+    /// show once the renderer painted them.
+    pub fn draws_painted(self) -> bool {
+        self.0 & (Self::STICKY_DESCENDANTS.0 | Self::LOCAL_BACKGROUND.0) != 0
+    }
 }
 
 /// `overscroll-behavior` of a scroller along one axis (CSS Overscroll
@@ -151,12 +160,16 @@ pub struct ScrollNode {
     pub max: Vec2,
     /// The offset it was painted at.
     pub offset: Vec2,
+    /// The size of its scrollport (padding box).
+    pub port: Size,
     /// Whether the user may scroll it horizontally / vertically.
     pub user: (bool, bool),
     /// Scroll chaining past its edges.
     pub overscroll: (Overscroll, Overscroll),
     /// Why the compositor must not scroll it (empty: it may).
     pub main_thread: MainThreadReasons,
+    /// How its scrollbars look (`scrollbar-width`, `scrollbar-color`).
+    pub scrollbar: ScrollbarStyle,
 }
 
 /// The least overflow that lets the user scroll a scroller with the wheel
@@ -172,15 +185,64 @@ pub const FOREIGN_SCROLLER: u64 = u64::MAX;
 /// Duration of an animated scroll (wheel notches), in seconds.
 pub const SCROLL_ANIMATION: f64 = 0.12;
 
+/// How long a wheel gesture stays latched to the scroller it started on
+/// after its last event, in seconds (Chrome ends a wheel scroll
+/// transaction without phase information after 500 ms).
+pub const WHEEL_LATCH_TIMEOUT: f64 = 0.5;
+
+/// The distance of an arrow key scroll, in CSS px.
+pub const LINE_SCROLL: f32 = 40.0;
+
+/// The part of a scrollport a page key scrolls (as the document).
+pub const PAGE_SCROLL: f32 = 0.875;
+
+/// A keyboard scroll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyScroll {
+    /// An arrow key: [`LINE_SCROLL`] along x and y by these signs.
+    Line(f32, f32),
+    /// Page Down / Space (`1`), Page Up / Shift+Space (`-1`): a page of
+    /// the scrollport ([`PAGE_SCROLL`]).
+    Page(f32),
+    /// Home.
+    Start,
+    /// End.
+    End,
+}
+
+impl KeyScroll {
+    /// The scroll delta for a scrollport of size `port`.
+    pub fn delta(self, port: Size) -> Vec2 {
+        match self {
+            KeyScroll::Line(x, y) => Vec2::new(x * LINE_SCROLL, y * LINE_SCROLL),
+            KeyScroll::Page(sign) => Vec2::new(0.0, sign * (port.height * PAGE_SCROLL).max(40.0)),
+            KeyScroll::Start => Vec2::new(0.0, -1.0e9),
+            KeyScroll::End => Vec2::new(0.0, 1.0e9),
+        }
+    }
+}
+
 impl ScrollNode {
     /// Whether the user can scroll it by `(dx, dy)` from `offset` with
     /// the wheel (it has enough overflow that way and is not at that end).
     pub fn can_scroll(&self, offset: Vec2, dx: f32, dy: f32) -> bool {
+        self.can_scroll_by(offset, dx, dy, WHEEL_MIN_OVERFLOW)
+    }
+
+    /// Whether the user can scroll it by `(dx, dy)` from `offset` along an
+    /// axis with at least `min_overflow` of overflow.
+    fn can_scroll_by(&self, offset: Vec2, dx: f32, dy: f32, min_overflow: f32) -> bool {
         let axis = |d: f32, user: bool, off: f32, max: f32| {
-            user && max >= WHEEL_MIN_OVERFLOW
-                && ((d > 0.0 && off < max - 0.5) || (d < 0.0 && off > 0.5))
+            user && max >= min_overflow && ((d > 0.0 && off < max - 0.5) || (d < 0.0 && off > 0.5))
         };
         axis(dx, self.user.0, offset.x, self.max.x) || axis(dy, self.user.1, offset.y, self.max.y)
+    }
+
+    /// Whether the wheel can scroll it along the axes of `(dx, dy)` at
+    /// all (whatever its offset).
+    fn wheel_axis(&self, dx: f32, dy: f32) -> bool {
+        (dx != 0.0 && self.user.0 && self.max.x >= WHEEL_MIN_OVERFLOW)
+            || (dy != 0.0 && self.user.1 && self.max.y >= WHEEL_MIN_OVERFLOW)
     }
 
     /// Whether scrolling by `(dx, dy)` past its edge stops here.
@@ -263,6 +325,13 @@ impl Scroller {
     }
 }
 
+/// What a wheel gesture is latched to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Latch {
+    Scroller(u64),
+    Document,
+}
+
 /// The browser-side state of a page's scrollers (see the module
 /// documentation).
 #[derive(Clone, Debug, Default)]
@@ -271,6 +340,9 @@ pub struct CompositorScrollers {
     /// The number of the last update given by
     /// [`CompositorScrollers::take_updates`].
     seq: u64,
+    /// The scroller (or the document) the current wheel gesture scrolls,
+    /// and the time of its last event.
+    latch: Option<(Latch, f64)>,
 }
 
 impl CompositorScrollers {
@@ -329,6 +401,31 @@ impl CompositorScrollers {
     /// Forgets every scroller (a new document).
     pub fn clear(&mut self) {
         self.scrollers.clear();
+        self.latch = None;
+    }
+
+    /// The nodes of the scroll tree (outermost first).
+    pub fn nodes(&self) -> impl Iterator<Item = &ScrollNode> {
+        self.scrollers.iter().map(|s| &s.node)
+    }
+
+    /// Scroller `id` and its enclosing scrollers, outermost first (as
+    /// [`scroller_chain_at`](crate::scroller_chain_at) gives them); empty
+    /// if `id` is unknown.
+    pub fn chain_of(&self, id: u64) -> Vec<u64> {
+        let mut chain = Vec::new();
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let Some(node) = self.node(id) else { break };
+            // (A malformed tree could loop.)
+            if chain.contains(&id) || chain.len() > self.scrollers.len() {
+                break;
+            }
+            chain.push(id);
+            at = node.parent;
+        }
+        chain.reverse();
+        chain
     }
 
     /// Scroller `id`'s current offset.
@@ -336,14 +433,28 @@ impl CompositorScrollers {
         self.find(id).map(|i| self.scrollers[i].offset(time))
     }
 
-    /// The current offsets of the scrollers (for drawing).
+    /// The current offsets of the scrollers (for drawing). Scrollers that
+    /// must be drawn as painted ([`MainThreadReasons::draws_painted`])
+    /// are at their painted offset.
     pub fn offsets(&self, time: f64) -> crate::ScrollerOffsets {
         ScrollerOffsets::new(
             self.scrollers
                 .iter()
-                .map(|s| (s.node.id, s.offset(time)))
+                .map(|s| {
+                    let at = if s.node.main_thread.draws_painted() {
+                        s.node.offset
+                    } else {
+                        s.offset(time)
+                    };
+                    (s.node.id, at)
+                })
                 .collect(),
         )
+    }
+
+    /// Where scroller `id`'s animation ends (its offset if none runs).
+    pub fn target(&self, id: u64) -> Option<Vec2> {
+        self.find(id).map(|i| self.scrollers[i].target)
     }
 
     /// Whether a scroll animation is running (keep drawing frames).
@@ -372,11 +483,103 @@ impl CompositorScrollers {
     /// scroller with [`MainThreadReasons`] (or one not in the tree) that
     /// the wheel reaches before one that can move leaves the event to the
     /// renderer; `overscroll-behavior: contain` stops the search.
+    ///
+    /// Scroll latching: within a gesture (events less than
+    /// [`WHEEL_LATCH_TIMEOUT`] apart) the wheel keeps scrolling the
+    /// scroller (or the document) the gesture started on, wherever the
+    /// pointer is, without chaining at its edge; a gesture the renderer
+    /// handles latches nothing.
     pub fn wheel(
         &mut self,
         chain: &[u64],
         dx: f32,
         dy: f32,
+        time: f64,
+        animate: bool,
+    ) -> WheelOutcome {
+        if let Some(out) = self.latched_wheel(dx, dy, time, animate) {
+            return out;
+        }
+        let out = self.scroll_chain(
+            chain,
+            |_| Vec2::new(dx, dy),
+            WHEEL_MIN_OVERFLOW,
+            true,
+            time,
+            animate,
+        );
+        self.latch = match out {
+            WheelOutcome::Scrolled(id) => Some((Latch::Scroller(id), time)),
+            WheelOutcome::Document => Some((Latch::Document, time)),
+            WheelOutcome::Contained | WheelOutcome::MainThread => None,
+        };
+        out
+    }
+
+    /// A wheel event of the latched gesture, if one is running and its
+    /// target can take this event's axes.
+    fn latched_wheel(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        time: f64,
+        animate: bool,
+    ) -> Option<WheelOutcome> {
+        let (latch, last) = self.latch?;
+        if !(time >= last && time - last < WHEEL_LATCH_TIMEOUT) {
+            self.latch = None;
+            return None;
+        }
+        let id = match latch {
+            Latch::Document => {
+                self.latch = Some((latch, time));
+                return Some(WheelOutcome::Document);
+            }
+            Latch::Scroller(id) => id,
+        };
+        let s = self.find(id).map(|i| &self.scrollers[i]);
+        let Some(s) = s.filter(|s| !s.node.main_thread.any() && s.node.wheel_axis(dx, dy)) else {
+            self.latch = None;
+            return None;
+        };
+        self.latch = Some((latch, time));
+        if s.node.can_scroll(s.target, dx, dy) {
+            let to = Vec2::new(
+                s.target.x + if s.node.user.0 { dx } else { 0.0 },
+                s.target.y + if s.node.user.1 { dy } else { 0.0 },
+            );
+            self.scroll_to(id, to, time, animate);
+        }
+        // At its edge: the gesture does not chain.
+        Some(WheelOutcome::Scrolled(id))
+    }
+
+    /// Ends the current wheel gesture (the next event starts a new one).
+    pub fn end_wheel_gesture(&mut self) {
+        self.latch = None;
+    }
+
+    /// A keyboard scroll of the scroller `chain` (outermost first, from
+    /// the focused element's or last clicked scroller, see
+    /// [`CompositorScrollers::chain_of`]): scrolls the innermost one that
+    /// can move that way, by `key`'s delta for its scrollport, chaining
+    /// at the edges like the wheel. Scrollers the renderer must draw
+    /// ([`MainThreadReasons::draws_painted`]) are scrolled too: they show
+    /// the offset once the renderer took it (see
+    /// [`CompositorScrollers::take_updates`]).
+    pub fn key(&mut self, chain: &[u64], key: KeyScroll, time: f64, animate: bool) -> WheelOutcome {
+        self.scroll_chain(chain, |n| key.delta(n.port), 1.0, false, time, animate)
+    }
+
+    /// Scrolls the innermost scroller of `chain` that can move by its
+    /// `delta` (see [`CompositorScrollers::wheel`]); scrollers with
+    /// [`MainThreadReasons`] stop the search when `wheel`.
+    fn scroll_chain(
+        &mut self,
+        chain: &[u64],
+        delta: impl Fn(&ScrollNode) -> Vec2,
+        min_overflow: f32,
+        wheel: bool,
         time: f64,
         animate: bool,
     ) -> WheelOutcome {
@@ -388,20 +591,21 @@ impl CompositorScrollers {
                 return WheelOutcome::MainThread;
             };
             let s = &self.scrollers[i];
-            if s.node.main_thread.any() {
+            if wheel && s.node.main_thread.any() {
                 return WheelOutcome::MainThread;
             }
+            let d = delta(&s.node);
             // Successive notches add up from where the animation ends.
-            if s.node.can_scroll(s.target, dx, dy) {
+            if s.node.can_scroll_by(s.target, d.x, d.y, min_overflow) {
                 let step = |d: f32, user: bool| if user { d } else { 0.0 };
                 let to = Vec2::new(
-                    s.target.x + step(dx, s.node.user.0),
-                    s.target.y + step(dy, s.node.user.1),
+                    s.target.x + step(d.x, s.node.user.0),
+                    s.target.y + step(d.y, s.node.user.1),
                 );
                 self.scroll_to(id, to, time, animate);
                 return WheelOutcome::Scrolled(id);
             }
-            if s.node.contains_overscroll(dx, dy) {
+            if s.node.contains_overscroll(d.x, d.y) {
                 return WheelOutcome::Contained;
             }
         }
@@ -439,9 +643,11 @@ mod tests {
             parent,
             max: Vec2::new(0.0, max_y),
             offset: Vec2::ZERO,
+            port: Size::new(100.0, 200.0),
             user: (true, true),
             overscroll: (Overscroll::Auto, Overscroll::Auto),
             main_thread: MainThreadReasons::NONE,
+            scrollbar: ScrollbarStyle::default(),
         }
     }
 
@@ -461,36 +667,37 @@ mod tests {
 
     #[test]
     fn wheel_scrolls_the_innermost_scroller_and_chains_at_its_edge() {
+        // (Each event a gesture of its own: see `wheel_gestures_latch`.)
         let mut c = CompositorScrollers::new();
         c.update_tree(&[node(1, None, 500.0), node(2, Some(1), 100.0)], 0, 0.0);
         assert_eq!(
-            c.wheel(&[1, 2], 0.0, 60.0, 0.0, false),
+            c.wheel(&[1, 2], 0.0, 60.0, 1.0, false),
             WheelOutcome::Scrolled(2)
         );
         assert_eq!(c.offset(2, 0.0), Some(Vec2::new(0.0, 60.0)));
         // Clamped at the end of its range.
         assert_eq!(
-            c.wheel(&[1, 2], 0.0, 60.0, 0.0, false),
+            c.wheel(&[1, 2], 0.0, 60.0, 2.0, false),
             WheelOutcome::Scrolled(2)
         );
         assert_eq!(c.offset(2, 0.0), Some(Vec2::new(0.0, 100.0)));
         // At its end: the outer scroller moves.
         assert_eq!(
-            c.wheel(&[1, 2], 0.0, 60.0, 0.0, false),
+            c.wheel(&[1, 2], 0.0, 60.0, 3.0, false),
             WheelOutcome::Scrolled(1)
         );
         assert_eq!(c.offset(1, 0.0), Some(Vec2::new(0.0, 60.0)));
         // Up: the inner one again.
         assert_eq!(
-            c.wheel(&[1, 2], 0.0, -10.0, 0.0, false),
+            c.wheel(&[1, 2], 0.0, -10.0, 4.0, false),
             WheelOutcome::Scrolled(2)
         );
         // Neither can scroll horizontally: the document.
         assert_eq!(
-            c.wheel(&[1, 2], 40.0, 0.0, 0.0, false),
+            c.wheel(&[1, 2], 40.0, 0.0, 5.0, false),
             WheelOutcome::Document
         );
-        assert_eq!(c.wheel(&[], 0.0, 40.0, 0.0, false), WheelOutcome::Document);
+        assert_eq!(c.wheel(&[], 0.0, 40.0, 6.0, false), WheelOutcome::Document);
     }
 
     #[test]
@@ -588,5 +795,118 @@ mod tests {
         assert_eq!(c.offset(1, 0.0), Some(Vec2::new(0.0, 100.0)));
         // Scrollers gone from the tree are forgotten.
         assert!(c.node(2).is_none());
+    }
+    #[test]
+    fn wheel_gestures_latch_to_their_first_scroller() {
+        let mut c = CompositorScrollers::new();
+        c.update_tree(&[node(1, None, 500.0), node(2, Some(1), 100.0)], 0, 0.0);
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 60.0, 0.0, false),
+            WheelOutcome::Scrolled(2)
+        );
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 60.0, 0.1, false),
+            WheelOutcome::Scrolled(2)
+        );
+        // At its end mid-gesture: no chaining to the outer one.
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 60.0, 0.2, false),
+            WheelOutcome::Scrolled(2)
+        );
+        assert_eq!(c.offset(1, 1.0), Some(Vec2::ZERO));
+        // Even with the pointer elsewhere (over the document).
+        assert_eq!(
+            c.wheel(&[], 0.0, 60.0, 0.3, false),
+            WheelOutcome::Scrolled(2)
+        );
+        // A pause ends the gesture: the next one chains.
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 60.0, 1.0, false),
+            WheelOutcome::Scrolled(1)
+        );
+        // A gesture started on the document stays there.
+        c.scroll_to(1, Vec2::new(0.0, 500.0), 1.0, false);
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 60.0, 2.0, false),
+            WheelOutcome::Document
+        );
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, -60.0, 2.1, false),
+            WheelOutcome::Document
+        );
+        c.end_wheel_gesture();
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, -60.0, 2.2, false),
+            WheelOutcome::Scrolled(2)
+        );
+        // An axis the latched scroller cannot take ends the gesture.
+        let mut wide = node(3, None, 0.0);
+        wide.max = Vec2::new(300.0, 0.0);
+        c.update_tree(
+            &[node(1, None, 500.0), node(2, Some(1), 100.0), wide],
+            0,
+            3.0,
+        );
+        assert_eq!(
+            c.wheel(&[1, 2], 0.0, 10.0, 3.0, false),
+            WheelOutcome::Scrolled(2)
+        );
+        assert_eq!(
+            c.wheel(&[3], 40.0, 0.0, 3.1, false),
+            WheelOutcome::Scrolled(3)
+        );
+    }
+
+    #[test]
+    fn keys_scroll_the_chain_by_lines_pages_and_ends() {
+        let mut c = CompositorScrollers::new();
+        let mut inner = node(2, Some(1), 1000.0);
+        inner.main_thread = MainThreadReasons::STICKY_DESCENDANTS;
+        // A scroller too small for the wheel still takes keys.
+        let mut small = node(3, Some(2), 10.0);
+        small.port = Size::new(100.0, 50.0);
+        c.update_tree(&[node(1, None, 500.0), inner, small], 0, 0.0);
+        assert_eq!(c.chain_of(3), vec![1, 2, 3]);
+        assert!(c.chain_of(9).is_empty());
+        let chain = c.chain_of(3);
+        assert_eq!(
+            c.key(&chain, KeyScroll::Line(0.0, 1.0), 0.0, true),
+            WheelOutcome::Scrolled(3)
+        );
+        assert_eq!(c.offset(3, 1.0), Some(Vec2::new(0.0, 10.0)));
+        // At its end: the enclosing one (drawn as painted until the
+        // renderer took the offset), by a page of its port.
+        assert_eq!(
+            c.key(&chain, KeyScroll::Page(1.0), 1.0, true),
+            WheelOutcome::Scrolled(2)
+        );
+        assert_eq!(c.offset(2, 2.0), Some(Vec2::new(0.0, 175.0)));
+        assert_eq!(c.offsets(2.0).get(2), Some(Vec2::ZERO));
+        assert_eq!(
+            c.key(&chain, KeyScroll::End, 2.0, true),
+            WheelOutcome::Scrolled(2)
+        );
+        assert_eq!(c.offset(2, 3.0), Some(Vec2::new(0.0, 1000.0)));
+        assert_eq!(
+            c.key(&chain, KeyScroll::End, 3.0, true),
+            WheelOutcome::Scrolled(1)
+        );
+        assert_eq!(
+            c.key(&chain, KeyScroll::End, 4.0, true),
+            WheelOutcome::Document
+        );
+        assert_eq!(
+            c.key(&chain, KeyScroll::Start, 5.0, true),
+            WheelOutcome::Scrolled(3)
+        );
+        // No horizontal overflow anywhere.
+        assert_eq!(
+            c.key(&chain, KeyScroll::Line(1.0, 0.0), 6.0, true),
+            WheelOutcome::Document
+        );
+        assert_eq!(
+            c.key(&[FOREIGN_SCROLLER], KeyScroll::End, 6.0, true),
+            WheelOutcome::MainThread
+        );
     }
 }

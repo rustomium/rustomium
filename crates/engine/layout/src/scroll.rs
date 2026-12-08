@@ -45,6 +45,13 @@ pub struct ScrollContainer {
     /// Whether it has a `background-attachment: local` image (painted
     /// with its content, but outside its scroller group).
     pub local_background: bool,
+    /// Its `scrollbar-width`.
+    pub scrollbar_width: rustomium_style::ui::ScrollbarWidth,
+    /// Its `scrollbar-color` (thumb, track; `None`: `auto`).
+    pub scrollbar_color: Option<(
+        rustomium_style::computed::Rgba,
+        rustomium_style::computed::Rgba,
+    )>,
     /// Its `overscroll-behavior-x` and `-y`.
     pub overscroll: (
         rustomium_style::computed::OverscrollBehavior,
@@ -291,6 +298,8 @@ fn collect(
                     has_sticky: main_thread_sticky(&b.children, 0),
                     local_background: local_background(b),
                     overscroll: b.style.overscroll_behavior,
+                    scrollbar_width: b.style.scrollbar_width,
+                    scrollbar_color: b.style.scrollbar_color,
                 });
             }
         }

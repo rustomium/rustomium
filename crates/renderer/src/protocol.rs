@@ -1006,6 +1006,12 @@ pub enum FromRenderer {
     /// Whether the focused element uses the arrow keys and Space itself (a
     /// form control): the browser then does not scroll on those keys.
     TakesKeys(bool),
+    /// The focus moved to an element: the innermost `overflow` scroller
+    /// the user can scroll that contains it (or is it), by its scroll
+    /// node id (see [`crate::Frame::scrollers`]); `None`: the document.
+    /// The browser scrolls it on scrolling keys (as it does the scroller
+    /// last clicked in).
+    FocusScroller(Option<u64>),
     /// The user activated a link: navigate to `url`.
     OpenUrl {
         /// Absolute URL.

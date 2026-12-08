@@ -77,6 +77,9 @@ pub(crate) enum TabUpdate {
     Cursor(PageCursor),
     /// The focused page element uses the arrow keys and Space.
     TakesKeys(bool),
+    /// The focused element's `overflow` scroller (`None`: the document),
+    /// which scrolling keys scroll.
+    FocusScroller(Option<u64>),
     /// The page asked to open a URL.
     Open(String, Disposition),
     /// The page navigated itself (`location`): URL and whether the
@@ -1109,6 +1112,7 @@ impl Tab {
                 self.url = url.clone();
                 out.push(TabUpdate::Url(url));
                 out.push(TabUpdate::TakesKeys(false));
+                out.push(TabUpdate::FocusScroller(None));
             }
             FromRenderer::Favicon(icon) => {
                 out.push(TabUpdate::Favicon(Some(rustomium_ui::Favicon::from_rgba(
@@ -1208,6 +1212,7 @@ impl Tab {
             FromRenderer::Hover(link) => out.push(TabUpdate::Hover(link)),
             FromRenderer::Cursor(c) => out.push(TabUpdate::Cursor(c)),
             FromRenderer::TakesKeys(b) => out.push(TabUpdate::TakesKeys(b)),
+            FromRenderer::FocusScroller(id) => out.push(TabUpdate::FocusScroller(id)),
             FromRenderer::OpenUrl { url, disposition } => {
                 if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     out.push(TabUpdate::Open(url, disposition));

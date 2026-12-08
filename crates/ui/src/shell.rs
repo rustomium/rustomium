@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustomium_gfx::{Color, DisplayList, Insets, Path, Point, Rect, Size, Vec2};
 use rustomium_text::{FontContext, FontWeight};
 
-use crate::content::{ContentView, PageView};
+use crate::content::{BarDrag, ContentView, PageView};
 use crate::event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 use crate::icons::Icon;
 use crate::impl_as_any;
@@ -1164,6 +1164,7 @@ impl BrowserShell {
         {
             self.content_press = Some((*pos, *button));
             let doc = self.document_point(*pos);
+            self.note_key_scroller(doc);
             let mods = self.ui.modifiers();
             self.commands.push(ShellCommand::ContentPress {
                 pos: doc,
@@ -1258,6 +1259,10 @@ impl BrowserShell {
         if self.content_view().state_mut().takes_keys {
             return false;
         }
+        if self.key_scroll_scroller(key) {
+            self.ui.request_redraw();
+            return true;
+        }
         let view = self.content_rect().size();
         let page = (view.height * 0.875).max(40.0);
         let t = self.page_target();
@@ -1278,9 +1283,169 @@ impl BrowserShell {
         true
     }
 
+    /// The scroller a press at document point `doc` was in becomes the one
+    /// scrolling keys scroll (until the renderer reports a focus change).
+    fn note_key_scroller(&mut self, doc: Point) {
+        let time = self.ui.time();
+        let state = self.content_view().state_mut();
+        let Some(page) = &state.page else { return };
+        state.key_scroller = if state.scrollers.is_empty() {
+            None
+        } else {
+            let chain = rustomium_gfx::scroller_chain_at(
+                &page.list,
+                doc,
+                state.scroll(time),
+                &state.scrollers.offsets(time),
+            );
+            chain
+                .last()
+                .copied()
+                .filter(|&id| id != rustomium_gfx::scroll::FOREIGN_SCROLLER)
+        };
+    }
+
+    /// Scrolling keys for the key scroller (see `note_key_scroller`):
+    /// returns whether it (or an enclosing scroller) took the key; if not,
+    /// the document scrolls.
+    fn key_scroll_scroller(&mut self, key: &KeyEvent) -> bool {
+        use rustomium_gfx::{KeyScroll, WheelOutcome};
+        let k = match key.key {
+            Key::Named(NamedKey::ArrowDown) => KeyScroll::Line(0.0, 1.0),
+            Key::Named(NamedKey::ArrowUp) => KeyScroll::Line(0.0, -1.0),
+            Key::Named(NamedKey::ArrowRight) => KeyScroll::Line(1.0, 0.0),
+            Key::Named(NamedKey::ArrowLeft) => KeyScroll::Line(-1.0, 0.0),
+            Key::Named(NamedKey::PageDown) => KeyScroll::Page(1.0),
+            Key::Named(NamedKey::PageUp) => KeyScroll::Page(-1.0),
+            Key::Named(NamedKey::Space) if key.mods.shift => KeyScroll::Page(-1.0),
+            Key::Named(NamedKey::Space) => KeyScroll::Page(1.0),
+            Key::Named(NamedKey::Home) => KeyScroll::Start,
+            Key::Named(NamedKey::End) => KeyScroll::End,
+            _ => return false,
+        };
+        let time = self.ui.time();
+        let state = self.content_view().state_mut();
+        let Some(id) = state.key_scroller else {
+            return false;
+        };
+        let chain = state.scrollers.chain_of(id);
+        if chain.is_empty() {
+            return false;
+        }
+        matches!(
+            state.scrollers.key(&chain, k, time, true),
+            WheelOutcome::Scrolled(_) | WheelOutcome::Contained
+        )
+    }
+
+    /// Pointer handling for the scrollbars of the page's `overflow`
+    /// scrollers: hover, thumb drags and track clicks, which scroll them
+    /// on the compositor. Returns `true` if the event was consumed.
+    fn scroller_bar_pointer(&mut self, event: &InputEvent) -> bool {
+        use rustomium_gfx::scrollbar::{Axis, ScrollbarPart};
+        let time = self.ui.time();
+        match event {
+            InputEvent::PointerMove(pos) => {
+                if let Some(drag) = self.content_view().bar_drag {
+                    let moved = match drag.bar.axis {
+                        Axis::Vertical => pos.y - drag.start.y,
+                        Axis::Horizontal => pos.x - drag.start.x,
+                    };
+                    let to = drag.bar.dragged(drag.from, moved);
+                    let state = self.content_view().state_mut();
+                    state.scrollers.scroll_to(drag.bar.id, to, time, false);
+                    self.ui.request_redraw();
+                    return true;
+                }
+                let over = if self.pointer_over_overlay(*pos) {
+                    None
+                } else {
+                    self.content_view()
+                        .state()
+                        .and_then(|s| s.bar_at(*pos))
+                        .map(|b| (b.id, b.axis))
+                };
+                if self.content_view().bar_hover != over {
+                    self.content_view().bar_hover = over;
+                    self.ui.request_redraw();
+                }
+                false
+            }
+            InputEvent::PointerDown {
+                pos,
+                button: PointerButton::Primary,
+            } => {
+                if self.pointer_over_overlay(*pos) {
+                    return false;
+                }
+                let Some(bar) = self.content_view().state().and_then(|s| s.bar_at(*pos)) else {
+                    return false;
+                };
+                // Something drawn over the scrollport takes the press.
+                let doc = self.document_point(*pos);
+                let state = self.content_view().state_mut();
+                let Some(page) = &state.page else {
+                    return false;
+                };
+                let chain = rustomium_gfx::scroller_chain_at(
+                    &page.list,
+                    doc,
+                    state.scroll(time),
+                    &state.scrollers.offsets(time),
+                );
+                if !chain.contains(&bar.id) {
+                    return false;
+                }
+                let Some(part) = bar.part_at(*pos) else {
+                    return false;
+                };
+                let from = state.scrollers.target(bar.id).unwrap_or(Vec2::ZERO);
+                state.key_scroller = Some(bar.id);
+                match part {
+                    ScrollbarPart::Thumb => {
+                        self.content_view().bar_drag = Some(BarDrag {
+                            bar,
+                            start: *pos,
+                            from,
+                        });
+                    }
+                    ScrollbarPart::Before | ScrollbarPart::After => {
+                        let page = state.scrollers.node(bar.id).map_or(Size::ZERO, |n| n.port);
+                        let sign = if part == ScrollbarPart::Before {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let page_of =
+                            |len: f32| sign * (len * rustomium_gfx::scroll::PAGE_SCROLL).max(40.0);
+                        let to = match bar.axis {
+                            Axis::Vertical => Vec2::new(from.x, from.y + page_of(page.height)),
+                            Axis::Horizontal => Vec2::new(from.x + page_of(page.width), from.y),
+                        };
+                        state.scrollers.scroll_to(bar.id, to, time, true);
+                    }
+                }
+                self.ui.blur();
+                self.ui.request_redraw();
+                true
+            }
+            InputEvent::PointerUp { .. } => {
+                if self.content_view().bar_drag.take().is_some() {
+                    self.ui.request_redraw();
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Pointer handling for the page: scrollbar, hover and clicks. Returns
     /// `true` if the event was consumed.
     fn content_pointer(&mut self, event: &InputEvent) -> bool {
+        if self.scroller_bar_pointer(event) {
+            return true;
+        }
         let rect = self.content_rect();
         let time = self.ui.time();
         match event {
@@ -1590,6 +1755,14 @@ impl BrowserShell {
     pub fn set_page_cursor(&mut self, id: u64, cursor: CursorKind) {
         let state = self.content_view().states.entry(id).or_default();
         state.cursor = cursor;
+    }
+
+    /// The `overflow` scroller holding the focused element of tab `id`'s
+    /// page (`None`: the document): scrolling keys scroll it (see
+    /// `rustomium_gfx::CompositorScrollers::key`).
+    pub fn set_page_key_scroller(&mut self, id: u64, scroller: Option<u64>) {
+        let state = self.content_view().states.entry(id).or_default();
+        state.key_scroller = scroller;
     }
 
     /// Whether the focused element of tab `id`'s page uses the arrow keys

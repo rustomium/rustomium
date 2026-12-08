@@ -593,9 +593,11 @@ fn wheel_over_overflow_scrollers_is_composited() {
         parent: None,
         max: Vec2::new(0.0, 300.0),
         offset: Vec2::ZERO,
+        port: Size::new(300.0, 300.0),
         user: (true, true),
         overscroll: (Overscroll::Auto, Overscroll::Auto),
         main_thread: reasons,
+        scrollbar: Default::default(),
     };
     s.set_page(
         id,
@@ -630,13 +632,18 @@ fn wheel_over_overflow_scrollers_is_composited() {
     let (seq, offsets) = s.take_scroller_updates(id).expect("an update");
     assert_eq!((seq, offsets), (1, vec![(1, Vec2::new(0.0, 200.0))]));
     assert_eq!(s.take_scroller_updates(id), None);
-    // At its end the page scrolls (scroll chaining).
+    // At its end, within the same gesture, nothing chains (latching).
     assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
     assert_eq!(s.page_scroll(id).y, 0.0);
+    assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    // A new gesture: the page scrolls (scroll chaining).
+    s.set_time(1.0);
     assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
     assert_eq!(s.page_scroll(id).y, 200.0);
     s.scroll_page_to(id, Vec2::ZERO, false);
     // Over #2 the renderer decides: nothing scrolls here.
+    s.set_time(2.0);
     assert_eq!(wheel(&mut s, 500.0, 200.0), Some(false));
     assert_eq!(s.page_scroll(id).y, 0.0);
     // The next update carries its end offset.
@@ -851,4 +858,149 @@ fn the_star_is_clicked_once_and_only_on_the_star() {
     // A click into the text is no star click.
     click(&mut s, Point::new(r.x0 + 120.0, r.center().y));
     assert_eq!(stars(s.take_commands()), 0);
+}
+
+/// A shell showing a page with one `overflow` scroller (id 1) at document
+/// 0,0..300,300 with 300 px to scroll vertically.
+fn scroller_page() -> (BrowserShell, u64) {
+    use rustomium_gfx::{
+        Color, DisplayList, MainThreadReasons, Overscroll, Rect, ScrollNode, Shape, Vec2,
+    };
+    use rustomium_ui::{PageView, TabInfo};
+    use std::sync::Arc;
+    let mut s = shell(true);
+    s.set_tabs(vec![TabInfo::with_url("Page", "https://example.com/")], 0);
+    let id = s.tabs()[0].id;
+    let mut list = DisplayList::new();
+    list.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 300.0, 300.0)));
+    list.push_scroller(1, Vec2::ZERO);
+    list.fill_rect(Rect::new(0.0, 0.0, 300.0, 600.0), Color::rgb(0, 0, 255));
+    list.pop();
+    list.pop();
+    s.set_page(
+        id,
+        Some(PageView {
+            list: Arc::new(list),
+            document_size: Size::new(1280.0, 5000.0),
+            background: Color::WHITE,
+            scroll_regions: Vec::new(),
+            scrollers: vec![ScrollNode {
+                id: 1,
+                parent: None,
+                max: Vec2::new(0.0, 300.0),
+                offset: Vec2::ZERO,
+                port: Size::new(300.0, 300.0),
+                user: (true, true),
+                overscroll: (Overscroll::Auto, Overscroll::Auto),
+                main_thread: MainThreadReasons::NONE,
+                scrollbar: Default::default(),
+            }],
+            scroll_seq: 0,
+        }),
+    );
+    let _ = s.paint();
+    (s, id)
+}
+
+#[test]
+fn overflow_scroller_scrollbars_drag_and_page() {
+    use rustomium_gfx::Vec2;
+    let (mut s, id) = scroller_page();
+    let c = s.content_rect();
+    let at = |x: f32, y: f32| Point::new(c.x0 + x, c.y0 + y);
+    s.take_commands();
+    // The thumb (148 px, half the 296 px track) sits at the scroller's
+    // right edge: dragging it 74 px (half the free track) scrolls half the
+    // range.
+    s.handle_input(&InputEvent::PointerMove(at(295.0, 50.0)));
+    s.handle_input(&InputEvent::PointerDown {
+        pos: at(295.0, 50.0),
+        button: PointerButton::Primary,
+    });
+    s.handle_input(&InputEvent::PointerMove(at(295.0, 124.0)));
+    s.handle_input(&InputEvent::PointerUp {
+        pos: at(295.0, 124.0),
+        button: PointerButton::Primary,
+    });
+    let (_, offsets) = s.take_scroller_updates(id).expect("dragged");
+    assert_eq!(offsets.len(), 1);
+    assert!((offsets[0].1.y - 150.0).abs() < 0.5, "{offsets:?}");
+    // The page never saw the press; the document did not move.
+    assert!(!s.take_commands().iter().any(|c| matches!(
+        c,
+        ShellCommand::ContentPress { .. } | ShellCommand::ContentClick { .. }
+    )),);
+    assert_eq!(s.page_scroll(id), Vec2::ZERO);
+    // A click on the track below the thumb pages down (to the end).
+    let _ = s.paint();
+    s.handle_input(&InputEvent::PointerDown {
+        pos: at(295.0, 280.0),
+        button: PointerButton::Primary,
+    });
+    s.handle_input(&InputEvent::PointerUp {
+        pos: at(295.0, 280.0),
+        button: PointerButton::Primary,
+    });
+    s.set_time(1.0);
+    let (_, offsets) = s.take_scroller_updates(id).expect("paged");
+    assert_eq!(offsets, vec![(1, Vec2::new(0.0, 300.0))]);
+    // Away from the scrollbar a press goes to the page.
+    s.take_commands();
+    s.handle_input(&InputEvent::PointerDown {
+        pos: at(100.0, 50.0),
+        button: PointerButton::Primary,
+    });
+    assert!(
+        s.take_commands()
+            .iter()
+            .any(|c| matches!(c, ShellCommand::ContentPress { .. }))
+    );
+}
+
+#[test]
+fn keys_scroll_the_last_clicked_scroller_then_the_page() {
+    use rustomium_gfx::Vec2;
+    let (mut s, id) = scroller_page();
+    let c = s.content_rect();
+    // A click in the scroller makes it the key scroller.
+    click(&mut s, Point::new(c.x0 + 100.0, c.y0 + 100.0));
+    key(&mut s, NamedKey::ArrowDown, Modifiers::default());
+    s.set_time(1.0);
+    assert_eq!(
+        s.take_scroller_updates(id),
+        Some((1, vec![(1, Vec2::new(0.0, 40.0))]))
+    );
+    key(&mut s, NamedKey::End, Modifiers::default());
+    s.set_time(2.0);
+    assert_eq!(
+        s.take_scroller_updates(id),
+        Some((2, vec![(1, Vec2::new(0.0, 300.0))]))
+    );
+    assert_eq!(s.page_scroll(id), Vec2::ZERO);
+    // At its end the document scrolls (chaining).
+    key(&mut s, NamedKey::PageDown, Modifiers::default());
+    s.set_time(3.0);
+    assert!(s.page_scroll(id).y > 0.0);
+    assert_eq!(s.take_scroller_updates(id), None);
+    // A focused form control keeps its keys.
+    s.set_page_takes_keys(id, true);
+    key(&mut s, NamedKey::Home, Modifiers::default());
+    s.set_time(4.0);
+    assert_eq!(s.take_scroller_updates(id), None);
+    s.set_page_takes_keys(id, false);
+    // The renderer reports a focused element outside any scroller: the
+    // document takes the keys.
+    s.set_page_key_scroller(id, None);
+    key(&mut s, NamedKey::Home, Modifiers::default());
+    s.set_time(5.0);
+    assert_eq!(s.page_scroll(id), Vec2::ZERO);
+    assert_eq!(s.take_scroller_updates(id), None);
+    // And back in the scroller.
+    s.set_page_key_scroller(id, Some(1));
+    key(&mut s, NamedKey::Home, Modifiers::default());
+    s.set_time(6.0);
+    assert_eq!(
+        s.take_scroller_updates(id),
+        Some((3, vec![(1, Vec2::ZERO)]))
+    );
 }

@@ -5,13 +5,18 @@
 //! coordinates and is drawn translated by the scroll offset, so scrolling
 //! never waits for the renderer. So are the page's `overflow` scrollers
 //! (see `rustomium_gfx::scroll`): their groups in the list are drawn at
-//! the offsets of the page's [`CompositorScrollers`].
+//! the offsets of the page's [`CompositorScrollers`], and they get
+//! overlay scrollbars drawn here from the scroll tree
+//! (`rustomium_gfx::scrollbar`), which the shell lets the user drag and
+//! click to scroll them on the compositor too.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rustomium_gfx::scrollbar::{Axis, Scrollbar};
 use rustomium_gfx::{
-    Affine, Color, CompositorScrollers, DisplayList, Point, Rect, ScrollNode, Shape, Size, Vec2,
+    Affine, Color, CompositorScrollers, DisplayList, Point, Rect, ScrollNode, ScrollbarWidth,
+    Shape, Size, Vec2,
 };
 use rustomium_text::FontWeight;
 
@@ -68,6 +73,24 @@ pub(crate) struct PageState {
     pub(crate) takes_keys: bool,
     /// The offsets of the page's `overflow` scrollers.
     pub(crate) scrollers: CompositorScrollers,
+    /// The scrollbars of the scrollers as last drawn (window
+    /// coordinates), with the part of each the enclosing clips leave
+    /// visible.
+    pub(crate) bars: Vec<(Scrollbar, Rect)>,
+    /// The scroller scrolling keys scroll: the focused element's or the
+    /// one last clicked in (`None`: the document).
+    pub(crate) key_scroller: Option<u64>,
+}
+
+/// A drag of an `overflow` scroller's scrollbar thumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BarDrag {
+    /// The scrollbar when the drag started.
+    pub(crate) bar: Scrollbar,
+    /// The pointer position then.
+    pub(crate) start: Point,
+    /// The scroller's offset then.
+    pub(crate) from: Vec2,
 }
 
 impl PageState {
@@ -142,6 +165,25 @@ impl PageState {
         Some(Rect::new(x1 - w, top, x1, top + len))
     }
 
+    /// The scrollbar of an `overflow` scroller under window point `p`
+    /// (as last drawn).
+    pub(crate) fn bar_at(&self, p: Point) -> Option<Scrollbar> {
+        self.bars
+            .iter()
+            .rev()
+            .find(|(b, visible)| visible.contains(p) && b.hit.contains(p))
+            .map(|(b, _)| *b)
+    }
+
+    /// Whether a scroller may get a scrollbar (skips walking the list
+    /// for pages without one).
+    fn may_have_bars(&self) -> bool {
+        self.scrollers.nodes().any(|n| {
+            n.scrollbar.width != ScrollbarWidth::None
+                && ((n.user.0 && n.max.x >= 1.0) || (n.user.1 && n.max.y >= 1.0))
+        })
+    }
+
     /// Converts a thumb drag distance to a scroll distance.
     pub(crate) fn drag_ratio(&self, rect: Rect) -> f32 {
         let Some(page) = &self.page else { return 0.0 };
@@ -166,6 +208,10 @@ pub(crate) struct ContentView {
     pub(crate) thumb_hover: bool,
     /// A thumb drag is in progress.
     pub(crate) dragging: bool,
+    /// The `overflow` scroller scrollbar under the pointer.
+    pub(crate) bar_hover: Option<(u64, Axis)>,
+    /// A drag of an `overflow` scroller's thumb.
+    pub(crate) bar_drag: Option<BarDrag>,
 }
 
 impl ContentView {
@@ -182,9 +228,11 @@ impl Widget for ContentView {
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let rect = cx.rect;
         cx.list.fill_rect(rect, cx.theme.palette.content);
-        let Some(state) = self.states.get(&self.active) else {
+        let (bar_hover, bar_drag) = (self.bar_hover, self.bar_drag);
+        let Some(state) = self.states.get_mut(&self.active) else {
             return;
         };
+        state.bars.clear();
         if let Some(page) = &state.page {
             let scroll = state.scroll(cx.time);
             cx.list.fill_rect(rect, page.background);
@@ -196,9 +244,9 @@ impl Widget for ContentView {
                 .push_scroll_offset(Vec2::new(rect.x0 - tx, rect.y0 - ty));
             // Scrollers at the compositor's offsets.
             let scrollers = !state.scrollers.is_empty();
+            let offsets = Arc::new(state.scrollers.offsets(cx.time));
             if scrollers {
-                cx.list
-                    .push_scroller_offsets(Arc::new(state.scrollers.offsets(cx.time)));
+                cx.list.push_scroller_offsets(offsets.clone());
             }
             cx.list.push_list(page.list.clone());
             if scrollers {
@@ -207,6 +255,45 @@ impl Widget for ContentView {
             cx.list.pop();
             cx.list.pop();
             cx.list.pop();
+            // The scrollers' scrollbars, where their scrollports are drawn.
+            if scrollers && state.may_have_bars() {
+                let drawn = Vec2::new(rect.x0 - tx, rect.y0 - ty);
+                let to_window = Vec2::new(tx, ty);
+                let mut bars = Vec::new();
+                for port in rustomium_gfx::scroller_ports(&page.list, drawn, &offsets) {
+                    let Some(node) = state.scrollers.node(port.id) else {
+                        continue;
+                    };
+                    let visible = port.visible.translate(to_window).intersect(&rect);
+                    if visible.is_empty() {
+                        continue;
+                    }
+                    let offset = state
+                        .scrollers
+                        .offset(port.id, cx.time)
+                        .unwrap_or(node.offset);
+                    let wide = |axis: Axis| {
+                        bar_hover == Some((port.id, axis))
+                            || bar_drag.is_some_and(|d| d.bar.id == port.id && d.bar.axis == axis)
+                    };
+                    let all = rustomium_gfx::scrollbar::scrollbars(
+                        node,
+                        port.rect.translate(to_window),
+                        offset,
+                        (wide(Axis::Vertical), wide(Axis::Horizontal)),
+                    );
+                    if all.is_empty() {
+                        continue;
+                    }
+                    cx.list.push_clip(Shape::Rect(visible));
+                    for b in all {
+                        b.draw(cx.list, &node.scrollbar, page.background, wide(b.axis));
+                        bars.push((b, visible));
+                    }
+                    cx.list.pop();
+                }
+                state.bars = bars;
+            }
             let wide = self.thumb_hover || self.dragging;
             if let Some(thumb) = state.thumb(rect, cx.time, wide) {
                 // Visible on light and dark pages alike.
@@ -272,7 +359,8 @@ impl Widget for ContentView {
     }
 
     fn cursor(&self) -> CursorKind {
-        if self.thumb_hover || self.dragging {
+        if self.thumb_hover || self.dragging || self.bar_hover.is_some() || self.bar_drag.is_some()
+        {
             CursorKind::Default
         } else if let Some(c) = self
             .state()

@@ -2865,8 +2865,16 @@ fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)
 /// reasons found in layout to leave it to the main thread, and the
 /// elements.
 pub(crate) fn scroll_tree(tree: &FragmentTree) -> (Vec<rustomium_gfx::ScrollNode>, Vec<NodeId>) {
-    use rustomium_gfx::{MainThreadReasons, Overscroll, ScrollNode, Vec2};
-    use rustomium_style::computed::OverscrollBehavior;
+    use rustomium_gfx::{
+        Color, MainThreadReasons, Overscroll, ScrollNode, ScrollbarStyle, ScrollbarWidth, Size,
+        Vec2,
+    };
+    use rustomium_style::computed::{OverscrollBehavior, Rgba};
+    use rustomium_style::ui::ScrollbarWidth as CssWidth;
+    let color = |c: Rgba| {
+        let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color::rgba(ch(c.r), ch(c.g), ch(c.b), ch(c.a))
+    };
     let overscroll = |o: OverscrollBehavior| match o {
         OverscrollBehavior::Auto => Overscroll::Auto,
         OverscrollBehavior::Contain | OverscrollBehavior::None => Overscroll::Contain,
@@ -2887,13 +2895,52 @@ pub(crate) fn scroll_tree(tree: &FragmentTree) -> (Vec<rustomium_gfx::ScrollNode
                 parent: c.parent.map(NodeId::to_bits),
                 max: Vec2::new(c.max.0, c.max.1),
                 offset: Vec2::new(c.offset.0, c.offset.1),
+                port: Size::new(c.scrollport.width, c.scrollport.height),
                 user: c.user,
                 overscroll: (overscroll(c.overscroll.0), overscroll(c.overscroll.1)),
                 main_thread: reasons,
+                scrollbar: ScrollbarStyle {
+                    width: match c.scrollbar_width {
+                        CssWidth::Auto => ScrollbarWidth::Auto,
+                        CssWidth::Thin => ScrollbarWidth::Thin,
+                        CssWidth::None => ScrollbarWidth::None,
+                    },
+                    colors: c.scrollbar_color.map(|(a, b)| (color(a), color(b))),
+                },
             };
             (node, c.node)
         })
         .unzip()
+}
+
+impl Engine {
+    /// The innermost scroll container the user can scroll (`overflow:
+    /// auto` / `scroll`) that contains `node` or is it, in the last
+    /// layout.
+    pub(crate) fn user_scroller_of(&self, dom: &Dom, node: NodeId) -> Option<NodeId> {
+        let tree = self.layout.as_ref()?;
+        let scrollers: std::collections::HashSet<NodeId> =
+            rustomium_layout::user_scroll_containers(tree)
+                .into_iter()
+                .map(|c| c.node)
+                .collect();
+        if scrollers.is_empty() {
+            return None;
+        }
+        let mut cur = Some(node);
+        let mut steps = 0;
+        while let Some(n) = cur {
+            if scrollers.contains(&n) {
+                return Some(n);
+            }
+            steps += 1;
+            if steps > 4096 {
+                break;
+            }
+            cur = dom.parent(n).or_else(|| dom.shadow_host(n));
+        }
+        None
+    }
 }
 
 /// The scrollports of the scroll containers the user can scroll

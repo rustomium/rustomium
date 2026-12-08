@@ -134,3 +134,25 @@ fn another_documents_scrollers_are_marked_foreign() {
     ui.pop();
     assert_eq!(px(&render(&ui), 30, 30), RED);
 }
+
+#[test]
+fn scroller_ports_follow_the_enclosing_scrollers() {
+    let page = page();
+    let ports = rustomium_gfx::scroller_ports(&page, Vec2::ZERO, &ScrollerOffsets::default());
+    // The inner port lies below the outer one: clipped away.
+    assert_eq!(ports.len(), 1);
+    assert_eq!((ports[0].id, ports[0].rect), (1, Rect::new(10.0, 10.0, 60.0, 60.0)));
+    // The outer scroller moved by 40: the inner port moves with it and
+    // shows in part; the document scrolled by 5 moves nothing (the list
+    // is in document coordinates).
+    let offsets = ScrollerOffsets::new(vec![(1, Vec2::new(0.0, 40.0))]);
+    let ports = rustomium_gfx::scroller_ports(&page, Vec2::new(0.0, 5.0), &offsets);
+    assert_eq!(ports[1].rect, Rect::new(10.0, 30.0, 60.0, 60.0));
+    assert_eq!(ports[1].visible, Rect::new(10.0, 30.0, 60.0, 60.0));
+    // Another document's list (an out-of-process frame) is skipped.
+    let mut ui = DisplayList::new();
+    ui.push_scroller_offsets(Arc::new(ScrollerOffsets::default()));
+    ui.push_list(page.clone());
+    ui.pop();
+    assert!(rustomium_gfx::scroller_ports(&ui, Vec2::ZERO, &ScrollerOffsets::default()).is_empty());
+}

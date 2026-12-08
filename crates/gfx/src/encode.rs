@@ -1423,6 +1423,142 @@ impl Hit {
     }
 }
 
+/// Where a scroller's scrollport is drawn (see [`scroller_ports`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollerPort {
+    /// The scroller's id.
+    pub id: u64,
+    /// Its scrollport (the clip around its first scroller group), as an
+    /// axis-aligned box.
+    pub rect: Rect,
+    /// The part of it the enclosing clips leave visible.
+    pub visible: Rect,
+}
+
+/// The scrollports of the scrollers of a page's display list as the
+/// browser's compositor draws it (as [`scroller_chain_at`]: document
+/// scrolled to `scroll`, scrollers at `offsets`), in the list's
+/// coordinates, in paint order; one per scroller (its first group).
+/// Scrollers of other documents' lists (out-of-process frames) and those
+/// clipped away are left out. For browser-drawn scrollbars.
+pub fn scroller_ports(
+    list: &DisplayList,
+    scroll: Vec2,
+    offsets: &ScrollerOffsets,
+) -> Vec<ScrollerPort> {
+    let cx = StickyCx {
+        scroll: Some(scroll),
+        scrollers: Some(offsets),
+        ..StickyCx::default()
+    };
+    let mut out = Vec::new();
+    let all = kurbo::Rect::new(-1.0e9, -1.0e9, 1.0e9, 1.0e9);
+    ports(list, kurbo::Affine::IDENTITY, all, cx, 0, &mut out);
+    out
+}
+
+fn ports<'a>(
+    list: &'a DisplayList,
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    mut cx: StickyCx<'a>,
+    nesting: usize,
+    out: &mut Vec<ScrollerPort>,
+) {
+    let mut transform = root;
+    let mut visible = view;
+    // (transform, cx, visible) to restore at each `Pop`; `None` for a
+    // group whose items are not drawn (masks, other documents).
+    let mut stack: Vec<(kurbo::Affine, StickyCx<'a>, kurbo::Rect)> = Vec::new();
+    let mut hidden = 0usize;
+    let items = list.items();
+    for (i, item) in items.iter().enumerate() {
+        if hidden > 0 {
+            match item {
+                DisplayItem::Pop => hidden -= 1,
+                DisplayItem::PushClip(..)
+                | DisplayItem::PushMask(_)
+                | DisplayItem::PushOpacity(_)
+                | DisplayItem::PushBlend(_)
+                | DisplayItem::PushTransform(_)
+                | DisplayItem::PushScrollOffset(_)
+                | DisplayItem::PushSticky(_)
+                | DisplayItem::PushFixed(_)
+                | DisplayItem::PushScroller(_)
+                | DisplayItem::PushScrollerOffsets(_) => hidden += 1,
+                _ => {}
+            }
+            continue;
+        }
+        let frame = (transform, cx, visible);
+        match item {
+            DisplayItem::Pop => {
+                if let Some((t, c, v)) = stack.pop() {
+                    transform = t;
+                    cx = c;
+                    visible = v;
+                }
+            }
+            DisplayItem::PushClip(shape, _) => {
+                stack.push(frame);
+                let b = transform.transform_rect_bbox(shape_bez(shape).bounding_box());
+                visible = visible.intersect(b);
+            }
+            // A mask's items are not drawn; another document's scrollers
+            // are not ours.
+            DisplayItem::PushMask(_) | DisplayItem::PushScrollerOffsets(_) => hidden = 1,
+            DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) => stack.push(frame),
+            DisplayItem::PushTransform(t) => {
+                stack.push(frame);
+                transform *= to_kurbo_affine(*t);
+            }
+            DisplayItem::PushScrollOffset(scroll) => {
+                stack.push(frame);
+                cx = StickyCx {
+                    scroll: Some(*scroll),
+                    moved: Vec2::ZERO,
+                    ..cx
+                };
+            }
+            DisplayItem::PushSticky(c) => {
+                stack.push(frame);
+                let d = cx.enter_sticky(c);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+            }
+            DisplayItem::PushFixed(painted) => {
+                stack.push(frame);
+                let d = cx.enter_fixed(*painted);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+            }
+            DisplayItem::PushScroller(g) => {
+                stack.push(frame);
+                if let Some(DisplayItem::PushClip(shape, _)) = i.checked_sub(1).map(|j| &items[j])
+                    && !out.iter().any(|p: &ScrollerPort| p.id == g.id)
+                    && visible.area() > 0.0
+                {
+                    let r = transform.transform_rect_bbox(shape_bez(shape).bounding_box());
+                    let f = |r: kurbo::Rect| {
+                        Rect::new(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32)
+                    };
+                    out.push(ScrollerPort {
+                        id: g.id,
+                        rect: f(r),
+                        visible: f(visible),
+                    });
+                }
+                let d = cx.enter_scroller(g);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+            }
+            DisplayItem::List(sub) => {
+                if nesting < MAX_LIST_NESTING && visible.area() > 0.0 {
+                    ports(sub, transform, visible, cx, nesting + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The local area an item covers for hit testing (`None`: nothing).
 fn hit_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
     match item {

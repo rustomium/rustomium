@@ -261,6 +261,16 @@ impl Renderer {
             if report {
                 self.send(FromRenderer::TakesKeys(takes_keys));
             }
+            // The browser scrolls the focused element's scroller on keys.
+            if let Some(n) = now {
+                let scroller = self
+                    .forms_dom(|d, _| {
+                        let doc = self.doc.as_ref()?;
+                        doc.engine.borrow().user_scroller_of(d, n)
+                    })
+                    .flatten();
+                self.send(FromRenderer::FocusScroller(scroller.map(NodeId::to_bits)));
+            }
             self.restyle_focus_change(old, now);
             self.login_focus_changed(now);
         }

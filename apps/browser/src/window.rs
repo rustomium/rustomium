@@ -724,6 +724,7 @@ impl App {
                         }
                     }
                     TabUpdate::TakesKeys(b) => state.shell.set_page_takes_keys(id, b),
+                    TabUpdate::FocusScroller(s) => state.shell.set_page_key_scroller(id, s),
                     TabUpdate::Open(url, disposition) => opens.push((id, url, disposition)),
                     TabUpdate::Navigate(url, replace) => {
                         page_navs.push((id, Some(url), replace, 0))
