@@ -1237,7 +1237,10 @@ pub fn scene_stats(list: &DisplayList, scale: f32, size: (u32, u32)) -> SceneSta
 /// `scroll` and the scrollers to `offsets`), outermost first: the scroller
 /// groups ([`DisplayItem::PushScroller`]) around the topmost item drawn
 /// there, or the innermost scroller whose clipped area contains the point
-/// if nothing is drawn above it. Empty: no scroller there.
+/// if nothing is drawn above it. Empty: no scroller there. A
+/// [`DisplayItem::PushScrollerOffsets`] inside `list` starts another
+/// document's scrollers (an out-of-process frame composited in): hits
+/// inside it end with [`crate::scroll::FOREIGN_SCROLLER`] and its ids.
 pub fn scroller_chain_at(
     list: &DisplayList,
     point: Point,
@@ -1341,6 +1344,7 @@ impl Hit {
                 DisplayItem::PushScrollerOffsets(offsets) => {
                     stack.push(frame);
                     cx.scrollers = Some(offsets);
+                    self.chain.push(crate::scroll::FOREIGN_SCROLLER);
                 }
                 DisplayItem::PushSticky(c) => {
                     stack.push(frame);

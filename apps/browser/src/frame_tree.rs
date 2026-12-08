@@ -332,7 +332,14 @@ impl Composer<'_> {
                 let composed = self
                     .walk(&list, transform * offset, inner_clip, depth + 1)
                     .unwrap_or(list);
+                // The frame's scrollers are its renderer's: they draw as
+                // painted (the compositor's offsets are the page's, by
+                // the ids of another document).
+                l.push_scroller_offsets(std::sync::Arc::new(
+                    rustomium_gfx::ScrollerOffsets::default(),
+                ));
                 l.push_list(composed);
+                l.pop();
                 l.pop();
                 l.pop();
             }

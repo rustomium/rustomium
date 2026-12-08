@@ -163,6 +163,11 @@ pub struct ScrollNode {
 /// wheel to the enclosing scroller.
 pub const WHEEL_MIN_OVERFLOW: f32 = 32.0;
 
+/// The id [`scroller_chain_at`](crate::scroller_chain_at) gives for the
+/// boundary of another document's list (an out-of-process frame): the
+/// compositor leaves wheel input there to the renderers.
+pub const FOREIGN_SCROLLER: u64 = u64::MAX;
+
 /// Duration of an animated scroll (wheel notches), in seconds.
 pub const SCROLL_ANIMATION: f64 = 0.12;
 
@@ -374,6 +379,9 @@ impl CompositorScrollers {
         time: f64,
         animate: bool,
     ) -> WheelOutcome {
+        if chain.contains(&FOREIGN_SCROLLER) {
+            return WheelOutcome::MainThread;
+        }
         for &id in chain.iter().rev() {
             let Some(i) = self.find(id) else {
                 return WheelOutcome::MainThread;
@@ -509,6 +517,11 @@ mod tests {
         );
         assert_eq!(
             c.wheel(&[99], 0.0, 40.0, 0.0, false),
+            WheelOutcome::MainThread
+        );
+        // Another document's scrollers (an out-of-process frame).
+        assert_eq!(
+            c.wheel(&[FOREIGN_SCROLLER, 2], 0.0, -40.0, 0.0, false),
             WheelOutcome::MainThread
         );
         assert_eq!(c.offset(1, 0.0), Some(Vec2::ZERO));
