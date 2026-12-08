@@ -251,6 +251,9 @@ pub(crate) struct Engine {
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
     pub(crate) layout_count: u64,
+    /// Animation ticks wait for this while nothing they change can be
+    /// seen (see [`crate::animations`]).
+    pub(crate) anim_throttle: Option<crate::animations::Throttle>,
     /// Number of restyles run and of layouts checked for reuse (for
     /// tests: a query does no more work than its changes ask for).
     pub(crate) restyle_count: u64,
@@ -537,6 +540,7 @@ impl Engine {
             scroll_sizes: RefCell::default(),
             key: None,
             layout_count: 0,
+            anim_throttle: None,
             restyle_count: 0,
             reuse_check_count: 0,
             frame_docs: Vec::new(),
@@ -953,6 +957,11 @@ impl Engine {
             self.style_only = Some((key, styles));
         }
         self.style_only.as_ref().map(|(_, s)| s)
+    }
+
+    /// Bumped when the scroll containers' offsets change.
+    pub(crate) fn element_scroll_epoch(&self) -> u64 {
+        self.element_scroll_epoch
     }
 
     /// Restyles and relays out if any input changed; returns the layout.

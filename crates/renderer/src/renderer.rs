@@ -2684,6 +2684,9 @@ impl Renderer {
         let Some(rendered) = doc.render(viewport) else {
             return;
         };
+        // Throttled animations (see `crate::animations`) check again
+        // whether they show, with whatever this frame changed.
+        doc.engine.borrow_mut().wake_animations();
         span.arg("display_items", rendered.list.len());
         let cost = started.elapsed();
         // Events of transitions and animations the restyle started or

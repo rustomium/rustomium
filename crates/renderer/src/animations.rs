@@ -17,6 +17,18 @@
 //!
 //! When nothing animates the timeline asks for no frames, so an idle page
 //! draws nothing.
+//!
+//! Animations that cannot be seen are throttled (as Chrome throttles
+//! offscreen and clipped animations): when a tick changes only elements
+//! whose boxes paint nothing near the viewport (entirely outside it, by
+//! more than a viewport; clipped out by an ancestor's overflow clip;
+//! `visibility: hidden`; inside a zero-opacity or `scale(0)` subtree;
+//! without boxes), nothing is repainted and no frame is sent, and the
+//! next tick waits for the next keyframe, iteration or end of any
+//! animation (when what keeps them invisible may change, and animation
+//! events are due) instead of the next display frame. Their timeline
+//! advances meanwhile, so they are right when they show: a scroll, a new
+//! layout or a frame drawn for any reason ticks them again at once.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,6 +41,37 @@ use rustomium_style::selectors::PseudoElement;
 use rustomium_style::timeline::{AnimKey, AnimationEvent};
 
 use crate::engine::Engine;
+
+/// Grows the viewport, on each side, by this fraction of its size for
+/// throttling: animations of elements this close may scroll into view
+/// before the renderer hears of the scroll.
+const THROTTLE_MARGIN: f32 = 1.0;
+/// Ink around boxes (shadows, outlines, glyph overhang), CSS px.
+const THROTTLE_INK: f32 = 64.0;
+/// Throttling is not worth it when the next keyframe is this close, ms.
+const THROTTLE_MIN_MS: f64 = 50.0;
+
+/// Animation ticks of a document wait until `until` (page ms), while the
+/// layout and scroll offsets stay as they were when it was set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Throttle {
+    until: f64,
+    layouts: u64,
+    scroll: (f32, f32),
+    element_scroll: u64,
+    viewport: (f32, f32),
+}
+
+fn layout_pseudo(p: Option<PseudoElement>) -> Option<Option<LayoutPseudo>> {
+    Some(match p {
+        None => None,
+        Some(PseudoElement::Before) => Some(LayoutPseudo::Before),
+        Some(PseudoElement::After) => Some(LayoutPseudo::After),
+        Some(PseudoElement::Marker) => Some(LayoutPseudo::Marker),
+        Some(PseudoElement::Backdrop) => Some(LayoutPseudo::Backdrop),
+        _ => return None,
+    })
+}
 
 fn style_pseudo(p: Option<LayoutPseudo>) -> Option<Option<PseudoElement>> {
     Some(match p {
@@ -138,9 +181,14 @@ impl Engine {
             return Tick::Relayout;
         }
         if update.changing.is_empty() {
+            // Running effects whose values stay (or of elements the
+            // timeline does not sample): nothing to do before the next
+            // keyframe.
+            self.throttle_animations(now);
             return Tick::Idle;
         }
         if update.inherited {
+            self.anim_throttle = None;
             self.restyle_without_layout(dom, document);
             return Tick::Repaint;
         }
@@ -148,10 +196,74 @@ impl Engine {
         // painted tree change nothing on screen: no repaint.
         let patched = self.patch_animated(dom, &update.changing);
         span.arg("patched_fragments", patched);
-        if patched == 0 {
-            Tick::Idle
-        } else {
-            Tick::Repaint
+        let visible = patched > 0 && self.may_show(dom, document, &update.changing);
+        if visible {
+            self.anim_throttle = None;
+            return Tick::Repaint;
+        }
+        self.throttle_animations(now);
+        span.arg("throttled", self.anim_throttle.is_some());
+        Tick::Idle
+    }
+
+    /// Whether anything of the boxes of `keys` may show in or near the
+    /// viewport (see the module docs).
+    fn may_show(&mut self, dom: &Dom, document: NodeId, keys: &[AnimKey]) -> bool {
+        let mut boxes = HashMap::new();
+        {
+            let tl = self.timeline.borrow();
+            for &key in keys {
+                let Some(pseudo) = layout_pseudo(key.1) else {
+                    // Not analysed: assume it shows.
+                    return true;
+                };
+                boxes.insert((key.0, pseudo), tl.holds(key));
+            }
+        }
+        let (w, h) = (self.viewport.width, self.viewport.height);
+        let (x, y) = self.scroll;
+        let area = rustomium_layout::Rect::new(
+            x - w * THROTTLE_MARGIN,
+            y - h * THROTTLE_MARGIN,
+            w * (1.0 + 2.0 * THROTTLE_MARGIN),
+            h * (1.0 + 2.0 * THROTTLE_MARGIN),
+        );
+        self.ensure_layout(dom, document)
+            .paints_within(&boxes, area, THROTTLE_INK)
+    }
+
+    /// Makes the next tick wait for the next keyframe (or iteration, or
+    /// end) of any animation, unless that is due within a few frames.
+    fn throttle_animations(&mut self, now: f64) {
+        let until = self.timeline.borrow().next_keyframe_time();
+        self.anim_throttle = match until {
+            Some(t) if t <= now + THROTTLE_MIN_MS => None,
+            until => Some(Throttle {
+                until: until.unwrap_or(f64::INFINITY),
+                layouts: self.layout_count,
+                scroll: self.scroll,
+                element_scroll: self.element_scroll_epoch(),
+                viewport: (self.viewport.width, self.viewport.height),
+            }),
+        };
+    }
+
+    /// The throttle of the animation ticks, while it holds.
+    fn current_throttle(&self) -> Option<f64> {
+        let t = self.anim_throttle?;
+        (t.layouts == self.layout_count
+            && t.scroll == self.scroll
+            && t.element_scroll == self.element_scroll_epoch()
+            && t.viewport == (self.viewport.width, self.viewport.height))
+            .then_some(t.until)
+    }
+
+    /// Ticks throttled animations at the next frame (something they
+    /// depend on may have changed: a frame is being drawn anyway).
+    pub(crate) fn wake_animations(&mut self) {
+        self.anim_throttle = None;
+        for child in self.children.values_mut() {
+            child.engine.wake_animations();
         }
     }
 
@@ -232,6 +344,11 @@ impl Engine {
     /// the next frame (ms on the page clock).
     pub(crate) fn animation_deadline(&self) -> Option<f64> {
         let own = self.timeline.borrow().next_frame_time();
+        let own = match self.current_throttle() {
+            Some(until) if until.is_infinite() => None,
+            Some(until) => own.map(|t| t.max(until)),
+            None => own,
+        };
         self.children
             .values()
             .filter_map(|c| c.engine.animation_deadline())
@@ -316,5 +433,107 @@ pub(crate) fn script_animation(
         start: spec.start.filter(|v| v.is_finite()),
         hold: spec.hold.filter(|v| v.is_finite()),
         rate: finite(spec.rate, 1.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tick;
+    use crate::incremental_tests::Page;
+
+    const STYLE: &str = "<style>
+        @keyframes p { from { opacity: .2; transform: scale(.5) } to { opacity: 1; transform: scale(1) } }
+        @keyframes z { from { opacity: 0; transform: scale(0) } to { opacity: .5; transform: scale(0) } }
+        @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+        @keyframes dot { 0%, 25% { transform: scale(0) } 100% { transform: scale(1) } }
+        .a { width: 50px; height: 50px; background: red; animation: p 1s linear infinite }
+        </style>";
+
+    /// The page started and one frame into its animations.
+    fn running(body: &str) -> (Page, Tick) {
+        let mut p = Page::new(&format!("{STYLE}{body}"));
+        p.engine.tick_animations(&p.dom, p.document, 0.0);
+        p.engine.paint(&p.dom, p.document);
+        let tick = p.engine.tick_animations(&p.dom, p.document, 16.0);
+        (p, tick)
+    }
+
+    #[test]
+    fn animations_that_cannot_be_seen_are_throttled() {
+        for (what, body) in [
+            ("offscreen", "<div style='height: 5000px'></div><div class=a></div>"),
+            (
+                "clipped",
+                "<div style='overflow: hidden; height: 20px'><div style='height: 100px'></div>\
+                 <div class=a></div></div>",
+            ),
+            ("hidden", "<div class=a style='visibility: hidden'></div>"),
+            (
+                "hidden ancestor",
+                "<section style='visibility: hidden'><div class=a></div></section>",
+            ),
+            ("flattened", "<div class=a style='animation-name: z'></div>"),
+            (
+                "transparent ancestor",
+                "<div style='opacity: 0'><div class=a></div></div>",
+            ),
+            ("no box", "<div style='display: none'><div class=a></div></div>"),
+        ] {
+            let (p, tick) = running(body);
+            assert_eq!(tick, Tick::Idle, "{what}");
+            assert!(p.engine.anim_throttle.is_some(), "{what}");
+            // The next tick is at the next iteration, not the next frame
+            // (never, for elements without boxes: they have no
+            // animations).
+            let next = p.engine.animation_deadline();
+            assert!(next.is_none_or(|t| t == 1000.0), "{what}: {next:?}");
+        }
+    }
+
+    #[test]
+    fn animations_that_may_show_are_not_throttled() {
+        for (what, body) in [
+            ("visible", "<div class=a></div>"),
+            ("near the viewport", "<div style='height: 1000px'></div><div class=a></div>"),
+            (
+                "fading in from transparent",
+                "<div class=a style='animation-name: fade'></div>",
+            ),
+            (
+                "visible child of a hidden box",
+                "<div class=a style='visibility: hidden'><p style='visibility: visible'>x</p></div>",
+            ),
+        ] {
+            let (p, tick) = running(body);
+            assert_eq!(tick, Tick::Repaint, "{what}");
+            assert!(p.engine.anim_throttle.is_none(), "{what}");
+            assert_eq!(p.engine.animation_deadline(), Some(16.0), "{what}");
+        }
+    }
+
+    #[test]
+    fn throttled_animations_tick_again_when_scrolled_to() {
+        let (mut p, tick) = running("<div style='height: 5000px'></div><div class=a></div>");
+        assert_eq!(tick, Tick::Idle);
+        assert_eq!(p.engine.animation_deadline(), Some(1000.0));
+        // Scrolled to: the next frame ticks it, and it is repainted.
+        p.engine.scroll = (0.0, 4800.0);
+        assert_eq!(p.engine.animation_deadline(), Some(16.0));
+        let tick = p.engine.tick_animations(&p.dom, p.document, 32.0);
+        assert_eq!(tick, Tick::Repaint);
+        // At the next keyframe an animation kept invisible is looked at
+        // again (and its iteration events are due).
+        let (mut p, _) = running("<div class=a style='visibility: hidden'></div>");
+        let tick = p.engine.tick_animations(&p.dom, p.document, 1000.0);
+        assert_eq!(tick, Tick::Idle);
+        assert_eq!(p.engine.animation_deadline(), Some(2000.0));
+        // Kept at scale(0) by its own animation for a quarter of each
+        // iteration (the pulsating dot): ticked again when that ends.
+        let (mut p, tick) = running("<div class=a style='animation-name: dot'></div>");
+        assert_eq!(tick, Tick::Idle);
+        assert_eq!(p.engine.animation_deadline(), Some(250.0));
+        let tick = p.engine.tick_animations(&p.dom, p.document, 266.0);
+        assert_eq!(tick, Tick::Repaint);
+        assert_eq!(p.engine.animation_deadline(), Some(266.0));
     }
 }

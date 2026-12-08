@@ -424,3 +424,46 @@ fn small_animations_draw_small_damage() {
         b.quit();
     }
 }
+
+/// Animations outside the viewport, or clipped away by an
+/// `overflow: hidden` ancestor, wait for a scroll or a layout instead of
+/// drawing frames.
+const UNSEEN_ANIMATIONS: &str = "<!doctype html><title>unseen</title><style>
+@keyframes p { from { opacity: .2; transform: scale(.5) } to { opacity: 1; transform: scale(1) } }
+.a { width: 50px; height: 50px; background: red; animation: p 1s infinite }
+</style><h1>Unseen</h1>
+<div style=\"height: 6000px\"></div><div class=a></div>
+<div style=\"overflow: hidden; height: 40px\"><div style=\"height: 400px\"></div><div class=a></div></div>";
+
+#[test]
+#[ignore = "opens a window"]
+fn offscreen_and_clipped_animations_draw_no_frames() {
+    let _gpu = support::gpu_lock();
+    for flag in ["--gpu-process", "--in-process-gpu"] {
+        let data = scratch(&format!("unseen{flag}"));
+        let url = page_url(&data, UNSEEN_ANIMATIONS);
+        let mut b = Browser::launch_with(&data, &[], Some(flag), &url);
+        b.wait_for("the page", |s| {
+            s["windows"][0]["frames"].as_u64().unwrap_or(0) > 0
+                && s["windows"][0]["tabs"][0]["title"] == "unseen"
+                && s["windows"][0]["tabs"][0]["loading"] == false
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let frames = |s: &Value| s["windows"][0]["frames"].as_u64().unwrap();
+        let before = b.state();
+        std::thread::sleep(Duration::from_secs(3));
+        let after = b.state();
+        assert!(
+            frames(&after) <= frames(&before) + 1,
+            "{flag}: frames while idle: {before} {after}"
+        );
+        // Scrolled to, the animation draws again.
+        for _ in 0..12 {
+            b.command("wheel 300 300 600");
+        }
+        b.wait_for("frames of the animation scrolled to", |s| {
+            frames(s) > frames(&after) + 20
+        });
+        b.quit();
+    }
+}

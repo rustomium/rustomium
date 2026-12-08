@@ -496,6 +496,40 @@ fn all_transitionable() -> &'static [LonghandId] {
     &ALL
 }
 
+/// The styles at the ends of the keyframe interval of `set` that
+/// iteration progress `p` is in, for `prop` (implicit 0% / 100% frames
+/// take the base value), as [`apply_keyframes`] interpolates.
+fn keyframe_interval<'a>(
+    set: &'a KeyframeSet,
+    base: &'a ComputedValues,
+    prop: LonghandId,
+    p: f64,
+) -> (&'a ComputedValues, &'a ComputedValues) {
+    let mut prev: &ComputedValues = base;
+    let mut next: Option<&ComputedValues> = None;
+    for k in &set.frames {
+        if !k.props.contains(&prop) {
+            continue;
+        }
+        if k.offset <= p {
+            prev = &k.style;
+        } else {
+            next = Some(&k.style);
+            break;
+        }
+    }
+    (prev, next.unwrap_or(base))
+}
+
+/// See [`Timeline::holds`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds {
+    /// `opacity` holds.
+    pub opacity: bool,
+    /// `transform`, `translate`, `rotate` and `scale` hold.
+    pub transform: bool,
+}
+
 /// Applies a keyframe set at iteration progress `p` onto `out`.
 fn apply_keyframes(
     set: &KeyframeSet,
@@ -1175,6 +1209,149 @@ impl Timeline {
             }
         }
         true
+    }
+
+    /// Which of the values of `key` that can make it invisible (its
+    /// opacity, its transform) hold until [`Timeline::next_keyframe_time`]:
+    /// those its effects do not animate, or animate between equal values
+    /// in the keyframe interval they are in now (animation throttling: an
+    /// element kept invisible by such a value stays so until then).
+    /// Transitions and script animations are not analysed.
+    pub fn holds(&self, key: AnimKey) -> Holds {
+        let mut holds = Holds {
+            opacity: true,
+            transform: true,
+        };
+        let transformish = |p: LonghandId| {
+            matches!(
+                p,
+                LonghandId::Transform
+                    | LonghandId::Translate
+                    | LonghandId::Rotate
+                    | LonghandId::Scale
+            )
+        };
+        let release = |prop: LonghandId, holds: &mut Holds| {
+            if prop == LonghandId::Opacity {
+                holds.opacity = false;
+            } else if transformish(prop) {
+                holds.transform = false;
+            }
+        };
+        if self
+            .script
+            .iter()
+            .any(|s| s.anim.as_ref().is_some_and(|a| a.target == key))
+        {
+            return Holds {
+                opacity: false,
+                transform: false,
+            };
+        }
+        let Some(e) = self.elements.get(&key) else {
+            return holds;
+        };
+        for t in &e.transitions {
+            release(t.prop, &mut holds);
+        }
+        for a in &e.css {
+            if a.paused_local.is_some() {
+                continue;
+            }
+            let Some(p) = a.timing.sample(a.local(self.now), false).progress else {
+                continue;
+            };
+            let Some(base) = a.keyframes.base.as_ref() else {
+                for &prop in &a.keyframes.props {
+                    release(prop, &mut holds);
+                }
+                continue;
+            };
+            for &prop in &a.keyframes.props {
+                let opacity = prop == LonghandId::Opacity;
+                if !opacity && !transformish(prop) {
+                    continue;
+                }
+                let (s0, s1) = keyframe_interval(&a.keyframes, base, prop, p);
+                let same = if opacity {
+                    s0.opacity == s1.opacity
+                } else {
+                    s0.transforms == s1.transforms
+                };
+                if !same {
+                    release(prop, &mut holds);
+                }
+            }
+        }
+        holds
+    }
+
+    /// The next time after now at which a CSS animation reaches one of
+    /// its keyframes, or starts or ends an iteration or its active
+    /// interval (until then, what [`Timeline::holds`] reports holds, and
+    /// no animation event is due); `None` if no animation runs. With
+    /// transitions or script animations running: now (not analysed).
+    pub fn next_keyframe_time(&self) -> Option<f64> {
+        let now = self.now;
+        let mut next: Option<f64> = None;
+        let mut at = |t: f64| next = Some(next.map_or(t, |n: f64| n.min(t)));
+        let script = self.script.iter().any(|s| {
+            s.anim.as_ref().is_some_and(|a| {
+                a.hold.is_none()
+                    && a.rate != 0.0
+                    && a.local(now).is_some_and(|l| {
+                        matches!(
+                            a.timing.sample(l, a.rate < 0.0).phase,
+                            Phase::Before | Phase::Active
+                        )
+                    })
+            })
+        });
+        if script {
+            return Some(now);
+        }
+        for e in self.elements.values() {
+            if !e.transitions.is_empty() {
+                return Some(now);
+            }
+            for a in &e.css {
+                if a.paused_local.is_some() {
+                    continue;
+                }
+                let t = &a.timing;
+                let local = a.local(now);
+                if local < t.delay {
+                    at(a.start + t.delay);
+                    continue;
+                }
+                let ad = t.active_duration();
+                let active = local - t.delay;
+                if t.duration <= 0.0 || active >= ad {
+                    continue;
+                }
+                let overall = t.iteration_start + active / t.duration;
+                let iteration = overall.floor();
+                let simple = overall - iteration;
+                let even = (iteration as i64).rem_euclid(2) == 0;
+                let forwards = match t.direction {
+                    AnimationDirection::Normal => true,
+                    AnimationDirection::Reverse => false,
+                    AnimationDirection::Alternate => even,
+                    AnimationDirection::AlternateReverse => !even,
+                };
+                // The next keyframe in this iteration, or its end.
+                let mut to = 1.0f64;
+                for k in &a.keyframes.frames {
+                    let s = if forwards { k.offset } else { 1.0 - k.offset };
+                    if s > simple + 1e-9 && s < to {
+                        to = s;
+                    }
+                }
+                let time = a.start + t.delay + (iteration + to - t.iteration_start) * t.duration;
+                at(time.min(a.start + t.delay + ad));
+            }
+        }
+        next
     }
 
     /// When the next frame is needed: `Some(now)` (or earlier) while
