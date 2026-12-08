@@ -124,7 +124,7 @@ fn wheel_over_an_overflow_scroller_is_composited_then_synced_back() {
     assert_eq!(s.max, Vec2::new(0.0, 300.0));
     assert_eq!(s.offset, Vec2::ZERO);
     assert_eq!(s.main_thread, MainThreadReasons::NONE, "{s:?}");
-    // A cancelable wheel listener, a sticky box: left to the main thread.
+    // A cancelable wheel listener: left to the main thread.
     assert!(
         frame.scrollers[1]
             .main_thread
@@ -132,10 +132,10 @@ fn wheel_over_an_overflow_scroller_is_composited_then_synced_back() {
         "{:?}",
         frame.scrollers[1]
     );
-    assert!(
-        frame.scrollers[2]
-            .main_thread
-            .contains(MainThreadReasons::STICKY_DESCENDANTS),
+    // The sticky box moves with its scroller on the compositor.
+    assert_eq!(
+        frame.scrollers[2].main_thread,
+        MainThreadReasons::NONE,
         "{:?}",
         frame.scrollers[2]
     );
@@ -159,6 +159,8 @@ fn wheel_over_an_overflow_scroller_is_composited_then_synced_back() {
     // The scrollers left to the main thread are not moved by the wheel.
     let blocking = Point::new(300.0, 100.0);
     let chain = scroller_chain_at(&frame.list, blocking, Vec2::ZERO, &compositor.offsets(0.0));
+    // (A new wheel gesture: the last one stays latched to #s.)
+    compositor.end_wheel_gesture();
     assert_eq!(
         compositor.wheel(&chain, 0.0, 100.0, 0.0, false),
         WheelOutcome::MainThread
@@ -204,5 +206,120 @@ fn wheel_over_an_overflow_scroller_is_composited_then_synced_back() {
     assert_eq!(compositor.offset(s.id, 0.0), Some(Vec2::ZERO));
     let img = composite(&frame.list, compositor.offsets(0.0));
     assert_eq!(img.pixel(100, 20), RED);
+    let _ = r.shutdown();
+}
+
+/// Applies the compositor's pending updates in the renderer; returns
+/// their number.
+fn sync(r: &RendererHandle, compositor: &mut CompositorScrollers) -> u64 {
+    let (seq, offsets) = compositor.take_updates(0.0).expect("an update");
+    r.send(ToRenderer::ScrollElements {
+        seq,
+        offsets: offsets.iter().map(|(id, v)| (*id, v.x, v.y)).collect(),
+    });
+    seq
+}
+
+#[test]
+fn sticky_headers_scrollbars_and_keys_in_overflow_scrollers() {
+    use rustomium_gfx::KeyScroll;
+    use rustomium_gfx::scrollbar::{Axis, scrollbars};
+    let r = renderer();
+    let out = load(&r, &page_url("compositor_sticky.html"));
+    assert!(out.title.starts_with("ready"), "{}", out.title);
+    let frame = match out.frame {
+        Some(f) if f.scrollers.len() == 3 => f,
+        _ => frame_where(&r, |f| f.scrollers.len() == 3),
+    };
+    let (table, list, transformed) = (frame.scrollers[0], frame.scrollers[1], frame.scrollers[2]);
+    // Sticky boxes stuck to the scrollers move on the compositor; one
+    // with a transformed box in between stays on the main thread.
+    assert_eq!(table.main_thread, MainThreadReasons::NONE, "{table:?}");
+    assert_eq!(list.main_thread, MainThreadReasons::NONE, "{list:?}");
+    assert!(
+        transformed
+            .main_thread
+            .contains(MainThreadReasons::STICKY_DESCENDANTS),
+        "{transformed:?}"
+    );
+    assert_eq!(table.max, Vec2::new(0.0, 630.0));
+
+    // The wheel scrolls the table by 300 and the list by 200 on the
+    // compositor: the header cells and the list's heading stay at the
+    // top of their scrollports.
+    let mut compositor = CompositorScrollers::new();
+    compositor.update_tree(&frame.scrollers, frame.scroll_seq, 0.0);
+    for (at, dy, id) in [(100.0, 300.0, table.id), (500.0, 200.0, list.id)] {
+        let p = Point::new(at, 100.0);
+        let chain = scroller_chain_at(&frame.list, p, Vec2::ZERO, &compositor.offsets(0.0));
+        compositor.end_wheel_gesture();
+        assert_eq!(
+            compositor.wheel(&chain, 0.0, dy, 0.0, false),
+            WheelOutcome::Scrolled(id)
+        );
+    }
+    let img = composite(&frame.list, compositor.offsets(0.0));
+    assert_eq!(img.pixel(100, 10), GREEN);
+    assert_eq!(img.pixel(100, 60), BLUE);
+    assert_eq!(img.pixel(500, 10), RED);
+    assert_eq!(img.pixel(500, 40), BLUE);
+
+    // Synced back: the renderer paints the same.
+    let seq = sync(&r, &mut compositor);
+    let frame = frame_where(&r, |f| f.scroll_seq == seq);
+    assert_eq!(frame.scrollers[0].offset, Vec2::new(0.0, 300.0));
+    let img = composite(&frame.list, ScrollerOffsets::default());
+    assert_eq!(img.pixel(100, 10), GREEN);
+    assert_eq!(img.pixel(500, 10), RED);
+    compositor.update_tree(&frame.scrollers, frame.scroll_seq, 0.0);
+
+    // Dragging the list's thumb to the end of its track (as the shell
+    // does with the scrollbar it draws there).
+    let ports = rustomium_gfx::scroller_ports(&frame.list, Vec2::ZERO, &compositor.offsets(0.0));
+    let port = ports.iter().find(|p| p.id == list.id).expect("list port");
+    assert_eq!(
+        port.rect,
+        rustomium_gfx::Rect::new(400.0, 0.0, 600.0, 200.0)
+    );
+    let node = *compositor.node(list.id).expect("node");
+    let from = compositor.offset(list.id, 0.0).expect("offset");
+    let bar = scrollbars(&node, port.rect, from, (true, false))
+        .into_iter()
+        .find(|b| b.axis == Axis::Vertical)
+        .expect("vertical scrollbar");
+    assert!(bar.thumb.x1 <= 600.0 && bar.thumb.x0 >= 580.0, "{bar:?}");
+    compositor.scroll_to(list.id, bar.dragged(from, 1000.0), 0.0, false);
+    sync(&r, &mut compositor);
+    assert_eq!(wait_title(&r, "l "), "l 320");
+
+    // Page Up in the table (the key scroller): 7/8 of its 200 px port.
+    let chain = compositor.chain_of(table.id);
+    assert_eq!(
+        compositor.key(&chain, KeyScroll::Page(-1.0), 0.0, false),
+        WheelOutcome::Scrolled(table.id)
+    );
+    sync(&r, &mut compositor);
+    assert_eq!(wait_title(&r, "t "), "t 125");
+
+    // Focusing a cell in the table (a press) makes the table the
+    // scroller keys scroll.
+    for down in [true, false] {
+        r.send(ToRenderer::MouseButton {
+            down,
+            x: 30.0,
+            y: 100.0,
+            button: rustomium_renderer::MouseButton::Primary,
+            modifiers: ClickModifiers::default(),
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "no FocusScroller");
+        if let Ok(Some(FromRenderer::FocusScroller(id))) = r.recv_timeout(left) {
+            assert_eq!(id, Some(table.id));
+            break;
+        }
+    }
     let _ = r.shutdown();
 }

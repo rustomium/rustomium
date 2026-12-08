@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0 }
+  #t { overflow: auto; width: 300px; height: 200px; position: absolute; left: 0; top: 0 }
+  table { border-collapse: collapse; border-spacing: 0; width: 280px }
+  th { position: sticky; top: 0; height: 30px; padding: 0; background: rgb(0, 255, 0) }
+  td { height: 40px; padding: 0; background: rgb(0, 0, 255) }
+  #l { overflow: auto; width: 200px; height: 200px; position: absolute; left: 400px; top: 0 }
+  #l h2 { position: sticky; top: 0; margin: 0; height: 20px; background: rgb(255, 0, 0) }
+  #l div { height: 50px; background: rgb(0, 0, 255) }
+  #x { overflow: auto; width: 100px; height: 100px; position: absolute; left: 650px; top: 0 }
+</style>
+<div id="t"><table>
+  <thead><tr><th></th><th></th></tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<div id="l"><h2></h2><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+<div id="x"><div style="transform: translateX(1px)"><div style="position: sticky; top: 0; height: 10px; background: black"></div><div style="height: 300px"></div></div></div>
+<script>
+  const rows = document.getElementById("rows");
+  for (let i = 0; i < 20; i++) rows.insertAdjacentHTML("beforeend", "<tr><td tabindex=0></td><td></td></tr>");
+  const t = document.getElementById("t");
+  const l = document.getElementById("l");
+  t.addEventListener("scroll", () => { document.title = "t " + t.scrollTop; });
+  l.addEventListener("scroll", () => { document.title = "l " + l.scrollTop; });
+  document.title = "ready";
+</script>
