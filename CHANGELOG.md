@@ -71,10 +71,20 @@ libraries have their own changelogs and versions.
   the next frame even while scripts run, and the page then gets its
   `scroll` event and the new `scrollTop`. At a box's end the wheel goes on
   to the enclosing box or the page; `overscroll-behavior: contain` stops
-  it there. Boxes with a `wheel` listener that can cancel the event, with
-  `position: sticky` content or a `background-attachment: local` image,
-  and boxes inside frames are still scrolled by the page's renderer as
-  before. `RUSTOMIUM_INPUT_LOG=1` logs the offsets the browser sends.
+  it there, and within one wheel gesture the wheel stays on the box it
+  started on instead of moving on mid-gesture. Sticky headers inside such
+  boxes (a table's `<th>` row, list section titles) stay in place while
+  the browser scrolls them. These boxes now have scrollbars like the
+  page's (they widen under the pointer; `scrollbar-width: thin` / `none`
+  and `scrollbar-color` are honoured, `overflow: hidden` has none): drag
+  the thumb or click the track to scroll. Arrow keys, Page Up/Down, Space,
+  Home and End scroll the box holding the focused element or the one last
+  clicked in, then the enclosing boxes and the page at their ends; text
+  fields keep their keys. Boxes with a `wheel` listener that can cancel
+  the event are still scrolled by the page's renderer on the wheel (not on
+  scrollbars and keys); so are boxes with sticky content under a
+  `transform` or a `background-attachment: local` image, and boxes inside
+  frames. `RUSTOMIUM_INPUT_LOG=1` logs the offsets the browser sends.
 - **Large WebAssembly modules start much sooner**: creating a module now
   validates it and returns; its functions are compiled in the background
   (at most four threads, below normal priority) and when first called,
