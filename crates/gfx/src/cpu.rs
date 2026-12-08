@@ -13,6 +13,7 @@ use vello_cpu::{
     TargetInit,
 };
 
+use crate::damage::DamageRect;
 use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend, to_color};
 use crate::geom::Color;
@@ -112,15 +113,42 @@ impl CpuRenderer {
         background: Color,
         videos: &dyn VideoFrames,
     ) -> RgbaImage {
+        let region = DamageRect::new(0, 0, width, height);
+        self.render_region(list, width, height, scale, background, videos, region)
+    }
+
+    /// The pixels of `region` of what [`CpuRenderer::render_with_videos`]
+    /// draws into a `width` × `height` image: the same values, drawing
+    /// only what shows there (a window's damaged region).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` or `height` exceed 65535.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_region(
+        &mut self,
+        list: &DisplayList,
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: Color,
+        videos: &dyn VideoFrames,
+        region: DamageRect,
+    ) -> RgbaImage {
         self.videos.begin();
         let last = self.renders;
         self.video_paints.retain(|_, p| p.1 >= last);
         self.renders += 1;
         let w = u16::try_from(width).expect("width fits in u16");
         let h = u16::try_from(height).expect("height fits in u16");
-        if w == 0 || h == 0 {
-            return RgbaImage::new(width, height);
+        let (rw, rh) = (
+            u16::try_from(region.width.min(width.saturating_sub(region.x))).unwrap_or(0),
+            u16::try_from(region.height.min(height.saturating_sub(region.y))).unwrap_or(0),
+        );
+        if rw == 0 || rh == 0 {
+            return RgbaImage::new(u32::from(rw), u32::from(rh));
         }
+        let whole = region.x == 0 && region.y == 0 && (rw, rh) == (w, h);
         let mut ctx = RenderContext::new_with(
             w,
             h,
@@ -139,30 +167,48 @@ impl CpuRenderer {
                 render: self.renders,
             };
             let cache = &mut self.videos;
-            encode::encode_with_videos(
-                list,
-                kurbo::Affine::scale(f64::from(scale)),
-                (width, height),
-                &mut backend,
-                &mut |player| match videos.frame(player) {
-                    Some(frame) => cache.image(player, &frame, CPU_VIDEO_PIXELS),
-                    None => videos.image(player),
-                },
-            );
+            let mut resolve = |player| match videos.frame(player) {
+                Some(frame) => cache.image(player, &frame, CPU_VIDEO_PIXELS),
+                None => videos.image(player),
+            };
+            let root = kurbo::Affine::scale(f64::from(scale));
+            if whole {
+                encode::encode_with_videos(list, root, (width, height), &mut backend, &mut resolve);
+            } else {
+                // The scene keeps its coordinates (and so its exact
+                // pixels); only what shows in the region is encoded, and
+                // only the region is rasterized.
+                let r = kurbo::Rect::new(
+                    f64::from(region.x),
+                    f64::from(region.y),
+                    f64::from(region.x + u32::from(rw)),
+                    f64::from(region.y + u32::from(rh)),
+                );
+                encode::encode_region(
+                    list,
+                    root,
+                    (width, height),
+                    r,
+                    kurbo::Vec2::ZERO,
+                    &mut backend,
+                    &mut resolve,
+                );
+            }
         }
         ctx.flush();
-        let mut pixmap = Pixmap::new(w, h);
+        let mut pixmap = Pixmap::new(rw, rh);
         ctx.render_with(
             &mut pixmap,
             &mut self.resources,
             RasterizerSettings {
                 target_init: TargetInit::Clear(to_color(background)),
+                offset: (-(region.x as i32), -(region.y as i32)),
                 ..RasterizerSettings::default()
             },
         );
         RgbaImage {
-            width,
-            height,
+            width: u32::from(rw),
+            height: u32::from(rh),
             data: pixmap.take_rgba8(ImageAlphaType::Alpha),
         }
     }

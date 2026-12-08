@@ -15,7 +15,9 @@ use crate::GfxError;
 use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend, SceneStats, to_color};
 use crate::geom::Color;
-use crate::gpu_video::{Gpu, GpuVideos, SceneCache, finish_render, prepare_scene};
+use crate::gpu_video::{
+    Gpu, GpuVideos, SceneCache, finish_render, prepare_region_scene, prepare_scene,
+};
 use crate::image::Image;
 use crate::video::{NoVideo, VideoFrames};
 
@@ -42,6 +44,7 @@ pub struct TextureRenderer {
     blitters: Vec<(wgpu::TextureFormat, wgpu::util::TextureBlitter)>,
     /// Draws the frames too complex for Vello (see [`SceneStats::fits_gpu`]).
     cpu: Option<crate::CpuRenderer>,
+    regions: RegionRaster,
 }
 
 impl fmt::Debug for TextureRenderer {
@@ -64,6 +67,7 @@ impl TextureRenderer {
             staging: None,
             blitters: Vec::new(),
             cpu: None,
+            regions: RegionRaster::default(),
         })
     }
 
@@ -148,6 +152,52 @@ impl TextureRenderer {
         );
         finish_render(&mut self.videos, &mut self.renderer);
         result
+    }
+
+    /// Draws only `region` of the frame of `list` into `target` (an
+    /// `Rgba8Unorm` texture with `COPY_DST` usage), leaving the rest of
+    /// it as it is: what windows do for damaged regions (tests compare it
+    /// with whole frames).
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_region(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        target: &wgpu::Texture,
+        region: crate::DamageRect,
+    ) -> Result<(), GfxError> {
+        if *device != self.device {
+            return Err(GfxError::Gpu(
+                "the texture renderer was created for another device".into(),
+            ));
+        }
+        let size = (target.width(), target.height());
+        let drawn = self.regions.draw(
+            &mut Gpu {
+                device,
+                queue,
+                renderer: &mut self.renderer,
+            },
+            &mut self.videos,
+            true,
+            list,
+            scale,
+            background,
+            size,
+            &NoVideo,
+            region,
+            None,
+            target,
+        );
+        finish_render(&mut self.videos, &mut self.renderer);
+        match drawn? {
+            true => Ok(()),
+            false => Err(GfxError::Gpu("the region is too complex for Vello".into())),
+        }
     }
 
     /// Scenes encoded so far (the others were reused; tests).
@@ -310,6 +360,189 @@ pub(crate) fn encode_scene_with_videos(
         videos,
     );
     counting.stats
+}
+
+/// Encodes the part `region` of a `size` frame of `list` into `scene`,
+/// translated so that the region's corner is the origin (see
+/// [`encode::encode_region`]); the stats are those of a target of the
+/// region's size.
+pub(crate) fn encode_region_scene(
+    scene: &mut Scene,
+    list: &DisplayList,
+    scale: f32,
+    size: (u32, u32),
+    region: crate::DamageRect,
+    videos: &mut encode::VideoResolver<'_>,
+) -> SceneStats {
+    scene.reset();
+    let mut backend = GpuBackend { scene };
+    let mut counting = encode::Counting::new(&mut backend, (region.width, region.height));
+    let origin = kurbo::Vec2::new(f64::from(region.x), f64::from(region.y));
+    let r = kurbo::Rect::from_origin_size(
+        origin.to_point(),
+        (f64::from(region.width), f64::from(region.height)),
+    );
+    encode::encode_region(
+        list,
+        kurbo::Affine::scale(f64::from(scale)),
+        size,
+        r,
+        origin,
+        &mut counting,
+        videos,
+    );
+    counting.stats
+}
+
+/// Draws damaged regions of frames into a texture that keeps the rest:
+/// each region's scene (see [`encode_region_scene`]) is rasterized into a
+/// scratch texture and copied into place.
+#[derive(Default)]
+pub(crate) struct RegionRaster {
+    scene: Scene,
+    /// Grows to the largest region drawn.
+    scratch: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+impl RegionRaster {
+    /// Draws `region` of the frame of `list` into `target` (which needs
+    /// `COPY_DST`), tinted with `tint` if given. `first`: the first
+    /// region of a render (call [`crate::gpu_video::finish_render`] after
+    /// the last). `false` if the region is too complex for Vello (nothing
+    /// was drawn).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &mut self,
+        gpu: &mut Gpu<'_>,
+        videos: &mut GpuVideos,
+        first: bool,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        size: (u32, u32),
+        frames: &dyn VideoFrames,
+        region: crate::DamageRect,
+        tint: Option<Color>,
+        target: &wgpu::Texture,
+    ) -> Result<bool, GfxError> {
+        if region.width == 0 || region.height == 0 {
+            return Ok(true);
+        }
+        let stats = prepare_region_scene(
+            &mut self.scene,
+            videos,
+            first,
+            list,
+            scale,
+            size,
+            region,
+            frames,
+            gpu,
+        );
+        if !stats.fits_gpu() {
+            return Ok(false);
+        }
+        if let Some(tint) = tint {
+            self.scene.fill(
+                Fill::NonZero,
+                kurbo::Affine::IDENTITY,
+                to_color(tint),
+                None,
+                &kurbo::Rect::new(0.0, 0.0, f64::from(region.width), f64::from(region.height)),
+            );
+        }
+        let view = self.scratch_for(gpu.device, region, (target.width(), target.height()));
+        gpu.renderer
+            .render_to_texture(
+                gpu.device,
+                gpu.queue,
+                &self.scene,
+                &view,
+                &RenderParams {
+                    base_color: to_color(background),
+                    width: region.width,
+                    height: region.height,
+                    antialiasing_method: AaConfig::Area,
+                },
+            )
+            .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        let Some((scratch, _)) = &self.scratch else {
+            return Ok(true);
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rustomium damage copy"),
+            });
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: scratch,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: target,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: region.width,
+                height: region.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        Ok(true)
+    }
+
+    /// A view of the scratch texture, at least as large as `region` (and
+    /// at most as large as a `limit` target, rounded up).
+    fn scratch_for(
+        &mut self,
+        device: &wgpu::Device,
+        region: crate::DamageRect,
+        limit: (u32, u32),
+    ) -> wgpu::TextureView {
+        if let Some((t, v)) = &self.scratch
+            && t.width() >= region.width
+            && t.height() >= region.height
+        {
+            return v.clone();
+        }
+        let (w, h) = self
+            .scratch
+            .as_ref()
+            .map_or((0, 0), |(t, _)| (t.width(), t.height()));
+        let grow = |v: u32, have: u32, max: u32| {
+            v.max(have)
+                .next_multiple_of(256)
+                .min(max.next_multiple_of(256))
+                .max(v)
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustomium damage scratch"),
+            size: wgpu::Extent3d {
+                width: grow(region.width, w, limit.0),
+                height: grow(region.height, h, limit.1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.scratch = Some((texture, view.clone()));
+        view
+    }
 }
 
 struct GpuBackend<'a> {

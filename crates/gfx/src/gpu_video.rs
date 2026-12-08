@@ -593,6 +593,30 @@ pub(crate) fn prepare_scene(
     stats
 }
 
+/// Makes `scene` show the part `region` of a `size` frame of `list` (see
+/// [`crate::gpu::encode_region_scene`]) with the current video frames,
+/// their overrides registered. Never reused; call [`finish_render`] after
+/// rendering it. Several regions may be prepared for one render.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_region_scene(
+    scene: &mut Scene,
+    videos: &mut GpuVideos,
+    first: bool,
+    list: &DisplayList,
+    scale: f32,
+    size: (u32, u32),
+    region: crate::DamageRect,
+    frames: &dyn VideoFrames,
+    gpu: &mut Gpu<'_>,
+) -> SceneStats {
+    if first {
+        videos.begin_render();
+    }
+    crate::gpu::encode_region_scene(scene, list, scale, size, region, &mut |player| {
+        videos.resolve(player, frames, gpu).image()
+    })
+}
+
 /// Ends a render of a scene made by [`prepare_scene`].
 pub(crate) fn finish_render(videos: &mut GpuVideos, renderer: &mut Renderer) {
     videos.finish_render(renderer);

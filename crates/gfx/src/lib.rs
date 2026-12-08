@@ -28,6 +28,7 @@
 pub mod canvas;
 pub mod canvas_filter;
 mod cpu;
+pub mod damage;
 mod display_list;
 #[cfg(feature = "gpu")]
 mod dx12;
@@ -50,6 +51,7 @@ pub mod video;
 mod window;
 
 pub use cpu::CpuRenderer;
+pub use damage::{Damage, DamageRect, DamageStats, DamageTracker};
 pub use display_list::{
     BlendMode, Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun,
     Gradient, GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,

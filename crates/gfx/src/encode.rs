@@ -82,10 +82,32 @@ enum Frame<'a> {
     /// A scroll offset, sticky, fixed or scroller group: the transform
     /// and sticky context to restore.
     Sticky(kurbo::Affine, StickyCx<'a>),
-    Layer(kurbo::Rect),
+    /// A layer, with the visible and drawn areas to restore.
+    Layer(Views),
     /// A group that needs no layer (an opaque group, a clip covering the
     /// visible area).
-    Plain(kurbo::Rect),
+    Plain(Views),
+}
+
+/// The device areas an item is encoded for: `view`, the target (narrowed
+/// by the clips around the item), decides the shape of the scene (layer
+/// sizes, clips left out); `cull`, the part of it being drawn (all of it,
+/// or a damaged region), only which items are left out. A region drawn
+/// with a smaller `cull` gets the same layers as a whole frame, so its
+/// pixels match.
+#[derive(Clone, Copy, Debug)]
+struct Views {
+    view: kurbo::Rect,
+    cull: kurbo::Rect,
+}
+
+impl Views {
+    fn narrow(self, clip: kurbo::Rect, transform: kurbo::Affine) -> Views {
+        Views {
+            view: narrow(self.view, clip, transform),
+            cull: narrow(self.cull, clip, transform),
+        }
+    }
 }
 
 /// What [`DisplayItem::PushSticky`] and [`DisplayItem::PushFixed`] groups
@@ -343,7 +365,37 @@ pub(crate) fn encode_with_videos(
 ) {
     let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
     let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0);
-    encode_list(list, root, view, backend, videos, 0, StickyCx::default());
+    let views = Views { view, cull: view };
+    encode_list(list, root, views, backend, videos, 0, StickyCx::default());
+}
+
+/// [`encode_with_videos`] for the part `region` (device pixels, in the
+/// space `root` maps to) of a `device_size` target that starts at
+/// `origin`: what may show in `region` is encoded, translated by
+/// `-origin`, with the layers a whole frame has (so the pixels of the
+/// region are those of a whole frame).
+pub(crate) fn encode_region(
+    list: &DisplayList,
+    root: kurbo::Affine,
+    device_size: (u32, u32),
+    region: kurbo::Rect,
+    origin: kurbo::Vec2,
+    backend: &mut impl Backend,
+    videos: &mut VideoResolver<'_>,
+) {
+    let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
+    let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0) - origin;
+    let cull = region.inflate(1.0, 1.0).intersect(view + origin) - origin;
+    let root = kurbo::Affine::translate(-origin) * root;
+    encode_list(
+        list,
+        root,
+        Views { view, cull },
+        backend,
+        videos,
+        0,
+        StickyCx::default(),
+    );
 }
 
 /// Maps a frame `image` (of a video laid out at `natural` size) so that
@@ -581,7 +633,7 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
 fn encode_list<'a>(
     list: &'a DisplayList,
     root: kurbo::Affine,
-    mut view: kurbo::Rect,
+    mut views: Views,
     backend: &mut impl Backend,
     videos: &mut VideoResolver<'_>,
     nesting: usize,
@@ -614,12 +666,12 @@ fn encode_list<'a>(
             continue;
         }
         if let Some(bounds) = item_bounds(item)
-            && !may_show(bounds, transform, view)
+            && !may_show(bounds, transform, views.cull)
         {
             continue;
         }
         if let DisplayItem::PushClip(shape, _) | DisplayItem::PushMask(shape) = item
-            && !may_show(shape_bez(shape).bounding_box(), transform, view)
+            && !may_show(shape_bez(shape).bounding_box(), transform, views.cull)
         {
             skip_depth = 1;
             continue;
@@ -630,7 +682,8 @@ fn encode_list<'a>(
         // invisible groups and clips covering the whole view are dropped.
         if let DisplayItem::PushOpacity(opacity) = item {
             let bounds = if *opacity > 0.0 {
-                group_bounds(&items[index + 1..], transform, view, nesting)
+                group_bounds(&items[index + 1..], transform, views.view, nesting)
+                    .filter(|b| b.overlaps(views.cull))
             } else {
                 None
             };
@@ -645,7 +698,7 @@ fn encode_list<'a>(
                             .binary_search(&index)
                             .is_err() =>
                 {
-                    stack.push(Frame::Plain(view));
+                    stack.push(Frame::Plain(views));
                 }
                 Some(b) => {
                     backend.push_layer(
@@ -654,7 +707,7 @@ fn encode_list<'a>(
                         opacity.clamp(0.0, 1.0),
                         kurbo::Affine::IDENTITY,
                     );
-                    stack.push(Frame::Layer(view));
+                    stack.push(Frame::Layer(views));
                 }
             }
             continue;
@@ -663,7 +716,9 @@ fn encode_list<'a>(
         // what it draws (none for normal blending: an isolated group in
         // source-over draws the same as its items).
         if let DisplayItem::PushBlend(mode) = item {
-            match group_bounds(&items[index + 1..], transform, view, nesting) {
+            match group_bounds(&items[index + 1..], transform, views.view, nesting)
+                .filter(|b| b.overlaps(views.cull))
+            {
                 None => skip_depth = 1,
                 Some(_)
                     if *mode == BlendMode::Normal
@@ -672,23 +727,23 @@ fn encode_list<'a>(
                             .binary_search(&index)
                             .is_err() =>
                 {
-                    stack.push(Frame::Plain(view));
+                    stack.push(Frame::Plain(views));
                 }
                 Some(b) => {
                     backend.push_blend_layer(&b.to_path(0.1), mix(*mode), kurbo::Affine::IDENTITY);
-                    stack.push(Frame::Layer(view));
+                    stack.push(Frame::Layer(views));
                 }
             }
             continue;
         }
         if let DisplayItem::PushClip(Shape::Rect(r), _) = item
-            && covers(kr(*r), transform, view)
+            && covers(kr(*r), transform, views.view)
             && mask_hosts
                 .get_or_insert_with(|| clips_hosting_masks(items))
                 .binary_search(&index)
                 .is_err()
         {
-            stack.push(Frame::Plain(view));
+            stack.push(Frame::Plain(views));
             continue;
         }
         match item {
@@ -795,14 +850,14 @@ fn encode_list<'a>(
             DisplayItem::PushClip(shape, r) => {
                 let path = shape_bez(shape);
                 backend.push_layer(&path, rule(*r), 1.0, transform);
-                stack.push(Frame::Layer(view));
-                view = narrow(view, path.bounding_box(), transform);
+                stack.push(Frame::Layer(views));
+                views = views.narrow(path.bounding_box(), transform);
             }
             DisplayItem::PushMask(shape) => {
                 let path = shape_bez(shape);
                 backend.push_mask_layer(&path, transform);
-                stack.push(Frame::Layer(view));
-                view = narrow(view, path.bounding_box(), transform);
+                stack.push(Frame::Layer(views));
+                views = views.narrow(path.bounding_box(), transform);
             }
             DisplayItem::PushOpacity(_) | DisplayItem::PushBlend(_) => {
                 unreachable!("handled above")
@@ -840,7 +895,7 @@ fn encode_list<'a>(
             }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
-                    encode_list(sub, transform, view, backend, videos, nesting + 1, sticky);
+                    encode_list(sub, transform, views, backend, videos, nesting + 1, sticky);
                 }
             }
             DisplayItem::Pop => match stack.pop() {
@@ -851,9 +906,9 @@ fn encode_list<'a>(
                 }
                 Some(Frame::Layer(v)) => {
                     backend.pop_layer();
-                    view = v;
+                    views = v;
                 }
-                Some(Frame::Plain(v)) => view = v,
+                Some(Frame::Plain(v)) => views = v,
                 None => {}
             },
         }
