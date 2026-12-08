@@ -46,9 +46,10 @@ pub(super) fn print_tab(state: &mut WindowState, tab: u64) {
     if !matches!(scheme.as_str(), "http" | "https" | "file" | "data") {
         return;
     }
-    let Some(net) = crate::profile::current_net() else {
-        return;
-    };
+    // The tab's own partition: a private tab prints with its cookies and
+    // storage, never the profile's.
+    let net = t.net().clone();
+    let partition = t.partition();
     if PRINTING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -60,7 +61,7 @@ pub(super) fn print_tab(state: &mut WindowState, tab: u64) {
     let _ = std::thread::Builder::new()
         .name("rustomium-print".into())
         .spawn(move || {
-            let result = print_job(&net, &url, dialog);
+            let result = print_job(&net, partition, &url, dialog);
             match &result {
                 Ok(p) => eprintln!("rustomium: printed {url} to {}", p.display()),
                 Err(e) => eprintln!("rustomium: printing {url} failed: {e}"),
@@ -104,10 +105,11 @@ fn file_name(title: &str, url: &str) -> String {
 
 fn print_job(
     net: &rustomium_net::NetClient,
+    partition: crate::partition::Partition,
     url: &str,
     dialog: rfd::FileDialog,
 ) -> Result<PathBuf, String> {
-    let pages = render_pages(net, url)?;
+    let pages = render_pages(net, partition, url)?;
     let pdf = pdf_from_jpegs(&pages);
     let path = match std::env::var_os("RUSTOMIUM_PRINT_TO") {
         Some(p) => PathBuf::from(p),
@@ -125,7 +127,11 @@ struct PageImage {
 }
 
 /// Loads `url` styled for print and renders it into page images.
-fn render_pages(net: &rustomium_net::NetClient, url: &str) -> Result<Vec<PageImage>, String> {
+fn render_pages(
+    net: &rustomium_net::NetClient,
+    partition: crate::partition::Partition,
+    url: &str,
+) -> Result<Vec<PageImage>, String> {
     let page_w = ((PAGE_PT.0 - 2.0 * MARGIN_PT) * PX_PER_PT) as f32;
     let page_h = ((PAGE_PT.1 - 2.0 * MARGIN_PT) * PX_PER_PT) as f32;
     let renderer = crate::process::spawn_tab_renderer(
@@ -134,6 +140,7 @@ fn render_pages(net: &rustomium_net::NetClient, url: &str) -> Result<Vec<PageIma
         RendererOptions::default(),
         None,
         0,
+        partition,
     )
     .map_err(|e| format!("cannot start a renderer: {e}"))?;
     renderer.send(ToRenderer::PrintMedia(true));

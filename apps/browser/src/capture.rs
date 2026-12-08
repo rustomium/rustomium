@@ -20,6 +20,8 @@ use rustomium_media::capture::{DeviceKind, fake_devices_requested, fake_ui_answe
 use rustomium_renderer::Waker;
 use rustomium_renderer::protocol::PageReply;
 
+use crate::partition::Partition;
+
 /// How long a device may take to start.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the device list may take.
@@ -65,6 +67,26 @@ pub(crate) fn broker() -> &'static CaptureBroker {
     })
 }
 
+/// The salt of device ids of tab `tab`'s partition: the profile's
+/// (random, kept in the profile; a session without a profile gets one of
+/// its own), or for private windows one that is never saved.
+fn salt_for(tab: u64) -> Vec<u8> {
+    if crate::partition::of_tab(tab).is_private() {
+        static PRIVATE: OnceLock<Vec<u8>> = OnceLock::new();
+        return PRIVATE
+            .get_or_init(|| {
+                let mut b = [0u8; 32];
+                let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
+                b.iter()
+                    .map(|x| format!("{x:02x}"))
+                    .collect::<String>()
+                    .into_bytes()
+            })
+            .clone();
+    }
+    salt()
+}
+
 /// The per-profile salt of device ids (random, kept in the profile; a
 /// session without a profile gets one of its own).
 fn salt() -> Vec<u8> {
@@ -102,8 +124,9 @@ struct Session {
 struct State {
     /// Source id → session.
     sessions: HashMap<u64, Session>,
-    /// One-time grants ("Allow this time"): (origin, permission).
-    once: HashSet<(String, String)>,
+    /// One-time grants ("Allow this time"): (partition, origin,
+    /// permission).
+    once: HashSet<(Partition, String, String)>,
     /// Sessions ended by the browser (Stop, revocation) whose renderers
     /// were not told yet: (renderer, source).
     pending: Vec<(u64, u64)>,
@@ -148,18 +171,23 @@ pub(crate) fn permissions_of(request: &CaptureRequest) -> Vec<&'static str> {
     v
 }
 
-/// Whether `origin` holds permission `name` (stored or one-time).
-pub(crate) fn granted(origin: &str, name: &str) -> bool {
-    crate::profile::permission(origin, name).as_deref() == Some("granted")
-        || with(|s| s.once.contains(&(origin.to_owned(), name.to_owned())))
+/// Whether `origin` holds permission `name` in `partition` (stored or
+/// one-time).
+pub(crate) fn granted(partition: Partition, origin: &str, name: &str) -> bool {
+    crate::profile::permission(partition, origin, name).as_deref() == Some("granted")
+        || with(|s| {
+            s.once
+                .contains(&(partition, origin.to_owned(), name.to_owned()))
+        })
 }
 
-/// Grants `names` to `origin` for as long as a tab shows it ("Allow this
-/// time").
-pub(crate) fn grant_once(origin: &str, names: &[&str]) {
+/// Grants `names` to `origin` in `partition` for as long as a tab shows it
+/// ("Allow this time").
+pub(crate) fn grant_once(partition: Partition, origin: &str, names: &[&str]) {
     with(|s| {
         for n in names {
-            s.once.insert((origin.to_owned(), (*n).to_owned()));
+            s.once
+                .insert((partition, origin.to_owned(), (*n).to_owned()));
         }
     });
     crate::profile::bump_permissions();
@@ -169,7 +197,7 @@ pub(crate) fn grant_once(origin: &str, names: &[&str]) {
 pub(crate) fn expire_once(open_origins: &HashSet<String>) {
     let changed = with(|s| {
         let before = s.once.len();
-        s.once.retain(|(o, _)| open_origins.contains(o));
+        s.once.retain(|(_, o, _)| open_origins.contains(o));
         s.once.len() != before
     });
     if changed {
@@ -177,10 +205,17 @@ pub(crate) fn expire_once(open_origins: &HashSet<String>) {
     }
 }
 
-/// The one-time grants of origins of `lock`'s site (sent to renderers like
-/// stored decisions, so `permissions.query()` reports them).
-pub(crate) fn once_entries() -> Vec<(String, String)> {
-    with(|s| s.once.iter().cloned().collect())
+/// The one-time grants of `partition` as (origin, permission) (sent to
+/// renderers like stored decisions, so `permissions.query()` reports
+/// them).
+pub(crate) fn once_entries(partition: Partition) -> Vec<(String, String)> {
+    with(|s| {
+        s.once
+            .iter()
+            .filter(|(p, _, _)| *p == partition)
+            .map(|(_, o, n)| (o.clone(), n.clone()))
+            .collect()
+    })
 }
 
 /// Opens the tracks of a granted request on a thread; the answer arrives
@@ -228,7 +263,7 @@ fn grant(
     request: &CaptureRequest,
 ) -> Result<Vec<GrantedTrack>, CaptureError> {
     let b = broker();
-    let opened = open_tracks(b, request, &salt(), origin, OPEN_TIMEOUT)?;
+    let opened = open_tracks(b, request, &salt_for(tab), origin, OPEN_TIMEOUT)?;
     let mut out = Vec::new();
     let mut added: Vec<(u64, u64)> = Vec::new();
     for t in opened {
@@ -274,21 +309,23 @@ pub(crate) fn devices(tab: u64, renderer: u64, id: u64, origin: String, waker: W
         .name("rustomium-capture-devices".into())
         .spawn(move || {
             let list = broker().devices(LIST_TIMEOUT);
+            let partition = crate::partition::of_tab(tab);
+            let salt = salt_for(tab);
             let mut out: Vec<PageDevice> = page_devices(
                 &list,
-                &salt(),
+                &salt,
                 &origin,
-                granted(&origin, "microphone"),
-                granted(&origin, "camera"),
+                granted(partition, &origin, "microphone"),
+                granted(partition, &origin, "camera"),
             );
             // An output entry (Chrome lists the default speakers; labels
             // with microphone permission).
-            let mic = granted(&origin, "microphone");
+            let mic = granted(partition, &origin, "microphone");
             out.push(PageDevice {
                 kind: "audiooutput".into(),
                 device_id: if mic { "default".into() } else { String::new() },
                 group_id: if mic {
-                    rustomium_media::capture::device_id_for(&salt(), &origin, "group:output")
+                    rustomium_media::capture::device_id_for(&salt, &origin, "group:output")
                 } else {
                     String::new()
                 },

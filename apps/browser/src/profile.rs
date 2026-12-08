@@ -25,6 +25,8 @@ use rustomium_storage::http_cache_store::{HttpCacheDb, SharedHttpCache};
 use rustomium_storage::protocol::Call;
 use rustomium_storage::{Config, StorageHandle};
 
+use crate::partition::Partition;
+
 /// DPAPI (Windows) protection of the cookie key.
 struct OsProtector;
 
@@ -96,19 +98,32 @@ fn with_permissions<R>(
     }
 }
 
-/// The stored decision on permission `name` for `origin`.
-pub(crate) fn permission(origin: &str, name: &str) -> Option<String> {
+/// The stored decision on permission `name` for `origin` in `partition`.
+pub(crate) fn permission(partition: Partition, origin: &str, name: &str) -> Option<String> {
+    if partition.is_private() {
+        return crate::partition::with_private_permissions(|v| {
+            v.permission(origin, name).map(str::to_owned)
+        });
+    }
     with_permissions(|v| v.permission(origin, name).map(str::to_owned), false)
 }
 
-/// Stores (or forgets) a decision and saves the preferences.
-pub(crate) fn set_permission(origin: &str, name: &str, state: Option<&str>) {
-    with_permissions(|v| v.set_permission(origin, name, state), true);
+/// Stores (or forgets) a decision and saves the preferences (private
+/// partition: kept in memory only).
+pub(crate) fn set_permission(partition: Partition, origin: &str, name: &str, state: Option<&str>) {
+    if partition.is_private() {
+        crate::partition::with_private_permissions(|v| v.set_permission(origin, name, state));
+    } else {
+        with_permissions(|v| v.set_permission(origin, name, state), true);
+    }
     PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-/// Every stored decision as (origin, name, state).
-pub(crate) fn permission_entries() -> Vec<(String, String, String)> {
+/// Every stored decision of `partition` as (origin, name, state).
+pub(crate) fn permission_entries(partition: Partition) -> Vec<(String, String, String)> {
+    if partition.is_private() {
+        return crate::partition::with_private_permissions(|v| v.permission_entries());
+    }
     with_permissions(|v| v.permission_entries(), false)
 }
 
@@ -387,9 +402,10 @@ pub(crate) fn attach_network(net: &NetClient) {
     );
 }
 
-/// Copies the session storage of tab `from` to the new tab `to`.
+/// Copies the session storage of tab `from` to the new tab `to` (of the
+/// same partition).
 pub(crate) fn clone_session(from: u64, to: u64) {
-    if let Some(s) = storage() {
+    if let Some(s) = crate::partition::storage(crate::partition::of_tab(from)) {
         s.call(Call::CloneSession { from, to });
     }
 }
@@ -539,8 +555,10 @@ pub(crate) fn clear_data(req: &ClearRequest) {
     }
 }
 
-/// The page for an internal URL handled by the browser, if it is one.
-pub(crate) fn internal_page(url: &str) -> Option<Internal> {
+/// The page for an internal URL handled by the browser, if it is one, in
+/// a tab of `partition` (private windows list their own downloads and
+/// never show saved passwords).
+pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal> {
     // The developer tools (F12) need no profile either; the page only
     // works in a tools window (window/devtools.rs).
     if rustomium_features::devtools::is_devtools_url(url) {
@@ -565,9 +583,21 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
     let message = pages::query_param(url, "message");
     let msg = message.as_deref();
     if host == "downloads" {
-        return Some(downloads_page(d, path, url, msg));
+        return Some(downloads_page(d, partition, path, url, msg));
     }
     if host == "passwords" {
+        if partition.is_private() {
+            return Some(Internal::Html(
+                rustomium_features::passwords::passwords_page(
+                    &[],
+                    &rustomium_features::passwords::PageState {
+                        message: msg,
+                        private: true,
+                        ..rustomium_features::passwords::PageState::default()
+                    },
+                ),
+            ));
+        }
         return Some(passwords_page(d, path, url, msg));
     }
     Some(match (host, path) {
@@ -764,7 +794,7 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
                 search::PROVIDERS,
                 prefs.values.search_engine.as_deref(),
                 prefs.values.custom_search.as_deref(),
-                d.profile.is_private(),
+                d.profile.is_private() || partition.is_private(),
                 msg,
                 &features,
             ))
@@ -802,7 +832,13 @@ fn id_param(url: &str) -> Option<i64> {
 }
 
 /// `rustomium://downloads/<action>?id=`.
-fn downloads_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Internal {
+fn downloads_page(
+    d: &Data,
+    partition: Partition,
+    path: &str,
+    url: &str,
+    msg: Option<&str>,
+) -> Internal {
     use rustomium_features::downloads as dl;
     let m = crate::downloads::manager();
     let back = |message: Option<&str>| {
@@ -814,7 +850,13 @@ fn downloads_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Interna
             None => "rustomium://downloads/".into(),
         })
     };
-    let id = id_param(url);
+    // A tab acts on its own partition's downloads only.
+    let id =
+        id_param(url).filter(|&id| crate::downloads::is_private_id(id) == partition.is_private());
+    let net = || match partition {
+        Partition::Normal => current_net(),
+        Partition::Private => crate::partition::private_net(),
+    };
     match (path, id) {
         ("open", Some(id)) => {
             m.open(id);
@@ -832,7 +874,7 @@ fn downloads_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Interna
             m.cancel(id);
             back(None)
         }
-        ("resume" | "retry", Some(id)) => match current_net() {
+        ("resume" | "retry", Some(id)) => match net() {
             Some(net) if path == "resume" => {
                 m.resume(&net, id);
                 back(None)
@@ -856,7 +898,7 @@ fn downloads_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Interna
             back(None)
         }
         ("clear", _) => {
-            m.clear();
+            m.clear(partition.is_private());
             back(Some("Finished downloads removed from the list"))
         }
         ("saveas", Some(id)) => {
@@ -879,8 +921,8 @@ fn downloads_page(d: &Data, path: &str, url: &str, msg: Option<&str>) -> Interna
             }
         }
         _ => Internal::Html(dl::downloads_page(
-            &m.list(crate::downloads::LIST_LIMIT),
-            d.profile.is_private(),
+            &m.list_in(partition, crate::downloads::LIST_LIMIT),
+            d.profile.is_private() || partition.is_private(),
             msg,
         )),
     }

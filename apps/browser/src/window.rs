@@ -28,6 +28,7 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::clipboard::SystemClipboard;
 use crate::fixup;
+use crate::partition::Partition;
 use crate::tab::{NavAction, Tab, TabUpdate};
 
 mod accessibility;
@@ -103,6 +104,9 @@ struct WindowState {
     /// Accessibility (screen readers): the platform adapter and the
     /// window's tree (`accessibility.rs`).
     access: Option<accessibility::WindowAccess>,
+    /// The profile partition of the window's tabs (private windows use the
+    /// in-memory one, see `crate::partition`).
+    partition: Partition,
 }
 
 struct App {
@@ -199,6 +203,8 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
             tab.close();
         }
     }
+    // Private windows' data goes with them.
+    crate::partition::end_private_session();
     match app.error {
         Some(e) => {
             eprintln!("rustomium: {e}");
@@ -286,6 +292,10 @@ impl App {
             custom_frame: self.options.custom_frame,
             fonts: FontContext::with_system_fonts(),
         });
+        // Private windows look different (dark frame, "Private" label).
+        if init.partition.is_private() {
+            shell.set_private();
+        }
         // The omnibox and the other browser fields use the system clipboard.
         shell
             .ui()
@@ -334,7 +344,23 @@ impl App {
             occluded: false,
             devtools_for: init.devtools_for,
             access,
+            partition: init.partition,
         })
+    }
+
+    /// The network service of `partition`'s tabs.
+    fn net_for(&mut self, partition: Partition) -> Option<NetClient> {
+        match partition {
+            Partition::Normal => self.net(),
+            Partition::Private => crate::partition::private_net(),
+        }
+    }
+
+    /// The partition of the current window.
+    fn current_partition(&self) -> Partition {
+        self.windows
+            .get(self.current)
+            .map_or(Partition::Normal, |w| w.partition)
     }
 
     fn net(&mut self) -> Option<NetClient> {
@@ -456,7 +482,8 @@ impl App {
     fn sync_tabs(&mut self) {
         let renderer_options = self.options.renderer;
         let viewport = self.viewport();
-        let net = self.net();
+        let partition = self.current_partition();
+        let net = self.net_for(partition);
         let waker = Some(self.waker.clone());
         let initial_url = self.options.url.take();
         let Some(state) = self.windows.get_mut(self.current) else {
@@ -481,6 +508,7 @@ impl App {
                 continue;
             }
             let mut tab = Tab::new(id, net.clone(), waker.clone(), renderer_options, viewport);
+            tab.set_partition(partition);
             if state.devtools_for.is_some() {
                 tab.set_devtools_frontend();
             }
@@ -574,7 +602,8 @@ impl App {
             rustomium_base::trace::span(rustomium_base::trace::Category::Browser, "Poll renderers");
         let renderer_options = self.options.renderer;
         let viewport = self.viewport();
-        let net = self.net();
+        let partition = self.current_partition();
+        let net = self.net_for(partition);
         let waker = Some(self.waker.clone());
         let start = self.options.start;
         let Some(state) = self.windows.get_mut(self.current) else {
@@ -793,6 +822,7 @@ impl App {
                     // session storage.
                     crate::profile::clone_session(from, id);
                     let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
+                    tab.set_partition(partition);
                     tab.set_hidden(!activate);
                     tab.navigate(&url, NavAction::Push, 0.0);
                     state.tabs.push(tab);

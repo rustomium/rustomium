@@ -226,7 +226,9 @@ impl Tab {
             });
         let granted = crate::capture::fake_ui() == Some(true)
             || (crate::capture::fake_ui().is_none()
-                && names.iter().all(|n| crate::capture::granted(&top, n)));
+                && names
+                    .iter()
+                    .all(|n| crate::capture::granted(self.partition, &top, n)));
         if !delegated || !granted {
             return denied;
         }
@@ -388,6 +390,7 @@ impl Tab {
             self.options,
             self.waker.clone(),
             self.id,
+            self.partition,
         ) {
             Ok(r) => r,
             Err(e) => {

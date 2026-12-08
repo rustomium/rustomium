@@ -22,7 +22,10 @@
 //!   (`Zone.Identifier` with `HostUrl`/`ReferrerUrl`), so SmartScreen and
 //!   Office's Protected View apply;
 //! - the history is kept in the profile (`Downloads.sqlite`); private
-//!   sessions keep it in memory only (the files are still saved).
+//!   sessions keep it in memory only (the files are still saved), and so
+//!   do private windows (`crate::partition`): their downloads have
+//!   negative ids, live in a store of their own, are listed only in
+//!   private windows and are forgotten when the last one closes.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -50,6 +53,11 @@ const WAKE_EVERY: Duration = Duration::from_millis(100);
 
 struct State {
     store: DownloadStore,
+    /// Downloads of private windows (in memory; negative ids, never
+    /// reused).
+    private: std::collections::BTreeMap<i64, DownloadRecord>,
+    /// The id of the next private download.
+    next_private: i64,
     /// Records of downloads the workers are updating.
     live: HashMap<i64, DownloadRecord>,
     /// Stop flags of running workers.
@@ -62,6 +70,63 @@ struct State {
     targets: HashMap<i64, PathBuf>,
     /// When this browser session started (the bubble shows its downloads).
     session_start_ms: i64,
+}
+
+/// Whether download `id` is a private window's.
+pub(crate) fn is_private_id(id: i64) -> bool {
+    id < 0
+}
+
+impl State {
+    fn insert(&mut self, rec: &DownloadRecord, private: bool) -> i64 {
+        if private {
+            let id = self.next_private;
+            self.next_private -= 1;
+            self.private
+                .insert(id, DownloadRecord { id, ..rec.clone() });
+            id
+        } else {
+            self.store.insert(rec).unwrap_or(0)
+        }
+    }
+
+    fn update(&mut self, rec: &DownloadRecord) {
+        if is_private_id(rec.id) {
+            if let Some(r) = self.private.get_mut(&rec.id) {
+                *r = rec.clone();
+            }
+        } else {
+            let _ = self.store.update(rec);
+        }
+    }
+
+    fn get(&self, id: i64) -> Option<DownloadRecord> {
+        if is_private_id(id) {
+            self.private.get(&id).cloned()
+        } else {
+            self.store.get(id).ok().flatten()
+        }
+    }
+
+    fn remove(&mut self, id: i64) {
+        if is_private_id(id) {
+            self.private.remove(&id);
+        } else {
+            let _ = self.store.remove(id);
+        }
+    }
+
+    fn list(&self, private: bool, limit: usize) -> Vec<DownloadRecord> {
+        if private {
+            let mut list: Vec<DownloadRecord> = self.private.values().cloned().collect();
+            // Newest first, as the store lists them (ids grow downwards).
+            list.sort_by(|a, b| b.start_ms.cmp(&a.start_ms).then(a.id.cmp(&b.id)));
+            list.truncate(limit);
+            list
+        } else {
+            self.store.list(limit).unwrap_or_default()
+        }
+    }
 }
 
 /// The download manager.
@@ -95,6 +160,8 @@ pub(crate) fn manager() -> &'static Manager {
         Manager {
             state: Mutex::new(State {
                 store,
+                private: std::collections::BTreeMap::new(),
+                next_private: -1,
                 live: HashMap::new(),
                 running: HashMap::new(),
                 version: 1,
@@ -163,10 +230,22 @@ impl Manager {
         }
     }
 
-    /// The newest downloads (live progress included), newest first.
+    /// The newest downloads of the profile (live progress included),
+    /// newest first.
+    #[cfg(test)]
     pub(crate) fn list(&self, limit: usize) -> Vec<DownloadRecord> {
+        self.list_in(crate::partition::Partition::Normal, limit)
+    }
+
+    /// The newest downloads of `partition` (live progress included),
+    /// newest first.
+    pub(crate) fn list_in(
+        &self,
+        partition: crate::partition::Partition,
+        limit: usize,
+    ) -> Vec<DownloadRecord> {
         let st = lock(&self.state);
-        let mut list = st.store.list(limit).unwrap_or_default();
+        let mut list = st.list(partition.is_private(), limit);
         for d in &mut list {
             if let Some(live) = st.live.get(&d.id) {
                 *d = live.clone();
@@ -178,16 +257,13 @@ impl Manager {
     /// One download.
     pub(crate) fn get(&self, id: i64) -> Option<DownloadRecord> {
         let st = lock(&self.state);
-        st.live
-            .get(&id)
-            .cloned()
-            .or_else(|| st.store.get(id).ok().flatten())
+        st.live.get(&id).cloned().or_else(|| st.get(id))
     }
 
     fn save(&self, rec: &DownloadRecord, urgent: bool) {
         {
             let mut st = lock(&self.state);
-            let _ = st.store.update(rec);
+            st.update(rec);
             if st.live.contains_key(&rec.id) {
                 st.live.insert(rec.id, rec.clone());
             }
@@ -196,9 +272,29 @@ impl Manager {
     }
 
     /// Starts downloading `url` (from a page, Save page, or the downloads
-    /// page); returns the download's id.
+    /// page) for the profile; returns the download's id.
+    #[cfg(test)]
     pub(crate) fn start(
         &'static self,
+        net: &NetClient,
+        url: &str,
+        suggested_name: Option<String>,
+        referrer: Option<String>,
+    ) -> i64 {
+        self.start_in(
+            crate::partition::Partition::Normal,
+            net,
+            url,
+            suggested_name,
+            referrer,
+        )
+    }
+
+    /// Starts downloading `url` for a tab of `partition` (`net` is that
+    /// partition's network service); returns the download's id.
+    pub(crate) fn start_in(
+        &'static self,
+        partition: crate::partition::Partition,
         net: &NetClient,
         url: &str,
         suggested_name: Option<String>,
@@ -226,7 +322,7 @@ impl Manager {
         };
         let id = {
             let mut st = lock(&self.state);
-            let id = st.store.insert(&rec).unwrap_or(0);
+            let id = st.insert(&rec, partition.is_private());
             let mut rec = rec;
             rec.id = id;
             st.live.insert(id, rec);
@@ -245,7 +341,7 @@ impl Manager {
                 return;
             }
             st.running.insert(id, stop.clone());
-            if let Some(rec) = st.store.get(id).ok().flatten() {
+            if let Some(rec) = st.get(id) {
                 st.live.entry(id).or_insert(rec);
             }
         }
@@ -370,13 +466,48 @@ impl Manager {
                 self.cancel(id);
             }
         }
-        let _ = lock(&self.state).store.remove(id);
+        lock(&self.state).remove(id);
         self.changed(true);
     }
 
-    /// Removes every finished download from the list.
-    pub(crate) fn clear(&self) {
-        let _ = lock(&self.state).store.clear_finished();
+    /// Removes every finished download from the list (of the private
+    /// windows' downloads with `private`).
+    pub(crate) fn clear(&self, private: bool) {
+        let mut st = lock(&self.state);
+        if private {
+            st.private.retain(|_, d| {
+                matches!(
+                    d.state,
+                    DownloadState::InProgress | DownloadState::Paused | DownloadState::Dangerous
+                )
+            });
+        } else {
+            let _ = st.store.clear_finished();
+        }
+        drop(st);
+        self.changed(true);
+    }
+
+    /// The last private window closed: running private downloads are
+    /// cancelled (partial files deleted) and the private list is
+    /// forgotten; finished files stay where they were saved.
+    pub(crate) fn end_private(&self) {
+        let ids: Vec<i64> = lock(&self.state).private.keys().copied().collect();
+        for id in ids {
+            match self.get(id).map(|r| r.state) {
+                Some(DownloadState::Dangerous) => self.discard(id),
+                Some(s) if !s.is_finished() => self.cancel(id),
+                _ => {}
+            }
+        }
+        {
+            let mut st = lock(&self.state);
+            // Workers still running (their cancel flag is set) update
+            // records that no longer exist.
+            st.private.clear();
+            st.live.retain(|id, _| !is_private_id(*id));
+            st.targets.retain(|id, _| !is_private_id(*id));
+        }
         self.changed(true);
     }
 
@@ -594,7 +725,7 @@ impl Manager {
                         lock(&self.state).live.insert(id, rec.clone());
                         if last_persist.elapsed() >= PERSIST_EVERY {
                             last_persist = Instant::now();
-                            let _ = lock(&self.state).store.update(&rec);
+                            lock(&self.state).update(&rec);
                         }
                         self.changed(false);
                     }
@@ -691,12 +822,15 @@ fn open_with_system(path: &Path, reveal: bool) {
     }
 }
 
-/// The shell's view of the newest downloads.
-pub(crate) fn views(limit: usize) -> Vec<rustomium_ui::DownloadItemView> {
+/// The shell's view of the newest downloads of `partition`'s windows.
+pub(crate) fn views(
+    partition: crate::partition::Partition,
+    limit: usize,
+) -> Vec<rustomium_ui::DownloadItemView> {
     use rustomium_ui::{DownloadItemState as S, DownloadItemView};
     let m = manager();
     let since = lock(&m.state).session_start_ms;
-    m.list(limit)
+    m.list_in(partition, limit)
         .into_iter()
         // This session's downloads (the page lists the whole history).
         .filter(|d| d.state != DownloadState::Cancelled && d.start_ms >= since)
@@ -945,7 +1079,37 @@ mod tests {
 
         // The list and the shell's view.
         assert!(m.list(LIST_LIMIT).len() >= 6);
-        assert!(views(5).len() <= 5);
+        assert!(views(crate::partition::Partition::Normal, 5).len() <= 5);
+
+        // A private window's download: the file is saved, the record is
+        // kept apart (never in the profile's store) and forgotten when the
+        // last private window closes.
+        use crate::partition::Partition;
+        let id = m.start_in(
+            Partition::Private,
+            &net,
+            &format!("{base}/attach"),
+            None,
+            None,
+        );
+        assert!(is_private_id(id));
+        let rec = wait_for(id, |r| r.state == DownloadState::Complete);
+        let private_file = PathBuf::from(&rec.path);
+        assert!(private_file.is_file());
+        assert!(
+            m.list_in(Partition::Private, LIST_LIMIT)
+                .iter()
+                .any(|d| d.id == id)
+        );
+        assert!(m.list(LIST_LIMIT).iter().all(|d| !is_private_id(d.id)));
+        assert!(views(Partition::Private, 5).iter().any(|v| v.id == id));
+        assert!(views(Partition::Normal, 5).iter().all(|v| v.id != id));
+        m.end_private();
+        assert!(m.list_in(Partition::Private, LIST_LIMIT).is_empty());
+        assert!(m.get(id).is_none());
+        assert!(private_file.is_file(), "the saved file stays");
+        // Ids are never reused.
+        assert_ne!(lock(&m.state).next_private, id);
 
         net.shutdown();
         let _ = stop_server.send(());

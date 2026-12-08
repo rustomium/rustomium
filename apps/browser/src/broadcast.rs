@@ -78,6 +78,9 @@ pub(crate) struct Broker {
     /// by it too (storage partitioning), so a frame never talks to the
     /// frame site's own tabs.
     partitions: HashMap<u64, String>,
+    /// Renderers of private windows' tabs (`crate::partition`): they only
+    /// ever meet each other.
+    private: HashSet<u64>,
     /// (renderer, its link id) → (other renderer, its link id).
     links: HashMap<(u64, u64), (u64, u64)>,
     hosts: HashMap<SharedKey, u64>,
@@ -159,10 +162,7 @@ impl Broker {
         };
         // Peers and shared workers are keyed by the partition; origins are
         // checked against the lock.
-        let site = match self.partitions.get(&from) {
-            Some(top) => format!("{real}^{top}"),
-            None => real.clone(),
-        };
+        let site = self.key_of(from, real.clone());
         self.peers.entry(from).or_insert_with(|| Peer {
             deliver: deliver(),
             site: site.clone(),
@@ -322,11 +322,29 @@ impl Broker {
 
     /// Registers renderer `id` (so that window messages from other
     /// processes can hand it message ports) with its event sink.
-    fn ensure_peer(&mut self, id: u64, site: String, deliver: impl FnOnce() -> Deliver) {
+    /// The key of renderer `id` locked to `site`: its peers are the
+    /// renderers with the same key (top-level site partition, private or
+    /// normal profile partition).
+    fn key_of(&self, id: u64, site: String) -> String {
         let site = match self.partitions.get(&id) {
             Some(top) => format!("{site}^{top}"),
             None => site,
         };
+        if self.private.contains(&id) {
+            format!("{site}^private")
+        } else {
+            site
+        }
+    }
+
+    /// Marks renderer `id` as one of a private window's tabs (before it
+    /// first talks to the broker).
+    pub(crate) fn set_private(&mut self, id: u64) {
+        self.private.insert(id);
+    }
+
+    fn ensure_peer(&mut self, id: u64, site: String, deliver: impl FnOnce() -> Deliver) {
+        let site = self.key_of(id, site);
         self.peers.entry(id).or_insert_with(|| Peer {
             deliver: deliver(),
             site,
@@ -370,6 +388,7 @@ impl Broker {
     /// nothing any more.
     pub(crate) fn renderer_gone(&mut self, id: u64) {
         self.partitions.remove(&id);
+        self.private.remove(&id);
         if self.peers.remove(&id).is_none() {
             return;
         }
@@ -408,7 +427,11 @@ pub(crate) fn from_renderer(
     let id = renderer.id();
     let lock = renderer.site_lock().cloned();
     let sender = renderer.sender();
+    let private = crate::partition::of_renderer(id).is_private();
     with_broker(|b| {
+        if private {
+            b.set_private(id);
+        }
         b.handle(
             id,
             lock.as_ref(),
@@ -451,7 +474,11 @@ pub(crate) fn register_frame_renderer(
     };
     let id = renderer.id();
     let deliver = sink_for(renderer);
+    let private = crate::partition::of_renderer(id).is_private();
     with_broker(|b| {
+        if private {
+            b.set_private(id);
+        }
         if let Some(SiteLock::Site(top)) = top_level
             && *top != site
         {
@@ -472,6 +499,7 @@ pub(crate) fn entangle(from: u64, links: &[u64], to: u64) -> Result<Vec<u64>, St
 /// The renderer `id` is gone.
 pub(crate) fn renderer_gone(id: u64) {
     with_broker(|b| b.renderer_gone(id));
+    crate::partition::renderer_gone(id);
 }
 
 /// The message that tells a new renderer locked to `lock` to use the
@@ -633,6 +661,57 @@ mod tests {
                 .is_err()
         );
         assert!(b.handle(1, Some(&lock_a), sink(&a), sub("null")).is_err());
+    }
+
+    /// Private windows' renderers (`crate::partition`) never meet the
+    /// profile's renderers of the same site: no broadcasts, no shared
+    /// worker host in common.
+    #[test]
+    fn private_renderers_only_meet_each_other() {
+        let mut b = Broker::default();
+        let (normal, private, private2) = (Inbox::default(), Inbox::default(), Inbox::default());
+        let lock = site("https://a.test");
+        let sub = || BrokerRequest::Subscribe {
+            origin: "https://a.test".into(),
+            name: "ch".into(),
+        };
+        let cast = |payload: u8| BrokerRequest::Broadcast {
+            origin: "https://a.test".into(),
+            name: "ch".into(),
+            payload: vec![payload],
+        };
+        b.set_private(2);
+        b.set_private(3);
+        b.handle(1, Some(&lock), sink(&normal), sub()).unwrap();
+        b.handle(2, Some(&lock), sink(&private), sub()).unwrap();
+        b.handle(3, Some(&lock), sink(&private2), sub()).unwrap();
+        b.handle(1, Some(&lock), sink(&normal), cast(1)).unwrap();
+        assert!(take(&private).is_empty() && take(&private2).is_empty());
+        b.handle(2, Some(&lock), sink(&private), cast(2)).unwrap();
+        assert!(take(&normal).is_empty(), "nothing leaks out of private");
+        assert_eq!(take(&private2).len(), 1);
+        // Shared workers: each partition gets its own host.
+        let connect = |link: u64| BrokerRequest::SharedConnect {
+            origin: "https://a.test".into(),
+            url: "https://a.test/w.js".into(),
+            name: String::new(),
+            module: false,
+            credentials: "same-origin".into(),
+            link,
+        };
+        b.handle(1, Some(&lock), sink(&normal), connect(1)).unwrap();
+        b.handle(2, Some(&lock), sink(&private), connect(1))
+            .unwrap();
+        assert!(matches!(
+            take(&normal).as_slice(),
+            [BrokerEvent::SharedHost { .. }]
+        ));
+        assert!(matches!(
+            take(&private).as_slice(),
+            [BrokerEvent::SharedHost { .. }]
+        ));
+        b.renderer_gone(2);
+        assert!(!b.private.contains(&2));
     }
 
     #[test]

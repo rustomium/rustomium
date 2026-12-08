@@ -13,6 +13,7 @@ use rustomium_renderer::{
 use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
 
 use crate::history::History;
+use crate::partition::Partition;
 
 mod frames;
 pub(crate) use frames::tracing as oopif_tracing;
@@ -287,6 +288,9 @@ pub(crate) struct Tab {
     captured_frame: Option<u64>,
     /// A new composed picture is due (see `Tab::compose_now`).
     compose_pending: bool,
+    /// The profile partition (a private window's tabs use the private one;
+    /// see `crate::partition`).
+    partition: Partition,
 }
 
 impl std::fmt::Debug for Tab {
@@ -385,9 +389,23 @@ impl Tab {
             focused_frame: None,
             captured_frame: None,
             compose_pending: false,
+            partition: Partition::Normal,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
+    }
+
+    /// Puts the tab in `partition` (before its first navigation): its
+    /// renderers connect to that partition's storage service; the tab's
+    /// network service must be that partition's.
+    pub(crate) fn set_partition(&mut self, partition: Partition) {
+        self.partition = partition;
+        crate::partition::register_tab(self.id, partition);
+    }
+
+    /// The tab's profile partition.
+    pub(crate) fn partition(&self) -> Partition {
+        self.partition
     }
 
     /// The renderer for documents at `url`: the current one if it serves
@@ -395,7 +413,7 @@ impl Tab {
     /// swaps the renderer process; the old one shuts down in the background).
     fn renderer_for(&mut self, url: &str) -> Option<&RendererHandle> {
         let lock = SiteLock::for_url_str(url);
-        if let Some(net) = crate::process::replace_dead_network(&self.net) {
+        if let Some(net) = crate::process::replace_dead_network(&self.net, self.partition) {
             // The network service was restarted: the renderer's connection
             // died with the old one.
             self.net = net;
@@ -440,6 +458,7 @@ impl Tab {
                 self.options,
                 self.waker.clone(),
                 self.id,
+                self.partition,
             ) {
                 Ok(r) => {
                     // The developer tools page talks to the browser
@@ -470,7 +489,7 @@ impl Tab {
                     // The permission store's decisions for its site.
                     self.permissions_sent = crate::profile::permissions_version();
                     r.send(ToRenderer::Permissions(
-                        crate::page_requests::permissions_for(r.site_lock()),
+                        crate::page_requests::permissions_for(self.partition, r.site_lock()),
                     ));
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
@@ -547,7 +566,7 @@ impl Tab {
         }
         // Internal pages built by the browser (history, bookmarks,
         // settings); their actions run here and show the updated page.
-        let internal = crate::profile::internal_page(url);
+        let internal = crate::profile::internal_page(url, self.partition);
         if let Some(crate::profile::Internal::Redirect(to)) = internal {
             self.navigate(&to, action, scroll_y);
             return;
@@ -806,6 +825,7 @@ impl Tab {
         }
         self.permissions_sent = version;
         let list = crate::page_requests::permissions_for(
+            self.partition,
             self.renderer.as_ref().and_then(RendererHandle::site_lock),
         );
         self.send_existing(ToRenderer::Permissions(list));
@@ -1063,7 +1083,9 @@ impl Tab {
                     if !same_origin(&self.url, &url) {
                         out.push(TabUpdate::Favicon(None));
                     }
-                    crate::profile::record_visit(&url, "");
+                    if !self.partition.is_private() {
+                        crate::profile::record_visit(&url, "");
+                    }
                 }
                 self.url = url.clone();
                 out.push(TabUpdate::Url(url));
@@ -1079,7 +1101,9 @@ impl Tab {
                 ))));
             }
             FromRenderer::Title(title) => {
-                crate::profile::set_title(&self.url, &title);
+                if !self.partition.is_private() {
+                    crate::profile::set_title(&self.url, &title);
+                }
                 self.devtools_event(rustomium_devtools::TabEvent::Title(title.clone()));
                 self.title = title;
                 if let Some(e) = self.history.current_mut() {
@@ -1549,6 +1573,7 @@ impl Tab {
 
     /// Shuts the renderer down without blocking the caller.
     pub(crate) fn close(mut self) {
+        crate::partition::tab_closed(self.id);
         self.retire_all_frames();
         if let Some(r) = self.renderer.take() {
             retire(r);

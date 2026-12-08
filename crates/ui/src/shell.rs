@@ -502,6 +502,8 @@ pub struct BrowserShell {
     /// A panel window (the developer tools): no tab strip or toolbar,
     /// see [`BrowserShell::set_panel`].
     panel: bool,
+    /// A private window ([`BrowserShell::set_private`]).
+    private: bool,
     /// The toolbar and the divider under it (hidden in panel windows).
     toolbar: WidgetId,
     divider: WidgetId,
@@ -730,6 +732,7 @@ impl BrowserShell {
             ui,
             custom_frame: options.custom_frame,
             panel: false,
+            private: false,
             toolbar,
             divider,
             maximized: false,
@@ -829,6 +832,46 @@ impl BrowserShell {
             }
         }
         self.ui.invalidate();
+    }
+
+    /// Makes this a private window's shell: the private theme (a dark,
+    /// violet-tinted frame and toolbar whatever the page colour scheme) and
+    /// a "Private" label in place of the profile button.
+    pub fn set_private(&mut self) {
+        if self.private {
+            return;
+        }
+        self.private = true;
+        self.ui.set_theme(Theme::private());
+        if let Some(profile) = self.profile {
+            let index = self
+                .ui
+                .children(self.toolbar)
+                .iter()
+                .position(|c| *c == profile)
+                .unwrap_or(0);
+            if let Some(s) = self.ui.style_mut(profile) {
+                s.visible = false;
+            }
+            let m = self.ui.theme().metrics;
+            self.ui.insert(
+                self.toolbar,
+                index,
+                Label::new("Private")
+                    .size(m.tab_font_size)
+                    .color(|t: &Theme| t.palette.text_secondary),
+                Style::default()
+                    .width(Length::Fixed(56.0))
+                    .height(Length::Fixed(m.button_size))
+                    .margin(Insets::symmetric(0.0, 4.0)),
+            );
+        }
+        self.ui.invalidate();
+    }
+
+    /// Whether this is a private window's shell ([`BrowserShell::set_private`]).
+    pub fn is_private(&self) -> bool {
+        self.private
     }
 
     /// Whether this is a panel window ([`BrowserShell::set_panel`]).
@@ -1614,6 +1657,12 @@ impl BrowserShell {
             }
             if key.is_char('n') && !mods.shift {
                 self.commands.push(ShellCommand::NewWindow);
+                return true;
+            }
+            if key.is_char('n') && mods.shift {
+                self.close_popups();
+                self.commands
+                    .push(ShellCommand::Menu(MenuCommand::NewPrivateWindow));
                 return true;
             }
             if key.is_char('d') && !mods.shift {

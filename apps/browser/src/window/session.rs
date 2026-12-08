@@ -19,15 +19,26 @@ impl App {
     /// Appends what changed since the last call to the session log. The
     /// last window closing is not recorded, so it is what comes back.
     pub(super) fn save_session(&mut self) {
-        if self.windows.is_empty() {
+        // Only private windows left: the last normal window is what comes
+        // back, as if it had been the last window.
+        if !self
+            .windows
+            .iter()
+            .any(|w| w.devtools_for.is_none() && !w.partition.is_private())
+        {
             return;
         }
         let mut commands = Vec::new();
         let saved = crate::profile::with_session(|log| log.state().clone()).unwrap_or_default();
         let mut live_tabs = Vec::new();
         let mut live_windows = Vec::new();
-        // Developer tools windows are not restored.
-        for w in self.windows.iter().filter(|w| w.devtools_for.is_none()) {
+        // Developer tools windows are not restored, private windows leave
+        // no trace.
+        for w in self
+            .windows
+            .iter()
+            .filter(|w| w.devtools_for.is_none() && !w.partition.is_private())
+        {
             let wid = window_key(w.id);
             live_windows.push(wid);
             let previous = saved.windows.iter().find(|s| s.id == wid);

@@ -20,6 +20,8 @@ use rustomium_net::{NetClient, NetConfig, SiteLock, network_service_main};
 use rustomium_renderer::{RendererHandle, RendererOptions, Waker, renderer_main};
 use rustomium_sandbox::{CAPTURE_PROCESS_TYPE, MEDIA_PROCESS_TYPE, OsProcessLauncher};
 
+use crate::partition::Partition;
+
 mod codecs;
 
 /// How child "processes" run.
@@ -169,7 +171,7 @@ fn model() -> &'static Model {
     MODEL.get_or_init(|| Model::SingleProcess)
 }
 
-/// Starts the network service.
+/// Starts the network service of the profile.
 pub(crate) fn launch_network(config: NetConfig) -> Result<NetClient, LaunchError> {
     let net = match model() {
         Model::SingleProcess => NetClient::launch(&ThreadLauncher::default(), config),
@@ -180,23 +182,54 @@ pub(crate) fn launch_network(config: NetConfig) -> Result<NetClient, LaunchError
     Ok(net)
 }
 
-/// The network service to use instead of `current`: `current` while it
-/// is alive, else the service that replaced it, restarted if needed (a
-/// crashed network process is restarted on next use, QA-001). Returns
-/// `None` if `current` is alive (nothing to change).
-pub(crate) fn replace_dead_network(current: &NetClient) -> Option<NetClient> {
-    static LATEST: Mutex<Option<NetClient>> = Mutex::new(None);
+/// Starts a network service for `partition`: the profile's (stored
+/// cookies, disk cache), or one for private windows that keeps everything
+/// in its own memory (`crate::partition`).
+pub(crate) fn launch_network_for(partition: Partition) -> Result<NetClient, LaunchError> {
+    if !partition.is_private() {
+        return launch_network(NetConfig::default());
+    }
+    let net = match model() {
+        Model::SingleProcess => NetClient::launch(&ThreadLauncher::default(), NetConfig::default()),
+        Model::MultiProcess(launcher) => NetClient::launch(launcher, NetConfig::default()),
+    }?;
+    net.enable_http_cache(None, rustomium_net::http_cache::DEFAULT_MEMORY_CACHE_BYTES);
+    Ok(net)
+}
+
+/// The services that replaced dead ones, by partition (normal, private).
+static LATEST: [Mutex<Option<NetClient>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+/// The private session ended: its replacement service goes too.
+pub(crate) fn forget_private_network() {
+    LATEST[1]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+}
+
+/// The network service to use instead of `current`, a service of
+/// `partition`: `current` while it is alive, else the service that
+/// replaced it, restarted if needed (a crashed network process is
+/// restarted on next use, QA-001). Returns `None` if `current` is alive
+/// (nothing to change).
+pub(crate) fn replace_dead_network(current: &NetClient, partition: Partition) -> Option<NetClient> {
     if current.is_alive() {
         return None;
     }
-    let mut latest = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut latest = LATEST[usize::from(partition.is_private())]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if let Some(n) = latest.as_ref().filter(|n| n.is_alive()) {
         return Some(n.clone());
     }
     eprintln!("rustomium: the network service exited; restarting it");
-    match launch_network(NetConfig::default()) {
+    match launch_network_for(partition) {
         Ok(n) => {
             *latest = Some(n.clone());
+            if partition.is_private() {
+                crate::partition::set_private_net(n.clone());
+            }
             Some(n)
         }
         Err(e) => {
@@ -275,18 +308,20 @@ pub(crate) fn spawn_renderer(
 }
 
 /// Starts a renderer for a tab: like [`spawn_renderer`], plus a connection
-/// to the storage service bound to the same site lock, with the tab's
-/// session storage namespace (`session`, the tab id).
+/// to the storage service of the tab's `partition` bound to the same site
+/// lock, with the tab's session storage namespace (`session`, the tab id).
+/// `net` must be a service of `partition` too.
 pub(crate) fn spawn_tab_renderer(
     net: &NetClient,
     lock: SiteLock,
     options: RendererOptions,
     waker: Option<Waker>,
     session: u64,
+    partition: Partition,
 ) -> Result<RendererHandle, LaunchError> {
-    let storage = crate::profile::storage();
+    let storage = crate::partition::storage(partition);
     let storage = storage.as_ref().map(|s| (s, session));
-    match model() {
+    let r = match model() {
         Model::SingleProcess => rustomium_renderer::spawn_site_renderer_with_storage(
             &ThreadLauncher::default(),
             net,
@@ -303,12 +338,14 @@ pub(crate) fn spawn_tab_renderer(
             options,
             waker,
         ),
-    }
+    }?;
+    crate::partition::register_renderer(r.id(), partition);
+    Ok(r)
 }
 
 /// Starts the renderer of an out-of-process iframe of tab `session`:
 /// locked to `lock` and bound to the tab's top-level site `top_level`
-/// (docs/design-oopif.md).
+/// (docs/design-oopif.md), in the tab's `partition`.
 pub(crate) fn spawn_frame_renderer(
     net: &NetClient,
     lock: SiteLock,
@@ -316,10 +353,11 @@ pub(crate) fn spawn_frame_renderer(
     options: RendererOptions,
     waker: Option<Waker>,
     session: u64,
+    partition: Partition,
 ) -> Result<RendererHandle, LaunchError> {
-    let storage = crate::profile::storage();
+    let storage = crate::partition::storage(partition);
     let storage = storage.as_ref().map(|s| (s, session));
-    match model() {
+    let r = match model() {
         Model::SingleProcess => rustomium_renderer::spawn_frame_renderer(
             &ThreadLauncher::default(),
             net,
@@ -338,7 +376,9 @@ pub(crate) fn spawn_frame_renderer(
             options,
             waker,
         ),
-    }
+    }?;
+    crate::partition::register_renderer(r.id(), partition);
+    Ok(r)
 }
 
 /// If this process was started as a child (`--process-type=...`), runs it

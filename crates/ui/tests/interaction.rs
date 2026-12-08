@@ -718,3 +718,34 @@ fn developer_tools_shortcuts_and_panel_windows() {
     p.handle_input(&InputEvent::Key(KeyEvent::character("w", ctrl)));
     assert!(p.take_commands().contains(&ShellCommand::Close));
 }
+
+#[test]
+fn private_window_shortcut_and_look() {
+    use rustomium_ui::MenuCommand;
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        shift: true,
+        ..ctrl
+    };
+    let mut s = shell(true);
+    let _ = s.take_commands();
+    s.handle_input(&InputEvent::Key(KeyEvent::character("N", ctrl_shift)));
+    assert_eq!(
+        s.take_commands(),
+        vec![ShellCommand::Menu(MenuCommand::NewPrivateWindow)]
+    );
+    s.handle_input(&InputEvent::Key(KeyEvent::character("n", ctrl)));
+    assert_eq!(s.take_commands(), vec![ShellCommand::NewWindow]);
+    // A private window: its own theme, whatever the normal one is.
+    let normal = s.background();
+    assert!(!s.is_private());
+    s.set_private();
+    s.set_private();
+    assert!(s.is_private());
+    assert_ne!(s.background(), normal);
+    assert_eq!(s.ui().theme(), &Theme::private());
+    let _ = s.paint();
+}

@@ -53,6 +53,8 @@ pub(super) struct NewWindow {
     pub(super) size: Option<PhysicalSize<u32>>,
     /// A developer tools window for this tab (see `window/devtools.rs`).
     pub(super) devtools_for: Option<u64>,
+    /// The profile partition of its tabs (a private window).
+    pub(super) partition: crate::partition::Partition,
 }
 
 /// A tab being dragged between windows.
@@ -216,6 +218,11 @@ impl App {
             tab.close();
         }
         drop(state.surface);
+        // The last private window: its cookies, storage, cache and
+        // permissions go.
+        if state.partition.is_private() && !self.windows.iter().any(|w| w.partition.is_private()) {
+            crate::partition::end_private_session();
+        }
         if self.current == index {
             self.current = usize::MAX;
         } else if self.current > index && self.current != usize::MAX {
@@ -287,6 +294,7 @@ impl App {
         let scale = state.window.scale_factor();
         let position = global.map(|g| window_position(g, grab, scale, frame_offset(&state.window)));
         let size = state.window.inner_size();
+        let partition = state.partition;
         self.sync_tabs();
         self.redraw();
         let init = NewWindow {
@@ -294,6 +302,7 @@ impl App {
             position,
             size: Some(size),
             devtools_for: None,
+            partition,
         };
         let Some(new) = self.open_window(event_loop, init, vec![moved]) else {
             return;
@@ -368,10 +377,13 @@ impl App {
             return;
         };
         let global = to_global(inner, pos);
-        // Over another window's tab strip?
+        // Over another window's tab strip? Only of the same partition: a
+        // tab never moves between a private and a normal window.
+        let partition = self.windows[src].partition;
         let mut target = None;
         for w in &mut self.windows {
-            if w.id == m.window || w.window.is_minimized() == Some(true) {
+            if w.id == m.window || w.window.is_minimized() == Some(true) || w.partition != partition
+            {
                 continue;
             }
             let Ok(inner) = w.window.inner_position() else {
@@ -431,7 +443,9 @@ impl App {
         let target = m
             .target
             .and_then(|(id, index)| Some((self.window_index(id)?, index)));
-        let Some((to, index)) = target.filter(|(to, _)| *to != from) else {
+        let Some((to, index)) = target.filter(|(to, _)| {
+            *to != from && self.windows[*to].partition == self.windows[from].partition
+        }) else {
             let window = &self.windows[from].window;
             if m.hidden {
                 window.set_visible(true);

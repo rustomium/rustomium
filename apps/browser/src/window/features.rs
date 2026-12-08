@@ -10,6 +10,7 @@ use rustomium_ui::{BrowserShell, DownloadCommand, MenuCommand, PdfAction, ShellC
 use winit::event_loop::ActiveEventLoop;
 
 use super::{App, NEW_TAB_URL};
+use crate::partition::Partition;
 use crate::passwords::{self, Outcome};
 use crate::tab::{LoginEvent, NavAction, Tab};
 
@@ -53,6 +54,10 @@ pub(super) fn apply_password_outcome(shell: &mut BrowserShell, tab: &mut Tab, ou
 
 /// A password manager report from `tab`'s renderer.
 pub(super) fn login_event(shell: &mut BrowserShell, tab: &mut Tab, event: LoginEvent) {
+    // Private windows neither save nor fill passwords.
+    if tab.partition().is_private() {
+        return;
+    }
     let lock = tab.renderer_lock();
     let committed = tab.url.clone();
     let id = tab.id;
@@ -128,7 +133,16 @@ impl App {
 
     fn download_command(&mut self, cmd: &DownloadCommand) {
         let m = crate::downloads::manager();
-        let net = self.net();
+        let id = match cmd {
+            DownloadCommand::Resume(id) | DownloadCommand::Retry(id) => Some(*id),
+            _ => None,
+        };
+        // Private windows' downloads resume on the private service.
+        let net = match id {
+            Some(id) if crate::downloads::is_private_id(id) => crate::partition::private_net(),
+            Some(_) => self.net(),
+            None => None,
+        };
         match cmd {
             DownloadCommand::Open(id) => m.open(*id),
             DownloadCommand::Keep(id) => m.keep(*id),
@@ -159,6 +173,13 @@ impl App {
             }
             MenuCommand::NewWindow => {
                 self.open_window(event_loop, super::NewWindow::default(), Vec::new());
+            }
+            MenuCommand::NewPrivateWindow => {
+                let init = super::NewWindow {
+                    partition: crate::partition::Partition::Private,
+                    ..super::NewWindow::default()
+                };
+                self.open_window(event_loop, init, Vec::new());
             }
             MenuCommand::History => self.open_page("rustomium://history/"),
             MenuCommand::Downloads => self.open_page("rustomium://downloads/"),
@@ -234,8 +255,9 @@ impl App {
         else {
             return;
         };
-        if let Some(net) = self.net() {
-            let id = crate::downloads::manager().start(&net, &url, None, None);
+        let partition = self.current_partition();
+        if let Some(net) = self.net_for(partition) {
+            let id = crate::downloads::manager().start_in(partition, &net, &url, None, None);
             self.after_download_started(id);
         }
     }
@@ -271,8 +293,15 @@ impl App {
         suggested_name: Option<String>,
         referrer: Option<String>,
     ) {
-        if let Some(net) = self.net() {
-            let id = crate::downloads::manager().start(&net, url, suggested_name, referrer);
+        let partition = self.current_partition();
+        if let Some(net) = self.net_for(partition) {
+            let id = crate::downloads::manager().start_in(
+                partition,
+                &net,
+                url,
+                suggested_name,
+                referrer,
+            );
             self.after_download_started(id);
         }
     }
@@ -294,12 +323,24 @@ impl App {
             return;
         }
         SHOWN_VERSION.store(version, Ordering::Release);
-        let views = crate::downloads::views(BUBBLE_ITEMS);
+        let normal = crate::downloads::views(Partition::Normal, BUBBLE_ITEMS);
+        // Private windows list their own downloads only (and only while
+        // one is open).
+        let private = if self.windows.iter().any(|w| w.partition.is_private()) {
+            crate::downloads::views(Partition::Private, BUBBLE_ITEMS)
+        } else {
+            Vec::new()
+        };
         let current = self.current;
         for (i, state) in self.windows.iter_mut().enumerate() {
+            let views = if state.partition.is_private() {
+                private.clone()
+            } else {
+                normal.clone()
+            };
             state
                 .shell
-                .set_downloads_with(views.clone(), started_here && i == current);
+                .set_downloads_with(views, started_here && i == current);
             if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }

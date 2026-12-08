@@ -318,15 +318,19 @@ pub(crate) fn read_directory(dir: &Path) -> Vec<ChosenFile> {
         .collect()
 }
 
-/// The permission store's decisions for the origins of `lock`'s site.
-pub(crate) fn permissions_for(lock: Option<&SiteLock>) -> Vec<PermissionEntry> {
+/// The permission store's decisions in `partition` for the origins of
+/// `lock`'s site.
+pub(crate) fn permissions_for(
+    partition: crate::partition::Partition,
+    lock: Option<&SiteLock>,
+) -> Vec<PermissionEntry> {
     let Some(lock) = lock else {
         return Vec::new();
     };
-    crate::profile::permission_entries()
+    crate::profile::permission_entries(partition)
         .into_iter()
         .chain(
-            crate::capture::once_entries()
+            crate::capture::once_entries(partition)
                 .into_iter()
                 .map(|(o, n)| (o, n, "granted".to_owned())),
         )

@@ -12,6 +12,7 @@
 //!
 //! - `state`: windows, tabs (title, URL, loading, renderer pid, crashes,
 //!   rectangle, hovered link, audio indicator and its speaker button),
+//!   whether each window is private,
 //!   frames presented, scale, sizes, the audio service's counters (JSON)
 //! - `move <x> <y>`, `click <x> <y>`, `rclick <x> <y>` (right button),
 //!   `wheel <x> <y> <dy>`
@@ -367,7 +368,7 @@ impl App {
                 "{{\"frames\":{},\"scale\":{scale},\"inner_size\":[{},{}],\
                  \"inner_position\":{inner_pos},\"outer_position\":{outer_pos},\
                  \"focused\":{},\"occluded\":{},\"active\":{active},\"content\":{content},\
-                 \"fullscreen\":{},\"popups_blocked\":{},\"tabs\":[{}]}}",
+                 \"fullscreen\":{},\"popups_blocked\":{},\"private\":{},\"tabs\":[{}]}}",
                 state.frames,
                 inner.width,
                 inner.height,
@@ -375,6 +376,7 @@ impl App {
                 state.occluded,
                 state.shell.is_fullscreen(),
                 state.shell.popups_blocked_shown(),
+                state.partition.is_private(),
                 tabs.join(","),
             ));
         }

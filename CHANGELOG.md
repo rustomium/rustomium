@@ -5,6 +5,20 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- **Private windows** (menu → New private window, Ctrl+Shift+N): their
+  tabs get a profile partition of their own that lives in memory only —
+  cookies, `localStorage`, IndexedDB, the Cache API, the HTTP cache, HTTP
+  sign-ins and site permissions — with their own network service and
+  storage service, so private and normal tabs never share a renderer or a
+  cookie jar. Private windows record no history and no session-restore
+  entries and neither save nor fill passwords; their downloads are saved
+  to disk but listed only in private windows. Everything goes when the
+  last private window closes. Private windows have a dark violet frame and
+  a "Private" label, and tabs cannot be dragged between private and normal
+  windows.
+
 ### Fixed
 
 - **Crash at start on some Intel GPUs** (access violation in `igvk64.dll`):

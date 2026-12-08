@@ -126,6 +126,7 @@ impl App {
             position,
             size: Some(size),
             devtools_for: Some(inspected),
+            partition: crate::partition::Partition::Normal,
         };
         let Some(index) = self.open_window(event_loop, init, Vec::new()) else {
             return;

@@ -111,6 +111,9 @@ pub enum MenuCommand {
     NewTab,
     /// New window (Ctrl+N).
     NewWindow,
+    /// New private window (Ctrl+Shift+N): its tabs keep cookies and site
+    /// data in memory until the last private window closes.
+    NewPrivateWindow,
     /// History (Ctrl+H).
     History,
     /// Downloads (Ctrl+J).
@@ -138,6 +141,11 @@ pub enum MenuCommand {
 const MENU: &[(MenuCommand, &str, &str)] = &[
     (MenuCommand::NewTab, "New tab", "Ctrl+T"),
     (MenuCommand::NewWindow, "New window", "Ctrl+N"),
+    (
+        MenuCommand::NewPrivateWindow,
+        "New private window",
+        "Ctrl+Shift+N",
+    ),
     (MenuCommand::History, "History", "Ctrl+H"),
     (MenuCommand::Downloads, "Downloads", "Ctrl+J"),
     (MenuCommand::Bookmarks, "Bookmarks", ""),

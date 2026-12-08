@@ -266,6 +266,8 @@ pub(super) fn request(
     let Some(activation) = tab_of(state, tab_id).map(|t| t.user_activation()) else {
         return;
     };
+    // Decisions are kept per profile partition (private windows: in memory).
+    let partition = crate::partition::of_tab(tab_id);
     let reply = |state: &mut WindowState, reply: PageReply| {
         if let Some(t) = tab_of(state, tab_id) {
             t.page_reply(id, reply);
@@ -301,7 +303,7 @@ pub(super) fn request(
             );
         }
         PageRequest::Permission { name, origin } => {
-            let current = crate::profile::permission(&origin, &name);
+            let current = crate::profile::permission(partition, &origin, &name);
             // Pages ask for notifications; other permissions are not
             // implemented (denied) or not requestable (pop-ups).
             let valid =
@@ -353,15 +355,17 @@ pub(super) fn request(
                 return;
             }
             let names = crate::capture::permissions_of(&request);
-            let denied = names
-                .iter()
-                .any(|n| crate::profile::permission(&top, n).as_deref() == Some("denied"));
+            let denied = names.iter().any(|n| {
+                crate::profile::permission(partition, &top, n).as_deref() == Some("denied")
+            });
             if denied || crate::capture::fake_ui() == Some(false) {
                 reply(state, PageReply::Media(Err(CaptureError::denied())));
                 return;
             }
             if crate::capture::fake_ui() == Some(true)
-                || names.iter().all(|n| crate::capture::granted(&top, n))
+                || names
+                    .iter()
+                    .all(|n| crate::capture::granted(partition, &top, n))
             {
                 start_capture(state, tab_id, id, origin, *request, waker);
                 return;
@@ -425,7 +429,7 @@ pub(super) fn request(
             body,
         } => {
             let allowed = origin_of(url).as_deref() == Some(origin.as_str())
-                && crate::profile::permission(&origin, "notifications").as_deref()
+                && crate::profile::permission(partition, &origin, "notifications").as_deref()
                     == Some("granted");
             if !allowed {
                 return;
@@ -541,14 +545,19 @@ pub(super) fn auth_required(tab: u64, url: &str, challenge: &str) {
     if url.starts_with("http://") {
         lines.push("Your connection to this site is not private".into());
     }
-    // A username saved for the origin is filled in.
-    let username = crate::profile::with_credentials(|c| {
-        c.list()
-            .ok()
-            .and_then(|l| l.into_iter().find(|l| l.origin == origin))
-            .map(|l| l.username)
-    })
-    .flatten()
+    // A username saved for the origin is filled in (not in private
+    // windows).
+    let username = if crate::partition::of_tab(tab).is_private() {
+        None
+    } else {
+        crate::profile::with_credentials(|c| {
+            c.list()
+                .ok()
+                .and_then(|l| l.into_iter().find(|l| l.origin == origin))
+                .map(|l| l.username)
+        })
+        .flatten()
+    }
     .unwrap_or_default();
     queue(
         |tag| PagePromptView {
@@ -643,7 +652,6 @@ impl App {
             Some(s.prompts.remove(i))
         });
         let Some(pending) = pending else { return };
-        let net = self.net();
         let Some(state) = self
             .windows
             .iter_mut()
@@ -655,6 +663,9 @@ impl App {
         let Some(tab) = state.tabs.iter_mut().find(|t| t.id == answer.tab) else {
             return;
         };
+        let partition = tab.partition();
+        // HTTP sign-ins go to the tab's own network service.
+        let net = Some(tab.net().clone());
         match pending.action {
             Action::Permission(id, origin, name) => {
                 let decision = match answer.button {
@@ -663,7 +674,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(d) = decision {
-                    crate::profile::set_permission(&origin, &name, Some(d));
+                    crate::profile::set_permission(partition, &origin, &name, Some(d));
                     tab.refresh_permissions();
                 }
                 tab.page_reply(
@@ -681,7 +692,7 @@ impl App {
             }
             Action::Popups(origin) => {
                 if answer.button == Some(0) {
-                    crate::profile::set_permission(&origin, "popups", Some("granted"));
+                    crate::profile::set_permission(partition, &origin, "popups", Some("granted"));
                     tab.refresh_permissions();
                     with(|s| s.popups.remove(&answer.tab));
                 }
@@ -693,17 +704,17 @@ impl App {
                 match answer.button {
                     Some(2) => {
                         for n in &names {
-                            crate::profile::set_permission(&origin, n, Some("granted"));
+                            crate::profile::set_permission(partition, &origin, n, Some("granted"));
                         }
                         tab.refresh_permissions();
                     }
                     Some(1) => {
-                        crate::capture::grant_once(&origin, &names);
+                        crate::capture::grant_once(partition, &origin, &names);
                         tab.refresh_permissions();
                     }
                     Some(_) => {
                         for n in &names {
-                            crate::profile::set_permission(&origin, n, Some("denied"));
+                            crate::profile::set_permission(partition, &origin, n, Some("denied"));
                         }
                         tab.refresh_permissions();
                         tab.page_reply(id, PageReply::Media(Err(CaptureError::denied())));
@@ -825,18 +836,28 @@ impl App {
         // camera or microphone permission (as Chrome).
         static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
         let version = crate::profile::permissions_version();
-        if SENT.swap(version, std::sync::atomic::Ordering::AcqRel) != version
-            && let Some(net) = crate::profile::current_net()
-        {
-            let mut access: Vec<String> = crate::profile::permission_entries()
-                .into_iter()
-                .filter(|(_, n, st)| (n == "camera" || n == "microphone") && st == "granted")
-                .map(|(o, _, _)| o)
-                .chain(crate::capture::once_entries().into_iter().map(|(o, _)| o))
-                .collect();
-            access.sort();
-            access.dedup();
-            net.set_media_access(access);
+        if SENT.swap(version, std::sync::atomic::Ordering::AcqRel) != version {
+            use crate::partition::Partition;
+            let nets = [
+                (Partition::Normal, crate::profile::current_net()),
+                (Partition::Private, crate::partition::running_private_net()),
+            ];
+            for (partition, net) in nets {
+                let Some(net) = net else { continue };
+                let mut access: Vec<String> = crate::profile::permission_entries(partition)
+                    .into_iter()
+                    .filter(|(_, n, st)| (n == "camera" || n == "microphone") && st == "granted")
+                    .map(|(o, _, _)| o)
+                    .chain(
+                        crate::capture::once_entries(partition)
+                            .into_iter()
+                            .map(|(o, _)| o),
+                    )
+                    .collect();
+                access.sort();
+                access.dedup();
+                net.set_media_access(access);
+            }
         }
         let mut origins: std::collections::HashSet<String> = self
             .windows

@@ -114,6 +114,22 @@ impl Theme {
         Self::new(ThemeMode::Dark, DEFAULT_ACCENT)
     }
 
+    /// The theme of private windows: dark, with a violet-tinted frame and
+    /// toolbar so they never look like a normal window.
+    pub fn private() -> Self {
+        let mut t = Self::new(ThemeMode::Dark, Color::hex(0x9C7BD8));
+        let p = &mut t.palette;
+        p.frame = Color::hex(0x1E1A2B);
+        p.frame_inactive = Color::hex(0x24202F);
+        p.toolbar = Color::hex(0x2E2840);
+        p.tab_hover = Color::hex(0x272235);
+        p.field = Color::hex(0x1F1B2C);
+        p.field_hover = Color::hex(0x252034);
+        p.field_focused = Color::hex(0x1B1826);
+        p.divider = Color::hex(0x3E3752);
+        t
+    }
+
     /// Builds a theme for `mode` with a user accent colour.
     pub fn new(mode: ThemeMode, accent: Color) -> Self {
         let palette = match mode {

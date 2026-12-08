@@ -371,3 +371,22 @@ fn shell_omnibox_dropdown_light() {
 fn shell_omnibox_dropdown_dark() {
     dropdown_golden(Theme::dark(), "shell-omnibox-dropdown-dark");
 }
+
+#[test]
+fn shell_private_window() {
+    // A private window: dark violet frame and toolbar, "Private" label in
+    // place of the profile button, even with the light theme.
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme: Theme::light(),
+        custom_frame: true,
+        fonts: FontContext::bundled_only(),
+    });
+    let options = ScreenshotOptions {
+        width: 720,
+        height: 160,
+        ..ScreenshotOptions::default()
+    };
+    shell.set_size(rustomium_gfx::Size::new(720.0, 160.0));
+    shell.set_private();
+    check("shell-private", &render_shell(&mut shell, &options));
+}
