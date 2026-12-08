@@ -296,6 +296,57 @@ fn frames_use_shared_memory_and_the_display_clock() {
     b.quit();
 }
 
+/// Animations that change nothing on screen: of a `display: none` box,
+/// of `visibility: hidden` ones, of a box scaled to nothing, one that
+/// finished.
+const HIDDEN_ANIMATIONS: &str = "<!doctype html><title>idle</title><style>
+@keyframes p { from { opacity: .2; transform: scale(.5) } to { opacity: 1; transform: scale(1) } }
+@keyframes z { from { opacity: 0; transform: scale(0) } to { opacity: .5; transform: scale(0) } }
+.a { width: 50px; height: 50px; background: red; animation: p 1s infinite }
+</style><h1>Idle</h1>
+<div style=\"display: none\"><div class=a></div></div>
+<div class=a style=\"visibility: hidden\"></div>
+<section style=\"visibility: hidden\"><div class=a></div></section>
+<div class=a style=\"animation: z 1s infinite\"></div>
+<div class=a style=\"animation: p .2s 2 forwards\"></div>";
+
+/// An idle page whose animations change nothing on screen draws no
+/// frames, with the GPU process and without it (the window's frame count
+/// stays flat, and the display clock stops).
+#[test]
+#[ignore = "opens a window"]
+fn hidden_animations_draw_no_frames() {
+    let _gpu = support::gpu_lock();
+    for flag in ["--gpu-process", "--in-process-gpu"] {
+        let data = scratch(&format!("idle{flag}"));
+        let page = data.join("idle.html");
+        std::fs::write(&page, HIDDEN_ANIMATIONS).unwrap();
+        let url = format!("file:///{}", page.display().to_string().replace('\\', "/"));
+        let mut b = Browser::launch_with(&data, &[], Some(flag), &url);
+        b.wait_for("the page", |s| {
+            s["windows"][0]["frames"].as_u64().unwrap_or(0) > 0
+                && s["windows"][0]["tabs"][0]["title"] == "idle"
+                && s["windows"][0]["tabs"][0]["loading"] == false
+        });
+        // The finished animation ends, the clock winds down.
+        std::thread::sleep(Duration::from_secs(2));
+        let frames = |s: &Value| s["windows"][0]["frames"].as_u64().unwrap();
+        let before = b.state();
+        std::thread::sleep(Duration::from_secs(3));
+        let after = b.state();
+        assert!(
+            frames(&after) <= frames(&before) + 1,
+            "{flag}: frames while idle: {before} {after}"
+        );
+        if flag == "--gpu-process" {
+            assert_eq!(after["gpu_process"]["pacing"], false, "{after}");
+            let ticks = |s: &Value| s["gpu_process"]["begin_frames"].as_u64().unwrap();
+            assert!(ticks(&after) <= ticks(&before) + 3, "{before} {after}");
+        }
+        b.quit();
+    }
+}
+
 #[test]
 #[ignore = "opens a window"]
 fn settings_switch_the_gpu_process_for_the_next_start() {

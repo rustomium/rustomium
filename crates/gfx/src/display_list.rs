@@ -455,6 +455,25 @@ pub enum DisplayItem {
     List(Arc<DisplayList>),
 }
 
+impl DisplayItem {
+    /// Whether the item starts a group (a `Push*`, ended by a `Pop`).
+    pub fn is_push(&self) -> bool {
+        matches!(
+            self,
+            DisplayItem::PushClip(..)
+                | DisplayItem::PushMask(_)
+                | DisplayItem::PushOpacity(_)
+                | DisplayItem::PushBlend(_)
+                | DisplayItem::PushTransform(_)
+                | DisplayItem::PushScrollOffset(_)
+                | DisplayItem::PushSticky(_)
+                | DisplayItem::PushFixed(_)
+                | DisplayItem::PushScroller(_)
+                | DisplayItem::PushScrollerOffsets(_)
+        )
+    }
+}
+
 /// An ordered list of display items.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DisplayList {
@@ -497,25 +516,35 @@ impl DisplayList {
     /// Appends a raw item.
     pub fn push(&mut self, item: DisplayItem) {
         match item {
-            DisplayItem::PushClip(..)
-            | DisplayItem::PushMask(_)
-            | DisplayItem::PushOpacity(_)
-            | DisplayItem::PushBlend(_)
-            | DisplayItem::PushTransform(_)
-            | DisplayItem::PushScrollOffset(_)
-            | DisplayItem::PushSticky(_)
-            | DisplayItem::PushFixed(_)
-            | DisplayItem::PushScroller(_)
-            | DisplayItem::PushScrollerOffsets(_) => {
-                self.depth += 1;
-            }
             DisplayItem::Pop => {
                 assert!(self.depth > 0, "unbalanced DisplayItem::Pop");
                 self.depth -= 1;
             }
+            ref i if i.is_push() => self.depth += 1,
             _ => {}
         }
         self.items.push(item);
+    }
+
+    /// Removes the items from index `len` on (the stack depth follows).
+    pub fn truncate(&mut self, len: usize) {
+        // In reverse: each removed `Pop` reopens a group before the push
+        // that started it is removed.
+        while self.items.len() > len {
+            match self.items.pop() {
+                Some(DisplayItem::Pop) => self.depth += 1,
+                Some(ref i) if i.is_push() => self.depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the items from index `start` on draw something: anything
+    /// but groups (`Push*` and `Pop`), which draw nothing by themselves.
+    pub fn draws_since(&self, start: usize) -> bool {
+        self.items
+            .get(start..)
+            .is_some_and(|items| items.iter().any(|i| !i.is_push() && *i != DisplayItem::Pop))
     }
 
     /// Embeds `other` (which must be balanced) by reference, see

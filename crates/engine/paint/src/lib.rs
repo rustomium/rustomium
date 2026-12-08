@@ -809,6 +809,7 @@ impl<'o> Painter<'_, 'o> {
             return;
         }
         let abs = sc.rect.translate(origin.x, origin.y);
+        let start = self.list.len();
         let mut pushes = 0;
         // A fixed box placed in the viewport stays there while the
         // compositor scrolls the page.
@@ -828,6 +829,14 @@ impl<'o> Painter<'_, 'o> {
         if sc.kind != BoxFragmentKind::Viewport
             && let Some(t) = box_transform(sc, abs)
         {
+            // CSS Transforms 1 §6: a box whose transform is not invertible
+            // (`scale(0)`) is not displayed, nor is its content.
+            let [a, b, c, d, ..] = t.0;
+            let det = a * d - b * c;
+            if det == 0.0 || !det.is_finite() {
+                self.list.truncate(start);
+                return;
+            }
             self.list.push_transform(t);
             self.ctm = self.ctm * t;
             pushes += 1;
@@ -843,9 +852,8 @@ impl<'o> Painter<'_, 'o> {
         let opacity = sc.style.opacity;
         if sc.kind != BoxFragmentKind::Viewport && opacity < 1.0 {
             if opacity <= 0.0 {
-                for _ in 0..pushes {
-                    self.list.pop();
-                }
+                self.list.truncate(start);
+                self.ctm = saved_ctm;
                 return;
             }
             self.list.push_opacity(opacity);
@@ -890,6 +898,12 @@ impl<'o> Painter<'_, 'o> {
             self.list.pop();
         }
         self.ctm = saved_ctm;
+        // Groups around nothing (a `visibility: hidden` box that animates
+        // its opacity or transform) are left out: the list stays the same
+        // while such values change, and no new frame is drawn for them.
+        if sc.kind != BoxFragmentKind::Viewport && !self.list.draws_since(start) {
+            self.list.truncate(start);
+        }
     }
 
     /// The content of stacking context `sc` at `abs` (inside the effects

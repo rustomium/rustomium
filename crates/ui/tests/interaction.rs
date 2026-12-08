@@ -496,6 +496,24 @@ fn paint_is_balanced_and_nonempty() {
 }
 
 #[test]
+fn unchanged_chrome_state_does_not_repaint() {
+    // The browser sets it whenever a renderer message arrives (an idle
+    // page answering pings): only a change repaints.
+    let mut s = shell(true);
+    s.paint();
+    s.set_bookmarked(false);
+    s.set_navigation_state(false, false);
+    s.set_popups_blocked(false);
+    s.show_page_prompt(None);
+    assert!(!s.needs_redraw());
+    s.set_bookmarked(true);
+    assert!(s.needs_redraw());
+    s.paint();
+    s.set_bookmarked(true);
+    assert!(!s.needs_redraw());
+}
+
+#[test]
 fn content_scrolling_and_clicks() {
     use rustomium_gfx::{Color, DisplayList, Vec2};
     use rustomium_ui::{PageView, TabInfo};

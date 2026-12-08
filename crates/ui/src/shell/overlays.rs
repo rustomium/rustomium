@@ -586,11 +586,12 @@ impl Overlays {
 }
 
 pub(super) fn set_visible(ui: &mut Ui, id: WidgetId, visible: bool) {
-    if let Some(s) = ui.style_mut(id)
-        && s.visible != visible
+    // Checked first: `style_mut` repaints the window (this runs whenever a
+    // renderer message arrives).
+    if ui.style(id).is_some_and(|s| s.visible != visible)
+        && let Some(s) = ui.style_mut(id)
     {
         s.visible = visible;
-        ui.invalidate();
     }
 }
 

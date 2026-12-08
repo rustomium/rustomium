@@ -504,3 +504,66 @@ fn compositor_moves_sticky_boxes_with_their_scroller() {
     assert_eq!(img.pixel(50, 45), [0, 255, 0, 255]);
     assert_eq!(img.pixel(50, 15), [255, 255, 255, 255]);
 }
+
+/// A list painted with the real style system (`transform`).
+fn styled_list(html: &str) -> DisplayList {
+    use rustomium_style::Stylist;
+    use rustomium_style::computed::{ColorScheme, Device};
+    let (dom, doc) = Dom::parse_html(html, Default::default());
+    let device = Device {
+        viewport_width: 400.0,
+        viewport_height: 300.0,
+        device_pixel_ratio: 1.0,
+        color_scheme: ColorScheme::Light,
+    };
+    let styles = Stylist::new().resolve(&dom, doc, &device);
+    let mut fonts = FontContext::bundled_only();
+    let l = rustomium_paint::paint(&layout(
+        &dom,
+        doc,
+        &styles,
+        &mut fonts,
+        Size::new(400.0, 300.0),
+    ));
+    assert_eq!(l.depth(), 0);
+    l
+}
+
+#[test]
+fn groups_that_draw_nothing_are_left_out() {
+    // Hidden boxes and boxes scaled to nothing whose opacity or transform
+    // changes (an animation frame) paint the same list: no new frame.
+    let page = |opacity: f32, angle: u32| {
+        styled_list(&format!(
+            "<style>body {{ margin: 0 }} div {{ width: 50px; height: 50px; background: red }}</style>
+             <p>shown</p>
+             <div style=\"visibility: hidden; opacity: {opacity}; transform: rotate({angle}deg)\"></div>
+             <section style=\"visibility: hidden\"><div style=\"opacity: {opacity}\"></div></section>
+             <div style=\"opacity: {opacity}; transform: scale(0) rotate({angle}deg)\"><p>text</p></div>
+             <div style=\"opacity: 0; transform: rotate({angle}deg)\"></div>"
+        ))
+    };
+    let a = page(0.3, 10);
+    let b = page(0.7, 20);
+    assert_eq!(a, b);
+    assert!(
+        !a.items().iter().any(|i| matches!(
+            i,
+            DisplayItem::PushOpacity(_) | DisplayItem::PushTransform(_)
+        )),
+        "{:?}",
+        a.items()
+    );
+    assert_eq!(fill_index(&a, RED), None);
+    // A visible one still paints in its groups.
+    let shown = styled_list(
+        "<div style=\"width: 50px; height: 50px; background: red; opacity: 0.5; transform: scale(0.5)\"></div>",
+    );
+    assert!(fill_index(&shown, RED).is_some());
+    assert!(
+        shown
+            .items()
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushOpacity(_)))
+    );
+}

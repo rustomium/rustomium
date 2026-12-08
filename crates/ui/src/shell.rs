@@ -2239,11 +2239,14 @@ impl BrowserShell {
 
     /// Shows whether the active page is bookmarked (the omnibox star).
     pub fn set_bookmarked(&mut self, on: bool) {
-        if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox)
-            && field.trailing_active != on
-        {
+        // Checked first: `widget_mut` repaints the window, and this runs
+        // whenever a renderer message arrives (an idle page's ping).
+        let changed = self
+            .ui
+            .widget::<TextField>(self.omnibox)
+            .is_some_and(|f| f.trailing_active != on);
+        if changed && let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox) {
             field.trailing_active = on;
-            self.ui.request_redraw();
         }
     }
 

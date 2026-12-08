@@ -57,6 +57,11 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Idle pages kept the GPU busy**: animations that change nothing on
+  screen — of `visibility: hidden` boxes, of boxes scaled to nothing
+  (`scale(0)`, now not drawn at all as CSS Transforms requires) —
+  no longer draw a new frame every display frame, and the browser window
+  no longer repaints every two seconds while a page sits idle.
 - **A strip of the scrolled rows showed above sticky headers** in
   scrolled boxes at fractional display scales (150 %): box edges are now
   snapped to whole device pixels instead of whole CSS pixels, and the page
