@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use rustomium_gfx::transfer::{ListDecoder, ListEncoder, VideoPlayers, WireList};
-use rustomium_gfx::{Color, Rect};
+use rustomium_gfx::{Color, Rect, ScrollNode, Vec2};
 use rustomium_ipc::os::{LinkEnd, SharedMemory, TransferToken};
 use rustomium_ipc::{Killer, Receiver, Sender};
 use rustomium_net::NetClient;
@@ -89,8 +89,25 @@ pub struct FramePacket {
     pub background: Color,
     /// Nested scroll areas.
     pub scroll_regions: Vec<Rect>,
+    /// The scroll tree of `overflow` scrollers.
+    pub scrollers: Vec<ScrollNode>,
+    /// The last scroller update applied.
+    pub scroll_seq: u64,
     /// Time the renderer spent encoding the list, in µs.
     pub encode_micros: u64,
+}
+
+/// The scroll tree of a frame from a renderer, made safe for the
+/// compositor: at most [`crate::protocol::MAX_SCROLLERS`] nodes, with
+/// finite, non-negative ranges and offsets.
+fn sanitized_scrollers(mut nodes: Vec<ScrollNode>) -> Vec<ScrollNode> {
+    nodes.truncate(crate::protocol::MAX_SCROLLERS);
+    let fix = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    for n in &mut nodes {
+        n.max = Vec2::new(fix(n.max.x), fix(n.max.y));
+        n.offset = Vec2::new(fix(n.offset.x).min(n.max.x), fix(n.offset.y).min(n.max.y));
+    }
+    nodes
 }
 
 /// The renderer side: encodes frames and sends them.
@@ -120,6 +137,8 @@ struct Shown {
     viewport: Viewport,
     background: Color,
     scroll_regions: Vec<Rect>,
+    scrollers: Vec<ScrollNode>,
+    scroll_seq: u64,
 }
 
 impl RemoteFrames {
@@ -156,6 +175,8 @@ impl RemoteFrames {
                 viewport: frame.viewport,
                 background: frame.background,
                 scroll_regions: frame.scroll_regions.clone(),
+                scrollers: frame.scrollers.clone(),
+                scroll_seq: frame.scroll_seq,
             };
             let mut last = self
                 .last_shown
@@ -175,6 +196,8 @@ impl RemoteFrames {
             viewport: frame.viewport,
             background: frame.background,
             scroll_regions: frame.scroll_regions.clone(),
+            scrollers: frame.scrollers.clone(),
+            scroll_seq: frame.scroll_seq,
             encode_micros: start.elapsed().as_micros() as u64,
         };
         let Ok(bytes) = rustomium_ipc::wire::encode(&packet) else {
@@ -436,6 +459,8 @@ impl Pump {
                         viewport: packet.viewport.sanitized(),
                         background: packet.background,
                         scroll_regions: packet.scroll_regions,
+                        scrollers: sanitized_scrollers(packet.scrollers),
+                        scroll_seq: packet.scroll_seq,
                     },
                     b.len() as u64,
                     resource_bytes as u64,

@@ -167,6 +167,11 @@ pub enum ShellCommand {
         delta: Vec2,
         /// Modifiers held.
         mods: Modifiers,
+        /// The shell scrolled the page or one of its scrollers (or a
+        /// scroller stopped the wheel): the renderer only informs the
+        /// page. Otherwise the renderer scrolls (a frame, or a scroller
+        /// left to its main thread).
+        scrolled: bool,
     },
     /// Open a new browser window (Ctrl+N).
     NewWindow,
@@ -1110,26 +1115,13 @@ impl BrowserShell {
                 if self.content_rect().contains(*pos) {
                     let doc = self.document_point(*pos);
                     let mods = self.ui.modifiers();
+                    let scrolled = self.content_wheel(doc, *delta, !precise);
                     self.commands.push(ShellCommand::ContentWheel {
                         pos: doc,
                         delta: *delta,
                         mods,
+                        scrolled,
                     });
-                    // Over a scrollable frame the renderer scrolls the frame.
-                    let over_frame = self
-                        .content_view()
-                        .state_mut()
-                        .page
-                        .as_ref()
-                        .is_some_and(|p| p.scroll_regions.iter().any(|r| r.contains(doc)));
-                    if over_frame {
-                        return;
-                    }
-                    let target = self.page_target();
-                    self.scroll_active_to(
-                        Vec2::new(target.x + delta.x, target.y + delta.y),
-                        !precise,
-                    );
                 }
                 return;
             }
@@ -1180,6 +1172,49 @@ impl BrowserShell {
             .state_mut()
             .scroll_to(to, size, time, animate);
         self.ui.request_redraw();
+    }
+
+    /// Wheel input over the active page at document point `doc`: scrolls
+    /// the innermost `overflow` scroller there that can move (the
+    /// compositor's, see `rustomium_gfx::scroll`), or the page. Returns
+    /// `false` if the renderer must handle it (a frame, or a scroller left
+    /// to its main thread).
+    fn content_wheel(&mut self, doc: Point, delta: Vec2, animate: bool) -> bool {
+        use rustomium_gfx::WheelOutcome;
+        let time = self.ui.time();
+        let state = self.content_view().state_mut();
+        let Some(page) = &state.page else {
+            return true;
+        };
+        // Over a scrollable frame the renderer scrolls the frame.
+        if page.scroll_regions.iter().any(|r| r.contains(doc)) {
+            return false;
+        }
+        let outcome = if state.scrollers.is_empty() {
+            WheelOutcome::Document
+        } else {
+            let chain = rustomium_gfx::scroller_chain_at(
+                &page.list,
+                doc,
+                state.scroll(time),
+                &state.scrollers.offsets(time),
+            );
+            state
+                .scrollers
+                .wheel(&chain, delta.x, delta.y, time, animate)
+        };
+        match outcome {
+            WheelOutcome::MainThread => false,
+            WheelOutcome::Scrolled(_) | WheelOutcome::Contained => {
+                self.ui.request_redraw();
+                true
+            }
+            WheelOutcome::Document => {
+                let target = self.page_target();
+                self.scroll_active_to(Vec2::new(target.x + delta.x, target.y + delta.y), animate);
+                true
+            }
+        }
     }
 
     /// Converts a window position to document coordinates of the active page.
@@ -1478,6 +1513,12 @@ impl BrowserShell {
         };
         let shown = view.active == id;
         let state = view.states.entry(id).or_default();
+        match &page {
+            Some(p) => state
+                .scrollers
+                .update_tree(&p.scrollers, p.scroll_seq, time),
+            None => state.scrollers.clear(),
+        }
         state.page = page;
         state.clamp(size, time);
         if shown {
@@ -1492,6 +1533,20 @@ impl BrowserShell {
         let state = self.content_view().states.entry(id).or_default();
         state.scroll_to(offset, size, time, animate);
         self.ui.request_redraw();
+    }
+
+    /// The offsets of tab `id`'s `overflow` scrollers that the compositor
+    /// changed since the last call, numbered, for its renderer (see
+    /// `rustomium_gfx::CompositorScrollers::take_updates`).
+    pub fn take_scroller_updates(&mut self, id: u64) -> Option<(u64, Vec<(u64, Vec2)>)> {
+        let time = self.ui.time();
+        // Read-only for the widget tree (no repaint), as `page_scroll`.
+        self.ui
+            .widget_mut_quiet::<ContentView>(self.content)?
+            .states
+            .get_mut(&id)?
+            .scrollers
+            .take_updates(time)
     }
 
     /// Current scroll offset of tab `id`'s page.

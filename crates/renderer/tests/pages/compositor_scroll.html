@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0 }
+  .s { overflow: auto; width: 200px; height: 200px; float: left }
+  .a { height: 200px; background: rgb(255, 0, 0) }
+  .rel { position: relative; height: 100px; background: rgb(0, 255, 0) }
+  .b { height: 200px; background: rgb(0, 0, 255) }
+  .stick { position: sticky; top: 0; height: 20px; background: black }
+</style>
+<div class="s" id="s"><div class="a"></div><div class="rel"></div><div class="b"></div></div>
+<div class="s" id="blocking"><div class="a"></div><div class="b"></div></div>
+<div class="s" id="sticky"><div class="stick"></div><div class="a"></div><div class="b"></div></div>
+<script>
+  const s = document.getElementById("s");
+  s.addEventListener("scroll", () => { document.title = "scrolled " + s.scrollTop + " wheels " + wheels; });
+  let wheels = 0;
+  s.addEventListener("wheel", () => { wheels++; }, { passive: true });
+  document.getElementById("blocking").addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
+  // A listener on the window is passive by default: it does not matter.
+  window.addEventListener("wheel", () => {});
+  // A click scrolls it back from script.
+  document.addEventListener("click", () => { s.scrollTop = 0; });
+  document.title = "ready";
+</script>

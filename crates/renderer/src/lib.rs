@@ -120,8 +120,7 @@ use rustomium_net::{NetClient, SiteLock};
 
 pub use headless::{
     LoadOutcome, Services, load_blocking, load_blocking_with, refuse_page_request, refuse_services,
-    settle_after_load,
-    settle_after_load_with,
+    settle_after_load, settle_after_load_with,
 };
 pub use layout_host::LayoutHost;
 pub use protocol::{
@@ -151,6 +150,13 @@ pub struct Frame {
     /// Areas (document coordinates) where wheel input scrolls a nested
     /// frame instead of the document (scrollable iframes).
     pub scroll_regions: Vec<rustomium_gfx::Rect>,
+    /// The `overflow` scrollers the user can scroll (their content is in
+    /// `PushScroller` groups of `list`), outermost first: the browser's
+    /// compositor scrolls them (see `rustomium_gfx::scroll`).
+    pub scrollers: Vec<rustomium_gfx::ScrollNode>,
+    /// The last [`ToRenderer::ScrollElements`] update applied before the
+    /// frame was painted (0: none).
+    pub scroll_seq: u64,
 }
 
 /// The latest frame of a renderer, shared between the renderer (writer) and

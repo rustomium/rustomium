@@ -458,6 +458,72 @@ pub fn set_event_handler(vm: &mut Vm, o: ObjRef, event: &str, handler: Value) {
     }));
     let node = d.node;
     note_listening(vm, node);
+    // (The listener of a handler is passive by default on the window, the
+    // document and its root and body, as for `addEventListener`.)
+    let passive = default_passive(vm, o, event);
+    note_wheel_blocker(vm, o, node, event, passive);
+}
+
+/// Records a target that got a listener for `type_` (see
+/// `LoopState::wheel_blockers`) if it is a cancelable wheel listener.
+fn note_wheel_blocker(vm: &Vm, target: ObjRef, node: Option<NodeId>, type_: &str, passive: bool) {
+    if passive || !matches!(type_, "wheel" | "mousewheel") {
+        return;
+    }
+    let env = env(vm);
+    match node {
+        Some(n) => {
+            let mut st = env.state.borrow_mut();
+            if !st.wheel_blockers.contains(&n) {
+                st.wheel_blockers.push(n);
+            }
+        }
+        None if crate::frames::window_for_global(&env, target).is_some() => {
+            env.state.borrow_mut().wheel_blocking_window = true;
+        }
+        None => {}
+    }
+}
+
+/// The targets of `wheel` / `mousewheel` listeners that may cancel the
+/// event: whether a window has one (once a window had one, it counts for
+/// good), and the nodes that still have one (live nodes whose wrapper
+/// has a non-passive listener or an event handler).
+pub fn blocking_wheel_targets(vm: &Vm) -> (bool, Vec<NodeId>) {
+    let env = env(vm);
+    let (window, candidates) = {
+        let st = env.state.borrow();
+        (st.wheel_blocking_window, st.wheel_blockers.clone())
+    };
+    if candidates.is_empty() {
+        return (window, candidates);
+    }
+    let blocks = |o: ObjRef| {
+        target_data(vm, o).is_some_and(|d| {
+            d.listeners.iter().any(|l| {
+                matches!(l.type_.as_str(), "wheel" | "mousewheel") && !l.passive && !l.removed.get()
+            })
+        })
+    };
+    let live: Vec<NodeId> = {
+        let dom = env.dom.borrow();
+        candidates
+            .into_iter()
+            .filter(|&n| {
+                dom.contains(n)
+                    && dom
+                        .reflector(n)
+                        .is_some_and(|rustomium_dom::Reflector(bits)| {
+                            let o = ObjRef::from_bits(bits);
+                            vm.host_data(o)
+                                .is_some_and(|h| rt::wrap::external_of(h) == Some(n.to_bits()))
+                                && blocks(o)
+                        })
+            })
+            .collect()
+    };
+    env.state.borrow_mut().wheel_blockers = live.clone();
+    (window, live)
 }
 
 /// A listener was added to the wrapper of `node` (see
@@ -731,6 +797,7 @@ pub fn add_listener(
     d.listeners.push(l.clone());
     let node = d.node;
     note_listening(vm, node);
+    note_wheel_blocker(vm, target, node, &l.type_, l.passive);
     if let Some(s) = signal
         && let Some(sd) = target_data_mut(vm, s)
     {

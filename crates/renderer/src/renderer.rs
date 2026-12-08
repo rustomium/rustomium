@@ -466,6 +466,9 @@ struct Renderer {
     pending: Option<PendingNavigation>,
     doc: Option<Document>,
     frame_id: u64,
+    /// The last [`ToRenderer::ScrollElements`] update applied (reported
+    /// with every frame).
+    scroll_seq: u64,
     /// Frame timing trace (`RUSTOMIUM_TRACE_FRAMES`, see [`FrameTrace`]).
     frame_trace: FrameTrace,
     hover: Option<String>,
@@ -588,6 +591,7 @@ impl Renderer {
             pending: None,
             doc: None,
             frame_id: 0,
+            scroll_seq: 0,
             frame_trace: FrameTrace::default(),
             hover: None,
             cursor: crate::protocol::PageCursor::Default,
@@ -1040,7 +1044,9 @@ impl Renderer {
                 dx,
                 dy,
                 modifiers,
-            } => self.wheel(x, y, dx, dy, modifiers),
+                browser_scrolled,
+            } => self.wheel(x, y, dx, dy, modifiers, browser_scrolled),
+            ToRenderer::ScrollElements { seq, offsets } => self.scroll_elements(seq, &offsets),
             ToRenderer::Edit(cmd) => {
                 self.edit_command(cmd);
                 self.process_outbox();
@@ -1728,7 +1734,41 @@ impl Renderer {
         }
     }
 
-    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: ClickModifiers) {
+    /// The browser's compositor scrolled `overflow` scrollers: their
+    /// elements take the offsets (clamped) and get `scroll` events.
+    fn scroll_elements(&mut self, seq: u64, offsets: &[(u64, f32, f32)]) {
+        self.scroll_seq = self.scroll_seq.max(seq);
+        let Some(doc) = self.doc.as_mut() else { return };
+        let scrolled: Vec<NodeId> = offsets
+            .iter()
+            .filter_map(|&(id, x, y)| {
+                let node = NodeId::from_bits(id);
+                doc.scroll_element_to(node, x, y).then_some(node)
+            })
+            .collect();
+        if input_log() {
+            eprintln!("rustomium input: compositor scrolled {offsets:?} (update {seq})");
+        }
+        if scrolled.is_empty() {
+            // Nothing moved, but the browser waits for the number.
+            doc.dirty = true;
+            return;
+        }
+        for node in scrolled {
+            doc.with_page(|p| p.dispatch_simple_event(node, "scroll", false));
+        }
+        doc.after_script();
+    }
+
+    fn wheel(
+        &mut self,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        modifiers: ClickModifiers,
+        browser_scrolled: bool,
+    ) {
         self.input.modifiers = modifiers;
         if !self.has_page() {
             return;
@@ -1736,6 +1776,17 @@ impl Renderer {
         let Some(target) = self.element_at(x, y) else {
             return;
         };
+        if browser_scrolled {
+            // The browser scrolled the document or a scroller: the page
+            // only hears of it (the event cannot be canceled any more).
+            let mut init = self.mouse_init(target, x, y, 0, 0, None);
+            init.push(("deltaX", InitValue::Number(f64::from(dx))));
+            init.push(("deltaY", InitValue::Number(f64::from(dy))));
+            init.push(("deltaZ", InitValue::Number(0.0)));
+            init.push(("deltaMode", InitValue::Number(0.0)));
+            self.dispatch(target, "wheel", &init);
+            return;
+        }
         // A scrollable frame under the pointer scrolls (the browser leaves
         // the page alone over the frame's scroll region).
         let frame_scrolled = self
@@ -2688,6 +2739,8 @@ impl Renderer {
                 .iter()
                 .map(|r| rustomium_gfx::Rect::new(r.x, r.y, r.x + r.width, r.y + r.height))
                 .collect(),
+            scrollers: rendered.scrollers,
+            scroll_seq: self.scroll_seq,
         }));
         if sent {
             self.send(FromRenderer::FrameReady {

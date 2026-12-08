@@ -1327,6 +1327,7 @@ impl Tab {
                     dx,
                     dy,
                     modifiers,
+                    browser_scrolled: false,
                 },
             ),
             None => false,

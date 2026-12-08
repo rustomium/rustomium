@@ -177,6 +177,7 @@ fn fixed_boxes_of_a_frame_stay_in_its_viewport() {
         dx: 0.0,
         dy: 400.0,
         modifiers: ClickModifiers::default(),
+        browser_scrolled: false,
     });
     // Its fixed box is painted at the frame's top (and the content below
     // it scrolled), drawn by the compositor at the page's offset 0.

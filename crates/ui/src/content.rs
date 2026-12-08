@@ -3,12 +3,16 @@
 //!
 //! Scrolling is composited here: the page's display list is in document
 //! coordinates and is drawn translated by the scroll offset, so scrolling
-//! never waits for the renderer.
+//! never waits for the renderer. So are the page's `overflow` scrollers
+//! (see `rustomium_gfx::scroll`): their groups in the list are drawn at
+//! the offsets of the page's [`CompositorScrollers`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustomium_gfx::{Affine, Color, DisplayList, Point, Rect, Shape, Size, Vec2};
+use rustomium_gfx::{
+    Affine, Color, CompositorScrollers, DisplayList, Point, Rect, ScrollNode, Shape, Size, Vec2,
+};
 use rustomium_text::FontWeight;
 
 use crate::event::CursorKind;
@@ -28,6 +32,10 @@ pub struct PageView {
     /// Areas (document coordinates) where wheel input scrolls a nested
     /// frame of the page instead of the page.
     pub scroll_regions: Vec<Rect>,
+    /// The page's `overflow` scrollers (scroll tree, outermost first).
+    pub scrollers: Vec<ScrollNode>,
+    /// The last scroller update the renderer applied before painting.
+    pub scroll_seq: u64,
 }
 
 /// Duration of an animated scroll (wheel notches, keys), in seconds.
@@ -58,6 +66,8 @@ pub(crate) struct PageState {
     /// The page's focused element uses the arrow keys and Space (a form
     /// control): they do not scroll the page.
     pub(crate) takes_keys: bool,
+    /// The offsets of the page's `overflow` scrollers.
+    pub(crate) scrollers: CompositorScrollers,
 }
 
 impl PageState {
@@ -76,7 +86,7 @@ impl PageState {
     }
 
     pub(crate) fn animating(&self, time: f64) -> bool {
-        self.duration > 0.0 && time < self.start + self.duration
+        (self.duration > 0.0 && time < self.start + self.duration) || self.scrollers.animating(time)
     }
 
     /// The scroll target (where an animation ends).
@@ -184,7 +194,16 @@ impl Widget for ContentView {
             // Sticky boxes follow the offset the page is drawn at.
             cx.list
                 .push_scroll_offset(Vec2::new(rect.x0 - tx, rect.y0 - ty));
+            // Scrollers at the compositor's offsets.
+            let scrollers = !state.scrollers.is_empty();
+            if scrollers {
+                cx.list
+                    .push_scroller_offsets(Arc::new(state.scrollers.offsets(cx.time)));
+            }
             cx.list.push_list(page.list.clone());
+            if scrollers {
+                cx.list.pop();
+            }
             cx.list.pop();
             cx.list.pop();
             cx.list.pop();
@@ -282,6 +301,8 @@ mod tests {
                 document_size: Size::new(800.0, doc_height),
                 background: Color::WHITE,
                 scroll_regions: Vec::new(),
+                scrollers: Vec::new(),
+                scroll_seq: 0,
             }),
             ..PageState::default()
         }

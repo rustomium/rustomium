@@ -1326,6 +1326,13 @@ impl Page {
         rustomium_bindings::dom::events::may_reach_listener(self.rt.vm(), node, type_)
     }
 
+    /// The targets of `wheel` listeners that may cancel the event
+    /// (see [`rustomium_bindings::dom::events::blocking_wheel_targets`]):
+    /// whether a window has one, and the nodes.
+    pub fn blocking_wheel_targets(&self) -> (bool, Vec<NodeId>) {
+        rustomium_bindings::dom::events::blocking_wheel_targets(self.rt.vm())
+    }
+
     pub fn call_hook(&mut self, name: &str, args: &[InitValue]) -> Option<bool> {
         let mut result = None;
         let name = name.to_owned();

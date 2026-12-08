@@ -401,17 +401,20 @@ fn scroll_containers_scroll_by_wheel_and_script() {
             dx: 0.0,
             dy: 250.0,
             modifiers: ClickModifiers::default(),
+            browser_scrolled: false,
         });
     }
     let (_, frame) = wait_for(&r, Duration::from_secs(3), |_| false);
     let frame = frame.expect("the scroll repaints");
+    // The scroller is in the scroll tree (the browser's compositor scrolls
+    // it), at the offset the wheel moved it to here.
     assert!(
         frame
-            .scroll_regions
+            .scrollers
             .iter()
-            .any(|r| r.contains(rustomium_gfx::Point::new(300.0, 300.0))),
-        "the scrollport is a scroll region (the browser leaves the page alone): {:?}",
-        frame.scroll_regions
+            .any(|s| s.offset.y >= 250.0 && !s.main_thread.any()),
+        "the scroller is in the scroll tree: {:?}",
+        frame.scrollers
     );
     click_at(&r, 150.0, 580.0);
     let (msgs, _) = wait_for(
@@ -533,6 +536,7 @@ fn iframes_render_receive_input_and_post_messages() {
         dx: 0.0,
         dy: 60.0,
         modifiers: mods,
+        browser_scrolled: false,
     });
     // Let the reply message reach the child and everything repaint.
     let (msgs, frame) = wait_for(&r, Duration::from_secs(3), |_| false);

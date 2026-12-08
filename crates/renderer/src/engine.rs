@@ -46,6 +46,11 @@ pub(crate) struct Rendered {
     /// Content boxes of scrollable frames (document coordinates): wheel
     /// input there scrolls the frame, not the page.
     pub(crate) scroll_regions: Vec<Rect>,
+    /// The user-scrollable `overflow` scrollers, outermost first (their
+    /// main-thread reasons from layout; listeners are added later).
+    pub(crate) scrollers: Vec<rustomium_gfx::ScrollNode>,
+    /// The scrollers' elements (as `scrollers`).
+    pub(crate) scroller_nodes: Vec<NodeId>,
 }
 
 /// `RUSTOMIUM_TRACE_RENDERER`: report style and layout times.
@@ -1129,7 +1134,11 @@ impl Engine {
             self.wanted_css_images = rustomium_paint::css_image_urls(&tree);
             // `<image>` elements of inline SVG load like CSS images.
             self.wanted_css_images
-                .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
+                .extend(crate::svg::image_hrefs_cached(
+                    &mut self.svg_image_hrefs,
+                    dom,
+                    document,
+                ));
             self.layout = Some(tree);
             self.reset_metrics();
         } else if let Some(k) = &mut self.key {
@@ -1225,14 +1234,22 @@ impl Engine {
             {
                 self.wanted_css_images = rustomium_paint::css_image_urls(tree);
                 self.wanted_css_images
-                    .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
+                    .extend(crate::svg::image_hrefs_cached(
+                        &mut self.svg_image_hrefs,
+                        dom,
+                        document,
+                    ));
             }
         }
         if crate::layout_reuse::svg_images_may_change(dom, prev.dom_version) {
             let tree = self.layout.as_ref().expect("checked");
             self.wanted_css_images = rustomium_paint::css_image_urls(tree);
             self.wanted_css_images
-                .extend(crate::svg::image_hrefs_cached(&mut self.svg_image_hrefs, dom, document));
+                .extend(crate::svg::image_hrefs_cached(
+                    &mut self.svg_image_hrefs,
+                    dom,
+                    document,
+                ));
         }
         for (n, pseudo, style) in diff.equal {
             styles.set_style(n, pseudo, style);
@@ -1382,7 +1399,8 @@ impl Engine {
                             rustomium_style::verify::element_path(dom, *n)
                         )
                     });
-                self.check.report_layout(dom, "the widget sizes", difference);
+                self.check
+                    .report_layout(dom, "the widget sizes", difference);
             }
             epoch = Some(crate::forms::hooks_epoch(
                 self.layout_generation,
@@ -1964,13 +1982,15 @@ impl Engine {
         };
         let canvas = (!bg.is_transparent()).then_some(background);
         let size = tree.document_size();
+        // Scrollable frames are left to the renderer; `overflow` scrollers
+        // are scrolled by the browser's compositor (see `scroll_tree`).
         let scroll_regions = self
             .children
             .values()
             .filter(|c| c.scrollable())
             .map(|c| c.content)
-            .chain(scroll_regions(tree))
             .collect();
+        let (scrollers, scroller_nodes) = scroll_tree(tree);
         crate::stats::add(crate::stats::Kind::Paint, paint_started.elapsed());
         self.check.end_frame();
         span.arg("display_items", list.len());
@@ -1981,6 +2001,8 @@ impl Engine {
             background,
             canvas,
             scroll_regions,
+            scrollers,
+            scroller_nodes,
         }
     }
 
@@ -2836,6 +2858,37 @@ fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)
             stack.push((c, r.origin()));
         }
     }
+}
+
+/// The scroll tree of `tree` for the browser's compositor: a node per
+/// user-scrollable scroll container (its id is the element's), with the
+/// reasons found in layout to leave it to the main thread, and the
+/// elements.
+pub(crate) fn scroll_tree(tree: &FragmentTree) -> (Vec<rustomium_gfx::ScrollNode>, Vec<NodeId>) {
+    use rustomium_gfx::{MainThreadReasons, Overscroll, ScrollNode, Vec2};
+    rustomium_layout::user_scroll_containers(tree)
+        .into_iter()
+        .take(crate::protocol::MAX_SCROLLERS)
+        .map(|c| {
+            let mut reasons = MainThreadReasons::NONE;
+            if c.has_sticky {
+                reasons = reasons.union(MainThreadReasons::STICKY_DESCENDANTS);
+            }
+            if c.local_background {
+                reasons = reasons.union(MainThreadReasons::LOCAL_BACKGROUND);
+            }
+            let node = ScrollNode {
+                id: c.node.to_bits(),
+                parent: c.parent.map(NodeId::to_bits),
+                max: Vec2::new(c.max.0, c.max.1),
+                offset: Vec2::new(c.offset.0, c.offset.1),
+                user: c.user,
+                overscroll: (Overscroll::Auto, Overscroll::Auto),
+                main_thread: reasons,
+            };
+            (node, c.node)
+        })
+        .unzip()
 }
 
 /// The scrollports of the scroll containers the user can scroll

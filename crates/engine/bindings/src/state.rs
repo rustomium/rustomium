@@ -286,6 +286,14 @@ pub struct LoopState {
     /// old, and from then on only a full collection decides, as it always
     /// did for wrappers.
     pub listening: Vec<NodeId>,
+    /// Nodes that got a `wheel` / `mousewheel` listener that may cancel
+    /// the event (not passive, or an event handler) — some may have lost
+    /// it since (see `dom::events::blocking_wheel_targets`) — and whether a
+    /// window did: the browser's compositor leaves the scrollers around or
+    /// inside them to the main thread.
+    pub wheel_blockers: Vec<NodeId>,
+    /// A window got such a listener.
+    pub wheel_blocking_window: bool,
     /// Exceptions reported while no `error` listener handled them.
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.

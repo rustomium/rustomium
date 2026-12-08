@@ -938,8 +938,17 @@ impl Tab {
         self.send_existing(ToRenderer::ClipboardText { id, text });
     }
 
-    /// Wheel scrolling over the page.
-    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: ClickModifiers) {
+    /// Wheel scrolling over the page; `browser_scrolled`: the shell
+    /// scrolled the page or one of its scrollers for it.
+    pub(crate) fn wheel(
+        &mut self,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        modifiers: ClickModifiers,
+        browser_scrolled: bool,
+    ) {
         if self.route_wheel(x, y, dx, dy, modifiers) {
             return;
         }
@@ -949,6 +958,16 @@ impl Tab {
             dx,
             dy,
             modifiers,
+            browser_scrolled,
+        });
+    }
+
+    /// The shell's compositor scrolled `overflow` scrollers of the page
+    /// (update `seq`, see `rustomium_gfx::CompositorScrollers`).
+    pub(crate) fn scrollers_scrolled(&mut self, seq: u64, offsets: &[(u64, rustomium_gfx::Vec2)]) {
+        self.send(ToRenderer::ScrollElements {
+            seq,
+            offsets: offsets.iter().map(|(id, v)| (*id, v.x, v.y)).collect(),
         });
     }
 

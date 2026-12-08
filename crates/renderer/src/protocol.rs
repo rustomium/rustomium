@@ -359,6 +359,17 @@ pub enum ToRenderer {
         /// Vertical offset.
         y: f32,
     },
+    /// The browser's compositor scrolled `overflow` scrollers of the page
+    /// (by the ids of their scroll nodes, see [`crate::Frame::scrollers`])
+    /// to these offsets. Update number `seq` (increasing); the renderer
+    /// applies the offsets (clamped), fires `scroll` events and reports
+    /// `seq` with its next frame ([`crate::Frame::scroll_seq`]).
+    ScrollElements {
+        /// The update's number.
+        seq: u64,
+        /// `(scroller id, x, y)`.
+        offsets: Vec<(u64, f32, f32)>,
+    },
     /// The pointer moved to this document position (`None`: left the content).
     PointerMove(Option<(f32, f32)>),
     /// A click at a document position.
@@ -403,7 +414,11 @@ pub enum ToRenderer {
     },
     /// A wheel / touchpad scroll over the content. The browser scrolls the
     /// document itself; this only informs the page (`wheel` listeners are
-    /// passive).
+    /// passive). Over `overflow` scrollers the browser's compositor scrolls
+    /// them too (`browser_scrolled`), except those it leaves to the
+    /// renderer (see `rustomium_gfx::MainThreadReasons`): then the renderer
+    /// dispatches the event and scrolls the scroller it reaches unless a
+    /// listener canceled it.
     Wheel {
         /// X (document position).
         x: f32,
@@ -415,6 +430,9 @@ pub enum ToRenderer {
         dy: f32,
         /// Modifiers.
         modifiers: ClickModifiers,
+        /// The browser scrolled for this event (the document or a
+        /// scroller): the renderer only dispatches it.
+        browser_scrolled: bool,
     },
     /// An editing command (copy, cut, paste, select all).
     Edit(EditCommand),
@@ -1449,6 +1467,8 @@ pub const MAX_TITLE_LEN: usize = 4096;
 pub const MAX_CLIPBOARD_LEN: usize = 16 * 1024 * 1024;
 /// Longest find-in-page query.
 pub const MAX_FIND_LEN: usize = 1024;
+/// Most scrollers in a frame's scroll tree or a scroll update.
+pub const MAX_SCROLLERS: usize = 16 * 1024;
 /// Longest PDF title in [`FromRenderer::PdfState`].
 pub const MAX_PDF_TITLE_LEN: usize = 1024;
 /// Largest JSON payload or script crossing the host bridge.
@@ -1690,6 +1710,7 @@ impl ToRenderer {
                 | ToRenderer::Key { .. }
                 | ToRenderer::Wheel { .. }
                 | ToRenderer::Scroll { .. }
+                | ToRenderer::ScrollElements { .. }
                 | ToRenderer::Edit(_)
         );
         let name = match self {
@@ -1705,6 +1726,7 @@ impl ToRenderer {
             ToRenderer::Screen(_) => "Screen",
             ToRenderer::SetHidden { .. } => "SetHidden",
             ToRenderer::Scroll { .. } => "Scroll",
+            ToRenderer::ScrollElements { .. } => "ScrollElements",
             ToRenderer::PointerMove { .. } => "PointerMove",
             ToRenderer::Click { .. } => "Click",
             ToRenderer::MouseButton { .. } => "MouseButton",
@@ -1776,6 +1798,14 @@ impl Validate for ToRenderer {
                 if !x.is_finite() || !y.is_finite() || !dx.is_finite() || !dy.is_finite() =>
             {
                 Err(ValidationError::new("non-finite coordinate"))
+            }
+            ToRenderer::ScrollElements { offsets, .. }
+                if offsets.len() > MAX_SCROLLERS
+                    || offsets
+                        .iter()
+                        .any(|(_, x, y)| !x.is_finite() || !y.is_finite()) =>
+            {
+                Err(ValidationError::new("bad scroller offsets"))
             }
             ToRenderer::Key {
                 key, code, text, ..

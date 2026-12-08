@@ -6,7 +6,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use rustomium_gfx::{Affine, Color, CpuRenderer, DisplayList, Rect, RgbaImage};
+use rustomium_gfx::{
+    Affine, Color, CompositorScrollers, CpuRenderer, DisplayList, Rect, RgbaImage, ScrollerOffsets,
+    WheelOutcome,
+};
 use rustomium_ipc::ThreadLauncher;
 use rustomium_net::SiteLock;
 use rustomium_renderer::protocol::EditCommand;
@@ -64,6 +67,9 @@ pub struct FrameView {
     pub document_size: (f32, f32),
     /// The view's scroll offset: translate the list by its negation.
     pub scroll: (f32, f32),
+    /// The offsets of the page's `overflow` scrollers: draw the list
+    /// inside a `push_scroller_offsets` group with them.
+    pub scrollers: Arc<ScrollerOffsets>,
     /// The viewport size (CSS px).
     pub viewport: (f32, f32),
     /// Device pixels per CSS pixel.
@@ -97,6 +103,9 @@ pub struct WebView {
     frame: Option<Arc<Frame>>,
     scroll: (f32, f32),
     sent_scroll: (f32, f32),
+    /// The offsets of the page's `overflow` scrollers (scrolled here, as
+    /// the document; see `rustomium_gfx::scroll`).
+    scrollers: CompositorScrollers,
     reset_scroll_for: Option<NavigationId>,
     restore_scroll: Option<f32>,
     takes_keys: bool,
@@ -216,6 +225,7 @@ impl WebView {
             frame: None,
             scroll: (0.0, 0.0),
             sent_scroll: (0.0, 0.0),
+            scrollers: CompositorScrollers::new(),
             reset_scroll_for: None,
             restore_scroll: None,
             takes_keys: false,
@@ -624,6 +634,8 @@ impl WebView {
                     self.scroll = (0.0, 0.0);
                     self.sent_scroll = (0.0, 0.0);
                 }
+                self.scrollers
+                    .update_tree(&frame.scrollers, frame.scroll_seq, 0.0);
                 self.frame = Some(frame);
                 self.clamp_scroll();
                 self.push(WebViewEvent::FrameReady);
@@ -1269,20 +1281,45 @@ impl WebView {
             return;
         }
         let (px, py) = self.document_point(x, y);
+        let at = rustomium_gfx::Point::new(px, py);
+        // Over a scrollable frame the renderer scrolls it; over the page's
+        // `overflow` scrollers the view does (or leaves it to the renderer
+        // where it must), like the document.
+        let outcome = match &self.frame {
+            Some(f) if f.scroll_regions.iter().any(|r: &Rect| r.contains(at)) => {
+                WheelOutcome::MainThread
+            }
+            Some(f) if !self.scrollers.is_empty() => {
+                let chain = rustomium_gfx::scroller_chain_at(
+                    &f.list,
+                    at,
+                    rustomium_gfx::Vec2::new(self.scroll.0, self.scroll.1),
+                    &self.scrollers.offsets(0.0),
+                );
+                self.scrollers.wheel(&chain, dx, dy, 0.0, false)
+            }
+            _ => WheelOutcome::Document,
+        };
         self.send(ToRenderer::Wheel {
             x: px,
             y: py,
             dx,
             dy,
             modifiers,
+            browser_scrolled: outcome != WheelOutcome::MainThread,
         });
-        let over_frame = self.frame.as_ref().is_some_and(|f| {
-            f.scroll_regions
-                .iter()
-                .any(|r: &Rect| r.contains(rustomium_gfx::Point::new(px, py)))
-        });
-        if !over_frame {
-            self.scroll_by(dx, dy);
+        match outcome {
+            WheelOutcome::Document => self.scroll_by(dx, dy),
+            WheelOutcome::Scrolled(_) => {
+                if let Some((seq, offsets)) = self.scrollers.take_updates(0.0) {
+                    self.send(ToRenderer::ScrollElements {
+                        seq,
+                        offsets: offsets.iter().map(|(id, v)| (*id, v.x, v.y)).collect(),
+                    });
+                }
+                self.push(WebViewEvent::FrameReady);
+            }
+            WheelOutcome::Contained | WheelOutcome::MainThread => {}
         }
     }
 
@@ -1419,6 +1456,7 @@ impl WebView {
             background: f.background,
             document_size: (f.document_width, f.document_height),
             scroll: self.scroll,
+            scrollers: Arc::new(self.scrollers.offsets(0.0)),
             viewport: (self.viewport.width, self.viewport.height),
             device_pixel_ratio: self.viewport.scale,
         })
@@ -1438,7 +1476,9 @@ impl WebView {
             return (list, Color::WHITE);
         };
         list.push_transform(Affine::translate(-self.scroll.0, -self.scroll.1));
+        list.push_scroller_offsets(Arc::new(self.scrollers.offsets(0.0)));
         list.push_list(frame.list.clone());
+        list.pop();
         list.pop();
         (list, frame.background)
     }

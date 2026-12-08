@@ -511,6 +511,8 @@ fn content_scrolling_and_clicks() {
             document_size: Size::new(1280.0, 5000.0),
             background: Color::WHITE,
             scroll_regions: Vec::new(),
+            scrollers: Vec::new(),
+            scroll_seq: 0,
         }),
     );
     let content = s.content_rect();
@@ -563,6 +565,87 @@ fn content_scrolling_and_clicks() {
     // Loading turns reload into stop.
     s.set_tab_loading(id, true);
     assert!(s.next_frame().is_some());
+}
+
+#[test]
+fn wheel_over_overflow_scrollers_is_composited() {
+    use rustomium_gfx::{
+        Color, DisplayList, MainThreadReasons, Overscroll, Rect, ScrollNode, Shape, Vec2,
+    };
+    use rustomium_ui::{PageView, ShellCommand, TabInfo};
+    use std::sync::Arc;
+
+    let mut s = shell(true);
+    s.set_tabs(vec![TabInfo::with_url("Page", "https://example.com/")], 0);
+    let id = s.tabs()[0].id;
+    // Two scrollers: #1 at 0,0..300,300 (300 px to scroll), and #2 at
+    // 400,0..700,300, left to the renderer's main thread.
+    let mut list = DisplayList::new();
+    for (sid, x) in [(1u64, 0.0f32), (2, 400.0)] {
+        list.push_clip(Shape::Rect(Rect::new(x, 0.0, x + 300.0, 300.0)));
+        list.push_scroller(sid, Vec2::ZERO);
+        list.fill_rect(Rect::new(x, 0.0, x + 300.0, 600.0), Color::rgb(0, 0, 255));
+        list.pop();
+        list.pop();
+    }
+    let node = |sid: u64, reasons: MainThreadReasons| ScrollNode {
+        id: sid,
+        parent: None,
+        max: Vec2::new(0.0, 300.0),
+        offset: Vec2::ZERO,
+        user: (true, true),
+        overscroll: (Overscroll::Auto, Overscroll::Auto),
+        main_thread: reasons,
+    };
+    s.set_page(
+        id,
+        Some(PageView {
+            list: Arc::new(list),
+            document_size: Size::new(1280.0, 5000.0),
+            background: Color::WHITE,
+            scroll_regions: Vec::new(),
+            scrollers: vec![
+                node(1, MainThreadReasons::NONE),
+                node(2, MainThreadReasons::BLOCKING_WHEEL_LISTENER),
+            ],
+            scroll_seq: 0,
+        }),
+    );
+    let content = s.content_rect();
+    let wheel = |s: &mut rustomium_ui::BrowserShell, x: f32, dy: f32| {
+        s.take_commands();
+        s.handle_input(&InputEvent::Wheel {
+            pos: Point::new(content.x0 + x, content.y0 + 100.0),
+            delta: Vec2::new(0.0, dy),
+            precise: true,
+        });
+        s.take_commands().into_iter().find_map(|c| match c {
+            ShellCommand::ContentWheel { scrolled, .. } => Some(scrolled),
+            _ => None,
+        })
+    };
+    // Over #1: it scrolls, not the page; the renderer gets the offset.
+    assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    let (seq, offsets) = s.take_scroller_updates(id).expect("an update");
+    assert_eq!((seq, offsets), (1, vec![(1, Vec2::new(0.0, 200.0))]));
+    assert_eq!(s.take_scroller_updates(id), None);
+    // At its end the page scrolls (scroll chaining).
+    assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    assert_eq!(wheel(&mut s, 100.0, 200.0), Some(true));
+    assert_eq!(s.page_scroll(id).y, 200.0);
+    s.scroll_page_to(id, Vec2::ZERO, false);
+    // Over #2 the renderer decides: nothing scrolls here.
+    assert_eq!(wheel(&mut s, 500.0, 200.0), Some(false));
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    // The next update carries its end offset.
+    assert_eq!(
+        s.take_scroller_updates(id),
+        Some((2, vec![(1, Vec2::new(0.0, 300.0))]))
+    );
+    let list = s.paint();
+    assert_eq!(list.depth(), 0);
 }
 
 #[test]

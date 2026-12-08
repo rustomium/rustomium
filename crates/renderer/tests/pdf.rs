@@ -298,6 +298,7 @@ wait();
         dx: 0.0,
         dy: 5000.0,
         modifiers: ClickModifiers::default(),
+        browser_scrolled: false,
     });
     wait_title(&r, "state 3 110%");
     let _ = r.shutdown();

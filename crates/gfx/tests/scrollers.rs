@@ -113,3 +113,24 @@ fn boxes_drawn_over_a_scroller_take_the_wheel() {
         vec![1]
     );
 }
+
+#[test]
+fn another_documents_scrollers_are_marked_foreign() {
+    // An out-of-process frame's list, composited into the page in an
+    // offsets group of its own.
+    let mut l = DisplayList::new();
+    l.push_scroller_offsets(Arc::new(ScrollerOffsets::default()));
+    l.push_list(page());
+    l.pop();
+    let offsets = ScrollerOffsets::new(vec![(1, Vec2::new(0.0, 40.0))]);
+    assert_eq!(
+        scroller_chain_at(&l, Point::new(30.0, 30.0), Vec2::ZERO, &offsets),
+        vec![rustomium_gfx::scroll::FOREIGN_SCROLLER, 1]
+    );
+    // The page's offsets do not move the frame's scroller.
+    let mut ui = DisplayList::new();
+    ui.push_scroller_offsets(Arc::new(offsets));
+    ui.push_list(Arc::new(l));
+    ui.pop();
+    assert_eq!(px(&render(&ui), 30, 30), RED);
+}

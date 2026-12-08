@@ -2618,6 +2618,8 @@ impl Document {
             }
             engine.paint(&dom, document)
         };
+        let mut rendered = rendered;
+        self.add_wheel_listener_reasons(&mut rendered);
         // (Frames shown in this paint no longer wait for stylesheets.)
         let blocked = self.blocked_frames();
         for (_, d) in self.frame_docs() {
@@ -2629,6 +2631,61 @@ impl Document {
         self.dirty = false;
         self.anim_dirty = false;
         Some(rendered)
+    }
+
+    /// Marks the scrollers of `rendered` that a cancelable `wheel`
+    /// listener may concern (on the scroller, an ancestor or a
+    /// descendant, or on a window): the browser's compositor leaves them
+    /// to the main thread, which dispatches the event first.
+    fn add_wheel_listener_reasons(&self, rendered: &mut Rendered) {
+        use rustomium_gfx::MainThreadReasons;
+        let Tree::Scripted(page) = &self.tree else {
+            return;
+        };
+        if rendered.scrollers.is_empty() {
+            return;
+        }
+        let (window, targets) = page.blocking_wheel_targets();
+        if !window && targets.is_empty() {
+            return;
+        }
+        let dom = page.env().dom.borrow();
+        let up = |n: NodeId| dom.parent(n).or_else(|| dom.shadow_host(n));
+        // The listeners' nodes and their ancestors: a scroller among them
+        // holds a listener's node (or is it); one below a listener's node
+        // has it as an ancestor.
+        let mut around = std::collections::HashSet::new();
+        for &t in &targets {
+            let mut cur = Some(t);
+            while let Some(n) = cur {
+                if !around.insert(n) {
+                    break;
+                }
+                cur = up(n);
+            }
+        }
+        let targets: std::collections::HashSet<NodeId> = targets.into_iter().collect();
+        for (node, s) in rendered
+            .scroller_nodes
+            .iter()
+            .zip(rendered.scrollers.iter_mut())
+        {
+            let below_listener = || {
+                let mut cur = Some(*node);
+                while let Some(n) = cur {
+                    if targets.contains(&n) {
+                        return true;
+                    }
+                    cur = up(n);
+                }
+                false
+            };
+            if window || around.contains(node) || below_listener() {
+                s.main_thread = s
+                    .main_thread
+                    .union(MainThreadReasons::BLOCKING_WHEEL_LISTENER);
+            }
+        }
     }
 
     /// Takes the current pictures of the page's `<canvas>` elements for
@@ -2841,6 +2898,23 @@ impl Document {
         let mut engine = self.engine.borrow_mut();
         let tree = engine.ensure_layout(&dom, document);
         crate::engine::scroll_regions(tree).any(|r| r.contains(rustomium_layout::Point::new(x, y)))
+    }
+
+    /// Scrolls scroll container `node` to `(x, y)` (clamped); returns
+    /// whether it moved (the browser's compositor scrolled it).
+    pub(crate) fn scroll_element_to(&mut self, node: NodeId, x: f32, y: f32) -> bool {
+        let Some((dom, document)) = self.dom() else {
+            return false;
+        };
+        let moved = self
+            .engine
+            .borrow_mut()
+            .scroll_element_to(&dom, document, node, x, y);
+        drop(dom);
+        if moved {
+            self.dirty = true;
+        }
+        moved
     }
 
     /// Scrolls the innermost scroll container under the document point

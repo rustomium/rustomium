@@ -350,6 +350,8 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
                     document_size: Size::new(frame.document_width, frame.document_height),
                     background: frame.background,
                     scroll_regions: frame.scroll_regions.clone(),
+                    scrollers: frame.scrollers.clone(),
+                    scroll_seq: frame.scroll_seq,
                 }),
             );
             render_shell_with_videos(

@@ -35,6 +35,14 @@ pub struct ScrollContainer {
     /// Whether the user may scroll it horizontally / vertically
     /// (`overflow: auto` or `scroll`; `hidden` scrolls only from script).
     pub user: (bool, bool),
+    /// The nearest enclosing scroll container (`None`: the document).
+    pub parent: Option<NodeId>,
+    /// Whether `position: sticky` boxes are inside (their offsets follow
+    /// its scroll offset through layout).
+    pub has_sticky: bool,
+    /// Whether it has a `background-attachment: local` image (painted
+    /// with its content, but outside its scroller group).
+    pub local_background: bool,
 }
 
 /// The least overflow that lets the user scroll a box with the wheel.
@@ -181,7 +189,14 @@ fn find(
 /// The scroll containers of `tree`, outermost first.
 pub fn scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    collect(&tree.root.children, Point::ZERO, &mut out, 0, false);
+    collect(
+        &tree.root.children,
+        Point::ZERO,
+        &mut out,
+        0,
+        Which::All,
+        None,
+    );
     out
 }
 
@@ -193,8 +208,42 @@ pub fn scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
 /// whole page (a common stage for animations) is not walked every frame.
 pub fn wheel_scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
     let mut out = Vec::new();
-    collect(&tree.root.children, Point::ZERO, &mut out, 0, true);
+    collect(
+        &tree.root.children,
+        Point::ZERO,
+        &mut out,
+        0,
+        Which::WheelY,
+        None,
+    );
     out.retain(ScrollContainer::wheel_scrolls_y);
+    out
+}
+
+/// The scroll containers [`collect`] lists.
+#[derive(Clone, Copy)]
+enum Which {
+    All,
+    /// With `overflow: auto` / `scroll` on an axis.
+    User,
+    /// With `overflow-y: auto` / `scroll`.
+    WheelY,
+}
+
+/// The scroll containers of `tree` the user can scroll (`overflow: auto`
+/// / `scroll` on an axis, see [`is_user_scroller`]), outermost first:
+/// those the browser's compositor may scroll. Only their scrollable
+/// overflow is measured.
+pub fn user_scroll_containers(tree: &FragmentTree) -> Vec<ScrollContainer> {
+    let mut out = Vec::new();
+    collect(
+        &tree.root.children,
+        Point::ZERO,
+        &mut out,
+        0,
+        Which::User,
+        None,
+    );
     out
 }
 
@@ -203,31 +252,51 @@ fn collect(
     origin: Point,
     out: &mut Vec<ScrollContainer>,
     depth: usize,
-    wheel_y_only: bool,
+    which: Which,
+    parent: Option<NodeId>,
 ) {
     if depth > MAX_DEPTH || !children.has(crate::FragmentKinds::SCROLLS) {
         return;
     }
     for c in children {
         let abs = c.rect().translate(origin.x, origin.y);
+        let mut inner = parent;
         if let Fragment::Box(b) = c
             && is_scroll_container(b)
             && let Some(node) = b.node
         {
+            inner = Some(node);
             let user = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
             let user = (user(b.style.overflow_x), user(b.style.overflow_y));
-            if !wheel_y_only || user.1 {
+            let wanted = match which {
+                Which::All => true,
+                Which::User => user.0 || user.1,
+                Which::WheelY => user.1,
+            };
+            if wanted {
                 out.push(ScrollContainer {
                     node,
                     scrollport: abs.deflate(b.border),
                     max: max_scroll(b),
                     offset: (b.scroll_offset.x, b.scroll_offset.y),
                     user,
+                    parent,
+                    has_sticky: b.children.has(crate::FragmentKinds::STICKY),
+                    local_background: local_background(b),
                 });
             }
         }
         if let Some(list) = c.child_list() {
-            collect(list, abs.origin(), out, depth + 1, wheel_y_only);
+            collect(list, abs.origin(), out, depth + 1, which, inner);
         }
     }
+}
+
+/// Whether `b` has a `background-attachment: local` image.
+fn local_background(b: &BoxFragment) -> bool {
+    let bg = &b.style.backgrounds.background;
+    !bg.is_none()
+        && bg
+            .attachment
+            .contains(&rustomium_style::computed::BackgroundAttachment::Local)
 }

@@ -396,8 +396,13 @@ impl App {
             .map(|t| t.id)
         {
             let scroll = state.shell.page_scroll(id);
+            // And the offsets of the scrollers it moved.
+            let scrollers = state.shell.take_scroller_updates(id);
             if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
                 tab.scrolled(scroll.x, scroll.y);
+                if let Some((seq, offsets)) = scrollers {
+                    tab.scrollers_scrolled(seq, &offsets);
+                }
             }
         }
         let render_started = Instant::now();
@@ -666,6 +671,8 @@ impl App {
                                 ),
                                 background: frame.background,
                                 scroll_regions: frame.scroll_regions.clone(),
+                                scrollers: frame.scrollers.clone(),
+                                scroll_seq: frame.scroll_seq,
                             }),
                         );
                     }
@@ -989,9 +996,21 @@ impl App {
                     );
                 }
             }
-            ShellCommand::ContentWheel { pos, delta, mods } => {
+            ShellCommand::ContentWheel {
+                pos,
+                delta,
+                mods,
+                scrolled,
+            } => {
                 if let Some(t) = tab {
-                    t.wheel(pos.x, pos.y, delta.x, delta.y, content_modifiers(mods));
+                    t.wheel(
+                        pos.x,
+                        pos.y,
+                        delta.x,
+                        delta.y,
+                        content_modifiers(mods),
+                        scrolled,
+                    );
                 }
             }
             // Until the app menu exists, it opens the settings page (search

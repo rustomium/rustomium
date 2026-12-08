@@ -487,6 +487,8 @@ fn tabs_move_between_shells_with_their_page_and_scroll() {
             document_size: Size::new(1200.0, 5000.0),
             background: Color::WHITE,
             scroll_regions: Vec::new(),
+            scrollers: Vec::new(),
+            scroll_seq: 0,
         }),
     );
     a.scroll_page_to(id, Vec2::new(0.0, 700.0), false);
