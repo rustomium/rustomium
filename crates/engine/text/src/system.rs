@@ -264,6 +264,18 @@ pub fn shared_system_font(file: u64) -> Option<SharedFontFile> {
         .cloned()
 }
 
+/// Makes the installed font file with content key `file` known to
+/// [`shared_system_font`] in a process that has no font service of its own
+/// (the GPU process, which receives the browser's mappings of the files
+/// that display lists name).
+pub fn register_shared_system_font(file: u64, blob: Blob<u8>) {
+    SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(file, SharedFontFile { blob, path: None });
+}
+
 struct LocalState {
     collection: Collection,
     source_cache: SourceCache,

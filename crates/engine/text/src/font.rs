@@ -289,8 +289,10 @@ impl Font {
         self
     }
 
-    /// Records the installed font file a freshly loaded face comes from.
-    pub(crate) fn with_system_file(mut self, file: Option<u64>) -> Self {
+    /// Records the installed font file a freshly loaded face comes from
+    /// (its content key, see [`crate::content_key`]); no effect on a face
+    /// that is already shared.
+    pub fn with_system_file(mut self, file: Option<u64>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.0) {
             inner.system_file = file;
         }

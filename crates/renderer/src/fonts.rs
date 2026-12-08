@@ -112,6 +112,31 @@ fn acceptable(request: &FontRequest) -> bool {
 /// per browser; each renderer gets its own read-only handle).
 static OPEN: Mutex<Option<HashMap<u64, SharedFile>>> = Mutex::new(None);
 
+/// The installed font file with content key `file` (one the font service
+/// of this browser named) for the child reached through `transferer`: a
+/// read-only mapping of the browser's open file, or the bytes when the
+/// platform gave no file. Renderers get them with font answers; the GPU
+/// process with the display lists that name them.
+pub fn grant_file(file: u64, transferer: &Transferer) -> Option<FontFileGrant> {
+    grant(file, transferer)
+}
+
+/// The child's side of [`grant_file`]: the file's content key and data
+/// (`None` if the mapping cannot be claimed).
+pub fn claim_file(grant: FontFileGrant) -> Option<(u64, Blob<u8>)> {
+    let blob = match grant.data {
+        FontFileData::Mapped(token) => match FileView::claim(token) {
+            Ok(view) => Blob::new(Arc::new(view)),
+            Err(e) => {
+                eprintln!("rustomium: font file not mapped: {e}");
+                return None;
+            }
+        },
+        FontFileData::Inline(bytes) => Blob::new(Arc::new(bytes)),
+    };
+    Some((grant.file, blob))
+}
+
 fn grant(file: u64, transferer: &Transferer) -> Option<FontFileGrant> {
     let shared = shared_system_font(file)?;
     let mapped = shared.path.as_ref().and_then(|path| {
@@ -343,18 +368,8 @@ impl ClientState {
     }
 
     fn take_files(&mut self, files: Vec<FontFileGrant>) {
-        for f in files {
-            let blob = match f.data {
-                FontFileData::Mapped(token) => match FileView::claim(token) {
-                    Ok(view) => Blob::new(Arc::new(view)),
-                    Err(e) => {
-                        eprintln!("rustomium: font file not mapped: {e}");
-                        continue;
-                    }
-                },
-                FontFileData::Inline(bytes) => Blob::new(Arc::new(bytes)),
-            };
-            self.files.insert(f.file, blob);
+        for (file, blob) in files.into_iter().filter_map(claim_file) {
+            self.files.insert(file, blob);
         }
     }
 

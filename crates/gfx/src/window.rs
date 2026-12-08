@@ -300,35 +300,34 @@ impl WindowRenderer {
     /// One unconfirmed start alone (a process killed while starting) does
     /// not change anything.
     pub fn with_crash_guard(mut self, file: PathBuf, version: &str) -> Self {
-        let status = std::fs::read_to_string(&file).unwrap_or_default();
-        let now = unix_secs();
-        let (guard, decision) = CrashGuard::load(file, version, &status, now, cfg!(windows));
-        if guard.level == GuardLevel::D3d12 && std::env::var_os("WGPU_BACKEND").is_none() {
-            self.backends = Some(wgpu::Backends::DX12);
-        }
-        match decision {
-            GuardDecision::Gpu => {}
-            GuardDecision::NewlyD3d12 => eprintln!(
-                "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using D3D12 only",
-                guard.file.display()
-            ),
-            GuardDecision::Disabled { newly } if self.path == RenderPath::Auto => {
-                eprintln!(
-                    "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using the CPU (Settings → Graphics, or RUSTOMIUM_GPU=gpu, tries the GPU again)",
-                    guard.file.display()
-                );
-                // The time of the first decision is kept: rewriting it at
-                // every start would postpone the retry forever.
-                if newly {
-                    guard.write(&format!("disabled {} {now}", guard.version));
-                }
-                self.path = RenderPath::Cpu;
-                self.guard_fallback = true;
-            }
-            GuardDecision::Disabled { .. } => {}
-        }
-        self.guard = Some(guard);
+        let decided = Decided::load(file, version, self.path);
+        self.path = decided.path;
+        self.backends = decided.backends;
+        self.guard_fallback = decided.fallback;
+        self.guard = Some(decided.guard);
         self
+    }
+
+    /// Restricts the GPU device to `backends` (`None`: the defaults): what
+    /// a [`ProcessCrashGuard`] decided for a GPU process, which has no
+    /// status file of its own.
+    #[doc(hidden)]
+    pub fn with_backends(mut self, backends: Option<wgpu::Backends>) -> Self {
+        self.backends = backends;
+        self
+    }
+
+    /// The backend of the current GPU device (`None` on the CPU path or
+    /// before a device was created).
+    #[doc(hidden)]
+    pub fn gpu_backend(&self) -> Option<wgpu::Backend> {
+        self.gpu.as_ref().map(|d| d.adapter.get_info().backend)
+    }
+
+    /// GPU frames presented so far (all windows).
+    #[doc(hidden)]
+    pub fn gpu_frames(&self) -> u64 {
+        self.gpu_frames
     }
 
     /// Backends a GPU device may use, if the crash guard narrowed them.
@@ -1049,6 +1048,150 @@ pub fn reset_crash_guard(file: &std::path::Path, version: &str) -> std::io::Resu
     std::fs::write(file, format!("ok {version}\n"))
 }
 
+/// What the crash guard's status file decided for a start with `path`.
+struct Decided {
+    guard: CrashGuard,
+    path: RenderPath,
+    backends: Option<wgpu::Backends>,
+    /// The guard chose the CPU.
+    fallback: bool,
+}
+
+impl Decided {
+    /// Reads the status `file` of build `version` (see
+    /// [`WindowRenderer::with_crash_guard`]); logs and records new
+    /// decisions.
+    fn load(file: PathBuf, version: &str, path: RenderPath) -> Decided {
+        let status = std::fs::read_to_string(&file).unwrap_or_default();
+        let now = unix_secs();
+        let (guard, decision) = CrashGuard::load(file, version, &status, now, cfg!(windows));
+        let mut out = Decided {
+            backends: (guard.level == GuardLevel::D3d12
+                && std::env::var_os("WGPU_BACKEND").is_none())
+            .then_some(wgpu::Backends::DX12),
+            guard,
+            path,
+            fallback: false,
+        };
+        match decision {
+            GuardDecision::Gpu => {}
+            GuardDecision::NewlyD3d12 => eprintln!(
+                "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using D3D12 only",
+                out.guard.file.display()
+            ),
+            GuardDecision::Disabled { newly } if path == RenderPath::Auto => {
+                eprintln!(
+                    "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using the CPU (Settings → Graphics, or RUSTOMIUM_GPU=gpu, tries the GPU again)",
+                    out.guard.file.display()
+                );
+                // The time of the first decision is kept: rewriting it at
+                // every start would postpone the retry forever.
+                if newly {
+                    out.guard
+                        .write(&format!("disabled {} {now}", out.guard.version));
+                }
+                out.path = RenderPath::Cpu;
+                out.fallback = true;
+            }
+            GuardDecision::Disabled { .. } => {}
+        }
+        out
+    }
+}
+
+/// The crash guard of a GPU *process* (docs/design-gpu-process.md §7),
+/// kept by the browser: the sandboxed GPU process cannot write the status
+/// file, and its crashes do not end the browser, so the guard steps down
+/// while the browser runs. Same file, states and thresholds as
+/// [`WindowRenderer::with_crash_guard`]:
+///
+/// - [`ProcessCrashGuard::begin`] before a GPU process that will use the
+///   GPU starts (`pending`), [`ProcessCrashGuard::using`] with the backend
+///   it reports;
+/// - [`ProcessCrashGuard::due`] / [`ProcessCrashGuard::confirm`] once it
+///   presented for a while (`ok`);
+/// - [`ProcessCrashGuard::crashed`] when it died: the file is read again,
+///   exactly as the next browser start would read it, which gives the
+///   path and backends for the replacement process.
+#[derive(Debug)]
+pub struct ProcessCrashGuard {
+    guard: CrashGuard,
+    /// The path asked for (`--disable-gpu`, `RUSTOMIUM_GPU`).
+    requested: RenderPath,
+    path: RenderPath,
+    backends: Option<wgpu::Backends>,
+    fallback: bool,
+    version: String,
+}
+
+impl ProcessCrashGuard {
+    /// Reads the status `file` for build `version` and a start asking for
+    /// `path`.
+    pub fn load(file: PathBuf, version: &str, path: RenderPath) -> ProcessCrashGuard {
+        let d = Decided::load(file, version, path);
+        ProcessCrashGuard {
+            guard: d.guard,
+            requested: path,
+            path: d.path,
+            backends: d.backends,
+            fallback: d.fallback,
+            version: version.to_owned(),
+        }
+    }
+
+    /// The path the next GPU process should use.
+    pub fn path(&self) -> RenderPath {
+        self.path
+    }
+
+    /// The backends it may use (`None`: the defaults).
+    pub fn backends(&self) -> Option<wgpu::Backends> {
+        self.backends
+    }
+
+    /// Whether the guard chose the CPU (GPU rendering failed before).
+    pub fn fell_back(&self) -> bool {
+        self.fallback
+    }
+
+    /// A GPU process that may use the GPU is starting.
+    pub fn begin(&mut self) {
+        if self.path != RenderPath::Cpu {
+            self.guard.begin();
+        }
+    }
+
+    /// The GPU process chose an adapter of `backend`.
+    pub fn using(&mut self, backend: wgpu::Backend) {
+        self.guard.using(backend);
+    }
+
+    /// Whether `frames` presented GPU frames confirm the GPU process.
+    pub fn due(&self, frames: u64) -> bool {
+        self.guard.due(frames)
+    }
+
+    /// GPU rendering works (or the process ended normally).
+    pub fn confirm(&mut self) {
+        self.guard.confirm();
+    }
+
+    /// Whether a start is pending (not confirmed).
+    pub fn pending(&self) -> bool {
+        self.guard.pending
+    }
+
+    /// The GPU process died: the start stays unconfirmed and the status
+    /// file decides again (one more crash in a row, possibly the next
+    /// level).
+    pub fn crashed(&mut self) {
+        let file = self.guard.file.clone();
+        // Not confirmed: dropping the old guard writes nothing.
+        self.guard.pending = false;
+        *self = ProcessCrashGuard::load(file, &self.version.clone(), self.requested);
+    }
+}
+
 fn unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1459,6 +1602,52 @@ mod tests {
                 level: Any
             }
         );
+    }
+
+    #[test]
+    fn process_crash_guard_steps_down_while_running() {
+        let dir = std::env::temp_dir().join(format!("rustomium-pguard-{}", std::process::id()));
+        let file = dir.join("gpu-status.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let mut g = ProcessCrashGuard::load(file.clone(), "2.0", RenderPath::Auto);
+        assert_eq!(g.path(), RenderPath::Auto);
+        // A process that worked, then was killed: nothing changes.
+        g.begin();
+        g.using(wgpu::Backend::Dx12);
+        assert!(g.pending());
+        g.confirm();
+        assert_eq!(read(), "ok 2.0\n");
+        g.crashed();
+        assert_eq!(g.path(), RenderPath::Auto);
+        // Two processes in a row that die before confirming: the CPU (a
+        // D3D12 adapter crashed, so the D3D12-only step is skipped).
+        g.begin();
+        g.using(wgpu::Backend::Dx12);
+        g.crashed();
+        assert_eq!(g.path(), RenderPath::Auto, "one crash is not enough");
+        g.begin();
+        g.using(wgpu::Backend::Dx12);
+        g.crashed();
+        assert_eq!(g.path(), RenderPath::Cpu);
+        assert!(g.fell_back());
+        assert!(read().starts_with("disabled 2.0 "));
+        // A CPU process does not touch the file.
+        g.begin();
+        assert!(!g.pending());
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            // Vulkan crashes step down to D3D12 first.
+            std::fs::write(&file, "ok 3.0\n").unwrap();
+            let mut g = ProcessCrashGuard::load(file.clone(), "3.0", RenderPath::Auto);
+            for _ in 0..2 {
+                g.begin();
+                g.using(wgpu::Backend::Vulkan);
+                g.crashed();
+            }
+            assert_eq!(g.path(), RenderPath::Auto);
+            assert_eq!(g.backends(), Some(wgpu::Backends::DX12));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub use lines::Line;
 pub use shape::{ClusterExtent, ShapedGlyph, ShapedRun, ShapedText};
 pub use system::{
     FaceAttributes, FontAnswer, FontRequest, GenericSystemFamily, LocalSystemFonts, SharedFontFile,
-    SystemFaceRef, SystemFamily, SystemFontProvider, content_key, shared_system_font,
+    SystemFaceRef, SystemFamily, SystemFontProvider, content_key, register_shared_system_font,
+    shared_system_font,
 };
 pub use webfont::{FontFormat, WebFontError, WebFontFace, decode_web_font};

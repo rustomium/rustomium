@@ -672,6 +672,10 @@ pub struct ListDecoder {
     resent_bytes: u64,
     /// The last decoded list (the base of [`WireList::reuse`]).
     last: Option<Arc<DisplayList>>,
+    /// Font file key -> installed file content key (faces made from those
+    /// files are named again, not copied, when the list is encoded once
+    /// more: the browser forwards lists to the GPU process).
+    system_files: HashMap<ResourceKey, u64>,
     /// Video players the browser created for this connection
     /// ([`ListDecoder::allow_player`]); a `Video` item naming another is
     /// rejected like an unknown resource key (SEC-004).
@@ -755,6 +759,7 @@ impl ListDecoder {
         // its own pictures.
         for blob in wire.blobs {
             let len = blob.data.len();
+            self.system_files.remove(&blob.key);
             let old = self.blobs.insert(blob.key, Blob::new(Arc::new(blob.data)));
             self.received(blob.key, old.is_some(), len);
         }
@@ -763,6 +768,7 @@ impl ListDecoder {
                 .ok_or_else(|| TransferError::new("not an installed font file"))?
                 .blob;
             // The font service's mapping of the file: not counted.
+            self.system_files.insert(file.key, file.file);
             let old = self.blobs.insert(file.key, blob);
             self.received(file.key, old.is_some(), 0);
         }
@@ -788,7 +794,8 @@ impl ListDecoder {
                 font.embolden,
                 font.skew,
             )
-            .ok_or_else(|| TransferError::new("not a font"))?;
+            .ok_or_else(|| TransferError::new("not a font"))?
+            .with_system_file(self.system_files.get(&font.blob).copied());
             self.fonts.insert(font.key, face);
         }
         for img in wire.images {
@@ -851,6 +858,7 @@ impl ListDecoder {
             self.fonts.remove(&key);
             self.images.remove(&key);
             self.blobs.remove(&key);
+            self.system_files.remove(&key);
             self.forget_size(key);
         }
         Ok(list)
@@ -1341,9 +1349,15 @@ mod tests {
         match &decoded.items()[1] {
             DisplayItem::Glyphs(run) => {
                 assert_eq!(run.font.blob().as_ref(), font.blob().as_ref());
+                assert_eq!(run.font.system_file(), font.system_file());
             }
             other => panic!("{other:?}"),
         }
+        // Encoded once more (the browser forwards lists to the GPU
+        // process), the file is still named, not copied.
+        let again = ListEncoder::new().encode(&decoded);
+        assert!(again.blobs.is_empty());
+        assert_eq!(again.system_files.len(), 1);
         // A renderer cannot name files the font service did not hand out.
         let bad = WireList {
             system_files: vec![WireSystemFile {

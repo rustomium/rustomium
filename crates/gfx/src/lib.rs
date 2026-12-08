@@ -78,8 +78,8 @@ pub use video::{GL_SURFACE_BIT, NoVideo, VideoFrame, VideoFrames, YuvFormat, Yuv
 pub use wgpu;
 #[cfg(feature = "window")]
 pub use window::{
-    CRASH_GUARD_RETRY_SECS, CRASH_GUARD_STARTS, RenderPath, WindowHandle, WindowRenderer,
-    WindowSurface, reset_crash_guard,
+    CRASH_GUARD_RETRY_SECS, CRASH_GUARD_STARTS, ProcessCrashGuard, RenderPath, WindowHandle,
+    WindowRenderer, WindowSurface, reset_crash_guard,
 };
 
 /// Errors reported by this crate.
