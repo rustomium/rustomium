@@ -647,8 +647,10 @@ impl Document {
     /// [`rustomium_script::Page::trim_memory`]) and, with `full`, the
     /// layout caches (see [`Engine::trim_memory`]): the approximate bytes
     /// released and the number of syntax trees kept.
-    pub(crate) fn trim_memory(&mut self, full: bool) -> (usize, usize) {
-        let (released, kept) = self.with_page(|p| p.trim_memory(full)).unwrap_or((0, 0));
+    pub(crate) fn trim_memory(&mut self, full: bool, keep_code: bool) -> (usize, usize) {
+        let (released, kept) = self
+            .with_page(|p| p.trim_memory(full, keep_code))
+            .unwrap_or((0, 0));
         let layout = if full {
             self.engine.borrow_mut().trim_memory()
         } else {

@@ -1631,15 +1631,17 @@ impl Page {
     /// Gives back memory the page can rebuild on demand. `full` (a page
     /// that became hidden, or went idle after loading): a full garbage
     /// collection, then every syntax tree kept for lazily compiled
-    /// functions and the compiled code cache are released. Otherwise only
-    /// the trees no function was compiled from since the previous call.
+    /// functions and (unless `keep_code`) the compiled code cache are
+    /// released. Otherwise only the trees no function was compiled from
+    /// since the previous call. The code cache otherwise (and with
+    /// `keep_code`) drops only the entries not reused for a trim interval.
     /// Returns the approximate bytes of syntax trees released and the
     /// number of trees kept.
-    pub fn trim_memory(&mut self, full: bool) -> (usize, usize) {
+    pub fn trim_memory(&mut self, full: bool, keep_code: bool) -> (usize, usize) {
         if full {
             self.collect_garbage();
         }
-        self.rt.trim_memory(!full)
+        self.rt.trim_memory(!full, keep_code)
     }
 
     /// Whether the DOM arena grew enough since the last collection that

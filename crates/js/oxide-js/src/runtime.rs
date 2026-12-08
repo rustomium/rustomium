@@ -692,8 +692,8 @@ impl Runtime {
     /// for lazily compiled functions, the compiled code cache); see
     /// [`Vm::trim_memory`]. Returns the approximate bytes released and
     /// the number of syntax trees kept.
-    pub fn trim_memory(&mut self, only_unused: bool) -> (usize, usize) {
-        let r = self.vm.trim_memory(only_unused);
+    pub fn trim_memory(&mut self, only_unused: bool, keep_code: bool) -> (usize, usize) {
+        let r = self.vm.trim_memory(only_unused, keep_code);
         (r.bytes, r.kept)
     }
 

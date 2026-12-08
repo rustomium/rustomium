@@ -2421,7 +2421,12 @@ impl Renderer {
         match self.trim_at {
             Some(t) if t <= now => {
                 let full = std::mem::take(&mut self.trim_full);
-                let (released, kept) = doc.trim_memory(full);
+                // The compiled code cache is emptied only for a hidden
+                // page: after loading, the page may well be running (a
+                // benchmark cycling through applications in frames, a
+                // single-page app) and need its cached code again; its
+                // entries not reused for a trim interval are dropped.
+                let (released, kept) = doc.trim_memory(full, !self.hidden);
                 // Hand what the trim freed back to the OS (a no-op unless
                 // rustomium-alloc is the global allocator).
                 rustomium_alloc::trim();

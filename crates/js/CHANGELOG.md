@@ -237,8 +237,10 @@ MDN, 167 → 143 ms on Wikipedia and 199 → 149 ms on apple.com; on the live si
   closure of that function. Functions that never run (most of a bundle during page load) are
   never compiled. `OXJS_LAZY_COMPILE=0` compiles eagerly.
 - Code cache: scripts, `eval` code (per call-site context) and `Function` bodies whose source
-  text is compiled a second time are cached in the agent and reused from then on (16 MB of
-  source at most; `Vm::set_code_cache`, `OXJS_CODE_CACHE=0`). Iframe realms reuse the
+  text is compiled a second time are cached in the agent and reused from then on (48 MB of
+  source at most, of which 32 MB for scripts and modules cached on their first compilation and
+  not reused yet, enough for Speedometer's ~20 subtests to find their code in the next
+  iteration; `Vm::set_code_cache`, `OXJS_CODE_CACHE=0`). Iframe realms reuse the
   embedder's preludes, and code rebuilt from the same string keeps its JIT code. Code with
   tagged templates is not cached (template objects belong to their site).
 - Compiler: scopes with many bindings (minified bundles declare thousands of names in one
@@ -543,6 +545,10 @@ to every realm: `Module`, `Instance`, `Memory`, `Table`, `Global`, `CompileError
   prototypes along a chain (each level's shape implies the next level), and the megamorphic
   caches are keyed by shape alone. `OXJS_GC_STATS` prints an `oxjs-shapes` line (shapes,
   prototype shapes, emptied ones, bytes).
+- `Vm::trim_memory` and `Runtime::trim_memory` take `keep_code`: a full trim with it drops only
+  the code cache's entries not reused for a trim interval instead of emptying it (the browser
+  empties it only for hidden pages; its trim 10 s after a load emptied it in the middle of
+  Speedometer's second iteration).
 - `Vm::set_html_dda` gives an object `[[IsHTMLDDA]]` (use it instead of setting
   `JsObject::html_dda`: compiled code relies on the VM knowing whether such objects exist).
 - `GetPrototypeFromConstructor` reads a closure's `prototype` slot directly while the closure

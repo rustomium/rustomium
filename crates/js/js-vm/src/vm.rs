@@ -1241,17 +1241,23 @@ impl Vm {
     /// kept for lazily compiled functions (all of them, or with
     /// `only_unused` those no function was compiled from since the last
     /// call; see [`oxide_js_bytecode::release_syntax_trees`]), the
-    /// compiled code cache (with `only_unused`, its entries not reused for
-    /// a trim interval) and (without `only_unused`) the free slots at
-    /// the end of the cell table, down to the live cells (call it after a
-    /// full collection; see `oxide_js_gc::Heap::shrink_table`). Trees are
-    /// per thread: this also releases those of other agents on the same
-    /// thread.
-    pub fn trim_memory(&mut self, only_unused: bool) -> oxide_js_bytecode::ReleasedTrees {
-        if only_unused {
+    /// compiled code cache (with `only_unused` or `keep_code`, its entries
+    /// not reused for a trim interval; else all of it) and (without
+    /// `only_unused`) the free slots at the end of the cell table, down to
+    /// the live cells (call it after a full collection; see
+    /// `oxide_js_gc::Heap::shrink_table`). Trees are per thread: this also
+    /// releases those of other agents on the same thread.
+    pub fn trim_memory(
+        &mut self,
+        only_unused: bool,
+        keep_code: bool,
+    ) -> oxide_js_bytecode::ReleasedTrees {
+        if only_unused || keep_code {
             self.code_cache.trim_unused();
         } else {
             self.code_cache.trim();
+        }
+        if !only_unused {
             self.heap.shrink_table();
         }
         oxide_js_bytecode::release_syntax_trees(only_unused)
