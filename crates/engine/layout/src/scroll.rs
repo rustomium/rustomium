@@ -69,6 +69,14 @@ pub(crate) fn is_scroll_container(b: &BoxFragment) -> bool {
         && !(b.style.overflow_x == Overflow::Clip && b.style.overflow_y == Overflow::Clip)
 }
 
+/// Whether `b` is a scroll container the user may scroll (`overflow:
+/// auto` / `scroll` on an axis): the painter puts its content in a
+/// scroller group that the browser's compositor can move.
+pub fn is_user_scroller(b: &BoxFragment) -> bool {
+    let user = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+    is_scroll_container(b) && (user(b.style.overflow_x) || user(b.style.overflow_y))
+}
+
 /// The largest scroll offsets of scroll container `b`: its scrollable
 /// overflow (the descendants' extent plus the end padding) minus its
 /// scrollport, measured unscrolled (zero below one pixel).

@@ -47,7 +47,12 @@
 //! not leave anti-aliased seams.
 //!
 //! `overflow` other than `visible` clips descendants to the padding box
-//! (rounded when the box has a `border-radius`). `visibility: hidden` boxes
+//! (rounded when the box has a `border-radius`). Inside that clip, the
+//! descendants of a scroll container the user can scroll (`overflow: auto`
+//! / `scroll`) paint in a `PushScroller` group carrying the element and its
+//! scroll offset, so the browser's compositor can scroll them without a
+//! new display list (`rustomium_gfx::scroll`); hoisted descendants carry
+//! the group in their clip chain, so every part of the content moves. `visibility: hidden` boxes
 //! and text are skipped (their visible descendants still paint).
 //!
 //! Borders: `solid`, `double`, `groove`, `ridge`, `inset` and `outset` are
@@ -581,17 +586,36 @@ enum Entry<'a> {
 
 /// Clips from ancestors between a stacking context root and a box: the
 /// intersection of their rectangles, and their rounded shapes (overflow
-/// clips of boxes with `border-radius`).
+/// clips of boxes with `border-radius`). Up to the innermost user
+/// scroller, the clips and scroller groups are kept in order (`steps`):
+/// rectangles inside a scroller move with it, so they are not intersected
+/// with those outside.
 #[derive(Clone, Default)]
 struct Clip {
+    steps: Option<std::rc::Rc<Vec<ClipStep>>>,
     rect: Option<Rect>,
     rounded: Option<std::rc::Rc<Vec<Shape>>>,
+}
+
+/// A push of [`Clip::steps`].
+#[derive(Clone)]
+enum ClipStep {
+    Clip(Shape),
+    /// A scroller group: the element's id and painted offset.
+    Scroller(u64, Vec2),
 }
 
 impl Clip {
     /// Pushes the clips; returns how many were pushed.
     fn push(&self, list: &mut DisplayList) -> usize {
         let mut n = 0;
+        for step in self.steps.iter().flat_map(|s| s.iter()) {
+            match step {
+                ClipStep::Clip(shape) => list.push_clip(shape.clone()),
+                ClipStep::Scroller(id, painted) => list.push_scroller(*id, *painted),
+            }
+            n += 1;
+        }
         if let Some(c) = self.rect {
             list.push_clip(Shape::Rect(grect(c)));
             n += 1;
@@ -696,7 +720,35 @@ impl<'o> Painter<'_, 'o> {
     }
 }
 
+/// The scroller group of `b`'s content, if the user can scroll it: the
+/// element's id and its scroll offset.
+fn scroller(b: &BoxFragment) -> Option<(u64, Vec2)> {
+    let node = b.node?;
+    rustomium_layout::is_user_scroller(b).then(|| {
+        (
+            node.to_bits(),
+            Vec2::new(b.scroll_offset.x, b.scroll_offset.y),
+        )
+    })
+}
+
 impl<'o> Painter<'_, 'o> {
+    /// Pushes `b`'s overflow clip (if it clips) and its scroller group (if
+    /// the user can scroll it); returns how many items were pushed.
+    fn push_overflow_clip(&mut self, b: &BoxFragment, abs: Rect) -> usize {
+        if !b.clips_overflow() {
+            return 0;
+        }
+        self.list.push_clip(Self::clip_shape(b, abs));
+        match scroller(b) {
+            Some((id, painted)) => {
+                self.list.push_scroller(id, painted);
+                2
+            }
+            None => 1,
+        }
+    }
+
     fn clip_shape(b: &BoxFragment, abs: Rect) -> Shape {
         let abs = snap(abs);
         let pr = abs.deflate(b.border);
@@ -814,9 +866,11 @@ impl<'o> Painter<'_, 'o> {
         self.collect(sc, origin, Clip::default(), &mut entries, depth);
         let mut layers = Vec::new();
         self.fill_slots(entries, &mut layers, depth);
-        if own_clip {
-            self.list.push_clip(Self::clip_shape(sc, abs));
-        }
+        let own_pushes = if own_clip {
+            self.push_overflow_clip(sc, abs)
+        } else {
+            0
+        };
         let mut negative: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z < 0).collect();
         negative.sort_by_key(|l| l.z);
         for l in negative {
@@ -831,7 +885,7 @@ impl<'o> Painter<'_, 'o> {
         for l in positive {
             self.layer(l, depth);
         }
-        if own_clip {
+        for _ in 0..own_pushes {
             self.list.pop();
         }
     }
@@ -1000,9 +1054,28 @@ impl<'o> Painter<'_, 'o> {
             }));
         }
         let abs = b.rect.translate(origin.x, origin.y);
-        let child_clip = if b.clips_overflow() {
+        let child_clip = if let Some((id, painted)) = scroller(b) {
+            // The clips so far, then the scroller's own, then its group.
+            let pr = snap(abs).deflate(b.border);
+            let mut steps = clip.steps.as_deref().cloned().unwrap_or_default();
+            let rect = clip.rect.map_or(pr, |c| c.intersect(&pr));
+            steps.push(ClipStep::Clip(Shape::Rect(grect(rect))));
+            for s in clip.rounded.iter().flat_map(|r| r.iter()) {
+                steps.push(ClipStep::Clip(s.clone()));
+            }
+            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs) {
+                steps.push(ClipStep::Clip(shape));
+            }
+            steps.push(ClipStep::Scroller(id, painted));
+            Clip {
+                steps: Some(std::rc::Rc::new(steps)),
+                rect: None,
+                rounded: None,
+            }
+        } else if b.clips_overflow() {
             let pr = snap(abs).deflate(b.border);
             let mut c = Clip {
+                steps: clip.steps,
                 rect: Some(clip.rect.map_or(pr, |c| c.intersect(&pr))),
                 rounded: clip.rounded,
             };
@@ -1061,12 +1134,9 @@ impl<'o> Painter<'_, 'o> {
             return;
         }
         self.box_decorations(b, abs);
-        let clip = b.clips_overflow();
-        if clip {
-            self.list.push_clip(Self::clip_shape(b, abs));
-        }
+        let pushes = self.push_overflow_clip(b, abs);
         self.contents(b, abs, depth);
-        if clip {
+        for _ in 0..pushes {
             self.list.pop();
         }
     }
@@ -1107,13 +1177,10 @@ impl<'o> Painter<'_, 'o> {
             if b.kind == BoxFragmentKind::Replaced {
                 self.replaced(b, abs);
             }
-            let clip = b.clips_overflow();
-            if clip {
-                self.list.push_clip(Self::clip_shape(b, abs));
-            }
+            let pushes = self.push_overflow_clip(b, abs);
             self.block_backgrounds(&b.children, abs.origin(), depth + 1);
             self.collapsed_borders(b, abs);
-            if clip {
+            for _ in 0..pushes {
                 self.list.pop();
             }
         }
@@ -1139,12 +1206,9 @@ impl<'o> Painter<'_, 'o> {
                 self.atomic(b, abs, depth + 1);
                 continue;
             }
-            let clip = b.clips_overflow();
-            if clip {
-                self.list.push_clip(Self::clip_shape(b, abs));
-            }
+            let pushes = self.push_overflow_clip(b, abs);
             self.floats(&b.children, abs.origin(), depth + 1);
-            if clip {
+            for _ in 0..pushes {
                 self.list.pop();
             }
         }
@@ -1170,12 +1234,9 @@ impl<'o> Painter<'_, 'o> {
                         self.atomic(b, abs, depth + 1);
                         continue;
                     }
-                    let clip = b.clips_overflow();
-                    if clip {
-                        self.list.push_clip(Self::clip_shape(b, abs));
-                    }
+                    let pushes = self.push_overflow_clip(b, abs);
                     self.inlines(&b.children, abs.origin(), depth + 1);
-                    if clip {
+                    for _ in 0..pushes {
                         self.list.pop();
                     }
                 }

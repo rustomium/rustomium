@@ -390,3 +390,49 @@ fn compositor_keeps_fixed_boxes_in_the_viewport() {
 }
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// Draws `l` with scroller offsets (as the browser's compositor does).
+fn composite_scrolled(l: DisplayList, offsets: Vec<(u64, rustomium_gfx::Vec2)>) -> RgbaImage {
+    let mut ui = DisplayList::new();
+    ui.push_scroller_offsets(std::sync::Arc::new(rustomium_gfx::ScrollerOffsets::new(
+        offsets,
+    )));
+    ui.push_list(std::sync::Arc::new(l));
+    ui.pop();
+    CpuRenderer::deterministic().render(&ui, 400, 300, 1.0, Color::WHITE)
+}
+
+#[test]
+fn user_scrollers_paint_their_content_in_scroller_groups() {
+    // An in-flow red block, a positioned (hoisted) blue box and a lime
+    // block below the scrollport, in an `overflow: auto` box; an
+    // `overflow: hidden` box gets no group.
+    let l = list(
+        r#"<div id=s style="overflow: auto; width: 100px; height: 100px"><div style="background: red; height: 100px"></div><div style="position: relative; background: blue; height: 50px; width: 50px"></div><div style="background: lime; height: 100px"></div></div>
+           <div style="overflow: hidden; width: 20px; height: 20px"><div style="height: 50px"></div></div>"#,
+        "body { margin: 0 }",
+    );
+    let groups: Vec<_> = l
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::PushScroller(g) => Some(*g),
+            _ => None,
+        })
+        .collect();
+    assert!(!groups.is_empty());
+    let id = groups[0].id;
+    // One scroller: its in-flow and hoisted parts carry the same id.
+    assert!(groups.len() >= 2, "{groups:?}");
+    assert!(groups.iter().all(|g| g.id == id && g.painted.y == 0.0));
+    // As painted: red, the positioned box below the port.
+    let img = composite_scrolled(l.clone(), Vec::new());
+    assert_eq!(img.pixel(10, 50), [255, 0, 0, 255]);
+    // The compositor scrolls by 100: the blue box and the lime block
+    // move into the port together, still clipped to it.
+    let img = composite_scrolled(l, vec![(id, rustomium_gfx::Vec2::new(0.0, 100.0))]);
+    assert_eq!(img.pixel(10, 20), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(80, 20), [255, 255, 255, 255]);
+    assert_eq!(img.pixel(10, 70), [0, 255, 0, 255]);
+    assert_eq!(img.pixel(10, 105), [255, 255, 255, 255]);
+}
