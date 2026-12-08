@@ -32,8 +32,8 @@
 //! cached on their first compilation that were not reused yet may take at
 //! most [`UNUSED_MAX_BYTES`] of it. When an entry does not fit, entries are
 //! evicted least recently used first, those never reused before the
-//! others. The embedder's full memory trim empties the cache; its periodic
-//! trim drops the entries cached on their first compilation that were not
+//! others. The embedder's full memory trim empties the cache (the browser's
+//! only for a hidden page); its periodic trim drops the entries cached on their first compilation that were not
 //! reused for a whole trim interval ([`CodeCache::trim_unused`]).
 //!
 //! `OXJS_CODE_CACHE=0` turns the cache off; `OXJS_CODE_CACHE_STATS=<file>`
@@ -52,11 +52,17 @@ use oxide_js_parser::ast::ExprKind;
 use crate::value::JsStr;
 
 /// Total source length (bytes for scripts, UTF-16 units × 2 for `eval`)
-/// the cache may hold.
-const MAX_BYTES: usize = 16 << 20;
+/// the cache may hold: [`UNUSED_MAX_BYTES`] for entries not reused yet
+/// and 16 MiB more, so reused entries keep at least what they had when
+/// the whole cache was 16 MiB.
+const MAX_BYTES: usize = 48 << 20;
 /// Of [`MAX_BYTES`], what entries cached on their first compilation and
-/// not reused since may hold.
-const UNUSED_MAX_BYTES: usize = 4 << 20;
+/// not reused since may hold. Large enough for a page that cycles through
+/// a set of applications in frames (Speedometer: ~20 subtests, ~7 MiB of
+/// scripts and modules cached per round) to find each one's code when it
+/// comes round again, instead of evicting it first (see
+/// docs/design-jsir.md §14.27, §14.33).
+const UNUSED_MAX_BYTES: usize = 32 << 20;
 /// Sources longer than this are not cached.
 const MAX_ENTRY_BYTES: usize = 4 << 20;
 /// Scripts and modules at least this long are cached on their first
@@ -188,7 +194,8 @@ impl Kind {
 /// `OXJS_CODE_CACHE_STATS=<file>`: one tab-separated line per decision,
 /// `oxjs-code-cache`, Unix time in ms, event (`first`: cached on its first
 /// compilation, `second`: on its second, `seen`: first compilation, not
-/// cached, `template`: not cacheable, `large`: too long, `hit`, `evict`),
+/// cached, `template`: not cacheable, `large`: too long, `hit`, `evict`,
+/// `trim`: the periodic trim, `trim-all`: the full trim),
 /// kind, source bytes, then the cache's entries, source bytes and
 /// (after insertions) the estimated bytes of the code it holds.
 pub(crate) mod stats {
@@ -277,6 +284,9 @@ impl CodeCache {
 
     /// Empties the cache (its code is compiled again when needed).
     pub(crate) fn trim(&mut self) {
+        if stats::on() && self.len() > 0 {
+            stats::line("trim-all", "-", self.bytes, &self.len().to_string());
+        }
         self.clear();
         self.seen = Default::default();
     }
@@ -348,8 +358,9 @@ impl CodeCache {
         if over == 0 && unused_over == 0 {
             return;
         }
-        // Candidates in eviction order; free an eighth of the budget more
-        // than needed so that a full cache does not sort on every insertion.
+        // Candidates in eviction order; free an eighth of the budget
+        // exceeded more than needed so that a full cache does not sort on
+        // every insertion.
         let mut all: Vec<((bool, u64), usize, u64, bool)> = Vec::new();
         fn collect<K, T>(
             m: &FastHashMap<K, Entry<T>>,
@@ -365,13 +376,13 @@ impl CodeCache {
         collect(&self.evals, &mut all);
         collect(&self.functions, &mut all);
         all.sort_unstable_by_key(|c| c.0);
-        let slack = MAX_BYTES / 8;
+        let (slack, unused_slack) = (MAX_BYTES / 8, UNUSED_MAX_BYTES / 8);
         let mut freed = 0;
         let mut unused_freed = 0;
         let mut victims = oxide_js_bytecode::hash::FastHashSet::default();
         for (_, cost, id, unused) in all {
             let need_total = over > 0 && freed < over + slack;
-            let need_unused = unused_over > 0 && unused_freed < unused_over + slack;
+            let need_unused = unused_over > 0 && unused_freed < unused_over + unused_slack;
             if !need_total && !need_unused {
                 break;
             }
@@ -695,33 +706,37 @@ mod tests {
     fn eviction_is_least_recently_used_never_reused_first() {
         let mut c = CodeCache::default();
         let k = code();
-        let n = UNUSED_MAX_BYTES / 2;
+        let n = MAX_ENTRY_BYTES;
+        let fit = UNUSED_MAX_BYTES / n;
         // The first two entries are reused (the first one last), the
         // others are not.
-        let s: Vec<Rc<str>> = (0..5).map(|i| src(i, n)).collect();
+        let s: Vec<Rc<str>> = (0..fit + 3).map(|i| src(i, n)).collect();
         c.insert_script(s[0].clone(), &k);
         c.insert_script(s[1].clone(), &k);
         assert!(c.script(&s[1]).is_some());
         assert!(c.script(&s[0]).is_some());
-        // The unused share holds two never-reused entries: a third
+        // The unused share is full of never-reused entries: one more
         // evicts the oldest of them, not the reused ones.
-        c.insert_script(s[2].clone(), &k);
-        c.insert_script(s[3].clone(), &k);
+        for x in &s[2..2 + fit] {
+            c.insert_script(x.clone(), &k);
+        }
         assert_eq!(c.evicted(), 0);
-        c.insert_script(s[4].clone(), &k);
+        let newest = &s[2 + fit];
+        c.insert_script(newest.clone(), &k);
         assert!(c.evicted() >= 1);
-        assert!(c.scripts.contains_key(&s[4]));
+        assert!(c.scripts.contains_key(newest));
         assert!(c.scripts.contains_key(&s[0]) && c.scripts.contains_key(&s[1]));
         assert!(!c.scripts.contains_key(&s[2]));
         assert!(c.bytes <= MAX_BYTES && c.unused_bytes.get() <= UNUSED_MAX_BYTES);
         // Reused entries are evicted least recently used first once the
         // never-reused ones are gone.
-        assert!(c.script(&s[4]).is_some());
-        if c.scripts.contains_key(&s[3]) {
-            assert!(c.script(&s[3]).is_some());
+        for x in &s[2..] {
+            if c.scripts.contains_key(x) {
+                assert!(c.script(x).is_some());
+            }
         }
         // Reused entries up to the total budget.
-        let t: Vec<Rc<str>> = (10..10 + MAX_BYTES / n - 2).map(|i| src(i, n)).collect();
+        let t: Vec<Rc<str>> = (100..100 + MAX_BYTES / n - 2).map(|i| src(i, n)).collect();
         for x in &t {
             c.insert_script(x.clone(), &k);
             assert!(c.script(x).is_some());
@@ -731,5 +746,33 @@ mod tests {
         assert!(c.scripts.contains_key(t.last().unwrap()));
         let total: usize = c.scripts.values().map(|e| e.cost).sum();
         assert_eq!(total, c.bytes);
+    }
+
+    #[test]
+    fn frames_cycled_through_find_their_code_the_next_round() {
+        // Speedometer-like: 20 applications loaded in turn, each with
+        // scripts and modules cached on their first compilation, then the
+        // same 20 again: every source of the second round hits.
+        let mut c = CodeCache::default();
+        let k = code();
+        let apps: Vec<Vec<Rc<str>>> = (0..20)
+            .map(|a| (0..6).map(|i| src(a * 100 + i, 200 << 10)).collect())
+            .collect();
+        for app in &apps {
+            for x in app {
+                if c.script(x).is_none() {
+                    c.insert_script(x.clone(), &k);
+                }
+            }
+        }
+        assert_eq!(c.hits(), 0);
+        for app in &apps {
+            for x in app {
+                assert!(c.script(x).is_some());
+            }
+        }
+        assert_eq!(c.hits(), 120);
+        assert_eq!(c.evicted(), 0);
+        assert_eq!(c.unused_bytes.get(), 0);
     }
 }
