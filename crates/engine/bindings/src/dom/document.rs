@@ -365,7 +365,66 @@ fn document_named_item(vm: &mut Vm, doc: NodeId, name: &str) -> Option<Value> {
     }
 }
 
+/// The name of `doc`'s encoding (`document.characterSet`).
+pub fn document_encoding(vm: &Vm, doc: NodeId) -> &'static str {
+    with_dom(vm, |d| d.document_data(doc).and_then(|x| x.encoding)).unwrap_or("UTF-8")
+}
+
+/// The body element of `doc` if it is a `body` (not a `frameset`), whose
+/// legacy colour attributes `document.fgColor` & co. reflect.
+fn body_for_colors(vm: &Vm, doc: NodeId) -> Option<NodeId> {
+    with_dom(vm, |d| {
+        html_child(d, doc, &["body", "frameset"]).filter(|&b| d.is_html_element(b, "body"))
+    })
+}
+
+/// `document.fgColor` & co. (<https://html.spec.whatwg.org/multipage/obsolete.html#dom-document-fgcolor>):
+/// the body element's content attribute `attr`, or "".
+fn body_color(vm: &mut Vm, doc: NodeId, attr: &str) -> String {
+    body_for_colors(vm, doc)
+        .and_then(|b| crate::dom::attrs::get_attribute(vm, b, attr))
+        .unwrap_or_default()
+}
+
+/// Setter of `document.fgColor` & co.: sets the body element's attribute
+/// (nothing without a `body` element).
+fn set_body_color(vm: &mut Vm, doc: NodeId, attr: &str, value: &str) {
+    if let Some(b) = body_for_colors(vm, doc) {
+        crate::dom::attrs::set_attribute_value(vm, b, attr, value);
+    }
+}
+
 impl DocumentMethods for Imp {
+    /// `Document.parseHTMLUnsafe(html)`: a new HTML document parsed from
+    /// `html` (scripting disabled, URL `about:blank`).
+    fn parse_html_unsafe(
+        vm: &mut Vm,
+        html: String,
+        _options: crate::generated::dicts::ParseHTMLUnsafeOptions,
+    ) -> JsResult<NodeId> {
+        Ok(with_dom_mut(vm, |d| {
+            let doc = rustomium_dom::parse_document(
+                d,
+                &html,
+                rustomium_dom::ParseOptions {
+                    scripting: false,
+                    iframe_srcdoc: false,
+                },
+            );
+            if let Some(x) = d.document_data_mut(doc) {
+                x.content_type = Some("text/html".into());
+            }
+            doc
+        }))
+    }
+    fn move_before(vm: &mut Vm, this: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
+        crate::dom::mutation::move_before(vm, node, this, child)
+    }
+    /// `createNSResolver(nodeResolver)` (legacy): returns its argument.
+    fn create_ns_resolver(_vm: &mut Vm, _this: NodeId, node_resolver: NodeId) -> JsResult<NodeId> {
+        Ok(node_resolver)
+    }
+
     fn supported_names(vm: &mut Vm, this: NodeId) -> JsResult<Vec<String>> {
         Ok(with_dom(vm, |d| {
             let mut out: Vec<String> = Vec::new();
@@ -425,14 +484,14 @@ impl DocumentMethods for Imp {
         }
         .to_owned())
     }
-    fn character_set(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
-        Ok("UTF-8".into())
+    fn character_set(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(document_encoding(vm, this).into())
     }
-    fn charset(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
-        Ok("UTF-8".into())
+    fn charset(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(document_encoding(vm, this).into())
     }
-    fn input_encoding(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
-        Ok("UTF-8".into())
+    fn input_encoding(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(document_encoding(vm, this).into())
     }
     fn content_type(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(with_dom(vm, |d| {
@@ -517,6 +576,44 @@ impl DocumentMethods for Imp {
             }
         };
         nodes::string_replace_all(vm, target, &value);
+        Ok(())
+    }
+    fn custom_element_registry(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
+        Ok(crate::dom::custom_elements::document_registry(vm, this))
+    }
+    fn fg_color(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(body_color(vm, this, "text"))
+    }
+    fn set_fg_color(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_body_color(vm, this, "text", &value);
+        Ok(())
+    }
+    fn link_color(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(body_color(vm, this, "link"))
+    }
+    fn set_link_color(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_body_color(vm, this, "link", &value);
+        Ok(())
+    }
+    fn vlink_color(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(body_color(vm, this, "vlink"))
+    }
+    fn set_vlink_color(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_body_color(vm, this, "vlink", &value);
+        Ok(())
+    }
+    fn alink_color(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(body_color(vm, this, "alink"))
+    }
+    fn set_alink_color(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_body_color(vm, this, "alink", &value);
+        Ok(())
+    }
+    fn bg_color(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(body_color(vm, this, "bgcolor"))
+    }
+    fn set_bg_color(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_body_color(vm, this, "bgcolor", &value);
         Ok(())
     }
     fn dir(vm: &mut Vm, this: NodeId) -> JsResult<String> {

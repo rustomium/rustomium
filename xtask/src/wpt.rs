@@ -425,6 +425,39 @@ impl Host for WptHost {
         }
     }
 
+    fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        // `dom/nodes/encoding.py?label=…` (Python, emulated): a document
+        // declaring the label in `<meta charset>`, decoded as a renderer
+        // would (the encoding becomes `document.characterSet`).
+        let (path, query) = url
+            .split('#')
+            .next()
+            .unwrap_or(url)
+            .split_once('?')
+            .unwrap_or((url, ""));
+        if path.ends_with("/dom/nodes/encoding.py") {
+            let label = query
+                .split('&')
+                .find_map(|p| p.strip_prefix("label="))
+                .map(crate::wpt_serve::percent_decode)
+                .unwrap_or_default();
+            let escaped = label
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&#x27;");
+            let bytes = format!("<!doctype html><meta charset=\"{escaped}\">").into_bytes();
+            let sniffed = rustomium_renderer::encoding::sniff_html(&bytes, None);
+            let (text, _, _) = sniffed.encoding.decode(&bytes);
+            return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                encoding: (sniffed.encoding != encoding_rs::UTF_8).then(|| sniffed.encoding.name()),
+                ..rustomium_script::FrameDocument::new(url, text.into_owned())
+            }));
+        }
+        self.fetch(url, id)
+    }
+
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
         match self.fetch(url, FetchId(0)) {
             FetchResponse::Ready(s) => Some(s),

@@ -105,6 +105,80 @@ pub fn pre_insert(
     Ok(node)
 }
 
+/// `moveBefore(node, child)` on `parent`
+/// (<https://dom.spec.whatwg.org/#dom-parentnode-movebefore>): the "move"
+/// validity checks, then an insert. The move is not state-preserving yet
+/// (the node is removed and inserted, as with `insertBefore()`), which is
+/// what pages fall back to without `moveBefore()`.
+pub fn move_before(
+    vm: &mut Vm,
+    node: NodeId,
+    parent: NodeId,
+    child: Option<NodeId>,
+) -> JsResult<()> {
+    let check = with_dom(vm, |d| {
+        let hierarchy = Err("HierarchyRequestError");
+        if d.shadow_including_root(parent) != d.shadow_including_root(node)
+            || d.is_host_including_inclusive_ancestor(node, parent)
+        {
+            return hierarchy;
+        }
+        if let Some(c) = child
+            && d.parent(c) != Some(parent)
+        {
+            return Err("NotFoundError");
+        }
+        let node_type = d.node_type(node);
+        if !matches!(
+            node_type,
+            NodeType::Element
+                | NodeType::Text
+                | NodeType::Comment
+                | NodeType::ProcessingInstruction
+        ) {
+            return hierarchy;
+        }
+        let parent_is_document = d.node_type(parent) == NodeType::Document;
+        if node_type == NodeType::Text && parent_is_document {
+            return hierarchy;
+        }
+        if parent_is_document && node_type == NodeType::Element {
+            let doctype = |n: NodeId| d.node_type(n) == NodeType::DocumentType;
+            let has_element = d
+                .children(parent)
+                .any(|c| d.node_type(c) == NodeType::Element);
+            let doctype_after = child.is_some_and(|c| {
+                let mut cur = d.next_sibling(c);
+                while let Some(n) = cur {
+                    if doctype(n) {
+                        return true;
+                    }
+                    cur = d.next_sibling(n);
+                }
+                false
+            });
+            if has_element || child.is_some_and(doctype) || doctype_after {
+                return hierarchy;
+            }
+        }
+        Ok(())
+    });
+    if let Err(name) = check {
+        let message = if name == "NotFoundError" {
+            "The node before which the new node is to be inserted is not a child of this node."
+        } else {
+            "The new child element cannot be moved here."
+        };
+        return Err(rt::dom_exception(vm, name, message));
+    }
+    let mut reference = child;
+    if reference == Some(node) {
+        reference = with_dom(vm, |d| d.next_sibling(node));
+    }
+    insert(vm, node, parent, reference);
+    Ok(())
+}
+
 /// Appends `node` to `parent` (with validity checks).
 pub fn append(vm: &mut Vm, node: NodeId, parent: NodeId) -> JsResult<NodeId> {
     pre_insert(vm, node, parent, None)

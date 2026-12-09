@@ -422,7 +422,7 @@ impl Loader {
                 let xml = essence == "text/xml"
                     || essence == "application/xml"
                     || essence.ends_with("+xml");
-                let (source, decode_error) = if xml {
+                let (source, decode_error, used) = if xml {
                     encoding::decode_xml(&response.body, charset.as_deref())
                 } else {
                     let sniffed = encoding::sniff_html(
@@ -430,13 +430,14 @@ impl Loader {
                         charset.as_deref(),
                     );
                     let (text, _, _) = sniffed.encoding.decode(&response.body);
-                    (text.into_owned(), None)
+                    (text.into_owned(), None, sniffed.encoding)
                 };
                 Some(FrameResult::Document(rustomium_script::FrameDocument {
                     url: response.url,
                     source,
                     content_type: (!essence.is_empty()).then_some(essence),
                     decode_error,
+                    encoding: (used != encoding_rs::UTF_8).then(|| used.name()),
                 }))
             };
             let result = tokio::select! {

@@ -467,6 +467,12 @@ pub struct DocumentData {
     pub scripting_enabled: bool,
     /// `document.designMode` is "on" (the whole document is editable).
     pub design_mode: bool,
+    /// The document's encoding: the WHATWG canonical name of the encoding
+    /// its bytes were decoded with (`document.characterSet`); `None` =
+    /// UTF-8 (documents created by scripts, `about:blank`, `srcdoc`).
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-document-encoding>
+    pub encoding: Option<&'static str>,
     /// The appropriate template contents owner document, once created.
     pub(crate) template_owner: Option<NodeId>,
     /// This document is itself a template contents owner document.

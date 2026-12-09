@@ -377,7 +377,11 @@ impl StreamDecoder {
 /// encoding of the byte order mark, else the `charset` parameter, else the
 /// XML declaration's, else UTF-8. In UTF-8 a byte sequence that cannot be
 /// decoded is a fatal error: what precedes it is returned with the error.
-pub fn decode_xml(bytes: &[u8], charset: Option<&str>) -> (String, Option<String>) {
+/// Also returns the encoding used.
+pub fn decode_xml(
+    bytes: &[u8],
+    charset: Option<&str>,
+) -> (String, Option<String>, &'static Encoding) {
     let declared = || {
         // `<?xml version="1.0" encoding="..."?>` (ASCII-compatible).
         let head = &bytes[..bytes.len().min(1024)];
@@ -401,18 +405,19 @@ pub fn decode_xml(bytes: &[u8], charset: Option<&str>) -> (String, Option<String
     if encoding == encoding_rs::UTF_8 {
         let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         return match std::str::from_utf8(body) {
-            Ok(s) => (s.to_owned(), None),
+            Ok(s) => (s.to_owned(), None, encoding),
             Err(e) => {
                 let valid = e.valid_up_to();
                 (
                     String::from_utf8_lossy(&body[..valid]).into_owned(),
                     Some(format!("invalid UTF-8 at byte {valid}")),
+                    encoding,
                 )
             }
         };
     }
     let (text, _, _) = encoding.decode(bytes);
-    (text.into_owned(), None)
+    (text.into_owned(), None, encoding)
 }
 
 pub fn decode_stylesheet(

@@ -104,10 +104,43 @@ fn generates_code_for_a_small_set() {
         imp: "crate::Imp".into(),
         rt: "crate::rt".into(),
         event_root: None,
+        implemented: None,
     };
     let code = crate::generate(&[("t", src)], &cfg).unwrap();
     assert!(code.contains("pub trait NodeMethods"));
     assert!(code.contains("fn node_name(vm: &mut Vm, this: NodeId) -> JsResult<String>"));
     assert!(code.contains("pub static EVENT_TARGET_SPEC"));
     assert!(code.contains("&EVENT_TARGET_SPEC, &NODE_SPEC"));
+}
+
+#[test]
+fn unimplemented_members_are_left_off_when_asked() {
+    let src = r#"
+        [Exposed=Window] interface EventTarget { undefined a(); undefined b(); };
+        [Exposed=Window] interface Node : EventTarget { readonly attribute DOMString nodeName; };
+    "#;
+    let mut cfg = crate::Config {
+        global: "Window".into(),
+        node_root: "Node".into(),
+        expose: vec!["Node".into()],
+        imp: "crate::Imp".into(),
+        rt: "crate::rt".into(),
+        event_root: None,
+        implemented: None,
+    };
+    let all = crate::generate(&[("t", src)], &cfg).unwrap();
+    assert!(!all.contains("// omitted:"));
+    let mut implemented = std::collections::BTreeMap::new();
+    implemented.insert(
+        "EventTarget".to_owned(),
+        std::collections::BTreeSet::from(["a".to_owned()]),
+    );
+    cfg.implemented = Some(implemented);
+    let code = crate::generate(&[("t", src)], &cfg).unwrap();
+    assert!(code.contains("OpSpec { name: \"a\""));
+    assert!(!code.contains("OpSpec { name: \"b\""));
+    assert!(code.contains("// omitted: EventTarget.b"));
+    // Node attributes without an implementation answer with a default
+    // value instead (they are kept).
+    assert!(!code.contains("// omitted: Node.nodeName"));
 }

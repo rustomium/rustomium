@@ -480,6 +480,7 @@ impl Dom {
                     data.url = d.url.clone();
                     data.fallback_base_url = d.fallback_base_url.clone();
                     data.xml_document_interface = d.xml_document_interface;
+                    data.encoding = d.encoding;
                 }
                 doc
             }

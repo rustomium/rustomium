@@ -1013,6 +1013,8 @@ impl Document {
         let mut d = StreamDecoder::new(sniffed.encoding);
         let text = d.decode(&std::mem::take(sniff), last);
         *decoder = Some(d);
+        let name = sniffed.encoding.name();
+        self.with_page(|p| p.set_encoding(name));
         self.feed_text(&text);
     }
 
@@ -1136,6 +1138,7 @@ impl Document {
                 source,
                 content_type: Some("text/html".to_owned()),
                 decode_error: None,
+                encoding: None,
             }),
         );
     }

@@ -54,6 +54,13 @@ pub struct Config {
     /// readonly attributes back from it (`rt::events::construct` /
     /// `rt::events::stored`), which covers most event subclasses.
     pub event_root: Option<String>,
+    /// The trait methods the embedding crate implements, per interface
+    /// (`Iface` → method identifiers such as `get_modifier_state`). When
+    /// given, operations and attributes whose generated default would throw
+    /// `NotSupportedError` and that have no implementation are left off the
+    /// prototype (absent members keep feature detection honest); the
+    /// output then ends with `// omitted: Iface.member` lines.
+    pub implemented: Option<BTreeMap<String, BTreeSet<String>>>,
 }
 
 /// Whether a generated Rust type has a meaningful `Default` (empty string,
@@ -188,6 +195,7 @@ struct Gen<'m> {
     enums: BTreeSet<String>,
     out: String,
     warnings: Vec<String>,
+    omitted: Vec<String>,
 }
 
 /// One overload of an operation or constructor.
@@ -198,6 +206,15 @@ struct Overload<'a> {
 }
 
 impl<'m> Gen<'m> {
+    /// Whether unimplemented members are left off (`Config::implemented`
+    /// given) and `method` of `iface` has no implementation.
+    fn unimplemented(&self, iface: &str, method: &str) -> bool {
+        self.cfg
+            .implemented
+            .as_ref()
+            .is_some_and(|m| !m.get(iface).is_some_and(|s| s.contains(method)))
+    }
+
     // ------------------------------------------------------------ types
 
     fn resolve(&self, t: &Type) -> Type {
@@ -944,6 +961,7 @@ impl<'m> Gen<'m> {
             let unforgeable = a.ext_attrs.has("LegacyUnforgeable");
             let class = format!("{up}_CLASS");
             let lenient_this = a.ext_attrs.has("LegacyLenientThis");
+            let mut omit_attr = false;
             let (get_fn, set_fn);
             if self.is_event_handler(&a.ty) {
                 let event = a.name.strip_prefix("on").unwrap_or(&a.name).to_owned();
@@ -1038,6 +1056,10 @@ impl<'m> Gen<'m> {
                         "{{ let _ = value; {rt}::unimplemented(vm, \"{}.{} setter\"); Ok(()) }}",
                         iface.name, a.name
                     ));
+                }
+                if get_default.is_none() && self.unimplemented(&iface.name, &aname) {
+                    self.omitted.push(format!("{}.{}", iface.name, a.name));
+                    omit_attr = true;
                 }
                 let _ = writeln!(
                     tr,
@@ -1136,7 +1158,9 @@ impl<'m> Gen<'m> {
                 "{rt}::AttrSpec {{ name: {}, get: {get_fn}, set: {set_fn}, unforgeable: {unforgeable} }}",
                 rust_str(&a.name)
             );
-            if a.is_static {
+            if omit_attr {
+                // Left off: see `Config::implemented`.
+            } else if a.is_static {
                 static_attr_specs.push(spec);
             } else {
                 attr_specs.push(spec);
@@ -1250,7 +1274,12 @@ impl<'m> Gen<'m> {
                 "{rt}::OpSpec {{ name: {}, f: {fname}, length: {length}, unforgeable: {unforgeable} }}",
                 rust_str(&key.0)
             );
-            if key.1 {
+            if overloads
+                .iter()
+                .all(|o| self.unimplemented(&iface.name, &o.method))
+            {
+                self.omitted.push(format!("{}.{}", iface.name, key.0));
+            } else if key.1 {
                 static_op_specs.push(spec);
             } else {
                 op_specs.push(spec);
@@ -2086,6 +2115,7 @@ pub fn generate(model: &Model, cfg: &Config) -> Result<String, String> {
         enums: BTreeSet::new(),
         out: String::new(),
         warnings: Vec::new(),
+        omitted: Vec::new(),
     };
     g.select()?;
     let rt = cfg.rt.clone();
@@ -2111,6 +2141,9 @@ pub fn generate(model: &Model, cfg: &Config) -> Result<String, String> {
     );
     for w in &g.warnings {
         let _ = writeln!(g.out, "// warning: {w}");
+    }
+    for o in &g.omitted {
+        let _ = writeln!(g.out, "// omitted: {o}");
     }
     Ok(g.out)
 }

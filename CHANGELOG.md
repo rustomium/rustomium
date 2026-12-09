@@ -5,6 +5,35 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- Keyboard and mouse events answer `getModifierState()` (Control, Shift,
+  Alt, Meta, AltGraph, CapsLock and the other UI Events modifier keys), and
+  the legacy `initKeyboardEvent()` and `initCompositionEvent()` work.
+- `moveBefore()` on elements, documents and fragments (with the move's
+  validity checks; the node is still removed and re-inserted),
+  `Document.parseHTMLUnsafe()`, `document.createNSResolver()`,
+  `navigator.registerProtocolHandler()` / `unregisterProtocolHandler()`
+  (arguments are checked as in other browsers; no handler is installed),
+  `BeforeUnloadEvent.returnValue`, and the validity methods of `<object>`.
+- `document.fgColor`, `bgColor`, `linkColor`, `vlinkColor` and `alinkColor`
+  read and set the `<body>` element's colour attributes, and
+  `document.customElementRegistry` / `element.customElementRegistry`
+  return the window's `customElements` registry instead of logging
+  "not implemented" warnings.
+
+### Fixed
+
+- DOM methods the browser does not implement are no longer offered to
+  pages: they used to exist and throw "NotSupportedError" when called, so
+  feature checks such as `if (element.setHTML)` took the wrong path and
+  the page's script stopped (for example React apps calling
+  `event.getModifierState()`).
+- `document.characterSet` (and `charset`, `inputEncoding`) reports the
+  encoding the page was actually decoded with (from the byte order mark,
+  the HTTP `charset`, or `<meta charset>`), in frames too, instead of always
+  "UTF-8".
+
 ## [0.1.0-alpha.11] - 2026-12-09
 
 ### Added

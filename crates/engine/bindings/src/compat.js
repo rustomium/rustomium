@@ -1580,6 +1580,42 @@
     delete NP.oscpu;
     getter(NP, 'webdriver', function () { return false; });
     getter(NP, 'deviceMemory', function () { return 8; });
+    // https://html.spec.whatwg.org/multipage/system-state.html#custom-handlers
+    // The arguments are validated as in the specification; the browser has
+    // no handler registry, so a valid registration is a no-op (as when the
+    // user declines it). [SecureContext]: removed from insecure contexts
+    // once the document URL is known (`apply_secure_context`).
+    {
+      const SAFELISTED = new Set(['bitcoin', 'cabal', 'dat', 'did', 'doi', 'dweb', 'ethereum', 'ftp', 'geo', 'im',
+        'ipfs', 'ipns', 'irc', 'ircs', 'magnet', 'mailto', 'matrix', 'mms', 'news', 'nntp', 'openpgp4fpr', 'sftp',
+        'sip', 'sms', 'smsto', 'ssb', 'ssh', 'tel', 'urn', 'webcal', 'wtai', 'xmpp']);
+      const normalizeHandler = (op, args) => {
+        if (args.length < 2) throw new TypeError(`Failed to execute '${op}' on 'Navigator': 2 arguments required, but only ${args.length} present.`);
+        const scheme = String(args[0]).replace(/[A-Z]+/g, (c) => c.toLowerCase());
+        const url = String(args[1]);
+        if (!SAFELISTED.has(scheme) && !/^web\+[a-z]+$/.test(scheme)) {
+          throw new DOMException(`Failed to execute '${op}' on 'Navigator': The scheme '${scheme}' doesn't belong to the scheme allowlist. Please prefix non-allowlisted schemes with the string 'web+'.`, 'SecurityError');
+        }
+        if (!url.includes('%s')) {
+          throw new DOMException(`Failed to execute '${op}' on 'Navigator': The url provided ('${url}') does not contain '%s'.`, 'SyntaxError');
+        }
+        let record;
+        try {
+          record = new URL(url, document.baseURI);
+        } catch (e) {
+          throw new DOMException(`Failed to execute '${op}' on 'Navigator': The custom handler URL '${url}' is invalid.`, 'SyntaxError');
+        }
+        if ((record.protocol !== 'https:' && record.protocol !== 'http:') || record.origin !== G.origin) {
+          throw new DOMException(`Failed to execute '${op}' on 'Navigator': Can only register custom handler in the document's origin.`, 'SecurityError');
+        }
+      };
+      method(NP, 'registerProtocolHandler', function registerProtocolHandler(scheme, url) {
+        normalizeHandler('registerProtocolHandler', arguments);
+      });
+      method(NP, 'unregisterProtocolHandler', function unregisterProtocolHandler(scheme, url) {
+        normalizeHandler('unregisterProtocolHandler', arguments);
+      });
+    }
     // https://w3c.github.io/beacon/
     method(NP, 'sendBeacon', function sendBeacon(url, data) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");

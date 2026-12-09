@@ -10,6 +10,7 @@
 //! It also compiles the JavaScript preludes into code images
 //! (`$OUT_DIR/*.oximg`, listed in `$OUT_DIR/images.rs`; see `src/images.rs`).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Interfaces exposed to scripts (their ancestors are added automatically).
@@ -160,14 +161,34 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Names `X` of every `impl XMethods for Imp` in the crate sources.
-fn implemented_traits(src: &Path) -> Vec<String> {
+/// Every `impl XMethods for Imp` in the crate sources: `X` → the methods
+/// it defines (the `fn`s one level inside a block that starts at column 0
+/// and ends with a `}` line at column 0, as rustfmt lays them out).
+fn implemented_traits(src: &Path) -> BTreeMap<String, BTreeSet<String>> {
     let mut files = Vec::new();
     rust_files(src, &mut files);
-    let mut out = Vec::new();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let mut current: Option<String> = None;
         for line in text.lines() {
+            if let Some(name) = &current {
+                if line == "}" {
+                    current = None;
+                } else if let Some(rest) = line.strip_prefix("    fn ") {
+                    let end = rest.find(['(', '<']).unwrap_or(rest.len());
+                    let m = rest[..end].trim().to_owned();
+                    out.get_mut(name).expect("inserted").insert(m);
+                } else if let Some(rest) = line.strip_prefix("        ")
+                    && let Some((m, _)) = rest.split_once(" => ")
+                    && m.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                {
+                    // A macro arm that defines a method (`console_level!`:
+                    // `name => "level", "kind";`).
+                    out.get_mut(name).expect("inserted").insert(m.to_owned());
+                }
+                continue;
+            }
             let l = line.trim();
             if let Some(rest) = l.strip_prefix("impl ")
                 && let Some((name, tail)) = rest.split_once("Methods for Imp")
@@ -175,7 +196,10 @@ fn implemented_traits(src: &Path) -> Vec<String> {
             {
                 let name = name.rsplit("::").next().unwrap_or(name);
                 if name.chars().all(|c| c.is_ascii_alphanumeric()) {
-                    out.push(name.to_owned());
+                    out.entry(name.to_owned()).or_default();
+                    if line.starts_with("impl ") && !l.ends_with("{}") {
+                        current = Some(name.to_owned());
+                    }
                 }
             }
         }
@@ -284,6 +308,7 @@ fn main() {
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         texts.push((f, text));
     }
+    let implemented = implemented_traits(&manifest.join("src"));
     let sources: Vec<(&str, &str)> = texts.iter().map(|(n, t)| (*n, t.as_str())).collect();
     let config = rustomium_webidl_codegen::Config {
         global: "Window".into(),
@@ -292,18 +317,20 @@ fn main() {
         imp: "crate::Imp".into(),
         rt: "crate::rt".into(),
         event_root: Some("Event".into()),
+        // Operations and attributes without an implementation are left off
+        // the prototypes (`// omitted:` lines at the end of the output).
+        implemented: Some(implemented.clone()),
     };
     let code = rustomium_webidl_codegen::generate(&sources, &config)
         .unwrap_or_else(|e| panic!("WebIDL code generation failed: {e}"));
     let mut code = count_calls(&code);
-    let implemented = implemented_traits(&manifest.join("src"));
     let generated: Vec<String> = code
         .lines()
         .filter_map(|l| l.strip_prefix("pub trait "))
         .filter_map(|l| l.split_once("Methods {").map(|(n, _)| n.to_owned()))
         .collect();
     for t in generated {
-        if !implemented.contains(&t) {
+        if !implemented.contains_key(&t) {
             code.push_str(&format!("impl {t}Methods for crate::Imp {{}}\n"));
         }
     }

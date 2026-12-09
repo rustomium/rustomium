@@ -229,7 +229,16 @@ fn new_registry_object(vm: &mut Vm, proto: ObjRef) -> ObjRef {
     vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)))
 }
 
-/// `window.customElements` of the window whose global is `global`.
+/// The custom element registry of `doc` (`customElementRegistry`): the
+/// registry of its window, `None` for documents without one (DOMParser,
+/// `createHTMLDocument()`). Scoped registries are not supported.
+pub fn document_registry(vm: &mut Vm, doc: NodeId) -> Option<ObjRef> {
+    let env = env(vm);
+    let w = crate::frames::window_for_document(&env, doc)?;
+    Some(registry_for_global(vm, w.global))
+}
+
+/// The `CustomElementRegistry` of the window whose global is `global`.
 pub fn registry_for_global(vm: &mut Vm, global: ObjRef) -> ObjRef {
     let env = env(vm);
     // The window holds its registry, so a discarded window (no longer in

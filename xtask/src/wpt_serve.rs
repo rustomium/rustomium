@@ -108,7 +108,7 @@ fn mime_for(ext: &str) -> &'static str {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let raw = s.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;

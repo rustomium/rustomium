@@ -95,6 +95,9 @@ pub struct FrameDocument {
     /// An XML document's bytes could not be decoded: `source` holds what
     /// precedes the error, which is a fatal (well-formedness) error.
     pub decode_error: Option<String>,
+    /// The canonical name of the encoding `source` was decoded from
+    /// (`document.characterSet`); `None` = UTF-8.
+    pub encoding: Option<&'static str>,
 }
 
 impl FrameDocument {
@@ -142,6 +145,9 @@ pub fn jit_enabled() -> bool {
 pub enum FetchResponse {
     /// The body is available now.
     Ready(String),
+    /// A frame document available now, with its content type and encoding
+    /// (only from [`Host::fetch_frame`]; elsewhere its source is used).
+    Document(Box<FrameDocument>),
     /// The body will be delivered later with [`Page::fetch_complete`].
     Pending(FetchId),
     /// The fetch failed (network error, 404, …).
@@ -639,6 +645,15 @@ impl Page {
     /// The JS runtime.
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
+    }
+
+    /// Sets the document's encoding (`document.characterSet`): the
+    /// canonical name of the encoding its bytes are decoded with.
+    pub fn set_encoding(&mut self, name: &'static str) {
+        let mut dom = self.env.dom.borrow_mut();
+        if let Some(d) = dom.document_data_mut(self.shared.document) {
+            d.encoding = (name != "UTF-8").then_some(name);
+        }
     }
 
     /// Runs `f` with the DOM and the document.

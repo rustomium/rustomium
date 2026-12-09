@@ -565,13 +565,7 @@ impl ShadowRootMethods for Imp {
     }
     fn custom_element_registry(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
         let doc = with_dom(vm, |d| d.node_document(this));
-        let env = env(vm);
-        let Some(w) = crate::frames::window_for_document(&env, doc) else {
-            return Ok(None);
-        };
-        Ok(Some(crate::dom::custom_elements::registry_for_global(
-            vm, w.global,
-        )))
+        Ok(crate::dom::custom_elements::document_registry(vm, doc))
     }
     fn active_element(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
         let focused = env(vm).state.borrow().focused;

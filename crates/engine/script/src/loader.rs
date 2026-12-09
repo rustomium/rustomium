@@ -70,7 +70,7 @@ enum Task {
     /// Install a frame document the host fetched synchronously (a
     /// navigation's document always arrives in a later task, so a newer
     /// navigation of the frame started meanwhile replaces it).
-    FrameCommit(FetchId, String, String),
+    FrameCommit(FetchId, Box<crate::FrameDocument>),
     /// Deliver a `fetch()` / XHR response.
     Net(u64, Result<rustomium_bindings::NetResponse, String>),
 }
@@ -310,6 +310,7 @@ impl Shared {
         };
         match self.host.borrow_mut().fetch_script(url, id, cors) {
             FetchResponse::Ready(s) => (Some(s), false, None),
+            FetchResponse::Document(d) => (Some(d.source), false, None),
             FetchResponse::Failed => (None, true, None),
             FetchResponse::Pending(id) => (None, false, Some(id)),
         }
@@ -662,21 +663,25 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             st.next_fetch += 1;
             FetchId(st.next_fetch)
         };
-        let response = s.host.borrow_mut().fetch_frame(&url, id);
+        let response = match s.host.borrow_mut().fetch_frame(&url, id) {
+            FetchResponse::Ready(src) => {
+                FetchResponse::Document(Box::new(crate::FrameDocument::new(url.clone(), src)))
+            }
+            other => other,
+        };
         match response {
             // The first document of a frame (replacing its initial
             // `about:blank`) is installed right away, so scripts that run
             // after inserting the frame see it (and its WindowProxy-less
             // Window keeps its identity); later navigations complete in a
             // later task.
-            FetchResponse::Ready(src) if initial => FrameLoad::Document(parse_frame_document(
-                &s,
-                &crate::FrameDocument::new(url, src),
-            )),
-            FetchResponse::Ready(src) => {
+            FetchResponse::Document(doc) if initial => {
+                FrameLoad::Document(parse_frame_document(&s, &doc))
+            }
+            FetchResponse::Document(doc) => {
                 let mut st = s.state.borrow_mut();
-                st.frame_fetches.push((id, frame, url.clone()));
-                st.tasks.push_back(Task::FrameCommit(id, url, src));
+                st.frame_fetches.push((id, frame, url));
+                st.tasks.push_back(Task::FrameCommit(id, doc));
                 FrameLoad::Pending
             }
             FetchResponse::Pending(id) => {
@@ -686,7 +691,8 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
                     .push((id, frame, url.clone()));
                 FrameLoad::Pending
             }
-            FetchResponse::Failed => FrameLoad::Failed,
+            // (`Ready` was turned into a `Document` above.)
+            FetchResponse::Ready(_) | FetchResponse::Failed => FrameLoad::Failed,
         }
     }
 
@@ -740,6 +746,7 @@ fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> Nod
         if let Some(d) = dom.document_data_mut(doc) {
             d.url = Some(url.into());
             d.xml_document_interface = false;
+            d.encoding = frame_doc.encoding;
         }
         doc
     }
@@ -1828,8 +1835,8 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 rustomium_bindings::view::deliver_net_response(vm, id, result)?;
             }
             Task::FrameDocLoad(frame, doc, _) => frame_document_load(vm, s, frame, doc)?,
-            Task::FrameCommit(id, url, src) => {
-                frame_complete(vm, s, id, Some(crate::FrameDocument::new(url, src)))?;
+            Task::FrameCommit(id, doc) => {
+                frame_complete(vm, s, id, Some(*doc))?;
             }
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";

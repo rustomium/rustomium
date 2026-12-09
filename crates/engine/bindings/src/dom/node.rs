@@ -789,6 +789,10 @@ impl NodeMethods for Imp {
 }
 
 impl DocumentFragmentMethods for Imp {
+    fn move_before(vm: &mut Vm, this: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
+        crate::dom::mutation::move_before(vm, node, this, child)
+    }
+
     fn children(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
         children(vm, this)
     }

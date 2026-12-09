@@ -177,6 +177,14 @@ pub fn set_html_unsafe(vm: &mut Vm, node: NodeId, context: NodeId, html: &str) {
 }
 
 impl ElementMethods for Imp {
+    fn custom_element_registry(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
+        let doc = with_dom(vm, |d| d.node_document(this));
+        Ok(crate::dom::custom_elements::document_registry(vm, doc))
+    }
+    fn move_before(vm: &mut Vm, this: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
+        crate::dom::mutation::move_before(vm, node, this, child)
+    }
+
     fn set_html_unsafe(
         vm: &mut Vm,
         this: NodeId,

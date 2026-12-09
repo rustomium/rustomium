@@ -1778,6 +1778,22 @@ impl g::HTMLObjectElementMethods for Imp {
     fn get_svg_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
         Ok(crate::frames::frame_svg_document(vm, this))
     }
+    // `<object>` is barred from constraint validation: always valid.
+    fn check_validity(_vm: &mut Vm, _this: NodeId) -> JsResult<bool> {
+        Ok(true)
+    }
+    fn report_validity(_vm: &mut Vm, _this: NodeId) -> JsResult<bool> {
+        Ok(true)
+    }
+    fn set_custom_validity(_vm: &mut Vm, _this: NodeId, _error: String) -> JsResult<()> {
+        Ok(())
+    }
+}
+
+impl g::HTMLEmbedElementMethods for Imp {
+    fn get_svg_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
+        Ok(crate::frames::frame_svg_document(vm, this))
+    }
 }
 
 // ------------------------------------------------------------ activation

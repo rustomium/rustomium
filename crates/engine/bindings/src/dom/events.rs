@@ -1660,6 +1660,106 @@ impl crate::generated::MouseEventMethods for Imp {
         }
         Ok(())
     }
+    fn get_modifier_state(vm: &mut Vm, this: ObjRef, key_arg: String) -> JsResult<bool> {
+        Ok(modifier_state(vm, this, &key_arg))
+    }
+}
+
+/// A stored boolean field (`false` when absent).
+fn field_bool(vm: &Vm, this: ObjRef, name: &str) -> bool {
+    event_data(vm, this).is_some_and(|d| {
+        d.fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, v)| v.to_boolean())
+    })
+}
+
+/// `getModifierState(key)` of keyboard and mouse events
+/// (<https://w3c.github.io/uievents/#dom-keyboardevent-getmodifierstate>):
+/// the `*Key` attributes and the `modifier*` members of the init dictionary.
+fn modifier_state(vm: &Vm, this: ObjRef, key: &str) -> bool {
+    let field = match key {
+        "Control" => "ctrlKey",
+        "Shift" => "shiftKey",
+        "Alt" => "altKey",
+        "Meta" => "metaKey",
+        "AltGraph" => "modifierAltGraph",
+        "CapsLock" => "modifierCapsLock",
+        "Fn" => "modifierFn",
+        "FnLock" => "modifierFnLock",
+        "Hyper" => "modifierHyper",
+        "NumLock" => "modifierNumLock",
+        "ScrollLock" => "modifierScrollLock",
+        "Super" => "modifierSuper",
+        "Symbol" => "modifierSymbol",
+        "SymbolLock" => "modifierSymbolLock",
+        _ => return false,
+    };
+    field_bool(vm, this, field)
+}
+
+impl crate::generated::KeyboardEventMethods for Imp {
+    fn get_modifier_state(vm: &mut Vm, this: ObjRef, key_arg: String) -> JsResult<bool> {
+        Ok(modifier_state(vm, this, &key_arg))
+    }
+    fn init_keyboard_event(
+        vm: &mut Vm,
+        this: ObjRef,
+        type_arg: String,
+        bubbles_arg: bool,
+        cancelable_arg: bool,
+        view_arg: Option<ObjRef>,
+        key_arg: String,
+        location_arg: u32,
+        ctrl_key: bool,
+        alt_key: bool,
+        shift_key: bool,
+        meta_key: bool,
+    ) -> JsResult<()> {
+        if is_dispatching(vm, this) {
+            return Ok(());
+        }
+        init_event(vm, this, type_arg, bubbles_arg, cancelable_arg);
+        init_ui(vm, this, view_arg, 0);
+        set_field(vm, this, "key", Value::str(&key_arg));
+        set_field(vm, this, "location", Value::Number(f64::from(location_arg)));
+        set_field(vm, this, "ctrlKey", Value::Bool(ctrl_key));
+        set_field(vm, this, "altKey", Value::Bool(alt_key));
+        set_field(vm, this, "shiftKey", Value::Bool(shift_key));
+        set_field(vm, this, "metaKey", Value::Bool(meta_key));
+        Ok(())
+    }
+}
+
+impl crate::generated::CompositionEventMethods for Imp {
+    fn init_composition_event(
+        vm: &mut Vm,
+        this: ObjRef,
+        type_arg: String,
+        bubbles_arg: bool,
+        cancelable_arg: bool,
+        view_arg: Option<ObjRef>,
+        data_arg: String,
+    ) -> JsResult<()> {
+        if is_dispatching(vm, this) {
+            return Ok(());
+        }
+        init_event(vm, this, type_arg, bubbles_arg, cancelable_arg);
+        init_ui(vm, this, view_arg, 0);
+        set_field(vm, this, "data", Value::str(&data_arg));
+        Ok(())
+    }
+}
+
+impl crate::generated::BeforeUnloadEventMethods for Imp {
+    fn return_value(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        stored::<String>(vm, this, "returnValue")
+    }
+    fn set_return_value(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        set_field(vm, this, "returnValue", Value::str(&value));
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------------ AbortSignal

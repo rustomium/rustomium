@@ -141,6 +141,18 @@ fn meta_charset_is_honoured() {
 }
 
 #[test]
+fn document_character_set_is_the_sniffed_encoding() {
+    let r = renderer();
+    let out = load(
+        &r,
+        &file_url(&pages().join("charset-script.html")),
+        VIEWPORT,
+    );
+    assert_eq!(out.title, "windows-1251 windows-1251");
+    let _ = r.shutdown();
+}
+
+#[test]
 fn missing_file_shows_an_error_page() {
     let r = renderer();
     let url = file_url(&pages().join("does-not-exist.html"));
