@@ -1309,6 +1309,12 @@ pub fn parse_property_declaration(
     value: &[ComponentValue],
 ) -> Vec<PropertyDeclaration> {
     if name.starts_with("--") {
+        // `<declaration-value>?`: unmatched closing brackets, bad strings
+        // and URLs, and a top-level `;` or `!` make the declaration
+        // invalid (css-variables-1 §2).
+        if !crate::stylesheet::is_declaration_value(value) {
+            return Vec::new();
+        }
         let mut input = Input::new(value);
         let v = match input.ident().and_then(CssWide::from_ident) {
             Some(k) if input.is_exhausted() => CustomValue::CssWide(k),

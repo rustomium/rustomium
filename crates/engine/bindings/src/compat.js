@@ -1950,6 +1950,185 @@
       if (/^(true|false)$/i.test(rest)) return true;
       return rest !== '' && !/[!;{}]/.test(rest) && !/(^|\s)(true|false)(\s|$)/i.test(rest);
     };
+    // `@font-feature-values <family-name># { <declaration-rule-list> }`
+    // (CSS Fonts 4, 6.9): the family names and the feature value blocks as
+    // [type, Map(name -> values)] in order of first appearance (blocks of
+    // one type merge; a later definition of a name replaces the value but
+    // keeps the position), or null when the rule is invalid. Invalid value
+    // definitions and unknown blocks are dropped.
+    const FFV_LIMITS = { stylistic: [1, 1], 'historical-forms': [1, 1], styleset: [1, Infinity],
+      'character-variant': [1, 2], swash: [1, 1], ornaments: [1, 1], annotation: [1, 1] };
+    const FFV_NOT_FAMILY = new Set(['serif', 'sans-serif', 'cursive', 'fantasy', 'monospace', 'system-ui', 'emoji',
+      'math', 'fangsong', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded']);
+    const CSS_WIDE = new Set(['inherit', 'initial', 'unset', 'revert', 'revert-layer', 'default']);
+    // CSS Syntax tokens (just what the rule needs), nested into blocks.
+    const cssComponents = (s) => {
+      const n = s.length;
+      let i = 0;
+      const toks = [];
+      const isStart = (c) => c !== undefined && /[a-zA-Z_\u0080-￿]/.test(c);
+      const isName = (c) => c !== undefined && /[-\w\u0080-￿]/.test(c);
+      const validEsc = (k) => s[k] === '\\' && k + 1 < n && !/[\n\r\f]/.test(s[k + 1]);
+      const startsIdent = (k) => (s[k] === '-' ? isStart(s[k + 1]) || s[k + 1] === '-' || validEsc(k + 1) : isStart(s[k]) || validEsc(k));
+      const escape = () => {
+        i++;
+        const m = /^[0-9a-fA-F]{1,6}/.exec(s.slice(i, i + 6));
+        if (m) {
+          i += m[0].length;
+          if (s[i] === '\r' && s[i + 1] === '\n') i += 2;
+          else if (/[ \t\n\r\f]/.test(s[i] || '')) i++;
+          const cp = parseInt(m[0], 16);
+          return String.fromCodePoint(cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? 0xfffd : cp);
+        }
+        if (i >= n) return '�';
+        const cp = s.codePointAt(i);
+        i += cp > 0xffff ? 2 : 1;
+        return String.fromCodePoint(cp);
+      };
+      const name = () => {
+        let v = '';
+        for (;;) {
+          if (isName(s[i])) v += s[i++];
+          else if (validEsc(i)) v += escape();
+          else return v;
+        }
+      };
+      while (i < n) {
+        const c = s[i];
+        if (c === '/' && s[i + 1] === '*') { const e = s.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
+        if (/[ \t\n\r\f]/.test(c)) { while (i < n && /[ \t\n\r\f]/.test(s[i])) i++; toks.push({ t: ' ' }); continue; }
+        if (c === '"' || c === "'") {
+          let v = '', bad = false;
+          i++;
+          while (i < n && s[i] !== c) {
+            if (/[\n\r\f]/.test(s[i])) { bad = true; break; }
+            if (s[i] === '\\') {
+              if (i + 1 >= n) { i++; continue; }
+              if (/[\n\r\f]/.test(s[i + 1])) { i += s[i + 1] === '\r' && s[i + 2] === '\n' ? 3 : 2; continue; }
+              v += escape();
+              continue;
+            }
+            v += s[i++];
+          }
+          if (!bad) i++;
+          toks.push(bad ? { t: 'bad' } : { t: 'str', v });
+          continue;
+        }
+        const num = /^[+-]?(\d*\.\d+|\d+)([eE][+-]?\d+)?/.exec(s.slice(i, i + 64));
+        if (num && !(c === '-' && startsIdent(i))) {
+          i += num[0].length;
+          if (s[i] === '%') { i++; toks.push({ t: 'other' }); } else if (startsIdent(i)) { name(); toks.push({ t: 'other' }); } else toks.push({ t: 'num', v: num[0] });
+          continue;
+        }
+        if (c === '@' && startsIdent(i + 1)) { i++; toks.push({ t: '@', v: name() }); continue; }
+        if (startsIdent(i)) {
+          const v = name();
+          if (s[i] === '(') { i++; toks.push({ t: '(', v }); } else toks.push({ t: 'ident', v });
+          continue;
+        }
+        if (c === '\\') { i++; toks.push({ t: 'other' }); continue; }
+        toks.push({ t: c });
+        i++;
+      }
+      let k = 0;
+      const CLOSE = { '{': '}', '(': ')', '[': ']' };
+      const level = (end) => {
+        const out = [];
+        while (k < toks.length) {
+          const t = toks[k++];
+          if (end && t.t === end) return out;
+          if (CLOSE[t.t]) out.push({ t: t.t + CLOSE[t.t], v: level(CLOSE[t.t]) });
+          else out.push(t);
+        }
+        return out;
+      };
+      return level(null);
+    };
+    const trimWs = (l) => {
+      let a = 0, b = l.length;
+      while (a < b && l[a].t === ' ') a++;
+      while (b > a && l[b - 1].t === ' ') b--;
+      return l.slice(a, b);
+    };
+    const splitOn = (l, t) => {
+      const out = [[]];
+      for (const c of l) { if (c.t === t) out.push([]); else out[out.length - 1].push(c); }
+      return out;
+    };
+    const parseFontFeatureValues = (text) => {
+      const top = trimWs(cssComponents(text));
+      if (!top.length || top[0].t !== '@' || top[0].v.toLowerCase().replace(/^-(webkit|moz|o|ms)-/, '') !== 'font-feature-values') return null;
+      const b = top.findIndex((c) => c.t === '{}');
+      if (b < 0 || trimWs(top.slice(b + 1)).some((c) => c.t !== ';')) return null;
+      const families = [];
+      for (const part of splitOn(top.slice(1, b), ',')) {
+        const f = trimWs(part);
+        if (f.length === 1 && f[0].t === 'str') { families.push({ str: f[0].v }); continue; }
+        const words = f.filter((c) => c.t !== ' ');
+        if (!words.length || words.some((c) => c.t !== 'ident' || c.v.startsWith('--') || CSS_WIDE.has(c.v.toLowerCase()))) return null;
+        if (words.length === 1 && FFV_NOT_FAMILY.has(words[0].v.toLowerCase())) return null;
+        families.push({ idents: words.map((c) => c.v) });
+      }
+      const blocks = new Map();
+      const body = top[b].v;
+      let k = 0;
+      while (k < body.length) {
+        const c = body[k];
+        if (c.t === ' ' || c.t === ';') { k++; continue; }
+        if (c.t !== '@') {
+          // A declaration (a descriptor) runs to its `;`; anything else is
+          // a (nested) qualified rule, through its block.
+          let p = k + 1;
+          while (p < body.length && body[p].t === ' ') p++;
+          const decl = c.t === 'ident' && p < body.length && body[p].t === ':';
+          while (k < body.length && body[k].t !== ';' && (decl || body[k].t !== '{}')) k++;
+          k++;
+          continue;
+        }
+        // An at-rule: through its block or its `;`.
+        let j = k + 1;
+        while (j < body.length && body[j].t !== ';' && body[j].t !== '{}') j++;
+        const type = c.v.toLowerCase();
+        const limits = FFV_LIMITS[type];
+        if (j < body.length && body[j].t === '{}' && limits && trimWs(body.slice(k + 1, j)).length === 0) {
+          if (!blocks.has(type)) blocks.set(type, new Map());
+          const defs = blocks.get(type);
+          for (const d of splitOn(body[j].v, ';')) {
+            const decl = trimWs(d);
+            if (decl.length < 2 || decl[0].t !== 'ident') continue;
+            let p = 1;
+            while (p < decl.length && decl[p].t === ' ') p++;
+            if (p >= decl.length || decl[p].t !== ':') continue;
+            const vals = decl.slice(p + 1).filter((v) => v.t !== ' ');
+            if (vals.some((v) => v.t !== 'num' || !/^\+?\d+$/.test(v.v))) continue;
+            if (vals.length < limits[0] || vals.length > limits[1]) continue;
+            defs.set(decl[0].v, vals.map((v) => String(parseInt(v.v, 10))));
+          }
+        }
+        k = j + 1;
+      }
+      return { families, blocks };
+    };
+    // CSSOM "serialize an identifier" and "serialize a string".
+    const serializeIdent = (s) => {
+      let out = '';
+      const cps = Array.from(s);
+      cps.forEach((ch, idx) => {
+        const cp = ch.codePointAt(0);
+        if (cp === 0) out += '�';
+        else if ((cp >= 1 && cp <= 0x1f) || cp === 0x7f || (idx === 0 && /\d/.test(ch)) || (idx === 1 && /\d/.test(ch) && cps[0] === '-')) out += `\\${cp.toString(16)} `;
+        else if (idx === 0 && ch === '-' && cps.length === 1) out += '\\-';
+        else if (cp >= 0x80 || /[-_0-9A-Za-z]/.test(ch)) out += ch;
+        else out += `\\${ch}`;
+      });
+      return out;
+    };
+    const serializeString = (s) => '"' + Array.from(s).map((ch) => {
+      const cp = ch.codePointAt(0);
+      if (cp === 0) return '�';
+      if ((cp >= 1 && cp <= 0x1f) || cp === 0x7f) return `\\${cp.toString(16)} `;
+      return ch === '"' || ch === '\\' ? `\\${ch}` : ch;
+    }).join('') + '"';
     const knownAtRule = (r) => {
       if (r[0] !== '@') return true;
       const m = /^@([-\w]+)/.exec(r);
@@ -1957,6 +2136,7 @@
       const name = m[1].toLowerCase().replace(/^-(webkit|moz|o|ms)-/, '');
       if (!KNOWN_AT_RULES.has(name)) return false;
       if (name === 'custom-media') return customMediaValid(r);
+      if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
       return name !== 'property' || N.cssPropertyRule(r) !== null;
     };
     const splitRules = (text, whole = false) => {
@@ -2046,25 +2226,77 @@
     // sheet change: scripts index `sheet.cssRules[i]` in loops, which
     // re-split the sheet's text on every access before.
     const groupLists = new WeakMap();
+    // Where a rule object lives ({ sheet } state or { rule } parent), and
+    // the texts of rules changed through the CSSOM (a style rule's `style`,
+    // and the grouping rules around it): the change is written back into
+    // the sheet's rule text and handed to the style system.
+    const ruleParents = new WeakMap();
+    const ruleTexts = new WeakMap();
+    const ruleIn = (s) => (t) => { const r = makeRule(t); ruleParents.set(r, { sheet: s }); return r; };
+    const ruleChanged = (rule, text) => {
+      ruleTexts.set(rule, text);
+      const p = ruleParents.get(rule);
+      if (!p) return;
+      if (p.rule) {
+        const t = p.rule.cssText;
+        const a = t.indexOf('{');
+        const kids = groupLists.get(p.rule) || [];
+        ruleChanged(p.rule, `${t.slice(0, a).trim()} { ${kids.map((k) => k.cssText).join(' ')} }`);
+        return;
+      }
+      const s = p.sheet;
+      const i = s.list ? s.list.indexOf(rule) : -1;
+      if (i < 0) return;
+      s.rules[i] = text;
+      if (!isLink(s)) commit(s);
+    };
     class CSSGroupingRule extends BaseRule {
       get type() { return 0; }
+      get cssText() { const t = ruleTexts.get(this); return t !== undefined ? t : super.cssText; }
       get cssRules() {
         let l = groupLists.get(this);
-        if (!l) { l = splitRules(inner(this.cssText)).map(makeRule); groupLists.set(this, l); }
+        if (!l) {
+          l = splitRules(inner(this.cssText)).map(makeRule);
+          for (const r of l) ruleParents.set(r, { rule: this });
+          groupLists.set(this, l);
+        }
         return l;
       }
     }
+    // A declaration block's methods that change it.
+    const STYLE_MUTATORS = new Set(['setProperty', 'removeProperty']);
+    const ruleStyles = new WeakMap();
     class CSSStyleRule extends BaseRule {
       get type() { return 1; }
+      get cssText() { const t = ruleTexts.get(this); return t !== undefined ? t : super.cssText; }
       get selectorText() {
         const t = this.cssText;
         const i = t.indexOf('{');
         return (i < 0 ? t : t.slice(0, i)).trim();
       }
+      // The rule's declarations, live: a change through them changes the
+      // rule (and the sheet's style).
       get style() {
+        let p = ruleStyles.get(this);
+        if (p) return p;
         const d = G.document.createElement('div');
         d.setAttribute('style', inner(this.cssText));
-        return d.style;
+        const decl = d.style;
+        const sync = () => {
+          const body = (d.getAttribute('style') || '').trim();
+          ruleChanged(this, `${this.selectorText} { ${body}${body ? ' ' : ''}}`);
+        };
+        p = new Proxy(decl, {
+          get: (o, k) => {
+            const v = Reflect.get(o, k, o);
+            if (typeof v !== 'function' || k === 'constructor') return v;
+            if (STYLE_MUTATORS.has(k)) return (...a) => { const r = v.apply(o, a); sync(); return r; };
+            return v.bind(o);
+          },
+          set: (o, k, v) => { const r = Reflect.set(o, k, v, o); sync(); return r; },
+        });
+        ruleStyles.set(this, p);
+        return p;
       }
     }
     class CSSMediaRule extends CSSGroupingRule {
@@ -2112,8 +2344,81 @@
           (initial === null ? '' : `initial-value: ${initial}; `) + '}';
       }
     }
+    // `@font-feature-values`: the parsed family names and one
+    // CSSFontFeatureValuesMap per feature type, serialized from them (only
+    // valid rules get here). Changes through the CSSOM are written back
+    // into the sheet.
+    const featureMapOwners = new WeakMap();
+    class CSSFontFeatureValuesMap extends Map {
+      set(key, value) {
+        const vals = (Array.isArray(value) ? value : [value]).map((x) => Number(x) >>> 0);
+        super.set(String(key), vals);
+        const owner = featureMapOwners.get(this);
+        if (owner) owner();
+        return this;
+      }
+      delete(key) {
+        const r = super.delete(String(key));
+        const owner = featureMapOwners.get(this);
+        if (r && owner) owner();
+        return r;
+      }
+      clear() {
+        super.clear();
+        const owner = featureMapOwners.get(this);
+        if (owner) owner();
+      }
+    }
+    const featureValues = new WeakMap();
+    const featureValuesOf = (r) => {
+      let p = featureValues.get(r);
+      if (p) return p;
+      const parsed = parseFontFeatureValues(Reflect.get(BaseRule.prototype, 'cssText', r)) || { families: [], blocks: new Map() };
+      const blocks = new Map();
+      for (const type of [...parsed.blocks.keys(), ...Object.keys(FFV_LIMITS)]) {
+        if (blocks.has(type)) continue;
+        const m = new CSSFontFeatureValuesMap();
+        for (const [k, v] of parsed.blocks.get(type) || []) Map.prototype.set.call(m, k, v.map(Number));
+        featureMapOwners.set(m, () => ruleChanged(r, r.cssText));
+        blocks.set(type, m);
+      }
+      p = { families: parsed.families, blocks };
+      featureValues.set(r, p);
+      return p;
+    };
+    class CSSFontFeatureValuesRule extends BaseRule {
+      get type() { return 14; }
+      get fontFamily() {
+        return featureValuesOf(this).families
+          .map((f) => (f.str !== undefined ? serializeString(f.str) : f.idents.map(serializeIdent).join(' '))).join(', ');
+      }
+      set fontFamily(v) {
+        const parsed = parseFontFeatureValues(`@font-feature-values ${v} {}`);
+        if (!parsed) return;
+        featureValuesOf(this).families = parsed.families;
+        ruleChanged(this, this.cssText);
+      }
+      get annotation() { return featureValuesOf(this).blocks.get('annotation'); }
+      get ornaments() { return featureValuesOf(this).blocks.get('ornaments'); }
+      get stylistic() { return featureValuesOf(this).blocks.get('stylistic'); }
+      get swash() { return featureValuesOf(this).blocks.get('swash'); }
+      get characterVariant() { return featureValuesOf(this).blocks.get('character-variant'); }
+      get styleset() { return featureValuesOf(this).blocks.get('styleset'); }
+      get historicalForms() { return featureValuesOf(this).blocks.get('historical-forms'); }
+      get cssText() {
+        let out = `@font-feature-values ${this.fontFamily} { `;
+        for (const [type, defs] of featureValuesOf(this).blocks) {
+          if (!defs.size) continue;
+          out += `@${type} { `;
+          for (const [k, v] of defs) out += `${serializeIdent(k)}: ${v.join(' ')}; `;
+          out += '} ';
+        }
+        return out + '}';
+      }
+    }
     makeRule = (t) => {
       if (/^@property\b/i.test(t)) return new CSSPropertyRule(t);
+      if (/^@(-(webkit|moz|o|ms)-)?font-feature-values\b/i.test(t)) return new CSSFontFeatureValuesRule(t);
       switch (ruleKind(t)) {
         case 1: return new CSSStyleRule(t);
         case 3: return new CSSImportRule(t);
@@ -2126,11 +2431,13 @@
     };
     for (const [n, c] of [['CSSGroupingRule', CSSGroupingRule], ['CSSStyleRule', CSSStyleRule], ['CSSMediaRule', CSSMediaRule],
       ['CSSSupportsRule', CSSSupportsRule], ['CSSImportRule', CSSImportRule], ['CSSFontFaceRule', CSSFontFaceRule],
-      ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule]]) {
+      ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule],
+      ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],
-      ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12]]) {
+      ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12],
+      ['FONT_FEATURE_VALUES_RULE', 14]]) {
       if (!(k in BaseRule)) Object.defineProperty(BaseRule, k, { value: v, enumerable: true });
     }
     const owned = new WeakMap(); // sheet -> { owner, base, rules, disabled }
@@ -2147,7 +2454,7 @@
           s.base = text;
           s.rules = splitRules(s.base);
           // (The CSSRuleList object stays the same: it is live.)
-          if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
+          if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(ruleIn(s)));
         }
       } else if (s.owner.localName === 'link') {
         // A `<link>`'s rules: the text of the sheet the embedder loaded
@@ -2159,7 +2466,7 @@
           if (text !== s.base) {
             s.base = text;
             s.rules = splitRules(text);
-            if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
+            if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(ruleIn(s)));
           }
         }
       }
@@ -2175,7 +2482,7 @@
           try { cross = new URL(s.owner.href).origin !== G.location.origin; } catch (e) { cross = true; }
           if (cross) throw new DOMException("Failed to read the 'cssRules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
         }
-        if (!s.list) s.list = s.rules.map(makeRule);
+        if (!s.list) s.list = s.rules.map(ruleIn(s));
         return s.list;
       }
       get rules() { return this.cssRules; }
@@ -2195,7 +2502,7 @@
         const parts = splitRules(String(rule), true);
         if (parts.length !== 1) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
         s.rules.splice(index, 0, parts[0]);
-        if (s.list) s.list.splice(index, 0, makeRule(parts[0]));
+        if (s.list) s.list.splice(index, 0, ruleIn(s)(parts[0]));
         if (!isLink(s)) commit(s);
         return index;
       }
