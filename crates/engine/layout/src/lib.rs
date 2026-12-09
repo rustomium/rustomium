@@ -325,6 +325,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         scroll_offset: Point::ZERO,
         sticky: None,
         abspos_slots: None,
+        containing_block: None,
         in_slot: false,
     };
     let mut canvas_background = Rgba::TRANSPARENT;

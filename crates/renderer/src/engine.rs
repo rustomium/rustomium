@@ -2529,6 +2529,11 @@ impl Engine {
             Some("after") => 2,
             _ => 0,
         };
+        // The insets of a positioned element resolve to used values.
+        let layout = layout
+            || (pseudo_slot == 0
+                && matches!(name, "top" | "right" | "bottom" | "left")
+                && self.is_positioned(dom, document, node));
         let key = self.key(dom, document);
         // Without `layout`, a current layout still gives used sizes.
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
@@ -2639,9 +2644,37 @@ impl Engine {
         } else {
             None
         };
-        let mut out = serialize_computed(&cv, used);
+        // Resolved insets of a positioned element (CSSOM §9).
+        let insets = if pseudo.is_none() && laid_out && rendered && cv.position != Position::Static
+        {
+            let root = dom.document_element(document);
+            self.with_fragments(dom, document, node, |engine, entry| {
+                resolved_insets(engine.layout.as_ref()?, entry, &cv, root)
+            })
+            .flatten()
+        } else {
+            None
+        };
+        let mut out = serialize_computed(&cv, used, insets);
         out.extend(custom);
         out
+    }
+
+    /// Whether `node` (of `document` or one of its frame documents) is
+    /// positioned: its resolved insets depend on the layout.
+    fn is_positioned(&mut self, dom: &Dom, document: NodeId, node: NodeId) -> bool {
+        if !dom.contains(node) {
+            return false;
+        }
+        let doc = dom.node_document(node);
+        if doc != document {
+            return self
+                .frame_engine(dom, document, doc)
+                .is_some_and(|(engine, _)| engine.is_positioned(dom, doc, node));
+        }
+        self.ensure_styles(dom, document)
+            .and_then(|s| s.element_styles(node))
+            .is_some_and(|s| s.primary.position != Position::Static)
     }
 }
 
@@ -3188,7 +3221,148 @@ fn font_family(families: &[FontFamily]) -> String {
         .join(", ")
 }
 
-fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(String, String)> {
+/// The resolved values of `top`, `right`, `bottom` and `left` (CSSOM §9,
+/// <https://drafts.csswg.org/cssom/#resolved-values>) of a positioned
+/// element with computed values `cv` whose fragments are `entry`: used
+/// values in pixels, `None` for a side whose computed value is kept
+/// (`auto` of a sticky box). `root`: the root element (whose `overflow`
+/// applies to the viewport).
+///
+/// - relative: percentages of the containing block, an `auto` side the
+///   opposite of the other (both `auto`: zero);
+/// - sticky: percentages of the nearest scroll container's content box
+///   (or the containing block's), `auto` kept;
+/// - absolute / fixed: a side whose opposite is `auto` too, or that is
+///   `auto` itself, measured from the laid-out box to the containing
+///   block's padding box; both sides set: the computed values with
+///   percentages resolved (an over-constrained side keeps its computed
+///   value).
+fn resolved_insets(
+    tree: &FragmentTree,
+    entry: &NodeFragments,
+    cv: &ComputedValues,
+    root: Option<NodeId>,
+) -> Option<[Option<f32>; 4]> {
+    let (path, _) = entry.first.as_ref()?;
+    // The box fragments enclosing the node's first fragment, innermost
+    // first (the viewport last).
+    let mut ancestors: Vec<&BoxFragment> = vec![&tree.root];
+    let mut list: &[Fragment] = &tree.root.children;
+    let (&last, init) = path.split_last()?;
+    for &i in init {
+        let f = list.get(i as usize)?;
+        if let Fragment::Box(b) = f {
+            ancestors.push(b);
+        }
+        list = f.children();
+    }
+    let Fragment::Box(own) = list.get(last as usize)? else {
+        return None;
+    };
+    ancestors.reverse();
+    let i = cv.inset;
+    let lp = |v: LengthPercentageAuto| match v {
+        LengthPercentageAuto::Auto => None,
+        LengthPercentageAuto::LengthPercentage(l) => Some(l),
+    };
+    let (top, right, bottom, left) = (lp(i.top), lp(i.right), lp(i.bottom), lp(i.left));
+    // The content box size of the nearest block container element.
+    let containing_block = || {
+        ancestors
+            .iter()
+            .find(|b| {
+                b.kind == BoxFragmentKind::Viewport
+                    || (b.node.is_some() && b.kind != BoxFragmentKind::Inline)
+            })
+            .map(|b| match b.kind {
+                BoxFragmentKind::Viewport => b.rect,
+                _ => b.content_rect(),
+            })
+    };
+    use rustomium_style::computed::Overflow;
+    match cv.position {
+        Position::Static => None,
+        Position::Relative => {
+            let cb = containing_block()?;
+            let pair = |start: Option<LengthPercentage>, end: Option<LengthPercentage>, basis| {
+                match (start.map(|l| l.resolve(basis)), end.map(|l| l.resolve(basis))) {
+                    (None, None) => (0.0, 0.0),
+                    (Some(s), None) => (s, -s),
+                    (None, Some(e)) => (-e, e),
+                    (Some(s), Some(e)) => (s, e),
+                }
+            };
+            let (t, b) = pair(top, bottom, cb.height);
+            let (l, r) = pair(left, right, cb.width);
+            Some([Some(t), Some(r), Some(b), Some(l)])
+        }
+        Position::Sticky => {
+            let scroller = ancestors.iter().find(|b| {
+                b.kind == BoxFragmentKind::Block
+                    && b.node.is_some()
+                    && b.node != root
+                    && [b.style.overflow_x, b.style.overflow_y]
+                        .iter()
+                        .any(|o| !matches!(o, Overflow::Visible | Overflow::Clip))
+            });
+            let basis = match scroller {
+                Some(b) => b.content_rect(),
+                None => containing_block()?,
+            };
+            Some([
+                top.map(|l| l.resolve(basis.height)),
+                right.map(|l| l.resolve(basis.width)),
+                bottom.map(|l| l.resolve(basis.height)),
+                left.map(|l| l.resolve(basis.width)),
+            ])
+        }
+        Position::Absolute | Position::Fixed => {
+            // The fragment is a child of its containing block's.
+            let parent = ancestors.first()?;
+            let cb = parent
+                .padding_rect()
+                .translate(-parent.rect.x, -parent.rect.y);
+            let cb = if let Some(area) = &own.containing_block {
+                **area
+            } else if parent.kind == BoxFragmentKind::Viewport {
+                Rect::new(0.0, 0.0, parent.rect.width, parent.rect.height)
+            } else {
+                cb
+            };
+            // Unscrolled position of the margin box, relative to the
+            // containing block's border box.
+            let m = own
+                .margin_rect()
+                .translate(parent.scroll_offset.x, parent.scroll_offset.y);
+            let axis = |start: Option<LengthPercentage>,
+                        end: Option<LengthPercentage>,
+                        basis: f32,
+                        used: (f32, f32)| match (start, end) {
+                (Some(s), Some(e)) => (s.resolve(basis), e.resolve(basis)),
+                _ => used,
+            };
+            let (t, b) = axis(
+                top,
+                bottom,
+                cb.height,
+                (m.y - cb.y, cb.y + cb.height - (m.y + m.height)),
+            );
+            let (l, r) = axis(
+                left,
+                right,
+                cb.width,
+                (m.x - cb.x, cb.x + cb.width - (m.x + m.width)),
+            );
+            Some([Some(t), Some(r), Some(b), Some(l)])
+        }
+    }
+}
+
+fn serialize_computed(
+    cv: &ComputedValues,
+    used: Option<(f32, f32)>,
+    insets: Option<[Option<f32>; 4]>,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut p = |k: &str, v: String| out.push((k.to_owned(), v));
     p("display", display(cv.display));
@@ -3217,10 +3391,14 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
             format!("{} {}", keyword(&cv.overflow_x), keyword(&cv.overflow_y))
         },
     );
-    p("top", length_percentage_auto(cv.inset.top));
-    p("right", length_percentage_auto(cv.inset.right));
-    p("bottom", length_percentage_auto(cv.inset.bottom));
-    p("left", length_percentage_auto(cv.inset.left));
+    let i = cv.inset;
+    let resolved = insets.unwrap_or_default();
+    for (name, (computed, used)) in ["top", "right", "bottom", "left"]
+        .into_iter()
+        .zip([i.top, i.right, i.bottom, i.left].into_iter().zip(resolved))
+    {
+        p(name, used.map_or_else(|| length_percentage_auto(computed), px));
+    }
     p(
         "z-index",
         cv.z_index.map_or("auto".into(), |z| z.to_string()),
@@ -3941,13 +4119,19 @@ mod tests {
                         assert!(got.is_empty(), "{n:?} {pseudo:?}");
                         continue;
                     };
-                    let mut expected = serialize_computed(cv, None);
+                    let mut expected = serialize_computed(cv, None, None);
                     if pseudo.is_none() {
                         expected.extend(reference.custom_properties(n));
                     }
                     let strip = |v: Vec<(String, String)>| -> Vec<(String, String)> {
                         v.into_iter()
-                            .filter(|(k, _)| !rendered || (k != "width" && k != "height"))
+                            .filter(|(k, _)| {
+                                !rendered
+                                    || !matches!(
+                                        k.as_str(),
+                                        "width" | "height" | "top" | "right" | "bottom" | "left"
+                                    )
+                            })
                             .collect()
                     };
                     assert_eq!(strip(got), strip(expected), "{n:?} {pseudo:?}");

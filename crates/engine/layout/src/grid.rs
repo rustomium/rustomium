@@ -2132,8 +2132,9 @@ pub(crate) fn layout_grid(
             let area_rect = Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
             let static_pos = Point::new(area_rect.x, area_rect.y);
             let align = static_align(&style, &ast, area_rect.width, area_rect.height);
-            let (child, mut more) =
+            let (mut child, mut more) =
                 positioned::layout_abspos_aligned(ctx, a, static_pos, Some(align), area_rect);
+            child.containing_block = Some(Box::new(area_rect));
             frag.children.push(Fragment::Box(child));
             pending.append(&mut more);
         } else {

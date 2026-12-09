@@ -109,6 +109,11 @@ pub struct BoxFragment {
     /// the containing block and the parent clips overflow (painting the box
     /// inside such a box's stacking context would clip it).
     pub in_slot: bool,
+    /// The containing block of an absolutely positioned box, relative to
+    /// the parent's origin, when it is not the parent's padding box (a
+    /// grid area, CSS Grid 2 §9.1); `None` otherwise. Read by the resolved
+    /// values of the insets.
+    pub containing_block: Option<Box<Rect>>,
 }
 
 /// Where an absolutely positioned child sits among its parent's child

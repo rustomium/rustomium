@@ -326,6 +326,7 @@ pub(crate) fn new_box_fragment(
         scroll_offset: Point::ZERO,
         sticky: None,
         abspos_slots: None,
+        containing_block: None,
         in_slot: false,
     }
 }

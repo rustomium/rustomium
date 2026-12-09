@@ -150,6 +150,7 @@ fn box_difference(
             || a.borders_collapsed != b.borders_collapsed
             || a.in_slot != b.in_slot
             || a.abspos_slots != b.abspos_slots
+            || a.containing_block != b.containing_block
         {
             return Some(at(path, "box kind or flags"));
         }
