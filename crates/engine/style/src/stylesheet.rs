@@ -593,7 +593,7 @@ fn trim_whitespace(mut values: &[ComponentValue]) -> &[ComponentValue] {
 /// Whether `values` match `<declaration-value>?`: no bad strings or URLs,
 /// no unmatched closing brackets, and no top-level `;` or `!`
 /// (css-syntax-3 §8.2).
-fn is_declaration_value(values: &[ComponentValue]) -> bool {
+pub(crate) fn is_declaration_value(values: &[ComponentValue]) -> bool {
     fn ok(values: &[ComponentValue], top: bool) -> bool {
         values.iter().all(|v| match v {
             ComponentValue::Token(t, _) => match t {
