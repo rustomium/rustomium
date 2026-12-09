@@ -5,6 +5,28 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- `getComputedStyle()` returns the used values of `top`, `right`, `bottom`
+  and `left` for positioned elements, in pixels, as browsers do: percentages
+  are resolved, and `auto` sides of relatively positioned boxes are the
+  opposite of the other side and those of absolutely positioned and fixed
+  boxes are measured from the laid-out box (`"10%"` and `"auto"` used to come
+  back as written). Scripts that `parseFloat()` these values (jQuery
+  `.css('top')`, drag-and-drop and tooltip libraries) get numbers again.
+- Changes made through a style rule's `style` (`sheet.cssRules[i].style`,
+  also inside `@media`, `@supports` and `@layer`) reach the page: the
+  declaration block used to be detached, so CSS-in-JS libraries that edit
+  rules had no effect.
+- `@font-feature-values` rules are kept in `cssRules` as
+  `CSSFontFeatureValuesRule`, with their family list and feature values.
+- A custom property whose value has an unmatched `)`, `]` or `}`, or a bad
+  string or URL, is invalid and dropped, so an earlier valid declaration
+  stays in effect.
+- An animation started with `element.animate()` takes effect at once:
+  `getComputedStyle()` right after `animate()` sees it (it used to show only
+  from the next frame).
+
 ## [0.1.0-alpha.11] - 2026-12-09
 
 ### Added
