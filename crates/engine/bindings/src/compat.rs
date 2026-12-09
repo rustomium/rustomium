@@ -271,6 +271,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("stepMark", 1, n_step_mark),
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
+    ("cssPropertyRule", 1, crate::view::n_css_property_rule),
     ("domVersion", 0, n_dom_version),
     ("linkSheetEpoch", 0, n_link_sheet_epoch),
     ("linkSheetText", 1, n_link_sheet_text),

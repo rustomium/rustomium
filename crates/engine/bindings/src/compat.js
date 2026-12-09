@@ -1934,6 +1934,21 @@
     // end is no rule and is dropped, unless `whole` asks for every part (to
     // tell insertRule() text with anything after its rule). (Kept in step
     // with the copy in prelude.js, for constructed sheets.)
+    // At-rules no browser implements (`@custom-media`, misspelt names)
+    // and invalid `@property` rules are dropped by the parser: they are not
+    // in the CSSOM, and insertRule() rejects them. (`@charset` is never in
+    // the CSSOM.)
+    const KNOWN_AT_RULES = new Set(['import', 'namespace', 'media', 'supports', 'font-face', 'keyframes', 'page',
+      'layer', 'container', 'property', 'counter-style', 'font-feature-values', 'font-palette-values', 'scope',
+      'starting-style', 'view-transition', 'position-try']);
+    const knownAtRule = (r) => {
+      if (r[0] !== '@') return true;
+      const m = /^@([-\w]+)/.exec(r);
+      if (!m) return false;
+      const name = m[1].toLowerCase().replace(/^-(webkit|moz|o|ms)-/, '');
+      if (!KNOWN_AT_RULES.has(name)) return false;
+      return name !== 'property' || N.cssPropertyRule(r) !== null;
+    };
     const splitRules = (text, whole = false) => {
       const out = [];
       const stack = [];
@@ -2001,7 +2016,7 @@
           out.push(rest);
         }
       }
-      return out.filter((r) => r.length);
+      return out.filter((r) => r.length && knownAtRule(r));
     };
     const BaseRule = G.CSSRule;
     const KINDS = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, namespace: 10, supports: 12 };
@@ -2063,7 +2078,32 @@
         return t.slice(t.indexOf(' ') + 1, t.indexOf('{')).trim();
       }
     }
+    // `@property` (CSS Properties and Values API): the descriptors as the
+    // style system parsed them (only valid rules get here).
+    const propertyRules = new WeakMap();
+    const propertyOf = (r) => {
+      let p = propertyRules.get(r);
+      if (!p) {
+        p = N.cssPropertyRule(Reflect.get(BaseRule.prototype, 'cssText', r)) || ['', '', false, null];
+        propertyRules.set(r, p);
+      }
+      return p;
+    };
+    class CSSPropertyRule extends BaseRule {
+      get type() { return 0; }
+      get name() { return propertyOf(this)[0]; }
+      get syntax() { return propertyOf(this)[1]; }
+      get inherits() { return propertyOf(this)[2]; }
+      get initialValue() { return propertyOf(this)[3]; }
+      get cssText() {
+        const [name, syntax, inherits, initial] = propertyOf(this);
+        const quoted = JSON.stringify(syntax);
+        return `@property ${name} { syntax: ${quoted}; inherits: ${inherits}; ` +
+          (initial === null ? '' : `initial-value: ${initial}; `) + '}';
+      }
+    }
     makeRule = (t) => {
+      if (/^@property\b/i.test(t)) return new CSSPropertyRule(t);
       switch (ruleKind(t)) {
         case 1: return new CSSStyleRule(t);
         case 3: return new CSSImportRule(t);
@@ -2076,7 +2116,7 @@
     };
     for (const [n, c] of [['CSSGroupingRule', CSSGroupingRule], ['CSSStyleRule', CSSStyleRule], ['CSSMediaRule', CSSMediaRule],
       ['CSSSupportsRule', CSSSupportsRule], ['CSSImportRule', CSSImportRule], ['CSSFontFaceRule', CSSFontFaceRule],
-      ['CSSKeyframesRule', CSSKeyframesRule]]) {
+      ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],

@@ -136,6 +136,8 @@ fn selectors_of(
                 out.keyframes.push(k.name.clone());
             }
         }
+        // A registration changes the values of every element.
+        CssRule::Property(_) => return Err("an @property rule changed"),
     }
     if out.selectors.len() > MAX_CHANGED_SELECTORS {
         return Err("too many changed rules");
@@ -182,6 +184,7 @@ fn rules_equal(a: &Stylesheet, x: &CssRule, b: &Stylesheet, y: &CssRule) -> bool
         (CssRule::Keyframes(x), CssRule::Keyframes(y)) => {
             Arc::ptr_eq(x, y) || format!("{x:?}") == format!("{y:?}")
         }
+        (CssRule::Property(x), CssRule::Property(y)) => x == y,
         _ => false,
     }
 }

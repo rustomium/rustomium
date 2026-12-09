@@ -124,6 +124,22 @@ pub(crate) struct ShadowStates {
     link_sheets: NodeMap<String>,
     /// Changes with every change of `link_sheets` (caches of the CSSOM).
     link_sheets_epoch: u64,
+    /// `CSS.registerProperty()` registrations of each document, in order.
+    registered_properties: NodeMap<Vec<PropertyRegistrationText>>,
+}
+
+/// A `CSS.registerProperty()` registration as given (the style system
+/// parses it; see [`Dom::register_property`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertyRegistrationText {
+    /// The name (`--x`).
+    pub name: String,
+    /// The syntax string.
+    pub syntax: String,
+    /// Whether the property inherits.
+    pub inherits: bool,
+    /// The initial value's text.
+    pub initial_value: Option<String>,
 }
 
 impl ShadowStates {
@@ -146,6 +162,7 @@ impl ShadowStates {
         take(&mut self.manual, id);
         take(&mut self.assigned, id);
         take(&mut self.adopted, id);
+        take(&mut self.registered_properties, id);
     }
 }
 
@@ -731,6 +748,36 @@ impl Dom {
     /// Changes with every [`Dom::set_link_sheet_text`].
     pub fn link_sheets_epoch(&self) -> u64 {
         self.shadow.link_sheets_epoch
+    }
+
+    /// The `CSS.registerProperty()` registrations of `document`, in order.
+    pub fn registered_properties(&self, document: NodeId) -> &[PropertyRegistrationText] {
+        self.shadow
+            .registered_properties
+            .get(&document)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Records a `CSS.registerProperty()` registration (validated by the
+    /// caller). Returns `false`, changing nothing, when the name is
+    /// already registered.
+    pub fn register_property(
+        &mut self,
+        document: NodeId,
+        registration: PropertyRegistrationText,
+    ) -> bool {
+        let list = self
+            .shadow
+            .registered_properties
+            .entry(document)
+            .or_default();
+        if list.iter().any(|r| r.name == registration.name) {
+            return false;
+        }
+        list.push(registration);
+        // Every element's style may change.
+        self.record_data_change(document);
+        true
     }
 
     /// Sets the `adoptedStyleSheets` texts of a document or shadow root.

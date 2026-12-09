@@ -21,6 +21,23 @@ libraries have their own changelogs and versions.
   `document.customElementRegistry` / `element.customElementRegistry`
   return the window's `customElements` registry instead of logging
   "not implemented" warnings.
+- **Registered custom properties** (`@property` and
+  `CSS.registerProperty()`): a registered property has its initial value
+  wherever it is not set, does not inherit when registered with
+  `inherits: false`, and a value that does not match its syntax is
+  ignored like an invalid declaration. Typed values compute
+  (`<length>`, `<length-percentage>`, `<color>`, `<number>`, `<integer>`,
+  `<percentage>`, `<angle>`, `<time>`, `<resolution>`, transforms,
+  identifiers, `|` alternatives and `+`/`#` lists): `2em` is inherited as
+  pixels and `getComputedStyle()` shows the computed value. `@property`
+  rules appear in the CSSOM as `CSSPropertyRule`. Sites built with
+  Tailwind CSS v4 get their borders, shadows, rings, translations and
+  gradients back (its utilities combine variables that only `@property`
+  gives values). Registered properties are not animated or transitioned
+  yet.
+- `hyphens` and `-webkit-hyphens` are parsed and computed (no automatic
+  hyphenation yet), so `@supports (-webkit-hyphens: none)` is true as in
+  other browsers.
 
 ### Fixed
 
@@ -33,6 +50,16 @@ libraries have their own changelogs and versions.
   encoding the page was actually decoded with (from the byte order mark,
   the HTTP `charset`, or `<meta charset>`), in frames too, instead of always
   "UTF-8".
+- Media queries follow three-valued logic: an unknown feature or a value a
+  feature does not take (`(grid: 2)`, `(color: 1.5)`, a negative ratio,
+  `(overflow-block = scroll)`) makes the query false even under `not`,
+  instead of matching `not all and (unknown)`. Ratios accept `calc()`.
+- Stylesheet CSSOM: unknown at-rules (`@custom-media`) and invalid
+  `@property` rules are no longer listed in `cssRules`, and `insertRule()`
+  rejects them.
+- A sticky box whose containing block is its overflow scroller stays
+  within the scroller's content again (`top: 200px` in a 100px scroller
+  no longer pushes it below the content).
 
 ## [0.1.0-alpha.11] - 2026-12-09
 

@@ -553,6 +553,29 @@
       if (arguments.length === 1) return N.cssSupportsCondition(`${prop}`);
       return N.cssSupports(`${prop}`, `${value}`);
     },
+    // CSS Properties and Values API: `PropertyDefinition` members are read
+    // in WebIDL dictionary order (inherits, initialValue, name, syntax).
+    registerProperty(definition) {
+      const fail = (m) => `Failed to execute 'registerProperty' on 'CSS': ${m}`;
+      if (arguments.length === 0) throw new TypeError(fail('1 argument required, but only 0 present.'));
+      if (definition === null || (typeof definition !== 'object' && typeof definition !== 'function')) {
+        if (definition !== undefined) throw new TypeError(fail("The provided value is not of type 'PropertyDefinition'."));
+      }
+      const d = definition || {};
+      const inherits = d.inherits;
+      if (inherits === undefined) throw new TypeError(fail("required member inherits is undefined."));
+      const initialValue = d.initialValue;
+      const initial = initialValue === undefined ? null : `${initialValue}`;
+      const name = d.name;
+      if (name === undefined) throw new TypeError(fail("required member name is undefined."));
+      const nameText = `${name}`;
+      const syntax = d.syntax === undefined ? '*' : `${d.syntax}`;
+      switch (N.cssRegisterProperty(G.document, nameText, syntax, !!inherits, initial)) {
+        case 0: return undefined;
+        case 2: throw domError(fail(`The name provided has already been registered.`), 'InvalidModificationError');
+        default: throw domError(fail(`The registration of '${nameText}' is invalid.`), 'SyntaxError');
+      }
+    },
     escape(s) {
       return String(s).replace(/([\0-\x1f\x7f]|^-?\d)|^-$|[^\x80-￿\w-]/g, (ch, code) =>
         code ? `\\${ch.charCodeAt(0).toString(16)} ` : `\\${ch}`,
@@ -2629,6 +2652,21 @@
     // end is no rule and is dropped, unless `whole` asks for every part (to
     // tell insertRule() text with anything after its rule). (Kept in step
     // with the copy in compat.js, for the sheets of elements.)
+    // At-rules no browser implements (`@custom-media`, misspelt names)
+    // and invalid `@property` rules are dropped by the parser: they are not
+    // in the CSSOM, and insertRule() rejects them. (`@charset` is never in
+    // the CSSOM.)
+    const KNOWN_AT_RULES = new Set(['import', 'namespace', 'media', 'supports', 'font-face', 'keyframes', 'page',
+      'layer', 'container', 'property', 'counter-style', 'font-feature-values', 'font-palette-values', 'scope',
+      'starting-style', 'view-transition', 'position-try']);
+    const knownAtRule = (r) => {
+      if (r[0] !== '@') return true;
+      const m = /^@([-\w]+)/.exec(r);
+      if (!m) return false;
+      const name = m[1].toLowerCase().replace(/^-(webkit|moz|o|ms)-/, '');
+      if (!KNOWN_AT_RULES.has(name)) return false;
+      return name !== 'property' || N.cssPropertyRule(r) !== null;
+    };
     const splitRules = (text, whole = false) => {
       const out = [];
       const stack = [];
@@ -2696,7 +2734,7 @@
           out.push(rest);
         }
       }
-      return out.filter((r) => r.length);
+      return out.filter((r) => r.length && knownAtRule(r));
     };
     const sheets = new WeakMap();
     const state = (s) => {

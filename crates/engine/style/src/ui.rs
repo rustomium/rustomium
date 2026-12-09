@@ -118,6 +118,32 @@ pub enum UiValue {
     /// `scrollbar-color`: the thumb's and the track's colours (`None`:
     /// `auto`).
     ScrollbarColor(Option<Box<(SpecifiedColor, SpecifiedColor)>>),
+    /// `hyphens` (and `-webkit-hyphens`).
+    Hyphens(Hyphens),
+}
+
+/// `hyphens` (CSS Text 3 §5.4). Parsed and computed; line breaking does
+/// not hyphenate (`auto` breaks like `manual`, at soft hyphens only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hyphens {
+    /// `none`.
+    None,
+    /// `manual` (the initial value).
+    #[default]
+    Manual,
+    /// `auto`.
+    Auto,
+}
+
+/// Parses `hyphens`: `none | manual | auto`.
+pub fn parse_hyphens(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::Hyphens(match id.as_str() {
+        "none" => Hyphens::None,
+        "manual" => Hyphens::Manual,
+        "auto" => Hyphens::Auto,
+        _ => return None,
+    }))
 }
 
 /// `scrollbar-width` (CSS Scrollbars 1 §3).

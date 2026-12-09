@@ -36,6 +36,7 @@ pub mod matching;
 pub mod media;
 pub mod outline;
 pub mod properties;
+pub mod registry;
 mod rule_map;
 pub mod selectors;
 pub mod shape;

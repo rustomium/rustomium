@@ -216,6 +216,8 @@ pub(crate) struct ComputeInputs<'a> {
     /// Content-box width/height of the nearest query containers (`cq*`
     /// units).
     pub container: (Option<Px>, Option<Px>),
+    /// The document's registered custom properties.
+    pub registry: &'a crate::registry::Registry,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -280,6 +282,10 @@ pub(crate) struct CascadeScratch {
     custom_blocks: Vec<usize>,
     /// The key of a [`VarMemo`] look-up.
     key: Vec<(usize, bool, CascadeKey)>,
+    /// The custom properties elements start from by their parent's (see
+    /// [`registered_base`]), by the parent's address (the entry keeps
+    /// it alive).
+    reg_base: FxHashMap<usize, (Arc<CustomProperties>, Arc<CustomProperties>)>,
 }
 
 /// An empty vector of borrowed slots in the allocation of `v` (given back
@@ -407,11 +413,35 @@ pub(crate) fn compute_with(
             scratch.custom_blocks.push(bi);
         }
     }
-    let custom = if scratch.custom_blocks.is_empty() {
+    // Registered custom properties: the parent's values with those that
+    // do not inherit back at their initial values.
+    let base = if inputs.registry.is_empty() {
         inputs.parent_custom.clone()
     } else {
-        custom_properties(blocks, &custom_slots, inputs, scratch, memo.as_deref_mut())
+        registered_base(
+            inputs.registry,
+            inputs.parent_custom,
+            Some(&mut scratch.reg_base),
+        )
     };
+    let mut custom = if scratch.custom_blocks.is_empty() {
+        base.clone()
+    } else {
+        let inputs = ComputeInputs {
+            parent_custom: &base,
+            ..*inputs
+        };
+        custom_properties(blocks, &custom_slots, &inputs, scratch, memo.as_deref_mut())
+    };
+    if !inputs.registry.is_empty() && !scratch.custom_blocks.is_empty() {
+        fix_registered(
+            &mut custom,
+            &custom_slots,
+            inputs.registry,
+            inputs.parent_custom,
+            None,
+        );
+    }
 
     let direction = match resolve_slot(dir_slot, &custom, memo.as_deref_mut()) {
         Some(Resolved::Value(SpecifiedValue::Direction(d))) => *d,
@@ -555,7 +585,133 @@ pub(crate) fn compute_with(
     return_resolved(&mut scratch.resolved, resolved);
     crate::svg::set_specified(svg_specified, &mut cv);
     fixup(&mut cv, inputs);
+    if !inputs.registry.is_empty() && !scratch.custom_blocks.is_empty() {
+        // Typed registered values declared here, computed (`1em` → px).
+        fix_registered(
+            &mut custom,
+            &custom_slots,
+            inputs.registry,
+            inputs.parent_custom,
+            Some(&computer.ctx),
+        );
+    }
     (cv, custom)
+}
+
+fn same_value(a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The custom properties an element without declarations of its own
+/// gets from `parent`'s (CSS Properties and Values API §2): registered
+/// properties that do not inherit at their initial values, the others
+/// inherited (or initial where the parent has none, as at the root).
+/// `parent` itself when that changes nothing, which is the common case
+/// below the elements that set non-inherited registered properties.
+pub(crate) fn registered_base(
+    registry: &crate::registry::Registry,
+    parent: &Arc<CustomProperties>,
+    cache: Option<&mut FxHashMap<usize, (Arc<CustomProperties>, Arc<CustomProperties>)>>,
+) -> Arc<CustomProperties> {
+    let key = Arc::as_ptr(parent) as usize;
+    if let Some(c) = &cache
+        && let Some((_, base)) = c.get(&key)
+    {
+        return base.clone();
+    }
+    let mut out: Option<CustomProperties> = None;
+    for r in registry.iter() {
+        let current = parent.get(&r.name);
+        let want = if r.inherits {
+            current.or(r.initial.as_ref())
+        } else {
+            r.initial.as_ref()
+        };
+        if same_value(current, want) {
+            continue;
+        }
+        let map = out.get_or_insert_with(|| (**parent).clone());
+        match want {
+            Some(v) => map.insert(r.name.clone(), v.clone()),
+            None => map.remove(&r.name),
+        }
+    }
+    let base = match out {
+        Some(mut m) => {
+            m.compact();
+            Arc::new(m)
+        }
+        None => parent.clone(),
+    };
+    if let Some(c) = cache {
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.insert(key, (parent.clone(), base.clone()));
+    }
+    base
+}
+
+/// Applies the registrations to the registered custom properties an
+/// element declares (`custom`: its resolved custom properties):
+/// a value that does not match the property's syntax after `var()`
+/// substitution is invalid at computed-value time (the property acts as
+/// `unset`), `initial` is the registered initial value and `inherit` the
+/// parent's value. With `ctx`, typed values are also computed (lengths to
+/// px, colours resolved, ...).
+fn fix_registered(
+    custom: &mut Arc<CustomProperties>,
+    slots: &FxHashMap<&str, CustomSlot<'_>>,
+    registry: &crate::registry::Registry,
+    parent: &Arc<CustomProperties>,
+    ctx: Option<&Context>,
+) {
+    for (&name, slot) in slots {
+        let Some(r) = registry.get(name) else {
+            continue;
+        };
+        let current = custom.get(name);
+        let inherited = || parent.get(name).cloned().or_else(|| r.initial.clone());
+        let fallback = || {
+            if r.inherits {
+                inherited()
+            } else {
+                r.initial.clone()
+            }
+        };
+        let want: Option<Arc<[ComponentValue]>> = match slot {
+            CustomSlot::Won(CustomValue::Tokens(_), _) => match (current, ctx) {
+                (Some(v), None) if r.syntax.matches(v) => continue,
+                (Some(_), None) | (None, _) => fallback(),
+                (Some(v), Some(ctx)) => {
+                    if r.syntax.is_universal() {
+                        continue;
+                    }
+                    match r.syntax.compute(v, Some(ctx)) {
+                        Some(c) => Some(c),
+                        None => fallback(),
+                    }
+                }
+            },
+            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial), _) => r.initial.clone(),
+            CustomSlot::Won(CustomValue::CssWide(CssWide::Inherit), _) => inherited(),
+            // `unset` and the reverted ones: the element's starting value
+            // (see [`registered_base`]) is right.
+            _ => continue,
+        };
+        if same_value(current, want.as_ref()) {
+            continue;
+        }
+        let map = Arc::make_mut(custom);
+        match want {
+            Some(v) => map.insert(r.name.clone(), v),
+            None => map.remove(name),
+        }
+    }
 }
 
 /// The element's custom properties (with a [`VarMemo`]: those of an
@@ -1586,6 +1742,7 @@ impl Computer<'_, '_> {
             (L::ScrollbarWidth, V::Ui(crate::ui::UiValue::ScrollbarWidth(w))) => {
                 cv.scrollbar_width = *w;
             }
+            (L::Hyphens, V::Ui(crate::ui::UiValue::Hyphens(h))) => cv.hyphens = *h,
             (L::ScrollbarColor, V::Ui(crate::ui::UiValue::ScrollbarColor(c))) => {
                 cv.scrollbar_color = c.as_deref().map(|(thumb, track)| {
                     (self.color(thumb, cv.color), self.color(track, cv.color))
@@ -1750,6 +1907,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::CaretColor => dst.caret_color = src.caret_color,
         L::ColorScheme => dst.color_scheme = src.color_scheme,
         L::ScrollbarWidth => dst.scrollbar_width = src.scrollbar_width,
+        L::Hyphens => dst.hyphens = src.hyphens,
         L::ScrollbarColor => dst.scrollbar_color = src.scrollbar_color,
         L::UserSelect => dst.user_select = src.user_select,
         L::PointerEvents => dst.pointer_events = src.pointer_events,

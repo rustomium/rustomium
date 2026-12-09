@@ -1288,6 +1288,68 @@ fn n_css_supports(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     ))
 }
 
+/// `N.cssRegisterProperty(document, name, syntax, inherits, initialValue)`:
+/// `CSS.registerProperty()` (`initialValue` `null` when absent). Returns 0
+/// when registered, 1 for an invalid registration (`SyntaxError`), 2 when
+/// the name is already registered (`InvalidModificationError`).
+fn n_css_register_property(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Number(1.0));
+    };
+    let name = string(vm, &c.arg(1))?;
+    let syntax = string(vm, &c.arg(2))?;
+    let inherits = c.arg(3).to_boolean();
+    let initial = match c.arg(4) {
+        Value::Null | Value::Undefined => None,
+        v => Some(string(vm, &v)?),
+    };
+    if rustomium_style::registry::PropertyRegistration::new(
+        &name,
+        &syntax,
+        inherits,
+        initial.as_deref(),
+    )
+    .is_err()
+    {
+        return Ok(Value::Number(1.0));
+    }
+    let added = crate::dom::node::with_dom_mut(vm, |d| {
+        d.register_property(
+            doc,
+            rustomium_dom::PropertyRegistrationText {
+                name,
+                syntax,
+                inherits,
+                initial_value: initial,
+            },
+        )
+    });
+    Ok(Value::Number(if added { 0.0 } else { 2.0 }))
+}
+
+/// `N.cssPropertyRule(text)`: the descriptors of a valid `@property` rule
+/// as `[name, syntax, inherits, initialValue | null]`, or `null` when the
+/// rule is invalid (and dropped by the parser).
+pub(crate) fn n_css_property_rule(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_style::stylesheet::{CssRule, Origin, Stylesheet};
+    let text = string(vm, &c.arg(0))?;
+    let sheet = Stylesheet::parse(&text, Origin::Author, None);
+    let Some(CssRule::Property(r)) = sheet.rules.first() else {
+        return Ok(Value::Null);
+    };
+    let initial = match &r.initial_text {
+        Some(t) => Value::str(t),
+        None => Value::Null,
+    };
+    let items = vec![
+        Value::str(&r.name),
+        Value::str(&r.syntax_text),
+        Value::Bool(r.inherits),
+        initial,
+    ];
+    Ok(Value::Object(vm.new_array(items)))
+}
+
 /// `N.cssSupportsCondition(text)`: `CSS.supports(conditionText)`.
 fn n_css_supports_condition(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let text = string(vm, &c.arg(0))?;
@@ -2072,6 +2134,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("media", 1, n_media),
     ("cssSupports", 2, n_css_supports),
     ("cssSupportsCondition", 1, n_css_supports_condition),
+    ("cssRegisterProperty", 5, n_css_register_property),
+    ("cssPropertyRule", 1, n_css_property_rule),
     ("cssAttributeNames", 0, n_css_attribute_names),
     ("lazyGlobal", 3, n_lazy_global),
     ("styleGet", 3, crate::cssom_style::n_style_get),

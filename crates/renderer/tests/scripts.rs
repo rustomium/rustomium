@@ -821,3 +821,14 @@ fn frame_load_waits_for_its_subresources() {
     );
     let _ = r.shutdown();
 }
+
+#[test]
+fn registered_custom_properties_from_script_and_cssom() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("register-property.html"));
+    assert_eq!(
+        out.title,
+        "7px|7px|1|--size|<length>|false|7px|11px|InvalidModificationError|SyntaxError|SyntaxError|SyntaxError|ok|TypeError|true|manual"
+    );
+    let _ = r.shutdown();
+}

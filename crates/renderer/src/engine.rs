@@ -3278,6 +3278,7 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
     p("text-align", keyword(&cv.text_align));
     p("text-indent", length_percentage(cv.text_indent));
     p("text-transform", keyword(&cv.text_transform));
+    p("hyphens", keyword(&cv.hyphens));
     {
         use rustomium_style::computed::{TextWrapMode as W, WhiteSpaceCollapse as C};
         p("white-space-collapse", keyword(&cv.white_space_collapse));

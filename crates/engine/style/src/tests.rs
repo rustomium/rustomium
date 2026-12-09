@@ -4751,3 +4751,258 @@ fn var_memo_shares_substitutions_below_one_theme() {
     assert_eq!(custom("a"), custom("c"), "one map below one theme");
     assert_ne!(custom("a"), custom("d"));
 }
+
+#[test]
+fn media_queries_three_valued_logic() {
+    let mq = |q: &str| {
+        crate::media::MediaQueryList::parse_str(q).evaluate(&crate::media::MediaContext {
+            device: DEVICE,
+            scripting: true,
+            screen: None,
+        })
+    };
+    // Unknown stays unknown under `not`, and an unknown query is false.
+    assert!(!mq("(unknown)"));
+    assert!(!mq("not (unknown)"));
+    assert!(!mq("not all and (bogus)"));
+    assert!(!mq("not ((unknown) and (width))"));
+    assert!(mq("not ((unknown) and (height: 1px))"));
+    assert!(mq("(unknown) or (width)"));
+    assert!(!mq("not ((unknown) or (height: 1px))"));
+    assert!(!mq("not unknown(width)"));
+    // Values a feature does not take make it unknown.
+    for q in [
+        "(min-width)",
+        "(grid: 2)",
+        "(min-grid: 0)",
+        "(color: 1.0)",
+        "(color: 1/1)",
+        "(max-aspect-ratio: -1/1)",
+        "(resolution: -3dpi)",
+        "(overflow-block = scroll)",
+        "(overflow-block: optional-paged)",
+        "(update: some-random-invalid-thing)",
+        "(aspect-ratio > -1)",
+    ] {
+        assert!(!mq(q), "{q}");
+        assert!(!mq(&format!("not all and {q}")), "not all and {q}");
+    }
+    // Negative lengths and math functions below zero in ratios are fine.
+    assert!(mq("not all and (max-width: -1px)"));
+    assert!(mq("(min-aspect-ratio: calc(-1)/2)"));
+    assert!(mq("not (aspect-ratio < calc(-1))"));
+    assert!(mq("(grid: 0)"));
+    assert!(mq("(overflow-block: scroll)"));
+}
+
+/// Resolves `html` and returns the styles and the custom properties of
+/// `#id` (`name`, serialized value).
+fn custom_of(html: &str, id: &str) -> (Arc<ComputedValues>, Vec<(String, String)>) {
+    let (dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    let el = by_id(&dom, d, id);
+    (
+        styles.element_styles(el).unwrap().primary.clone(),
+        styles.custom_properties(el),
+    )
+}
+
+fn custom_value(list: &[(String, String)], name: &str) -> Option<String> {
+    list.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+}
+
+#[test]
+fn registered_custom_properties_initial_values_and_inheritance() {
+    let html = format!(
+        "{STD}<style>\
+         @property --len {{ syntax: '<length>'; inherits: false; initial-value: 5px }}\
+         @property --inh {{ syntax: '<length>'; inherits: true; initial-value: 1px }}\
+         @property --any {{ syntax: '*'; inherits: false }}\
+         #p {{ --len: 7px; --inh: 9px; --any: x; width: var(--len) }}\
+         #c {{ width: var(--len); height: var(--inh) }}\
+         #bad {{ --len: red; width: var(--len) }}\
+         #kw {{ --inh: initial; height: var(--inh) }}\
+         </style><div id=p><div id=c></div><div id=bad></div><div id=kw></div></div>"
+    );
+    let px = |v: f32| Size::LengthPercentage(LengthPercentage::px(v));
+    let (p, pc) = custom_of(&html, "p");
+    assert_eq!(p.width, px(7.0));
+    assert_eq!(custom_value(&pc, "--len").as_deref(), Some("7px"));
+    // Not inherited: the child is back at the initial value.
+    let (c, cc) = custom_of(&html, "c");
+    assert_eq!(c.width, px(5.0));
+    assert_eq!(c.height, px(9.0));
+    assert_eq!(custom_value(&cc, "--len").as_deref(), Some("5px"));
+    // `*` without an initial value: the guaranteed-invalid value.
+    assert_eq!(custom_value(&cc, "--any"), None);
+    // A value that does not match the syntax acts as `unset`.
+    let (bad, _) = custom_of(&html, "bad");
+    assert_eq!(bad.width, px(5.0));
+    let (kw, _) = custom_of(&html, "kw");
+    assert_eq!(kw.height, px(1.0));
+    // The root has every initial value.
+    let (_, root) = custom_of(
+        &format!(
+            "{STD}<style>@property --len {{ syntax: '<length>'; inherits: false; initial-value: 5px }}</style><p id=x>"
+        ),
+        "x",
+    );
+    assert_eq!(custom_value(&root, "--len").as_deref(), Some("5px"));
+}
+
+#[test]
+fn registered_custom_properties_compute_typed_values() {
+    let html = format!(
+        "{STD}<style>\
+         @property --l {{ syntax: '<length>'; inherits: true; initial-value: 0px }}\
+         @property --c {{ syntax: '<color>'; inherits: true; initial-value: black }}\
+         @property --n {{ syntax: '<number>+'; inherits: true; initial-value: 0 }}\
+         @property --lp {{ syntax: '<length-percentage> | auto'; inherits: true; initial-value: auto }}\
+         @property --a {{ syntax: '<angle>'; inherits: true; initial-value: 0deg }}\
+         @property --t {{ syntax: '<time>#'; inherits: true; initial-value: 0s }}\
+         #p {{ font-size: 20px; --l: 2em; --c: red; --n: 1 2.5 3; --lp: 50%; --a: 0.5turn; --t: 100ms, 2s }}\
+         #c {{ font-size: 10px; width: var(--l) }}\
+         </style><div id=p><div id=c></div></div>"
+    );
+    let (_, pc) = custom_of(&html, "p");
+    assert_eq!(custom_value(&pc, "--l").as_deref(), Some("40px"));
+    assert_eq!(custom_value(&pc, "--c").as_deref(), Some("rgb(255, 0, 0)"));
+    assert_eq!(custom_value(&pc, "--n").as_deref(), Some("1 2.5 3"));
+    assert_eq!(custom_value(&pc, "--lp").as_deref(), Some("50%"));
+    assert_eq!(custom_value(&pc, "--a").as_deref(), Some("180deg"));
+    assert_eq!(custom_value(&pc, "--t").as_deref(), Some("0.1s, 2s"));
+    // The child inherits the computed value (not `2em` of its own size).
+    let (c, _) = custom_of(&html, "c");
+    assert_eq!(c.width, Size::LengthPercentage(LengthPercentage::px(40.0)));
+}
+
+#[test]
+fn invalid_property_rules_are_ignored() {
+    for rule in [
+        // An initial value must match the syntax ...
+        "@property --x { syntax: '<length>'; inherits: false; initial-value: red }",
+        // ... and be computationally independent ...
+        "@property --x { syntax: '<length>'; inherits: false; initial-value: 1em }",
+        // ... and the last one counts.
+        "@property --x { syntax: '<length>'; initial-value: 5px; initial-value: red }",
+        "@property x { syntax: '*'; inherits: false }",
+    ] {
+        let sheet = Stylesheet::parse(rule, Origin::Author, None);
+        assert!(
+            !sheet
+                .rules
+                .iter()
+                .any(|r| matches!(r, CssRule::Property(_))),
+            "{rule}"
+        );
+    }
+    let sheet = Stylesheet::parse(
+        "@property --x { syntax: '<length> | auto'; inherits: true; initial-value: auto }",
+        Origin::Author,
+        None,
+    );
+    assert!(matches!(sheet.rules.first(), Some(CssRule::Property(_))));
+    // Missing or invalid `syntax` / `inherits` fall back to `"*"` / `true`;
+    // a typed syntax without an initial value registers the
+    // guaranteed-invalid value.
+    for (rule, syntax, inherits, initial) in [
+        ("@property --x { initial-value: 5px }", "*", true, true),
+        (
+            "@property --x { syntax: <length>; inherits: 1 }",
+            "*",
+            true,
+            false,
+        ),
+        (
+            "@property --x { syntax: '<length>' }",
+            "<length>",
+            true,
+            false,
+        ),
+    ] {
+        let sheet = Stylesheet::parse(rule, Origin::Author, None);
+        let Some(CssRule::Property(r)) = sheet.rules.first() else {
+            panic!("{rule}");
+        };
+        assert_eq!(&*r.syntax_text, syntax, "{rule}");
+        assert_eq!(r.inherits, inherits, "{rule}");
+        assert_eq!(r.initial.is_some(), initial, "{rule}");
+    }
+    assert!(crate::stylesheet::supports_condition_text(
+        "at-rule(@property)"
+    ));
+}
+
+#[test]
+fn tailwind_like_registered_properties() {
+    // The pattern of Tailwind CSS v4 utilities: variables declared only
+    // through `@property` initial values, used together in one value.
+    let html = format!(
+        "{STD}<style>\
+         @property --tw-border-style {{ syntax: '*'; inherits: false; initial-value: solid }}\
+         @property --tw-shadow {{ syntax: '*'; inherits: false; initial-value: 0 0 #0000 }}\
+         @property --tw-inset-shadow {{ syntax: '*'; inherits: false; initial-value: 0 0 #0000 }}\
+         @property --tw-ring-shadow {{ syntax: '*'; inherits: false; initial-value: 0 0 #0000 }}\
+         @property --tw-translate-x {{ syntax: '*'; inherits: false; initial-value: 0 }}\
+         @property --tw-translate-y {{ syntax: '*'; inherits: false; initial-value: 0 }}\
+         .border {{ border-style: var(--tw-border-style); border-width: 1px }}\
+         .shadow {{ --tw-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1); box-shadow: var(--tw-inset-shadow), var(--tw-ring-shadow), var(--tw-shadow) }}\
+         .translate {{ --tw-translate-x: 10px; translate: var(--tw-translate-x) var(--tw-translate-y) }}\
+         </style><div id=b class=border><div id=s class=shadow><p id=inner class=shadow></p></div></div><div id=t class=translate></div>"
+    );
+    let (b, _) = custom_of(&html, "b");
+    assert_eq!(b.border.top.style, BorderStyle::Solid);
+    assert_eq!(b.border.top.width, 1.0);
+    let (s, _) = custom_of(&html, "s");
+    assert_eq!(s.backgrounds.box_shadow.len(), 3);
+    let (t, _) = custom_of(&html, "t");
+    assert!(t.transforms.translate.is_some(), "translate applies");
+}
+
+#[test]
+fn script_registered_properties() {
+    let (mut dom, d) = doc(&format!(
+        "{STD}<style>#x {{ width: var(--w) }} @property --w {{ syntax: '<length>'; inherits: false; initial-value: 3px }}</style><p id=x>"
+    ));
+    let mut stylist = Stylist::new();
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    let el = by_id(&dom, d, "x");
+    let px = |v: f32| Size::LengthPercentage(LengthPercentage::px(v));
+    assert_eq!(styles.element_styles(el).unwrap().primary.width, px(3.0));
+    // `CSS.registerProperty()` wins over `@property`.
+    assert!(dom.register_property(
+        d,
+        rustomium_dom::PropertyRegistrationText {
+            name: "--w".into(),
+            syntax: "<length>".into(),
+            inherits: false,
+            initial_value: Some("8px".into()),
+        },
+    ));
+    assert!(!dom.register_property(
+        d,
+        rustomium_dom::PropertyRegistrationText {
+            name: "--w".into(),
+            syntax: "*".into(),
+            inherits: false,
+            initial_value: None,
+        },
+    ));
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    assert_eq!(styles.element_styles(el).unwrap().primary.width, px(8.0));
+}
+
+#[test]
+fn hyphens_and_webkit_hyphens() {
+    let s = style_of(
+        &format!("{STD}<style>div {{ -webkit-hyphens: none }}</style><div><p id=x></p></div>"),
+        "x",
+    );
+    assert_eq!(s.hyphens, crate::ui::Hyphens::None);
+    let s = style_of(&format!("{STD}<p id=x style='hyphens: auto'></p>"), "x");
+    assert_eq!(s.hyphens, crate::ui::Hyphens::Auto);
+    assert!(crate::stylesheet::supports_condition_text(
+        "(-webkit-hyphens: none) and (not (margin-trim: inline))"
+    ));
+}

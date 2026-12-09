@@ -283,3 +283,15 @@ fn web_fonts_woff_and_woff2() {
     check("webfont", &raster(&out, VIEWPORT));
     let _ = r.shutdown();
 }
+
+#[test]
+fn registered_custom_properties_tailwind_style() {
+    // Borders, shadows, rings, translations and gradients built from
+    // variables that only `@property` rules give values (Tailwind CSS v4).
+    let r = renderer();
+    let url = file_url(&pages().join("registered-properties.html"));
+    let out = load(&r, &url, VIEWPORT);
+    assert_eq!(out.title, "Registered custom properties");
+    check("registered-properties", &raster(&out, VIEWPORT));
+    let _ = r.shutdown();
+}

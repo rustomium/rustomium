@@ -575,6 +575,9 @@ type ShadowCascades = HashMap<NodeId, Arc<CascadeData>>;
 #[derive(Debug)]
 struct CachedCascade {
     sheets: Vec<Arc<Stylesheet>>,
+    /// The number of `CSS.registerProperty()` registrations (they are
+    /// only ever added).
+    script_registrations: usize,
     media: MediaContext,
     quirks: bool,
     data: Arc<CascadeData>,
@@ -657,6 +660,11 @@ struct CascadeData {
     /// `@keyframes` rules by name (the last one defined wins; author
     /// sheets are collected after user and UA sheets).
     keyframes: HashMap<Arc<str>, Arc<KeyframesRule>>,
+    /// `@property` rules in order.
+    property_rules: Vec<Arc<crate::registry::PropertyRegistration>>,
+    /// The registered custom properties (`@property` rules and
+    /// `CSS.registerProperty()`; document cascades only).
+    registry: Arc<crate::registry::Registry>,
     /// Whether any `@container` rule was collected.
     has_container_rules: bool,
     /// What the selectors depend on beyond each element and its ancestors
@@ -1409,6 +1417,7 @@ impl CascadeData {
             }
         }
         self.font_faces.extend(c.font_faces.iter().cloned());
+        self.property_rules.extend(c.properties.iter().cloned());
         for k in &c.keyframes {
             self.keyframes.insert(k.name.clone(), k.clone());
         }
@@ -1558,6 +1567,8 @@ struct CompiledSheet {
     font_faces: Vec<FontFaceRule>,
     /// `@keyframes` rules in order.
     keyframes: Vec<Arc<KeyframesRule>>,
+    /// `@property` rules in order.
+    properties: Vec<Arc<crate::registry::PropertyRegistration>>,
     has_container_rules: bool,
     /// The selector features of its rules, unfinished (see
     /// [`SelectorFeatures::finish`]).
@@ -1702,6 +1713,9 @@ impl Collector<'_> {
                 }
                 CssRule::Keyframes(k) => {
                     self.out.keyframes.push(k.clone());
+                }
+                CssRule::Property(p) => {
+                    self.out.properties.push(p.clone());
                 }
             }
         }
@@ -2121,7 +2135,13 @@ impl Stylist {
             sheets.push(self.style_sheet_for_text(text));
         }
         drop_repeated_sheets(&mut sheets);
+        let script_registrations = if matches!(dom.data(document), NodeData::Document(_)) {
+            dom.registered_properties(document)
+        } else {
+            &[]
+        };
         if let Some(c) = &self.cascade_cache
+            && c.script_registrations == script_registrations.len()
             && c.media == *media
             && c.quirks == quirks
             && c.sheets.len() == sheets.len()
@@ -2157,7 +2177,25 @@ impl Stylist {
             );
         }
         rustomium_base::stats::count("sheets.rule_maps_built");
-        let data = Arc::new(self.build_cascade(&sheets, media, quirks));
+        let mut data = self.build_cascade(&sheets, media, quirks);
+        let script: Vec<Arc<crate::registry::PropertyRegistration>> = script_registrations
+            .iter()
+            .filter_map(|r| {
+                crate::registry::PropertyRegistration::new(
+                    &r.name,
+                    &r.syntax,
+                    r.inherits,
+                    r.initial_value.as_deref(),
+                )
+                .ok()
+                .map(Arc::new)
+            })
+            .collect();
+        if !script.is_empty() || !data.property_rules.is_empty() {
+            data.registry = Arc::new(crate::registry::Registry::new(script, &data.property_rules));
+        }
+        let script_registrations = script_registrations.len();
+        let data = Arc::new(data);
         // (Values of the old rules' blocks would only be kept alive.)
         if rustomium_base::stats::enabled() {
             self.stale_memo = Some(std::mem::take(&mut self.cascade_memo));
@@ -2166,6 +2204,7 @@ impl Stylist {
         self.var_memo.clear();
         self.cascade_cache = Some(CachedCascade {
             sheets,
+            script_registrations,
             media: *media,
             quirks,
             data: data.clone(),
@@ -2336,6 +2375,7 @@ impl Stylist {
                 root,
                 CachedCascade {
                     sheets,
+                    script_registrations: 0,
                     media: *media,
                     quirks,
                     data: data.clone(),
@@ -2350,6 +2390,7 @@ impl Stylist {
             root,
             CachedCascade {
                 sheets,
+                script_registrations: 0,
                 media: *media,
                 quirks,
                 data: data.clone(),
@@ -2637,7 +2678,7 @@ fn declares_layers(rules: &[CssRule]) -> bool {
             declares_layers(inner)
         }
         CssRule::Style(r) => declares_layers(&r.children),
-        CssRule::FontFace(_) | CssRule::Keyframes(_) => false,
+        CssRule::FontFace(_) | CssRule::Keyframes(_) | CssRule::Property(_) => false,
     })
 }
 
@@ -4800,6 +4841,9 @@ impl Stylist {
                 if old.built_for != data.built_for || !others_same {
                     return fallback("rule maps changed");
                 }
+                if old.registry != data.registry {
+                    return fallback("registered custom properties changed");
+                }
                 match crate::sheet_diff::changed_selectors(&old.sheets.1, &data.sheets.1) {
                     Ok(changed) => rule_changes = Some((old.clone(), changed)),
                     Err(why) => return fallback(why),
@@ -6502,7 +6546,14 @@ impl<'a> Resolver<'a, '_> {
                         && !self.reads_custom_properties(m)
                         && !self.animated(child, old) =>
                 {
-                    Some((old.clone(), parent_custom.clone()))
+                    // (With registered custom properties, those that do not
+                    // inherit start over at their initial values.)
+                    let custom = if self.data.registry.is_empty() {
+                        parent_custom.clone()
+                    } else {
+                        crate::cascade::registered_base(&self.data.registry, &parent_custom, None)
+                    };
+                    Some((old.clone(), custom))
                 }
                 _ => None,
             };
@@ -7321,7 +7372,13 @@ impl<'a> Resolver<'a, '_> {
         candidates.clear();
         let is_root = self.mctx.dom.parent_element(element).is_none();
         self.fill_keys(element, e);
-        map.revalidation_candidates(siblings, &self.keys.1, is_root, &self.filter, &mut candidates);
+        map.revalidation_candidates(
+            siblings,
+            &self.keys.1,
+            is_root,
+            &self.filter,
+            &mut candidates,
+        );
         for &i in &candidates {
             let entry = &map.entries[i];
             if ua_user_only && entry.origin == Origin::Author {
@@ -7632,6 +7689,7 @@ impl<'a> Resolver<'a, '_> {
             element,
             pseudo: None,
             container: self.container_units(),
+            registry: &self.data.registry,
         };
         let matched = timed.map(|t| (t, std::time::Instant::now()));
         let hit = key

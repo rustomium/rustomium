@@ -156,6 +156,8 @@ pub enum CssRule {
     FontFace(usize),
     /// `@keyframes`.
     Keyframes(Arc<KeyframesRule>),
+    /// `@property` (a valid one: invalid rules are dropped).
+    Property(Arc<crate::registry::PropertyRegistration>),
 }
 
 /// A parsed stylesheet.
@@ -729,6 +731,7 @@ fn supported_at_rule(name: &str) -> bool {
         "-webkit-keyframes",
         "import",
         "namespace",
+        "property",
     ]
     .iter()
     .any(|r| name.eq_ignore_ascii_case(r))
@@ -976,6 +979,16 @@ fn convert_at_rule(
             let Some(block) = at.block else { return };
             match parse_keyframes(&at.prelude, block) {
                 Some(k) => out.push(CssRule::Keyframes(Arc::new(k))),
+                None => state.errors += 1,
+            }
+        }
+        "property" if parent.is_none() => {
+            let Some(block) = at.block else {
+                state.errors += 1;
+                return;
+            };
+            match crate::registry::parse_property_rule(&at.prelude, block) {
+                Some(r) => out.push(CssRule::Property(Arc::new(r))),
                 None => state.errors += 1,
             }
         }

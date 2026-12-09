@@ -55,7 +55,7 @@ pub use range::{
 };
 pub use serialize::{serialize_children, serialize_children_with_shadow_roots, serialize_node};
 pub use shadow::{
-    CustomElementInfo, CustomElementState, FlatChildren, ShadowRootData, ShadowRootMode,
-    SlotAssignmentMode, is_valid_custom_element_name,
+    CustomElementInfo, CustomElementState, FlatChildren, PropertyRegistrationText, ShadowRootData,
+    ShadowRootMode, SlotAssignmentMode, is_valid_custom_element_name,
 };
 pub use xml::{PARSER_ERROR_NAMESPACE, parse_xml_document, parse_xml_document_with_error};

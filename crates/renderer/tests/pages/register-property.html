@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<title>-</title>
+<style>
+@property --size { syntax: "<length>"; inherits: false; initial-value: 7px; }
+@property --bad { syntax: "<length>"; inherits: false; initial-value: red; }
+#a { width: var(--size); --c: 2em; }
+#b { width: var(--w); }
+</style>
+<div id=a><div id=a2></div></div><div id=b></div>
+<script>
+const out = [];
+const cs = (id, p) => getComputedStyle(document.getElementById(id)).getPropertyValue(p).trim();
+out.push(cs('a', 'width'), cs('a2', '--size'));
+// CSSOM: only the valid @property rule is in the sheet.
+const rules = [...document.styleSheets[0].cssRules];
+const prop = rules.find((r) => r instanceof CSSPropertyRule);
+out.push(rules.filter((r) => r instanceof CSSPropertyRule).length, prop.name, prop.syntax, prop.inherits, prop.initialValue);
+CSS.registerProperty({ name: '--w', syntax: '<length>', inherits: false, initialValue: '11px' });
+out.push(cs('b', 'width'));
+const err = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+out.push(err(() => CSS.registerProperty({ name: '--w', syntax: '*', inherits: false })));
+out.push(err(() => CSS.registerProperty({ name: 'w2', syntax: '*', inherits: false })));
+out.push(err(() => CSS.registerProperty({ name: '--w3', syntax: '<length>', inherits: false })));
+out.push(err(() => CSS.registerProperty({ name: '--w4', syntax: '<length>', inherits: false, initialValue: '1em' })));
+out.push(err(() => CSS.registerProperty({ name: '--w5', inherits: false })));
+out.push(err(() => CSS.registerProperty({ name: '--w6' })));
+out.push(CSS.supports('-webkit-hyphens', 'none'), cs('a', 'hyphens'));
+document.title = out.join('|');
+</script>

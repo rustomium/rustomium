@@ -181,6 +181,7 @@ longhands! {
     ColorScheme = "color-scheme", inherited: true;
     ScrollbarWidth = "scrollbar-width", inherited: false;
     ScrollbarColor = "scrollbar-color", inherited: true;
+    Hyphens = "hyphens", inherited: true;
     UserSelect = "user-select", inherited: false;
     PointerEvents = "pointer-events", inherited: true;
     BackgroundImage = "background-image", inherited: false;
@@ -1214,6 +1215,7 @@ aliases! {
     "-webkit-text-decoration-style" => "text-decoration-style",
     "-webkit-border-radius" => "border-radius",
     "-webkit-opacity" => "opacity",
+    "-webkit-hyphens" | "-ms-hyphens" => "hyphens",
     "grid-gap" => "gap",
     "grid-row-gap" => "row-gap",
     "grid-column-gap" => "column-gap",
@@ -2277,6 +2279,7 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::ColorScheme => V::Ui(crate::ui::parse_color_scheme(input)?),
         L::ScrollbarWidth => V::Ui(crate::ui::parse_scrollbar_width(input)?),
         L::ScrollbarColor => V::Ui(crate::ui::parse_scrollbar_color(input)?),
+        L::Hyphens => V::Ui(crate::ui::parse_hyphens(input)?),
         L::UserSelect => V::Ui(crate::ui::parse_user_select(input)?),
         L::PointerEvents => V::Ui(crate::ui::parse_pointer_events(input)?),
         L::BackgroundImage
