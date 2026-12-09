@@ -246,7 +246,7 @@ fn eval(c: &MediaCondition, size: (f32, f32)) -> Option<bool> {
                 scripting: true,
                 screen: None,
             };
-            Some(f.evaluate(&ctx))
+            f.evaluate3(&ctx)
         }
         MediaCondition::Not(c) => eval(c, size).map(|b| !b),
         MediaCondition::And(cs) => {

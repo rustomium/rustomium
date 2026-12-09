@@ -229,20 +229,55 @@ impl MediaQuery {
             MediaType::Print => print_media(),
             MediaType::Other => false,
         };
-        let cond_ok = self.condition.as_ref().is_none_or(|c| c.evaluate(ctx));
+        // An unknown condition makes the query false, `not` or not
+        // (Media Queries 4 §3.2: three-valued logic).
+        let cond_ok = match &self.condition {
+            None => true,
+            Some(c) => match c.evaluate3(ctx) {
+                Some(b) => b,
+                None => return false,
+            },
+        };
         (type_ok && cond_ok) != self.negated
     }
 }
 
 impl MediaCondition {
-    /// Evaluates the condition.
+    /// Evaluates the condition (unknown is false).
     pub fn evaluate(&self, ctx: &MediaContext) -> bool {
+        self.evaluate3(ctx) == Some(true)
+    }
+
+    /// Evaluates the condition with three-valued logic (`None`: unknown):
+    /// `<general-enclosed>` and unknown features are unknown, `not
+    /// unknown` is unknown, `and` and `or` follow Kleene logic.
+    pub fn evaluate3(&self, ctx: &MediaContext) -> Option<bool> {
         match self {
-            MediaCondition::Feature(f) => f.evaluate(ctx),
-            MediaCondition::Not(c) => !c.evaluate(ctx),
-            MediaCondition::And(cs) => cs.iter().all(|c| c.evaluate(ctx)),
-            MediaCondition::Or(cs) => cs.iter().any(|c| c.evaluate(ctx)),
-            MediaCondition::Unknown => false,
+            MediaCondition::Feature(f) => f.evaluate3(ctx),
+            MediaCondition::Not(c) => c.evaluate3(ctx).map(|b| !b),
+            MediaCondition::And(cs) => {
+                let mut unknown = false;
+                for c in cs {
+                    match c.evaluate3(ctx) {
+                        Some(false) => return Some(false),
+                        None => unknown = true,
+                        Some(true) => {}
+                    }
+                }
+                (!unknown).then_some(true)
+            }
+            MediaCondition::Or(cs) => {
+                let mut unknown = false;
+                for c in cs {
+                    match c.evaluate3(ctx) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                (!unknown).then_some(false)
+            }
+            MediaCondition::Unknown => None,
         }
     }
 }
@@ -346,7 +381,7 @@ fn parse_in_parens(input: &mut Input<'_>) -> Option<MediaCondition> {
             }
             let mut inner = Input::new(&b.contents);
             Some(match parse_feature(&mut inner) {
-                Some(f) if inner.is_exhausted() => MediaCondition::Feature(f),
+                Some((f, true)) if inner.is_exhausted() => MediaCondition::Feature(f),
                 _ => MediaCondition::Unknown,
             })
         }
@@ -380,89 +415,261 @@ fn parse_op(input: &mut Input<'_>) -> Option<RangeOp> {
     })
 }
 
-fn parse_value(input: &mut Input<'_>) -> Option<FeatureValue> {
+/// What kind of value a media feature value was written as (for checking
+/// it against the feature's type).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ValueKind {
+    /// An `<integer>` token.
+    Integer,
+    /// A `<number>` that is not an integer token (or a math function).
+    Number,
+    /// `<number> / <number>`.
+    Ratio,
+    /// A `<length>`.
+    Length,
+    /// A `<resolution>`.
+    Resolution,
+    /// An identifier.
+    Ident,
+}
+
+/// A number of a media feature value: a number token, or a math function
+/// that resolves to a number (`calc(-1)`), with whether it was a
+/// negative literal.
+fn feature_number(input: &mut Input<'_>) -> Option<(f64, bool, bool)> {
+    input.try_parse(|i| match i.next()? {
+        ComponentValue::Token(Token::Number(n), _) => Some((n.value, n.value < 0.0, n.is_integer)),
+        ComponentValue::Function(f) if crate::values::is_math_function(&f.name) => {
+            let c = crate::values::parse_math_function(f)?;
+            (c.kind()? == crate::values::CalcKind::Number && c.is_context_free())
+                .then(|| (c.eval(&Context::default(), 0.0).number, false, false))
+        }
+        _ => None,
+    })
+}
+
+fn parse_value(input: &mut Input<'_>) -> Option<(FeatureValue, ValueKind, bool)> {
     input.try_parse(|i| {
+        if let Some((n, negative, integer)) = feature_number(i) {
+            // `<ratio>`: number [/ number] (math functions below zero
+            // clamp to zero, negative literals are invalid).
+            if let Some((d, d_negative, _)) = i.try_parse(|i| {
+                if !i.delim('/') {
+                    return None;
+                }
+                feature_number(i)
+            }) {
+                let (n, d) = (n.max(0.0), d.max(0.0));
+                let v = if d == 0.0 { f64::INFINITY } else { n / d };
+                return Some((
+                    FeatureValue::Number(v),
+                    ValueKind::Ratio,
+                    negative || d_negative,
+                ));
+            }
+            let kind = if integer {
+                ValueKind::Integer
+            } else {
+                ValueKind::Number
+            };
+            return Some((FeatureValue::Number(n), kind, negative));
+        }
         let v = i.next()?;
         Some(match v.token()? {
-            Token::Number(n) => {
-                // `<ratio>`: number [/ number]
-                let mut num = n.value;
-                if let Some(d) = i.try_parse(|i| {
-                    if !i.delim('/') {
-                        return None;
-                    }
-                    i.number_token().map(|n| n.value)
-                }) {
-                    num = if d == 0.0 { f64::INFINITY } else { num / d };
-                }
-                FeatureValue::Number(num)
-            }
             Token::Dimension(n, unit) => {
                 let lower = unit.to_ascii_lowercase();
-                let v = match lower.as_str() {
-                    "dpi" => n.value / 96.0,
-                    "dpcm" => n.value * 2.54 / 96.0,
-                    "dppx" | "x" => n.value,
+                let (v, kind) = match lower.as_str() {
+                    "dpi" => (n.value / 96.0, ValueKind::Resolution),
+                    "dpcm" => (n.value * 2.54 / 96.0, ValueKind::Resolution),
+                    "dppx" | "x" => (n.value, ValueKind::Resolution),
                     _ => {
                         let unit = LengthUnit::from_name(unit)?;
-                        f64::from(
-                            crate::values::Length {
-                                value: n.f32(),
-                                unit,
-                            }
-                            .to_px(&Context::default()),
-                        )
+                        let px = crate::values::Length {
+                            value: n.f32(),
+                            unit,
+                        }
+                        .to_px(&Context::default());
+                        (f64::from(px), ValueKind::Length)
                     }
                 };
-                FeatureValue::Number(v)
+                (FeatureValue::Number(v), kind, n.value < 0.0)
             }
-            Token::Ident(s) => FeatureValue::Ident(s.to_ascii_lowercase().into()),
+            Token::Ident(s) => (
+                FeatureValue::Ident(s.to_ascii_lowercase().into()),
+                ValueKind::Ident,
+                false,
+            ),
             _ => return None,
         })
     })
 }
 
-fn parse_feature(input: &mut Input<'_>) -> Option<MediaFeature> {
+/// The type of a known media feature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FeatureType {
+    /// A range feature taking lengths.
+    Length,
+    /// A range feature taking ratios.
+    Ratio,
+    /// A range feature taking non-negative integers.
+    Integer,
+    /// A range feature taking resolutions.
+    Resolution,
+    /// A range feature taking numbers.
+    Number,
+    /// A discrete feature taking `0` or `1` (`grid`).
+    Boolean,
+    /// A discrete feature taking one of these keywords.
+    Keywords(&'static [&'static str]),
+}
+
+fn feature_type(name: &str) -> Option<FeatureType> {
+    use FeatureType::*;
+    Some(match name {
+        "width" | "height" | "device-width" | "device-height" => Length,
+        "aspect-ratio" | "device-aspect-ratio" => Ratio,
+        "color" | "color-index" | "monochrome" => Integer,
+        "resolution" => Resolution,
+        "device-pixel-ratio" | "transform-3d" => Number,
+        "grid" => Boolean,
+        "orientation" => Keywords(&["portrait", "landscape"]),
+        "scan" => Keywords(&["interlace", "progressive"]),
+        "update" => Keywords(&["none", "slow", "fast"]),
+        "overflow-block" => Keywords(&["none", "scroll", "paged"]),
+        "overflow-inline" => Keywords(&["none", "scroll"]),
+        "color-gamut" => Keywords(&["srgb", "p3", "rec2020"]),
+        "pointer" | "any-pointer" => Keywords(&["none", "coarse", "fine"]),
+        "hover" | "any-hover" => Keywords(&["none", "hover"]),
+        "scripting" => Keywords(&["none", "initial-only", "enabled"]),
+        "prefers-color-scheme" => Keywords(&["light", "dark"]),
+        "prefers-reduced-motion" | "prefers-reduced-transparency" | "prefers-reduced-data" => {
+            Keywords(&["no-preference", "reduce"])
+        }
+        "prefers-contrast" => Keywords(&["no-preference", "less", "more", "custom"]),
+        "forced-colors" => Keywords(&["none", "active"]),
+        "inverted-colors" => Keywords(&["none", "inverted"]),
+        "dynamic-range" | "video-dynamic-range" => Keywords(&["standard", "high"]),
+        "display-mode" => Keywords(&[
+            "fullscreen",
+            "standalone",
+            "minimal-ui",
+            "browser",
+            "picture-in-picture",
+            "window-controls-overlay",
+            "unframed",
+            "tabbed",
+        ]),
+        "display-state" => Keywords(&["fullscreen", "normal", "minimized", "maximized"]),
+        "resizable" => Keywords(&["true", "false"]),
+        "navigation-controls" => Keywords(&["none", "back-button"]),
+        _ => return None,
+    })
+}
+
+/// Whether a value is valid for a known feature (unknown features are
+/// not checked: they evaluate to unknown anyway). `range`: the value is
+/// compared with a range operator or a `min-`/`max-` prefix.
+fn value_valid(
+    name: &str,
+    kind: ValueKind,
+    negative: bool,
+    range: bool,
+    value: &FeatureValue,
+) -> bool {
+    let Some(ty) = feature_type(name) else {
+        return true;
+    };
+    match ty {
+        // (Negative lengths are valid; a unitless number only as zero.)
+        FeatureType::Length => {
+            kind == ValueKind::Length
+                || (matches!(kind, ValueKind::Integer | ValueKind::Number)
+                    && *value == FeatureValue::Number(0.0))
+        }
+        FeatureType::Ratio => {
+            matches!(
+                kind,
+                ValueKind::Ratio | ValueKind::Integer | ValueKind::Number
+            ) && !negative
+        }
+        FeatureType::Integer => kind == ValueKind::Integer && !negative,
+        FeatureType::Resolution => kind == ValueKind::Resolution && !negative,
+        FeatureType::Number => matches!(kind, ValueKind::Integer | ValueKind::Number) && !negative,
+        FeatureType::Boolean => !range && kind == ValueKind::Integer && !negative,
+        FeatureType::Keywords(_) => !range && kind == ValueKind::Ident,
+    }
+}
+
+/// Whether a parsed keyword value is one the feature takes.
+fn keyword_valid(name: &str, value: &FeatureValue) -> bool {
+    match (feature_type(name), value) {
+        (Some(FeatureType::Keywords(words)), FeatureValue::Ident(v)) => words.contains(&&**v),
+        (Some(FeatureType::Boolean), FeatureValue::Number(n)) => *n == 0.0 || *n == 1.0,
+        _ => true,
+    }
+}
+
+/// Parses a media feature; `None` when it does not parse, `Some((f,
+/// false))` when it parses but its value is not valid for the feature
+/// (it is then unknown, like `<general-enclosed>`).
+fn parse_feature(input: &mut Input<'_>) -> Option<(MediaFeature, bool)> {
     // `name`, `name: value`, `name op value`, `value op name [op value]`.
     if let Some(name) = input.try_parse(|i| i.ident().map(str::to_ascii_lowercase)) {
         if input.is_exhausted() {
-            return Some(MediaFeature {
-                name: name.into(),
-                tests: None,
-            });
+            // (`min-`/`max-` features have no boolean context.)
+            let valid = !(name.starts_with("min-") || name.starts_with("max-"));
+            return Some((
+                MediaFeature {
+                    name: name.into(),
+                    tests: None,
+                },
+                valid,
+            ));
         }
         if input
             .try_parse(|i| matches!(i.next()?.token()?, Token::Colon).then_some(()))
             .is_some()
         {
-            let value = parse_value(input)?;
-            let (name, op) = if let Some(n) = name.strip_prefix("min-") {
-                (n.to_owned(), RangeOp::Ge)
+            let (value, kind, negative) = parse_value(input)?;
+            let (name, op, prefixed) = if let Some(n) = name.strip_prefix("min-") {
+                (n.to_owned(), RangeOp::Ge, true)
             } else if let Some(n) = name.strip_prefix("max-") {
-                (n.to_owned(), RangeOp::Le)
+                (n.to_owned(), RangeOp::Le, true)
             } else if let Some(n) = name.strip_prefix("-webkit-min-") {
-                (n.to_owned(), RangeOp::Ge)
+                (n.to_owned(), RangeOp::Ge, true)
             } else if let Some(n) = name.strip_prefix("-webkit-max-") {
-                (n.to_owned(), RangeOp::Le)
+                (n.to_owned(), RangeOp::Le, true)
             } else {
-                (name, RangeOp::Eq)
+                (name, RangeOp::Eq, false)
             };
-            return Some(MediaFeature {
-                name: name.into(),
-                tests: Some(vec![(op, value)]),
-            });
+            let valid = value_valid(&name, kind, negative, prefixed, &value)
+                && keyword_valid(&name, &value);
+            return Some((
+                MediaFeature {
+                    name: name.into(),
+                    tests: Some(vec![(op, value)]),
+                },
+                valid,
+            ));
         }
         let op = parse_op(input)?;
-        let value = parse_value(input)?;
-        return Some(MediaFeature {
-            name: name.into(),
-            tests: Some(vec![(op, value)]),
-        });
+        let (value, kind, negative) = parse_value(input)?;
+        let valid = !(name.starts_with("min-") || name.starts_with("max-"))
+            && value_valid(&name, kind, negative, true, &value);
+        return Some((
+            MediaFeature {
+                name: name.into(),
+                tests: Some(vec![(op, value)]),
+            },
+            valid,
+        ));
     }
     // value op name [op value]
-    let v1 = parse_value(input)?;
+    let (v1, k1, n1) = parse_value(input)?;
     let op1 = parse_op(input)?;
     let name = input.ident()?.to_ascii_lowercase();
+    let mut valid = !(name.starts_with("min-") || name.starts_with("max-"))
+        && value_valid(&name, k1, n1, true, &v1);
     let mut tests = vec![(op1.flip(), v1)];
     if let Some(op2) = parse_op(input) {
         // Both operators must point the same way.
@@ -474,17 +681,28 @@ fn parse_feature(input: &mut Input<'_>) -> Option<MediaFeature> {
         if !same_dir {
             return None;
         }
-        tests.push((op2, parse_value(input)?));
+        let (v2, k2, n2) = parse_value(input)?;
+        valid &= value_valid(&name, k2, n2, true, &v2);
+        tests.push((op2, v2));
     }
-    Some(MediaFeature {
-        name: name.into(),
-        tests: Some(tests),
-    })
+    Some((
+        MediaFeature {
+            name: name.into(),
+            tests: Some(tests),
+        },
+        valid,
+    ))
 }
 
 impl MediaFeature {
-    /// Evaluates the feature.
+    /// Evaluates the feature (unknown is false).
     pub fn evaluate(&self, ctx: &MediaContext) -> bool {
+        self.evaluate3(ctx) == Some(true)
+    }
+
+    /// Evaluates the feature: `None` when it is unknown (an unknown name,
+    /// or a value of the wrong type).
+    pub fn evaluate3(&self, ctx: &MediaContext) -> Option<bool> {
         let d = &ctx.device;
         let w = f64::from(d.viewport_width);
         let h = f64::from(d.viewport_height);
@@ -524,6 +742,11 @@ impl MediaFeature {
             }
             "forced-colors" | "inverted-colors" => ident("none"),
             "display-mode" => ident("browser"),
+            // (Media Queries 5, tentative: a normal, resizable browser
+            // window with a back button.)
+            "display-state" => ident("normal"),
+            "resizable" => ident("true"),
+            "navigation-controls" => ident("back-button"),
             "update" => ident("fast"),
             "overflow-block" | "overflow-inline" => ident("scroll"),
             "color-gamut" => ident("srgb"),
@@ -531,19 +754,27 @@ impl MediaFeature {
             "transform-3d" => num(1.0),
             _ => None,
         };
-        let Some(current) = current else {
-            return false;
-        };
+        let current = current?;
         match &self.tests {
-            None => match &current {
+            None => Some(match &current {
                 FeatureValue::Number(n) => *n != 0.0,
                 FeatureValue::Ident(s) => !matches!(&**s, "none" | "no-preference"),
-            },
-            Some(tests) => tests.iter().all(|(op, v)| match (&current, v) {
-                (FeatureValue::Number(a), FeatureValue::Number(b)) => op.test(*a, *b),
-                (FeatureValue::Ident(a), FeatureValue::Ident(b)) => *op == RangeOp::Eq && a == b,
-                _ => false,
             }),
+            Some(tests) => {
+                let mut all = true;
+                for (op, v) in tests {
+                    all &= match (&current, v) {
+                        (FeatureValue::Number(a), FeatureValue::Number(b)) => op.test(*a, *b),
+                        (FeatureValue::Ident(a), FeatureValue::Ident(b)) if *op == RangeOp::Eq => {
+                            a == b
+                        }
+                        // A value of the wrong type, or a range test of a
+                        // discrete feature.
+                        _ => return None,
+                    };
+                }
+                Some(all)
+            }
         }
     }
 }

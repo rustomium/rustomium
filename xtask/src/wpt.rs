@@ -977,6 +977,10 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     } else {
         job.html.clone()
     };
+    // The screen (`device-*` media features) is the same for the page and
+    // its frames: the top-level viewport, which is also what `screen`
+    // reports to scripts when the embedder tells no screen.
+    rustomium_style::media::set_screen_size(Some((800.0, 600.0)));
     // `load` waits for the images found once parsing is done.
     page.set_load_delayed(true);
     match ct {
