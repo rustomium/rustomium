@@ -474,6 +474,22 @@ fn parse_value(input: &mut Input<'_>) -> Option<(FeatureValue, ValueKind, bool)>
             };
             return Some((FeatureValue::Number(n), kind, negative));
         }
+        if let Some(r) = i.try_parse(|i| match i.next()? {
+            ComponentValue::Function(f) if crate::values::is_math_function(&f.name) => {
+                match crate::values::parse_math_function(f) {
+                    Some(c) => (c.kind()? == crate::values::CalcKind::Length).then(|| {
+                        let px = c.eval(&Context::default(), 0.0).px;
+                        (FeatureValue::Number(px), ValueKind::Length, false)
+                    }),
+                    // A math function of a type the calc engine lacks
+                    // (`calc(6x / 2)`): a resolution that matches nothing.
+                    None => Some((FeatureValue::Number(f64::NAN), ValueKind::Resolution, false)),
+                }
+            }
+            _ => None,
+        }) {
+            return Some(r);
+        }
         let v = i.next()?;
         Some(match v.token()? {
             Token::Dimension(n, unit) => {
@@ -592,7 +608,8 @@ fn value_valid(
                 ValueKind::Ratio | ValueKind::Integer | ValueKind::Number
             ) && !negative
         }
-        FeatureType::Integer => kind == ValueKind::Integer && !negative,
+        // (Negative integers are valid values that match nothing.)
+        FeatureType::Integer => kind == ValueKind::Integer,
         FeatureType::Resolution => kind == ValueKind::Resolution && !negative,
         FeatureType::Number => matches!(kind, ValueKind::Integer | ValueKind::Number) && !negative,
         FeatureType::Boolean => !range && kind == ValueKind::Integer && !negative,
@@ -748,6 +765,8 @@ impl MediaFeature {
             "resizable" => ident("true"),
             "navigation-controls" => ident("back-button"),
             "update" => ident("fast"),
+            // (Not a scanning display: `(scan)` and its values are false.)
+            "scan" => ident("none"),
             "overflow-block" | "overflow-inline" => ident("scroll"),
             "color-gamut" => ident("srgb"),
             "dynamic-range" | "video-dynamic-range" => ident("standard"),
