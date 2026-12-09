@@ -878,3 +878,83 @@ fn clearfix_after_floats_grows_the_container() {
         assert_approx!(x.y, 60.0);
     }
 }
+
+// ----- text-overflow and line clamping (CSS Overflow 4 §5.1, §4) -----
+
+#[test]
+fn text_overflow_ellipsis_truncates_the_end_of_a_nowrap_line() {
+    let d = run(
+        r#"<div id=a style="width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">Lorem ipsum dolor sit amet consectetur</div>
+           <div id=b style="width: 100px; white-space: nowrap; text-overflow: ellipsis">Lorem ipsum dolor sit amet consectetur</div>
+           <div id=c style="width: 400px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">Lorem</div>"#,
+        RESET,
+    );
+    let texts = d.texts();
+    let a: Vec<_> = texts.iter().filter(|(_, r)| r.y < 20.0).collect();
+    assert_eq!(a.len(), 2, "{texts:?}");
+    let (text, r) = a[0];
+    assert!("Lorem ipsum dolor sit amet consectetur".starts_with(text.as_str()));
+    assert!(text.len() < 20, "{text}");
+    let (mark, m) = a[1];
+    assert_eq!(mark, "\u{2026}");
+    // The ellipsis follows the kept text and fits in the line.
+    assert_approx!(m.x, r.right());
+    assert!(m.right() <= 100.0 + 0.01, "{m:?}");
+    // The line keeps its height; the box its size.
+    assert_approx!(d.rect("a").width, 100.0);
+    // Without overflow clipping, nothing is truncated.
+    assert!(
+        texts
+            .iter()
+            .any(|(t, _)| t == "Lorem ipsum dolor sit amet consectetur")
+    );
+    // Content that fits is not truncated.
+    assert!(texts.iter().any(|(t, _)| t == "Lorem"));
+    assert_eq!(texts.iter().filter(|(t, _)| t == "\u{2026}").count(), 1);
+}
+
+#[test]
+fn text_overflow_removes_atomic_inlines_and_honours_rtl() {
+    let d = run(
+        r#"<div style="width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">ab<span id=i style="display: inline-block; width: 200px; height: 10px"></span></div>
+           <div style="width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl">Lorem ipsum dolor sit amet consectetur</div>
+           <div style='width: 100px; overflow: hidden; white-space: nowrap; text-overflow: "--"'>Lorem ipsum dolor sit amet</div>"#,
+        RESET,
+    );
+    // The inline-block overlapping the ellipsis is hidden.
+    assert!(d.tree.bounding_box(d.node("i")).is_none());
+    let texts = d.texts();
+    let marks: Vec<_> = texts.iter().filter(|(t, _)| t == "\u{2026}").collect();
+    assert_eq!(marks.len(), 2, "{texts:?}");
+    // Right-to-left: the ellipsis at the left edge, the text after it.
+    let (_, m) = marks[1];
+    assert!(m.x >= -0.01, "{m:?}");
+    let rtl = texts
+        .iter()
+        .find(|(t, r)| r.y > m.y - 1.0 && r.y < m.y + 1.0 && t != "\u{2026}")
+        .expect("kept rtl text");
+    assert_approx!(rtl.1.x, m.right());
+    assert!(rtl.1.right() <= 100.0 + 0.01);
+    assert!(texts.iter().any(|(t, _)| t == "--"));
+}
+
+#[test]
+fn line_clamp_keeps_n_lines_and_ends_with_an_ellipsis() {
+    let d = run(
+        r#"<div id=a style="width: 200px; line-clamp: 2; line-height: 20px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</div>
+           <div id=b style="width: 200px; line-clamp: 3; line-height: 20px">short</div>
+           <div id=c style="line-clamp: 1; line-height: 20px"><div>first</div><div id=hidden>second</div></div>"#,
+        RESET,
+    );
+    // The height ends after the second line.
+    assert_approx!(d.rect("a").height, 40.0);
+    assert_approx!(d.rect("b").height, 20.0);
+    assert_approx!(d.rect("c").height, 20.0);
+    let texts = d.texts();
+    let marks: Vec<_> = texts.iter().filter(|(t, _)| t == "\u{2026}").collect();
+    // Clamped boxes with content after the clamp point end with one.
+    assert_eq!(marks.len(), 2, "{texts:?}");
+    assert!(marks[0].1.right() <= 200.0 + 0.01);
+    assert!(texts.iter().all(|(t, _)| !t.contains("fifteen")));
+    assert!(d.tree.bounding_box(d.node("hidden")).is_none());
+}

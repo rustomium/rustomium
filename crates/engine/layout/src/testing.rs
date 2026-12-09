@@ -1225,6 +1225,26 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     }
                 }
             }
+            "text-overflow" => {
+                use rustomium_style::truncation::{OverflowSide, TextOverflow};
+                let side = |t: &str| match t {
+                    "ellipsis" => OverflowSide::Ellipsis,
+                    s if s.starts_with('"') => OverflowSide::String(Arc::from(s.trim_matches('"'))),
+                    _ => OverflowSide::Clip,
+                };
+                let t = tokens(v);
+                cv.text_overflow = t.first().map(|f| {
+                    Arc::new(TextOverflow {
+                        first: side(f),
+                        second: t.get(1).map(|s| side(s)),
+                    })
+                });
+            }
+            // (The used clamp of `line-clamp: <n>`.)
+            "line-clamp" => {
+                cv.clamp_lines = lv.parse().unwrap_or(0);
+                cv.block_ellipsis = rustomium_style::truncation::BlockEllipsis::Ellipsis;
+            }
             _ => {}
         }
     }

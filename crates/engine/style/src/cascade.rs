@@ -1885,6 +1885,10 @@ impl Computer<'_, '_> {
                 cv.scrollbar_width = *w;
             }
             (L::Hyphens, V::Ui(crate::ui::UiValue::Hyphens(h))) => cv.hyphens = *h,
+            (
+                L::TextOverflow | L::MaxLines | L::BlockEllipsis | L::Continue | L::WebkitBoxOrient,
+                V::Ui(v),
+            ) => crate::truncation::apply(id, v, cv),
             (L::ScrollbarColor, V::Ui(crate::ui::UiValue::ScrollbarColor(c))) => {
                 cv.scrollbar_color = c.as_deref().map(|(thumb, track)| {
                     (self.color(thumb, cv.color), self.color(track, cv.color))
@@ -2064,6 +2068,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
                 || crate::transform::copy_field(id, src, dst)
                 || crate::animation::copy_field(id, src, dst)
                 || crate::outline::copy_field(id, src, dst)
+                || crate::truncation::copy_field(id, src, dst)
                 || crate::container::copy_field(id, src, dst)
                 || crate::svg::copy_field(id, src, dst);
         }
@@ -2094,6 +2099,40 @@ pub(crate) fn blockify(d: Display) -> Display {
     }
 }
 
+/// The used line clamp (CSS Overflow 4 §4.2): `max-lines` applies with
+/// `continue: discard | collapse`, and with `-webkit-legacy` (what
+/// `-webkit-line-clamp` sets) only to `display: -webkit-box` /
+/// `-webkit-inline-box` with `-webkit-box-orient: vertical`, which then
+/// compute to `flow-root` / `inline-block`.
+fn line_clamp_fixup(cv: &mut ComputedValues) {
+    use crate::truncation::{BoxOrient, Continue};
+    cv.clamp_lines = 0;
+    let legacy_box = match cv.display {
+        Display::Normal {
+            outside,
+            inside: DisplayInside::WebkitBox,
+            list_item,
+        } if cv.webkit_box_orient == BoxOrient::Vertical => Some((outside, list_item)),
+        _ => None,
+    };
+    let applies = match cv.continue_ {
+        Continue::Normal => false,
+        Continue::Discard | Continue::Collapse => true,
+        Continue::WebkitLegacy => legacy_box.is_some(),
+    };
+    if !applies {
+        return;
+    }
+    if let Some((outside, list_item)) = legacy_box {
+        cv.display = Display::Normal {
+            outside,
+            inside: DisplayInside::FlowRoot,
+            list_item,
+        };
+    }
+    cv.clamp_lines = cv.max_lines.lines.unwrap_or(0);
+}
+
 /// Post-cascade adjustments.
 fn fixup(cv: &mut ComputedValues, inputs: &ComputeInputs<'_>) {
     // Absolutely positioned boxes don't float.
@@ -2107,7 +2146,7 @@ fn fixup(cv: &mut ComputedValues, inputs: &ComputeInputs<'_>) {
     // Flex and grid items are blockified.
     if inputs.pseudo != Some(PseudoElement::Marker)
         && let Some(Display::Normal {
-            inside: DisplayInside::Flex | DisplayInside::Grid,
+            inside: DisplayInside::Flex | DisplayInside::Grid | DisplayInside::WebkitBox,
             ..
         }) = inputs.parent_display
     {
@@ -2118,6 +2157,7 @@ fn fixup(cv: &mut ComputedValues, inputs: &ComputeInputs<'_>) {
     if needs_block {
         cv.display = blockify(cv.display);
     }
+    line_clamp_fixup(cv);
     if inputs.is_root && cv.display == Display::Contents {
         cv.display = Display::BLOCK;
     }

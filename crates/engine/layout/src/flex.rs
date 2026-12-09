@@ -238,21 +238,22 @@ pub(crate) fn layout_flex(
 ) -> (BoxFragment, Vec<PendingAbs>) {
     let style = ctx.tree.get(id).style.clone();
     let rtl = style.direction == Direction::Rtl;
-    let row = style.flex_direction.is_row();
+    let direction = style.used_flex_direction();
+    let row = direction.is_row();
     let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
     let mut axes = Axes {
         row,
         main_reverse: if row {
-            style.flex_direction.is_reverse() != rtl
+            direction.is_reverse() != rtl
         } else {
-            style.flex_direction.is_reverse()
+            direction.is_reverse()
         },
         cross_reverse: if row {
             wrap_reverse
         } else {
             wrap_reverse != rtl
         },
-        dir_reverse: style.flex_direction.is_reverse(),
+        dir_reverse: direction.is_reverse(),
         wrap_reverse,
         main_definite: false,
     };
@@ -1406,7 +1407,7 @@ fn align_cross(items: &mut [Item], line: &Line, axes: Axes, cross_size: f32) {
 /// outer contributions).
 pub(crate) fn intrinsic_flex_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
     let style = ctx.tree.get(id).style.clone();
-    let row = style.flex_direction.is_row();
+    let row = style.used_flex_direction().is_row();
     let wrap = style.flex_wrap != FlexWrap::Nowrap;
     let gap = if row {
         style

@@ -183,6 +183,10 @@ pub enum DisplayInside {
     Grid,
     /// Ruby container.
     Ruby,
+    /// Legacy `-webkit-box` / `-webkit-inline-box`: laid out as a flex
+    /// container (a column one with `-webkit-box-orient: vertical`); with
+    /// a line clamp it computes to `flow-root` / `inline-block`.
+    WebkitBox,
 }
 
 /// Internal table and ruby display types.
@@ -1943,6 +1947,19 @@ pub struct ComputedValues {
     pub scrollbar_color: Option<(Rgba, Rgba)>,
     /// `hyphens` *(inherited)*.
     pub hyphens: crate::ui::Hyphens,
+    /// `text-overflow` (`None` = `clip`).
+    pub text_overflow: Option<Arc<crate::truncation::TextOverflow>>,
+    /// `max-lines`.
+    pub max_lines: crate::truncation::MaxLines,
+    /// `block-ellipsis` *(inherited)*.
+    pub block_ellipsis: crate::truncation::BlockEllipsis,
+    /// `continue`.
+    pub continue_: crate::truncation::Continue,
+    /// Legacy `-webkit-box-orient`.
+    pub webkit_box_orient: crate::truncation::BoxOrient,
+    /// The used line clamp (see [`ComputedValues::line_clamp`]): the
+    /// number of lines, 0 for none. Set by the cascade.
+    pub clamp_lines: u32,
     /// `user-select` (`auto` resolves against the parent when used).
     pub user_select: crate::ui::UserSelect,
     /// `pointer-events` *(inherited)*.
@@ -2069,6 +2086,12 @@ impl ComputedValues {
             },
             scrollbar_width: crate::ui::ScrollbarWidth::Auto,
             hyphens: crate::ui::Hyphens::Manual,
+            text_overflow: None,
+            max_lines: crate::truncation::MaxLines::default(),
+            block_ellipsis: crate::truncation::BlockEllipsis::NoEllipsis,
+            continue_: crate::truncation::Continue::Normal,
+            webkit_box_orient: crate::truncation::BoxOrient::Horizontal,
+            clamp_lines: 0,
             scrollbar_color: None,
             user_select: crate::ui::UserSelect::Auto,
             pointer_events: crate::ui::PointerEvents::Auto,
@@ -2113,6 +2136,7 @@ impl ComputedValues {
             color_scheme: parent.color_scheme,
             scrollbar_color: parent.scrollbar_color,
             hyphens: parent.hyphens,
+            block_ellipsis: parent.block_ellipsis.clone(),
             pointer_events: parent.pointer_events,
             svg: crate::svg::SvgValues::inherit(&parent.svg),
             cursor: parent.cursor,
@@ -2136,6 +2160,39 @@ impl ComputedValues {
             LineHeight::Normal => normal,
             LineHeight::Number(n) => n * self.font.size,
             LineHeight::Length(px) => px,
+        }
+    }
+
+    /// The used line clamp of a block container: the number of lines
+    /// kept and the ellipsis ending the last one (CSS Overflow 4 §4).
+    /// `None` when its lines are not clamped.
+    pub fn line_clamp(&self) -> Option<crate::truncation::LineClamp> {
+        use crate::truncation::{BlockEllipsis, ELLIPSIS, LineClamp};
+        if self.clamp_lines == 0 {
+            return None;
+        }
+        Some(LineClamp {
+            lines: self.clamp_lines,
+            ellipsis: match &self.block_ellipsis {
+                BlockEllipsis::NoEllipsis => None,
+                BlockEllipsis::Ellipsis => Some(Arc::from(ELLIPSIS)),
+                BlockEllipsis::String(s) => Some(s.clone()),
+            },
+        })
+    }
+
+    /// The used `flex-direction`: a legacy `-webkit-box` lays its children
+    /// out along `-webkit-box-orient` instead.
+    pub fn used_flex_direction(&self) -> FlexDirection {
+        match self.display {
+            Display::Normal {
+                inside: DisplayInside::WebkitBox,
+                ..
+            } => match self.webkit_box_orient {
+                crate::truncation::BoxOrient::Vertical => FlexDirection::Column,
+                crate::truncation::BoxOrient::Horizontal => FlexDirection::Row,
+            },
+            _ => self.flex_direction,
         }
     }
 }

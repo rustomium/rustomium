@@ -7,6 +7,18 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- Long text can end in an ellipsis: `text-overflow` (`clip`, `ellipsis` or
+  a custom string, one or two values) cuts off overflowing lines in boxes
+  that hide their overflow, removing whole characters and inline images
+  that would sit under the "…" and putting it on the correct side in
+  right-to-left text. A click on the ellipsis goes to the element it
+  covers, and scrolling still reaches the hidden part.
+- Paragraphs can be limited to a number of lines: `-webkit-line-clamp` with
+  `display: -webkit-box`, and the newer `line-clamp`, `max-lines`,
+  `block-ellipsis` and `continue` properties, hide everything after the
+  last allowed line, end it with an ellipsis and shrink the box to fit.
+  `display: -webkit-box` / `-webkit-inline-box` with `-webkit-box-orient`
+  now lay out like the column flex boxes they stand for.
 - Keyboard and mouse events answer `getModifierState()` (Control, Shift,
   Alt, Meta, AltGraph, CapsLock and the other UI Events modifier keys), and
   the legacy `initKeyboardEvent()` and `initCompositionEvent()` work.
@@ -43,6 +55,8 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- Setting a shorthand such as `-webkit-line-clamp` from script replaces
+  the values of its individual properties that were set before.
 - DOM methods the browser does not implement are no longer offered to
   pages: they used to exist and throw "NotSupportedError" when called, so
   feature checks such as `if (element.setHTML)` took the wrong path and

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Text overflow and line clamp</title>
+<style>
+  body { margin: 16px; font: 14px/1.4 sans-serif; color: #222; background: #fff; }
+  h2 { font-size: 13px; margin: 14px 0 6px; color: #555; }
+  .grid { display: grid; grid-template-columns: repeat(3, 180px); gap: 12px; }
+  .card { border: 1px solid #ccd; border-radius: 6px; padding: 8px; background: #f7f8fc; }
+  .card .title {
+    font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .card .meta { color: #667; font-size: 12px; }
+  table { border-collapse: collapse; }
+  td { border: 1px solid #aab; padding: 4px 6px; }
+  td.name { max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rtl {
+    direction: rtl; width: 200px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; border: 1px solid #aab; padding: 2px 4px;
+  }
+  .clamp {
+    width: 300px; display: -webkit-box; -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3; overflow: hidden; border: 1px solid #aab; padding: 4px;
+  }
+  .after { color: #070; }
+</style>
+</head>
+<body>
+<h2>Card grid with ellipsis titles</h2>
+<div class="grid">
+  <div class="card"><div class="title">Short title</div><div class="meta">fits</div></div>
+  <div class="card"><div class="title">A considerably longer card title that overflows</div><div class="meta">ellipsis</div></div>
+  <div class="card"><div class="title">Title with <img style="width:12px;height:12px;background:#c33;display:inline-block"> icon and more words</div><div class="meta">inline image</div></div>
+</div>
+
+<h2>Table cell</h2>
+<table>
+  <tr><td class="name">quarterly-report-final-revised-v2.pdf</td><td>2.4 MB</td></tr>
+  <tr><td class="name">notes.txt</td><td>3 KB</td></tr>
+</table>
+
+<h2>Right-to-left</h2>
+<div class="rtl">A right to left line that is far too long to fit</div>
+
+<h2>Three-line clamp</h2>
+<div class="clamp">Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit.</div>
+<p class="after">This paragraph follows the clamped block directly.</p>
+</body>
+</html>

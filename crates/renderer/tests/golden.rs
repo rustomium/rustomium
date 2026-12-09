@@ -295,3 +295,15 @@ fn registered_custom_properties_tailwind_style() {
     check("registered-properties", &raster(&out, VIEWPORT));
     let _ = r.shutdown();
 }
+
+#[test]
+fn text_overflow_ellipsis_and_line_clamp() {
+    // Ellipsis titles in a card grid, a table cell, a right-to-left line
+    // and a three-line `-webkit-line-clamp` paragraph.
+    let r = renderer();
+    let url = file_url(&pages().join("text-overflow.html"));
+    let out = load(&r, &url, VIEWPORT);
+    assert_eq!(out.title, "Text overflow and line clamp");
+    check("text-overflow", &raster(&out, VIEWPORT));
+    let _ = r.shutdown();
+}

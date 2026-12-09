@@ -228,6 +228,11 @@ longhands! {
     ObjectFit = "object-fit", inherited: false;
     ObjectPosition = "object-position", inherited: false;
     WebkitBoxAlign = "-webkit-box-align", inherited: false;
+    WebkitBoxOrient = "-webkit-box-orient", inherited: false;
+    TextOverflow = "text-overflow", inherited: false;
+    MaxLines = "max-lines", inherited: false;
+    BlockEllipsis = "block-ellipsis", inherited: true;
+    Continue = "continue", inherited: false;
     Clip = "clip", inherited: false;
     Fill = "fill", inherited: true;
     FillOpacity = "fill-opacity", inherited: true;
@@ -1053,6 +1058,8 @@ shorthands! {
     Transition = "transition";
     Outline = "outline";
     Container = "container";
+    LineClamp = "line-clamp";
+    WebkitLineClamp = "-webkit-line-clamp";
     All = "all";
 }
 
@@ -1181,6 +1188,7 @@ impl ShorthandId {
             S::Transition => crate::animation::TRANSITION_LONGHANDS.to_vec(),
             S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
             S::Container => crate::container::CONTAINER_LONGHANDS.to_vec(),
+            S::LineClamp | S::WebkitLineClamp => crate::truncation::LINE_CLAMP_LONGHANDS.to_vec(),
             S::All => LonghandId::ALL
                 .iter()
                 .copied()
@@ -1367,6 +1375,9 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     if crate::container::is_container_longhand(id) {
         return crate::container::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Container(Box::new(v)));
+    }
+    if crate::truncation::is_truncation_longhand(id) {
+        return crate::truncation::parse_longhand(id, value).map(SpecifiedValue::Ui);
     }
     if crate::outline::is_outline_longhand(id) {
         return crate::outline::parse_longhand(id, value)
@@ -1563,11 +1574,11 @@ fn parse_display(input: &mut Input<'_>) -> Option<Display> {
         "contents" => Some(Display::Contents),
         "inline-block" => Some(n(O::Inline, I::FlowRoot, false)),
         "inline-table" => Some(n(O::Inline, I::Table, false)),
-        "inline-flex" | "-webkit-inline-box" | "-webkit-inline-flex" => {
-            Some(n(O::Inline, I::Flex, false))
-        }
+        "inline-flex" | "-webkit-inline-flex" => Some(n(O::Inline, I::Flex, false)),
+        "-webkit-inline-box" => Some(n(O::Inline, I::WebkitBox, false)),
         "inline-grid" => Some(n(O::Inline, I::Grid, false)),
-        "-webkit-box" | "-webkit-flex" => Some(n(O::Block, I::Flex, false)),
+        "-webkit-flex" => Some(n(O::Block, I::Flex, false)),
+        "-webkit-box" => Some(n(O::Block, I::WebkitBox, false)),
         "table-row-group" => Some(Display::Internal(DisplayInternal::TableRowGroup)),
         "table-header-group" => Some(Display::Internal(DisplayInternal::TableHeaderGroup)),
         "table-footer-group" => Some(Display::Internal(DisplayInternal::TableFooterGroup)),
@@ -2374,6 +2385,11 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             let v = crate::container::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
             V::Container(Box::new(v))
+        }
+        L::TextOverflow | L::MaxLines | L::BlockEllipsis | L::Continue | L::WebkitBoxOrient => {
+            let v = crate::truncation::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Ui(v)
         }
     })
 }
@@ -3187,6 +3203,8 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Transition => return crate::animation::parse_transition_shorthand(value),
         S::Outline => return crate::outline::parse_shorthand(value),
         S::Container => return crate::container::parse_shorthand(value),
+        S::LineClamp => return crate::truncation::parse_line_clamp(value),
+        S::WebkitLineClamp => return crate::truncation::parse_webkit_line_clamp(value),
         S::All => return None,
     })
 }

@@ -1366,6 +1366,16 @@ impl Builder<'_> {
             (BoxKind::BlockFlow | BoxKind::InlineFlow, Some(n), None) => self.rendered_legend(n),
             _ => None,
         };
+        // A fieldset's contents are an independent formatting context
+        // (HTML §15.3.13): a line clamp on the fieldset clamps nothing.
+        let style = match node {
+            Some(n) if style.clamp_lines > 0 && self.dom.is_html_element(n, "fieldset") => {
+                let mut s = (*style).clone();
+                s.clamp_lines = 0;
+                Arc::new(s)
+            }
+            _ => style,
+        };
         self.tree.push(LayoutBox {
             kind,
             node,
@@ -1611,7 +1621,7 @@ impl Builder<'_> {
         // Flex containers, tables and internal table boxes.
         match style.display {
             Display::Normal {
-                inside: DisplayInside::Flex,
+                inside: DisplayInside::Flex | DisplayInside::WebkitBox,
                 ..
             } => {
                 let mut none = Vec::new();
@@ -2077,6 +2087,11 @@ impl Builder<'_> {
         if items.iter().any(|i| self.is_significant(i)) {
             let mut anon = ComputedValues::inherited_from(parent_style);
             anon.display = Display::BLOCK;
+            // `text-overflow` of a parent clipping overflow applies to the
+            // lines of its anonymous blocks.
+            if parent_style.overflow_x != rustomium_style::computed::Overflow::Visible {
+                anon.text_overflow = parent_style.text_overflow.clone();
+            }
             let ids = items
                 .iter()
                 .map(|i| match i {

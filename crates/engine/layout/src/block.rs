@@ -191,6 +191,8 @@ pub(crate) fn establishes_bfc(style: &ComputedValues) -> bool {
     }
     if style.float != rustomium_style::computed::Float::None
         || matches!(style.position, Position::Absolute | Position::Fixed)
+        // A line-clamp container (CSS Overflow 4 §4.1).
+        || style.clamp_lines > 0
     {
         return true;
     }
@@ -234,6 +236,62 @@ pub(crate) fn relative_offset(style: &ComputedValues, cb: Cb) -> (f32, f32) {
 #[derive(Debug, Default)]
 pub(crate) struct Bfc {
     pub(crate) floats: FloatContext,
+    /// Line clamping, when the BFC root is a line-clamp container.
+    pub(crate) clamp: Option<Box<Clamp>>,
+}
+
+/// The line clamp of a BFC (CSS Overflow 4 §4): the lines of the root's
+/// inline formatting contexts (not of nested independent formatting
+/// contexts) are counted; after the last kept line, which ends with the
+/// block ellipsis when content follows, nothing more is laid out, so the
+/// boxes containing it end there.
+#[derive(Debug)]
+pub(crate) struct Clamp {
+    /// Lines that may still be laid out.
+    pub(crate) remaining: u32,
+    /// The block ellipsis (`None`: `no-ellipsis`).
+    pub(crate) ellipsis: Option<Arc<str>>,
+    /// The clamp point was reached: what follows is discarded.
+    pub(crate) done: bool,
+    /// The block containers being laid out (outermost first), with the
+    /// index of the child being laid out: where to look for content after
+    /// the clamp point.
+    pub(crate) path: Vec<(BoxId, usize)>,
+}
+
+impl Clamp {
+    /// Whether in-flow content follows the child being laid out, at any
+    /// level of [`Clamp::path`].
+    pub(crate) fn content_follows(&self, ctx: &mut LayoutContext<'_>) -> bool {
+        let tree = ctx.tree;
+        self.path.iter().rev().any(|&(parent, index)| {
+            tree.get(parent)
+                .children
+                .get(index + 1..)
+                .unwrap_or_default()
+                .iter()
+                .any(|&c| has_line_content(ctx, c, 0))
+        })
+    }
+}
+
+/// Whether in-flow box `id` holds content (a line box or a box other than
+/// an empty block container).
+fn has_line_content(ctx: &mut LayoutContext<'_>, id: BoxId, depth: usize) -> bool {
+    let tree = ctx.tree;
+    let b = tree.get(id);
+    if b.is_out_of_flow() {
+        return false;
+    }
+    match b.kind {
+        BoxKind::InlineFlow => inline::prepared(ctx, id).has_content(),
+        BoxKind::BlockFlow if depth < crate::box_tree::MAX_DEPTH => b
+            .children
+            .iter()
+            .any(|&c| has_line_content(ctx, c, depth + 1)),
+        BoxKind::BlockFlow => false,
+        _ => true,
+    }
 }
 
 pub(crate) fn new_box_fragment(
@@ -408,6 +466,14 @@ fn layout_bfc_root_uncached(
     let content_top = h.border.top + h.padding.top;
     let content_x = h.border.left + h.padding.left;
     let mut bfc = Bfc::default();
+    if let Some(c) = style.line_clamp() {
+        bfc.clamp = Some(Box::new(Clamp {
+            remaining: c.lines,
+            ellipsis: c.ellipsis,
+            done: false,
+            path: Vec::new(),
+        }));
+    }
     let mut flow = Flow {
         cursor_y: content_top,
         strut: Strut::default(),
@@ -435,7 +501,10 @@ fn layout_bfc_root_uncached(
         &mut baseline,
     );
     let mut auto_h = flow.hypothetical_y() - content_top;
-    if let Some(fb) = bfc.floats.max_bottom() {
+    // (A line-clamp container's height ends after its last line.)
+    if let Some(fb) = bfc.floats.max_bottom()
+        && bfc.clamp.is_none()
+    {
         auto_h = auto_h.max(fb - content_top);
     }
     let content_h = match forced_height {
@@ -655,8 +724,13 @@ fn layout_block_children(
     baseline: &mut Option<f32>,
 ) {
     let tree = ctx.tree;
-    for &child in &tree.get(id).children {
+    for (index, &child) in tree.get(id).children.iter().enumerate() {
         let cbox = tree.get(child);
+        if bfc.clamp.as_ref().is_some_and(|c| c.done) && !cbox.is_absolutely_positioned() {
+            // After the clamp point: discarded (absolutely positioned
+            // boxes stay, at the end of the content).
+            continue;
+        }
         if cbox.is_absolutely_positioned() {
             flow.note_unresolved_read();
             pending.push(PendingAbs {
@@ -678,6 +752,9 @@ fn layout_block_children(
             out.push(Fragment::Box(frag));
             continue;
         }
+        if let Some(c) = &mut bfc.clamp {
+            c.path.push((id, index));
+        }
         // Independent formatting contexts skip `layout_in_flow_block`'s
         // (large) frame: this is the recursion path of nested BFC roots.
         let (frag, mut pend) = if is_in_flow_bfc_root(ctx, child) {
@@ -685,6 +762,9 @@ fn layout_block_children(
         } else {
             layout_in_flow_block(ctx, child, bfc, flow, content_x, cb)
         };
+        if let Some(c) = &mut bfc.clamp {
+            c.path.pop();
+        }
         if let Some(b) = frag.baseline {
             *baseline = Some(frag.rect.y + b);
         }
@@ -812,7 +892,9 @@ pub(crate) fn layout_in_flow_block(
     // Unaffected by floats, a block's layout relative to its border box
     // depends only on its subtree and containing block: keep it if neither
     // changed (and it is still below every float).
-    if let Some((e, pending)) = ctx.kept_block(id, cb)
+    // (Not in a clamped BFC: its lines are counted.)
+    if bfc.clamp.is_none()
+        && let Some((e, pending)) = ctx.kept_block(id, cb)
         && let Some(r) = place_kept_block(&e, &style, pending, bfc, flow, cb_x)
     {
         return r;
@@ -978,7 +1060,12 @@ pub(crate) fn layout_in_flow_block(
         (Some(fb), Some(q)) => fb <= q,
         _ => true,
     };
-    if bfc.floats.len() == floats_before && unaffected && !collapse_through && !cleared {
+    if bfc.floats.len() == floats_before
+        && unaffected
+        && !collapse_through
+        && !cleared
+        && bfc.clamp.is_none()
+    {
         ctx.record_block(
             id,
             crate::incremental::BlockEntry {

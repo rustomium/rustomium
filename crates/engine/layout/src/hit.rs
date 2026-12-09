@@ -411,13 +411,18 @@ impl<'t> HitTester<'t> {
                         && t.style.visibility == Visibility::Visible
                         && t.style.pointer_events != PointerEvents::None
                     {
-                        return match t.node {
-                            Some(node) => Some(HitTestResult {
-                                node,
-                                pseudo: t.pseudo,
-                            }),
-                            None => result(owner),
-                        };
+                        match t.node {
+                            Some(node) => {
+                                return Some(HitTestResult {
+                                    node,
+                                    pseudo: t.pseudo,
+                                });
+                            }
+                            // (A `text-overflow` ellipsis: what is under it,
+                            // as in browsers, else the owner.)
+                            None if t.offsets.stops.is_empty() && t.pseudo.is_none() => {}
+                            None => return result(owner),
+                        }
                     }
                 }
                 Fragment::Box(b) => {

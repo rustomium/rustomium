@@ -172,6 +172,24 @@ pub(crate) struct Prepared {
     has_content: bool,
 }
 
+impl Prepared {
+    /// Whether the content makes line boxes (not only collapsible white
+    /// space and empty inline boxes).
+    pub(crate) fn has_content(&self) -> bool {
+        self.has_content
+    }
+
+    /// Whether content follows byte `e` of the paragraph: other than
+    /// collapsible white space and a forced break ending it.
+    fn content_after(&self, e: usize) -> bool {
+        let n = self.text.len();
+        (e..n).any(|i| {
+            let f = self.flags.get(i).copied().unwrap_or(0);
+            f & COLLAPSIBLE == 0 && !(f & NEWLINE != 0 && i + 1 == n)
+        })
+    }
+}
+
 fn is_rtl_char(c: char) -> bool {
     matches!(c as u32,
         0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
@@ -499,7 +517,11 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         while start < item.range.end {
             let level = levels.as_ref().map_or(0, |l| l[start]);
             // Without bidi levels the run is the whole item.
-            let mut end = if levels.is_none() { item.range.end } else { start };
+            let mut end = if levels.is_none() {
+                item.range.end
+            } else {
+                start
+            };
             if let Some(levels) = &levels {
                 for (i, ch) in text[start..item.range.end].char_indices() {
                     let o = start + i;
@@ -800,6 +822,83 @@ enum NodeKind {
     Anchor {
         box_id: BoxId,
     },
+    /// An ellipsis (or string) replacing hidden content at the end of the
+    /// line: `text-overflow` or the block ellipsis of a line clamp.
+    Ellipsis(Box<Mark>),
+}
+
+/// Shaped text marking hidden content (see [`NodeKind::Ellipsis`]), in
+/// the block container's style.
+#[derive(Debug, Clone)]
+struct Mark {
+    text: String,
+    runs: Vec<TextRun>,
+    width: f32,
+}
+
+/// Shapes `text` in `style` (the block container's): an ellipsis no font
+/// has a glyph for is three full stops, as in browsers.
+fn shape_mark(ctx: &mut LayoutContext<'_>, style: &ComputedValues, text: &str) -> Mark {
+    let info = ctx.font_info(style);
+    let dir = if style.direction == Direction::Rtl {
+        BaseDirection::Rtl
+    } else {
+        BaseDirection::Ltr
+    };
+    let mut shaped = ctx.fonts.shape_with_direction(text, &info.style, dir);
+    let mut text = text;
+    if text == rustomium_style::truncation::ELLIPSIS
+        && shaped
+            .runs
+            .iter()
+            .flat_map(|r| &r.glyphs)
+            .any(|g| g.id == 0)
+    {
+        text = "...";
+        shaped = ctx.fonts.shape_with_direction(text, &info.style, dir);
+    }
+    let runs: Vec<TextRun> = shaped
+        .runs
+        .iter()
+        .filter(|r| !r.glyphs.is_empty())
+        .map(|r| TextRun {
+            font: r.font.clone(),
+            size: r.size,
+            glyphs: r
+                .positioned_glyphs()
+                .map(|(id, x, y)| PositionedGlyph { id, x, y })
+                .collect(),
+        })
+        .collect();
+    Mark {
+        text: text.to_owned(),
+        runs,
+        width: shaped.width,
+    }
+}
+
+/// The `text-overflow` marks of block container `id` (line-left side,
+/// line-right side), when it clips its overflow (CSS Overflow 4 §5.1);
+/// an anonymous block takes its parent's (the box tree gives it the
+/// value of a parent that clips).
+fn text_overflow_marks(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    style: &ComputedValues,
+) -> (Option<Mark>, Option<Mark>) {
+    let Some(t) = style.text_overflow.as_deref() else {
+        return (None, None);
+    };
+    if style.overflow_x == rustomium_style::computed::Overflow::Visible
+        && ctx.tree.get(id).node.is_some()
+    {
+        return (None, None);
+    }
+    let (left, right) = t.sides(style.direction == Direction::Rtl);
+    (
+        left.text().map(|s| shape_mark(ctx, style, s)),
+        right.text().map(|s| shape_mark(ctx, style, s)),
+    )
 }
 
 #[derive(Debug)]
@@ -876,6 +975,8 @@ struct InlineLayout<'p> {
     /// Start/end edges of the current line (line coordinates).
     line_left: f32,
     line_right: f32,
+    /// `text-overflow` marks: line-left side, line-right side.
+    marks: (Option<Mark>, Option<Mark>),
 }
 
 impl InlineLayout<'_> {
@@ -909,9 +1010,19 @@ pub(crate) fn layout_inline_content(
     pending: &mut Vec<PendingAbs>,
     baseline: &mut Option<f32>,
 ) {
+    if bfc.clamp.as_ref().is_some_and(|c| c.done) {
+        // After the clamp point of a line clamp: discarded, but for
+        // absolutely positioned boxes.
+        let prep = prepared(ctx, id);
+        let y = flow.hypothetical_y();
+        let slot = u32::try_from(out.len()).unwrap_or(u32::MAX);
+        pending_after_clamp(ctx, &prep, 0, id, Point::new(content_x, y), slot, pending);
+        return;
+    }
     let prep = prepared(ctx, id);
     let container = ctx.tree.get(id).style.clone();
     let n = prep.text.len();
+    let marks = text_overflow_marks(ctx, id, &container);
 
     // Per-layout advances: text + inline edges + atomic margin boxes.
     let mut adv = prep.base_adv.clone();
@@ -1015,6 +1126,7 @@ pub(crate) fn layout_inline_content(
         last_baseline: None,
         line_left: 0.0,
         line_right: 0.0,
+        marks,
     };
     // Pending abspos inside atomics/floats are attached when the box is placed.
     let mut atomic_pending_map: Vec<Option<Vec<PendingAbs>>> =
@@ -1144,13 +1256,37 @@ pub(crate) fn layout_inline_content(
         if moved_down {
             continue;
         }
-        let (e, forced) = match end {
+        let (mut e, mut forced) = match end {
             Some(x) => x,
             None => (n, true),
         };
+        // The last line of a line clamp ends with the block ellipsis when
+        // content follows, broken at the last opportunity leaving room
+        // for it (CSS Overflow 4 §4.4).
+        let mut block_mark = None;
+        if prep.has_content
+            && let Some(c) = bfc.clamp.as_deref()
+            && c.remaining == 1
+            && let Some(text) = c.ellipsis.clone()
+            && (prep.content_after(e) || c.content_follows(ctx))
+        {
+            let mark = shape_mark(ctx, &container, &text);
+            if st.measure(line_start, e) + mark.width > avail + EPS
+                && let Some(&(b, _)) = breaks
+                    .iter()
+                    .rev()
+                    .filter(|&&(b, _)| b > line_start && b < e)
+                    .find(|&&(b, _)| st.measure(line_start, b) + mark.width <= avail + EPS)
+            {
+                e = b;
+                forced = false;
+            }
+            block_mark = Some(mark);
+        }
         let is_last = e >= n && bi >= breaks.len();
         let line_left = if rtl { l } else { l + line_indent };
         let line_right = if rtl { r - line_indent } else { r };
+        let lines_before = st.out.len();
         let h = emit_line(
             ctx,
             &mut st,
@@ -1162,6 +1298,7 @@ pub(crate) fn layout_inline_content(
             y,
             line_left,
             line_right,
+            block_mark,
         );
         y += h;
         first_line = false;
@@ -1170,13 +1307,28 @@ pub(crate) fn layout_inline_content(
             place_float(ctx, &mut st, fi, bfc, y, &mut pend);
             st.pending.append(&mut pend);
         }
+        if let Some(c) = bfc.clamp.as_deref_mut()
+            && st.out.len() > lines_before
+            && matches!(st.out.last(), Some(Fragment::Line(_)))
+        {
+            c.remaining = c.remaining.saturating_sub(1);
+            if c.remaining == 0 {
+                c.done = true;
+                break;
+            }
+        }
         line_start = e;
         if is_last || (e >= n && bi >= breaks.len()) {
             break;
         }
     }
+    if bfc.clamp.as_ref().is_some_and(|c| c.done) {
+        let slot = u32::try_from(st.out.len()).unwrap_or(u32::MAX);
+        let at = Point::new(content_x, y);
+        pending_after_clamp(ctx, &prep, st.item_cursor, id, at, slot, &mut st.pending);
+    }
     // Floats never reached (e.g. at the very end).
-    while next_float < float_items.len() {
+    while next_float < float_items.len() && !bfc.clamp.as_ref().is_some_and(|c| c.done) {
         let fi = float_items[next_float];
         next_float += 1;
         let mut pend = atomic_pending_map[fi].take().unwrap_or_default();
@@ -1200,6 +1352,33 @@ pub(crate) fn layout_inline_content(
     }
     out.append(&mut st.out);
     pending.append(&mut st.pending);
+}
+
+/// The absolutely positioned boxes of the items from `from` on, after the
+/// clamp point of a line clamp: their static position is `at` (BFC
+/// coordinates), where the content ends.
+fn pending_after_clamp(
+    ctx: &LayoutContext<'_>,
+    prep: &Prepared,
+    from: usize,
+    id: BoxId,
+    at: Point,
+    slot: u32,
+    pending: &mut Vec<PendingAbs>,
+) {
+    for item in prep.items.get(from..).unwrap_or_default() {
+        if let ItemKind::Abspos(b) = item.kind {
+            pending.push(PendingAbs {
+                box_id: b,
+                static_pos: at,
+                fixed: ctx.tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
+                static_align: None,
+                slot: Some((id, slot)),
+                in_slot: false,
+                crossed_clip: false,
+            });
+        }
+    }
 }
 
 fn place_float(
@@ -1247,6 +1426,7 @@ fn emit_line(
     y: f32,
     line_left: f32,
     line_right: f32,
+    block_mark: Option<Mark>,
 ) -> f32 {
     let prep = st.prep;
     let tree = ctx.tree;
@@ -1405,6 +1585,11 @@ fn emit_line(
     st.open = reopen;
     let mut root = stack.pop().unwrap_or_else(|| Node::new(NodeKind::Root));
     root.level = prep.base_level;
+    if let Some(m) = block_mark {
+        let mut node = Node::new(NodeKind::Ellipsis(Box::new(m)));
+        node.level = prep.base_level;
+        root.children.push(node);
+    }
 
     // ----- horizontal -----
     let avail = (line_right - line_left).max(0.0);
@@ -1530,6 +1715,8 @@ fn emit_line(
     }
     let line_h = (ext.bottom - ext.top).max(0.0);
     let baseline_y = -ext.top;
+    let content_right = truncate_overflow(tree, st, &mut root);
+    kern_mark(ctx, st, &mut root);
 
     // ----- fragments -----
     let mut children = Vec::new();
@@ -1547,7 +1734,9 @@ fn emit_line(
         );
     }
     let line = LineFragment {
-        rect: Rect::new(st.content_x, y, st.cb.width, line_h),
+        // (As wide as the content hidden by `text-overflow`: it stays
+        // scrollable overflow.)
+        rect: Rect::new(st.content_x, y, st.cb.width.max(content_right), line_h),
         baseline: baseline_y,
         children: children.into(),
     };
@@ -1637,6 +1826,7 @@ fn measure_node(
         NodeKind::Atomic { item } => st.atomics[*item]
             .as_ref()
             .map_or(0.0, |f| (f.rect.width + f.margin.horizontal()).max(0.0)),
+        NodeKind::Ellipsis(m) => m.width,
         NodeKind::Marker { .. } | NodeKind::Anchor { .. } => 0.0,
     };
     node.width = w;
@@ -1722,6 +1912,7 @@ fn align_node(
         NodeKind::Text { .. }
         | NodeKind::Marker { .. }
         | NodeKind::Anchor { .. }
+        | NodeKind::Ellipsis(_)
         | NodeKind::Root => {
             node.baseline = parent.baseline;
             return;
@@ -1796,6 +1987,387 @@ fn shift_subtree(node: &mut Node, delta: f32) {
     node.baseline += delta;
     for c in &mut node.children {
         shift_subtree(c, delta);
+    }
+}
+
+/// The extent `(left, right)` of the content of `node` (line
+/// coordinates; marks excluded).
+fn content_extent(node: &Node, ext: &mut (f32, f32)) {
+    match node.kind {
+        NodeKind::Text { .. } | NodeKind::Atomic { .. } | NodeKind::Inline { .. } => {
+            ext.0 = ext.0.min(node.x);
+            ext.1 = ext.1.max(node.x + node.width);
+        }
+        _ => {}
+    }
+    for c in &node.children {
+        content_extent(c, ext);
+    }
+}
+
+/// Hides the content of a line that overflows its edges behind the block
+/// ellipsis of a line clamp or the `text-overflow` marks (CSS Overflow 4
+/// §5.1, §4.4): whole grapheme clusters and atomic inlines that would
+/// overlap the mark are removed, and the mark follows what remains. The
+/// line's size is unchanged. Returns the right edge of the content before
+/// (line coordinates).
+fn truncate_overflow(
+    tree: &crate::box_tree::BoxTree,
+    st: &InlineLayout<'_>,
+    root: &mut Node,
+) -> f32 {
+    let mut ext = (f32::INFINITY, f32::NEG_INFINITY);
+    content_extent(root, &mut ext);
+    let content_right = ext.1.max(0.0);
+    let block = root
+        .children
+        .iter()
+        .position(|c| matches!(c.kind, NodeKind::Ellipsis(_)));
+    if block.is_none() && st.marks.0.is_none() && st.marks.1.is_none() {
+        return content_right;
+    }
+    let end_right = st.container.direction != Direction::Rtl;
+    // The block ellipsis takes the end side.
+    let (left, right) = (st.marks.0.as_ref(), st.marks.1.as_ref());
+    let sides = [
+        (
+            true,
+            if end_right || block.is_none() {
+                right
+            } else {
+                None
+            },
+        ),
+        (
+            false,
+            if !end_right || block.is_none() {
+                left
+            } else {
+                None
+            },
+        ),
+    ];
+    if let Some(i) = block {
+        let overflows = {
+            let m = &root.children[i];
+            if end_right {
+                m.x + m.width > st.line_right + EPS
+            } else {
+                m.x < st.line_left - EPS
+            }
+        };
+        if overflows {
+            let mark = root.children.remove(i);
+            truncate_side(tree, st, root, end_right, mark, ext, false);
+        }
+    }
+    for (side_right, mark) in sides {
+        let Some(mark) = mark else { continue };
+        if block.is_some() && side_right == end_right {
+            continue;
+        }
+        let mut ext = (f32::INFINITY, f32::NEG_INFINITY);
+        content_extent(root, &mut ext);
+        let overflows = if side_right {
+            ext.1 > st.line_right + EPS
+        } else {
+            ext.0 < st.line_left - EPS
+        };
+        if overflows {
+            let mut node = Node::new(NodeKind::Ellipsis(Box::new(mark.clone())));
+            node.width = mark.width;
+            node.level = st.prep.base_level;
+            truncate_side(tree, st, root, side_right, node, ext, true);
+        }
+    }
+    content_right
+}
+
+/// Moves a mark after text in the block's font by the kerning between
+/// the text's last character and it, as if they were shaped together
+/// (as `text…` written out is).
+fn kern_mark(ctx: &mut LayoutContext<'_>, st: &InlineLayout<'_>, root: &mut Node) {
+    let Some(i) = root
+        .children
+        .iter()
+        .position(|c| matches!(c.kind, NodeKind::Ellipsis(_)))
+    else {
+        return;
+    };
+    let rtl = st.container.direction == Direction::Rtl;
+    let (mx, mw) = (root.children[i].x, root.children[i].width);
+    // The text the mark follows (in the line's direction).
+    fn find<'n>(node: &'n Node, at: f32, rtl: bool) -> Option<&'n Node> {
+        if let NodeKind::Text { .. } = node.kind {
+            let edge = if rtl { node.x } else { node.x + node.width };
+            return ((edge - at).abs() < 0.01 && node.width > 0.0).then_some(node);
+        }
+        node.children.iter().rev().find_map(|c| find(c, at, rtl))
+    }
+    let at = if rtl { mx + mw } else { mx };
+    let Some(prev) = root.children.iter().find_map(|c| find(c, at, rtl)) else {
+        return;
+    };
+    let NodeKind::Text { item, range, .. } = &prev.kind else {
+        return;
+    };
+    let ItemKind::Text(t) = &st.prep.items[*item].kind else {
+        return;
+    };
+    if (prev.level % 2 == 1) != rtl || *t.style.font != *st.container.font {
+        return;
+    }
+    let NodeKind::Ellipsis(mark) = &root.children[i].kind else {
+        return;
+    };
+    let text = &st.prep.text[range.clone()];
+    let Some((last, _)) = text.char_indices().next_back() else {
+        return;
+    };
+    let last = &text[last..];
+    let info = ctx.font_info(&st.container);
+    let dir = if rtl {
+        BaseDirection::Rtl
+    } else {
+        BaseDirection::Ltr
+    };
+    let pair = format!("{last}{}", mark.text);
+    let joined = ctx
+        .fonts
+        .shape_with_direction(&pair, &info.style, dir)
+        .width;
+    let alone = ctx.fonts.shape_with_direction(last, &info.style, dir).width;
+    let kern = joined - alone - mark.width;
+    if kern.is_finite() && kern.abs() < mark.width.max(1.0) {
+        root.children[i].x += if rtl { -kern } else { kern };
+    }
+}
+
+/// Truncates the content of `root` at its `right` (or left) edge to make
+/// room for `mark`, which is placed after what remains. `clip_first`:
+/// the line's first character or atomic inline stays (`text-overflow`).
+fn truncate_side(
+    tree: &crate::box_tree::BoxTree,
+    st: &InlineLayout<'_>,
+    root: &mut Node,
+    right: bool,
+    mut mark: Node,
+    ext: (f32, f32),
+    clip_first: bool,
+) {
+    let w = mark.width;
+    let cut = if right {
+        st.line_right - w
+    } else {
+        st.line_left + w
+    };
+    let has_content = ext.0 <= ext.1;
+    // Where the content starts (the mark's place when none remains).
+    let mut edge = match (has_content, right) {
+        (true, true) => ext.0,
+        (true, false) => ext.1,
+        (false, true) => st.line_left,
+        (false, false) => st.line_right,
+    };
+    let mut cx = Cut {
+        right,
+        at: cut,
+        done: false,
+        first: clip_first,
+    };
+    truncate_children(tree, st, &mut root.children, &mut cx, &mut edge);
+    mark.baseline = 0.0;
+    if right {
+        mark.x = edge;
+        root.children.push(mark);
+    } else {
+        mark.x = edge - w;
+        root.children.insert(0, mark);
+    }
+}
+
+/// Where [`truncate_side`] cuts a line.
+struct Cut {
+    /// At the right edge (else the left one).
+    right: bool,
+    /// Content beyond this (line coordinates) is hidden...
+    at: f32,
+    /// ...from the first that does not fit on.
+    done: bool,
+    /// Nothing kept yet: the first character or atomic inline of the
+    /// line is clipped rather than hidden (CSS Overflow 4 §5.1).
+    first: bool,
+}
+
+fn truncate_children(
+    tree: &crate::box_tree::BoxTree,
+    st: &InlineLayout<'_>,
+    children: &mut Vec<Node>,
+    cx: &mut Cut,
+    edge: &mut f32,
+) {
+    let n = children.len();
+    let mut keep = vec![true; n];
+    for k in 0..n {
+        let i = if cx.right { k } else { n - 1 - k };
+        keep[i] = truncate_node(tree, st, &mut children[i], cx, edge);
+    }
+    let mut it = keep.into_iter();
+    children.retain(|_| it.next().unwrap_or(true));
+}
+
+/// Truncates one node (visual order: left to right when cutting at the
+/// right edge); returns whether it stays.
+fn truncate_node(
+    tree: &crate::box_tree::BoxTree,
+    st: &InlineLayout<'_>,
+    node: &mut Node,
+    cx: &mut Cut,
+    edge: &mut f32,
+) -> bool {
+    let (right, cut) = (cx.right, cx.at);
+    let keeps = |n: &Node| {
+        matches!(
+            n.kind,
+            NodeKind::Anchor { .. } | NodeKind::Marker { .. } | NodeKind::Ellipsis(_)
+        )
+    };
+    if cx.done {
+        return keeps(node);
+    }
+    let (x0, x1) = (node.x, node.x + node.width);
+    let fits = if right {
+        x1 <= cut + EPS
+    } else {
+        x0 >= cut - EPS
+    };
+    let reach = |cx: &mut Cut, edge: &mut f32, a: f32, b: f32| {
+        cx.first = false;
+        if right {
+            *edge = edge.max(b);
+        } else {
+            *edge = edge.min(a);
+        }
+    };
+    let Node {
+        kind,
+        children,
+        x,
+        width,
+        level,
+        ..
+    } = node;
+    match kind {
+        NodeKind::Text { range, .. } => {
+            if fits {
+                reach(cx, edge, x0, x1);
+                return true;
+            }
+            cx.done = true;
+            let avail = if right { cut - x0 } else { x1 - cut };
+            let bounds = segment::grapheme_boundaries(&st.prep.text[range.clone()]);
+            // The part on the kept side: the logical start of left-to-right
+            // text kept from the left.
+            let keep_start = (*level % 2 == 0) == right;
+            let (s, e) = (range.start, range.end);
+            let kept = if keep_start {
+                let mut k = s;
+                for &g in &bounds {
+                    let cand = s + g;
+                    if cand == s {
+                        continue;
+                    }
+                    if st.text_width(&(s..cand)) > avail + EPS {
+                        if cx.first && k == s {
+                            k = cand;
+                        }
+                        break;
+                    }
+                    k = cand;
+                }
+                s..k
+            } else {
+                let mut k = e;
+                for &g in bounds.iter().rev() {
+                    let cand = s + g;
+                    if cand == e {
+                        continue;
+                    }
+                    if st.text_width(&(cand..e)) > avail + EPS {
+                        if cx.first && k == e {
+                            k = cand;
+                        }
+                        break;
+                    }
+                    k = cand;
+                }
+                k..e
+            };
+            if kept.is_empty() {
+                return false;
+            }
+            let w = st.text_width(&kept);
+            *range = kept;
+            *width = w;
+            if !right {
+                *x = x1 - w;
+            }
+            reach(cx, edge, *x, *x + w);
+            true
+        }
+        NodeKind::Atomic { .. } => {
+            let first = cx.first;
+            if fits || first {
+                reach(cx, edge, x0, x1);
+            }
+            cx.done |= !fits;
+            fits || first
+        }
+        NodeKind::Inline {
+            box_id,
+            has_left,
+            has_right,
+        } => {
+            if fits {
+                reach(cx, edge, x0, x1);
+                return true;
+            }
+            let style = &tree.get(*box_id).style;
+            let (m, b, p) = inline_edges(style, st.cb.width);
+            let left_edge = if *has_left {
+                m.left + b.left + p.left
+            } else {
+                0.0
+            };
+            let right_edge = if *has_right {
+                m.right + b.right + p.right
+            } else {
+                0.0
+            };
+            // A box starting beyond the cut goes; one across it keeps its
+            // size (hiding only content), as in browsers.
+            if !cx.first
+                && ((right && x0 + left_edge > cut + EPS)
+                    || (!right && x1 - right_edge < cut - EPS))
+            {
+                cx.done = true;
+                return false;
+            }
+            let mut inner = if right {
+                x0 + left_edge
+            } else {
+                x1 - right_edge
+            };
+            truncate_children(tree, st, children, cx, &mut inner);
+            // (The kept content's end, or the box's start edge: which
+            // alone keeps nothing.)
+            let first = cx.first;
+            reach(cx, edge, inner, inner);
+            cx.first = first;
+            cx.done = true;
+            true
+        }
+        _ => true,
     }
 }
 
@@ -2038,6 +2610,24 @@ fn build_fragments(
                 text: text.to_string(),
                 runs,
                 decorations: Arc::from([]),
+                metrics: info.metrics,
+                offsets: TextOffsets::default(),
+            }));
+        }
+        NodeKind::Ellipsis(m) => {
+            let style = st.container.clone();
+            let info = ctx.font_info(&style);
+            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let base = baseline_y + node.baseline;
+            out.push(Fragment::Text(TextFragment {
+                node: None,
+                pseudo: None,
+                style,
+                rect: Rect::new(node.x - origin.x, base - a - origin.y, m.width, a + d),
+                baseline: a,
+                text: m.text.clone(),
+                runs: m.runs.clone(),
+                decorations: tree.get(st.id).decorations.clone(),
                 metrics: info.metrics,
                 offsets: TextOffsets::default(),
             }));

@@ -3161,6 +3161,12 @@ fn display(d: Display) -> String {
             match inside {
                 DisplayInside::Flow => if inline { "inline" } else { "block" }.into(),
                 DisplayInside::FlowRoot => if inline { "inline-block" } else { "flow-root" }.into(),
+                DisplayInside::WebkitBox => if inline {
+                    "-webkit-inline-box"
+                } else {
+                    "-webkit-box"
+                }
+                .into(),
                 other => {
                     let k = keyword(&other);
                     if inline { format!("inline-{k}") } else { k }
@@ -3301,6 +3307,34 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
     p("text-indent", length_percentage(cv.text_indent));
     p("text-transform", keyword(&cv.text_transform));
     p("hyphens", keyword(&cv.hyphens));
+    {
+        use rustomium_style::truncation as t;
+        p(
+            "text-overflow",
+            cv.text_overflow
+                .as_deref()
+                .map_or("clip".into(), t::TextOverflow::to_css),
+        );
+        p("max-lines", cv.max_lines.to_css());
+        p("block-ellipsis", cv.block_ellipsis.to_css());
+        p("continue", cv.continue_.to_css().into());
+        p(
+            "line-clamp",
+            t::line_clamp_to_css(cv.max_lines, &cv.block_ellipsis, cv.continue_),
+        );
+        p(
+            "-webkit-line-clamp",
+            t::webkit_line_clamp_to_css(cv.max_lines, &cv.block_ellipsis, cv.continue_),
+        );
+        p(
+            "-webkit-box-orient",
+            match cv.webkit_box_orient {
+                t::BoxOrient::Horizontal => "horizontal",
+                t::BoxOrient::Vertical => "vertical",
+            }
+            .into(),
+        );
+    }
     {
         use rustomium_style::computed::{TextWrapMode as W, WhiteSpaceCollapse as C};
         p("white-space-collapse", keyword(&cv.white_space_collapse));

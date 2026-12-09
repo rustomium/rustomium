@@ -46,6 +46,7 @@ mod stylist;
 pub mod svg;
 pub mod timeline;
 pub mod transform;
+pub mod truncation;
 pub mod ui;
 pub mod values;
 pub mod verify;

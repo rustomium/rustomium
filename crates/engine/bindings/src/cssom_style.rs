@@ -332,10 +332,16 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if !name.starts_with("--") {
         value = canon_numbers(value);
     }
+    // A shorthand sets its longhands: their declarations go.
+    let longhands: Vec<&'static str> = rustomium_style::properties::ShorthandId::from_name(&name)
+        .filter(|s| *s != rustomium_style::properties::ShorthandId::All)
+        .map(|s| s.longhands().into_iter().map(|l| l.name()).collect())
+        .unwrap_or_default();
     // (A write of the value the declaration has changes nothing.)
     let same = with_decls(vm, el, |d| {
         d.iter()
             .any(|d| d.name == name && d.value == value && d.important == important)
+            && !d.iter().any(|d| longhands.contains(&d.name.as_str()))
     });
     if same {
         return Ok(Value::Undefined);
@@ -367,7 +373,9 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         l[i].value = value;
         l[i].important = important;
         l[i].parsed = parsed;
+        l.retain(|d| !longhands.contains(&d.name.as_str()));
     } else {
+        l.retain(|d| !longhands.contains(&d.name.as_str()));
         let mut d = Decl::new(name, value, important);
         d.parsed = parsed;
         l.push(d);

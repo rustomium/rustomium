@@ -120,6 +120,16 @@ pub enum UiValue {
     ScrollbarColor(Option<Box<(SpecifiedColor, SpecifiedColor)>>),
     /// `hyphens` (and `-webkit-hyphens`).
     Hyphens(Hyphens),
+    /// `text-overflow` (see [`crate::truncation`]).
+    TextOverflow(std::sync::Arc<crate::truncation::TextOverflow>),
+    /// `max-lines`.
+    MaxLines(crate::truncation::MaxLines),
+    /// `block-ellipsis`.
+    BlockEllipsis(crate::truncation::BlockEllipsis),
+    /// `continue`.
+    Continue(crate::truncation::Continue),
+    /// `-webkit-box-orient`.
+    BoxOrient(crate::truncation::BoxOrient),
 }
 
 /// `hyphens` (CSS Text 3 §5.4). Parsed and computed; line breaking does
