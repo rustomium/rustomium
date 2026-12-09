@@ -16,13 +16,16 @@
 //!
 //! | Kind | [`Level`] | Windows | Linux | macOS |
 //! |---|---|---|---|---|
-//! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), no win32k system calls (`windows::disable_win32k`; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home or font directory reads |
+//! | Renderer | Strict | AppContainer on a lockdown token (no file access once started, see `windows::lockdown_tokens`; without AppContainer: restricted token, restricting SID `Users`), no win32k system calls (`windows::disable_win32k`; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs without font directories*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt deny-default (`seatbelt`): system libraries, own shared memory and socketpairs, the JIT; no network, Mach services, IOKit, other files (fonts, home), writes, exec/fork |
 //! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
-//! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
-//! | GPU | Gpu | as Network, with a larger memory cap (8 GiB: D3D12 heaps of integrated GPUs count towards it); no win32k lockdown (it creates windows and talks to the display driver) | as Network | as Network |
-//! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | as Medium |
+//! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt deny-default: file reads, IP sockets, DNS (mDNSResponder), certificate verification (trustd, securityd); no writes, exec/fork, other Mach services |
+//! | GPU | Gpu | as Network, with a larger memory cap (8 GiB: D3D12 heaps of integrated GPUs count towards it); no win32k lockdown (it creates windows and talks to the display driver) | as Network | as Network (no GPU process on macOS) |
+//! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | Seatbelt deny-default: file reads, CoreAudio and TCC services, the microphone; no network, writes, exec/fork |
 //!
 //! \* best effort: skipped where the kernel or distribution does not allow it.
+//!
+//! `RUSTOMIUM_SEATBELT_LEGACY=1` gives macOS children the first,
+//! allow-default Seatbelt profiles (diagnosis only).
 //!
 //! On Windows the sandbox is applied by the parent when it creates the
 //! child (the token and the job are set before the child runs a single
@@ -39,6 +42,9 @@ pub mod known_folders;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+// Built everywhere so that the profiles are unit-tested on every OS.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod seatbelt;
 #[cfg(windows)]
 mod windows;
 
@@ -483,6 +489,8 @@ type Tier = std::convert::Infallible;
 const LAUNCH_RETRIES: u64 = 3;
 
 impl ProcessLauncher for OsProcessLauncher {
+    // Off Windows nothing retries a launch: the loop runs once.
+    #[cfg_attr(not(windows), allow(clippy::never_loop))]
     fn launch<ToChild: Message, FromChild: Message>(
         &self,
         kind: ProcessKind,

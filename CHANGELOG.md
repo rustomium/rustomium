@@ -54,6 +54,16 @@ libraries have their own changelogs and versions.
   renderer processes turn win32k off before they run any page code. If a
   machine cannot start renderers that way, the sandbox drops this layer
   first; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off.
+- **macOS: child processes start from "deny everything"**: the Seatbelt
+  sandbox of renderers, media, network and capture processes now denies
+  everything not explicitly allowed, instead of allowing everything but a
+  few denials. Renderers and media processes may only read system
+  libraries and use the shared memory and sockets they get from the
+  browser — no network, no system services, no other files. The network
+  service may reach the network, resolve names and check certificates but
+  writes nothing; the capture process may use microphones but not the
+  network. `RUSTOMIUM_SEATBELT_LEGACY=1` restores the old profiles for
+  diagnosis.
 
 - **The Linux sandbox has been checked on a real kernel** (not only in
   CI): renderers and media processes run in their own user and network

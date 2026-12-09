@@ -1,18 +1,20 @@
 //! macOS sandbox: a Seatbelt profile applied by the child itself with
 //! `sandbox_init` right after start.
 //!
-//! The first profiles are deny-lists on top of `(allow default)` (CoreText
-//! and the other system frameworks need many Mach services that a
-//! deny-default profile must enumerate; that tightening is follow-up work):
-//! strict children cannot open IP sockets, write files, execute or fork
-//! programs, or read the user's home directory or the font directories
-//! (installed fonts come from the browser's font service, D-31); medium
-//! children cannot write files or execute programs.
+//! The profiles are deny-default (see [`crate::seatbelt`] for what each
+//! level allows and why). `RUSTOMIUM_SEATBELT_LEGACY=1` applies the first,
+//! allow-default profiles instead, to tell whether a breakage comes from
+//! the tighter rules; `RUSTOMIUM_SEATBELT_PRINT=1` prints the profile to
+//! standard error before applying it.
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::io;
 
+use crate::seatbelt::{self, Kind, LEGACY_ENV, Params};
 use crate::{Level, Report};
+
+/// Prints the applied profile to standard error (value `1`).
+const PRINT_ENV: &str = "RUSTOMIUM_SEATBELT_PRINT";
 
 unsafe extern "C" {
     // libsandbox (part of libSystem): `int sandbox_init(const char *profile,
@@ -21,77 +23,34 @@ unsafe extern "C" {
     fn sandbox_free_error(errorbuf: *mut c_char);
 }
 
-/// Font directories strict children may not read (the user's own,
-/// `~/Library/Fonts`, is in the denied home directory).
-pub(crate) const FONT_DIRS: &[&str] = &[
-    "/System/Library/Fonts",
-    "/Library/Fonts",
-    "/Network/Library/Fonts",
-];
-
-/// Downloadable system fonts (mobile assets) strict children may not read.
-const FONT_ASSETS_REGEX: &str = "^/System/Library/AssetsV2/com_apple_MobileAsset_Font";
-
-/// Quotes `s` as an SBPL string literal.
-fn sbpl_string(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        if c == '"' || c == '\\' {
-            out.push('\\');
-        }
-        out.push(c);
+/// The paths the profile names, resolved (Seatbelt matches resolved
+/// paths: `/var` is `/private/var`, the executable may be a link).
+fn params() -> Params {
+    let resolve = |p: std::path::PathBuf| {
+        std::fs::canonicalize(&p)
+            .unwrap_or(p)
+            .to_str()
+            .map(str::to_owned)
+    };
+    Params {
+        exe: std::env::current_exe().ok().and_then(resolve),
+        home: std::env::var_os("HOME").map(Into::into).and_then(resolve),
     }
-    out.push('"');
-    out
-}
-
-/// The profiles leave dynamic code generation allowed (`(allow default)`):
-/// renderers run oxide-js's JIT, which maps memory read-write and then
-/// read-execute (no `MAP_JIT`). Builds are not signed with the hardened
-/// runtime; a signed build would need the
-/// `com.apple.security.cs.allow-unsigned-executable-memory` entitlement
-/// for renderers, else the JIT's start-up probe fails and the engine
-/// interprets.
-pub(crate) fn profile(level: Level, home: Option<&str>) -> String {
-    let mut p = String::from(
-        "(version 1)\n\
-         (allow default)\n\
-         (deny process-exec*)\n\
-         (deny file-write*)\n\
-         (allow file-write* (literal \"/dev/null\"))\n",
-    );
-    if level == Level::Strict {
-        p.push_str(
-            "(deny process-fork)\n\
-             (deny network-outbound (remote ip))\n\
-             (deny network-inbound (local ip))\n\
-             (deny network-bind (local ip))\n",
-        );
-        if let Some(home) = home.filter(|h| h.starts_with('/') && h.len() > 1) {
-            let home = home.trim_end_matches('/');
-            p.push_str(&format!(
-                "(deny file-read* (subpath {}))\n",
-                sbpl_string(home)
-            ));
-        }
-        // Installed fonts reach renderers through the browser's font
-        // service: no font files, no CoreText enumeration in the child.
-        for dir in FONT_DIRS {
-            p.push_str(&format!(
-                "(deny file-read* (subpath {}))\n",
-                sbpl_string(dir)
-            ));
-        }
-        p.push_str(&format!(
-            "(deny file-read* (regex #\"{FONT_ASSETS_REGEX}\"))\n"
-        ));
-    }
-    p
 }
 
 pub(crate) fn lockdown(level: Level) -> io::Result<Report> {
-    let home = std::env::var("HOME").ok();
-    let text = CString::new(profile(level, home.as_deref()))
+    let kind = Kind::from_env_value(std::env::var(LEGACY_ENV).ok().as_deref());
+    if kind == Kind::Legacy {
+        eprintln!(
+            "rustomium: {LEGACY_ENV}=1: applying the legacy allow-default Seatbelt profile \
+             for {level:?}"
+        );
+    }
+    let profile = seatbelt::profile(kind, level, &params());
+    if std::env::var(PRINT_ENV).is_ok_and(|v| v == "1") {
+        eprintln!("rustomium: Seatbelt profile for {level:?}:\n{profile}");
+    }
+    let text = CString::new(profile)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in profile"))?;
     let mut err: *mut c_char = std::ptr::null_mut();
     // SAFETY: `text` is a NUL-terminated profile that outlives the call;
@@ -110,11 +69,11 @@ pub(crate) fn lockdown(level: Level) -> io::Result<Report> {
             unsafe { sandbox_free_error(err) };
             m
         };
-        return Err(io::Error::other(msg));
+        return Err(io::Error::other(format!("{} profile: {msg}", kind.layer())));
     }
     Ok(Report {
         level,
-        applied: vec!["seatbelt"],
+        applied: vec!["seatbelt", kind.layer()],
         skipped: Vec::new(),
     })
 }

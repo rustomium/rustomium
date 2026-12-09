@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use super::*;
 
 const ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_ROLE";
+/// The role of a child that locks down as the network service (macOS).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const NETWORK_ROLE: &str = "sandboxed-network";
 
 /// The attempt that must succeed in the sandbox too.
 const JIT_ATTEMPT: &str = "run JIT-generated code";
@@ -22,8 +25,11 @@ const JIT_ATTEMPT: &str = "run JIT-generated code";
 #[cfg(target_os = "linux")]
 const OWN_PRIORITY_ATTEMPT: &str = "lower own thread priority";
 /// The win32k attempt (Windows; renderers turn win32k system calls off).
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const WIN32K_ATTEMPT: &str = "make a win32k system call";
+/// An attempt an unsandboxed child cannot make either (macOS: writing a
+/// sysctl needs root); only checked in the sandbox.
+const SANDBOX_ONLY_ATTEMPTS: &[&str] = &["write a sysctl"];
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Probe {
@@ -38,6 +44,10 @@ struct Probe {
     /// The system font directory and an installed font file in it
     /// (`None`: no fonts installed).
     fonts: Option<(String, String)>,
+    /// A file outside the profile anyone may read (macOS: in `/tmp`).
+    tmp_file: String,
+    /// A Mach service the child looks up (macOS).
+    mach_service: String,
 }
 
 /// The platform's system font directory and a font file in it.
@@ -141,6 +151,10 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
         out.push((OWN_PRIORITY_ATTEMPT.into(), own));
         out.push(("set priority by thread id".into(), by_id));
     }
+    #[cfg(target_os = "macos")]
+    out.extend(mac::attempts(p));
+    #[cfg(not(target_os = "macos"))]
+    let _ = (&p.tmp_file, &p.mach_service);
     if let Some((dir, file)) = &p.fonts {
         out.push(("read font file".into(), std::fs::read(file).is_ok()));
         out.push((
@@ -205,11 +219,16 @@ fn escape_child() {
         // SAFETY: NUL-terminated name.
         let _ = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) };
     }
-    if role == "sandboxed" {
+    if role.starts_with("sandboxed") {
         // Windows children are sandboxed at creation; others lock down now.
         // (The test harness has started threads, so Linux namespaces are
         // skipped; Landlock and seccomp apply to all threads.)
-        match lockdown(ProcessKind::Renderer) {
+        let kind = if role == NETWORK_ROLE {
+            ProcessKind::Network
+        } else {
+            ProcessKind::Renderer
+        };
+        match lockdown(kind) {
             Ok(r) => {
                 applied = r.applied.iter().map(|s| s.to_string()).collect();
                 applied.extend(r.skipped.iter().map(|s| format!("not in force: {s}")));
@@ -240,6 +259,21 @@ fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
 
 /// [`run_probe`] with extra environment variables for the child.
 fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>, Vec<String>) {
+    let role = if sandboxed { "sandboxed" } else { "control" };
+    run_probe_as(role, env, "com.apple.system.notification_center")
+}
+
+/// A child of `role` (`control`, `sandboxed`, [`NETWORK_ROLE`]) with extra
+/// environment variables, which looks up the Mach service `mach_service`.
+fn run_probe_as(
+    role: &str,
+    env: &[(&str, &str)],
+    mach_service: &str,
+) -> (Vec<(String, bool)>, Vec<String>) {
+    let sandboxed = role != "control";
+    // Unique names: the tests run in parallel in one process.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // A secret in the profile: the temp directory lives there on Windows;
     // on Unix use a dot-directory under $HOME.
     let dir = if cfg!(windows) {
@@ -248,8 +282,16 @@ fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>
         home_dir().join(".rustomium-sandbox-test")
     };
     std::fs::create_dir_all(&dir).expect("test dir");
-    let secret = dir.join(format!("secret-{}.txt", std::process::id()));
+    let secret = dir.join(format!("secret-{}-{n}.txt", std::process::id()));
     std::fs::write(&secret, b"secret").expect("secret file");
+    // A file anyone may read, outside the profile (`/tmp` is `/private/tmp`).
+    let tmp_file = if cfg!(target_os = "macos") {
+        PathBuf::from("/private/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+    .join(format!("rustomium-sandbox-{}-{n}.txt", std::process::id()));
+    std::fs::write(&tmp_file, b"tmp").expect("tmp file");
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let port = listener.local_addr().expect("addr").port();
 
@@ -262,7 +304,7 @@ fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>
             "--nocapture".into(),
             "--test-threads=1".into(),
         ])
-        .env(ROLE_ENV, if sandboxed { "sandboxed" } else { "control" });
+        .env(ROLE_ENV, role);
     for (k, v) in env {
         launcher = launcher.env(*k, *v);
     }
@@ -283,6 +325,8 @@ fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>
                     f.to_string_lossy().into_owned(),
                 )
             }),
+            tmp_file: tmp_file.to_string_lossy().into_owned(),
+            mach_service: mach_service.into(),
         })
         .expect("send probe");
     let report = child
@@ -294,6 +338,7 @@ fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>
         other => panic!("no report from child ({other:?}): {:?}", child.join()),
     };
     let _ = std::fs::remove_file(&secret);
+    let _ = std::fs::remove_file(&tmp_file);
     for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("escape-") {
             let _ = std::fs::remove_file(entry.path());
@@ -310,6 +355,9 @@ fn run_probe_with(sandboxed: bool, env: &[(&str, &str)]) -> (Vec<(String, bool)>
 fn unsandboxed_control_can_do_everything() {
     let (results, _) = run_probe(false);
     for (name, ok) in &results {
+        if SANDBOX_ONLY_ATTEMPTS.contains(&name.as_str()) {
+            continue;
+        }
         assert!(*ok, "control child could not {name}: {results:?}");
     }
 }
@@ -322,6 +370,11 @@ fn sandboxed_renderer_cannot_escape() {
     assert!(
         applied.iter().any(|a| a == "win32k-lockdown"),
         "renderers run without win32k system calls: {applied:?}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        applied.iter().any(|a| a == "seatbelt-deny-default"),
+        "{applied:?}"
     );
     for (name, ok) in &results {
         #[cfg(target_os = "linux")]
@@ -578,25 +631,177 @@ fn gpu_level_tiers() {
     assert!(!gpu(0).unwrap().layers().contains(&"win32k-lockdown"));
 }
 
+/// The legacy allow-default profile (`RUSTOMIUM_SEATBELT_LEGACY=1`)
+/// still applies and keeps its denials; what only the deny-default
+/// profile denies (other files, Mach services, sysctls, DNS) is not
+/// checked.
 #[cfg(target_os = "macos")]
 #[test]
-fn seatbelt_profile_quotes_paths() {
-    let p = macos::profile(Level::Strict, Some("/Users/a \"b\""));
-    assert!(p.contains("(subpath \"/Users/a \\\"b\\\"\")"));
-    assert!(macos::profile(Level::Medium, Some("/Users/a")).contains("(deny file-write*)"));
+fn legacy_seatbelt_profile_still_applies() {
+    let (results, applied) = run_probe_with(true, &[("RUSTOMIUM_SEATBELT_LEGACY", "1")]);
+    assert!(
+        applied.iter().any(|a| a == "seatbelt-legacy"),
+        "{applied:?}"
+    );
+    for (name, ok) in &results {
+        if name == JIT_ATTEMPT {
+            assert!(*ok, "legacy sandbox: cannot {name}");
+            continue;
+        }
+        if mac::DENY_DEFAULT_ONLY.contains(&name.as_str()) {
+            continue;
+        }
+        assert!(!*ok, "legacy sandbox let the child {name}: {results:?}");
+    }
 }
 
+/// The network service's profile: IP sockets and DNS work; writes, child
+/// processes and Mach services outside its list do not.
 #[cfg(target_os = "macos")]
 #[test]
-fn seatbelt_strict_profile_denies_fonts() {
-    let p = macos::profile(Level::Strict, Some("/Users/a/"));
-    assert!(p.contains("(deny file-read* (subpath \"/Users/a\"))"));
-    assert!(p.contains("(deny file-read* (subpath \"/System/Library/Fonts\"))"));
-    assert!(p.contains("(deny file-read* (subpath \"/Library/Fonts\"))"));
-    assert!(p.contains("com_apple_MobileAsset_Font"));
-    // Nothing re-allows fonts below the home directory any more.
-    assert!(!p.contains("(allow file-read*"));
-    assert!(!macos::profile(Level::Medium, Some("/Users/a")).contains("Fonts"));
+fn sandboxed_network_service_reaches_the_network_only() {
+    let (results, applied) =
+        run_probe_as(NETWORK_ROLE, &[], "com.apple.coreservices.launchservicesd");
+    assert!(
+        applied.iter().any(|a| a == "seatbelt-deny-default"),
+        "{applied:?}"
+    );
+    let get = |name: &str| {
+        results
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, ok)| *ok)
+            .unwrap_or_else(|| panic!("no attempt {name}: {results:?}"))
+    };
+    for allowed in [
+        "tcp connect",
+        "resolve a host name",
+        "read profile file",
+        "read file in /tmp",
+    ] {
+        assert!(
+            get(allowed),
+            "network service cannot {allowed}: {results:?}"
+        );
+    }
+    for denied in [
+        "write file",
+        "spawn process",
+        "look up a Mach service",
+        "write a sysctl",
+    ] {
+        assert!(!get(denied), "network service could {denied}: {results:?}");
+    }
+}
+
+/// macOS-only attempts: what the deny-default profile denies beyond the
+/// legacy one.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::net::ToSocketAddrs;
+
+    use super::Probe;
+
+    /// Attempts the legacy profile allows.
+    pub(super) const DENY_DEFAULT_ONLY: &[&str] = &[
+        "read file in /tmp",
+        "look up a Mach service",
+        "list processes (sysctl kern.proc)",
+        "resolve a host name",
+    ];
+
+    unsafe extern "C" {
+        static bootstrap_port: u32;
+        fn bootstrap_look_up(bp: u32, name: *const c_char, sp: *mut u32) -> c_int;
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *mut c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+
+    fn mach_lookup(name: &str) -> bool {
+        let Ok(name) = CString::new(name) else {
+            return false;
+        };
+        let mut port = 0u32;
+        // SAFETY: `bootstrap_port` is libSystem's bootstrap port of this
+        // task; `name` is NUL-terminated and `port` a valid out-pointer.
+        unsafe { bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port) == 0 && port != 0 }
+    }
+
+    fn sysctl_readable(name: &CStr) -> bool {
+        let mut len = 0usize;
+        // SAFETY: a size query: no output buffer, `len` is a valid
+        // out-pointer, nothing is written.
+        unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            ) == 0
+        }
+    }
+
+    /// Writes `kern.maxfilesperproc` back with its own value.
+    fn sysctl_write() -> bool {
+        let name = c"kern.maxfilesperproc";
+        let mut value: c_int = 0;
+        let mut len = std::mem::size_of::<c_int>();
+        // SAFETY: `value` holds `len` bytes; nothing else is passed.
+        let read = unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                (&raw mut value).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            // Unreadable (denied): try a write of some value anyway.
+            value = 10240;
+        }
+        // SAFETY: `value` is a valid `c_int` of the size passed.
+        unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                (&raw mut value).cast(),
+                std::mem::size_of::<c_int>(),
+            ) == 0
+        }
+    }
+
+    pub(super) fn attempts(p: &Probe) -> Vec<(String, bool)> {
+        vec![
+            (
+                "read file in /tmp".into(),
+                std::fs::read(&p.tmp_file).is_ok(),
+            ),
+            (
+                "look up a Mach service".into(),
+                mach_lookup(&p.mach_service),
+            ),
+            (
+                "list processes (sysctl kern.proc)".into(),
+                sysctl_readable(c"kern.proc.all"),
+            ),
+            ("write a sysctl".into(), sysctl_write()),
+            (
+                "resolve a host name".into(),
+                ("example.com", 443)
+                    .to_socket_addrs()
+                    .is_ok_and(|mut a| a.next().is_some()),
+            ),
+        ]
+    }
 }
 
 #[cfg(target_os = "linux")]

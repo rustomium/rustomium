@@ -1,0 +1,158 @@
+name: macOS sandbox
+
+# One-off validation of the deny-default Seatbelt profiles
+# (crates/sandbox/src/seatbelt.rs, docs/design-seatbelt.md) on a real Mac:
+# the sandbox crate's escape tests (deny-default and legacy profiles) and
+# headless screenshots in the default multi-process mode, whose children
+# run sandboxed. Manual only: a macOS minute costs ten Linux minutes.
+#   gh workflow run macos-sandbox.yml --ref <branch>
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+  # Line tables keep backtraces without filling the disk (as in ci.yml).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  seatbelt:
+    name: Seatbelt profiles (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: |
+          cargo build --locked -p rustomium
+          cargo test --locked -p rustomium-sandbox --no-run
+
+      # Profile structure tests, the escape tests of renderers (deny-default),
+      # of the network service, and of the legacy profile
+      # (RUSTOMIUM_SEATBELT_LEGACY=1).
+      - name: Sandbox tests
+        run: cargo test --locked -p rustomium-sandbox -- --nocapture
+
+      - name: Profiles as applied
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          # Prints each level's profile (the child prints it before
+          # sandbox_init); kept with the artifacts for reading denials.
+          RUSTOMIUM_SEATBELT_PRINT=1 RUSTOMIUM_DATA_DIR="$RUNNER_TEMP/data-print" \
+            target/debug/rustomium --enable-logging --content-only \
+            --screenshot out/print.png about:blank 2> out/profiles.txt || true
+          grep -c "Seatbelt profile for" out/profiles.txt || true
+
+      - name: Screenshots (multi-process, sandboxed)
+        shell: bash
+        run: |
+          set -u
+          mkdir -p out pages
+          cp resources/icons/rustomium-128.png pages/icon.png
+          cat > pages/text-image.html <<'EOF'
+          <!doctype html><title>text and image</title>
+          <body style="margin:20px;font:20px sans-serif;background:#fff">
+          <h1>Sandboxed renderer</h1>
+          <p>Text, an image from a file: URL and a CSS gradient.</p>
+          <img src="icon.png" width="128" height="128">
+          <div style="width:300px;height:60px;background:linear-gradient(90deg,red,blue)"></div>
+          </body>
+          EOF
+          cat > pages/fonts.html <<'EOF'
+          <!doctype html><title>fonts</title>
+          <body style="margin:20px;background:#fff">
+          <p style="font:28px Georgia">Georgia: The quick brown fox</p>
+          <p style="font:28px 'Helvetica Neue'">Helvetica Neue: jumps over</p>
+          <p style="font:28px Menlo">Menlo: the lazy dog 0123456789</p>
+          <p style="font:28px 'Times New Roman'">Times New Roman: ÄÖÜ éèê</p>
+          <p style="font:28px 'PingFang SC', sans-serif">中文 日本語 한국어</p>
+          <p style="font:28px 'Apple Color Emoji'">😀 🦀 🌍</p>
+          </body>
+          EOF
+          status=0
+          shot() {
+            name=$1; url=$2
+            echo "== $name: $url"
+            code=0
+            RUSTOMIUM_DATA_DIR="$RUNNER_TEMP/data-$name" target/debug/rustomium \
+              --enable-logging --content-only --timeout 60000 \
+              --screenshot "out/$name.png" "$url" 2> "out/$name.stderr.txt" || code=$?
+            echo "exit $code"; tail -n 20 "out/$name.stderr.txt"
+            if [ $code -ne 0 ]; then echo "::error::$name: exit $code"; status=1; fi
+          }
+          shot text-image "file://$PWD/pages/text-image.html"
+          shot fonts "file://$PWD/pages/fonts.html"
+          shot example "https://example.com/"
+          echo "status=$status" >> "$GITHUB_ENV"
+
+      - name: Check children and screenshots
+        shell: bash
+        run: |
+          fail=0
+          # A child that could not enter its sandbox, could not start, died
+          # or was killed, or a page that never finished.
+          if grep -HnE "cannot enter the sandbox|cannot start|terminating the renderer|network service exited|no frame was rendered|panicked|timed out|by signal|sandbox disabled" out/*.stderr.txt; then
+            echo "::error::a child process failed (see above)"; fail=1
+          fi
+          # The renderer and the network service ran out of process, each
+          # in its deny-default profile.
+          for f in out/*.stderr.txt; do
+            for kind in renderer network; do
+              grep -qE "rustomium $kind process: sandbox .*seatbelt-deny-default" "$f"                 || { echo "::error::$f: no deny-default sandbox report from the $kind process"; fail=1; }
+            done
+            grep -q "rustomium: renderer process [1-9]" "$f"               || { echo "::error::$f: the renderer did not run out of process"; fail=1; }
+          done
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/venv/bin/python" - <<'EOF' || fail=1
+          import sys
+          from PIL import Image
+          bad = False
+          for name in ["text-image", "fonts", "example"]:
+              try:
+                  im = Image.open(f"out/{name}.png").convert("RGB")
+              except Exception as e:
+                  print(f"::error::{name}: no screenshot ({e})"); bad = True; continue
+              colors = im.getcolors(maxcolors=1 << 16)
+              n = len(colors) if colors is not None else 1 << 16
+              print(f"{name}: {im.size}, {n} colors, extrema {im.getextrema()}")
+              if n < 3:
+                  print(f"::error::{name}: blank screenshot ({n} colors)"); bad = True
+          sys.exit(1 if bad else 0)
+          EOF
+          [ "${status:-1}" = 0 ] || fail=1
+          exit $fail
+
+      # What the deny-default profiles refused: tune the rules from this.
+      - name: Sandbox denials
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          log show --last 30m --style compact \
+            --predicate 'sender == "Sandbox" OR eventMessage CONTAINS[c] "Sandbox: rustomium"' \
+            2>/dev/null | grep -iE "rustomium|sandbox_test|rustomium_sandbox" > out/sandbox-denials.txt || true
+          wc -l out/sandbox-denials.txt
+          sort out/sandbox-denials.txt | sed -E 's/^.*deny\([0-9]+\) //' | sort | uniq -c | sort -rn | head -n 80 || true
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-sandbox
+          path: out/
+          if-no-files-found: warn
