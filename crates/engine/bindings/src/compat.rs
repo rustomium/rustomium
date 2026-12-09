@@ -116,6 +116,10 @@ pub struct ScriptAnimationSpec {
     pub hold: Option<f64>,
     /// Playback rate.
     pub rate: f64,
+    /// The page clock when the script made the change: the document
+    /// timeline is at least this far (the script's clock runs on between
+    /// frames, so `start` can be later than the last frame's time).
+    pub now: f64,
 }
 
 fn num_arg(vm: &mut Vm, v: &Value) -> JsResult<f64> {
@@ -201,6 +205,7 @@ fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         start: opt_num(vm, &c.arg(5))?,
         hold: opt_num(vm, &c.arg(6))?,
         rate: num_arg(vm, &c.arg(7))?,
+        now: crate::dom::events::now(vm),
     };
     host.set_script_animation(spec);
     Ok(Value::Undefined)
