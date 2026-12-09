@@ -376,6 +376,29 @@ impl Engine {
     }
 }
 
+/// Converts an `element.animate()` animation from the bindings and places it
+/// on the document timeline, which stands at the last frame's time
+/// (`timeline_now`) while the script's clock (`spec.now`) runs on between
+/// frames. The timeline itself must not move inside a task (running CSS
+/// transitions and animations would advance), so the animation's start is
+/// moved back by the difference instead: its current time on the timeline
+/// is the one the script sees, and `getComputedStyle()` right after
+/// `animate()` shows its effect.
+pub(crate) fn script_animation_on(
+    spec: &rustomium_bindings::compat::ScriptAnimationSpec,
+    timeline_now: f64,
+) -> rustomium_style::timeline::ScriptAnimation {
+    let mut anim = script_animation(spec);
+    let ahead = spec.now - timeline_now;
+    if ahead.is_finite()
+        && ahead > 0.0
+        && let Some(start) = anim.start.as_mut()
+    {
+        *start -= ahead;
+    }
+    anim
+}
+
 /// Converts an `element.animate()` animation from the bindings.
 pub(crate) fn script_animation(
     spec: &rustomium_bindings::compat::ScriptAnimationSpec,

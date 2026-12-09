@@ -393,18 +393,17 @@ impl ViewHost for RendererView {
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
-        let anim = crate::animations::script_animation(&spec);
         // The element's computed style changes now: a getComputedStyle()
         // right after animate() or setKeyframes() sees the effect.
         if let Ok(mut engine) = self.engine.try_borrow_mut() {
             let mut timeline = engine.timeline.borrow_mut();
-            timeline.set_time(spec.now);
+            let anim = crate::animations::script_animation_on(&spec, timeline.now());
             timeline.set_script_animation(anim);
             drop(timeline);
             engine.restyle_elements([spec.target]);
         } else if let Ok(engine) = self.engine.try_borrow() {
             let mut timeline = engine.timeline.borrow_mut();
-            timeline.set_time(spec.now);
+            let anim = crate::animations::script_animation_on(&spec, timeline.now());
             timeline.set_script_animation(anim);
         }
     }

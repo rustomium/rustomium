@@ -325,10 +325,9 @@ impl ViewHost for LayoutHost {
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
-        let anim = crate::animations::script_animation(&spec);
         let mut engine = self.engine.borrow_mut();
         let mut timeline = engine.timeline.borrow_mut();
-        timeline.set_time(spec.now);
+        let anim = crate::animations::script_animation_on(&spec, timeline.now());
         timeline.set_script_animation(anim);
         drop(timeline);
         engine.invalidate_style();
