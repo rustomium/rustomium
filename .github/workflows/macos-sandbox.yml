@@ -42,8 +42,31 @@ jobs:
       - name: Sandbox tests
         run: cargo test --locked -p rustomium-sandbox -- --nocapture
 
+      # Two browser binaries: the default one (our own allocator,
+      # crates/alloc) segfaulted at start on macOS with no output in the
+      # first run of this workflow, before any sandbox applies; the
+      # screenshots use the system allocator so the Seatbelt profiles are
+      # checked either way, and the next step collects a backtrace.
       - name: Build
-        run: cargo build --locked -p rustomium
+        run: |
+          cargo build --locked -p rustomium
+          cp target/debug/rustomium target/debug/rustomium-ownalloc
+          cargo build --locked -p rustomium --no-default-features --features media
+
+      - name: Own allocator on macOS (diagnosis)
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          cargo test --locked -p rustomium-alloc -- --test-threads=4 2>&1 | tee out/alloc-tests.txt | tail -n 30 || true
+          for b in rustomium-ownalloc rustomium; do
+            echo "== $b --version"; code=0
+            target/debug/$b --version > "out/$b-version.txt" 2>&1 || code=$?
+            echo "exit $code"; cat "out/$b-version.txt"
+          done
+          lldb --batch -o run -k "thread backtrace all" -k quit --             target/debug/rustomium-ownalloc --version > out/ownalloc-lldb.txt 2>&1 || true
+          head -c 60000 out/ownalloc-lldb.txt
+          cp ~/Library/Logs/DiagnosticReports/rustomium* out/ 2>/dev/null || true
 
       - name: Profiles as applied
         if: always()
