@@ -27,23 +27,23 @@ jobs:
   seatbelt:
     name: Seatbelt profiles (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build
-        run: |
-          cargo build --locked -p rustomium
-          cargo test --locked -p rustomium-sandbox --no-run
-
+      # The sandbox crate first (small, a minute or two): a profile macOS
+      # rejects fails here before the long browser build is paid for.
       # Profile structure tests, the escape tests of renderers (deny-default),
       # of the network service, and of the legacy profile
       # (RUSTOMIUM_SEATBELT_LEGACY=1).
       - name: Sandbox tests
         run: cargo test --locked -p rustomium-sandbox -- --nocapture
+
+      - name: Build
+        run: cargo build --locked -p rustomium
 
       - name: Profiles as applied
         if: always()
