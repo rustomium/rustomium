@@ -5,8 +5,47 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.11] - 2026-12-09
+
 ### Added
 
+- **GPU process** (Windows, opt-in: Settings → Graphics, `--gpu-process`
+  or `RUSTOMIUM_GPU_PROCESS=1`): rasterizing, compositing and presenting
+  the page and the browser UI move into a sandboxed `--process-type=gpu`
+  child (low integrity, its own 8 GiB memory cap) that draws into a child
+  window of the browser window. Frames reach it through shared memory,
+  and while something moves it paces them with the display's refresh
+  (at most one frame per display frame). If it
+  crashes or hangs the browser restarts it and repaints; a crash guard
+  steps it down from any GPU to Direct3D 12 to the CPU, and after six
+  restarts in two minutes the browser goes back to drawing itself on the
+  CPU. `--in-process-gpu` forces the old path, which stays the default.
+
+- **Private windows** (menu → New private window, Ctrl+Shift+N): their
+  tabs get a profile partition of their own that lives in memory only —
+  cookies, `localStorage`, IndexedDB, the Cache API, the HTTP cache, HTTP
+  sign-ins and site permissions — with their own network service and
+  storage service, so private and normal tabs never share a renderer or a
+  cookie jar. Private windows record no history and no session-restore
+  entries and neither save nor fill passwords; their downloads are saved
+  to disk but listed only in private windows. Everything goes when the
+  last private window closes. Sites blocked in normal windows (for example
+  notifications) stay blocked there; sites allowed in normal windows are
+  asked again, and nothing decided in a private window is kept. Private
+  windows have a dark violet frame and a "Private" label, and tabs cannot
+  be dragged between private and normal windows.
+- **Bookmarks with folders.** The star in the address bar (or Ctrl+D)
+  bookmarks the page and opens a dialog to rename it, pick its folder or
+  remove it. The **bookmarks bar** (Ctrl+Shift+B) shows the bookmarks bar
+  folder under the toolbar: folders open menus, a middle click opens a
+  bookmark in a new tab, bookmarks that do not fit are in the » menu, and
+  dragging a bookmark onto another moves it. The bookmark manager
+  (`rustomium://bookmarks`) has the folder tree, search, rename, move, new
+  folders, and delete with undo. **Import** from Chrome, Edge, Brave or
+  Chromium (their `Bookmarks` file), Firefox (`places.sqlite`, read from a
+  copy so Firefox may keep running) or any bookmarks HTML file; **export**
+  to bookmarks HTML. The address bar suggests bookmarks. Bookmarks from
+  earlier versions are moved to the bookmarks bar.
 - Long text can end in an ellipsis: `text-overflow` (`clip`, `ellipsis` or
   a custom string, one or two values) cuts off overflowing lines in boxes
   that hide their overflow, removing whole characters and inline images
@@ -52,80 +91,6 @@ libraries have their own changelogs and versions.
 - `hyphens` and `-webkit-hyphens` are parsed and computed (no automatic
   hyphenation yet), so `@supports (-webkit-hyphens: none)` is true as in
   other browsers.
-
-### Fixed
-
-- Setting a shorthand such as `-webkit-line-clamp` from script replaces
-  the values of its individual properties that were set before.
-- DOM methods the browser does not implement are no longer offered to
-  pages: they used to exist and throw "NotSupportedError" when called, so
-  feature checks such as `if (element.setHTML)` took the wrong path and
-  the page's script stopped (for example React apps calling
-  `event.getModifierState()`).
-- `document.characterSet` (and `charset`, `inputEncoding`) reports the
-  encoding the page was actually decoded with (from the byte order mark,
-  the HTTP `charset`, or `<meta charset>`), in frames too, instead of always
-  "UTF-8".
-- Media queries follow three-valued logic: an unknown feature or a value a
-  feature does not take (`(grid: 2)`, `(color: 1.5)`, a negative ratio,
-  `(overflow-block = scroll)`) makes the query false even under `not`,
-  instead of matching `not all and (unknown)`. Ratios accept `calc()`.
-- Stylesheet CSSOM: misspelt at-rules, invalid `@custom-media` rules and
-  invalid `@property` rules are no longer listed in `cssRules`, and
-  `insertRule()` rejects them.
-- A sticky box whose containing block is its overflow scroller stays
-  within the scroller's content again (`top: 200px` in a 100px scroller
-  no longer pushes it below the content).
-- `element.innerText` and `outerText` return the text as it is rendered
-  instead of the raw text content: white space is collapsed as on screen,
-  `<br>`, blocks and paragraphs become line breaks, table cells are
-  separated by tabs and rows by newlines, `text-transform` is applied, and
-  hidden content (`display: none`, `visibility: hidden`, `<script>`,
-  `<style>`, closed `<details>`) is left out. Setting `innerText` or
-  `outerText` turns line breaks into `<br>` elements, and setting
-  `outerText` replaces the element itself.
-
-## [0.1.0-alpha.11] - 2026-12-09
-
-### Added
-
-- **GPU process** (Windows, opt-in: Settings → Graphics, `--gpu-process`
-  or `RUSTOMIUM_GPU_PROCESS=1`): rasterizing, compositing and presenting
-  the page and the browser UI move into a sandboxed `--process-type=gpu`
-  child (low integrity, its own 8 GiB memory cap) that draws into a child
-  window of the browser window. Frames reach it through shared memory,
-  and while something moves it paces them with the display's refresh
-  (at most one frame per display frame). If it
-  crashes or hangs the browser restarts it and repaints; a crash guard
-  steps it down from any GPU to Direct3D 12 to the CPU, and after six
-  restarts in two minutes the browser goes back to drawing itself on the
-  CPU. `--in-process-gpu` forces the old path, which stays the default.
-
-- **Private windows** (menu → New private window, Ctrl+Shift+N): their
-  tabs get a profile partition of their own that lives in memory only —
-  cookies, `localStorage`, IndexedDB, the Cache API, the HTTP cache, HTTP
-  sign-ins and site permissions — with their own network service and
-  storage service, so private and normal tabs never share a renderer or a
-  cookie jar. Private windows record no history and no session-restore
-  entries and neither save nor fill passwords; their downloads are saved
-  to disk but listed only in private windows. Everything goes when the
-  last private window closes. Sites blocked in normal windows (for example
-  notifications) stay blocked there; sites allowed in normal windows are
-  asked again, and nothing decided in a private window is kept. Private
-  windows have a dark violet frame and a "Private" label, and tabs cannot
-  be dragged between private and normal windows.
-- **Bookmarks with folders.** The star in the address bar (or Ctrl+D)
-  bookmarks the page and opens a dialog to rename it, pick its folder or
-  remove it. The **bookmarks bar** (Ctrl+Shift+B) shows the bookmarks bar
-  folder under the toolbar: folders open menus, a middle click opens a
-  bookmark in a new tab, bookmarks that do not fit are in the » menu, and
-  dragging a bookmark onto another moves it. The bookmark manager
-  (`rustomium://bookmarks`) has the folder tree, search, rename, move, new
-  folders, and delete with undo. **Import** from Chrome, Edge, Brave or
-  Chromium (their `Bookmarks` file), Firefox (`places.sqlite`, read from a
-  copy so Firefox may keep running) or any bookmarks HTML file; **export**
-  to bookmarks HTML. The address bar suggests bookmarks. Bookmarks from
-  earlier versions are moved to the bookmarks bar.
 
 ### Security
 
@@ -212,6 +177,35 @@ libraries have their own changelogs and versions.
   console handle; their log output is forwarded through a pipe instead. A
   sandboxed process that cannot start is now logged, and retried once with
   a slightly weaker sandbox.
+- Setting a shorthand such as `-webkit-line-clamp` from script replaces
+  the values of its individual properties that were set before.
+- DOM methods the browser does not implement are no longer offered to
+  pages: they used to exist and throw "NotSupportedError" when called, so
+  feature checks such as `if (element.setHTML)` took the wrong path and
+  the page's script stopped (for example React apps calling
+  `event.getModifierState()`).
+- `document.characterSet` (and `charset`, `inputEncoding`) reports the
+  encoding the page was actually decoded with (from the byte order mark,
+  the HTTP `charset`, or `<meta charset>`), in frames too, instead of always
+  "UTF-8".
+- Media queries follow three-valued logic: an unknown feature or a value a
+  feature does not take (`(grid: 2)`, `(color: 1.5)`, a negative ratio,
+  `(overflow-block = scroll)`) makes the query false even under `not`,
+  instead of matching `not all and (unknown)`. Ratios accept `calc()`.
+- Stylesheet CSSOM: misspelt at-rules, invalid `@custom-media` rules and
+  invalid `@property` rules are no longer listed in `cssRules`, and
+  `insertRule()` rejects them.
+- A sticky box whose containing block is its overflow scroller stays
+  within the scroller's content again (`top: 200px` in a 100px scroller
+  no longer pushes it below the content).
+- `element.innerText` and `outerText` return the text as it is rendered
+  instead of the raw text content: white space is collapsed as on screen,
+  `<br>`, blocks and paragraphs become line breaks, table cells are
+  separated by tabs and rows by newlines, `text-transform` is applied, and
+  hidden content (`display: none`, `visibility: hidden`, `<script>`,
+  `<style>`, closed `<details>`) is left out. Setting `innerText` or
+  `outerText` turns line breaks into `<br>` elements, and setting
+  `outerText` replaces the element itself.
 
 ### Changed
 
