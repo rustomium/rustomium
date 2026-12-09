@@ -62,6 +62,14 @@ libraries have their own changelogs and versions.
 - A sticky box whose containing block is its overflow scroller stays
   within the scroller's content again (`top: 200px` in a 100px scroller
   no longer pushes it below the content).
+- `element.innerText` and `outerText` return the text as it is rendered
+  instead of the raw text content: white space is collapsed as on screen,
+  `<br>`, blocks and paragraphs become line breaks, table cells are
+  separated by tabs and rows by newlines, `text-transform` is applied, and
+  hidden content (`display: none`, `visibility: hidden`, `<script>`,
+  `<style>`, closed `<details>`) is left out. Setting `innerText` or
+  `outerText` turns line breaks into `<br>` elements, and setting
+  `outerText` replaces the element itself.
 
 ## [0.1.0-alpha.11] - 2026-12-09
 

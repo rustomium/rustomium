@@ -81,6 +81,7 @@ mod headless;
 pub mod image_decode;
 #[cfg(test)]
 mod incremental_tests;
+mod inner_text;
 mod layout_host;
 mod layout_reuse;
 mod loader;

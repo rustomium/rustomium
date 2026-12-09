@@ -1672,6 +1672,28 @@ impl Engine {
         Some(crate::selection::rendered_text(tree, dom, &b))
     }
 
+    /// `innerText` of `node` (of `document` or one of its frame
+    /// documents): its rendered text, or `None` if it is not being
+    /// rendered. Restyles if needed; never lays out (the rendered text
+    /// only depends on computed values).
+    pub(crate) fn inner_text(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<String> {
+        if !dom.contains(node) {
+            return None;
+        }
+        let doc = dom.node_document(node);
+        if doc != document {
+            let (engine, _) = self.frame_engine(dom, document, doc)?;
+            return engine.inner_text(dom, doc, node);
+        }
+        let styles = self.ensure_styles(dom, document)?;
+        crate::inner_text::inner_text(dom, styles, node)
+    }
+
     /// Lays out this document and syncs its frame engines, recursively.
     pub(crate) fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
         if depth > 16 {

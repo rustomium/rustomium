@@ -1331,6 +1331,11 @@ impl ViewHost for WptView {
         self.layout.range_rects(dom, document, range)
     }
 
+    fn inner_text(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<String> {
+        self.sync(dom, document);
+        self.layout.inner_text(dom, document, node)
+    }
+
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
         self.sync(dom, document);
         self.layout.selection_text(dom, document)

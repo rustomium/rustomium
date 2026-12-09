@@ -148,19 +148,109 @@ fn child_text(vm: &Vm, el: NodeId) -> String {
     })
 }
 
+/// The "rendered text fragment" of `input`: text nodes, with a `<br>` for
+/// each line break (CR, LF or CRLF).
+///
+/// <https://html.spec.whatwg.org/multipage/dom.html#rendered-text-fragment>
+fn rendered_text_fragment(vm: &mut Vm, doc: NodeId, input: &str) -> NodeId {
+    with_dom_mut(vm, |d| {
+        let fragment = d.create_document_fragment(doc);
+        let mut rest = input;
+        while !rest.is_empty() {
+            let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+            if end > 0 {
+                let text = d.create_text(doc, &rest[..end]);
+                let _ = d.append_child(fragment, text);
+            }
+            rest = &rest[end..];
+            if !rest.is_empty() {
+                let skip = if rest.starts_with("\r\n") { 2 } else { 1 };
+                rest = &rest[skip..];
+                let br = d.create_element(doc, Some(Namespace::Html), None, "br", Vec::new());
+                let _ = d.append_child(fragment, br);
+            }
+        }
+        fragment
+    })
+}
+
+/// "Set the inner text steps": replaces the children of `this` with the
+/// rendered text fragment of `value`.
+fn set_inner_text(vm: &mut Vm, this: NodeId, value: &str) {
+    let (doc, removed) = with_dom(vm, |d| (d.node_document(this), d.children(this).collect()));
+    let fragment = rendered_text_fragment(vm, doc, value);
+    crate::dom::mutation::replace_all(vm, Some(fragment), this, removed);
+}
+
+/// "Merge with the next text node" of Text node `node`.
+fn merge_with_next_text(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+    let Some((next, len, data)) = with_dom(vm, |d| {
+        let next = d.next_sibling(node)?;
+        let NodeData::Text(t) = d.data(next) else {
+            return None;
+        };
+        let len = match d.data(node) {
+            NodeData::Text(own) => own.as_str().encode_utf16().count(),
+            _ => return None,
+        };
+        Some((next, len, t.as_str().to_owned()))
+    }) else {
+        return Ok(());
+    };
+    crate::dom::chardata::replace_data(vm, node, len as u32, 0, &data)?;
+    crate::dom::mutation::remove(vm, next);
+    Ok(())
+}
+
 impl HTMLElementMethods for Imp {
     fn attach_internals(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
         crate::dom::custom_elements::attach_internals(vm, this)
     }
     fn inner_text(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(with_dom(vm, |d| d.text_content(this).unwrap_or_default()))
+        Ok(crate::view::inner_text(vm, this))
     }
     fn set_inner_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
-        crate::dom::node::string_replace_all(vm, this, &value);
+        set_inner_text(vm, this, &value);
         Ok(())
     }
     fn outer_text(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(with_dom(vm, |d| d.text_content(this).unwrap_or_default()))
+        Ok(crate::view::inner_text(vm, this))
+    }
+    // https://html.spec.whatwg.org/multipage/dom.html#set-the-outer-text
+    fn set_outer_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        let (parent, prev, next, doc) = with_dom(vm, |d| {
+            (
+                d.parent(this),
+                d.previous_sibling(this),
+                d.next_sibling(this),
+                d.node_document(this),
+            )
+        });
+        let Some(parent) = parent else {
+            return Err(rt::dom_exception(
+                vm,
+                "NoModificationAllowedError",
+                "The element has no parent.",
+            ));
+        };
+        let fragment = rendered_text_fragment(vm, doc, &value);
+        if with_dom(vm, |d| d.first_child(fragment).is_none()) {
+            let empty = with_dom_mut(vm, |d| d.create_text(doc, ""));
+            crate::dom::mutation::append(vm, empty, fragment)?;
+        }
+        crate::dom::mutation::replace(vm, fragment, this, parent)?;
+        if let Some(next) = next
+            && let Some(before) = with_dom(vm, |d| d.previous_sibling(next))
+            && crate::dom::mutation::is_text(vm, before)
+        {
+            merge_with_next_text(vm, before)?;
+        }
+        if let Some(prev) = prev
+            && crate::dom::mutation::is_text(vm, prev)
+        {
+            merge_with_next_text(vm, prev)?;
+        }
+        Ok(())
     }
     fn dataset(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
         crate::dom::collections::dataset(vm, this)
@@ -636,10 +726,10 @@ impl HTMLScriptElementMethods for Imp {
         Ok(())
     }
     fn inner_text(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        Ok(with_dom(vm, |d| d.text_content(this).unwrap_or_default()))
+        Ok(crate::view::inner_text(vm, this))
     }
     fn set_inner_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
-        crate::dom::node::string_replace_all(vm, this, &value);
+        set_inner_text(vm, this, &value);
         Ok(())
     }
     fn text(vm: &mut Vm, this: NodeId) -> JsResult<String> {

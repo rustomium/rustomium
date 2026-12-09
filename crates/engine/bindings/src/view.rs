@@ -618,6 +618,12 @@ pub trait ViewHost: std::fmt::Debug {
     fn selection_text(&self, _dom: &Dom, _document: NodeId) -> Option<String> {
         None
     }
+    /// The rendered text of `node` (`innerText`: the HTML rendered text
+    /// collection steps over its computed styles), restyling if needed;
+    /// `None` if `node` is not being rendered or the host has no styles.
+    fn inner_text(&self, _dom: &Dom, _document: NodeId, _node: NodeId) -> Option<String> {
+        None
+    }
     /// The page's (same-renderer) frames changed: (frame element, its
     /// document), so layout and style queries about a frame document that
     /// was just installed (its `load` listeners) reach the frame's layout.
@@ -1217,6 +1223,25 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         flat.push(Value::str(&v));
     }
     Ok(Value::Object(vm.new_array(flat)))
+}
+
+/// `innerText` of `node`: the host's rendered text, or the text content
+/// when `node` is not being rendered (or nothing is rendered at all).
+pub(crate) fn inner_text(vm: &Vm, node: NodeId) -> String {
+    if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
+        let _forced = rustomium_base::trace::forced_by(|| "innerText".into());
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        if dom.contains(node)
+            && dom.is_connected(node)
+            && in_page(&env, &dom, node, doc)
+            && let Some(text) = h.inner_text(&dom, doc, node)
+        {
+            return text;
+        }
+        return dom.text_content(node).unwrap_or_default();
+    }
+    crate::dom::node::with_dom(vm, |d| d.text_content(node).unwrap_or_default())
 }
 
 /// `styleProp(node, pseudo, layout, name)`: one computed value, or

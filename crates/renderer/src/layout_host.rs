@@ -316,6 +316,10 @@ impl ViewHost for LayoutHost {
             .collect()
     }
 
+    fn inner_text(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<String> {
+        self.engine.borrow_mut().inner_text(dom, document, node)
+    }
+
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
         self.engine.borrow_mut().selection_text(dom, document)
     }
