@@ -8356,6 +8356,8 @@ css/css-position/sticky/position-sticky-bottom-007.html
 css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
+css/css-position/sticky/position-sticky-large-top-2.tentative.html
+css/css-position/sticky/position-sticky-large-top.tentative.html
 css/css-position/sticky/position-sticky-margins-002.html
 css/css-position/sticky/position-sticky-margins-003.html
 css/css-position/sticky/position-sticky-overflow-clip-container.html
@@ -11638,6 +11640,7 @@ css/filter-effects/filter-svg-background-image-blur.html
 css/filter-effects/filter-target-offscreen-below-viewport-001.html
 css/filter-effects/filter-target-offscreen-below-viewport-002.html
 css/filter-effects/filter-target-offscreen-below-viewport-003.html
+css/filter-effects/filter-unbounded-child-in-layer-plane.html
 css/filter-effects/filter-url-to-non-existent-filter-001.html
 css/filter-effects/filter-with-mix-blend-mode.html
 css/filter-effects/filtered-block-is-container.html

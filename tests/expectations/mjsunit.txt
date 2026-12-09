@@ -1104,7 +1104,6 @@ iterator-join.js
 json-errors.js
 json-parser-double-arrays.js
 json-stringify-recursive.js
-json.js
 json2.js
 keyed-call-ic.js
 keyed-load-hole-to-undefined.js
@@ -1214,7 +1213,6 @@ maglev/generator-next-no-yield.js
 maglev/generator-next-resume-value.js
 maglev/generator-next-return-value.js
 maglev/generator-next-yield-undefined.js
-maglev/generator-restore-stale-alias.js
 maglev/generator-unassigned-params.js
 maglev/get-template-object.js
 maglev/graph-optimizer-fold-branches.js
@@ -1335,7 +1333,6 @@ maglev/regress-540467501.js
 maglev/regress-556962428.js
 maglev/regress-559932543.js
 maglev/regress-562734065.js
-maglev/regress-563882510.js
 maglev/regress-564326894.js
 maglev/regress-569376794-1.js
 maglev/regress-569376794-2.js
@@ -1759,7 +1756,6 @@ regress/modules-skip-regress-crbug-424617296.js
 regress/proto-transition-regress.js
 regress/redeclaration-error-types.js
 regress/regress-1006629.js
-regress/regress-1006640.js
 regress/regress-1006670.js
 regress/regress-1016450.js
 regress/regress-1016703.js
@@ -1792,7 +1788,6 @@ regress/regress-1212583.js
 regress/regress-1215653.js
 regress/regress-1220974.js
 regress/regress-1221035.js
-regress/regress-12256.js
 regress/regress-1232620.js
 regress/regress-124.js
 regress/regress-1255368.js
@@ -1810,7 +1805,6 @@ regress/regress-1380398.js
 regress/regress-1394663.js
 regress/regress-1415210.js
 regress/regress-14433.js
-regress/regress-1447326.js
 regress/regress-1447343.js
 regress/regress-1449550.js
 regress/regress-1449567.js
@@ -1906,7 +1900,6 @@ regress/regress-450237486.js
 regress/regress-4509-Class-constructor-typeerror-realm.js
 regress/regress-4534.js
 regress/regress-4578-deopt.js
-regress/regress-4578.js
 regress/regress-459526524.js
 regress/regress-460300660.js
 regress/regress-460328643.js
@@ -1915,7 +1908,6 @@ regress/regress-461464257.js
 regress/regress-461969023.js
 regress/regress-462477283.js
 regress/regress-463593768.js
-regress/regress-4640.js
 regress/regress-464961493.js
 regress/regress-476233066-1.js
 regress/regress-476233066-2.js
@@ -1961,7 +1953,6 @@ regress/regress-508672637.js
 regress/regress-509312809.js
 regress/regress-509622555-mono.js
 regress/regress-509622555.js
-regress/regress-511210507.js
 regress/regress-511263221.js
 regress/regress-511279942.js
 regress/regress-513326170.js
@@ -1995,8 +1986,6 @@ regress/regress-533926191.js
 regress/regress-535000102.js
 regress/regress-535071448.js
 regress/regress-539212794.js
-regress/regress-539350801-long-chain-int32-operand.js
-regress/regress-539350801-long-chain.js
 regress/regress-540.js
 regress/regress-5404.js
 regress/regress-5405.js
@@ -2160,7 +2149,6 @@ regress/regress-800651.js
 regress/regress-821368.js
 regress/regress-842078.js
 regress/regress-852765.js
-regress/regress-857.js
 regress/regress-862433.js
 regress/regress-8630.js
 regress/regress-865310.js
@@ -2184,7 +2172,6 @@ regress/regress-accessor-method-newline.js
 regress/regress-binary-bitwise-bigint-smi-mix-opt-depot.js
 regress/regress-bind-deoptimize.js
 regress/regress-chromium-1194026.js
-regress/regress-class-reindex-stack-overflow.js
 regress/regress-cnlt-enum-indices.js
 regress/regress-cntl-descriptors-enum.js
 regress/regress-conditional-position.js
@@ -2268,7 +2255,6 @@ regress/regress-crbug-419454582.js
 regress/regress-crbug-42213031.js
 regress/regress-crbug-422638093.js
 regress/regress-crbug-422706696.js
-regress/regress-crbug-422858.js
 regress/regress-crbug-424617296-1.js
 regress/regress-crbug-424617296-2.js
 regress/regress-crbug-430846.js
@@ -2306,7 +2292,6 @@ regress/regress-crbug-542403045.js
 regress/regress-crbug-554831.js
 regress/regress-crbug-575080.js
 regress/regress-crbug-587068.js
-regress/regress-crbug-589472.js
 regress/regress-crbug-594183.js
 regress/regress-crbug-605060.js
 regress/regress-crbug-610207.js
@@ -2503,7 +2488,6 @@ regress/wasm/regress-1418706.js
 regress/wasm/regress-14270.js
 regress/wasm/regress-1430858.js
 regress/wasm/regress-1432453.js
-regress/wasm/regress-14356.js
 regress/wasm/regress-1443218.js
 regress/wasm/regress-1446221.js
 regress/wasm/regress-1447367.js
@@ -2520,7 +2504,6 @@ regress/wasm/regress-14700.js
 regress/wasm/regress-1478848.js
 regress/wasm/regress-1478913.js
 regress/wasm/regress-1479926.js
-regress/wasm/regress-1480117.js
 regress/wasm/regress-1484393.js
 regress/wasm/regress-1484978.js
 regress/wasm/regress-1485764.js
@@ -2588,7 +2571,6 @@ regress/wasm/regress-336358915.js
 regress/wasm/regress-336507783.js
 regress/wasm/regress-336852356.js
 regress/wasm/regress-339984212.js
-regress/wasm/regress-341947685.js
 regress/wasm/regress-342522151.js
 regress/wasm/regress-342602616.js
 regress/wasm/regress-343035068.js
@@ -2967,7 +2949,6 @@ regress/wasm/regress-crbug-1463232.js
 regress/wasm/regress-crbug-1464604.js
 regress/wasm/regress-crbug-1465386.js
 regress/wasm/regress-crbug-1466312.js
-regress/wasm/regress-crbug-1491815.js
 regress/wasm/regress-crbug-1507751.js
 regress/wasm/regress-crbug-1510626.js
 regress/wasm/regress-crbug-1520311.js
@@ -2982,7 +2963,6 @@ regress/wasm/regress-drumbrake-return-call-subtype.js
 regress/wasm/regress-drumbrake-unreachable-cast.js
 regress/wasm/regress-inlining-throw.js
 regress/wasm/regress-interpreter-failed-reentry.js
-regress/wasm/regress-simd-396460489.js
 regress/wasm/regress-simd-403675482.js
 regress/wasm/regress-simd-458024245.js
 regress/wasm/regress-simd-516833325.js
@@ -2993,7 +2973,6 @@ regress/wasm/regress-simd-525600038.js
 regress/wasm/regress-simd-526303929.js
 regress/wasm/regress-simd-526303932.js
 regress/wasm/regress-simd-528884838.js
-regress/wasm/regress-simd-547572465.js
 regress/wasm/regress-simd-549328680-2.js
 regress/wasm/regress-simd-549328680.js
 regress/wasm/regress-simd-555760230.js
