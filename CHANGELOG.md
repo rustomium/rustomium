@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.11] - 2026-12-09
+
 ### Added
 
 - **GPU process** (Windows, opt-in: Settings → Graphics, `--gpu-process`
