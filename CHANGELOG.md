@@ -29,8 +29,10 @@ libraries have their own changelogs and versions.
   (`<length>`, `<length-percentage>`, `<color>`, `<number>`, `<integer>`,
   `<percentage>`, `<angle>`, `<time>`, `<resolution>`, transforms,
   identifiers, `|` alternatives and `+`/`#` lists): `2em` is inherited as
-  pixels and `getComputedStyle()` shows the computed value. `@property`
-  rules appear in the CSSOM as `CSSPropertyRule`. Sites built with
+  pixels and `getComputedStyle()` shows the computed value. `font-size:
+  var(--x)` where `--x` is a registered length in `em` is a dependency
+  cycle and is ignored, as the spec says. `@property` rules appear in
+  the CSSOM as `CSSPropertyRule`. Sites built with
   Tailwind CSS v4 get their borders, shadows, rings, translations and
   gradients back (its utilities combine variables that only `@property`
   gives values). Registered properties are not animated or transitioned
@@ -54,9 +56,9 @@ libraries have their own changelogs and versions.
   feature does not take (`(grid: 2)`, `(color: 1.5)`, a negative ratio,
   `(overflow-block = scroll)`) makes the query false even under `not`,
   instead of matching `not all and (unknown)`. Ratios accept `calc()`.
-- Stylesheet CSSOM: unknown at-rules (`@custom-media`) and invalid
-  `@property` rules are no longer listed in `cssRules`, and `insertRule()`
-  rejects them.
+- Stylesheet CSSOM: misspelt at-rules, invalid `@custom-media` rules and
+  invalid `@property` rules are no longer listed in `cssRules`, and
+  `insertRule()` rejects them.
 - A sticky box whose containing block is its overflow scroller stays
   within the scroller's content again (`top: 200px` in a 100px scroller
   no longer pushes it below the content).

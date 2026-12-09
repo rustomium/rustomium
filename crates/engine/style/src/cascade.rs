@@ -433,7 +433,9 @@ pub(crate) fn compute_with(
         };
         custom_properties(blocks, &custom_slots, &inputs, scratch, memo.as_deref_mut())
     };
+    let mut cyclic = [false; 2];
     if !inputs.registry.is_empty() && !scratch.custom_blocks.is_empty() {
+        cyclic = break_unit_cycles(&slots, &index, &mut custom, &custom_slots, inputs);
         fix_registered(
             &mut custom,
             &custom_slots,
@@ -498,6 +500,16 @@ pub(crate) fn compute_with(
         },
         scheme: inputs.device.color_scheme,
     };
+    for (k, id) in [LonghandId::FontSize, LonghandId::LineHeight]
+        .into_iter()
+        .enumerate()
+    {
+        let j = index[id as usize];
+        if cyclic[k] && j != NO_SLOT {
+            // (Resolves as `unset`.)
+            slots[j as usize].1 = Slot::SkipOrigin(u8::MAX);
+        }
+    }
     // The winning values in longhand order; `index` now gives their
     // positions here.
     let mut resolved = take_resolved(&mut scratch.resolved);
@@ -598,6 +610,128 @@ pub(crate) fn compute_with(
     (cv, custom)
 }
 
+/// Dependency cycles through units (CSS Properties and Values API §2.5):
+/// `font-size` referencing a typed registered property whose value has
+/// font-relative units (`--x: 2em; font-size: var(--x)`), or
+/// `line-height` one with `lh`, would depend on itself. Both are invalid
+/// at computed-value time: the custom property is unset here, and the
+/// longhands whose flags are returned (`font-size`, `line-height`) act as
+/// `unset` (see [`compute_with`]).
+fn break_unit_cycles(
+    slots: &[(LonghandId, Slot<'_>)],
+    index: &[u8; LonghandId::COUNT],
+    custom: &mut Arc<CustomProperties>,
+    custom_slots: &FxHashMap<&str, CustomSlot<'_>>,
+    inputs: &ComputeInputs<'_>,
+) -> [bool; 2] {
+    let mut cyclic = [false; 2];
+    for (k, id) in [LonghandId::FontSize, LonghandId::LineHeight]
+        .into_iter()
+        .enumerate()
+    {
+        let j = index[id as usize];
+        if j == NO_SLOT {
+            continue;
+        }
+        let Slot::Won(_, DeclaredValue::Unparsed(u), _) = slots[j as usize].1 else {
+            continue;
+        };
+        let mut names = Vec::new();
+        var_names(&u.tokens, &mut names);
+        for name in names {
+            let Some(r) = inputs.registry.get(name) else {
+                continue;
+            };
+            if r.syntax.is_universal() || !custom_slots.contains_key(name) {
+                continue;
+            }
+            let Some(v) = custom.get(name) else {
+                continue;
+            };
+            if !has_cyclic_unit(v, id, inputs.is_root) {
+                continue;
+            }
+            cyclic[k] = true;
+            let parent = inputs.parent_custom.get(name).cloned();
+            let want = if r.inherits {
+                parent.or_else(|| r.initial.clone())
+            } else {
+                r.initial.clone()
+            };
+            let map = Arc::make_mut(custom);
+            match want {
+                Some(v) => map.insert(r.name.clone(), v),
+                None => map.remove(name),
+            };
+        }
+    }
+    cyclic
+}
+
+/// Whether `values` has a function that custom properties keep
+/// unsubstituted.
+fn has_unresolved_function(values: &[ComponentValue]) -> bool {
+    values.iter().any(|v| match v {
+        ComponentValue::Function(f) => {
+            matches!(
+                f.name.to_ascii_lowercase().as_str(),
+                "attr"
+                    | "random"
+                    | "random-item"
+                    | "if"
+                    | "inherit"
+                    | "sibling-index"
+                    | "sibling-count"
+            ) || has_unresolved_function(&f.arguments)
+        }
+        ComponentValue::Block(b) => has_unresolved_function(&b.contents),
+        _ => false,
+    })
+}
+
+/// The custom property names `var()` references in `values`.
+fn var_names<'a>(values: &'a [ComponentValue], out: &mut Vec<&'a str>) {
+    for v in values {
+        match v {
+            ComponentValue::Function(f) => {
+                if f.name.eq_ignore_ascii_case("var")
+                    && let Some(ComponentValue::Token(Token::Ident(n), _)) = f
+                        .arguments
+                        .iter()
+                        .find(|a| !matches!(a, ComponentValue::Token(Token::Whitespace, _)))
+                {
+                    out.push(n);
+                }
+                var_names(&f.arguments, out);
+            }
+            ComponentValue::Block(b) => var_names(&b.contents, out),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `values` has a unit that depends on `id` (font-relative units
+/// for `font-size`, `lh` for `line-height`; the root-relative ones on the
+/// root).
+fn has_cyclic_unit(values: &[ComponentValue], id: LonghandId, is_root: bool) -> bool {
+    values.iter().any(|v| match v {
+        ComponentValue::Token(Token::Dimension(_, unit), _) => {
+            let u = unit.to_ascii_lowercase();
+            match id {
+                LonghandId::FontSize => {
+                    matches!(u.as_str(), "em" | "ex" | "ch" | "cap" | "ic" | "lh")
+                        || (is_root
+                            && matches!(u.as_str(), "rem" | "rex" | "rch" | "rcap" | "ric" | "rlh"))
+                }
+                _ => u == "lh" || (is_root && u == "rlh"),
+            }
+        }
+        ComponentValue::Function(f) => has_cyclic_unit(&f.arguments, id, is_root),
+        ComponentValue::Block(b) => has_cyclic_unit(&b.contents, id, is_root),
+        _ => false,
+    })
+}
+
 fn same_value(a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
@@ -684,6 +818,14 @@ fn fix_registered(
             }
         };
         let want: Option<Arc<[ComponentValue]>> = match slot {
+            // Functions substituted later or not at all (`attr()`,
+            // `random()`, ...): the tokens stay as declared, as for an
+            // unregistered property.
+            CustomSlot::Won(CustomValue::Tokens(_), _)
+                if current.is_some_and(|v| has_unresolved_function(v)) =>
+            {
+                continue;
+            }
             CustomSlot::Won(CustomValue::Tokens(_), _) => match (current, ctx) {
                 (Some(v), None) if r.syntax.matches(v) => continue,
                 (Some(_), None) | (None, _) => fallback(),

@@ -1934,19 +1934,29 @@
     // end is no rule and is dropped, unless `whole` asks for every part (to
     // tell insertRule() text with anything after its rule). (Kept in step
     // with the copy in prelude.js, for constructed sheets.)
-    // At-rules no browser implements (`@custom-media`, misspelt names)
-    // and invalid `@property` rules are dropped by the parser: they are not
-    // in the CSSOM, and insertRule() rejects them. (`@charset` is never in
+    // Unknown at-rules (misspelt names), invalid `@custom-media` and
+    // invalid `@property` rules are dropped by the parser: they are not in
+    // the CSSOM, and insertRule() rejects them. (`@charset` is never in
     // the CSSOM.)
     const KNOWN_AT_RULES = new Set(['import', 'namespace', 'media', 'supports', 'font-face', 'keyframes', 'page',
       'layer', 'container', 'property', 'counter-style', 'font-feature-values', 'font-palette-values', 'scope',
-      'starting-style', 'view-transition', 'position-try']);
+      'starting-style', 'view-transition', 'position-try', 'custom-media', 'function', 'navigation', 'location',
+      'route']);
+    // `@custom-media <extension-name> [<media-query-list> | true | false];`
+    const customMediaValid = (r) => {
+      const m = /^@custom-media\s+(--[-\w]*)(\s[^]*)$/i.exec(r.replace(/\/\*[^]*?\*\//g, ' ').replace(/;\s*$/, ''));
+      if (!m) return false;
+      const rest = m[2].trim();
+      if (/^(true|false)$/i.test(rest)) return true;
+      return rest !== '' && !/[!;{}]/.test(rest) && !/(^|\s)(true|false)(\s|$)/i.test(rest);
+    };
     const knownAtRule = (r) => {
       if (r[0] !== '@') return true;
       const m = /^@([-\w]+)/.exec(r);
       if (!m) return false;
       const name = m[1].toLowerCase().replace(/^-(webkit|moz|o|ms)-/, '');
       if (!KNOWN_AT_RULES.has(name)) return false;
+      if (name === 'custom-media') return customMediaValid(r);
       return name !== 'property' || N.cssPropertyRule(r) !== null;
     };
     const splitRules = (text, whole = false) => {

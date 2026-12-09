@@ -4813,6 +4813,36 @@ fn custom_value(list: &[(String, String)], name: &str) -> Option<String> {
 }
 
 #[test]
+fn registered_custom_properties_unit_cycles() {
+    // `font-size` through a typed registered value with `em` depends on
+    // itself: both are invalid at computed-value time. Universal ones and
+    // other properties are fine.
+    let html = format!(
+        "{STD}<style>\
+         @property --l {{ syntax: '<length>'; inherits: false; initial-value: 3px }}\
+         @property --u {{ syntax: '*'; inherits: false }}\
+         #p {{ font-size: 20px }}\
+         #a {{ --l: 2em; font-size: var(--l) }}\
+         #b {{ --l: 2em; width: var(--l) }}\
+         #c {{ --u: 2em; font-size: var(--u) }}\
+         #d {{ --l: calc(10px * (2em / 1em)); font-size: var(--l) }}\
+         </style><div id=p><div id=a></div><div id=b></div><div id=c></div><div id=d></div></div>"
+    );
+    let (a, list) = custom_of(&html, "a");
+    assert_eq!(a.font.size, 20.0, "font-size acts as unset");
+    assert_eq!(custom_value(&list, "--l").as_deref(), Some("3px"));
+    let (b, _) = custom_of(&html, "b");
+    assert_eq!(b.width, Size::LengthPercentage(LengthPercentage::px(40.0)));
+    let (c, _) = custom_of(&html, "c");
+    assert_eq!(
+        c.font.size, 40.0,
+        "universal values are substituted as written"
+    );
+    let (d, _) = custom_of(&html, "d");
+    assert_eq!(d.font.size, 20.0);
+}
+
+#[test]
 fn registered_custom_properties_initial_values_and_inheritance() {
     let html = format!(
         "{STD}<style>\
