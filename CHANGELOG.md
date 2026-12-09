@@ -69,6 +69,11 @@ libraries have their own changelogs and versions.
   inside the sandbox (lowering their priority was refused), competing
   with the page; they now yield to it again.
 
+- **Test automation's `open` left the address bar focused** in a window
+  started without a URL, so End, Page Down and the arrow keys sent after it
+  edited the address bar instead of scrolling the page. `open` now behaves
+  like typing the address and pressing Enter.
+
 - **Idle pages kept the GPU busy**: animations that change nothing on
   screen — of `visibility: hidden` boxes, of boxes scaled to nothing
   (`scale(0)`, now not drawn at all as CSS Transforms requires) —

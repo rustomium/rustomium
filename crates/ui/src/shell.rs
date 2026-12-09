@@ -2250,6 +2250,14 @@ impl BrowserShell {
         }
     }
 
+    /// Navigates the active tab to `text` (a URL or a search) as typing it
+    /// in the omnibox and pressing Enter would: the omnibox shows it and
+    /// gives up the focus, so scrolling keys go to the page afterwards.
+    /// Queues a [`ShellCommand::Navigate`] (see [`Self::take_commands`]).
+    pub fn open_in_active_tab(&mut self, text: &str) {
+        self.submit_omnibox(text.to_owned());
+    }
+
     /// Focuses the omnibox and selects its text.
     pub fn focus_omnibox(&mut self) {
         self.ui.focus(self.omnibox);

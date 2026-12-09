@@ -513,6 +513,42 @@ fn unchanged_chrome_state_does_not_repaint() {
     assert!(!s.needs_redraw());
 }
 
+/// Opening a URL as the omnibox does (automation's `open`) leaves the
+/// focus on the page: a window opened without a URL focuses the omnibox,
+/// and End must then scroll the page, not move the omnibox caret.
+#[test]
+fn open_in_active_tab_gives_scrolling_keys_to_the_page() {
+    use rustomium_gfx::{Color, DisplayList, Vec2};
+    use rustomium_ui::{PageView, TabInfo};
+    use std::sync::Arc;
+
+    let mut s = shell(true);
+    s.set_tabs(vec![TabInfo::new_tab()], 0);
+    let id = s.tabs()[0].id;
+    s.focus_omnibox();
+    s.take_commands();
+    s.open_in_active_tab("https://example.com/");
+    assert_eq!(
+        s.take_commands(),
+        vec![ShellCommand::Navigate("https://example.com/".into())]
+    );
+    s.set_page(
+        id,
+        Some(PageView {
+            list: Arc::new(DisplayList::new()),
+            document_size: Size::new(1280.0, 5000.0),
+            background: Color::WHITE,
+            scroll_regions: Vec::new(),
+            scrollers: Vec::new(),
+            scroll_seq: 0,
+        }),
+    );
+    let content = s.content_rect();
+    key(&mut s, NamedKey::End, Modifiers::default());
+    s.set_time(10.0);
+    assert_eq!(s.page_scroll(id), Vec2::new(0.0, 5000.0 - content.height()));
+}
+
 #[test]
 fn content_scrolling_and_clicks() {
     use rustomium_gfx::{Color, DisplayList, Vec2};

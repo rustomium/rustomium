@@ -294,7 +294,20 @@ impl App {
                 };
             }
             Command::Open(text) => {
-                self.execute(event_loop, rustomium_ui::ShellCommand::Navigate(text));
+                // Through the shell, as the omnibox would: it gives up the
+                // focus (a window opened without a URL focuses it), so
+                // later scrolling keys reach the page.
+                let commands = self
+                    .windows
+                    .get_mut(self.current)
+                    .map(|s| {
+                        s.shell.open_in_active_tab(&text);
+                        s.shell.take_commands()
+                    })
+                    .unwrap_or_default();
+                for c in commands {
+                    self.execute(event_loop, c);
+                }
             }
             Command::StopLoad => {
                 self.execute(event_loop, rustomium_ui::ShellCommand::Stop);
