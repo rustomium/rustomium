@@ -14993,7 +14993,6 @@ css/css-animations/CSSAnimation-canceling.tentative.html#Animated style is clear
 css/css-animations/CSSAnimation-canceling.tentative.html#Setting animation-name to 'none' cancels the animation
 css/css-animations/CSSAnimation-canceling.tentative.html#Setting display:none on an ancestor element cancels animations on descendants
 css/css-animations/CSSAnimation-canceling.tentative.html#Setting display:none on an element cancel its animations
-css/css-animations/CSSAnimation-compositeOrder.tentative.html#Web-animation replaces CSS animation
 css/css-animations/CSSAnimation-effect.tentative.html#A play-pending animation's effect whose effect is replaced still exits the pending state
 css/css-animations/CSSAnimation-effect.tentative.html#After replacing a finished animation's effect with a longer one it fires an animationstart event
 css/css-animations/CSSAnimation-effect.tentative.html#CSS animation events are dispatched at the original element even after setting an effect with a different target element
@@ -15152,6 +15151,7 @@ css/css-animations/animation-css-variable-dependent-property.html#Dependent prop
 css/css-animations/animation-css-variable-in-keyframe-adjusted.html#Animations reflect changes to variables on element
 css/css-animations/animation-css-variable-in-keyframe-adjusted.html#Animations reflect changes to variables on parent element
 css/css-animations/animation-important-001.html
+css/css-animations/animation-important-001.html#Custom property animations appearing via setKeyframes do not override important declarations
 css/css-animations/animation-important-with-transition.html#!important does not override a running CSS transition
 css/css-animations/animation-important-with-transition.html#!important overrides animation but not transition on the same element
 css/css-animations/animation-important-with-transition.html#!important overrides animation even when a CSS transition is concurrently running
@@ -15683,8 +15683,6 @@ css/css-animations/style-animation-parsing.html#Test a non-conflicting animation
 css/css-animations/style-animation-parsing.html#Test an animation name that is the same as a possible animation direction.
 css/css-animations/style-animation-parsing.html#Test an animation name that is the same as a possible animation fill-mode.
 css/css-animations/style-animation-parsing.html#Test an animation name that is the same as a possible running state.
-css/css-animations/svg-color-visited-currentcolor.html#flood-color currentColor animation resolves to unvisited link color
-css/css-animations/svg-color-visited-currentcolor.html#lighting-color currentColor animation resolves to unvisited link color
 css/css-animations/svg-color-visited-currentcolor.html#stop-color currentColor animation resolves to unvisited link color
 css/css-animations/text-decoration-inset-auto.html#A keyframed animation re-resolves the auto endpoint
 css/css-animations/text-decoration-inset-auto.html#A retargeted transition drops the auto contribution
@@ -22005,7 +22003,6 @@ css/css-cascade/revert-rule-shadow.html#revert-rule in shadow-internal rule has 
 css/css-cascade/revert-rule-shadow.html#revert-rule in third ::part() rule falls back to second ::part() rule
 css/css-cascade/revert-rule-shadow.html#revert-rule on host and ::part() rule on part are independent
 css/css-cascade/revert-rule-shadow.html#revert-rule with no shadow fallback falls through to unset (inherited)
-css/css-cascade/revert-val-010.html#The revert works when appearing in setKeyframes
 css/css-cascade/scope-container.html#Style rules within @container are scoped
 css/css-cascade/scope-cssom.html#CSSScopeRule is a CSSGroupingRule
 css/css-cascade/scope-cssom.html#CSSScopeRule.cssText, implicit scope
@@ -58334,6 +58331,10 @@ css/css-overflow/overflow-clip-margin-intersection-observer.html
 css/css-overflow/overflow-clip-margin-intersection-observer.html#ParentWithOverflowClipMargin
 css/css-overflow/overflow-clip-scroll-size.html#scroll size should take into account border size and overflow-clip-margin
 css/css-overflow/overflow-empty-child-box.html
+css/css-overflow/overflow-empty-child-box.html#.container 1
+css/css-overflow/overflow-empty-child-box.html#.container 2
+css/css-overflow/overflow-empty-child-box.html#.container 3
+css/css-overflow/overflow-empty-child-box.html#.container 4
 css/css-overflow/overflow-inline-transform-relative.html##target used transform when computing scroll overflow
 css/css-overflow/overflow-no-interpolation.html#CSS Animations: property <overflow-clip-margin> from [initial] to [123px] at (-0.3) should be [initial]
 css/css-overflow/overflow-no-interpolation.html#CSS Animations: property <overflow-clip-margin> from [initial] to [123px] at (0) should be [initial]
@@ -58379,6 +58380,7 @@ css/css-overflow/overflow-no-interpolation.html#Web Animations: property <overfl
 css/css-overflow/overflow-no-interpolation.html#Web Animations: property <overflow-clip-margin> from [initial] to [123px] at (1.5) should be [123px]
 css/css-overflow/overflow-outside-padding.html##target did not trigger scroll overflow
 css/css-overflow/overflow-padding.html
+css/css-overflow/overflow-padding.html#Container padding is applied approriately to block/inline children.
 css/css-overflow/overflow-replaced-element-001.html
 css/css-overflow/overflow-rtl-scroll-left.html#rtl scroll left should be 0 when overflow size is empty
 css/css-overflow/overflow-shorthand-001.html#overflow: auto auto works
@@ -58825,6 +58827,7 @@ css/css-overflow/scroll-with-ancestor-border-radius.html#Wheel-scroll out of rou
 css/css-overflow/scroll-with-border-radius.html
 css/css-overflow/scroll-with-border-radius.html#Wheel-scroll out of rounded corner skips that scroller
 css/css-overflow/scrollable-overflow-float.html
+css/css-overflow/scrollable-overflow-float.html##target 1
 css/css-overflow/scrollable-overflow-height-with-flex-item-margin-inline-end-rtl.html#Check scrollHeight with overflow: auto
 css/css-overflow/scrollable-overflow-height-with-flex-item-margin-inline-end-rtl.html#Check scrollHeight with overflow: hidden
 css/css-overflow/scrollable-overflow-height-with-flex-item-margin-inline-end-rtl.html#Check scrollHeight with overflow: scroll
@@ -58840,20 +58843,80 @@ css/css-overflow/scrollable-overflow-padding-inline.html#.scroller 2
 css/css-overflow/scrollable-overflow-padding-inline.html#.scroller 4
 css/css-overflow/scrollable-overflow-padding-inline.html#.scroller 6
 css/css-overflow/scrollable-overflow-padding-input.html
+css/css-overflow/scrollable-overflow-padding-input.html#.test 5
 css/css-overflow/scrollable-overflow-padding.html
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 1
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 10
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 11
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 12
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 13
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 14
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 15
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 16
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 17
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 18
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 19
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 2
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 20
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 21
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 22
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 23
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 24
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 25
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 26
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 27
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 28
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 29
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 3
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 30
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 4
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 5
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 6
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 7
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 8
+css/css-overflow/scrollable-overflow-padding.html#scrollable-container 9
 css/css-overflow/scrollable-overflow-relative-positioned-block-in-inline.html#A relatively positioned block level box nested in an inline box contributes the same scrollable overflow as a block sibling
 css/css-overflow/scrollable-overflow-self-collapsing.html
+css/css-overflow/scrollable-overflow-self-collapsing.html#.target 2
+css/css-overflow/scrollable-overflow-self-collapsing.html#.target 3
 css/css-overflow/scrollable-overflow-textarea.html
+css/css-overflow/scrollable-overflow-textarea.html##textarea 1
 css/css-overflow/scrollable-overflow-transform-001.html
+css/css-overflow/scrollable-overflow-transform-001.html#.container 1
+css/css-overflow/scrollable-overflow-transform-001.html#.container 2
+css/css-overflow/scrollable-overflow-transform-001.html#.container 3
 css/css-overflow/scrollable-overflow-transform-002.html
+css/css-overflow/scrollable-overflow-transform-002.html#.container 1
+css/css-overflow/scrollable-overflow-transform-002.html#.container 2
+css/css-overflow/scrollable-overflow-transform-002.html#.container 3
 css/css-overflow/scrollable-overflow-transform-003.html
+css/css-overflow/scrollable-overflow-transform-003.html#.container 1
+css/css-overflow/scrollable-overflow-transform-003.html#.container 2
+css/css-overflow/scrollable-overflow-transform-003.html#.container 3
 css/css-overflow/scrollable-overflow-transform-004.html
+css/css-overflow/scrollable-overflow-transform-004.html#.container 1
+css/css-overflow/scrollable-overflow-transform-004.html#.container 2
+css/css-overflow/scrollable-overflow-transform-004.html#.container 3
 css/css-overflow/scrollable-overflow-transform-005.tentative.html
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 1
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 2
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 3
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 4
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 5
+css/css-overflow/scrollable-overflow-transform-005.tentative.html#.container 6
 css/css-overflow/scrollable-overflow-transform-006.html
+css/css-overflow/scrollable-overflow-transform-006.html#.container 1
+css/css-overflow/scrollable-overflow-transform-006.html#.container 2
 css/css-overflow/scrollable-overflow-transform-007.html
+css/css-overflow/scrollable-overflow-transform-007.html#.container 1
+css/css-overflow/scrollable-overflow-transform-007.html#.container 2
 css/css-overflow/scrollable-overflow-transform-008.html
+css/css-overflow/scrollable-overflow-transform-008.html#.container 1
+css/css-overflow/scrollable-overflow-transform-008.html#.container 2
 css/css-overflow/scrollable-overflow-transform-009.html
 css/css-overflow/scrollable-overflow-transform-010.tentative.html
+css/css-overflow/scrollable-overflow-transform-010.tentative.html#.container 1
+css/css-overflow/scrollable-overflow-transform-010.tentative.html#.container 2
 css/css-overflow/scrollable-overflow-transform-dynamic-001.html#Check scrollHeight before and after transform chage
 css/css-overflow/scrollable-overflow-transform-dynamic-001.html#Check scrollWidth and scrollHeight before and after transform chage
 css/css-overflow/scrollable-overflow-transform-dynamic-001.html#Check scrollWidth before and after transform chage
@@ -59754,7 +59817,6 @@ css/css-position/sticky/position-sticky-input-box-gets-focused-after-scroll.html
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#end of scroll container
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#right after the in-flow position the sticky box
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#right before the in-flow position of the sticky box
-css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#start of scroll container
 css/css-position/sticky/position-sticky-left.html#after reaching the sticking point the sticky box should be offset
 css/css-position/sticky/position-sticky-margins.html#Whilst stuck, the margin is irrelevant.
 css/css-position/sticky/position-sticky-nested-bottom.html#both sticky boxes can be stuck at the same time
@@ -59774,58 +59836,192 @@ css/css-position/sticky/position-sticky-single-axis-used-values.html#The used va
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#end of scroll container
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#right after the in-flow position the sticky box
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#right before the in-flow position of the sticky box
-css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#start of scroll container
 css/css-position/sticky/position-sticky-top-and-bottom.html#when we scroll past the flow position the top constraint pushes it down
 css/css-position/sticky/position-sticky-top.html#after reaching the sticking point the sticky box should be offset
 css/css-position/sticky/position-sticky-transforms.html#Perspective transforms are carried out on the stuck element position
 css/css-position/sticky/sticky-after-input.html
 css/css-position/sticky/sticky-after-input.html#Sticky positioned element should reset the scroll position to unshifted position
-css/css-properties-values-api/animate-invalid.html#Do not crash when animating to unresolved var()
 css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html#Animating a custom property of type <angle>#
+css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html#Animating a custom property of type <angle># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html#Animating a custom property of type <angle># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html#Animating a custom property of type <angle># with additivity
+css/css-properties-values-api/animation/custom-property-animation-angle-comma-list.html#Animating a custom property of type <angle># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html#Animating a custom property of type <angle>+
+css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html#Animating a custom property of type <angle>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html#Animating a custom property of type <angle>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html#Animating a custom property of type <angle>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-angle-space-list.html#Animating a custom property of type <angle>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-angle.html
+css/css-properties-values-api/animation/custom-property-animation-angle.html#Animating a custom property of type <angle>
+css/css-properties-values-api/animation/custom-property-animation-angle.html#Animating a custom property of type <angle> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-angle.html#Animating a custom property of type <angle> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-angle.html#Animating a custom property of type <angle> with additivity
+css/css-properties-values-api/animation/custom-property-animation-angle.html#Animating a custom property of type <angle> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html#Animating a custom property of type <color>#
+css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html#Animating a custom property of type <color># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html#Animating a custom property of type <color># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html#Animating a custom property of type <color># with additivity
+css/css-properties-values-api/animation/custom-property-animation-color-comma-list.html#Animating a custom property of type <color># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-color-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-color-space-list.html#Animating a custom property of type <color>+
+css/css-properties-values-api/animation/custom-property-animation-color-space-list.html#Animating a custom property of type <color>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-color-space-list.html#Animating a custom property of type <color>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-color-space-list.html#Animating a custom property of type <color>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-color-space-list.html#Animating a custom property of type <color>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-color.html
-css/css-properties-values-api/animation/custom-property-animation-custom-ident.html#Animating a custom property of type <custom-ident> is discrete
-css/css-properties-values-api/animation/custom-property-animation-custom-ident.html#Animating a custom property of type <custom-ident># is discrete
-css/css-properties-values-api/animation/custom-property-animation-custom-ident.html#Animating a custom property of type <custom-ident>+ is discrete
-css/css-properties-values-api/animation/custom-property-animation-image.html#Animating a custom property of type <image> is discrete
-css/css-properties-values-api/animation/custom-property-animation-image.html#Animating a custom property of type <image># is discrete
-css/css-properties-values-api/animation/custom-property-animation-image.html#Animating a custom property of type <image>+ is discrete
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color>
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color> with additivity
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color> with iterationComposite
+css/css-properties-values-api/animation/custom-property-animation-color.html#Animating a custom property of type <color> with single keyframe and initialValue contrast-color()
 css/css-properties-values-api/animation/custom-property-animation-inherited-used-by-standard-property.html#Animating an inherited CSS variable on a parent is reflected on a standard property using that variable as a value on a child
 css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html#Animating a custom property of type <integer>#
+css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html#Animating a custom property of type <integer># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html#Animating a custom property of type <integer># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html#Animating a custom property of type <integer># with additivity
+css/css-properties-values-api/animation/custom-property-animation-integer-comma-list.html#Animating a custom property of type <integer># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html#Animating a custom property of type <integer>+
+css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html#Animating a custom property of type <integer>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html#Animating a custom property of type <integer>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html#Animating a custom property of type <integer>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-integer-space-list.html#Animating a custom property of type <integer>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-integer.html
+css/css-properties-values-api/animation/custom-property-animation-integer.html#Animating a custom property of type <integer>
+css/css-properties-values-api/animation/custom-property-animation-integer.html#Animating a custom property of type <integer> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-integer.html#Animating a custom property of type <integer> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-integer.html#Animating a custom property of type <integer> with additivity
+css/css-properties-values-api/animation/custom-property-animation-integer.html#Animating a custom property of type <integer> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html#Animating a custom property of type <length>#
+css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html#Animating a custom property of type <length># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html#Animating a custom property of type <length># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html#Animating a custom property of type <length># with additivity
+css/css-properties-values-api/animation/custom-property-animation-length-comma-list.html#Animating a custom property of type <length># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html#Animating a custom property of type <length-percentage>#
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html#Animating a custom property of type <length-percentage># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html#Animating a custom property of type <length-percentage># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html#Animating a custom property of type <length-percentage># with additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-comma-list.html#Animating a custom property of type <length-percentage># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html#Animating a custom property of type <length-percentage>+
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html#Animating a custom property of type <length-percentage>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html#Animating a custom property of type <length-percentage>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html#Animating a custom property of type <length-percentage>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage-space-list.html#Animating a custom property of type <length-percentage>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length-percentage.html
+css/css-properties-values-api/animation/custom-property-animation-length-percentage.html#Animating a custom property of type <length-percentage>
+css/css-properties-values-api/animation/custom-property-animation-length-percentage.html#Animating a custom property of type <length-percentage> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length-percentage.html#Animating a custom property of type <length-percentage> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage.html#Animating a custom property of type <length-percentage> with additivity
+css/css-properties-values-api/animation/custom-property-animation-length-percentage.html#Animating a custom property of type <length-percentage> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-length-space-list.html#Animating a custom property of type <length>+
+css/css-properties-values-api/animation/custom-property-animation-length-space-list.html#Animating a custom property of type <length>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length-space-list.html#Animating a custom property of type <length>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length-space-list.html#Animating a custom property of type <length>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-length-space-list.html#Animating a custom property of type <length>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-length.html
+css/css-properties-values-api/animation/custom-property-animation-length.html#Animating a custom property of type <length>
+css/css-properties-values-api/animation/custom-property-animation-length.html#Animating a custom property of type <length> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-length.html#Animating a custom property of type <length> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-length.html#Animating a custom property of type <length> with additivity
+css/css-properties-values-api/animation/custom-property-animation-length.html#Animating a custom property of type <length> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-list-type-mismatch.html
 css/css-properties-values-api/animation/custom-property-animation-non-inherited-used-by-standard-property.html#Animating a non-inherited CSS variable is reflected on a standard property using that variable as a value
 css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html#Animating a custom property of type <number>#
+css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html#Animating a custom property of type <number># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html#Animating a custom property of type <number># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html#Animating a custom property of type <number># with additivity
+css/css-properties-values-api/animation/custom-property-animation-number-comma-list.html#Animating a custom property of type <number># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-number-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-number-space-list.html#Animating a custom property of type <number>+
+css/css-properties-values-api/animation/custom-property-animation-number-space-list.html#Animating a custom property of type <number>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-number-space-list.html#Animating a custom property of type <number>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-number-space-list.html#Animating a custom property of type <number>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-number-space-list.html#Animating a custom property of type <number>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-number.html
+css/css-properties-values-api/animation/custom-property-animation-number.html#Animating a custom property of type <number>
+css/css-properties-values-api/animation/custom-property-animation-number.html#Animating a custom property of type <number> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-number.html#Animating a custom property of type <number> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-number.html#Animating a custom property of type <number> with additivity
+css/css-properties-values-api/animation/custom-property-animation-number.html#Animating a custom property of type <number> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html#Animating a custom property of type <percentage>#
+css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html#Animating a custom property of type <percentage># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html#Animating a custom property of type <percentage># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html#Animating a custom property of type <percentage># with additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage-comma-list.html#Animating a custom property of type <percentage># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html#Animating a custom property of type <percentage>+
+css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html#Animating a custom property of type <percentage>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html#Animating a custom property of type <percentage>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html#Animating a custom property of type <percentage>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage-space-list.html#Animating a custom property of type <percentage>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-percentage.html
+css/css-properties-values-api/animation/custom-property-animation-percentage.html#Animating a custom property of type <percentage>
+css/css-properties-values-api/animation/custom-property-animation-percentage.html#Animating a custom property of type <percentage> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-percentage.html#Animating a custom property of type <percentage> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage.html#Animating a custom property of type <percentage> with additivity
+css/css-properties-values-api/animation/custom-property-animation-percentage.html#Animating a custom property of type <percentage> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html#Animating a custom property of type <resolution>#
+css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html#Animating a custom property of type <resolution># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html#Animating a custom property of type <resolution># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html#Animating a custom property of type <resolution># with additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution-comma-list.html#Animating a custom property of type <resolution># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html#Animating a custom property of type <resolution>+
+css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html#Animating a custom property of type <resolution>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html#Animating a custom property of type <resolution>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html#Animating a custom property of type <resolution>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution-space-list.html#Animating a custom property of type <resolution>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-resolution.html
+css/css-properties-values-api/animation/custom-property-animation-resolution.html#Animating a custom property of type <resolution>
+css/css-properties-values-api/animation/custom-property-animation-resolution.html#Animating a custom property of type <resolution> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-resolution.html#Animating a custom property of type <resolution> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution.html#Animating a custom property of type <resolution> with additivity
+css/css-properties-values-api/animation/custom-property-animation-resolution.html#Animating a custom property of type <resolution> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html
+css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html#Animating a custom property of type <time>#
+css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html#Animating a custom property of type <time># with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html#Animating a custom property of type <time># with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html#Animating a custom property of type <time># with additivity
+css/css-properties-values-api/animation/custom-property-animation-time-comma-list.html#Animating a custom property of type <time># with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-time-space-list.html
+css/css-properties-values-api/animation/custom-property-animation-time-space-list.html#Animating a custom property of type <time>+
+css/css-properties-values-api/animation/custom-property-animation-time-space-list.html#Animating a custom property of type <time>+ with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-time-space-list.html#Animating a custom property of type <time>+ with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-time-space-list.html#Animating a custom property of type <time>+ with additivity
+css/css-properties-values-api/animation/custom-property-animation-time-space-list.html#Animating a custom property of type <time>+ with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-time.html
+css/css-properties-values-api/animation/custom-property-animation-time.html#Animating a custom property of type <time>
+css/css-properties-values-api/animation/custom-property-animation-time.html#Animating a custom property of type <time> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-time.html#Animating a custom property of type <time> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-time.html#Animating a custom property of type <time> with additivity
+css/css-properties-values-api/animation/custom-property-animation-time.html#Animating a custom property of type <time> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-transform-function.html
+css/css-properties-values-api/animation/custom-property-animation-transform-function.html#Animating a custom property of type <transform-function>
+css/css-properties-values-api/animation/custom-property-animation-transform-function.html#Animating a custom property of type <transform-function> with a single keyframe
+css/css-properties-values-api/animation/custom-property-animation-transform-function.html#Animating a custom property of type <transform-function> with a single keyframe and additivity
+css/css-properties-values-api/animation/custom-property-animation-transform-function.html#Animating a custom property of type <transform-function> with additivity
+css/css-properties-values-api/animation/custom-property-animation-transform-function.html#Animating a custom property of type <transform-function> with iterationComposite
 css/css-properties-values-api/animation/custom-property-animation-transform-list-multiple-values.html
 css/css-properties-values-api/animation/custom-property-animation-transform-list-single-values.html
 css/css-properties-values-api/animation/custom-property-animation-transform-none.tentative.html
-css/css-properties-values-api/animation/custom-property-animation-url.html#Animating a custom property of type <url> is discrete
-css/css-properties-values-api/animation/custom-property-animation-url.html#Animating a custom property of type <url># is discrete
-css/css-properties-values-api/animation/custom-property-animation-url.html#Animating a custom property of type <url>+ is discrete
+css/css-properties-values-api/animation/custom-property-animation-transform-none.tentative.html#Animating a custom property of type "<transform-function>|none" from "none" to <transform-function> value
+css/css-properties-values-api/animation/custom-property-animation-transform-none.tentative.html#Animating a custom property of type "<transform-list>|none" from "none" to <transform-list> value
 css/css-properties-values-api/animation/custom-property-animation-used-in-shorthand.html#Animated custom property is applied in a shorthand property.
 css/css-properties-values-api/animation/custom-property-animation-with-zoom.html
+css/css-properties-values-api/animation/custom-property-animation-with-zoom.html#Animating a custom property of type <length> on a zoomed element
+css/css-properties-values-api/animation/custom-property-animation-with-zoom.html#Animating a custom property of type <transform-function> on a zoomed element
 css/css-properties-values-api/animation/custom-property-transition-angle.html#A custom property of type <angle> can yield a CSS Transition
 css/css-properties-values-api/animation/custom-property-transition-color.html#A custom property of type <color> can yield a CSS Transition
 css/css-properties-values-api/animation/custom-property-transition-custom-ident.html#A custom property of type <custom-ident> can yield a discrete CSS Transition
@@ -59880,14 +60076,15 @@ css/css-properties-values-api/animation/custom-property-transition-transform-lis
 css/css-properties-values-api/animation/custom-property-transition-transform-list.html#A custom property of type <transform-list> can yield a CSS Transition
 css/css-properties-values-api/animation/custom-property-transition-url.html#A custom property of type <url> can yield a discrete CSS Transition
 css/css-properties-values-api/animation/registered-neutral-keyframe.html
+css/css-properties-values-api/animation/registered-neutral-keyframe.html#CSS Animations neutral keyframes on registered custom properties should produce the underlying value
 css/css-properties-values-api/animation/registered-var-to-registered-animating.html
+css/css-properties-values-api/animation/registered-var-to-registered-animating.html#Animated registered custom properties can var() reference other animated registered custom properties across separate Animations.
 css/css-properties-values-api/at-property-animation.html#@keyframes picks up the latest @property in the document
 css/css-properties-values-api/at-property-animation.html#@keyframes works with @property
 css/css-properties-values-api/at-property-animation.html#CSS animation setting "currentColor" for a custom property on a keyframe is responsive to changing "color" on the parent.
 css/css-properties-values-api/at-property-animation.html#CSS animation setting "inherit" for a custom property on a keyframe is responsive to changing that custom property on the parent.
 css/css-properties-values-api/at-property-animation.html#JS-originated animation setting "currentColor" for a custom property on a keyframe is responsive to changing "color" on the parent.
 css/css-properties-values-api/at-property-animation.html#JS-originated animation setting "inherit" for a custom property on a keyframe is responsive to changing that custom property on the parent.
-css/css-properties-values-api/at-property-animation.html#No transition when changing types
 css/css-properties-values-api/at-property-animation.html#No transition when removing @property rule
 css/css-properties-values-api/at-property-animation.html#Ongoing animation matches new keyframes against the current registration
 css/css-properties-values-api/at-property-animation.html#Ongoing animation picks up redeclared custom property
@@ -59900,82 +60097,9 @@ css/css-properties-values-api/at-property-animation.html#Transition triggered by
 css/css-properties-values-api/at-property-animation.html#Transitioning from initial value
 css/css-properties-values-api/at-property-animation.html#Transitioning from specified value
 css/css-properties-values-api/at-property-animation.html#Unregistered properties referencing animated properties update correctly.
-css/css-properties-values-api/at-property-cssom.html#CSSRule.type returns 0
 css/css-properties-values-api/at-property-cssom.html#Rule for --escape-syntax has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --inherits-only has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --inherits-only returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --inherits-only returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --inherits-only returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --inherits-only returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --initial-value-only has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --initial-value-only returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --initial-value-only returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --initial-value-only returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --initial-value-only returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-descriptors has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-descriptors returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-descriptors returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-descriptors returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-descriptors returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-inherits has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-inherits returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-inherits returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-inherits returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-inherits returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-color-value has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-color-value returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-color-value returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-color-value returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-color-value returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-universal-value has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-universal-value returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-universal-value returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-universal-value returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-initial-universal-value returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-syntax has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-syntax returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-syntax returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-syntax returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --no-syntax returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --syntax-only has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --syntax-only returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --syntax-only returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --syntax-only returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --syntax-only returns expected value for CSSPropertyRule.syntax
 css/css-properties-values-api/at-property-cssom.html#Rule for --tab	tab has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --vALId has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --vALId returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --vALId returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --vALId returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --vALId returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-reverse has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-reverse returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-reverse returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-reverse returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-reverse returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-universal has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-universal returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-universal returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-universal returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-universal returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-whitespace has expected cssText
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-whitespace returns expected value for CSSPropertyRule.inherits
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-whitespace returns expected value for CSSPropertyRule.initialValue
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-whitespace returns expected value for CSSPropertyRule.name
-css/css-properties-values-api/at-property-cssom.html#Rule for --valid-whitespace returns expected value for CSSPropertyRule.syntax
-css/css-properties-values-api/at-property-media-query.html#Changing a media query updates @property initial-value, syntax, and inherits descriptors
-css/css-properties-values-api/at-property-optional-initial-value.html#@property with empty initial-value should use space character
 css/css-properties-values-api/at-property-shadow.html#@property rules in shadow trees should be globally registered
-css/css-properties-values-api/at-property-stylesheets.html#@property detected in second stylesheet
-css/css-properties-values-api/at-property-stylesheets.html#@property detected when stylesheet appears
-css/css-properties-values-api/at-property-stylesheets.html#@property removal detected when last @property rule disappears
-css/css-properties-values-api/at-property-stylesheets.html#@property removal detected with removal of first stylesheet
-css/css-properties-values-api/at-property-stylesheets.html#@property removal detected with removal of second stylesheet
 css/css-properties-values-api/at-property-typedom.html#Properties declared with @property reify correctly
 css/css-properties-values-api/at-property-typedom.html#Re-declaring a property with a different type affects reification
 css/css-properties-values-api/at-property-viewport-units-dynamic.html#@property: viewport units in initial value (dynamic)
@@ -60003,114 +60127,13 @@ css/css-properties-values-api/at-property-viewport-units.html#10vi is 40px
 css/css-properties-values-api/at-property-viewport-units.html#10vmax is 40px
 css/css-properties-values-api/at-property-viewport-units.html#10vmin is 20px
 css/css-properties-values-api/at-property-viewport-units.html#10vw is 40px
-css/css-properties-values-api/at-property.html#Attribute 'inherits' returns expected value for [false]
-css/css-properties-values-api/at-property.html#Attribute 'inherits' returns expected value for [true]
-css/css-properties-values-api/at-property.html#Attribute 'initial-value' returns expected value for [10px]
 css/css-properties-values-api/at-property.html#Attribute 'initial-value' returns expected value for [foo(){}]
-css/css-properties-values-api/at-property.html#Attribute 'initial-value' returns expected value for [foo]
-css/css-properties-values-api/at-property.html#Attribute 'initial-value' returns expected value for [red]
-css/css-properties-values-api/at-property.html#Attribute 'initial-value' returns expected value for [rgb(1, 2, 3)]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["	*	"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for [" * "]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["* "]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["*"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["<color> | none"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["<color>"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["<color># | <image> | none"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["foo | <length>#"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["foo | bar | baz"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["notasyntax"]
-css/css-properties-values-api/at-property.html#Attribute 'syntax' returns expected value for ["red"]
-css/css-properties-values-api/at-property.html#Initial value may be omitted for universal registration
-css/css-properties-values-api/at-property.html#Initial values substituted as computed value
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for ["false"]
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for ["true"]
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for [0]
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for [1]
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for [calc(0)]
-css/css-properties-values-api/at-property.html#Invalid 'inherits' is ignored for [none]
-css/css-properties-values-api/at-property.html#Invalid 'initial-value' invalidates the rule for [3em]
-css/css-properties-values-api/at-property.html#Invalid 'initial-value' invalidates the rule for [var(--x)]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["<length> <percentage>"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Default"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Foo <length>"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Inherit"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Initial"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Revert"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Revert-layer"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["Unset"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["default"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["foo bar"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["foo, bar"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["inherit"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["initial"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["revert"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["revert-layer"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["rgb(255, 0, 0)"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["unset"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for ["|<length>"]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for [<color>]
-css/css-properties-values-api/at-property.html#Invalid 'syntax' is ignored for [foo | bar]
-css/css-properties-values-api/at-property.html#Invalid final initial-value does not fall back to an earlier declaration
-css/css-properties-values-api/at-property.html#Invalid property name does not parse [-foo]
-css/css-properties-values-api/at-property.html#Invalid property name does not parse [foo]
-css/css-properties-values-api/at-property.html#Non-inherited properties do not inherit
-css/css-properties-values-api/at-property.html#Non-universal registration uses guaranteed-invalid when initial-value is omitted
 css/css-properties-values-api/at-property.html#Rule applied [*, foo(){}, false]
-css/css-properties-values-api/at-property.html#Rule applied [<angle>, 1turn, false]
-css/css-properties-values-api/at-property.html#Rule applied [<angle>, 42deg, false]
-css/css-properties-values-api/at-property.html#Rule applied [<color>, green, false]
-css/css-properties-values-api/at-property.html#Rule applied [<color>, green, undefined]
-css/css-properties-values-api/at-property.html#Rule applied [<color>, rgb(1, 2, 3), false]
-css/css-properties-values-api/at-property.html#Rule applied [<color>, tomato, false]
-css/css-properties-values-api/at-property.html#Rule applied [<color>, tomato, true]
-css/css-properties-values-api/at-property.html#Rule applied [<gandalf>, grey, false]
-css/css-properties-values-api/at-property.html#Rule applied [<image>, url("http://a/"), false]
-css/css-properties-values-api/at-property.html#Rule applied [<integer>, 5, false]
-css/css-properties-values-api/at-property.html#Rule applied [<length-percentage>, 10%, false]
-css/css-properties-values-api/at-property.html#Rule applied [<length-percentage>, 10px, false]
-css/css-properties-values-api/at-property.html#Rule applied [<length-percentage>, calc(10% + 10px), false]
-css/css-properties-values-api/at-property.html#Rule applied [<length>, 10px, false]
-css/css-properties-values-api/at-property.html#Rule applied [<number>, 2.5, false]
-css/css-properties-values-api/at-property.html#Rule applied [<percentage>, 10%, false]
-css/css-properties-values-api/at-property.html#Rule applied [<resolution>, 50dppx, false]
-css/css-properties-values-api/at-property.html#Rule applied [<resolution>, 96dpi, false]
-css/css-properties-values-api/at-property.html#Rule applied [<string># | <string>+, "foo", 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string># | <string>+, 'foo', 'bar' , false]
-css/css-properties-values-api/at-property.html#Rule applied [<string># | <string>+, 'foo', 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>#, 'foo', 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>+ | <string>#,  'foo' 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>+ | <string>#, 'foo' "bar", false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>+ | <string>#, 'foo' 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>+, 'foo' 'bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>,  'foo bar' , false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>, "bar 'baz'", false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>, "bar baz", false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>, '"foo" bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<string>, 'foo bar', false]
-css/css-properties-values-api/at-property.html#Rule applied [<time>, 1000ms, false]
-css/css-properties-values-api/at-property.html#Rule applied [<time>, 10s, false]
 css/css-properties-values-api/at-property.html#Rule applied [<transform-function>, rotateX(0deg), false]
 css/css-properties-values-api/at-property.html#Rule applied [<transform-list>, rotateX(0deg) translateX(10px), false]
 css/css-properties-values-api/at-property.html#Rule applied [<transform-list>, rotateX(0deg), false]
-css/css-properties-values-api/at-property.html#Rule applied [<url>, url("http://a/"), false]
-css/css-properties-values-api/at-property.html#Rule applied [undefined, green, false]
 css/css-properties-values-api/conditional-rules.html
 css/css-properties-values-api/custom-property-explicit-inherit-invalidation.html#inherit() on a non-inherited custom property tracks the parent
-css/css-properties-values-api/determine-registration.html#@property determines the registration when uncontested
-css/css-properties-values-api/determine-registration.html#@property later in document order wins
-css/css-properties-values-api/determine-registration.html#@property later in document order wins (overridding definition with inherits=false)
-css/css-properties-values-api/determine-registration.html#@property later in document order wins (overridding definition with inherits=true)
-css/css-properties-values-api/determine-registration.html#@property later in stylesheet wins
-css/css-properties-values-api/determine-registration.html#@property registrations are cleared when rule removed
-css/css-properties-values-api/determine-registration.html#CSS.registerProperty determines the registration when uncontested
-css/css-properties-values-api/determine-registration.html#CSS.registerProperty wins over @property
-css/css-properties-values-api/determine-registration.html#Computed value becomes token sequence when @property is removed
-css/css-properties-values-api/determine-registration.html#Inherited status is reflected in computed styles when @property is removed
-css/css-properties-values-api/determine-registration.html#Later @property rule applies even when inherits is omitted
-css/css-properties-values-api/determine-registration.html#Later @property rule uses universal syntax when syntax is omitted
-css/css-properties-values-api/determine-registration.html#Previous partial rule does not prevent a later rule from winning
-css/css-properties-values-api/determine-registration.html#Unknown descriptors are ignored and do not invalidate rule
 css/css-properties-values-api/font-property-unit-cycles.tentative.html#<angle> registered custom property with cap and no cycle uses element cap
 css/css-properties-values-api/font-property-unit-cycles.tentative.html#<angle> registered custom property with ch and no cycle uses element ch
 css/css-properties-values-api/font-property-unit-cycles.tentative.html#<angle> registered custom property with em and no cycle uses element em
@@ -60207,404 +60230,104 @@ css/css-properties-values-api/font-property-unit-cycles.tentative.html#font-weig
 css/css-properties-values-api/font-property-unit-cycles.tentative.html#font-weight calc() with registered custom property and ex uses parent ex
 css/css-properties-values-api/font-property-unit-cycles.tentative.html#font-weight calc() with registered custom property and ic uses parent ic
 css/css-properties-values-api/font-size-animation.html
-css/css-properties-values-api/get-computed-style-enumeration.html#Non-inherited custom properties specified on the parent without initial values not exposed when enumerating computed style.
-css/css-properties-values-api/get-computed-style-enumeration.html#Unspecified properties with initial values exposed when enumerating computed style.
+css/css-properties-values-api/font-size-animation.html#Animating font-size handled identically for standard and custom properties
 css/css-properties-values-api/idlharness.html#idl_test setup
 css/css-properties-values-api/initial-value-unit-arithmetic.html#syntax:'<length>', initialValue:'calc(5px * 3px / 6px)' is valid
-css/css-properties-values-api/invalid-at-computed-value-time.html#Syntax-incompatible fallback results in unsetting the property.
-css/css-properties-values-api/invalid-at-computed-value-time.html#Syntax-incompatible reference results in unsetting the property.
-css/css-properties-values-api/invalid-at-computed-value-time.html#Undefined reference results in unsetting the property.
 css/css-properties-values-api/invalid-at-computed-value-time.html#Universal syntax: Undefined reference results in guaranteed-invalid value.
-css/css-properties-values-api/invalid-at-computed-value-time.html#Unsetting inherited properties on the root results in initial value.
-css/css-properties-values-api/property-cascade.html#Registering a property does not affect cascade
-css/css-properties-values-api/property-cascade.html#Registering a property does not affect parsing
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<angle>', initialValue:'calc(15deg + (sign(100vh - 10px) * 5deg))' is valid
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<integer>', initialValue:'calc(15 + (sign(100vh - 10px) * 5))' is valid
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<length>', initialValue:'calc(15px + (sign(100vh - 10px) * 5px))' is valid
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<number>', initialValue:'calc(15 + (sign(100vh - 10px) * 5))' is valid
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<resolution>', initialValue:'calc(15dppx + (sign(100vh - 10px) * 5dpi))' is valid
 css/css-properties-values-api/register-property-sign-mixed-lengths.html#syntax:'<time>', initialValue:'calc(15s + (sign(100vh - 10px) * 5s))' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'	<color> |   foo', initialValue:'foo' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' * ', initialValue:'b' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' <length>+ | <color>#', initialValue:'red, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' <length>+ | <percentage>', initialValue:'2px 8px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' <number>', initialValue:'5' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' banana ', initialValue:'banana' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:' |', initialValue:'banana' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'" ' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'"' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'([ brackets ]) { yay (??)}' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'([)]' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:')' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:':> hello' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'a' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'default' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'inherit' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'initial' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'revert' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'revert-layer' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'semi;colon' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'unmatched opening bracket is valid :(' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'unset' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'url(moo '')' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'var(--foo)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'var(invalid var ref)' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'whee!' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*', initialValue:'yep 'this is valid too'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*+', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'*|banana', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'--a | --b | --c', initialValue:'--b' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'--foo | <color>', initialValue:'--foo' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'--foo | <color>', initialValue:'red' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'--foo', initialValue:'--foo' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'--foo+', initialValue:'--foo --foo' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'< length>', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<LENGTH>', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<Number>', initialValue:'10' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<\6c ength>', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<angle>', initialValue:'0' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<angle>', initialValue:'10%' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<angle>', initialValue:'10deg' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<angle>', initialValue:'20.5rad' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<angle>', initialValue:'calc(50grad + 3.14159rad)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<banana>', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color> | <color>#', initialValue:'yellow, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color> | <color>+', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color> | <image> | <url> | <integer> | <angle>', initialValue:'red' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color># | <color>', initialValue:'yellow, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color># | <color>+', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color># | yellow', initialValue:'yellow, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>#', initialValue:'yellow blue' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>', initialValue:'fancy-looking' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>', initialValue:'lightgoldenrodyellow' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>', initialValue:'rgb(12, 34, 56)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+ | <color>#', initialValue:'yellow, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+ | <color>', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+ | yellow', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+', initialValue:'red' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+', initialValue:'yellow blue ' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>+', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<color>|REVert', initialValue:'red' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'banan\61' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'default' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'inherit' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'initial' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'revert' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'revert-layer' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>', initialValue:'unset' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo default bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo inherit bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo initial bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo revert bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo revert-layer bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<custom-ident>+', initialValue:'foo unset bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<image>', initialValue:'banana.png' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<image>', initialValue:'light-dark(none, none)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<image>', initialValue:'linear-gradient(yellow, blue)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<image>', initialValue:'none' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<image>', initialValue:'url(a)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'-109' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'1.0' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'19' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'1e0' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'calc(1 + 2)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'calc(1)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'calc(3.1415 + 3.1415)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>', initialValue:'calc(3.1415)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1 1%' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1 1' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1 1px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1% 1%' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1% 1' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1% 1px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1%' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1px 1%' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1px 1' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1px 1px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>+ | <percentage>+ | <length>+ ', initialValue:'1px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<integer>|deFAUlt', initialValue:'1' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length >', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length-percentage>', initialValue:'-54%' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length-percentage>', initialValue:'0' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length-percentage>', initialValue:'calc(-11px + 10.4%)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length-percentage>', initialValue:'calc(2px + 10% + 7ex)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length> +', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length> <length> <length>', initialValue:'0px 0px 0px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length> <number>', initialValue:'0px 0' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length> | *', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>##', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>#', initialValue:'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>#', initialValue:'2px 7px calc(8px)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>#', initialValue:'2px, 7px, calc(8px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>#+', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:' calc(-2px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'0' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10%' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10em' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10px /*:)*/' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10px;' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'10vmin' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'2px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'7.1e-4cm' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'calc(2px*4 + 10px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'calc(4px + 3em)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'calc(4px + calc(8 * 2em))' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'calc(5px + 10%)' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'calc(7in - 12px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>', initialValue:'var(--moo)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+#', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+', initialValue:'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+', initialValue:'10px calc(20px + 4rem)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+', initialValue:'2px 7px calc(8px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+', initialValue:'2px,7px,calc(8px)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>+', initialValue:'calc(2ex + 16px)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>++', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>|<percentage>|<length-percentage>', initialValue:'2px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>|INHERIT', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<length>|initial', initialValue:'10px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<number>', initialValue:'-109' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<number>', initialValue:'2.3e4' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<number>', initialValue:'calc(1 / 2)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<number>|foo', initialValue:'foo var(--foo, bla)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<percentage> ', initialValue:'10%' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<percentage> | <length>+', initialValue:'calc(100vh - 10px) 30px' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<percentage>', initialValue:'-9.3e3%' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<percentage>', initialValue:'0' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<percentage>|unsEt', initialValue:'2%' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<resolution>', initialValue:'-5.3dpcm' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<resolution>', initialValue:'10' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<resolution>', initialValue:'10dpi' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<resolution>', initialValue:'3dPpX' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string># | <string>+', initialValue:'"foo", 'bar' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string># | <string>+', initialValue:'"foo", 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string># | <string>+', initialValue:''foo', 'bar' ' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string># | <string>+', initialValue:''foo', 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string># | <string>+', initialValue:'foo', 'bar'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>#', initialValue:''foo', 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>#', initialValue:'foo, 'bar'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:' 'foo bar' ' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'"bar 'baz'"' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'"bar 'baz'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'"bar baz"' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'"foo" bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:''"foo" bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:''foo bar' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:''foo bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:''foo' 2px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'1' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'1px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'calc(1 + 2)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'foo bar"' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'foo bar'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'foo' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>', initialValue:'rgb(255, 99, 71)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+ | <string>#', initialValue:' 'foo' 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+ | <string>#', initialValue:''foo' "bar"' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+ | <string>#', initialValue:''foo' "bar' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+ | <string>#', initialValue:''foo' 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+', initialValue:''foo' 'bar'' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<string>+', initialValue:'foo 'bar'' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<time> | <resolution> | <transform-list> | <custom-ident>', initialValue:'red' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<time>', initialValue:'2px' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<time>', initialValue:'2s' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<time>', initialValue:'calc(2s - 9ms)' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function> | <transform-list>', initialValue:'scale(2) rotate(90deg)' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function># | <transform-list>', initialValue:'scale(2) rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function># | <transform-list>', initialValue:'scale(2), rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>', initialValue:'scale()' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>', initialValue:'translateX(2px)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>+ | <transform-list>', initialValue:'scale(2) rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>+', initialValue:'translateX(2px) rotate(42deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>|<integer>', initialValue:'5' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-function>|<integer>', initialValue:'scale(2)' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list> | <transform-function> ', initialValue:'scale(2) rotate(90deg)' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list> | <transform-function># ', initialValue:'scale(2) rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list> | <transform-function># ', initialValue:'scale(2), rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list> | <transform-function>+ ', initialValue:'scale(2) rotate(90deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>#', initialValue:'scale(2)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>', initialValue:'scale()' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>', initialValue:'scale(2) rotate(90deg) ' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>', initialValue:'scale(2)' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>', initialValue:'translateX(2px) rotate(20deg)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>+', initialValue:'scale(2)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<transform-list>+', initialValue:'translateX(2px) rotate(20deg)' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<url>', initialValue:'banana.png' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'<url>', initialValue:'url(a)' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'Foo | bar', initialValue:'Bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'Foo | bar', initialValue:'foo' is invalid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'\1F914 hmm', initialValue:'🤔hmm' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'\1F914', initialValue:'🤔' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'\1F914\1F914', initialValue:'🤔🤔' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'\1F914hmm', initialValue:'🤔hmm' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'array', initialValue:'array' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'bAnAnA', initialValue:'bAnAnA' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'ba |	na|nya', initialValue:'nya' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'ba-na-nya', initialValue:'ba-na-nya' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banan\61', initialValue:'banana' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banana	', initialValue:'banana' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banana', initialValue:'bAnAnA' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banana', initialValue:'banan\61' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banana', initialValue:'banana' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'banana,nya', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'big | bigger | BIGGER', initialValue:'bigger' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'default', initialValue:'default' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'foo \1F914 bar', initialValue:'foo \1F914 bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'foo bar', initialValue:'foo bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'foo foo foo', initialValue:'foo foo foo' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'foo § bar', initialValue:'foo § bar' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'foo+|bar', initialValue:'foo foo foo' is valid
 css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'hmm\1F914', initialValue:'hmm🤔' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'inherit', initialValue:'inherit' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'initial', initialValue:'initial' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'null', initialValue:'null' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'revert', initialValue:'revert' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'revert-layer', initialValue:'revert-layer' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'undefined', initialValue:'undefined' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'unset', initialValue:'unset' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'yellow | <color>#', initialValue:'yellow, blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'yellow | <color>+', initialValue:'yellow blue' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'yellow', initialValue:'yellow' is valid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'|', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'|banana', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property-syntax-parsing.html#syntax:'||', initialValue:'banana' is invalid
-css/css-properties-values-api/register-property.html#Registering a property should not cause a transition
 css/css-properties-values-api/register-property.html#registerProperty allows omitting initialValue for any syntax
 css/css-properties-values-api/register-property.html#registerProperty defaults inherits to true
 css/css-properties-values-api/register-property.html#registerProperty defaults initialValue to guaranteed-invalid
-css/css-properties-values-api/register-property.html#registerProperty fails for an already registered property
 css/css-properties-values-api/register-property.html#registerProperty requires a name matching <custom-property-name>
-css/css-properties-values-api/registered-properties-inheritance.html#Calc expressions are resolved before inheritance
-css/css-properties-values-api/registered-properties-inheritance.html#Explicitly inheriting from a parent with a value results in that value.
-css/css-properties-values-api/registered-properties-inheritance.html#Explicitly inheriting from a parent with an invalid value results in initial value.
-css/css-properties-values-api/registered-properties-inheritance.html#Explicitly inheriting from a parent with no value results in initial value.
-css/css-properties-values-api/registered-properties-inheritance.html#Font-relative units are absolutized before before inheritance
-css/css-properties-values-api/registered-properties-inheritance.html#Reference to syntax-incompatible variable results in inherited value
-css/css-properties-values-api/registered-properties-inheritance.html#Reference to undefined variable results in inherited value
-css/css-properties-values-api/registered-properties-inheritance.html#Registered properties are correctly inherited (or not) depending on the inherits flag.
-css/css-properties-values-api/registered-property-change-style-001.html#New registered property declaration
-css/css-properties-values-api/registered-property-change-style-001.html#Registered property overrides a previous declaration 
-css/css-properties-values-api/registered-property-computation.html#* values are computed correctly [-50grad]
-css/css-properties-values-api/registered-property-computation.html#* values are computed correctly [50dpi]
-css/css-properties-values-api/registered-property-computation.html#* values are computed correctly [50s]
-css/css-properties-values-api/registered-property-computation.html#* values are computed correctly [tomato]
-css/css-properties-values-api/registered-property-computation.html#* values are computed correctly [url(why)]
-css/css-properties-values-api/registered-property-computation.html#<angle> values are computed correctly [180deg]
-css/css-properties-values-api/registered-property-computation.html#<angle> values are computed correctly [400grad]
-css/css-properties-values-api/registered-property-computation.html#<angle> values are computed correctly [calc(360deg + 400grad)]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [#00000a]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [#000f00]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [#badbee33]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [#badbee]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [#ff0000]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color(from currentcolor srgb b g r)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color(from lime srgb g g g)]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color(srgb 1 1 1 / calc(NaN))]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color-mix(in srgb, black, white)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color-mix(in srgb, currentcolor 20%, #ffffff 20%)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color-mix(in srgb, currentcolor, #ffffff 70%)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [color-mix(in srgb, currentcolor, red)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [currentcolor]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [light-dark(currentcolor, red)]
 css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [light-dark(lime, red)]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [plum]
-css/css-properties-values-api/registered-property-computation.html#<color> values are computed correctly [tomato]
-css/css-properties-values-api/registered-property-computation.html#<integer> values are computed correctly [15]
-css/css-properties-values-api/registered-property-computation.html#<integer> values are computed correctly [calc(15 + 15)]
-css/css-properties-values-api/registered-property-computation.html#<integer> values are computed correctly [calc(2.4)]
-css/css-properties-values-api/registered-property-computation.html#<integer> values are computed correctly [calc(2.6 + 3.1)]
-css/css-properties-values-api/registered-property-computation.html#<integer> values are computed correctly [calc(2.6)]
-css/css-properties-values-api/registered-property-computation.html#<integer>+ values are computed correctly [15 calc(2.4) calc(2.6)]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage> values are computed correctly [17em]
 css/css-properties-values-api/registered-property-computation.html#<length-percentage> values are computed correctly [18%]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage> values are computed correctly [calc(19em - 2%)]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage># values are computed correctly [3% , 10vmax  , 22px]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage># values are computed correctly [calc(13% + 37px)]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage># values are computed correctly [calc(50% + 1em), 4px]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage>+ values are computed correctly [3% 10vmax 22px]
-css/css-properties-values-api/registered-property-computation.html#<length-percentage>+ values are computed correctly [calc(50% + 1em) 4px]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [10lh]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [12px]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [13vw]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [14em]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [15vmin]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [1in]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [2.54cm]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [25.4mm]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [6pc]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [72pt]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly [calc(16px - 7em + 10vh)]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly when font-size is inherited [14em]
-css/css-properties-values-api/registered-property-computation.html#<length> values are computed correctly when font-size is inherited [calc(14em + 10px)]
-css/css-properties-values-api/registered-property-computation.html#<length> values computed are correctly via var()-reference
-css/css-properties-values-api/registered-property-computation.html#<length> values computed are correctly via var()-reference when font-size is inherited
-css/css-properties-values-api/registered-property-computation.html#<length># values are computed correctly [10px, 3em]
-css/css-properties-values-api/registered-property-computation.html#<length># values are computed correctly [4em ,9px]
-css/css-properties-values-api/registered-property-computation.html#<length># values are computed correctly [8em]
-css/css-properties-values-api/registered-property-computation.html#<length>+ values are computed correctly [10px 3em]
-css/css-properties-values-api/registered-property-computation.html#<length>+ values are computed correctly [4em 9px]
-css/css-properties-values-api/registered-property-computation.html#<number> values are computed correctly [15]
-css/css-properties-values-api/registered-property-computation.html#<number> values are computed correctly [calc(15 + 15)]
-css/css-properties-values-api/registered-property-computation.html#<number> values are computed correctly [calc(24 / 10)]
-css/css-properties-values-api/registered-property-computation.html#<number>+ values are computed correctly [15 calc(15 + 15) calc(24 / 10)]
-css/css-properties-values-api/registered-property-computation.html#<resolution> values are computed correctly [1dppx]
-css/css-properties-values-api/registered-property-computation.html#<resolution> values are computed correctly [96dpi]
 css/css-properties-values-api/registered-property-computation.html#<resolution> values are computed correctly [calc(1dppx + 96dpi)]
-css/css-properties-values-api/registered-property-computation.html#<time> values are computed correctly [1000ms]
-css/css-properties-values-api/registered-property-computation.html#<time> values are computed correctly [1s]
 css/css-properties-values-api/registered-property-computation.html#<time> values are computed correctly [calc(1000ms + 1s)]
 css/css-properties-values-api/registered-property-computation.html#<transform-function> values are computed correctly [translateX(10em)]
 css/css-properties-values-api/registered-property-computation.html#<transform-function> values are computed correctly [translateX(2px)]
 css/css-properties-values-api/registered-property-computation.html#<transform-function> values are computed correctly [translateX(calc(11em + 10%))]
 css/css-properties-values-api/registered-property-computation.html#<transform-function>+ values are computed correctly [translateX(10%) scale(2)]
-css/css-properties-values-api/registered-property-computation.html#tomato | plum values are computed correctly [plum]
-css/css-properties-values-api/registered-property-computation.html#tomato | plum | <color> values are computed correctly [plum]
-css/css-properties-values-api/registered-property-crosstalk.html#Only #c should be affected by --x:42
-css/css-properties-values-api/registered-property-cssom.html#CSS.registerProperty
-css/css-properties-values-api/registered-property-cssom.html#Formerly valid values are still readable from inline styles but are computed as the unset value
-css/css-properties-values-api/registered-property-cssom.html#Stylesheets can be modified by CSSOM
-css/css-properties-values-api/registered-property-cssom.html#Valid values can be set on inline styles
-css/css-properties-values-api/registered-property-cssom.html#Values can be removed from inline styles
 css/css-properties-values-api/registered-property-ident-function.html#The ident() function is resolved in a registered custom property
-css/css-properties-values-api/registered-property-initial.html#Initial inherited value can be substituted [purple, color]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [	1turn, --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [	calc(13% + 37px), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [	foo	, --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [	test, --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [ pink , --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [2000ms, --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [calc(10px + 15px), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [calc(13 + 37), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [calc(13% + 37%), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [calc(20 + 20 + 10), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [pink, background-color]
 css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [scale(calc(2 + 2)) translateX(calc(3px + 1px)), --x]
 css/css-properties-values-api/registered-property-initial.html#Initial non-inherited value can be substituted [scale(calc(2 + 2)), --x]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <color> correctly computed [pink, inherits]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <color> correctly computed [purple]
 css/css-properties-values-api/registered-property-initial.html#Initial value for <length-percentage> correctly computed [calc(1in + 10% + 4px)]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [1in]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [2.54cm]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [25.4mm]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [6pc]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [72pt]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <length> correctly computed [calc(10px + 15px)]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <percentage> correctly computed [calc(10% + 20%)]
-css/css-properties-values-api/registered-property-initial.html#Initial value for <transform-function> correctly computed [rotate(42deg)]
 css/css-properties-values-api/registered-property-initial.html#Initial value for <transform-list> correctly computed [scale(calc(2 + 1)) translateX(calc(3px + 1px))]
 css/css-properties-values-api/registered-property-initial.html#Initial value for <transform-list> correctly computed [scale(calc(2 + 2))]
 css/css-properties-values-api/registered-property-initial.html#Initial value for <url> correctly computed [url(a)]
 css/css-properties-values-api/registered-property-initial.html#Initial value for <url>+ correctly computed [url(a) url(a)]
 css/css-properties-values-api/registered-property-revert.html
+css/css-properties-values-api/registered-property-revert.html#Inherited registered custom property can be reverted in animation
+css/css-properties-values-api/registered-property-revert.html#Non-inherited registered custom property can be reverted in animation
 css/css-properties-values-api/resolved-color-value.html#Resolved <color> value with sibling-index()
 css/css-properties-values-api/self-utils.html#Default initial values of generated properties are valid (self-test).
-css/css-properties-values-api/self-utils.html#Generated properties respect inherits flag
 css/css-properties-values-api/typedom.html
 css/css-properties-values-api/typedom.html#Computed * is reified as CSSUnparsedValue
 css/css-properties-values-api/unit-cycles.html
+css/css-properties-values-api/unit-cycles.html#Font-dependent unregistered variables can be used in font-size
+css/css-properties-values-api/unit-cycles.html#Font-dependent unregistered variables referencing env() can be used in font-size
+css/css-properties-values-api/unit-cycles.html#Inherited lengths with lh units may be used
+css/css-properties-values-api/unit-cycles.html#Registered universal variables referencing font-dependent units can be used in font-size
 css/css-properties-values-api/url-resolution.html
+css/css-properties-values-api/url-resolution.html#Multiple (registered) var reference resolve against respective sheets (URL function)
+css/css-properties-values-api/url-resolution.html#Multiple (registered) var reference resolve against respective sheets (URL token)
+css/css-properties-values-api/url-resolution.html#Registered UTF16BE-encoded var reference resolve against sheet (URL function)
+css/css-properties-values-api/url-resolution.html#Registered UTF16BE-encoded var reference resolve against sheet (URL token)
+css/css-properties-values-api/url-resolution.html#Registered inherited <url> resolves against sheet (Child node, URL function)
+css/css-properties-values-api/url-resolution.html#Registered inherited <url> resolves against sheet (Child node, URL token)
+css/css-properties-values-api/url-resolution.html#Registered inherited <url> resolves against sheet (URL function)
+css/css-properties-values-api/url-resolution.html#Registered inherited <url> resolves against sheet (URL token)
+css/css-properties-values-api/url-resolution.html#Registered non-inherited <url> resolves against sheet (URL function)
+css/css-properties-values-api/url-resolution.html#Registered non-inherited <url> resolves against sheet (URL token)
+css/css-properties-values-api/url-resolution.html#Registered property with registered var reference resolves against sheet of referenced property (URL function)
+css/css-properties-values-api/url-resolution.html#Registered property with registered var reference resolves against sheet of referenced property (URL token)
+css/css-properties-values-api/url-resolution.html#Registered property with unregistered var reference resolves against sheet (URL token)
+css/css-properties-values-api/url-resolution.html#Registered property with unregistered var reference resolves against sheet. (URL function)
+css/css-properties-values-api/url-resolution.html#Unregistered property resolves against document (URL function)
+css/css-properties-values-api/url-resolution.html#Unregistered property resolves against document (URL token)
+css/css-properties-values-api/url-resolution.html#Unregistered property with registered var reference resolves against sheet of referenced property (URL function)
+css/css-properties-values-api/url-resolution.html#Unregistered property with registered var reference resolves against sheet of referenced property (URL token)
 css/css-properties-values-api/var-reference-registered-properties-002.html#Property dependency tracking across inherited and non-inherited properties
 css/css-properties-values-api/var-reference-registered-properties-cycles.html#A var() cycle between a registered properties and an unregistered property is handled correctly.
 css/css-properties-values-api/var-reference-registered-properties-cycles.html#A var() cycle between a syntax:'*' property and an unregistered property is handled correctly.
@@ -60614,19 +60337,9 @@ css/css-properties-values-api/var-reference-registered-properties-cycles.html#Cu
 css/css-properties-values-api/var-reference-registered-properties.html#Calc expressions are resolved when substituting
 css/css-properties-values-api/var-reference-registered-properties.html#Empty universal custom property can be substituted with var()
 css/css-properties-values-api/var-reference-registered-properties.html#Font-relative units are absolutized when substituting
-css/css-properties-values-api/var-reference-registered-properties.html#Invalid fallback doesn't invalidate var()-reference [<length> | none, nolength]
-css/css-properties-values-api/var-reference-registered-properties.html#Invalid fallback doesn't invalidate var()-reference [<length>, red]
-css/css-properties-values-api/var-reference-registered-properties.html#Invalid fallback doesn't invalidate var()-reference [<length>, var(--novar)]
 css/css-properties-values-api/var-reference-registered-properties.html#Invalid values for registered properties are serialized as the empty string
 css/css-properties-values-api/var-reference-registered-properties.html#Lists with relative units are absolutized when substituting
-css/css-properties-values-api/var-reference-registered-properties.html#References to mixed registered and unregistered var()-properties work in registered lists
-css/css-properties-values-api/var-reference-registered-properties.html#References to registered var()-properties work in registered lists
-css/css-properties-values-api/var-reference-registered-properties.html#Registered lists may be concatenated
-css/css-properties-values-api/var-reference-registered-properties.html#Valid fallback does not invalidate var()-reference [<length> | <color>, red]
-css/css-properties-values-api/var-reference-registered-properties.html#Valid fallback does not invalidate var()-reference [<length> | none, none]
-css/css-properties-values-api/var-reference-registered-properties.html#Valid fallback does not invalidate var()-reference [<length>, 10px]
 css/css-properties-values-api/var-reference-registered-properties.html#Values are absolutized when substituting into properties with universal syntax
-css/css-properties-values-api/var-reference-registered-properties.html#var() references work with registered properties
 css/css-properties-values-api/var-reference-unit-cycles.html#Registered property invalidated by a non-custom cycle uses its initial value
 css/css-properties-values-api/var-reference-unit-cycles.html#Unregistered property invalidated by a non-custom cycle uses its fallback
 css/css-pseudo/CSSPseudoElement-convertPoint.tentative.html#CSSPseudoElement should have coordinate conversion methods
@@ -88783,9 +88496,6 @@ css/css-values/viewport-units-writing-mode.html#100svb computes to 200px with ve
 css/css-values/viewport-units-writing-mode.html#100svi computes to 100px with vertical writing-mode
 css/css-values/viewport-units-writing-mode.html#100vb computes to 200px with vertical writing-mode
 css/css-values/viewport-units-writing-mode.html#100vi computes to 100px with vertical writing-mode
-css/css-variables/css-variable-change-style-001.html#Test changing 'white-space' value to become a css variable
-css/css-variables/css-variable-change-style-001.html#Test declaration changes on 'white-space' as variable
-css/css-variables/css-variable-change-style-002.html#Declaration changes on 'white-space' propagate to all variable references
 css/css-variables/empty-custom-property-serialization.html#An empty string passed to setProperty still removes a custom property
 css/css-variables/empty-custom-property-serialization.html#An existing empty custom property is distinguishable from an absent property
 css/css-variables/empty-custom-property-serialization.html#Round-tripping an empty custom property through setProperty preserves its declaration
@@ -88853,24 +88563,14 @@ css/css-variables/variable-css-wide-keywords-after-substitution.html#CSS-wide ke
 css/css-variables/variable-css-wide-keywords-after-substitution.html#CSS-wide keyword `unset` after var() substitution
 css/css-variables/variable-css-wide-keywords-after-substitution.html#revert-layer after var() substitution takes effect on the cascade
 css/css-variables/variable-css-wide-keywords.html#`inherit` as a `var()` fallback for a non-inheriting registered custom property
-css/css-variables/variable-css-wide-keywords.html#`inherit` as a `var()` fallback for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`inherit` as a `var()` fallback for an unregistered custom property
-css/css-variables/variable-css-wide-keywords.html#`initial` as a `var()` fallback for a non-inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`initial` as a `var()` fallback for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`initial` as a `var()` fallback for an unregistered custom property
-css/css-variables/variable-css-wide-keywords.html#`initial` as a value for a non-inheriting registered custom property
-css/css-variables/variable-css-wide-keywords.html#`initial` as a value for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`revert-layer` as a `var()` fallback for a non-inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`revert-layer` as a `var()` fallback for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`revert-layer` as a `var()` fallback for an unregistered custom property
-css/css-variables/variable-css-wide-keywords.html#`revert` as a `var()` fallback for a non-inheriting registered custom property
-css/css-variables/variable-css-wide-keywords.html#`revert` as a `var()` fallback for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`revert` as a `var()` fallback for an unregistered custom property
-css/css-variables/variable-css-wide-keywords.html#`revert` as a value for a non-inheriting registered custom property
-css/css-variables/variable-css-wide-keywords.html#`unset` as a `var()` fallback for a non-inheriting registered custom property
-css/css-variables/variable-css-wide-keywords.html#`unset` as a `var()` fallback for an inheriting registered custom property
 css/css-variables/variable-css-wide-keywords.html#`unset` as a `var()` fallback for an unregistered custom property
-css/css-variables/variable-css-wide-keywords.html#`unset` as a value for a non-inheriting registered custom property
 css/css-variables/variable-cssText.html#target10
 css/css-variables/variable-cssText.html#target11
 css/css-variables/variable-cssText.html#target9
@@ -88916,8 +88616,6 @@ css/css-variables/variable-first-line.html#color
 css/css-variables/variable-first-line.html#font-size
 css/css-variables/variable-first-line.html#font-weight
 css/css-variables/variable-first-line.html#nested color
-css/css-variables/variable-invalidation.html#css rule test
-css/css-variables/variable-invalidation.html#css rule test important
 css/css-variables/variable-presentation-attribute.html#Testing 'alignment-baseline'.
 css/css-variables/variable-presentation-attribute.html#Testing 'baseline-shift'.
 css/css-variables/variable-presentation-attribute.html#Testing 'clip' on '#test4'.
@@ -88927,9 +88625,7 @@ css/css-variables/variable-presentation-attribute.html#Testing 'dominant-baselin
 css/css-variables/variable-presentation-attribute.html#Testing 'fill'.
 css/css-variables/variable-presentation-attribute.html#Testing 'fill-opacity'.
 css/css-variables/variable-presentation-attribute.html#Testing 'fill-rule'.
-css/css-variables/variable-presentation-attribute.html#Testing 'filter'.
 css/css-variables/variable-presentation-attribute.html#Testing 'flood-color'.
-css/css-variables/variable-presentation-attribute.html#Testing 'flood-opacity'.
 css/css-variables/variable-presentation-attribute.html#Testing 'font-family'.
 css/css-variables/variable-presentation-attribute.html#Testing 'font-size-adjust'.
 css/css-variables/variable-presentation-attribute.html#Testing 'font-stretch'.
@@ -88951,12 +88647,9 @@ css/css-variables/variable-presentation-attribute.html#Testing 'stroke-width' on
 css/css-variables/variable-presentation-attribute.html#Testing 'stroke-width' on '#box3'.
 css/css-variables/variable-presentation-attribute.html#Testing 'stroke-width'.
 css/css-variables/variable-presentation-attribute.html#Testing 'text-anchor'.
-css/css-variables/variable-presentation-attribute.html#Testing 'text-decoration-line'.
-css/css-variables/variable-presentation-attribute.html#Testing 'text-decoration-style'.
 css/css-variables/variable-presentation-attribute.html#Testing 'writing-mode'.
 css/css-variables/variable-reference-name-substitution-attr-taint.html#attr()-tainted name argument does not invalidate values that are not URLs
 css/css-variables/variable-reference-name-substitution-attr-taint.html#attr()-tainted name argument substitutes normally into a custom property
-css/css-variables/variable-reference-name-substitution-attr-taint.html#attr()-tainted name argument taints a registered <url> property
 css/css-variables/variable-reference-name-substitution-attr-taint.html#untainted substituted name argument does not taint the value
 css/css-variables/variable-reference-name-substitution.html#-- as substituted name falls back
 css/css-variables/variable-reference-name-substitution.html#dimension-token substituted name falls back
@@ -89008,13 +88701,6 @@ css/css-variables/variable-substitution-basic.html#Multiple variable references 
 css/css-variables/variable-substitution-basic.html#Multiple variable references in a single property (no spaces)
 css/css-variables/variable-substitution-basic.html#Simple substitution test
 css/css-variables/variable-substitution-basic.html#You can't build up a single token where part of it is provided by a variable
-css/css-variables/variable-substitution-filters.html#blur
-css/css-variables/variable-substitution-filters.html#brightness
-css/css-variables/variable-substitution-filters.html#contrast
-css/css-variables/variable-substitution-filters.html#grayscale
-css/css-variables/variable-substitution-filters.html#invert
-css/css-variables/variable-substitution-filters.html#saturate
-css/css-variables/variable-substitution-filters.html#sepia
 css/css-variables/variable-substitution-shadow-properties.html#text-shadow
 css/css-variables/variable-substitution-shorthands.html#target8 transition-duration
 css/css-variables/variable-substitution-shorthands.html#target9 border-left-width
