@@ -115,5 +115,6 @@ pub(crate) fn lockdown(level: Level) -> io::Result<Report> {
     Ok(Report {
         level,
         applied: vec!["seatbelt"],
+        skipped: Vec::new(),
     })
 }

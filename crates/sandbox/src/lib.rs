@@ -125,6 +125,10 @@ pub struct Report {
     pub level: Level,
     /// The layers that are in force (e.g. `"seccomp"`, `"landlock"`).
     pub applied: Vec<&'static str>,
+    /// Best-effort layers that are not (fully) in force, each with the
+    /// reason (Linux: e.g. `namespaces (unshare: Operation not permitted)`
+    /// where unprivileged user namespaces are restricted).
+    pub skipped: Vec<String>,
 }
 
 /// The role this process was started for: `Some((kind, sandboxed))` for a
@@ -170,10 +174,16 @@ pub fn lockdown_level(level: Level) -> io::Result<Report> {
         if r.filesystem {
             applied.push("landlock");
         }
-        if r.syscalls {
+        if r.syscalls_log_only {
+            applied.push("seccomp-log-only");
+        } else if r.syscalls {
             applied.push("seccomp");
         }
-        Ok(Report { level, applied })
+        Ok(Report {
+            level,
+            applied,
+            skipped: r.skipped,
+        })
     }
     #[cfg(target_os = "macos")]
     {
@@ -199,13 +209,18 @@ pub fn lockdown_level(level: Level) -> io::Result<Report> {
             std::process::exit(fallback::WIN32K_LOCKDOWN_FAILED as i32);
         }
         os::signal_started();
-        Ok(Report { level, applied })
+        Ok(Report {
+            level,
+            applied,
+            skipped: Vec::new(),
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Ok(Report {
             level,
             applied: Vec::new(),
+            skipped: Vec::new(),
         })
     }
 }
@@ -479,6 +494,8 @@ impl ProcessLauncher for OsProcessLauncher {
             .map_or(0, |level| self.session.tier(level));
         #[cfg(not(windows))]
         let tier = 0;
+        // Only Windows starts a child again (at a weaker tier).
+        #[cfg_attr(not(windows), allow(clippy::never_loop))]
         let (parent, process) = loop {
             let (parent, process, transferer, config) = self.spawn(kind, tier)?;
             #[cfg(windows)]

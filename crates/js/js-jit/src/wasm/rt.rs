@@ -603,11 +603,12 @@ pub(crate) fn lower_thread_priority() {
     }
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: `gettid` has no preconditions; `setpriority` on a thread
-        // id changes the nice value of that thread only.
+        // SAFETY: `setpriority(PRIO_PROCESS, 0, ..)` changes the nice value
+        // of the calling thread only (Linux keeps one per thread). Id 0
+        // rather than the thread's own id: the renderer sandbox's seccomp
+        // filter allows only that form.
         unsafe {
-            let tid = libc::gettid();
-            libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 10);
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
         }
     }
 }

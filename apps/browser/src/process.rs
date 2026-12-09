@@ -459,10 +459,15 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
             .unwrap_or(rustomium_sandbox::Level::Strict);
         match rustomium_sandbox::lockdown_level(level) {
             Ok(report) if logging => eprintln!(
-                "rustomium {} process: sandbox {:?}: {}",
+                "rustomium {} process: sandbox {:?}: {}{}",
                 kind.switch_value(),
                 report.level,
-                report.applied.join(", ")
+                report.applied.join(", "),
+                if report.skipped.is_empty() {
+                    String::new()
+                } else {
+                    format!("; not in force: {}", report.skipped.join(", "))
+                }
             ),
             Ok(_) => {}
             Err(e) => return fail("cannot enter the sandbox", &e),

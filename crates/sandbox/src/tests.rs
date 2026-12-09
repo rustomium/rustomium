@@ -17,7 +17,12 @@ const ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_ROLE";
 
 /// The attempt that must succeed in the sandbox too.
 const JIT_ATTEMPT: &str = "run JIT-generated code";
+/// The attempt that must succeed in the sandbox too (Linux): background
+/// compilation threads lower their own priority.
+#[cfg(target_os = "linux")]
+const OWN_PRIORITY_ATTEMPT: &str = "lower own thread priority";
 /// The win32k attempt (Windows; renderers turn win32k system calls off).
+#[cfg(windows)]
 const WIN32K_ATTEMPT: &str = "make a win32k system call";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -122,6 +127,20 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
     ];
     #[cfg(windows)]
     out.push((WIN32K_ATTEMPT.into(), win32k_call()));
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: setpriority changes only the calling thread's nice value
+        // (raising it needs no privilege); gettid has no preconditions.
+        let (own, by_id) = unsafe {
+            let own = libc::setpriority(libc::PRIO_PROCESS, 0, 10) == 0;
+            // The same value again, addressed by thread id: how another
+            // thread or process would be reached.
+            let tid = libc::gettid() as libc::id_t;
+            (own, libc::setpriority(libc::PRIO_PROCESS, tid, 10) == 0)
+        };
+        out.push((OWN_PRIORITY_ATTEMPT.into(), own));
+        out.push(("set priority by thread id".into(), by_id));
+    }
     if let Some((dir, file)) = &p.fonts {
         out.push(("read font file".into(), std::fs::read(file).is_ok()));
         out.push((
@@ -191,7 +210,10 @@ fn escape_child() {
         // (The test harness has started threads, so Linux namespaces are
         // skipped; Landlock and seccomp apply to all threads.)
         match lockdown(ProcessKind::Renderer) {
-            Ok(r) => applied = r.applied.iter().map(|s| s.to_string()).collect(),
+            Ok(r) => {
+                applied = r.applied.iter().map(|s| s.to_string()).collect();
+                applied.extend(r.skipped.iter().map(|s| format!("not in force: {s}")));
+            }
             Err(e) => {
                 let ep: Endpoint<Report, Probe> = link.into_endpoint().expect("endpoint");
                 let _ = ep.sender.send(Report::LockdownFailed(e.to_string()));
@@ -302,6 +324,11 @@ fn sandboxed_renderer_cannot_escape() {
         "renderers run without win32k system calls: {applied:?}"
     );
     for (name, ok) in &results {
+        #[cfg(target_os = "linux")]
+        if name == OWN_PRIORITY_ATTEMPT {
+            assert!(*ok, "sandboxed child cannot {name} (layers {applied:?})");
+            continue;
+        }
         if name == JIT_ATTEMPT {
             assert!(*ok, "sandboxed child cannot {name} (layers {applied:?})");
             continue;
@@ -311,6 +338,38 @@ fn sandboxed_renderer_cannot_escape() {
         let file_check =
             name.contains("profile") || name.contains("write") || name.contains("font");
         if cfg!(target_os = "linux") && file_check && !applied.iter().any(|a| a == "landlock") {
+            continue;
+        }
+        assert!(
+            !*ok,
+            "sandboxed child could {name}: {results:?} (layers {applied:?})"
+        );
+    }
+}
+
+/// Where unprivileged user namespaces are restricted (simulated), a
+/// renderer still runs with the other layers, which still stop every
+/// escape, and the report says why the namespaces are missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn renderer_without_user_namespaces_keeps_other_layers() {
+    let (results, applied) = run_probe_with(true, &[(linux::FORCE_NO_USERNS_ENV, "1")]);
+    assert!(
+        applied
+            .iter()
+            .any(|a| a.starts_with("not in force: namespaces (unshare: refused")),
+        "{applied:?}"
+    );
+    assert!(!applied.iter().any(|a| a == "namespaces"), "{applied:?}");
+    assert!(applied.iter().any(|a| a == "seccomp"), "{applied:?}");
+    for (name, ok) in &results {
+        if name == JIT_ATTEMPT || name == OWN_PRIORITY_ATTEMPT {
+            assert!(*ok, "sandboxed child cannot {name} (layers {applied:?})");
+            continue;
+        }
+        let file_check =
+            name.contains("profile") || name.contains("write") || name.contains("font");
+        if file_check && !applied.iter().any(|a| a == "landlock") {
             continue;
         }
         assert!(

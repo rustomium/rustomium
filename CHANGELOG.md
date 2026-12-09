@@ -55,7 +55,19 @@ libraries have their own changelogs and versions.
   machine cannot start renderers that way, the sandbox drops this layer
   first; `RUSTOMIUM_WIN32K_LOCKDOWN=0` turns it off.
 
+- **The Linux sandbox has been checked on a real kernel** (not only in
+  CI): renderers and media processes run in their own user and network
+  namespaces under Landlock and the seccomp filter, pages render the same
+  as without the sandbox, and no system call they need is refused. Where
+  a layer cannot apply — for example where the distribution restricts
+  unprivileged user namespaces — `--enable-logging` now says which one
+  and why, and the others stay in force.
+
 ### Fixed
+
+- **WebAssembly compilation threads on Linux ran at normal priority**
+  inside the sandbox (lowering their priority was refused), competing
+  with the page; they now yield to it again.
 
 - **Idle pages kept the GPU busy**: animations that change nothing on
   screen — of `visibility: hidden` boxes, of boxes scaled to nothing

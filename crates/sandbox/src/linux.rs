@@ -40,6 +40,27 @@ pub(crate) struct Applied {
     pub(crate) namespaces: bool,
     pub(crate) filesystem: bool,
     pub(crate) syscalls: bool,
+    /// The seccomp filter only logs (see [`SECCOMP_LOG_ENV`]).
+    pub(crate) syscalls_log_only: bool,
+    /// Best-effort layers that did not (fully) apply, and why.
+    pub(crate) skipped: Vec<String>,
+}
+
+/// Test knob: `1` makes the user namespace step fail as it does where
+/// unprivileged user namespaces are restricted (Ubuntu 24.04's AppArmor
+/// policy, `kernel.unprivileged_userns_clone=0`), so the remaining layers
+/// can be checked on any machine.
+pub(crate) const FORCE_NO_USERNS_ENV: &str = "RUSTOMIUM_SANDBOX_FORCE_NO_USERNS";
+/// Debugging knob: `1` lets system calls outside the seccomp allowlist
+/// through and has the kernel log each one (audit records `type=1326`,
+/// visible in `dmesg` or the audit log) instead of failing them with
+/// `EPERM`: how missing allowlist entries are found. It weakens the
+/// sandbox, like `--no-sandbox`, and is read only from the environment
+/// the browser gives its children.
+pub(crate) const SECCOMP_LOG_ENV: &str = "RUSTOMIUM_SANDBOX_SECCOMP_LOG";
+
+fn env_flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
 fn os_err(e: impl std::fmt::Display) -> io::Error {
@@ -55,23 +76,34 @@ fn thread_count() -> Option<usize> {
         .and_then(|n| n.trim().parse().ok())
 }
 
-fn namespaces(level: Level) -> bool {
-    if level != Level::Strict || thread_count() != Some(1) {
-        return false;
+/// Enters new user and network namespaces (strict children only):
+/// `Ok(true)` when it did, `Ok(false)` when the level gets none, and why
+/// not when it could not.
+fn namespaces(level: Level, force_fail: bool) -> Result<bool, String> {
+    if level != Level::Strict {
+        return Ok(false);
+    }
+    if force_fail {
+        return Err(format!("unshare: refused ({FORCE_NO_USERNS_ENV})"));
+    }
+    match thread_count() {
+        Some(1) => {}
+        n => return Err(format!("the process already runs threads ({n:?})")),
     }
     // SAFETY: getuid/getgid have no preconditions.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     // SAFETY: unshare only changes this (single-threaded) process's
     // namespace membership; no Rust invariants depend on it.
-    let ok = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } == 0;
-    if !ok {
-        return false;
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
+        // EPERM/EACCES: unprivileged user namespaces are restricted
+        // (AppArmor, sysctl); ENOSPC: the namespace limit is reached.
+        return Err(format!("unshare: {}", io::Error::last_os_error()));
     }
     // Map our ids so files keep their apparent owners (best effort).
     let _ = std::fs::write("/proc/self/setgroups", "deny");
     let _ = std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"));
     let _ = std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"));
-    true
+    Ok(true)
 }
 
 /// Directories a strict child may read. The entries of `/usr`, `/etc`
@@ -146,7 +178,18 @@ pub(crate) fn strict_read_paths() -> Vec<std::path::PathBuf> {
     out
 }
 
-fn landlock(level: Level) -> Result<bool, io::Error> {
+/// How far Landlock took effect.
+#[derive(Debug, PartialEq, Eq)]
+enum LandlockStatus {
+    Full,
+    /// The kernel's Landlock lacks some of the rights asked for (older
+    /// ABI: e.g. no TCP rules before ABI 4); the others are enforced.
+    Partial,
+    /// The kernel has no Landlock (or it is disabled).
+    NotEnforced,
+}
+
+fn landlock(level: Level) -> Result<LandlockStatus, io::Error> {
     let abi = ABI::V5;
     let mut ruleset = Ruleset::default()
         .handle_access(AccessFs::from_all(abi))
@@ -173,7 +216,11 @@ fn landlock(level: Level) -> Result<bool, io::Error> {
             .map_err(os_err)?,
     };
     let status = created.restrict_self().map_err(os_err)?;
-    Ok(status.ruleset != RulesetStatus::NotEnforced)
+    Ok(match status.ruleset {
+        RulesetStatus::FullyEnforced => LandlockStatus::Full,
+        RulesetStatus::PartiallyEnforced => LandlockStatus::Partial,
+        RulesetStatus::NotEnforced => LandlockStatus::NotEnforced,
+    })
 }
 
 /// System calls every sandboxed child may make.
@@ -332,6 +379,23 @@ fn seccomp_program(level: Level) -> Result<Option<BpfProgram>, io::Error> {
     for nr in base_syscalls() {
         rules.insert(nr, Vec::new());
     }
+    // setpriority(PRIO_PROCESS, 0, nice): the calling thread's own nice
+    // value only (background compilation threads lower theirs); never
+    // another thread or process.
+    let dword_eq = |index: u8, value: u64| {
+        SeccompCondition::new(index, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, value)
+            .map_err(os_err)
+    };
+    rules.insert(
+        libc::SYS_setpriority,
+        vec![
+            SeccompRule::new(vec![
+                dword_eq(0, libc::PRIO_PROCESS as u64)?,
+                dword_eq(1, 0)?,
+            ])
+            .map_err(os_err)?,
+        ],
+    );
     match level {
         Level::Medium | Level::Gpu | Level::Device => {
             for nr in network_syscalls() {
@@ -374,13 +438,12 @@ fn seccomp_program(level: Level) -> Result<Option<BpfProgram>, io::Error> {
             );
         }
     }
-    let filter = SeccompFilter::new(
-        rules,
-        SeccompAction::Errno(libc::EPERM as u32),
-        SeccompAction::Allow,
-        arch,
-    )
-    .map_err(os_err)?;
+    let mismatch = if env_flag(SECCOMP_LOG_ENV) {
+        SeccompAction::Log
+    } else {
+        SeccompAction::Errno(libc::EPERM as u32)
+    };
+    let filter = SeccompFilter::new(rules, mismatch, SeccompAction::Allow, arch).map_err(os_err)?;
     let program: BpfProgram = filter.try_into().map_err(os_err)?;
     Ok(Some(program))
 }
@@ -391,8 +454,26 @@ pub(crate) fn lockdown(level: Level) -> io::Result<Applied> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let namespaces = namespaces(level);
-    let filesystem = landlock(level).unwrap_or(false);
+    let mut skipped = Vec::new();
+    let namespaces = namespaces(level, env_flag(FORCE_NO_USERNS_ENV)).unwrap_or_else(|why| {
+        skipped.push(format!("namespaces ({why})"));
+        false
+    });
+    let filesystem = match landlock(level) {
+        Ok(LandlockStatus::Full) => true,
+        Ok(LandlockStatus::Partial) => {
+            skipped.push("part of landlock (rights this kernel lacks)".to_owned());
+            true
+        }
+        Ok(LandlockStatus::NotEnforced) => {
+            skipped.push("landlock (not supported by this kernel)".to_owned());
+            false
+        }
+        Err(e) => {
+            skipped.push(format!("landlock ({e})"));
+            false
+        }
+    };
     let syscalls = match seccomp_program(level)? {
         Some(program) => {
             seccompiler::apply_filter_all_threads(&program).map_err(os_err)?;
@@ -404,5 +485,7 @@ pub(crate) fn lockdown(level: Level) -> io::Result<Applied> {
         namespaces,
         filesystem,
         syscalls,
+        syscalls_log_only: syscalls && env_flag(SECCOMP_LOG_ENV),
+        skipped,
     })
 }
