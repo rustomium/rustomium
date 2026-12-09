@@ -392,126 +392,37 @@ fn parse_iso(s: &str) -> Option<f64> {
     Some(time_clip(t - offset as f64 * MS_PER_MINUTE))
 }
 
-/// Fallback parser for the `toString` / `toUTCString` formats and common
-/// variants: `[Www[,]] Mmm DD YYYY [HH:mm[:ss]] [GMT|UTC|Z][±hhmm] [(comment)]`
-/// or `[Www,] DD Mmm YYYY ...`.
-fn parse_loose(s: &str) -> Option<f64> {
-    // Strip parenthesized comments.
-    let mut text = String::new();
-    let mut depth = 0;
-    for ch in s.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => text.push(ch),
-            _ => {}
+/// Date.parse: the Date Time String Format first, then the V8-compatible
+/// fallback (see `date_parse`) for every other format.
+fn parse_units(units: &[u16]) -> f64 {
+    if units.iter().all(|&u| u <= 0x7f) {
+        let text: String = units.iter().map(|&u| u as u8 as char).collect();
+        if let Some(t) = parse_iso(&text) {
+            return t;
         }
     }
-    let (mut year, mut month, mut day) = (None::<i64>, None::<i64>, None::<i64>);
-    let (mut h, mut mi, mut sec) = (0i64, 0i64, 0i64);
-    let mut offset = 0i64;
-    let mut seen_tz = false;
-    for tok in text
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|t| !t.is_empty())
-    {
-        let lower = tok.to_ascii_lowercase();
-        if tok.contains(':') {
-            let parts: Vec<&str> = tok.split(':').collect();
-            if parts.len() < 2 || parts.len() > 3 {
-                return None;
+    let Some(p) = crate::date_parse::parse(units) else {
+        return f64::NAN;
+    };
+    let day = make_day(p.year as f64, p.month as f64, p.day as f64);
+    let t = make_date(
+        day,
+        make_time(p.hour as f64, p.minute as f64, p.second as f64, p.ms as f64),
+    );
+    match p.offset_s {
+        None => {
+            // V8 rejects local times more than 10 days beyond the range.
+            if t.abs() > 8.64e15 + 864e6 {
+                return f64::NAN;
             }
-            h = parts[0].parse().ok()?;
-            mi = parts[1].parse().ok()?;
-            sec = if parts.len() == 3 {
-                parts[2].parse().ok()?
-            } else {
-                0
-            };
-            if h > 24 || mi > 59 || sec > 59 {
-                return None;
-            }
-            continue;
+            time_clip(utc(t))
         }
-        let tz_rest = if let Some(r) = lower
-            .strip_prefix("gmt")
-            .or_else(|| lower.strip_prefix("utc"))
-        {
-            seen_tz = true;
-            r.to_owned()
-        } else if lower == "z" {
-            seen_tz = true;
-            String::new()
-        } else if seen_tz && (tok.starts_with('+') || tok.starts_with('-')) {
-            lower.clone()
-        } else {
-            String::from("\0")
-        };
-        if tz_rest != "\0" {
-            if !tz_rest.is_empty() {
-                let (sign, digits) = tz_rest.split_at(1);
-                let sign = match sign {
-                    "+" => 1,
-                    "-" => -1,
-                    _ => return None,
-                };
-                let digits = digits.replace(':', "");
-                if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                let v: i64 = digits.parse().ok()?;
-                offset = sign * ((v / 100) * 60 + v % 100);
-            }
-            continue;
-        }
-        if tok.bytes().all(|b| b.is_ascii_alphabetic()) {
-            if let Some(m) = MONTHS
-                .iter()
-                .position(|m| lower.starts_with(&m.to_ascii_lowercase()))
-            {
-                month = Some(m as i64);
-            } else if !WEEKDAYS
-                .iter()
-                .any(|w| lower.starts_with(&w.to_ascii_lowercase()))
-            {
-                return None;
-            }
-            continue;
-        }
-        let (neg, num) = match tok.strip_prefix('-') {
-            Some(r) => (true, r),
-            None => (false, tok.strip_prefix('+').unwrap_or(tok)),
-        };
-        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let v: i64 = num.parse().ok()?;
-        if !neg && day.is_none() && num.len() <= 2 && (1..=31).contains(&v) {
-            day = Some(v);
-        } else if year.is_none() {
-            year = Some(if neg { -v } else { v });
-        } else {
-            return None;
-        }
+        Some(off) => time_clip(t - off as f64 * MS_PER_SECOND),
     }
-    let (y, m, d) = (year?, month?, day?);
-    let dayv = make_day(y as f64, m as f64, d as f64);
-    let t = make_date(dayv, make_time(h as f64, mi as f64, sec as f64, 0.0));
-    if !seen_tz {
-        return Some(time_clip(utc(t)));
-    }
-    Some(time_clip(t - offset as f64 * MS_PER_MINUTE))
 }
 
 fn parse_date(s: &JsStr) -> f64 {
-    let units = oxide_js_vm::conv::trim_js(s.units());
-    if units.iter().any(|&u| u > 0x7f) {
-        return f64::NAN;
-    }
-    let text: String = units.iter().map(|&u| u as u8 as char).collect();
-    parse_iso(&text)
-        .or_else(|| parse_loose(&text))
-        .unwrap_or(f64::NAN)
+    parse_units(s.units())
 }
 
 // ---------------------------------------------------------------------------
@@ -825,6 +736,264 @@ fn to_primitive(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::date_parse::{Parsed, parse};
+
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn parse_str(s: &str) -> f64 {
+        parse_units(&units(s))
+    }
+
+    /// Date.UTC(y, m, d, h, mi, s, ms).
+    fn utc_ms(y: i64, m: i64, d: i64, h: i64, mi: i64, sec: i64, ms: i64) -> f64 {
+        make_date(
+            make_day(y as f64, m as f64, d as f64),
+            make_time(h as f64, mi as f64, sec as f64, ms as f64),
+        )
+    }
+
+    #[test]
+    fn legacy_formats() {
+        // (input, y, m (0-based), d, h, mi, s, ms, offset seconds or None = local)
+        type Row = (&'static str, i64, i64, i64, i64, i64, i64, i64, Option<i64>);
+        let rows: &[Row] = &[
+            // Twitter API `created_at` (x.com).
+            (
+                "Sun Dec 08 12:00:00 +0000 2026",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                0,
+                Some(0),
+            ),
+            (
+                "Tue Dec 08 07:00:00 -0500 2026",
+                2026,
+                11,
+                8,
+                7,
+                0,
+                0,
+                0,
+                Some(-18000),
+            ),
+            ("2026/12/08 12:00", 2026, 11, 8, 12, 0, 0, 0, None),
+            ("2026/12/08", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("12/08/2026", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("12/08/26", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("12/08/76", 1976, 11, 8, 0, 0, 0, 0, None),
+            ("12-08-2026", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("2026-12-08 12:00:00", 2026, 11, 8, 12, 0, 0, 0, None),
+            ("2026-12-08 12:00:00.5", 2026, 11, 8, 12, 0, 0, 500, None),
+            (
+                "2026-12-08 12:00:00 +05:30",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                0,
+                Some(19800),
+            ),
+            ("2026-12-08 12:00:00Z", 2026, 11, 8, 12, 0, 0, 0, Some(0)),
+            (
+                "2026-12-08T12:00:00.123+0530",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                123,
+                Some(19800),
+            ),
+            (
+                "2026-12-08T12:00:00.123456Z",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                123,
+                Some(0),
+            ),
+            ("2026-02-30", 2026, 1, 30, 0, 0, 0, 0, Some(0)),
+            ("2026-12-8", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("December 8, 2026", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("Dec 8, 2026 3:45 PM", 2026, 11, 8, 15, 45, 0, 0, None),
+            ("Dec 8, 2026 12:30 AM", 2026, 11, 8, 0, 30, 0, 0, None),
+            ("Dec 8, 2026 12:30 pm", 2026, 11, 8, 12, 30, 0, 0, None),
+            ("Dec 8", 2001, 11, 8, 0, 0, 0, 0, None),
+            ("2026 Dec 8", 2026, 11, 8, 0, 0, 0, 0, None),
+            ("08-Dec-2026", 2026, 11, 8, 0, 0, 0, 0, None),
+            (
+                "8 December 2026 10:00 EST",
+                2026,
+                11,
+                8,
+                10,
+                0,
+                0,
+                0,
+                Some(-18000),
+            ),
+            (
+                "8 Dec 2026 10:00 PDT",
+                2026,
+                11,
+                8,
+                10,
+                0,
+                0,
+                0,
+                Some(-25200),
+            ),
+            (
+                "8 Dec 2026 10:00 cst",
+                2026,
+                11,
+                8,
+                10,
+                0,
+                0,
+                0,
+                Some(-21600),
+            ),
+            ("Dec 8 2026 12:00 UT", 2026, 11, 8, 12, 0, 0, 0, Some(0)),
+            (
+                "Dec 8 2026 12:00 UTC+1",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                0,
+                Some(3600),
+            ),
+            ("Dec 8 2026 12:00 Z", 2026, 11, 8, 12, 0, 0, 0, Some(0)),
+            (
+                "Mon, 08 Dec 2026 12:00:00 GMT",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                0,
+                Some(0),
+            ),
+            (
+                "Thu, 01 Jan 1970 00:00:00 GMT+0100",
+                1970,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                Some(3600),
+            ),
+            (
+                "Tue Dec 08 2026 12:00:00 GMT-0500 (Eastern Standard Time)",
+                2026,
+                11,
+                8,
+                12,
+                0,
+                0,
+                0,
+                Some(-18000),
+            ),
+            (
+                "(comment) Dec 8 2026 (more (nested))",
+                2026,
+                11,
+                8,
+                0,
+                0,
+                0,
+                0,
+                None,
+            ),
+            ("12:00:00 12/08/2026", 2026, 11, 8, 12, 0, 0, 0, None),
+            ("  2026-12-08", 2026, 11, 8, 0, 0, 0, 0, None),
+        ];
+        for &(s, y, m, d, h, mi, sec, ms, off) in rows {
+            let want = Parsed {
+                year: y,
+                month: m,
+                day: d,
+                hour: h,
+                minute: mi,
+                second: sec,
+                ms,
+                offset_s: off,
+            };
+            assert_eq!(parse(&units(s)), Some(want), "{s}");
+        }
+    }
+
+    #[test]
+    fn legacy_rejects() {
+        for s in [
+            "",
+            "foo",
+            "   ",
+            "2026-13-45",
+            "Dec 32 2026",
+            "13/08/2026",
+            "Dec 8 2026 foo",
+            "Dec 8 2026 3 PM",
+            "12/08/2026 25:00",
+            "12/08/2026 13:00 PM",
+            "1/2/3/4",
+            "Dec 8 2026 12:00 +",
+            "Dec 8 2026)",
+            "2026-12-08T25:00",
+            "2026-12-08T12:00 GMT",
+            "-000000-01-01T00:00:00Z",
+            "Dec8 2026x",
+        ] {
+            assert_eq!(parse(&units(s)), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_epoch() {
+        crate::tz::set_default_time_zone(Some("UTC"));
+        assert_eq!(
+            parse_str("Sun Dec 08 12:00:00 +0000 2026"),
+            1_796_731_200_000.0
+        );
+        assert_eq!(
+            parse_str("Tue Dec 08 12:00:00 -0500 2026"),
+            1_796_749_200_000.0
+        );
+        assert_eq!(parse_str("Dec 8 2026 07:00 EST"), 1_796_731_200_000.0);
+        // Local-time forms match `new Date(y, m, d, ...)`.
+        for (s, t) in [
+            ("2026/12/08 12:00", utc_ms(2026, 11, 8, 12, 0, 0, 0)),
+            ("12/08/2026", utc_ms(2026, 11, 8, 0, 0, 0, 0)),
+            ("2026-12-08 12:00:00", utc_ms(2026, 11, 8, 12, 0, 0, 0)),
+            ("December 8, 2026", utc_ms(2026, 11, 8, 0, 0, 0, 0)),
+        ] {
+            assert_eq!(parse_str(s), time_clip(utc(t)), "{s}");
+        }
+        assert_eq!(parse_str("2026-02-30"), utc_ms(2026, 2, 2, 0, 0, 0, 0));
+        assert!(parse_str("Dec 32 2026").is_nan());
+        assert!(parse_str("275761/01/01").is_nan());
+        assert!(parse_str("x\u{e9}").is_nan());
+        assert!(parse_str("Dec 8 2026 \u{e9}t\u{e9}").is_nan());
+        assert_eq!(parse_str("1970-01-01T00:00:00.000Z"), 0.0);
+    }
 
     #[test]
     fn calendar() {
@@ -838,7 +1007,7 @@ mod tests {
             "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)"
         );
         assert_eq!(parse_iso("1970-01-01T00:00:00.000Z"), Some(0.0));
-        assert_eq!(parse_loose(&to_date_string(0.0)), Some(0.0));
-        assert_eq!(parse_loose(&utc_string(1e12)), Some(1e12));
+        assert_eq!(parse_str(&to_date_string(0.0)), 0.0);
+        assert_eq!(parse_str(&utc_string(1e12)), 1e12);
     }
 }

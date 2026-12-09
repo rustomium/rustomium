@@ -28,6 +28,7 @@ mod boolean;
 mod buffer;
 mod collections;
 mod date;
+mod date_parse;
 mod disposable;
 mod error;
 mod function;

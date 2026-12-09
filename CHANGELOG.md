@@ -75,6 +75,12 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Dates in formats such as x.com's were rejected**: JavaScript only
+  understood the standard ISO date format and the browser's own date
+  strings, so dates like `Sun Dec 08 12:00:00 +0000 2026` (the format of
+  x.com's data), `12/08/2026`, `2026/12/08 12:00` or `2026-12-08 12:00:00`
+  became "Invalid Date", and pages failed with "RangeError: Invalid time
+  value". Dates are now read the way Chrome reads them.
 - **rustOmium crashed at start on macOS**: its memory allocator used a
   lock that itself allocates on macOS, and assumed 4 KiB memory pages
   (Apple Silicon has 16 KiB), which could wipe live memory. It now uses a

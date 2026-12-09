@@ -496,7 +496,6 @@ d8_trace.js
 dataview-growablesharedarraybuffer.js
 dataview-resizablearraybuffer-detach.js
 dataview-resizablearraybuffer.js
-date-parse.js
 debug-trace-minimal-in-gc.js
 debug-trace-minimal.js
 debugPrint.js
