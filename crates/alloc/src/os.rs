@@ -59,7 +59,9 @@ pub(crate) unsafe fn unmap(ptr: NonNull<u8>, size: usize) {
 }
 
 /// Releases the physical memory of `[ptr, ptr + size)`, keeping the address
-/// range reserved; [`commit`] makes it usable again (zeroed).
+/// range reserved; [`commit`] makes it usable again. Its contents are
+/// unspecified afterwards (pages the system did release read as zero; on
+/// Unix a partial OS page at either end is kept as it is).
 ///
 /// # Safety
 ///
@@ -97,8 +99,11 @@ pub(crate) fn process_exiting() -> bool {
     unsafe { RtlDllShutdownInProgress() != 0 }
 }
 
-/// Whether the process is exiting (other systems keep the other threads
-/// running through `exit`, and run no thread-local destructors for it).
+/// Whether the process is exiting. Always `false` here: other systems keep
+/// the other threads running through `exit` (glibc and macOS do run the
+/// exiting thread's thread-local destructors first; `Lock::lock_or_skip`
+/// bounds how long they wait for locks the other threads hold), and offer
+/// no way to ask.
 #[cfg(not(windows))]
 pub(crate) fn process_exiting() -> bool {
     false
@@ -212,6 +217,8 @@ mod imp {
 #[cfg(unix)]
 mod imp {
     use std::ptr::{NonNull, null_mut};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::Relaxed;
 
     use libc::{
         MAP_ANONYMOUS, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, PROT_READ, PROT_WRITE, c_void, mmap,
@@ -257,15 +264,42 @@ mod imp {
         unsafe { munmap(ptr.as_ptr().cast(), size) };
     }
 
+    /// The OS page size (0 until first asked).
+    static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+    fn page_size() -> usize {
+        let p = PAGE_SIZE.load(Relaxed);
+        if p != 0 {
+            return p;
+        }
+        // SAFETY: sysconf has no preconditions.
+        let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let p = if p > 0 { p as usize } else { 4096 };
+        PAGE_SIZE.store(p, Relaxed);
+        p
+    }
+
     pub(super) unsafe fn decommit(ptr: NonNull<u8>, size: usize) {
+        // Only whole OS pages: `mmap` rounds the length up to a page, and
+        // fails on an address inside a page, so a range finer than the
+        // system's pages (the allocator's 4 KiB units on a 16 or 64 KiB
+        // page kernel) would wipe its neighbours. Partial pages simply stay
+        // committed.
+        let page = page_size();
+        let start = (ptr.as_ptr() as usize).next_multiple_of(page);
+        let end = (ptr.as_ptr() as usize + size) & !(page - 1);
+        if start >= end {
+            return;
+        }
         // Replacing the range with a fresh anonymous mapping frees its
         // pages and keeps the addresses ours (fresh pages read as zero).
-        // SAFETY: the caller passes a page-aligned range of our own mapping
-        // that nothing accesses until it is recommitted.
+        // SAFETY: the caller passes a range of our own mapping that nothing
+        // accesses until it is recommitted; `[start, end)` lies inside it
+        // and is page-aligned.
         unsafe {
             mmap(
-                ptr.as_ptr().cast(),
-                size,
+                start as *mut c_void,
+                end - start,
                 PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
                 -1,

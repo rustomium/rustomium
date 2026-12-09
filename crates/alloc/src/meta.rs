@@ -21,7 +21,7 @@
 //! [`Page::thread_free`] and read `heap`, `in_full`, `block_size`, `start`
 //! and the segment's `kind` and `page_shift`, which do not change while
 //! they hold a live block of the page. Ownership moves between threads only
-//! through the mutexes of this module (abandoned segments, the segment
+//! through the locks (`lock.rs`) of this module (abandoned segments, the segment
 //! cache) and of `heap.rs` (the heap pool), which order the `Cell`
 //! accesses.
 //!
@@ -38,11 +38,11 @@
 
 use std::cell::Cell;
 use std::ptr::{NonNull, null_mut};
-use std::sync::Mutex;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize};
 
 use crate::heap::Heap;
+use crate::lock::Lock;
 use crate::{checks, os};
 
 /// log2 of [`SEG_SIZE`].
@@ -55,10 +55,19 @@ const SMALL_PAGE_SHIFT: u32 = 16;
 const MEDIUM_PAGE_SHIFT: u32 = 19;
 const LARGE_PAGE_SHIFT: u32 = SEG_SHIFT;
 
-/// log2 of the unit in which page areas are committed and decommitted
-/// (the OS page size; fine enough to decommit nearly all of a free large
-/// block).
+/// log2 of the unit in which page areas are committed and decommitted:
+/// the OS page size (4 KiB; 16 KiB on Apple systems, whose arm64 pages are
+/// 16 KiB), fine enough to decommit nearly all of a free large block.
+///
+/// It must not be smaller than the page size: decommitting replaces whole
+/// pages (`mmap` rounds the length up to the page size), so a unit smaller
+/// than a page would wipe the live blocks next to it. `os::decommit` also
+/// leaves out partial pages, for kernels with larger pages than this
+/// (Linux on arm64 can have 16 or 64 KiB pages).
+#[cfg(not(target_vendor = "apple"))]
 const COMMIT_SHIFT: u32 = 12;
+#[cfg(target_vendor = "apple")]
+const COMMIT_SHIFT: u32 = 14;
 /// Carving commits ahead of the carved blocks by as much as the page has
 /// carved so far, up to this: a page that holds a few blocks commits only
 /// what they need, a page that fills up takes few system calls.
@@ -66,11 +75,14 @@ const COMMIT_AHEAD_MAX: usize = 64 << 10;
 /// Commit units per segment.
 const COMMIT_UNITS: usize = SEG_SIZE >> COMMIT_SHIFT;
 
-/// Bytes of the segment header (a multiple of 4096 so page 0's area keeps
-/// [`crate::class::MAX_CLASS_ALIGN`] alignment and can be decommitted on
-/// its own).
-pub(crate) const META_SIZE: usize = std::mem::size_of::<Segment>().next_multiple_of(4096);
+/// Bytes of the segment header (a multiple of the commit unit, so page 0's
+/// area keeps [`crate::class::MAX_CLASS_ALIGN`] alignment and can be
+/// decommitted on its own).
+pub(crate) const META_SIZE: usize =
+    std::mem::size_of::<Segment>().next_multiple_of(1 << COMMIT_SHIFT);
 const _: () = assert!(META_SIZE.is_multiple_of(crate::class::MAX_CLASS_ALIGN));
+// Page areas (64 KiB and up) are whole commit units.
+const _: () = assert!(COMMIT_SHIFT <= SMALL_PAGE_SHIFT);
 // Page 0 of a small segment holds at least one block of every small class.
 const _: () = assert!(META_SIZE + crate::class::MAX_SMALL_PAGE_BLOCK <= 1 << SMALL_PAGE_SHIFT);
 
@@ -170,7 +182,7 @@ pub(crate) struct Segment {
 
 // SAFETY: the `Cell` fields of pages, segments and heaps are only accessed
 // by the thread that owns them (see the module documentation); ownership is
-// handed over through mutexes. The fields other threads use are atomics.
+// handed over through the locks of `lock.rs`. The fields other threads use are atomics.
 unsafe impl Sync for Page {}
 // SAFETY: as for `Page`.
 unsafe impl Sync for Segment {}
@@ -720,22 +732,14 @@ impl SegStack {
 }
 
 /// Empty segments, decommitted except for their header.
-static CACHE: Mutex<SegStack> = Mutex::new(SegStack::new());
+static CACHE: Lock<SegStack> = Lock::new(SegStack::new());
 /// Segments of exited threads that still have blocks in use.
-static ABANDONED: Mutex<SegStack> = Mutex::new(SegStack::new());
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+static ABANDONED: Lock<SegStack> = Lock::new(SegStack::new());
 
 /// An empty segment for pages of `kind`, from the cache or the OS.
 pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
     // At process exit an ended thread may hold the cache's lock.
-    let cached = if os::process_exiting() {
-        None
-    } else {
-        lock(&CACHE).pop()
-    };
+    let cached = CACHE.lock_or_skip().and_then(|mut c| c.pop());
     let seg = match cached {
         Some(seg) => seg,
         None => {
@@ -779,8 +783,8 @@ pub(crate) fn release_segment(seg: &'static Segment) {
     debug_assert!(seg.is_empty());
     seg.decommit_all();
     // At process exit (see `new_segment`) the segment is simply left.
-    if !os::process_exiting() {
-        lock(&CACHE).push(seg);
+    if let Some(mut cache) = CACHE.lock_or_skip() {
+        cache.push(seg);
     }
 }
 
@@ -829,26 +833,28 @@ pub(crate) fn ticks() -> u32 {
     epoch.elapsed().as_millis() as u32
 }
 
-/// Publishes a segment whose owner thread exits.
+/// Publishes a segment whose owner thread exits. (When the exit hook gives
+/// up waiting for the lock, see `Lock::lock_or_skip`, the segment is left
+/// as it is: its live blocks stay valid, and frees of them go to the
+/// pages' remote lists, which nobody collects.)
 pub(crate) fn abandon(seg: &'static Segment) {
-    lock(&ABANDONED).push(seg);
+    if let Some(mut abandoned) = ABANDONED.lock_or_skip() {
+        abandoned.push(seg);
+    }
 }
 
 /// Takes an abandoned segment over, if any.
 pub(crate) fn reclaim() -> Option<&'static Segment> {
     // At process exit (see `new_segment`) a new segment does.
-    if os::process_exiting() {
-        return None;
-    }
-    lock(&ABANDONED).pop()
+    ABANDONED.lock_or_skip()?.pop()
 }
 
 /// Memory for a new heap (heaps are never freed; `heap.rs` pools them).
 pub(crate) fn new_heap() -> Option<&'static Heap> {
-    static CHUNK: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    static CHUNK: Lock<(usize, usize)> = Lock::new((0, 0));
     let size = std::mem::size_of::<Heap>();
     let align = std::mem::align_of::<Heap>();
-    let mut c = lock(&CHUNK);
+    let mut c = CHUNK.lock();
     let mut at = c.0.next_multiple_of(align);
     if at + size > c.1 {
         let len = size.next_multiple_of(os::GRANULARITY);

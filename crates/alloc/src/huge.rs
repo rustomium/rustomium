@@ -16,8 +16,8 @@
 #![allow(unsafe_code)]
 
 use std::ptr::NonNull;
-use std::sync::Mutex;
 
+use crate::lock::{Guard, Lock};
 use crate::meta::{KIND_FREED, KIND_HUGE, SEG_SIZE};
 use crate::{checks, fatal, os};
 
@@ -50,7 +50,7 @@ struct Cache {
     total: usize,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache {
+static CACHE: Lock<Cache> = Lock::new(Cache {
     entries: [(0, 0); CACHE_ENTRIES],
     count: 0,
     total: 0,
@@ -76,18 +76,18 @@ pub(crate) fn trim_cache() {
     }
 }
 
-fn lock() -> std::sync::MutexGuard<'static, Cache> {
-    CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock() -> Guard<'static, Cache> {
+    CACHE.lock()
 }
 
 /// A mapping of at least `len` bytes aligned to [`SEG_SIZE`]: from the
 /// cache (`(base, len, false)`) or the OS (`(base, len, true)`, zeroed).
 fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
     // (Not at process exit: an ended thread may hold the cache's lock.)
-    if align <= SEG_SIZE && len <= CACHE_MAX_ENTRY && !os::process_exiting() {
-        let mut c = lock();
+    if align <= SEG_SIZE
+        && len <= CACHE_MAX_ENTRY
+        && let Some(mut c) = CACHE.lock_or_skip()
+    {
         // Best fit, but not more than twice the request.
         let mut best: Option<usize> = None;
         for i in 0..c.count {
@@ -114,8 +114,10 @@ fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
 ///
 /// `(base, len)` must be a live huge mapping that nothing uses any more.
 unsafe fn put(base: usize, len: usize) {
-    if len <= CACHE_MAX_ENTRY && base.is_multiple_of(SEG_SIZE) && !os::process_exiting() {
-        let mut c = lock();
+    if len <= CACHE_MAX_ENTRY
+        && base.is_multiple_of(SEG_SIZE)
+        && let Some(mut c) = CACHE.lock_or_skip()
+    {
         // Make room: drop the oldest entries while over budget.
         while c.count > 0 && (c.count == CACHE_ENTRIES || c.total + len > CACHE_MAX_TOTAL) {
             let (b, l) = c.entries[0];

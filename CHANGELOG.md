@@ -75,6 +75,13 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **rustOmium crashed at start on macOS**: its memory allocator used a
+  lock that itself allocates on macOS, and assumed 4 KiB memory pages
+  (Apple Silicon has 16 KiB), which could wipe live memory. It now uses a
+  lock of its own and whole system pages. A process exiting while other
+  threads held the allocator's locks could also hang on Linux and macOS;
+  it now waits at most 100 ms.
+
 - **WebAssembly compilation threads on Linux ran at normal priority**
   inside the sandbox (lowering their priority was refused), competing
   with the page; they now yield to it again.

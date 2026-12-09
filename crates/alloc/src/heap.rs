@@ -27,11 +27,11 @@
 
 use std::cell::Cell;
 use std::ptr::NonNull;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
 
 use crate::class::{self, CLASSES};
+use crate::lock::{ExitHook, Lock};
 use crate::meta::{self, KIND_LARGE, KIND_MEDIUM, KIND_SMALL, Page, Segment};
 
 /// A doubly linked list of pages (through `Page::next` / `prev`).
@@ -492,18 +492,23 @@ struct ThreadExit;
 
 impl Drop for ThreadExit {
     fn drop(&mut self) {
-        // At process exit the other threads are gone, maybe in the middle
-        // of `abandon` or holding `POOL`: waiting for those locks would
-        // hang the exit forever. The heap stays as it is (and in use by
-        // this thread's last allocations); the memory goes with the process.
+        // This also runs (glibc, macOS) for the thread that calls `exit`,
+        // and on Windows after `ExitProcess` ended every other thread. The
+        // other threads may hold allocator locks for good: the locks this
+        // hook takes give up after a while (`lock_or_skip`; at once on
+        // Windows at process exit), and what could not be handed over
+        // stays with the process.
         if crate::os::process_exiting() {
             return;
         }
         if let State::Active(heap) = STATE.replace(State::Dead) {
+            let _hook = ExitHook::begin();
             heap.abandon();
-            let mut pool = lock(&POOL);
-            heap.pool_next.set(*pool);
-            *pool = Some(heap);
+            if let Some(mut pool) = POOL.lock_or_skip() {
+                heap.pool_next.set(*pool);
+                *pool = Some(heap);
+            }
+            // Otherwise the heap is not reused (heaps are never freed).
         }
     }
 }
@@ -512,7 +517,7 @@ impl Drop for ThreadExit {
 /// while holding it, for tests).
 #[cfg(test)]
 pub(crate) fn hold_pool_lock_forever() -> ! {
-    let _pool = lock(&POOL);
+    let _pool = POOL.lock();
     loop {
         std::thread::park();
     }
@@ -520,18 +525,14 @@ pub(crate) fn hold_pool_lock_forever() -> ! {
 
 /// Every heap ever created (linked through `all_next`; heaps are never
 /// freed).
-static ALL: Mutex<Option<&'static Heap>> = Mutex::new(None);
+static ALL: Lock<Option<&'static Heap>> = Lock::new(None);
 
 /// Heaps of exited threads, for reuse.
-static POOL: Mutex<Option<&'static Heap>> = Mutex::new(None);
+static POOL: Lock<Option<&'static Heap>> = Lock::new(None);
 
 /// The heap of threads without one, used under [`GLOBAL_LOCK`].
 static GLOBAL: Heap = Heap::new();
-static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+static GLOBAL_LOCK: Lock<()> = Lock::new(());
 
 /// The current thread's heap, set up on first use; `None` when the thread
 /// has none (use [`alloc_global`]).
@@ -564,7 +565,7 @@ fn init() -> Option<&'static Heap> {
         return None;
     }
     let pooled = {
-        let mut pool = lock(&POOL);
+        let mut pool = POOL.lock();
         let heap = *pool;
         if let Some(h) = heap {
             *pool = h.pool_next.get();
@@ -574,7 +575,7 @@ fn init() -> Option<&'static Heap> {
     };
     let heap = pooled.or_else(|| {
         let heap = meta::new_heap()?;
-        let mut all = lock(&ALL);
+        let mut all = ALL.lock();
         heap.all_next.set(*all);
         *all = Some(heap);
         Some(heap)
@@ -588,7 +589,7 @@ fn init() -> Option<&'static Heap> {
 pub(crate) fn trim() {
     // Other threads' heaps are theirs alone: ask them to purge at their next
     // allocation or free.
-    let mut cur = *lock(&ALL);
+    let mut cur = *ALL.lock();
     while let Some(heap) = cur {
         heap.purge_wanted.store(true, Relaxed);
         cur = heap.all_next.get();
@@ -597,13 +598,13 @@ pub(crate) fn trim() {
         heap.purge_wanted.store(false, Relaxed);
         heap.purge(meta::ticks());
     }
-    let _guard = lock(&GLOBAL_LOCK);
+    let _guard = GLOBAL_LOCK.lock();
     GLOBAL.purge(meta::ticks());
 }
 
 /// Allocates from the global heap (threads without a heap).
 #[cold]
 pub(crate) fn alloc_global(class: usize) -> Option<NonNull<u8>> {
-    let _guard = lock(&GLOBAL_LOCK);
+    let _guard = GLOBAL_LOCK.lock();
     GLOBAL.alloc(class)
 }

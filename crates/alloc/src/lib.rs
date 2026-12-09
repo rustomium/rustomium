@@ -19,9 +19,9 @@
 //!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
 //!   512 KiB). A page holds blocks of one class with a local free list; the
 //!   segment header holds the page descriptors, so a block's page is found
-//!   by masking its address. Page memory is committed in 4 KiB steps as
-//!   blocks are carved, and pages that stay free for a moment are
-//!   decommitted (purged); [`trim`] purges at once.
+//!   by masking its address. Page memory is committed in OS pages (4 KiB;
+//!   16 KiB on Apple) as blocks are carved, and pages that stay free for a
+//!   moment are decommitted (purged); [`trim`] purges at once.
 //! - **Thread-local heaps** (`heap.rs`): each thread allocates from its own
 //!   pages without locks or atomics. Frees by the owner thread go to the
 //!   page's local list; frees by other threads go to the page's lock-free
@@ -42,7 +42,7 @@
 //! This crate is one of the few allowed to use `unsafe`; every block needs
 //! a `// SAFETY:` comment. It is confined to `os.rs` (system calls),
 //! `meta.rs` (the segment layout and free-list links), `huge.rs` (huge
-//! block headers), `checks.rs` (debug fills) and the [`GlobalAlloc`]
+//! block headers), `checks.rs` (debug fills), `lock.rs` (the lock) and the [`GlobalAlloc`]
 //! implementation here; `class.rs` and `heap.rs` forbid it.
 
 #![deny(unsafe_code)]
@@ -51,6 +51,7 @@ mod checks;
 mod class;
 mod heap;
 mod huge;
+mod lock;
 mod meta;
 mod os;
 
