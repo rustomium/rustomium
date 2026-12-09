@@ -34138,7 +34138,6 @@ css/css-fonts/font-feature-values-map-order.html#Invalid parsed declarations nei
 css/css-fonts/font-feature-values-map-order.html#Parsed names are case-sensitive and escaped spellings update the same map entry
 css/css-fonts/font-feature-values-map-order.html#Repeated feature blocks merge without moving existing map entries
 css/css-fonts/font-feature-values-map-order.html#Updating a parsed map entry preserves its position while deletion and reinsertion append it
-css/css-fonts/font-feature-values-sameobject.tentative.html#CSSFontFeatureValuesMap attributes in CSSFontFeatureValuesRule should be [SameObject]
 css/css-fonts/font-feature-values-serialization-order.html#A repeated name takes its last value without moving its first position
 css/css-fonts/font-feature-values-serialization-order.html#An empty rule serializes with one space between its braces
 css/css-fonts/font-feature-values-serialization-order.html#Block types serialize in a fixed order rather than source order
@@ -36104,270 +36103,14 @@ css/css-fonts/test_font_family_parsing.html#font: xx-large simple, initial
 css/css-fonts/test_font_family_parsing.html#font: xx-large simple, unset
 css/css-fonts/test_font_family_parsing.html#font: xx-large unset
 css/css-fonts/test_font_family_parsing.html#font: xx-large unset, simple
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-value {;}
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values "bongo" { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values 'bongo' { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values 'serif', 'sans-serif' { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values --bongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values \62 ongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo {  @styleset   {  blah:  3 ;  super-blah:  4  5 ;   more-blah:  5 6  7;  } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo {  @styleset   { blah: 3; super-blah: 4 5;   more-blah: 5 6 7;  } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo {  }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { ,; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { ,;, }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { ; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { ;, }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @annotation { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @annotation { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @annotation { ok-1: 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @blah , @styleset { abc: 1 2 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @blah @styleset { abc: 1 2 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @bongo { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @bongo { blah: 1 2 3; burp: 1;;; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @bongo { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @character-variant { blah: 0; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @character-variant { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @character-variant { blah: 1 2; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @character-variant { blah: 111 13; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @character-variant { blah: 111; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @ornaments { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @ornaments { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset abc; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { "blah": 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { 123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { :123blah 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { :123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { ;;abc } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { ?123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { Håkon: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { TECHNICIÄNS\ ÖF\ SPÅCE\ SHIP\ EÅRTH\ THIS\ IS\ YÖÜR\ CÄPTÅIN\ SPEÄKING\ YÖÜR\ ØÅPTÅIN\ IS\ DEA̋D: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { \1f449\1f4a9\1f448: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { \62 lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { \:blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { \;blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { \tra-la: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { a,b } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { a:,;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { a:1,;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { a:;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { a;b } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc,: } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3 }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3, def: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3;
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: 1 2 3a } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc: } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc:, 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc:, } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc:,; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc:; 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { abc;; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { b\lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: (1) } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 0; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1 -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1 1 1 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1 2 3 4; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1! } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1,, } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1.5 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 120 124; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 15px } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1; blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1; de-blah: 1; blah: 2; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: <1> } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah: red } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah:(1) } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { blah:, 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { complex blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { complex\  blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { complex\ blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { complex\20 blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { ok-1: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { Åквариум: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { 毎日カレーを食べたい！: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset { 魅力: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset,; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @styleset; }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @stylistic { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @stylistic { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @stylistic { blah: 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @stylistic { blah: sibling-index(); } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @swash { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { @swash { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { annotation { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { character-variant { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { ornaments { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { styleset { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { stylistic { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo { swash { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo, "super bongo", 'bongo the supreme' { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo, "super" bongo, bongo the supreme { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo, sans-serif { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo, super bongo, bongo the supreme { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo,* { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo,, super bongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values bongo;
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values serif, sans-serif { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values 毎日カレーを食べたい！ { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values 毎日カレーを食べたい！, 納豆嫌い { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-feature-values;
-css/css-fonts/test_font_feature_values_parsing.html#basic parse tests - @font-features-values {;}
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @annotation { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @bongo { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @bongo { blah: 1 2 3; burp: 1;;; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @bongo { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @character-variant { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @ornaments { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { "blah": 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { 123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { :123blah 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { :123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { ?123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: (1) } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: 1 -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: 1! } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: 1,, } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: 1.5 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: 15px } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: <1> } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah: red } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah:(1) } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { blah:, 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { complex blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @styleset { complex\  blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @stylistic { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { @swash { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { annotation { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { character-variant { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { ornaments { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { styleset { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { stylistic { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#invalid declarations don't affect valid ones - @font-feature-values bongo { swash { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { ,; }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { ,;, }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { ; }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { ;, }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @annotation { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @blah , @styleset { abc: 1 2 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @blah @styleset { abc: 1 2 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @bongo { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @bongo { blah: 1 2 3; burp: 1;;; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @bongo { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @character-variant { blah: 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @ornaments { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset abc; }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { "blah": 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { 123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { :123blah 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { :123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { ;;abc } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { ?123blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { a,b } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { a:,;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { a:1,;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { a:;b: } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { a;b } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc,: } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc: 1 2 3, def: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc: 1 2 3a } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc: } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc:, 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc:, } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc:,; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc:; 1 2 3 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { abc;; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: (1) } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: 1 -1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: 1! } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: 1,, } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: 1.5 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: 15px } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: <1> } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah: red } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah:(1) } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { blah:, 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { complex blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset { complex\  blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset,; }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @styleset; }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @stylistic { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @stylistic { blah: sibling-index(); } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { @swash { blah: 1 2 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { annotation { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { character-variant { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { ornaments { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { styleset { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { stylistic { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#no value definitions in serialization - @font-feature-values bongo { swash { blah: 1 } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { \1f449\1f4a9\1f448: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { \62 lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { \tra-la: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { b\lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { blah: 1; blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { blah: 1; de-blah: 1; blah: 2; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization check - @font-feature-values bongo { @styleset { complex\20 blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-value {;}
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values "bongo" { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values 'bongo' { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values 'serif', 'sans-serif' { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values --bongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values \62 ongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo {  @styleset   {  blah:  3 ;  super-blah:  4  5 ;   more-blah:  5 6  7;  } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo {  @styleset   { blah: 3; super-blah: 4 5;   more-blah: 5 6 7;  } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @annotation { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @annotation { ok-1: 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @character-variant { blah: 0; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @character-variant { blah: 1 2; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @character-variant { blah: 111 13; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @character-variant { blah: 111; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @ornaments { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { Håkon: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { TECHNICIÄNS\ ÖF\ SPÅCE\ SHIP\ EÅRTH\ THIS\ IS\ YÖÜR\ CÄPTÅIN\ SPEÄKING\ YÖÜR\ ØÅPTÅIN\ IS\ DEA̋D: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { \1f449\1f4a9\1f448: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { \62 lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { \:blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { \;blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { \tra-la: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { b\lah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 0; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1 1 1 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1 2 3 4; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 120 124; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1; blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1; de-blah: 1; blah: 2; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { complex\ blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { complex\20 blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { ok-1: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { Åквариум: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { 毎日カレーを食べたい！: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @styleset { 魅力: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @stylistic { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @stylistic { blah: 3; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo { @swash { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo, "super bongo", 'bongo the supreme' { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo, "super" bongo, bongo the supreme { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo, sans-serif { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo, super bongo, bongo the supreme { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo,* { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo,, super bongo { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values bongo;
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values serif, sans-serif { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values 毎日カレーを食べたい！ { @styleset { blah: 1; } }
-css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values 毎日カレーを食べたい！, 納豆嫌い { @styleset { blah: 1; } }
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-feature-values;
 css/css-fonts/test_font_feature_values_parsing.html#serialization round-trip - @font-features-values {;}
 css/css-fonts/variable-in-font-variation-settings.html#var() in font-variation-settings
@@ -36537,7 +36280,6 @@ css/css-fonts/variations/at-font-face-font-matching.html#Matching font-weight: '
 css/css-fonts/variations/at-font-face-font-matching.html#Matching font-weight: '430' should prefer '420 440' over '450 460'
 css/css-fonts/variations/at-font-face-font-matching.html#Matching font-weight: '500' should prefer '350 399' over '351 398'
 css/css-fonts/variations/font-opentype-collections.html
-css/css-fonts/variations/font-opentype-collections.html#Verify that collection font is loaded
 css/css-fonts/variations/font-parse-numeric-stretch-style-weight.html#Invalid value oblique -91deg for font property style used for styling.
 css/css-fonts/variations/font-parse-numeric-stretch-style-weight.html#Invalid value oblique 91deg for font property style used for styling.
 css/css-fonts/variations/font-parse-numeric-stretch-style-weight.html#Valid value calc(0 - 100) for font property weight used for styling.
