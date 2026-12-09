@@ -44,10 +44,6 @@ use crate::sizing;
 /// Deepest nesting searched (layout already bounds box depth).
 const MAX_DEPTH: usize = 4096;
 
-/// How far past its end the content of a scroll container that is a
-/// sticky box's containing block is open.
-const OPEN_END: f32 = 1.0e7;
-
 /// The sticky offset of a `position: sticky` box fragment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickyState {
@@ -224,8 +220,35 @@ struct Ancestor {
     user_scroller: Option<NodeId>,
     /// The scroll offset (of scroll containers).
     scroll_offset: Point,
+    /// For scroll containers: the far corner of their content's extent,
+    /// unscrolled and without the sticky offsets of their children
+    /// (absolute; see [`content_extent`]).
+    extent_end: Option<Point>,
     /// The box has a transform.
     transformed: bool,
+}
+
+/// The far corner of the content of scroll container `b` (whose border
+/// box is at `origin`, absolute), as if it were not scrolled: the extent
+/// of its descendants with the sticky offsets of its children taken out
+/// (a sticky box does not extend the overflow it is kept within).
+fn content_extent(b: &BoxFragment, origin: Point) -> Point {
+    let o = b.scroll_offset;
+    let mut extent = (0.0f32, 0.0f32);
+    for c in &b.children {
+        let shift = match c {
+            Fragment::Box(cb) => cb.sticky.as_ref().map_or(Point::ZERO, |s| s.offset),
+            _ => Point::ZERO,
+        };
+        crate::scroll_extent(
+            c,
+            Point::new(o.x - shift.x, o.y - shift.y),
+            &crate::transform::IDENTITY,
+            &mut extent,
+            0,
+        );
+    }
+    Point::new(origin.x + extent.0, origin.y + extent.1)
 }
 
 fn is_table_part(style: &ComputedValues) -> bool {
@@ -297,6 +320,8 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
                     .then_some(b.node)
                     .flatten(),
                 scroll_offset: b.scroll_offset,
+                extent_end: (is_scroll_container(b) && !root_element)
+                    .then(|| content_extent(b, abs.origin())),
                 transformed: b.transform.is_some(),
             });
         }
@@ -363,15 +388,17 @@ fn compute(
     if container == Some(cb) {
         // The scroll container itself: its content scrolls (CSS Position
         // 3 §3.4: the box stays within the scrollable overflow, which
-        // starts at the content box unscrolled), as Chrome's overflow
-        // rect. (The end is left open: the scrollport stays within the
-        // overflow anyway.)
+        // starts at the content box unscrolled and ends where its content
+        // does, sticky offsets aside), as Chrome's overflow rect.
         let s = ancestors[cb].scroll_offset;
+        let end = ancestors[cb]
+            .extent_end
+            .unwrap_or(Point::new(cb_rect.right(), cb_rect.bottom()));
         cb_rect = Rect::new(
             cb_rect.x - s.x,
             cb_rect.y - s.y,
-            cb_rect.width.max(0.0) + OPEN_END,
-            cb_rect.height.max(0.0) + OPEN_END,
+            cb_rect.width.max(end.x - cb_rect.x).max(0.0),
+            cb_rect.height.max(end.y - cb_rect.y).max(0.0),
         );
     }
     let basis = cb_rect.width.max(0.0);
