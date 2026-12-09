@@ -21766,69 +21766,6 @@ css/css-break/transform-011.html#Rotating 180 degrees with transform origin at t
 css/css-break/widows-orphans-005.html#[data-offset-x] 3
 css/css-break/widows-orphans-005.html#[data-offset-x] 4
 css/css-cascade/all-prop-revert-layer-noop.html#body
-css/css-cascade/all-prop-revert-layer.html#aspect-ratio
-css/css-cascade/all-prop-revert-layer.html#background-attachment
-css/css-cascade/all-prop-revert-layer.html#background-clip
-css/css-cascade/all-prop-revert-layer.html#background-color
-css/css-cascade/all-prop-revert-layer.html#background-image
-css/css-cascade/all-prop-revert-layer.html#background-origin
-css/css-cascade/all-prop-revert-layer.html#background-position
-css/css-cascade/all-prop-revert-layer.html#background-repeat
-css/css-cascade/all-prop-revert-layer.html#background-size
-css/css-cascade/all-prop-revert-layer.html#bottom
-css/css-cascade/all-prop-revert-layer.html#box-shadow
-css/css-cascade/all-prop-revert-layer.html#box-sizing
-css/css-cascade/all-prop-revert-layer.html#clear
-css/css-cascade/all-prop-revert-layer.html#color
-css/css-cascade/all-prop-revert-layer.html#cursor
-css/css-cascade/all-prop-revert-layer.html#direction
-css/css-cascade/all-prop-revert-layer.html#display
-css/css-cascade/all-prop-revert-layer.html#float
-css/css-cascade/all-prop-revert-layer.html#font-family
-css/css-cascade/all-prop-revert-layer.html#font-size
-css/css-cascade/all-prop-revert-layer.html#font-style
-css/css-cascade/all-prop-revert-layer.html#font-weight
-css/css-cascade/all-prop-revert-layer.html#grid-auto-columns
-css/css-cascade/all-prop-revert-layer.html#grid-auto-rows
-css/css-cascade/all-prop-revert-layer.html#grid-column-end
-css/css-cascade/all-prop-revert-layer.html#grid-column-start
-css/css-cascade/all-prop-revert-layer.html#grid-row-end
-css/css-cascade/all-prop-revert-layer.html#grid-row-start
-css/css-cascade/all-prop-revert-layer.html#grid-template-areas
-css/css-cascade/all-prop-revert-layer.html#grid-template-columns
-css/css-cascade/all-prop-revert-layer.html#grid-template-rows
-css/css-cascade/all-prop-revert-layer.html#height
-css/css-cascade/all-prop-revert-layer.html#left
-css/css-cascade/all-prop-revert-layer.html#letter-spacing
-css/css-cascade/all-prop-revert-layer.html#line-height
-css/css-cascade/all-prop-revert-layer.html#list-style-position
-css/css-cascade/all-prop-revert-layer.html#margin-bottom
-css/css-cascade/all-prop-revert-layer.html#margin-left
-css/css-cascade/all-prop-revert-layer.html#margin-right
-css/css-cascade/all-prop-revert-layer.html#margin-top
-css/css-cascade/all-prop-revert-layer.html#mask-image
-css/css-cascade/all-prop-revert-layer.html#max-height
-css/css-cascade/all-prop-revert-layer.html#max-width
-css/css-cascade/all-prop-revert-layer.html#min-height
-css/css-cascade/all-prop-revert-layer.html#min-width
-css/css-cascade/all-prop-revert-layer.html#opacity
-css/css-cascade/all-prop-revert-layer.html#overflow-x
-css/css-cascade/all-prop-revert-layer.html#overflow-y
-css/css-cascade/all-prop-revert-layer.html#padding-bottom
-css/css-cascade/all-prop-revert-layer.html#padding-left
-css/css-cascade/all-prop-revert-layer.html#padding-right
-css/css-cascade/all-prop-revert-layer.html#padding-top
-css/css-cascade/all-prop-revert-layer.html#position
-css/css-cascade/all-prop-revert-layer.html#right
-css/css-cascade/all-prop-revert-layer.html#text-align
-css/css-cascade/all-prop-revert-layer.html#text-indent
-css/css-cascade/all-prop-revert-layer.html#text-transform
-css/css-cascade/all-prop-revert-layer.html#top
-css/css-cascade/all-prop-revert-layer.html#transform
-css/css-cascade/all-prop-revert-layer.html#visibility
-css/css-cascade/all-prop-revert-layer.html#width
-css/css-cascade/all-prop-revert-layer.html#word-spacing
-css/css-cascade/all-prop-revert-layer.html#z-index
 css/css-cascade/all-prop-revert-noop.html#body
 css/css-cascade/at-scope-parsing.html#@scope ( is not valid
 css/css-cascade/at-scope-parsing.html#@scope ( to (.b) is not valid
@@ -21956,7 +21893,6 @@ css/css-cascade/layer-counter-style-override.html#@counter-style override update
 css/css-cascade/layer-counter-style-override.html#@counter-style unlayered overrides layered
 css/css-cascade/layer-cssom-insert-after-style.html#Inserting a layer block in a shadow tree reorders existing layers
 css/css-cascade/layer-cssom-insert-after-style.html#Inserting a nested layer block reorders existing sublayers
-css/css-cascade/layer-cssom-order-reverse-at-property.html#Delete layer invalidates @property
 css/css-cascade/layer-cssom-order-reverse-at-property.html#Insert layer invalidates @property
 css/css-cascade/layer-cssom-order-reverse.html#Delete layer invalidates @font-face
 css/css-cascade/layer-cssom-order-reverse.html#Insert layer invalidates @font-face
@@ -21988,20 +21924,13 @@ css/css-cascade/layer-import.html#E1 Named imports establish layer even with net
 css/css-cascade/layer-keyframes-override.html#@keyframes override between layers
 css/css-cascade/layer-keyframes-override.html#@keyframes override update with appended sheet 1
 css/css-cascade/layer-keyframes-override.html#@keyframes unlayered overrides layered
-css/css-cascade/layer-media-query.html#A1 Basic
-css/css-cascade/layer-media-query.html#A2 Basic
 css/css-cascade/layer-media-query.html#B1 Basic import
 css/css-cascade/layer-media-query.html#B2 Basic import
-css/css-cascade/layer-media-query.html#C1 Reordering
-css/css-cascade/layer-media-query.html#C2 Reordering
-css/css-cascade/layer-media-query.html#C3 Reordering
-css/css-cascade/layer-media-query.html#C4 Reordering
 css/css-cascade/layer-order-invalidation-shadow-dom.html#::part() styles update after a layer order change
 css/css-cascade/layer-order-invalidation-shadow-dom.html#::slotted() styles update after a layer order change
 css/css-cascade/layer-order-invalidation-shadow-dom.html#:host styles update after a layer order change
 css/css-cascade/layer-property-override.html#@property override between layers
 css/css-cascade/layer-property-override.html#@property override update with appended sheet 1
-css/css-cascade/layer-property-override.html#@property override update with appended sheet 2
 css/css-cascade/layer-property-override.html#@property unlayered overrides layered
 css/css-cascade/layer-rule-invalid-name.html#@layer with lone dash (-) name is dropped
 css/css-cascade/layer-rule-invalid-name.html#@layer with numeric name (123) is dropped
@@ -22039,34 +21968,9 @@ css/css-cascade/parsing/layer-import-parsing.html#@import url(nonexist.css) laye
 css/css-cascade/parsing/layer-import-parsing.html#@import url(nonexist.css) layer; should be a valid layered import rule
 css/css-cascade/parsing/layer.html#@layer A . A; should be an invalid rule
 css/css-cascade/parsing/layer.html#@layer A . B { } should be an invalid rule
-css/css-cascade/parsing/layer.html#@layer A { } should be a valid rule
 css/css-cascade/parsing/layer.html#@layer A, B, C { } should be an invalid rule
-css/css-cascade/parsing/layer.html#@layer A, B, C; should be a valid rule
-css/css-cascade/parsing/layer.html#@layer A, B.C.D, C; should be a valid rule
-css/css-cascade/parsing/layer.html#@layer A.A; should be a valid rule
-css/css-cascade/parsing/layer.html#@layer A.B { } should be a valid rule
-css/css-cascade/parsing/layer.html#@layer A; should be a valid rule
-css/css-cascade/parsing/layer.html#@layer { } should be a valid rule
 css/css-cascade/parsing/layer.html#@layer; should be an invalid rule
 css/css-cascade/parsing/supports-import-parsing.html#@import "nonexist.css" supports(display:block); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") layer(A) supports((display: flex) or (foo: bar)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") layer(A.B) supports((display: flex) and (foo: bar)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports((display: flex) and (display: block)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports((display: flex) or (display: block)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports((display: flex) or (foo: bar)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports((display:flex)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(at-rule(@doesnotexist)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(at-rule(@import)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(display: block !important); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(display:block); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(font-format(opentype)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(font-tech(color-colrv1)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(not (display: flex)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(selector(a)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(selector(p + a)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(selector(p > a)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports(selector(p a)); should be a valid supports() import rule
-css/css-cascade/parsing/supports-import-parsing.html#@import url("nonexist.css") supports; should still be a valid import rule with an invalid supports() declaration
 css/css-cascade/parsing/supports-import-parsing.html#@import url(nonexist.css) supports(display:block); should be a valid supports() import rule
 css/css-cascade/presentational-hints-rollback.html##tests > * 1
 css/css-cascade/presentational-hints-rollback.html##tests > * 10
@@ -29438,13 +29342,6 @@ css/css-conditional/container-queries/at-container-parsing.html#Query condition 
 css/css-conditional/container-queries/at-container-parsing.html#Query condition should be invalid: screen
 css/css-conditional/container-queries/at-container-parsing.html#Query condition should be invalid: screen and (width: 100px)
 css/css-conditional/container-queries/at-container-parsing.html#Query condition should be invalid: screen or (width: 100px)
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (calc(10px + 10em) < width < max(30px, 30em))
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (calc(10px + 10em) < width)
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (width < calc(10px + 10em))
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (width < max(10px, 10em))
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (width: calc(10em))
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (width: calc(10px + 10em))
-css/css-conditional/container-queries/at-container-parsing.html#Query condition should be valid: (width: calc(10px))
 css/css-conditional/container-queries/at-container-serialization.html#@container conditionText serialization:   --NAMe   
 css/css-conditional/container-queries/at-container-serialization.html#@container conditionText serialization: (   MAX-WIDTH:100px  )
 css/css-conditional/container-queries/at-container-serialization.html#@container conditionText serialization: (  100px >= width >= 10px  )
@@ -29511,7 +29408,6 @@ css/css-conditional/container-queries/container-inheritance.html#Property contai
 css/css-conditional/container-queries/container-inheritance.html#Property container-type has initial value normal
 css/css-conditional/container-queries/container-inner-at-rules.html#@font-face is defined regardless of evaluation
 css/css-conditional/container-queries/container-inner-at-rules.html#@keyframes is defined regardless of evaluation
-css/css-conditional/container-queries/container-inner-at-rules.html#@property is defined regardless of evaluation
 css/css-conditional/container-queries/container-longhand-animation-type.html#Reference variable is applied
 css/css-conditional/container-queries/container-longhand-animation-type.html#container-name is not animatable
 css/css-conditional/container-queries/container-longhand-animation-type.html#container-type is not animatable
@@ -29571,12 +29467,6 @@ css/css-conditional/container-queries/container-units-animation.html#Web Animati
 css/css-conditional/container-queries/container-units-animation.html#Web Animation using cqmin unit responds to changing container size
 css/css-conditional/container-queries/container-units-animation.html#Web Animation using cqw unit
 css/css-conditional/container-queries/container-units-animation.html#Web Animation using cqw unit responds to changing container size
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqb is not computationally independent
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqh is not computationally independent
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqi is not computationally independent
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqmax is not computationally independent
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqmin is not computationally independent
-css/css-conditional/container-queries/container-units-computational-independence.html#Container relative unit cqw is not computationally independent
 css/css-conditional/container-queries/container-units-in-at-container-dynamic.html#Query with container-relative units are responsive to changes
 css/css-conditional/container-queries/container-units-in-at-container-fallback.html#Use small viewport size as fallback
 css/css-conditional/container-queries/container-units-in-at-container.html#cqb unit resolves against appropriate container
@@ -29598,7 +29488,6 @@ css/css-conditional/container-queries/container-units-in-at-container.html#cqw u
 css/css-conditional/container-queries/container-units-in-at-container.html#cqw unit resolves against appropriate container (vertical writing-mode on container)
 css/css-conditional/container-queries/container-units-in-at-container.html#cqw unit resolves against appropriate container (vertical writing-mode on subject)
 css/css-conditional/container-queries/container-units-ineligible-container.html#container-type: inline-size; writing-mode: vertical-lr
-css/css-conditional/container-queries/container-units-ineligible-container.html#display: none
 css/css-conditional/container-queries/container-units-ineligible-container.html#display: table
 css/css-conditional/container-queries/container-units-ineligible-container.html#display: table-cell
 css/css-conditional/container-queries/container-units-media-queries.html#@media(height:100cqb) applies
@@ -29608,14 +29497,12 @@ css/css-conditional/container-queries/container-units-media-queries.html#@media(
 css/css-conditional/container-queries/container-units-media-queries.html#@media(width:100cqmax) applies
 css/css-conditional/container-queries/container-units-media-queries.html#@media(width:100cqw) applies
 css/css-conditional/container-queries/container-units-selection.html#Units respond to the writing-mode of the element
-css/css-conditional/container-queries/container-units-small-viewport-fallback.html#Use small viewport size as fallback
 css/css-conditional/container-queries/container-units-svglength.html#CSS Container Queries Test: container-relative units in SVGLength
 css/css-conditional/container-queries/container-units-svglength.html#Can modify value with container-relative units
 css/css-conditional/container-queries/container-units-svglength.html#calc() with container-relative units can be resolved
 css/css-conditional/container-queries/container-units-svglength.html#cqi,cqb can be resolved
 css/css-conditional/container-queries/container-units-svglength.html#cqmin,cqmax can be resolved
 css/css-conditional/container-queries/container-units-svglength.html#cqw,cqh can be resolved
-css/css-conditional/container-queries/container-units-svglength.html#unitType with container-relative units
 css/css-conditional/container-queries/container-units-typed-om.html#CSS.cqb function
 css/css-conditional/container-queries/container-units-typed-om.html#CSS.cqh function
 css/css-conditional/container-queries/container-units-typed-om.html#CSS.cqi function
@@ -29650,12 +29537,7 @@ css/css-conditional/container-queries/display-contents-style-query-descendant-re
 css/css-conditional/container-queries/display-none.html#getComputedStyle on ::before when ancestor element is display:none
 css/css-conditional/container-queries/display-none.html#getComputedStyle on ::before when container is display:none
 css/css-conditional/container-queries/display-none.html#getComputedStyle when ::before is display:none
-css/css-conditional/container-queries/display-none.html#getComputedStyle when ancestor becomes display:none
-css/css-conditional/container-queries/display-none.html#getComputedStyle when ancestor is display:none
-css/css-conditional/container-queries/display-none.html#getComputedStyle when in display:none with layout dirty outer element
 css/css-conditional/container-queries/display-none.html#getComputedStyle when originating element is display:none
-css/css-conditional/container-queries/display-none.html#getComputedStyle when parent becomes display:none
-css/css-conditional/container-queries/display-none.html#getComputedStyle when parent is display:none
 css/css-conditional/container-queries/font-relative-calc-dynamic.html#font-relative calc() is responsive to container font-size changes
 css/css-conditional/container-queries/font-relative-units-dynamic.html#cap units respond to changes
 css/css-conditional/container-queries/font-relative-units-dynamic.html#ch units respond to changes
@@ -29684,8 +29566,6 @@ css/css-conditional/container-queries/font-relative-units.html#rlh relative inli
 css/css-conditional/container-queries/fragmented-container-001.html#Children of fragmented inline-size container should match inline-size of first fragment
 css/css-conditional/container-queries/get-animations.html#Calling getAnimations updates layout of parent frame if needed
 css/css-conditional/container-queries/idlharness.html#idl_test setup
-css/css-conditional/container-queries/iframe-in-container-invalidation.html#@container-dependent elements respond to size changes of an @container-dependent iframe
-css/css-conditional/container-queries/iframe-invalidation.html#@container-dependent elements respond to iframe size changes
 css/css-conditional/container-queries/ineligible-containment.html#Changing containment eligibility invalidates style
 css/css-conditional/container-queries/ineligible-containment.html#Container ineligible for containment
 css/css-conditional/container-queries/inline-size-containment-vertical-rl.html#inline-size containment only
@@ -30055,8 +29935,6 @@ css/css-conditional/container-queries/scroll-state/scroll-state-stuck-writing-di
 css/css-conditional/container-queries/scroll-state/scroll-state-stuck-writing-direction.html#bottom edge matching inline-start for vertical-lr/rtl
 css/css-conditional/container-queries/scroll-state/scroll-state-stuck-writing-direction.html#bottom edge matching inline-start for vertical-rl/rtl
 css/css-conditional/container-queries/scroll-state/scroll-state-target-query-change.html#scroll-state(snapped) queried for #snapped after adding class to #target
-css/css-conditional/container-queries/size-container-no-principal-box.html#(min-width: 0) does not match a container without a principal box (display:none)
-css/css-conditional/container-queries/size-container-no-principal-box.html#not (max-width: 0) does not match a container without a principal box (display:none)
 css/css-conditional/container-queries/size-container-writing-mode-change.html#Vertical writing-mode changes logical query evaluation
 css/css-conditional/container-queries/size-feature-evaluation.html#(inline-size < 200px) (.vertical)
 css/css-conditional/container-queries/size-feature-evaluation.html#(inline-size >= 200px) (.vertical)
@@ -30111,8 +29989,6 @@ css/css-conditional/container-queries/style-range-dynamic.html#After increasing 
 css/css-conditional/container-queries/style-range-dynamic.html#After increasing root line-height
 css/css-conditional/container-queries/style-range-var-in-function-change.html
 css/css-conditional/container-queries/svg-foreignobject-child-container.html##inner querying #container inside foreignObject
-css/css-conditional/container-queries/top-layer-dialog-container.html##dialog initially sized by #containing-block
-css/css-conditional/container-queries/top-layer-nested-dialog.html#Dialogs initially not matching for container queries
 css/css-conditional/container-queries/var-evaluation.html#inline-size with var-substitution
 css/css-conditional/container-queries/viewport-units-dynamic.html#CSS Container Queries Test: @container-dependent elements respond to viewport unit changes
 css/css-conditional/container-rule-malformed-prelude.html#@container with invalid prelude is dropped without throwing
@@ -34130,8 +34006,6 @@ css/css-fonts/font-family-comma.html#Comma in between
 css/css-fonts/font-family-src-quoted.html#font-family-src-quoted
 css/css-fonts/font-feature-settings-serialization-001.html#font-feature-settings should be serialized with double quotes, and the default value of 1 should be omitted
 css/css-fonts/font-feature-settings-serialization-001.html#font-feature-settings should serialize 0 instead of off, given it's shorter
-css/css-fonts/font-feature-values-map-live.html#The second stylesheet should not be affected by modifications in the first
-css/css-fonts/font-feature-values-map-live.html#Two retreived maps for CSSFontFeatureValuesRule.annotation should reflect the same values
 css/css-fonts/font-feature-values-map-order.html#All map iteration APIs preserve first name positions with the final parsed values
 css/css-fonts/font-feature-values-map-order.html#Character-variant blocks populate the characterVariant map in first name order
 css/css-fonts/font-feature-values-map-order.html#Invalid parsed declarations neither reserve positions nor overwrite map entries
@@ -34291,7 +34165,6 @@ css/css-fonts/font-variation-settings-serialization-002.html#Check if font varia
 css/css-fonts/font-weight-sign-function.html#Property font-weight value 'calc(sign(1rem - 1px) * -10000)'
 css/css-fonts/font-weight-sign-function.html#Property font-weight value 'calc(sign(1rem - 1px) * 10)'
 css/css-fonts/font-weight-sign-function.html#Property font-weight value 'calc(sign(1rem - 1px) * 10000)'
-css/css-fonts/font_feature_values_map_iteration.html#Iteration of the CSSFontFeatureValuesMap does not crash.
 css/css-fonts/format-specifiers-variations.html#Do not load Ahem with format entype
 css/css-fonts/format-specifiers-variations.html#Do not load Ahem with format entype-variations
 css/css-fonts/format-specifiers-variations.html#Do not load Ahem with format ff
@@ -92207,13 +92080,6 @@ css/cssom/CSSContainerRule.tentative.html#@container (min-width: 100px) {}
 css/cssom/CSSContainerRule.tentative.html#@container name (min-width: 100px) {}
 css/cssom/CSSCounterStyleRule.html#CSSCounterStyleRule.cssText doesn't serialize with newlines
 css/cssom/CSSFontFaceRule.html#CSSFontFaceRule.cssText doesn't serialize with newlines
-css/cssom/CSSFontFeatureValuesRule.html#CSSFontFeatureValuesMap entries are settable to sequences of numbers.
-css/cssom/CSSFontFeatureValuesRule.html#CSSFontFeatureValuesMap entries are settable to single values.
-css/cssom/CSSFontFeatureValuesRule.html#CSSFontFeatureValuesRule is correctly parsed and accessible via CSSOM.
-css/cssom/CSSFontFeatureValuesRule.html#Clearing all entries is possible.
-css/cssom/CSSFontFeatureValuesRule.html#Deleting single entries is possible.
-css/cssom/CSSFontFeatureValuesRule.html#Multiple rules for the same family are kept separate in CSSOM.
-css/cssom/CSSFontFeatureValuesRule.html#New rules can be added.
 css/cssom/CSSGroupingRule-insertRule-computed.html#Styles should be recomputed correctly after insertRule and deleteRule on a CSSGroupingRule.
 css/cssom/CSSGroupingRule-insertRule.html#CSS parsing error
 css/cssom/CSSGroupingRule-insertRule.html#constraint violation
@@ -92361,7 +92227,6 @@ css/cssom/CSSStyleRule-set-selectorText.html#CSSStyleRule: selectorText value: |
 css/cssom/CSSStyleRule.html#Assigning to CSSStyleRule.style assigns to cssText; CSSStyleRule.style returns the same object
 css/cssom/CSSStyleRule.html#CSSStyleRule's style has [PutForwards]
 css/cssom/CSSStyleRule.html#Existence of CSSRule attributes
-css/cssom/CSSStyleRule.html#Mutability of CSSStyleRule's style attribute
 css/cssom/CSSStyleRule.html#Type of CSSRule#type and constant values
 css/cssom/CSSStyleRule.html#Values of CSSRule attributes
 css/cssom/CSSStyleRule.html#Writability of CSSRule attributes
@@ -92569,10 +92434,7 @@ css/cssom/cssstyledeclaration-csstext-important.html#padding-left should be take
 css/cssom/cssstyledeclaration-csstext.html#Shorthands _are_ serialized if there are no other properties with different logical groups in between
 css/cssom/cssstyledeclaration-csstext.html#Shorthands aren't serialized if there are other properties with different logical groups in between
 css/cssom/cssstyledeclaration-custom-properties.html#Custom properties are included in computed style
-css/cssom/cssstyledeclaration-mutability.html#StyleSheet's CSSStyleDeclaration is mutable
 css/cssom/cssstyledeclaration-nested.html#CSSNestedDeclarationBlock cssom interactions
-css/cssom/cssstyledeclaration-registered-custom-properties.html#Only relevant custom properties are included
-css/cssom/cssstyledeclaration-registered-custom-properties.html#Registered custom properties are included in CSSComputedStyleDeclaration
 css/cssom/cssstyledeclaration-removeProperty-all.html#CSSStyleDeclaration.removeProperty("all")
 css/cssom/cssstyledeclaration-setter-declarations.html#longhand property setter should update only the decoarations being set
 css/cssom/cssstyledeclaration-setter-declarations.html#setProperty with shorthand should update only the declarations being set
@@ -93489,7 +93351,6 @@ css/cssom/insertRule-namespace-no-index.html#insertRule with namespace and omitt
 css/cssom/insertRule-namespace-no-index.html#insertRule with namespace and undefined index argument
 css/cssom/insertRule-no-index.html#insertRule with omitted index argument
 css/cssom/insertRule-no-index.html#insertRule with undefined index argument
-css/cssom/insertRule-syntax-error-01.html#A syntax error in insertRule should throw and not affect the style of the page
 css/cssom/invalid-pseudo-elements.html#CSSOM: Test that rules with invalid pseudo elements are not found
 css/cssom/link-element-stylesheet-title.html#Executing setAttribute('title', '') results in the title being set to null
 css/cssom/link-element-stylesheet-title.html#StyleSheet.title
@@ -93698,7 +93559,6 @@ css/cssom/serialize-values.html#unicode-bidi: normal
 css/cssom/serialize-values.html#widows: 101
 css/cssom/serialize-values.html#widows: inherit
 css/cssom/serialize-variable-reference-whitespace.html#Longhand set to a color through an IDL attribute is trimmed
-css/cssom/set-selector-text-attachment.html#Modifying property value invalidates style, even after selectorText mutation
 css/cssom/setproperty-custom-property-override-important.html#Within one declaration block, a later normal custom property does not override an earlier important one
 css/cssom/setproperty-null-undefined.html#Verify that setting a CSS property priority to null is treated like empty string.
 css/cssom/setproperty-null-undefined.html#Verify that setting a CSS property to undefined has no effect.
@@ -93756,9 +93616,6 @@ css/cssom/style-font-shorthand.html#should get normalized value for font shortha
 css/cssom/style-set-cssText.html#sets empty string for invalid cssText
 css/cssom/style-set-cssText.html#sets only the valid properties for partially valid cssText
 css/cssom/style-set-property.html#set Symbol for div.style[property]
-css/cssom/style-set-property.html#set empty string for cssRule.style.setProperty
-css/cssom/style-set-property.html#set new value for cssRule.style.setProperty
-css/cssom/style-set-property.html#set null for cssRule.style.setProperty
 css/cssom/style-set-property.html#set toString() returning whitespace for div.style.setProperty custom property
 css/cssom/style-set-property.html#set undefined for cssRule.style.setProperty
 css/cssom/style-set-property.html#set undefined for div.style.setProperty

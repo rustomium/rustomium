@@ -2226,25 +2226,77 @@
     // sheet change: scripts index `sheet.cssRules[i]` in loops, which
     // re-split the sheet's text on every access before.
     const groupLists = new WeakMap();
+    // Where a rule object lives ({ sheet } state or { rule } parent), and
+    // the texts of rules changed through the CSSOM (a style rule's `style`,
+    // and the grouping rules around it): the change is written back into
+    // the sheet's rule text and handed to the style system.
+    const ruleParents = new WeakMap();
+    const ruleTexts = new WeakMap();
+    const ruleIn = (s) => (t) => { const r = makeRule(t); ruleParents.set(r, { sheet: s }); return r; };
+    const ruleChanged = (rule, text) => {
+      ruleTexts.set(rule, text);
+      const p = ruleParents.get(rule);
+      if (!p) return;
+      if (p.rule) {
+        const t = p.rule.cssText;
+        const a = t.indexOf('{');
+        const kids = groupLists.get(p.rule) || [];
+        ruleChanged(p.rule, `${t.slice(0, a).trim()} { ${kids.map((k) => k.cssText).join(' ')} }`);
+        return;
+      }
+      const s = p.sheet;
+      const i = s.list ? s.list.indexOf(rule) : -1;
+      if (i < 0) return;
+      s.rules[i] = text;
+      if (!isLink(s)) commit(s);
+    };
     class CSSGroupingRule extends BaseRule {
       get type() { return 0; }
+      get cssText() { const t = ruleTexts.get(this); return t !== undefined ? t : super.cssText; }
       get cssRules() {
         let l = groupLists.get(this);
-        if (!l) { l = splitRules(inner(this.cssText)).map(makeRule); groupLists.set(this, l); }
+        if (!l) {
+          l = splitRules(inner(this.cssText)).map(makeRule);
+          for (const r of l) ruleParents.set(r, { rule: this });
+          groupLists.set(this, l);
+        }
         return l;
       }
     }
+    // A declaration block's methods that change it.
+    const STYLE_MUTATORS = new Set(['setProperty', 'removeProperty']);
+    const ruleStyles = new WeakMap();
     class CSSStyleRule extends BaseRule {
       get type() { return 1; }
+      get cssText() { const t = ruleTexts.get(this); return t !== undefined ? t : super.cssText; }
       get selectorText() {
         const t = this.cssText;
         const i = t.indexOf('{');
         return (i < 0 ? t : t.slice(0, i)).trim();
       }
+      // The rule's declarations, live: a change through them changes the
+      // rule (and the sheet's style).
       get style() {
+        let p = ruleStyles.get(this);
+        if (p) return p;
         const d = G.document.createElement('div');
         d.setAttribute('style', inner(this.cssText));
-        return d.style;
+        const decl = d.style;
+        const sync = () => {
+          const body = (d.getAttribute('style') || '').trim();
+          ruleChanged(this, `${this.selectorText} { ${body}${body ? ' ' : ''}}`);
+        };
+        p = new Proxy(decl, {
+          get: (o, k) => {
+            const v = Reflect.get(o, k, o);
+            if (typeof v !== 'function' || k === 'constructor') return v;
+            if (STYLE_MUTATORS.has(k)) return (...a) => { const r = v.apply(o, a); sync(); return r; };
+            return v.bind(o);
+          },
+          set: (o, k, v) => { const r = Reflect.set(o, k, v, o); sync(); return r; },
+        });
+        ruleStyles.set(this, p);
+        return p;
       }
     }
     class CSSMediaRule extends CSSGroupingRule {
@@ -2292,15 +2344,46 @@
           (initial === null ? '' : `initial-value: ${initial}; `) + '}';
       }
     }
-    // `@font-feature-values`, serialized from what was parsed (only valid
-    // rules get here).
+    // `@font-feature-values`: the parsed family names and one
+    // CSSFontFeatureValuesMap per feature type, serialized from them (only
+    // valid rules get here). Changes through the CSSOM are written back
+    // into the sheet.
+    const featureMapOwners = new WeakMap();
+    class CSSFontFeatureValuesMap extends Map {
+      set(key, value) {
+        const vals = (Array.isArray(value) ? value : [value]).map((x) => Number(x) >>> 0);
+        super.set(String(key), vals);
+        const owner = featureMapOwners.get(this);
+        if (owner) owner();
+        return this;
+      }
+      delete(key) {
+        const r = super.delete(String(key));
+        const owner = featureMapOwners.get(this);
+        if (r && owner) owner();
+        return r;
+      }
+      clear() {
+        super.clear();
+        const owner = featureMapOwners.get(this);
+        if (owner) owner();
+      }
+    }
     const featureValues = new WeakMap();
     const featureValuesOf = (r) => {
       let p = featureValues.get(r);
-      if (!p) {
-        p = parseFontFeatureValues(Reflect.get(BaseRule.prototype, 'cssText', r)) || { families: [], blocks: new Map() };
-        featureValues.set(r, p);
+      if (p) return p;
+      const parsed = parseFontFeatureValues(Reflect.get(BaseRule.prototype, 'cssText', r)) || { families: [], blocks: new Map() };
+      const blocks = new Map();
+      for (const type of [...parsed.blocks.keys(), ...Object.keys(FFV_LIMITS)]) {
+        if (blocks.has(type)) continue;
+        const m = new CSSFontFeatureValuesMap();
+        for (const [k, v] of parsed.blocks.get(type) || []) Map.prototype.set.call(m, k, v.map(Number));
+        featureMapOwners.set(m, () => ruleChanged(r, r.cssText));
+        blocks.set(type, m);
       }
+      p = { families: parsed.families, blocks };
+      featureValues.set(r, p);
       return p;
     };
     class CSSFontFeatureValuesRule extends BaseRule {
@@ -2309,6 +2392,19 @@
         return featureValuesOf(this).families
           .map((f) => (f.str !== undefined ? serializeString(f.str) : f.idents.map(serializeIdent).join(' '))).join(', ');
       }
+      set fontFamily(v) {
+        const parsed = parseFontFeatureValues(`@font-feature-values ${v} {}`);
+        if (!parsed) return;
+        featureValuesOf(this).families = parsed.families;
+        ruleChanged(this, this.cssText);
+      }
+      get annotation() { return featureValuesOf(this).blocks.get('annotation'); }
+      get ornaments() { return featureValuesOf(this).blocks.get('ornaments'); }
+      get stylistic() { return featureValuesOf(this).blocks.get('stylistic'); }
+      get swash() { return featureValuesOf(this).blocks.get('swash'); }
+      get characterVariant() { return featureValuesOf(this).blocks.get('character-variant'); }
+      get styleset() { return featureValuesOf(this).blocks.get('styleset'); }
+      get historicalForms() { return featureValuesOf(this).blocks.get('historical-forms'); }
       get cssText() {
         let out = `@font-feature-values ${this.fontFamily} { `;
         for (const [type, defs] of featureValuesOf(this).blocks) {
@@ -2336,7 +2432,7 @@
     for (const [n, c] of [['CSSGroupingRule', CSSGroupingRule], ['CSSStyleRule', CSSStyleRule], ['CSSMediaRule', CSSMediaRule],
       ['CSSSupportsRule', CSSSupportsRule], ['CSSImportRule', CSSImportRule], ['CSSFontFaceRule', CSSFontFaceRule],
       ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule],
-      ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule]]) {
+      ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],
@@ -2358,7 +2454,7 @@
           s.base = text;
           s.rules = splitRules(s.base);
           // (The CSSRuleList object stays the same: it is live.)
-          if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
+          if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(ruleIn(s)));
         }
       } else if (s.owner.localName === 'link') {
         // A `<link>`'s rules: the text of the sheet the embedder loaded
@@ -2370,7 +2466,7 @@
           if (text !== s.base) {
             s.base = text;
             s.rules = splitRules(text);
-            if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
+            if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(ruleIn(s)));
           }
         }
       }
@@ -2386,7 +2482,7 @@
           try { cross = new URL(s.owner.href).origin !== G.location.origin; } catch (e) { cross = true; }
           if (cross) throw new DOMException("Failed to read the 'cssRules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
         }
-        if (!s.list) s.list = s.rules.map(makeRule);
+        if (!s.list) s.list = s.rules.map(ruleIn(s));
         return s.list;
       }
       get rules() { return this.cssRules; }
@@ -2406,7 +2502,7 @@
         const parts = splitRules(String(rule), true);
         if (parts.length !== 1) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
         s.rules.splice(index, 0, parts[0]);
-        if (s.list) s.list.splice(index, 0, makeRule(parts[0]));
+        if (s.list) s.list.splice(index, 0, ruleIn(s)(parts[0]));
         if (!isLink(s)) commit(s);
         return index;
       }
