@@ -1887,22 +1887,83 @@
   // in production mode) reach the style system through N.setCssom; the
   // sheet resets when the element's text changes, as specified.
   if (typeof G.CSSStyleSheet === 'function' && typeof G.CSSRule === 'function' && G.HTMLStyleElement) {
-    const splitRules = (text) => {
+    // The top-level rules of a style sheet's text, split the way CSS Syntax
+    // tokenizes it: strings, escapes, comments, url() and the (), [] and {}
+    // blocks, so a `}` inside parentheses or a string does not end a rule.
+    // A rule left open at the end of the text gets the closers that the end
+    // of the input implies (https://drafts.csswg.org/css-syntax/#consume-simple-block),
+    // so it stays self-contained when the rules are joined again: one
+    // insertRule()d `.a{width:calc(1px}` must not swallow the rules after it,
+    // as each rule is parsed on its own. A selector without a block at the
+    // end is no rule and is dropped, unless `whole` asks for every part (to
+    // tell insertRule() text with anything after its rule). (Kept in step
+    // with the copy in prelude.js, for constructed sheets.)
+    const splitRules = (text, whole = false) => {
       const out = [];
-      let depth = 0, start = 0, quote = null;
-      for (let i = 0; i < text.length; i++) {
+      const stack = [];
+      const n = text.length;
+      let start = 0, i = 0, tail = '';
+      const pending = (end) => text.slice(start, end).trim();
+      while (i < n) {
         const c = text[i];
-        if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
         if (c === '/' && text[i + 1] === '*') {
           const e = text.indexOf('*/', i + 2);
-          i = e < 0 ? text.length : e + 1;
-          if (depth === 0) start = i + 1;
+          if (e < 0) { tail = '*/'; break; }
+          if (stack.length === 0 && pending(i) === '') start = e + 2;
+          i = e + 2;
           continue;
         }
-        if (c === '"' || c === "'") quote = c;
-        else if (c === '{') depth++;
-        else if (c === '}' && depth > 0 && --depth === 0) { out.push(text.slice(start, i + 1).trim()); start = i + 1; }
-        else if (c === ';' && depth === 0) { const r = text.slice(start, i + 1).trim(); if (r.startsWith('@')) out.push(r); start = i + 1; }
+        if (c === '\\') { i += /[\n\r\f]/.test(text[i + 1] || '') ? 1 : 2; continue; }
+        if (c === '"' || c === "'") {
+          let j = i + 1;
+          while (j < n && text[j] !== c && !/[\n\r\f]/.test(text[j])) j += text[j] === '\\' ? 2 : 1;
+          if (j >= n) { tail = c; break; }
+          // (A newline ends a bad string before it.)
+          i = text[j] === c ? j + 1 : j;
+          continue;
+        }
+        if ((c === 'u' || c === 'U') && /^url\(/i.test(text.slice(i, i + 4)) && !/[-\w\u0080-\uffff\\]/.test(text[i - 1] || '')) {
+          let j = i + 4;
+          while (j < n && /[ \t\n\r\f]/.test(text[j])) j++;
+          if (text[j] !== '"' && text[j] !== "'") {
+            // An unquoted url token (or a bad url): through the next `)`.
+            while (j < n && text[j] !== ')') j += text[j] === '\\' ? 2 : 1;
+            if (j >= n) { tail = ')'; break; }
+            i = j + 1;
+            continue;
+          }
+        }
+        if ((c === '<' || c === '-') && (text.startsWith('<!--', i) || text.startsWith('-->', i)) && stack.length === 0 && pending(i) === '') {
+          // CDO and CDC tokens are ignored at the top level.
+          i += c === '<' ? 4 : 3;
+          start = i;
+          continue;
+        }
+        if (c === '{') stack.push('}');
+        else if (c === '(') stack.push(')');
+        else if (c === '[') stack.push(']');
+        else if (c === '}' || c === ')' || c === ']') {
+          // (A closer that ends no open block is an ordinary token.)
+          if (stack[stack.length - 1] === c) {
+            stack.pop();
+            if (c === '}' && stack.length === 0) { out.push(pending(i + 1)); start = i + 1; }
+          }
+        } else if (c === ';' && stack.length === 0 && pending(i).startsWith('@')) {
+          out.push(pending(i + 1));
+          start = i + 1;
+        }
+        i++;
+      }
+      let rest = text.slice(start).trim();
+      if (rest !== '' || tail !== '') {
+        const at = rest.startsWith('@');
+        if (at || stack[0] === '}') {
+          rest = (text.slice(start) + tail + stack.reverse().join('')).trim();
+          if (at && !rest.endsWith('}') && !rest.endsWith(';')) rest += ';';
+          out.push(rest);
+        } else if (whole && out.length) {
+          out.push(rest);
+        }
       }
       return out.filter((r) => r.length);
     };
@@ -2045,7 +2106,7 @@
         const s = st(this);
         index = index >>> 0;
         if (index > s.rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
-        const parts = splitRules(String(rule));
+        const parts = splitRules(String(rule), true);
         if (parts.length !== 1) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
         s.rules.splice(index, 0, parts[0]);
         if (s.list) s.list.splice(index, 0, makeRule(parts[0]));

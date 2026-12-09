@@ -135,6 +135,36 @@ fn constructable_stylesheets() {
 }
 
 #[test]
+fn inserted_rules_are_parsed_on_their_own() {
+    // Each insertRule() rule is parsed alone: the end of its text closes
+    // what it left open (`(`, `[`, a string, a comment), so the rule stays
+    // self-contained when the sheet's rules are joined for the style
+    // system (see the renderer's `inserted_rules_stay_separate`).
+    let out = run(r#"<style id=s>.base { color: black }</style>
+        <script>
+        const sheet = document.getElementById('s').sheet;
+        const open = ['.x1{width:calc(1px}', '.x2{a:[}', '.x3{content:"a}', '.x4{color:red/*}', '.x5{background:url(a}'];
+        open.forEach((r, i) => {
+          sheet.insertRule(r, sheet.cssRules.length);
+          sheet.insertRule('#t' + (i + 1) + '{color:rgb(0, 128, 0)}', sheet.cssRules.length);
+        });
+        console.log(sheet.cssRules.length, sheet.cssRules[1].cssText, sheet.cssRules[5].cssText);
+        let err = '';
+        try { sheet.insertRule('.y{color:red}}'); } catch (e) { err = e.name; }
+        try { sheet.insertRule('.y'); } catch (e) { err += ' ' + e.name; }
+        console.log(err, sheet.cssRules.length);
+        </script>"#);
+    assert_eq!(
+        out,
+        [
+            r#"11 .x1{width:calc(1px})} .x3{content:"a}"}"#,
+            "SyntaxError SyntaxError 11",
+        ],
+        "{out:?}"
+    );
+}
+
+#[test]
 fn srcdoc_iframe_loads() {
     let out = run(r#"<body><script>
         const f = document.createElement('iframe');

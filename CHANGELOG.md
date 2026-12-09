@@ -81,6 +81,13 @@ libraries have their own changelogs and versions.
   x.com's data), `12/08/2026`, `2026/12/08 12:00` or `2026-12-08 12:00:00`
   became "Invalid Date", and pages failed with "RangeError: Invalid time
   value". Dates are now read the way Chrome reads them.
+- **Rules added by scripts could vanish**: a style rule a page added
+  with `insertRule()` that left a bracket, string or comment open
+  swallowed every rule added after it, as the rules were parsed together.
+  On sites styled from script (such as x.com) parts of the page rendered
+  later could lose their styles, for example toolbar icons drawn
+  hundreds of pixels wide. Each added rule is now parsed on its own, as
+  in other browsers.
 - **rustOmium crashed at start on macOS**: its memory allocator used a
   lock that itself allocates on macOS, and assumed 4 KiB memory pages
   (Apple Silicon has 16 KiB), which could wipe live memory. It now uses a

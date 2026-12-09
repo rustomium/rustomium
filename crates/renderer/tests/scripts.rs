@@ -717,6 +717,21 @@ fn computed_style_has_custom_properties() {
     let _ = r.shutdown();
 }
 
+/// Rules added with insertRule() are parsed one by one: a rule left open
+/// does not swallow the rules inserted after it (x.com's post composer
+/// lost its icon sizes, and the icons filled the toolbar).
+#[test]
+fn inserted_rules_stay_separate() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("cssom-insert-rule.html"));
+    let green = "rgb(0, 128, 0)";
+    assert_eq!(
+        out.title,
+        format!("{green} {green} {green} {green} {green}|20x20 20x20")
+    );
+    let _ = r.shutdown();
+}
+
 #[test]
 fn svg_text_content_measures_its_text() {
     let r = renderer(true);

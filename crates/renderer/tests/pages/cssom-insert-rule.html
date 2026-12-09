@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style id="s">.row { display: flex; flex-direction: row; align-items: center }</style>
+<div class="row">
+  <button class="btn"><svg class="icon" viewBox="0 0 24 24"><rect width="24" height="24"/></svg></button>
+  <button class="btn"><svg class="icon" viewBox="0 0 24 24"><rect width="24" height="24"/></svg></button>
+</div>
+<p id="t1">1</p><p id="t2">2</p><p id="t3">3</p><p id="t4">4</p><p id="t5">5</p>
+<script>
+  // A CSS-in-JS library (React Native for Web) inserts every rule with
+  // insertRule(). Each rule is parsed on its own: one left open (an
+  // unclosed `(`, `[`, string or comment) must not swallow the rules
+  // inserted after it, such as the sizes of a toolbar's icons (an <svg>
+  // with a viewBox and no size then filled the toolbar).
+  const sheet = document.getElementById('s').sheet;
+  const open = ['.x1{width:calc(1px}', '.x2{a:[}', '.x3{content:"a}', '.x4{color:red/*}', '.x5{background:url(a}'];
+  open.forEach((r, i) => {
+    sheet.insertRule(r, sheet.cssRules.length);
+    sheet.insertRule('#t' + (i + 1) + '{color:rgb(0, 128, 0)}', sheet.cssRules.length);
+  });
+  sheet.insertRule('.icon{display:inline-block;max-width:100%;height:20px;width:20px}', sheet.cssRules.length);
+  sheet.insertRule('.btn{display:flex;padding:0;border:0;min-width:36px;min-height:36px}', sheet.cssRules.length);
+  const colors = [1, 2, 3, 4, 5].map((i) => getComputedStyle(document.getElementById('t' + i)).color);
+  const icons = Array.from(document.querySelectorAll('.icon')).map((e) => {
+    const r = e.getBoundingClientRect();
+    return Math.round(r.width) + 'x' + Math.round(r.height);
+  });
+  document.title = colors.join(' ') + '|' + icons.join(' ');
+</script>
