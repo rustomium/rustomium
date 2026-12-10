@@ -461,6 +461,18 @@ impl Host for WptHost {
                 ..rustomium_script::FrameDocument::new(url, text.into_owned())
             }));
         }
+        // HTML documents in a legacy encoding (`<meta charset>`) are decoded
+        // with it, which becomes the frame document's encoding.
+        if (path.ends_with(".html") || path.ends_with(".htm"))
+            && !path.contains(".sub.")
+            && let Some(bytes) = self.path_for(url).and_then(|p| std::fs::read(p).ok())
+            && let (text, Some(encoding)) = decode_html(&bytes)
+        {
+            return FetchResponse::Document(Box::new(rustomium_script::FrameDocument {
+                encoding: Some(encoding),
+                ..rustomium_script::FrameDocument::new(url, text)
+            }));
+        }
         self.fetch(url, id)
     }
 
@@ -470,6 +482,27 @@ impl Host for WptHost {
             _ => None,
         }
     }
+}
+
+/// The text of an HTML file and, when it declares a legacy encoding (a BOM
+/// or `<meta charset>`), that encoding's name; otherwise the bytes are
+/// read as UTF-8.
+fn decode_html(bytes: &[u8]) -> (String, Option<&'static str>) {
+    use rustomium_renderer::encoding::{EncodingSource, sniff_html};
+    let sniffed = sniff_html(bytes, None);
+    if matches!(
+        sniffed.source,
+        EncodingSource::Bom | EncodingSource::MetaPrescan
+    ) && sniffed.encoding != encoding_rs::UTF_8
+    {
+        let (text, _, _) = sniffed.encoding.decode(bytes);
+        let encoding = sniffed.encoding.output_encoding();
+        return (
+            text.into_owned(),
+            (encoding != encoding_rs::UTF_8).then(|| sniffed.encoding.name()),
+        );
+    }
+    (String::from_utf8_lossy(bytes).into_owned(), None)
 }
 
 /// wptserve's `.sub.` template substitution (the subset tests here use).
@@ -865,9 +898,7 @@ fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usiz
                 if !opts.matches(&rel) || name.contains("-manual") {
                     continue;
                 }
-                let html =
-                    String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
-                        .into_owned();
+                let (html, _) = decode_html(&std::fs::read(&path).map_err(|e| e.to_string())?);
                 if !html.contains("testharness.js") {
                     continue;
                 }
@@ -989,6 +1020,12 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     rustomium_style::media::set_screen_size(Some((800.0, 600.0)));
     // `load` waits for the images found once parsing is done.
     page.set_load_delayed(true);
+    // A test in a legacy encoding (decoded with it when collected).
+    if ct.is_none()
+        && let (_, Some(encoding)) = decode_html(html.as_bytes())
+    {
+        page.set_encoding(encoding);
+    }
     match ct {
         Some(ct) => page.load_xml(&html, ct, page.time()),
         None => {
