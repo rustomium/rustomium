@@ -1166,6 +1166,13 @@ fn style_containment_scopes_counter_changes() {
             .collect();
         assert_eq!(afters, ["=5", "=1000", "=5"], "{c}");
     }
+    // An element without a box has no style containment.
+    let d = run(
+        r#"<div class=r><section class=c><p class=i>c</p></section><p class=a>e</p></div>"#,
+        ".r { counter-reset: n 5 } .i { counter-increment: n 1000 }
+         .c { contain: style; display: contents } .a::after { content: '=' counter(n) }",
+    );
+    assert!(d.texts().iter().any(|t| t.0 == "=1005"));
 }
 
 #[test]

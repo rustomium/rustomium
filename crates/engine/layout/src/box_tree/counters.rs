@@ -437,10 +437,14 @@ impl Walk {
         };
         let outer_containment = self.contained;
         // (Size and inline-size containers, `contain: style` and the
-        // style containment `content-visibility: auto | hidden` implies.)
+        // style containment `content-visibility: auto | hidden` implies;
+        // the latter two only for an element with a box, csswg-drafts
+        // #7392.)
+        let boxed = !matches!(style.display, Display::Contents | Display::None);
         if style.container.ty != rustomium_style::container::ContainerType::Normal
-            || style.contain.has(rustomium_style::ui::Contain::STYLE)
-            || style.content_visibility != rustomium_style::ui::ContentVisibility::Visible
+            || (boxed
+                && (style.contain.has(rustomium_style::ui::Contain::STYLE)
+                    || style.content_visibility != rustomium_style::ui::ContentVisibility::Visible))
         {
             self.contained = Some((self.stack.len(), node));
         }
