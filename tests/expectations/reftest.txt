@@ -8929,7 +8929,6 @@ css/css-pseudo/marker-content-018.html
 css/css-pseudo/marker-content-019.html
 css/css-pseudo/marker-content-023.html
 css/css-pseudo/marker-display-dynamic-001.html
-css/css-pseudo/marker-font-properties.html
 css/css-pseudo/marker-hyphens.html
 css/css-pseudo/marker-inherit-line-height.html
 css/css-pseudo/marker-line-height.html
