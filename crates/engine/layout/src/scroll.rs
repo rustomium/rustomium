@@ -52,6 +52,11 @@ pub struct ScrollContainer {
         rustomium_style::computed::Rgba,
         rustomium_style::computed::Rgba,
     )>,
+    /// Its `scroll-snap-type`.
+    pub snap_type: rustomium_style::scroll_snap::ScrollSnapType,
+    /// Its `scroll-padding` (top, right, bottom, left) resolved against
+    /// the scrollport.
+    pub scroll_padding: [f32; 4],
     /// Its `overscroll-behavior-x` and `-y`.
     pub overscroll: (
         rustomium_style::computed::OverscrollBehavior,
@@ -298,6 +303,11 @@ fn collect(
                     has_sticky: main_thread_sticky(&b.children, 0),
                     local_background: local_background(b),
                     overscroll: b.style.overscroll_behavior,
+                    snap_type: b.style.scroll.snap_type,
+                    scroll_padding: {
+                        let port = abs.deflate(b.border);
+                        b.style.scroll.padding_px(port.width, port.height)
+                    },
                     scrollbar_width: b.style.scrollbar_width,
                     scrollbar_color: b.style.scrollbar_color,
                 });

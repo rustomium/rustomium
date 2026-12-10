@@ -401,8 +401,10 @@ impl FragmentKinds {
     pub const CONTAINER: FragmentKinds = FragmentKinds(8);
     /// Boxes with background or mask images.
     pub const IMAGES: FragmentKinds = FragmentKinds(16);
+    /// Snap areas (`scroll-snap-align` other than `none`).
+    pub const SNAP_AREAS: FragmentKinds = FragmentKinds(32);
     /// Everything (what is assumed of subtrees too deep to look into).
-    pub const ALL: FragmentKinds = FragmentKinds(31);
+    pub const ALL: FragmentKinds = FragmentKinds(63);
 
     /// Whether the sets have a kind in common.
     pub fn intersects(self, other: FragmentKinds) -> bool {
@@ -437,6 +439,9 @@ impl BoxFragment {
         let bg = &self.style.backgrounds;
         if !bg.background.is_none() || !bg.mask.layers.is_none() {
             k = k.union(FragmentKinds::IMAGES);
+        }
+        if !self.style.scroll.snap_align.is_none() {
+            k = k.union(FragmentKinds::SNAP_AREAS);
         }
         k
     }
@@ -559,6 +564,9 @@ impl FragmentList {
         let bg = &style.backgrounds;
         if !bg.background.is_none() || !bg.mask.layers.is_none() {
             k = k.union(FragmentKinds::IMAGES);
+        }
+        if !style.scroll.snap_align.is_none() {
+            k = k.union(FragmentKinds::SNAP_AREAS);
         }
         k
     }
