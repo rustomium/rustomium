@@ -3114,6 +3114,11 @@ fn text_offsets(
     let mut map: Vec<(u32, u32)> = Vec::new();
     for i in range.clone() {
         let Some(&s) = src.get(i) else { break };
+        // The later bytes of a char share its source offset: no
+        // breakpoint (data offsets map to the char's first byte).
+        if i > range.start && src.get(i - 1) == Some(&s) {
+            continue;
+        }
         let rel = (i - range.start) as u32;
         let expected = map.last().map(|&(t, d)| d + (rel - t));
         if expected != Some(s) {
