@@ -218,3 +218,44 @@ fn stretch_sizes_replaced_boxes_keeping_their_ratio() {
     let c = doc.rect("c");
     assert_eq!((c.width, c.height), (10.0, 10.0));
 }
+
+#[test]
+fn anchor_center_without_a_default_anchor_is_center() {
+    // No box has a default anchor box (anchor positioning is not
+    // implemented): `anchor-center` aligns as `center` (CSS Anchor
+    // Positioning 1 §5.3), in the inset-modified containing block and in
+    // the static-position rectangle.
+    let r = item(
+        "",
+        "inset: 10px; justify-self: anchor-center; align-self: anchor-center",
+    );
+    assert_eq!((r.x, r.y, r.width, r.height), (40.0, 40.0, 20.0, 20.0));
+    let doc = run(
+        r#"<div style="position: relative; width: 100px; height: 100px"><div style="height: 30px"></div><div><div id=a style="position: absolute; width: 20px; height: 20px; justify-self: anchor-center; align-self: anchor-center"></div><div id=b style="position: absolute; width: 20px; height: 20px; place-self: center"></div></div></div>"#,
+        "",
+    );
+    let (a, b) = (doc.rect("a"), doc.rect("b"));
+    assert_eq!((a.x, a.y), (40.0, 20.0));
+    assert_eq!((a.x, a.y), (b.x, b.y));
+}
+
+#[test]
+fn static_position_before_the_containing_block_and_tables() {
+    // The static position is 100px before the containing block's left
+    // edge (100px wide): a table gets at most the containing block's
+    // width, other boxes the 200px from there to its right edge.
+    let cells =
+        r#"<span style="display: inline-block; width: 20px; height: 10px"></span> "#.repeat(9);
+    let doc = run(
+        &format!(
+            r#"<div style="position: relative; width: 100px; height: 100px; margin-left: 100px"><div style="margin-left: -100px"><table id=a style="position: absolute; border-spacing: 0"><td style="padding: 0">{cells}</td></table><div id=b style="position: absolute; top: 50px">{cells}</div></div></div>"#
+        ),
+        "",
+    );
+    let a = doc.rect("a");
+    assert_approx!(a.x, 0.0);
+    assert!(a.width <= 100.05, "table width {}", a.width);
+    let b = doc.rect("b");
+    assert_approx!(b.x, 0.0);
+    assert!(b.width > 150.0, "block width {}", b.width);
+}
