@@ -157,3 +157,17 @@ fn intrinsic_width_of_columns() {
     // (The empty block is broken into the three columns.)
     assert_rect(d.rect("m"), 0.0, 0.0, 170.0, 10.0 / 3.0);
 }
+
+#[test]
+fn content_overflowing_a_box_continues_in_the_next_columns() {
+    let d = run(
+        "<div id=m><div id=c><div id=g></div></div></div>",
+        "#m { width: 320px; columns: 3; column-gap: 10px } #c { height: 100px } #g { height: 300px }",
+    );
+    let g = d.rects("g");
+    assert_eq!(g.len(), 3, "{g:?}");
+    assert_rect(g[2], 220.0, 0.0, 100.0, 100.0);
+    // The box itself ends in the first column.
+    assert_rect(d.rects("c")[0], 0.0, 0.0, 100.0, 100.0);
+    assert_rect(d.rects("c")[1], 110.0, 0.0, 100.0, 0.0);
+}

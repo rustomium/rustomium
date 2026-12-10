@@ -288,8 +288,8 @@ impl Breaks {
         let free_after = self
             .free
             .iter()
-            .filter(|&&(a, b)| b > s + EPS && a.max(s) + 1.0 < b)
-            .map(|&(a, b)| (a.max(s) + 1.0).min(b - EPS))
+            .filter(|&&(a, b)| b > s + EPS && a.max(s) + EPS < b)
+            .map(|&(a, b)| (a.max(s) + h.max(1.0)).min(b))
             .filter(|&y| !self.forbidden(y))
             .min_by(f32::total_cmp);
         match (after, free_after) {
@@ -552,8 +552,10 @@ fn collect(
                         spanners,
                         out,
                     );
-                } else if !inner_avoid && bottom - top > EPS {
-                    out.free.push((top, bottom));
+                } else if !inner_avoid && cbot - ct > EPS {
+                    // (Breaks go inside the content box: not into the
+                    // padding or the borders.)
+                    out.free.push((ct, cbot));
                 }
             } else {
                 out.forbid.push((top, bottom));
@@ -757,7 +759,8 @@ fn distribute(
         }
         let ancestor = spanners.is_ancestor(b);
         let bottom = top + r.height;
-        let k1 = col_of_end(cols, bottom).max(k0);
+        // (Content overflowing the box continues in the next columns.)
+        let k1 = col_of_end(cols, overflow_bottom(b, top)).max(k0);
         let sliceable = ancestor || (breakable(b) || (b.is_abspos && breakable_box(b)));
         if (k0 == k1 && !ancestor) || !sliceable {
             placed.push(whole(out));
@@ -767,11 +770,14 @@ fn distribute(
         let inner = distribute(&b.children, ox + r.x, top, cols, spanners, inject, &mut sub);
         let mut first = None;
         let mut slices = Vec::new();
+        // The column the box itself ends in (later ones only hold its
+        // overflow, in empty fragments).
+        let own_last = col_of_end(cols, bottom).clamp(k0, k1);
         for (k, kids) in sub.iter_mut().enumerate().take(k1 + 1).skip(k0) {
             let col = cols[k];
             let start = col.start;
-            let slice_top = top.max(start);
-            let mut slice_bottom = if k < k1 {
+            let slice_top = top.max(start).min(bottom.max(start));
+            let mut slice_bottom = if k < own_last {
                 col.fill_end.max(slice_top)
             } else {
                 bottom.max(slice_top)
@@ -786,7 +792,7 @@ fn distribute(
                 f.padding.top = 0.0;
                 f.margin.top = 0.0;
             }
-            if k < k1 {
+            if k != own_last {
                 f.border.bottom = 0.0;
                 f.padding.bottom = 0.0;
                 f.margin.bottom = 0.0;
@@ -849,6 +855,22 @@ fn distribute(
         placed.push(Placed::Col(k, j));
     }
     placed
+}
+
+/// The bottom of box `b` (at `top`) and its in-flow descendants in
+/// breakable boxes.
+fn overflow_bottom(b: &BoxFragment, top: f32) -> f32 {
+    let mut bottom = top + b.rect.height;
+    if breakable_box(b) {
+        for c in b.children.iter().filter(|c| in_flow(c)) {
+            let r = c.rect();
+            bottom = bottom.max(match c {
+                Fragment::Box(cb) => overflow_bottom(cb, top + r.y),
+                _ => top + r.y + r.height,
+            });
+        }
+    }
+    bottom
 }
 
 fn set_y(f: &mut Fragment, y: f32) {
@@ -948,14 +970,19 @@ pub(crate) fn layout_columns(
 ) -> (f32, Vec<CollapsedBorderSegment>) {
     let style = ctx.tree.get(id).style.clone();
     let gap = column_gap(&style, cb.width);
-    let (n, w) = resolve_columns(style.multicol.count, style.multicol.width, cb.width, gap);
+    let (n, _) = resolve_columns(style.multicol.count, style.multicol.width, cb.width, gap);
+    // Column widths and positions in 1/64 px, as layout units elsewhere:
+    // fractional gaps do not add up rounding errors across many columns.
+    let snap = |v: f64| ((v * 64.0).round() / 64.0) as f32;
+    let pitch = (f64::from(cb.width.max(0.0)) + f64::from(gap)) / f64::from(n);
+    let w = snap((pitch - f64::from(gap)).max(0.0));
     let col_cb = Cb {
         width: w,
         height: None,
         rtl: cb.rtl,
     };
     let col_x = |k: usize| {
-        let off = k as f32 * (w + gap);
+        let off = snap(k as f64 * pitch);
         if cb.rtl {
             content_x + cb.width - w - off
         } else {
@@ -1046,7 +1073,8 @@ pub(crate) fn layout_columns(
         sets.push((a, b));
         a = bottom.max(b);
     }
-    sets.push((a, flow_end.max(a)));
+    // (The last set holds content overflowing the flow as well.)
+    sets.push((a, flow_end.max(all.bottom).max(a)));
 
     let mut cols: Vec<Col> = Vec::new();
     let mut rules = Vec::new();
