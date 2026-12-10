@@ -4209,17 +4209,39 @@ css/css-anchor-position/anchor-animation-iacvt.html#Animation of invalid anchor(
 css/css-anchor-position/anchor-animation.html#Animation with anchor()
 css/css-anchor-position/anchor-center-001.html#Property align-self value 'anchor-center'
 css/css-anchor-position/anchor-center-001.html#Property justify-self value 'anchor-center'
-css/css-anchor-position/anchor-center-001.html#e.style['align-self'] = "anchor-center" should set the property value
-css/css-anchor-position/anchor-center-001.html#e.style['justify-self'] = "anchor-center" should set the property value
 css/css-anchor-position/anchor-center-003.html
+css/css-anchor-position/anchor-center-003.html#.target 1
 css/css-anchor-position/anchor-center-004.html
+css/css-anchor-position/anchor-center-004.html#.target 1
+css/css-anchor-position/anchor-center-004.html#.target 2
 css/css-anchor-position/anchor-center-fallback-transition-behavior.html#anchor-center aligned bottom anchored element overflowing IMCB
 css/css-anchor-position/anchor-center-htb-htb.html
+css/css-anchor-position/anchor-center-htb-htb.html#.target 2
+css/css-anchor-position/anchor-center-htb-htb.html#.target 6
 css/css-anchor-position/anchor-center-htb-vrl.html
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 1
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 10
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 2
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 3
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 4
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 5
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 6
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 7
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 8
+css/css-anchor-position/anchor-center-htb-vrl.html#.target 9
 css/css-anchor-position/anchor-center-offset-change.html#Anchored initially have the same width as the anchor
 css/css-anchor-position/anchor-center-offset-change.html#Increase the height of the anchor to move the anchor-center offset
 css/css-anchor-position/anchor-center-vrl-htb.html
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 2
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 6
 css/css-anchor-position/anchor-center-vrl-vrl.html
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 1
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 2
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 3
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 4
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 5
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 6
+css/css-anchor-position/anchor-center-vrl-vrl.html#.target 7
 css/css-anchor-position/anchor-fallback-invalidation.html#Correct invalidation when fallbacks match the old style
 css/css-anchor-position/anchor-fallback-scroll-axis.html#Horizontal overflow fallback
 css/css-anchor-position/anchor-function-chain.html
@@ -39193,23 +39215,11 @@ css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-002.html#.grid 7
 css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-002.html#.grid 8
 css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-002.html#.grid 9
 css/css-grid/grid-items/grid-items-percentage-margins-001.html
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 1
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 2
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 3
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 4
 css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 5
 css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 6
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 7
-css/css-grid/grid-items/grid-items-percentage-margins-001.html#.grid 8
 css/css-grid/grid-items/grid-items-percentage-margins-002.html
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 1
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 2
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 3
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 4
 css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 5
 css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 6
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 7
-css/css-grid/grid-items/grid-items-percentage-margins-002.html#.grid 8
 css/css-grid/grid-items/grid-items-percentage-margins-vertical-lr-001.html
 css/css-grid/grid-items/grid-items-percentage-margins-vertical-lr-001.html#.grid 1
 css/css-grid/grid-items/grid-items-percentage-margins-vertical-lr-001.html#.grid 2
@@ -54961,7 +54971,6 @@ css/css-position/position-absolute-in-inline-vertical-writing-modes.html#writing
 css/css-position/position-absolute-in-inline-vertical-writing-modes.html#writing-mode: vertical-rl; inline box 'border: 10px solid; border-inline-start-width: 30px; padding: 5px; padding-inline-end: 7px'; two lines; absolutely positioned box 'inset: 0; width: auto; height: auto'
 css/css-position/position-absolute-in-inline-vertical-writing-modes.html#writing-mode: vertical-rl; inline box 'border: 10px solid; border-inline-start-width: 30px; padding: 5px; padding-inline-end: 7px'; two lines; absolutely positioned box 'top: 0; right: 0'
 css/css-position/position-absolute-margin-auto-001.html
-css/css-position/position-absolute-margin-auto-001.html#.target 1
 css/css-position/position-absolute-percentage-height.html##target height matches containing block height, and target parent width matches #target width
 css/css-position/position-absolute-percentage-height.html##target height matches containing block height, and target parent width matches #target width after resize
 css/css-position/position-absolute-replaced-minmax.html#minmax replaced IMG 18
@@ -86336,8 +86345,6 @@ css/cssom/caretRangeFromPoint.tentative.html#document.caretRangeFromPoint() on a
 css/cssom/caretRangeFromPoint.tentative.html#document.caretRangeFromPoint() on an input should return a Range pointing at input with offset 0
 css/cssom/caretRangeFromPoint.tentative.html#document.caretRangeFromPoint() should return null for a document with no viewport
 css/cssom/caretRangeFromPoint.tentative.html#document.caretRangeFromPoint() should return null if given coordinates outside of the viewport
-css/cssom/computed-style-005.html#absolute_computed_margins
-css/cssom/computed-style-005.html#relative_computed_margins
 css/cssom/css-style-attr-decl-block.html#Changes to CSS declaration block after a base URL change
 css/cssom/css-style-declaration-modifications.html
 css/cssom/css-style-reparse.html#style.innerHTML modification
@@ -86429,7 +86436,6 @@ css/cssom/functional-values-comma.html#clamp(): commas should be followed by a s
 css/cssom/functional-values-comma.html#linear-gradient(): commas should be followed by a single space
 css/cssom/functional-values-comma.html#min(): commas should be followed by a single space
 css/cssom/functional-values-comma.html#min(): multiple spaces should be collapsed to a single space
-css/cssom/getComputedStyle-calc.html#getComputedStyle() returns computed value for calc(100% - 40px)
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved bottom measures the inline containing block's physical height
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved right measures the inline containing block's physical width
 css/cssom/getComputedStyle-insets-absolute.html#horizontal-tb ltr inside vertical-lr rtl - If opposite sides are 'auto', they resolve to used value
