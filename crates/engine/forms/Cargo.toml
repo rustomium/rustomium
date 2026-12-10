@@ -18,4 +18,6 @@ rustomium-text.workspace = true
 rustomium-layout.workspace = true
 rustomium-gfx.workspace = true
 rustomium-url.workspace = true
+# Form submission in the document's (or `accept-charset`'s) encoding.
+encoding_rs.workspace = true
 oxide-js-regexp.workspace = true

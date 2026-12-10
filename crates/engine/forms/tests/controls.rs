@@ -316,6 +316,39 @@ fn entry_list_and_submission() {
 }
 
 #[test]
+fn legacy_encoding_submission() {
+    let (mut dom, doc) = parse(
+        "<form id=f action='/a?end=\u{DF}' method=get>\
+         <input name='\u{DF}' value='\u{E9}\u{20AC}'>\
+         <input type=hidden name=_charset_>\
+         </form>",
+    );
+    dom.document_data_mut(doc).expect("doc").encoding = Some("windows-1252");
+    let f = by_id(&dom, doc, "f");
+    let base = Url::parse("http://example.com/").expect("url");
+    // The action's query and the entries are in windows-1252 (where the
+    // euro sign is 0x80); `_charset_` names it.
+    let plan = submit::plan(&dom, f, None, &base, &base).expect("plan");
+    assert_eq!(
+        plan.url,
+        "http://example.com/a?%DF=%E9%80&_charset_=windows-1252"
+    );
+    // Characters outside the encoding become numeric references.
+    dom.set_attribute(f, "accept-charset", "bogus ISO-8859-2");
+    dom.set_attribute(f, "method", "post");
+    let plan = submit::plan(&dom, f, None, &base, &base).expect("plan");
+    assert_eq!(
+        plan.body.as_deref(),
+        Some(&b"%DF=%E9%26%238364%3B&_charset_=ISO-8859-2"[..])
+    );
+    // UTF-16 submits as UTF-8; unknown labels only give UTF-8.
+    dom.set_attribute(f, "accept-charset", "utf-16le");
+    assert_eq!(submit::form_encoding(&dom, f).name(), "UTF-8");
+    dom.set_attribute(f, "accept-charset", "bogus");
+    assert_eq!(submit::form_encoding(&dom, f).name(), "UTF-8");
+}
+
+#[test]
 fn editor_round_trip_through_dom() {
     let (mut dom, doc) = parse("<input id=t value=hello maxlength=8>");
     let t = by_id(&dom, doc, "t");
