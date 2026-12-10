@@ -1653,6 +1653,29 @@ impl Computer<'_, '_> {
         c.to_rgba(current, self.scheme)
     }
 
+    /// A computed colour and, when it is not a legacy sRGB colour, the
+    /// colour with its space (see [`ComputedValues::color_exact`]).
+    fn exact_color(
+        &self,
+        c: &SpecifiedColor,
+        current: crate::color::AbsoluteColor,
+    ) -> (
+        crate::computed::Rgba,
+        Option<Arc<crate::color::AbsoluteColor>>,
+    ) {
+        if let SpecifiedColor::Absolute(a) | SpecifiedColor::Named { color: a, .. } = c
+            && a.space.is_legacy()
+        {
+            return (a.to_rgba(), None);
+        }
+        let exact = c.resolve(&crate::color::ResolveContext {
+            current,
+            scheme: self.scheme,
+        });
+        let rgba = exact.to_rgba();
+        (rgba, (!exact.space.is_legacy()).then(|| Arc::new(exact)))
+    }
+
     fn apply(&mut self, id: LonghandId, r: &Resolved<'_>, cv: &mut ComputedValues) {
         let inherit = match r {
             Resolved::Inherit => true,
@@ -1781,7 +1804,11 @@ impl Computer<'_, '_> {
                     VerticalAlignSpec::LP(lp) => VerticalAlign::LengthPercentage(lp.compute(&ctx)),
                 };
             }
-            (L::BackgroundColor, V::Color(c)) => cv.background_color = self.color(c, cv.color),
+            (L::BackgroundColor, V::Color(c)) => {
+                let (rgba, exact) = self.exact_color(c, cv.color_exact());
+                cv.background_color = rgba;
+                cv.background_color_exact = exact;
+            }
             (L::Opacity, V::Opacity(o)) => cv.opacity = *o,
             (L::TextDecorationLine, V::TextDecorationLine(l)) => cv.text_decoration_line = *l,
             (L::TextDecorationStyle, V::TextDecorationStyle(s)) => cv.text_decoration_style = *s,
@@ -1791,7 +1818,9 @@ impl Computer<'_, '_> {
             (L::Content, V::Content(c)) => cv.content = self.content(c),
             (L::Color, V::Color(c)) => {
                 // `currentcolor` in `color` means the inherited colour.
-                cv.color = self.color(c, self.parent().color);
+                let (rgba, exact) = self.exact_color(c, self.parent().color_exact());
+                cv.color = rgba;
+                cv.color_exact = exact;
             }
             (L::LineHeight, V::LineHeight(lh)) => {
                 cv.line_height = match lh {
@@ -2021,13 +2050,19 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         }
         L::BorderBottomLeftRadius => dst.border_radius.bottom_left = src.border_radius.bottom_left,
         L::VerticalAlign => dst.vertical_align = src.vertical_align,
-        L::BackgroundColor => dst.background_color = src.background_color,
+        L::BackgroundColor => {
+            dst.background_color = src.background_color;
+            dst.background_color_exact = src.background_color_exact.clone();
+        }
         L::Opacity => dst.opacity = src.opacity,
         L::TextDecorationLine => dst.text_decoration_line = src.text_decoration_line,
         L::TextDecorationStyle => dst.text_decoration_style = src.text_decoration_style,
         L::TextDecorationColor => dst.text_decoration_color = src.text_decoration_color,
         L::Content => dst.content = src.content.clone(),
-        L::Color => dst.color = src.color,
+        L::Color => {
+            dst.color = src.color;
+            dst.color_exact = src.color_exact.clone();
+        }
         L::LineHeight => dst.line_height = src.line_height,
         L::TextAlign => dst.text_align = src.text_align,
         L::TextIndent => dst.text_indent = src.text_indent,
