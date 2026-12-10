@@ -2946,6 +2946,23 @@ impl Document {
     }
 
     /// Navigates the frame `frame` to `url` (a link inside it).
+    /// The user followed the link at `node` (see
+    /// [`rustomium_script::Page::follow_link`]): returns the URL to load in
+    /// the tab, if any (`url` when the document has no script runtime).
+    pub(crate) fn follow_link(
+        &mut self,
+        node: NodeId,
+        frame: Option<NodeId>,
+        url: &str,
+    ) -> Option<String> {
+        let out = self.with_page(|p| p.follow_link(node, frame));
+        self.after_script();
+        match out {
+            Some(o) => o,
+            None => Some(url.to_owned()),
+        }
+    }
+
     pub(crate) fn navigate_frame(&mut self, frame: NodeId, url: &str) {
         self.with_page(|p| p.navigate_frame(frame, url));
         self.after_script();

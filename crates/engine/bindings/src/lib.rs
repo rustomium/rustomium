@@ -48,6 +48,8 @@ pub mod state;
 pub mod storage;
 pub mod streams;
 pub mod text_tracks;
+mod urlpattern;
+pub mod navigation;
 pub mod view;
 pub mod webaudio;
 pub mod webgl;

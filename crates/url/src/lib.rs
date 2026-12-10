@@ -24,6 +24,7 @@ pub mod form_urlencoded;
 mod host;
 mod origin;
 mod parser;
+pub mod pattern;
 pub mod percent;
 pub mod psl;
 

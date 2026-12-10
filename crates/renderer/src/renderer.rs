@@ -1624,7 +1624,12 @@ impl Renderer {
             if let Some(frame) = frame
                 && let Some(doc) = self.doc.as_mut()
             {
-                doc.navigate_frame(frame, &url);
+                match target {
+                    Some(t) => {
+                        doc.follow_link(t, Some(frame), &url);
+                    }
+                    None => doc.navigate_frame(frame, &url),
+                }
                 self.process_outbox();
                 return;
             }
@@ -1646,6 +1651,21 @@ impl Renderer {
             (MouseButton::Primary, false, true) => Disposition::NewForegroundTab,
             _ if target_attr.eq_ignore_ascii_case("_blank") => Disposition::NewForegroundTab,
             _ => Disposition::CurrentTab,
+        };
+        // A link followed in this tab: the page's Navigation API sees it
+        // first (fragments stay in the document, `navigate` listeners may
+        // cancel or intercept it).
+        let url = match (disposition, target) {
+            (Disposition::CurrentTab, Some(t)) if !self.is_frame() => {
+                let Some(doc) = self.doc.as_mut() else { return };
+                let out = doc.follow_link(t, None, &url);
+                self.process_outbox();
+                match out {
+                    Some(u) => u,
+                    None => return,
+                }
+            }
+            _ => url,
         };
         self.send(FromRenderer::OpenUrl { url, disposition });
     }

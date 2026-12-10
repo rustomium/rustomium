@@ -322,6 +322,10 @@ pub struct LoopState {
     /// Functions registered per realm by the frames prelude
     /// (`crossOriginWindow`, `receiveMessage`).
     pub realm_hooks: Vec<(oxide_js::vm::RealmId, String, Value)>,
+    /// The session history of each navigable as the Navigation API keeps
+    /// it (`None`: the top-level one, else the frame element), so a frame's
+    /// next document continues it (see `navigation.rs`).
+    pub nav_sessions: std::collections::HashMap<Option<NodeId>, String>,
     /// Windows a realm got a cross-origin wrapper for (see
     /// [`crate::frames::window_value`]): once accessible through
     /// `document.domain`, the realm keeps getting the same wrapper (which

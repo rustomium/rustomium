@@ -62,6 +62,20 @@ fn dedicated_worker_echoes_messages() {
     assert!(out.contains(&"got 42".to_owned()), "{}", lines(&out));
 }
 
+/// `URLPattern` is exposed in workers.
+#[test]
+fn worker_has_url_pattern() {
+    let (mut page, _env) = page_with(&[(
+        "p.js",
+        "const p = new URLPattern({ pathname: '/books/:id' }); postMessage([typeof URLPattern, p.exec('https://x.test/books/7').pathname.groups.id, p.test('https://x.test/a')].join());",
+    )]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('p.js'); w.onmessage = (e) => { console.log(e.data); console.log('DONE'); };</script>",
+    );
+    assert!(out.contains(&"function,7,false".to_owned()), "{}", lines(&out));
+}
+
 /// A worker's `performance.timeOrigin` is the Unix time of its creation:
 /// not before its owner's, and `timeOrigin + now()` is about `Date.now()`.
 #[test]

@@ -505,7 +505,7 @@ pub fn submit_form(
     let Some(plan) = plan else {
         return Ok(());
     };
-    navigate_to(vm, form, plan);
+    navigate_to(vm, form, submitter.unwrap_or(form), plan);
     Ok(())
 }
 
@@ -572,7 +572,7 @@ fn submission_entries(
 
 /// The frame a form submission navigates (its `target` names a frame, or
 /// the form is in a frame's document and targets `_self`), if any.
-fn target_frame(vm: &Vm, form: NodeId, target: &str) -> Option<NodeId> {
+pub(crate) fn target_frame(vm: &Vm, form: NodeId, target: &str) -> Option<NodeId> {
     let env = crate::state::env(vm);
     let t = target.trim();
     match t.to_ascii_lowercase().as_str() {
@@ -593,7 +593,9 @@ fn target_frame(vm: &Vm, form: NodeId, target: &str) -> Option<NodeId> {
     }
 }
 
-fn navigate_to(vm: &mut Vm, form: NodeId, plan: submit::Submission) {
+/// `source`: the submitter, or the form (the `navigate` event's
+/// `sourceElement`).
+fn navigate_to(vm: &mut Vm, form: NodeId, source: NodeId, plan: submit::Submission) {
     if plan.method != submit::Method::Dialog
         && let Some(frame) = target_frame(vm, form, &plan.target)
     {
@@ -607,13 +609,34 @@ fn navigate_to(vm: &mut Vm, form: NodeId, plan: submit::Submission) {
             );
             crate::frames::show_error_document(vm, frame, &plan.url);
         } else {
-            crate::frames::navigate_frame_to(vm, frame, &plan.url);
+            let p = crate::navigation::NavParams {
+                source: "form",
+                source_element: Some(source),
+                ..Default::default()
+            };
+            crate::frames::navigate_frame_with(vm, frame, &plan.url, &p);
         }
         return;
     }
     let blank = plan.target.eq_ignore_ascii_case("_blank");
     match (plan.method, plan.body) {
         (submit::Method::Post, Some(body)) => {
+            let p = crate::navigation::NavParams {
+                source: "form",
+                source_element: Some(source),
+                post: true,
+                ..Default::default()
+            };
+            let realm = crate::state::env(vm)
+                .windows
+                .borrow()
+                .first()
+                .map(|w| w.realm);
+            if let Some(realm) = realm
+                && !crate::navigation::nav_hook(vm, realm, &plan.url, &p)
+            {
+                return;
+            }
             if let Some(h) = crate::view::host_of(vm) {
                 h.navigate(crate::view::NavigationRequest::Post {
                     url: plan.url,
@@ -625,7 +648,14 @@ fn navigate_to(vm: &mut Vm, form: NodeId, plan: submit::Submission) {
         _ if blank => {
             crate::view::open_window(vm, &plan.url);
         }
-        _ => crate::view::navigate(vm, &plan.url, false),
+        _ => {
+            let p = crate::navigation::NavParams {
+                source: "form",
+                source_element: Some(source),
+                ..Default::default()
+            };
+            crate::view::navigate_with(vm, &plan.url, &p);
+        }
     }
 }
 
@@ -2055,10 +2085,18 @@ pub mod activation {
                     let url = crate::dom::html::resolve_url(vm, el, &href);
                     let blank = rt::reflect::get_attr(vm, el, "target")
                         .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                    let target = rt::reflect::get_attr(vm, el, "target").unwrap_or_default();
+                    let p = crate::navigation::NavParams {
+                        source: "link",
+                        source_element: Some(el),
+                        ..Default::default()
+                    };
                     if blank {
                         crate::view::open_window(vm, &url);
+                    } else if let Some(frame) = target_frame(vm, el, &target) {
+                        crate::frames::navigate_frame_with(vm, frame, &url, &p);
                     } else {
-                        crate::view::navigate(vm, &url, false);
+                        crate::view::navigate_with(vm, &url, &p);
                     }
                 }
                 return Ok(());
