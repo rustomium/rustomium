@@ -611,7 +611,8 @@ fn even_odd_clips_are_recorded() {
 }
 
 /// Blend modes are recorded as blend groups (one per fill or stroke,
-/// around a transparency group's opacity group).
+/// around a transparency group's opacity group), inside the page's
+/// isolated group.
 #[test]
 fn blend_modes_are_recorded() {
     let file = PdfFile::open(blend_pdf()).unwrap();
@@ -629,6 +630,7 @@ fn blend_modes_are_recorded() {
     assert_eq!(
         modes,
         [
+            B::Normal,
             B::Multiply,
             B::Screen,
             B::Difference,
