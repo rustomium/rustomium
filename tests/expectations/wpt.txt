@@ -55582,8 +55582,10 @@ css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-y: none prevents scroll propagation on y axis
 css/css-overscroll-behavior/overscroll-behavior-logical.html#Logical overscroll-behavior maps correctly when element has vertical-rl writing mode
 css/css-overscroll-behavior/overscroll-behavior-root.html#overscroll-behavior in root works
+css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html
 css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html#Keyboard: overscroll-behavior-x:contain on a y-only scroller does not block horizontal chaining
 css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html#Keyboard: overscroll-behavior-y:contain on an x-only scroller does not block vertical chaining
+css/css-overscroll-behavior/overscroll-behavior-single-axis.html
 css/css-overscroll-behavior/overscroll-behavior-single-axis.html#overscroll-behavior-x:contain on a y-only scroller does not block horizontal chaining
 css/css-overscroll-behavior/overscroll-behavior-single-axis.html#overscroll-behavior-y:contain on a y-scroller still blocks vertical chaining (control)
 css/css-overscroll-behavior/overscroll-behavior-single-axis.html#overscroll-behavior-y:contain on an x-only scroller does not block vertical chaining
@@ -57570,6 +57572,7 @@ css/css-scroll-anchoring/wrapped-text.html#Anchoring with text wrapping changes.
 css/css-scroll-anchoring/zero-scroll-offset-001.html#Scroll anchoring suppressed when scroll offset is zero.
 css/css-scroll-anchoring/zero-scroll-offset-002.html#Scroll anchoring suppressed when scroll offset is zero.
 css/css-scroll-snap/capturing-snap-positions.html#The third item should be snapped to by default, not the second's child.
+css/css-scroll-snap/input/keyboard-snap-interruption.html
 css/css-scroll-snap/input/keyboard-snap-interruption.html#Interrupting a snap animation with another key press targeting the same node preserves snapping destination
 css/css-scroll-snap/input/keyboard.html
 css/css-scroll-snap/input/keyboard.html#If the original intended offset is valid as making a snap area cover the snapport, but there's a defined snap offset in between, use the defined snap offset.
@@ -57604,6 +57607,7 @@ css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area w
 css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area which covers snapport on y selects a valid snap position that avoids the overlapping areas at 800-1000 and 1400-1600.
 css/css-scroll-snap/overflowing-snap-areas.html#Snaps to a snap area (400) that is closer than the position that reveals the space between snap areas (600) within the larger snap area on x.
 css/css-scroll-snap/overflowing-snap-areas.html#Snaps to a snap area (400) that is closer than the position that reveals the space between snap areas (600) within the larger snap area on y.
+css/css-scroll-snap/overscroll-snap.html
 css/css-scroll-snap/overscroll-snap.html#snapport covered by snap area doesn't jump
 css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin value '10.4375px 6.5px'
 css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '10.4375px 6.5px'
@@ -120561,6 +120565,7 @@ wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming ch
 web-animations/animation-model/animation-types/clamping-001.tentative.html#opacity should not clamp number keyframe values
 web-animations/animation-model/animation-types/clamping-001.tentative.html#opacity should not clamp percentage keyframe values
 web-animations/animation-model/animation-types/discrete.html#Test discrete animation is used only for pairs of values that cannot be interpolated
+web-animations/animation-model/animation-types/discrete.html#Test discrete animation is used when interpolation fails
 web-animations/animation-model/animation-types/scrollbar-interpolation.html#Verify scrollbar-color-interpolation
 web-animations/animation-model/animation-types/visibility.html#Visibility clamping behavior
 web-animations/animation-model/combining-effects/applying-interpolated-transform.html# apply interpolated transform on multiple keyframes
@@ -120640,6 +120645,7 @@ web-animations/animation-model/keyframe-effects/effect-value-iteration-composite
 web-animations/animation-model/keyframe-effects/effect-value-iteration-composite-operation.html#iteration composition starts with non-zero value animation
 web-animations/animation-model/keyframe-effects/effect-value-iteration-composite-operation.html#iteration composition with negative final value animation
 web-animations/animation-model/keyframe-effects/effect-value-overlapping-keyframes.html#Overlapping keyframes at 0 and 1 use the appropriate value when the progress is outside the range [0, 1]
+web-animations/animation-model/keyframe-effects/effect-value-overlapping-keyframes.html#Overlapping keyframes between 0 and 1 use the appropriate value on each side of the overlap point
 web-animations/animation-model/keyframe-effects/effect-value-replaced-animations.html#Animations persisted before they would be removed contribute to the effect stack
 web-animations/animation-model/keyframe-effects/effect-value-replaced-animations.html#Persisted animations contribute to the effect stack
 web-animations/animation-model/keyframe-effects/effect-value-replaced-animations.html#Removed animations do not contribute to animated style
