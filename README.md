@@ -56,7 +56,7 @@ The next release line is **0.2**: `0.2.0-beta.1` will be tagged when P3 and P4 a
 
 ### Compatibility
 
-Measured against the standard test suites on 2026-12-09 (`0.1.0-alpha.11`). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
+Measured against the standard test suites on 2026-12-10 (`main` after `0.1.0-alpha.11`; test262, mjsunit and the Wasm spec tests from 2026-12-09). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
 
 | Suite | Result |
 |---|---|
@@ -66,26 +66,29 @@ Measured against the standard test suites on 2026-12-09 (`0.1.0-alpha.11`). The 
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
 | [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0, interpreter and compiled tier) | **94.8%**: 121,422 / 128,022 (the rest: unsupported proposals) |
-| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (17,824 files) | **75.1%**: 398,950 / 531,192 subtests |
-| WPT reftests (rendering, 26,655 files) | **47.0%**: 12,527 / 26,655 |
+| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,276 files) | **78.1%**: 417,908 / 535,162 subtests |
+| WPT reftests (rendering, 26,655 files) | **48.9%**: 13,045 / 26,655 |
 
 Selected web-platform-tests areas (subtests passed):
 
 | Area | Passed | Area | Passed |
 |---|---|---|---|
-| `dom/ranges` · `selection` | 99.5% · 99.3% | `html/dom` | 96.4% |
-| `shadow-dom` | 98.5% | `dom/nodes` | 98.2% |
+| `dom/ranges` · `selection` | 99.5% · 99.4% | `html/dom` | 96.4% |
+| `shadow-dom` | 98.6% | `dom/nodes` | 98.2% |
 | `webstorage` | 97.3% | `IndexedDB` | 93.7% |
-| `webaudio` | 92.3% | `html/semantics/popovers` | 86.9% |
-| `css/css-ui` · `css/selectors` | 83.4% · 83.3% | `html/canvas` | 80.0% |
-| `custom-elements` | 72.5% | `workers` | 70.2% |
-| `css/css-tables` · `css/css-flexbox` | 70.3% · 46.4% | `html/semantics/forms` | 70.1% |
-| `css/css-sizing` · `css/css-position` | 59.3% · 66.9% | `WebCryptoAPI` | 99.99% |
-| `webrtc` | 51.0% | `css/css-grid` | 43.1% |
-| `editing` | 97.7% | `css/filter-effects` | 45.0% |
-| `css/mediaqueries` | 92.2% | `css/css-properties-values-api` (`@property`) | 56.3% |
+| `webaudio` | 92.3% | `html/semantics/popovers` | 89.8% |
+| `css/css-ui` · `css/selectors` | 84.4% · 91.3% | `html/canvas` | 80.1% |
+| `custom-elements` | 72.6% | `workers` | 70.2% |
+| `css/css-tables` · `css/css-flexbox` | 73.1% · 60.3% | `html/semantics/forms` | 73.7% |
+| `css/css-sizing` · `css/css-position` | 59.3% · 68.6% | `WebCryptoAPI` | 99.99% |
+| `webrtc` | 51.1% | `css/css-grid` | 51.5% |
+| `editing` | 97.8% | `css/filter-effects` | 77.9% |
+| `css/mediaqueries` | 93.8% | `css/css-properties-values-api` (`@property`) | 56.6% |
+| `css/css-color` | 97.0% | `css/compositing` | 91.8% |
+| `css/css-lists` · `css/cssom` | 90.1% · 84.8% | `css/css-fonts` · `css/css-text` | 60.6% · 58.6% |
+| `css/css-scroll-snap` | 69.6% | `uievents` | 77.5% |
 
-Since `<body onload>` handlers run (2026-12-07), about 7,000 layout-check subtests in `css-flexbox`, `css-grid`, `css-align` and `css-sizing` that used to stop before reporting now run and mostly fail (absolutely positioned children of flex and grid containers): so `css-flexbox` and `css-sizing` pass more subtests than before at a lower rate. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM), the navigation API and `URLPattern`, which are mostly not implemented yet.
+The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM), vertical writing modes, multi-column layout, the navigation API and `URLPattern`, which are mostly not implemented yet.
 
 The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/suites.rs`) into `tests/third_party/`, which is git-ignored: they are not part of this repository and keep their own licences: test262 (BSD-3-Clause, Ecma International), html5lib-tests (MIT), web-platform-tests (BSD-3-Clause), css-parsing-tests (CC0), the WebAssembly spec tests (Apache-2.0) and V8's tests (BSD-3-Clause, `LICENSE` in the V8 checkout; `test/mjsunit/third_party` holds PCRE- and WebKit-derived tests under BSD-style licences).
 
