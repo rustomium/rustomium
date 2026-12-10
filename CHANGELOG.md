@@ -36,6 +36,21 @@ libraries have their own changelogs and versions.
   palettes built this way used to drop the whole declaration.
   `getComputedStyle()` keeps the colour space of `color()`, `lab()` and
   similar values instead of turning them into `rgb()`.
+- **Compositing effects:** `backdrop-filter` (and `-webkit-backdrop-filter`)
+  blurs and filters what lies behind an element, clipped to its rounded
+  border box, so frosted-glass navigation bars and dialogs no longer turn
+  transparent. `mix-blend-mode` (all blend modes and `plus-lighter`, also
+  inside `overflow: hidden`), `isolation`, `background-blend-mode` and
+  `will-change` (stacking contexts and containing blocks, no layer
+  promotion) are supported.
+- **OpenType font features:** `font-feature-settings`, `font-variant` and its
+  longhands (`tabular-nums` for prices and tables, small caps with a
+  synthetic fallback, ligatures on and off), `font-variation-settings`,
+  `font-kerning`, `font-optical-sizing`, `font-synthesis` and
+  `font-language-override`. Features and variable-font axes reach shaping,
+  metrics and drawing in the order of CSS Fonts 4, `@font-face`
+  `font-feature-settings` and `font-variation-settings` descriptors apply,
+  and variable fonts get automatic optical sizing.
 - **Scroll snapping and smooth scrolling:** `scroll-snap-type`,
   `scroll-snap-align`, `scroll-snap-stop`, `scroll-padding-*` and
   `scroll-margin-*`. Carousels and full-page sections snap after wheel,
