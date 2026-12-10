@@ -283,6 +283,10 @@ pub(crate) fn establishes_bfc(style: &ComputedValues) -> bool {
     {
         return true;
     }
+    // A multi-column container (CSS Multicol 1 §2).
+    if style.multicol.is_multicol() {
+        return true;
+    }
     match style.display {
         Display::Normal { inside, .. } => !matches!(inside, DisplayInside::Flow),
         Display::Internal(DisplayInternal::TableCell | DisplayInternal::TableCaption) => true,
@@ -577,17 +581,45 @@ fn layout_bfc_root_uncached(
         height: child_cb_height,
         rtl: style.direction == rustomium_style::computed::Direction::Rtl,
     };
-    layout_contents(
-        ctx,
-        id,
-        &mut bfc,
-        &mut flow,
-        content_x,
-        child_cb,
-        &mut children,
-        &mut pending,
-        &mut baseline,
-    );
+    let mut column_rules = Vec::new();
+    if crate::multicol::is_multicol_container(ctx, id) {
+        // Columns are limited by a definite height, else by `max-height`.
+        let limit = child_cb_height.or_else(|| {
+            sizing::specified_max(
+                style.max_height,
+                cb.height,
+                style.box_sizing,
+                bp_v,
+                None,
+                0.0,
+            )
+        });
+        let (h, rules) = crate::multicol::layout_columns(
+            ctx,
+            id,
+            content_x,
+            content_top,
+            child_cb,
+            limit,
+            &mut children,
+            &mut pending,
+            &mut baseline,
+        );
+        flow.cursor_y = content_top + h;
+        column_rules = rules;
+    } else {
+        layout_contents(
+            ctx,
+            id,
+            &mut bfc,
+            &mut flow,
+            content_x,
+            child_cb,
+            &mut children,
+            &mut pending,
+            &mut baseline,
+        );
+    }
     let mut auto_h = flow.hypothetical_y() - content_top;
     // (A line-clamp container's height ends after its last line.)
     if let Some(fb) = bfc.floats.max_bottom()
@@ -622,6 +654,10 @@ fn layout_bfc_root_uncached(
     );
     frag.children = children.into();
     frag.baseline = baseline;
+    if !column_rules.is_empty() {
+        // Column rules are painted as border segments (see `multicol`).
+        frag.collapsed_borders = Some(Arc::new(column_rules));
+    }
     claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     if let Some(legend) = ctx.tree.get(id).rendered_legend
         && forced_height.is_none()
@@ -686,6 +722,14 @@ fn place_rendered_legend(
     for (k, c) in frag.children.iter_mut().enumerate() {
         let dy = if k == i { legend_dy } else { content_dy };
         c.translate(0.0, dy);
+    }
+    // (And the column rules of a multicol fieldset.)
+    if let Some(rules) = &mut frag.collapsed_borders
+        && !frag.borders_collapsed
+    {
+        for r in Arc::make_mut(rules) {
+            r.rect = r.rect.translate(0.0, content_dy);
+        }
     }
     frag.rect.height = (frag.rect.height + content_dy).max(outer_h.max(bt));
     if let Some(node) = frag.node {
@@ -811,8 +855,34 @@ fn layout_block_children(
     pending: &mut Vec<PendingAbs>,
     baseline: &mut Option<f32>,
 ) {
+    let all = 0..ctx.tree.get(id).children.len();
+    layout_block_children_in(
+        ctx, id, all, bfc, flow, content_x, cb, out, pending, baseline,
+    );
+}
+
+/// [`layout_block_children`] for the children of `id` in `range` (the
+/// column sets of a multi-column container, between its spanners).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_block_children_in(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    range: std::ops::Range<usize>,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    content_x: f32,
+    cb: Cb,
+    out: &mut Vec<Fragment>,
+    pending: &mut Vec<PendingAbs>,
+    baseline: &mut Option<f32>,
+) {
     let tree = ctx.tree;
-    for (index, &child) in tree.get(id).children.iter().enumerate() {
+    let children = tree.get(id).children.get(range.clone()).unwrap_or_default();
+    for (index, &child) in children
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i + range.start, c))
+    {
         let cbox = tree.get(child);
         if bfc.clamp.as_ref().is_some_and(|c| c.done) && !cbox.is_absolutely_positioned() {
             // After the clamp point: discarded (absolutely positioned

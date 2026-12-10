@@ -123,6 +123,16 @@ pub(crate) fn content_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> Intrinsic
     if style.container.ty.is_container() && !matches!(b.kind, BoxKind::Replaced(_)) {
         return IntrinsicSizes { min: 0.0, max: 0.0 };
     }
+    if crate::multicol::is_multicol_container(ctx, id) {
+        return crate::multicol::content_sizes(ctx, id, |ctx| flow_content_sizes(ctx, id));
+    }
+    flow_content_sizes(ctx, id)
+}
+
+/// [`content_sizes`] without the multicol adjustment.
+fn flow_content_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
+    let b = ctx.tree.get(id);
+    let style = b.style.clone();
     match &b.kind {
         BoxKind::Replaced(r) => {
             let at = |width: f32| {
