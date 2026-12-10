@@ -256,4 +256,17 @@
   internal.get_window_rect = async function () {
     return { x: 0, y: 0, width: window.outerWidth, height: window.outerHeight };
   };
+
+  // ---------------------------------------------------------- permissions
+
+  // `test_driver.set_permission()`: the runner keeps the state for the
+  // rest of the test (`permissions.query()`, capture requests).
+  internal.set_permission = async function (params, context) {
+    const name = params && params.descriptor && String(params.descriptor.name);
+    const state = params && String(params.state);
+    if (!name || !['granted', 'denied', 'prompt'].includes(state)) {
+      throw new Error(`invalid set_permission() parameters`);
+    }
+    return perform([{ t: 'permission', name, state }]);
+  };
 })();

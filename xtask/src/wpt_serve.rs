@@ -460,6 +460,9 @@ pub(crate) struct WptView {
     sessions: RefCell<Vec<(u64, u64)>>,
     /// `test_driver` input devices (see `crate::wpt_input`).
     pub(crate) input: RefCell<crate::wpt_input::InputState>,
+    /// Permission states set by `test_driver.set_permission()`: name →
+    /// state (one origin per test).
+    permissions: RefCell<HashMap<String, rustomium_bindings::browser::PermissionState>>,
 }
 
 impl Drop for WptView {
@@ -525,7 +528,27 @@ impl WptView {
             media: rustomium_media::capture::InProcessMedia::default(),
             sessions: RefCell::default(),
             input: RefCell::default(),
+            permissions: RefCell::default(),
         }
+    }
+
+    /// `test_driver.set_permission()`: `state` is `granted`, `denied` or
+    /// `prompt`.
+    pub(crate) fn set_permission(&self, name: &str, state: &str) {
+        use rustomium_bindings::browser::PermissionState;
+        let state = match state {
+            "granted" => PermissionState::Granted,
+            "denied" => PermissionState::Denied,
+            _ => PermissionState::Prompt,
+        };
+        self.permissions.borrow_mut().insert(name.to_owned(), state);
+    }
+
+    /// Whether capture of the `camera` or `microphone` is allowed: unless
+    /// `test_driver` denied it, requests are granted (fake UI).
+    fn capture_allowed(&self, name: &str) -> bool {
+        self.permissions.borrow().get(name)
+            != Some(&rustomium_bindings::browser::PermissionState::Denied)
     }
 
     /// Answers capture requests (fake devices, auto-granted): returns
@@ -538,6 +561,16 @@ impl WptView {
         const SALT: &[u8] = b"wpt";
         for (id, r) in requests {
             let reply = match r {
+                // Denied by `test_driver.set_permission()`.
+                BrowserRequest::Media { request, .. }
+                    if (request.audio.is_some() && !self.capture_allowed("microphone"))
+                        || (request.video.is_some() && !self.capture_allowed("camera")) =>
+                {
+                    BrowserReply::Media(Err(rustomium_media::capture::request::CaptureError::new(
+                        "NotAllowedError",
+                        "Permission denied",
+                    )))
+                }
                 BrowserRequest::Media { origin, request } => {
                     let b = capture_broker();
                     BrowserReply::Media(
@@ -568,7 +601,13 @@ impl WptView {
                 }
                 BrowserRequest::Devices { origin } => {
                     let list = capture_broker().devices(std::time::Duration::from_secs(5));
-                    let mut out = page_devices(&list, SALT, &origin, true, true);
+                    let mut out = page_devices(
+                        &list,
+                        SALT,
+                        &origin,
+                        self.capture_allowed("microphone"),
+                        self.capture_allowed("camera"),
+                    );
                     out.push(rustomium_media::capture::request::PageDevice {
                         kind: "audiooutput".into(),
                         device_id: "default".into(),
@@ -1184,12 +1223,16 @@ impl ViewHost for WptView {
         }
     }
 
-    /// Camera and microphone are granted (fake UI); the rest as before.
+    /// Camera and microphone are granted (fake UI); the rest as before;
+    /// `test_driver.set_permission()` overrides both.
     fn permission_state(
         &self,
         _origin: &str,
         name: &str,
     ) -> rustomium_bindings::browser::PermissionState {
+        if let Some(&state) = self.permissions.borrow().get(name) {
+            return state;
+        }
         if name == "camera" || name == "microphone" {
             rustomium_bindings::browser::PermissionState::Granted
         } else {
