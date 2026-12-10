@@ -180,6 +180,23 @@ pub fn lerp_color(a: Rgba, b: Rgba, p: f64) -> Rgba {
     }
 }
 
+/// Interpolates computed colours kept with their colour space (see
+/// [`ComputedValues::color_exact`]): legacy sRGB colours as
+/// [`lerp_color`] does, others in Oklab (CSS Color 4 §12.1).
+fn lerp_exact_color(
+    a: (Rgba, Option<&crate::color::AbsoluteColor>),
+    b: (Rgba, Option<&crate::color::AbsoluteColor>),
+    p: f64,
+) -> (Rgba, Option<Arc<crate::color::AbsoluteColor>>) {
+    let ea = crate::computed::exact_or(a.0, a.1);
+    let eb = crate::computed::exact_or(b.0, b.1);
+    if ea.space.is_legacy() && eb.space.is_legacy() {
+        return (lerp_color(a.0, b.0, p), None);
+    }
+    let c = crate::color::interpolate_oklab(&ea, &eb, p);
+    (c.to_rgba(), Some(Arc::new(c)))
+}
+
 fn lerp_shadows(a: &[Shadow], b: &[Shadow], p: f64) -> Option<Vec<Shadow>> {
     let n = a.len().max(b.len());
     let mut out = Vec::with_capacity(n);
@@ -1025,7 +1042,13 @@ fn interpolate_smooth(
             true
         }
         L::BackgroundColor => {
-            out.background_color = lerp_color(a.background_color, b.background_color, p);
+            let (rgba, exact) = lerp_exact_color(
+                (a.background_color, a.background_color_exact.as_deref()),
+                (b.background_color, b.background_color_exact.as_deref()),
+                p,
+            );
+            out.background_color = rgba;
+            out.background_color_exact = exact;
             true
         }
         L::Opacity => {
@@ -1038,7 +1061,13 @@ fn interpolate_smooth(
             true
         }
         L::Color => {
-            out.color = lerp_color(a.color, b.color, p);
+            let (rgba, exact) = lerp_exact_color(
+                (a.color, a.color_exact.as_deref()),
+                (b.color, b.color_exact.as_deref()),
+                p,
+            );
+            out.color = rgba;
+            out.color_exact = exact;
             true
         }
         L::FontSize => {

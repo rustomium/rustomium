@@ -3435,9 +3435,9 @@ fn serialize_computed(
         p(&format!("border-{side}-style"), keyword(&b.style));
         p(&format!("border-{side}-color"), color(b.color));
     }
-    p("background-color", color(cv.background_color));
+    p("background-color", cv.background_color_css());
     p("opacity", num(cv.opacity));
-    p("color", color(cv.color));
+    p("color", cv.color_css());
     {
         use rustomium_style::svg::{ColorInterpolation, SvgColor};
         let svg_color = |c: SvgColor| match c {

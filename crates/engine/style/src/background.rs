@@ -12,7 +12,7 @@ use std::sync::Arc;
 use rustomium_css_parser::{ComponentValue, Function, Token};
 use rustomium_url::Url;
 
-use crate::color::{ColorSpace, SpecifiedColor, parse_color};
+use crate::color::{SpecifiedColor, parse_color};
 use crate::computed::{
     BackgroundAttachment, BackgroundRepeat, BackgroundSize, BoxArea, ColorInterpolation,
     ColorScheme, ComputedValues, CssImage, Cursor, Gradient, GradientItem, GradientKind,
@@ -1502,12 +1502,7 @@ fn compute_stop_position(p: &StopPosition, cx: &ComputeContext<'_>) -> LengthPer
 }
 
 fn is_legacy(c: &SpecifiedColor) -> bool {
-    match c {
-        SpecifiedColor::Absolute(a) => a.space == ColorSpace::LegacySrgb,
-        SpecifiedColor::CurrentColor => true,
-        SpecifiedColor::LightDark(a, b) => is_legacy(a) && is_legacy(b),
-        _ => false,
-    }
+    c.is_legacy()
 }
 
 /// Computes a specified image.

@@ -1819,6 +1819,8 @@ pub struct ComputedValues {
     // ----- painting -----
     /// `background-color`.
     pub background_color: Rgba,
+    /// Like [`color_exact`](Self::color_exact), for `background-color`.
+    pub background_color_exact: Option<Arc<crate::color::AbsoluteColor>>,
     /// `opacity`.
     pub opacity: f32,
     /// `text-decoration-line` (applies to the box; propagation to descendants is layout's job).
@@ -1843,6 +1845,12 @@ pub struct ComputedValues {
     // ----- inherited -----
     /// `color` *(inherited)*.
     pub color: Rgba,
+    /// The computed `color` when it is not a legacy sRGB colour (its
+    /// colour space and `none` components kept for serialization and for
+    /// `currentcolor` in relative colours); `None` otherwise, and stale
+    /// unless it converts to [`color`](Self::color) (see
+    /// [`ComputedValues::color_exact`]) *(inherited)*.
+    pub color_exact: Option<Arc<crate::color::AbsoluteColor>>,
     /// Font properties *(inherited)*.
     pub font: Arc<Font>,
     /// `line-height` *(inherited)*.
@@ -1993,6 +2001,18 @@ pub struct ComputedValues {
     pub container: crate::container::ContainerValues,
 }
 
+/// `exact` when it is still the colour of `rgba` (an animation, for
+/// one, sets the colour alone), else `rgba` as a legacy colour.
+pub(crate) fn exact_or(
+    rgba: Rgba,
+    exact: Option<&crate::color::AbsoluteColor>,
+) -> crate::color::AbsoluteColor {
+    match exact {
+        Some(e) if e.to_rgba() == rgba => *e,
+        _ => crate::color::AbsoluteColor::from_rgba(rgba),
+    }
+}
+
 impl ComputedValues {
     /// Initial values of every property (as used for the root's parent).
     /// The initial font is 16px `serif`, weight 400.
@@ -2032,6 +2052,7 @@ impl ComputedValues {
             border_radius: Corners::ZERO,
             vertical_align: VerticalAlign::Baseline,
             background_color: Rgba::TRANSPARENT,
+            background_color_exact: None,
             opacity: 1.0,
             text_decoration_line: TextDecorationLine::default(),
             text_decoration_style: TextDecorationStyle::Solid,
@@ -2043,6 +2064,7 @@ impl ComputedValues {
             list_style_image: None,
             text_shadow: Arc::from([]),
             color: Rgba::BLACK,
+            color_exact: None,
             font: Arc::new(Font {
                 family: Arc::from([FontFamily::Generic(GenericFamily::Serif)]),
                 size: 16.0,
@@ -2135,6 +2157,7 @@ impl ComputedValues {
     pub fn inherited_from(parent: &ComputedValues) -> ComputedValues {
         ComputedValues {
             color: parent.color,
+            color_exact: parent.color_exact.clone(),
             font: Arc::clone(&parent.font),
             line_height: parent.line_height,
             text_align: parent.text_align,
@@ -2175,6 +2198,25 @@ impl ComputedValues {
             }),
             ..ComputedValues::initial()
         }
+    }
+
+    /// The computed `color` with its colour space (CSS Color 4 §4.4),
+    /// for `currentcolor`.
+    pub fn color_exact(&self) -> crate::color::AbsoluteColor {
+        exact_or(self.color, self.color_exact.as_deref())
+    }
+
+    /// The resolved value of `color` (`getComputedStyle()`).
+    pub fn color_css(&self) -> String {
+        crate::color::serialize_computed(&self.color_exact())
+    }
+
+    /// The resolved value of `background-color` (`getComputedStyle()`).
+    pub fn background_color_css(&self) -> String {
+        crate::color::serialize_computed(&exact_or(
+            self.background_color,
+            self.background_color_exact.as_deref(),
+        ))
     }
 
     /// The used line height in px for this element's own font, given the
