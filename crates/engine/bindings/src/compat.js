@@ -2690,8 +2690,11 @@
         if (c === '}') {
           depth--;
           const part = text.slice(start, i + 1).replace(/^(\s|\/\*[^]*?\*\/)*/, '');
-          // (A nested rule: an at-rule or a qualified rule with a block.)
-          if (depth <= 0 && (part[0] === '@' || !/^--/.test(part))) {
+          // (A nested rule: an at-rule or a qualified rule with a block. A
+          // property name followed by `:` and then a space or the block is a
+          // declaration whose value has a `{}`-block, as `color:{var(--x)}`;
+          // a selector's pseudo-class follows its `:` directly.)
+          if (depth <= 0 && (part[0] === '@' || !/^(--|-?[A-Za-z_][\w-]*\s*:[\s{])/.test(part))) {
             rules.push(part.trim());
             start = i + 1;
             depth = 0;

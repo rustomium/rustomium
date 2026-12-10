@@ -258,7 +258,11 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
     }
     if let Some(v) = rustomium_style::font_features::cssom_value(name, |n| {
         // (Declared ones only: no recursion.)
-        decls.iter().any(|d| d.name == n).then(|| get(decls, n)).flatten()
+        decls
+            .iter()
+            .any(|d| d.name == n)
+            .then(|| get(decls, n))
+            .flatten()
     }) {
         return Some(v);
     }
@@ -380,6 +384,33 @@ pub(crate) fn n_style_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// unknown properties, values that do not parse and priorities other
 /// than `important` are ignored. The `style` attribute changes only when a
 /// declaration did ("updated" / "removed").
+/// Whether every `{` in `value` outside strings has its `}`, in order.
+fn balanced_braces(value: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '\\') => {
+                chars.next();
+            }
+            (None, '{') => depth += 1,
+            (None, '}') => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(el) = element_arg(vm, c) else {
         return Ok(Value::Undefined);
@@ -399,7 +430,10 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         _ => return Ok(Value::Undefined),
     };
     let mut value = js_trim(&value).to_owned();
-    if value.contains([';', '{', '}']) {
+    // (`{}`-blocks are allowed in values, as in `--x: { a }` and
+    // `color: {var(--x)}`, css-syntax-3: only unbalanced ones and a `;`
+    // would end the declaration.)
+    if value.contains(';') || !balanced_braces(&value) {
         return Ok(Value::Undefined);
     }
     if !name.starts_with("--") {
@@ -433,9 +467,8 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if !longhands.is_empty() && !value.is_empty() {
         l.retain(|d| {
             d.name == name
-                || !rustomium_style::properties::ShorthandId::from_name(&d.name).is_some_and(|s| {
-                    s.longhands().iter().all(|x| longhands.contains(&x.name()))
-                })
+                || !rustomium_style::properties::ShorthandId::from_name(&d.name)
+                    .is_some_and(|s| s.longhands().iter().all(|x| longhands.contains(&x.name())))
         });
     }
     let i = l.iter().position(|d| d.name == name);

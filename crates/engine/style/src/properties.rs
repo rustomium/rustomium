@@ -1410,6 +1410,54 @@ pub fn is_supported_declaration(name: &str, value: &[ComponentValue]) -> bool {
     !parse_property_declaration(name, value).is_empty()
 }
 
+fn is_curly(v: &ComponentValue) -> bool {
+    matches!(v, ComponentValue::Block(b) if b.kind == rustomium_css_parser::BlockKind::Curly)
+}
+
+/// Whether `{}`-blocks in a standard property's value (or a `var()`
+/// fallback) stand alone: a block is valid only as the whole value
+/// (css-syntax-3, "consume a declaration"; css-variables-2 §3), so
+/// `{ } var(--x)`, `{ a } b` and `var(--x {--y})` are invalid.
+fn blocks_allowed(value: &[ComponentValue]) -> bool {
+    let mut parts = value.iter().filter(|v| !v.is_whitespace());
+    let whole_block = parts.next().is_some_and(is_curly) && parts.next().is_none();
+    let mut stack: Vec<(&[ComponentValue], bool)> = vec![(value, whole_block)];
+    while let Some((values, whole)) = stack.pop() {
+        for v in values {
+            match v {
+                ComponentValue::Block(b) if b.kind == rustomium_css_parser::BlockKind::Curly => {
+                    if !whole {
+                        return false;
+                    }
+                    stack.push((&b.contents, false));
+                }
+                ComponentValue::Block(b) => stack.push((&b.contents, false)),
+                ComponentValue::Function(f) if f.name.eq_ignore_ascii_case("var") => {
+                    // `var( <custom-property-name> [, <declaration-value>? ]? )`:
+                    // the fallback follows the same rule as a whole value.
+                    let comma = f
+                        .arguments
+                        .iter()
+                        .position(|a| matches!(a.token(), Some(Token::Comma)));
+                    let (name, fallback) = match comma {
+                        Some(i) => (&f.arguments[..i], &f.arguments[i + 1..]),
+                        None => (&f.arguments[..], &[][..]),
+                    };
+                    if name.iter().any(is_curly) {
+                        return false;
+                    }
+                    let mut p = fallback.iter().filter(|v| !v.is_whitespace());
+                    let whole = p.next().is_some_and(is_curly) && p.next().is_none();
+                    stack.push((fallback, whole));
+                }
+                ComponentValue::Function(f) => stack.push((&f.arguments, false)),
+                ComponentValue::Token(..) => {}
+            }
+        }
+    }
+    true
+}
+
 /// Parses one declaration into longhand/custom declarations; empty if invalid.
 pub fn parse_property_declaration(
     name: &str,
@@ -1428,6 +1476,9 @@ pub fn parse_property_declaration(
             _ => CustomValue::Tokens(value.into()),
         };
         return vec![PropertyDeclaration::Custom(name.into(), v)];
+    }
+    if !blocks_allowed(value) {
+        return Vec::new();
     }
     let lower = name.to_ascii_lowercase();
     let lower = alias(&lower);

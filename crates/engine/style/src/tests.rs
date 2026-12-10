@@ -5235,3 +5235,25 @@ fn counter_properties_and_functions() {
     assert!(y.counter_reset.is_none() && y.counter_increment.is_none());
     assert!(y.counter_set.is_none());
 }
+
+#[test]
+fn curly_blocks_are_valid_only_as_whole_values() {
+    use crate::properties::parse_property_declaration;
+    let ok = |name: &str, v: &str| {
+        let toks = rustomium_css_parser::parse_component_values(v).output;
+        !parse_property_declaration(name, &toks).is_empty()
+    };
+    assert!(ok("color", "{var(--x)}"));
+    assert!(ok("color", " { var(--x) } "));
+    assert!(!ok("color", "var(--x) { }"));
+    assert!(!ok("color", "{ } var(--x)"));
+    assert!(!ok("color", "{ var(--x) } A"));
+    assert!(!ok("color", "var(--missing, {rgb(1, 2, 3)} rgb(4, 5, 6))"));
+    assert!(ok("color", "var(--missing, {rgb(1, 2, 3)})"));
+    assert!(!ok("width", "var(--x {--y})"));
+    assert!(!ok("width", "var({}, 10px)"));
+    assert!(ok("width", "var(--x ())"));
+    // Custom properties take blocks anywhere.
+    assert!(ok("--y", "A { var(--x) }"));
+    assert!(ok("--y", "{ } var(--x)"));
+}
