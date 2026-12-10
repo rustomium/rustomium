@@ -67,6 +67,7 @@
 
 mod background;
 mod cache;
+mod compositing;
 
 pub use background::css_image_urls;
 pub use cache::{PaintCache, PaintCacheStats};
@@ -80,6 +81,7 @@ use rustomium_gfx::{
 use rustomium_layout::{
     BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect, TextFragment,
 };
+use rustomium_style::compositing::BlendMode;
 use rustomium_style::computed::{
     BorderStyle, ComputedValues, Position, Rgba, TextDecorationStyle, Visibility,
 };
@@ -133,6 +135,21 @@ pub trait ImageProvider {
         &self,
         _node: NodeId,
         _content: &DisplayList,
+        _border_box: GRect,
+        _transform: Affine,
+        _viewport: GRect,
+    ) -> Option<DisplayList> {
+        None
+    }
+
+    /// `backdrop` (the painting behind `node` up to its backdrop root,
+    /// clipped to `border_box`, in the coordinates of [`ImageProvider::filter`])
+    /// run through `node`'s `backdrop-filter` property (Filter Effects 2
+    /// §3). `None` draws nothing.
+    fn backdrop_filter(
+        &self,
+        _node: NodeId,
+        _backdrop: &DisplayList,
         _border_box: GRect,
         _transform: Affine,
         _viewport: GRect,
@@ -375,6 +392,8 @@ fn paint_inner(
         tree.viewport.width,
         tree.viewport.height,
     );
+    // (The root element's backdrop is all of the page: the canvas too.)
+    let backdrop_start = (list.len(), list.depth());
     let mut p = Painter {
         list,
         options,
@@ -386,6 +405,12 @@ fn paint_inner(
         stash: std::collections::HashMap::new(),
         stash_ops: 0,
         ctm: Affine::IDENTITY,
+        backdrop: compositing::BackdropRoot {
+            start: backdrop_start.0,
+            depth: backdrop_start.1,
+            ctm: Affine::IDENTITY,
+            page: true,
+        },
         // (Not while the top layer is in use: its boxes are hoisted
         // across contexts.)
         cache: cache.filter(|_| tree.top_layer.is_empty()),
@@ -404,6 +429,26 @@ fn paint_inner(
     let bg = p.bg();
     background::paint_canvas(p.list, tree, canvas, &bg);
     p.stacking_context(&tree.root, Point::ZERO, Clip::default(), 0);
+    // A blend under a clip at the top makes the encoder draw what is under
+    // the clip again: the page is then a group of its own, over the white
+    // the browser draws pages on (Compositing and Blending 1 §3.3).
+    let start = backdrop_start.0;
+    if compositing::blends_at_top(&list.items()[start..]) == Some(true) {
+        list.wrap_since(
+            start,
+            rustomium_gfx::DisplayItem::PushBlend(rustomium_gfx::BlendMode::Normal),
+        );
+        if tree.canvas_background.a < 1.0 {
+            list.insert(
+                start + 1,
+                rustomium_gfx::DisplayItem::Fill {
+                    shape: Shape::Rect(grect(canvas)),
+                    brush: Color::WHITE.into(),
+                    rule: FillRule::NonZero,
+                },
+            );
+        }
+    }
 }
 
 /// Maximum fragment nesting painted (layout already bounds box depth).
@@ -599,10 +644,11 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
             || b.transform.is_some()
             || b.style.svg.filter.is_some()
             || b.style.svg.clip_shape.is_some()
+            || b.style.compositing.creates_stacking_context()
             || background::has_mask(&b.style)
             || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
-                && b.style.z_index.is_some()))
+                && (b.style.z_index.is_some() || b.style.compositing.will_change("z-index"))))
 }
 
 fn is_positioned(b: &BoxFragment) -> bool {
@@ -698,6 +744,8 @@ struct Painter<'l, 'o> {
     /// The transforms of the stacking contexts being painted, composed
     /// (for filters, which rasterize at the resulting scale).
     ctm: Affine,
+    /// Where the backdrop of a `backdrop-filter` starts.
+    backdrop: compositing::BackdropRoot,
     /// Contexts kept between paints, and the providers recording what
     /// painting asks them.
     cache: Option<(&'l mut PaintCache, &'o cache::Recorder<'o>)>,
@@ -810,6 +858,7 @@ impl<'o> Painter<'_, 'o> {
         }
         let abs = sc.rect.translate(origin.x, origin.y);
         let start = self.list.len();
+        let start_depth = self.list.depth();
         let mut pushes = 0;
         // A fixed box placed in the viewport stays there while the
         // compositor scrolls the page.
@@ -821,6 +870,19 @@ impl<'o> Painter<'_, 'o> {
         pushes += clip.push(self.list);
         if let Some(c) = sticky_constraint(sc, abs, self.viewport) {
             self.list.push_sticky(c);
+            pushes += 1;
+        }
+        let comp = &sc.style.compositing;
+        let is_root = sc.kind == BoxFragmentKind::Viewport;
+        let blend = if is_root {
+            BlendMode::Normal
+        } else {
+            comp.mix_blend_mode
+        };
+        // Compositing and Blending 1 §3.2: the element's group (after its
+        // clips, filter, mask and opacity) blends with what is under it.
+        if blend != BlendMode::Normal {
+            self.list.push_blend(compositing::blend(blend));
             pushes += 1;
         }
         // CSS Transforms 1 §6: the box and its descendants paint in the
@@ -841,11 +903,15 @@ impl<'o> Painter<'_, 'o> {
             self.ctm = self.ctm * t;
             pushes += 1;
         }
+        // Whether the context's own groups isolate its content.
+        let mut isolated = blend != BlendMode::Normal;
+        // (Clips do not isolate, see `compositing::blends_at_top`.)
         if let Some(c) = css_clip(sc, abs) {
             self.list.push_clip(Shape::Rect(c));
             pushes += 1;
         }
-        if let Some((shape, rule)) = clip_path(sc, abs) {
+        let clipped_path = clip_path(sc, abs);
+        if let Some((shape, rule)) = clipped_path.clone() {
             self.list.push_clip_with_rule(shape, rule);
             pushes += 1;
         }
@@ -864,6 +930,37 @@ impl<'o> Painter<'_, 'o> {
             background::begin_mask(self.list, sc, abs, self.options.scale());
             pushes += 1;
         }
+        // (Filter Effects 2 §3: not on the root element.)
+        let backdrop_filter = comp
+            .backdrop_filter
+            .as_deref()
+            .filter(|_| !is_root && !self.is_root_element(sc));
+        // (Drawn under the content, inside the element's `filter`.)
+        let backdrop = backdrop_filter
+            .and_then(|filters| self.backdrop_image(sc, abs, filters, start, start_depth));
+        isolated |= opacity < 1.0 && !is_root;
+        // Compositing and Blending 1 §2.1: `isolation: isolate`.
+        if !is_root && comp.isolate && !isolated {
+            self.list.push_blend(rustomium_gfx::BlendMode::Normal);
+            pushes += 1;
+            isolated = true;
+        }
+        // Filter Effects 2 §3.1: backdrop roots.
+        let saved_backdrop = self.backdrop;
+        if !is_root
+            && (opacity < 1.0
+                || masked
+                || clipped_path.is_some()
+                || sc.style.svg.filter.is_some()
+                || comp.backdrop_root())
+        {
+            self.backdrop = compositing::BackdropRoot {
+                start: self.list.len(),
+                depth: self.list.depth(),
+                ctm: self.ctm,
+                page: false,
+            };
+        }
         // Filter Effects 1 §4: the filter applies to the stacking context's
         // painting, before clipping, masking and opacity.
         let filtered = match (sc.kind, sc.style.svg.filter.is_some(), sc.node) {
@@ -871,6 +968,16 @@ impl<'o> Painter<'_, 'o> {
             (_, true, Some(node)) => self.options.images.map(|p| (p, node)),
         };
         let saved = filtered.map(|_| std::mem::take(&mut *self.list));
+        if saved.is_some() {
+            self.backdrop.start = 0;
+            self.backdrop.depth = 0;
+        }
+        let content_start = self.list.len();
+        if let Some((shape, image)) = backdrop {
+            self.list.push_clip(shape);
+            self.list.push_list(std::sync::Arc::new(image));
+            self.list.pop();
+        }
         // (Kept between paints: real contexts with a node, unfiltered.)
         let key = match (sc.kind, sc.node, filtered.is_some(), &self.cache) {
             (BoxFragmentKind::Viewport, ..) | (_, None, ..) | (_, _, true, _) | (.., None) => None,
@@ -879,6 +986,19 @@ impl<'o> Painter<'_, 'o> {
         match key {
             Some(key) => self.cached_content(key, sc, abs, origin, depth),
             None => self.context_content(sc, abs, origin, depth),
+        }
+        self.backdrop = saved_backdrop;
+        // Compositing and Blending 1 §3.1: a stacking context is an
+        // isolated group, so children blend only with its content.
+        if !is_root
+            && !isolated
+            && filtered.is_none()
+            && compositing::blends_at_top(&self.list.items()[content_start..]).is_some()
+        {
+            self.list.wrap_since(
+                content_start,
+                rustomium_gfx::DisplayItem::PushBlend(rustomium_gfx::BlendMode::Normal),
+            );
         }
         if let (Some((provider, node)), Some(saved)) = (filtered, saved) {
             let mut content = std::mem::replace(&mut *self.list, saved);
@@ -904,6 +1024,45 @@ impl<'o> Painter<'_, 'o> {
         if sc.kind != BoxFragmentKind::Viewport && !self.list.draws_since(start) {
             self.list.truncate(start);
         }
+    }
+
+    /// Whether `b` is the root element's box (the first box in the
+    /// viewport; absolutely positioned boxes follow it there).
+    fn is_root_element(&self, b: &BoxFragment) -> bool {
+        let first = self.tree.root.children.iter().find_map(|c| match c {
+            Fragment::Box(r) => Some(r),
+            _ => None,
+        });
+        first.is_some_and(|r| b.node.is_some() && r.node == b.node)
+    }
+
+    /// The backdrop of `sc` (border box `abs`) run through its
+    /// `backdrop-filter` (Filter Effects 2 §3): what the closest backdrop
+    /// root painted before item `end` (at stack depth `depth`), with the
+    /// border box shape (and radii) it is clipped to.
+    fn backdrop_image(
+        &mut self,
+        sc: &BoxFragment,
+        abs: Rect,
+        filters: &[rustomium_style::svg::FilterFunction],
+        end: usize,
+        depth: usize,
+    ) -> Option<(Shape, DisplayList)> {
+        let (Some(provider), Some(node)) = (self.options.images, sc.node) else {
+            return None;
+        };
+        let abs = snap(abs, self.options.scale());
+        let bb = grect(abs);
+        let backdrop =
+            compositing::backdrop(self.list, self.backdrop, end, depth, self.ctm, bb, filters)?;
+        let out = provider.backdrop_filter(node, &backdrop, bb, self.ctm, grect(self.viewport))?;
+        let rad = radii(&sc.style, abs);
+        let shape = if rad.is_zero() {
+            Shape::Rect(bb)
+        } else {
+            Shape::RoundedRect(bb, rad)
+        };
+        Some((shape, out))
     }
 
     /// The content of stacking context `sc` at `abs` (inside the effects
