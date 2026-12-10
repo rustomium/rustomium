@@ -2141,11 +2141,21 @@
       if (name === 'namespace') return NAMESPACE_RULE.test(r);
       if (name === 'import') return /^@import\s*(url\(|["'])/i.test(r);
       if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
-      if (name === 'page') {
-        const b = blockStart(r);
-        return b >= 0 && pageSelector(r.slice(m[0].length, b)) !== null;
-      }
+      if (name === 'page') return pageSelectorsValid(r.slice(m[0].length, blockStart(r)));
       return name !== 'property' || N.cssPropertyRule(r) !== null;
+    };
+    // `<page-selector-list>?` (css-page §3): each selector a page name
+    // and/or page pseudo-classes, without whitespace inside.
+    // A page name: an ident token (escapes included; \x5c is `\`).
+    const PAGE_NAME_ESCAPE = /\x5c(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^\n\r\f0-9a-fA-F])/.source;
+    const PAGE_NAME = String.raw`-?(?:[a-zA-Z_]|[^\0-\x7f]|${PAGE_NAME_ESCAPE})(?:[-\w]|[^\0-\x7f]|${PAGE_NAME_ESCAPE})*`;
+    const PAGE_SELECTOR = new RegExp(`^(${PAGE_NAME})?(:(first|left|right|blank))*$`, 'i');
+    const pageSelectorsValid = (text) => {
+      const t = String(text).trim();
+      return t === '' || t.split(',').every((s) => {
+        const sel = s.trim();
+        return sel !== '' && PAGE_SELECTOR.test(sel);
+      });
     };
     // The end of a qualified rule's prelude (its `{`), past strings,
     // comments and () and [] blocks; -1 for none.
@@ -2647,17 +2657,14 @@
         return `@namespace ${prefix ? prefix + ' ' : ''}url(${serializeString(uri)});`;
       }
     }
-    // `@page <page-selector-list>?` (CSS Paged Media §3): each selector a
-    // name and/or page pseudo-classes, with no white space inside.
+    // A page selector list (checked by `pageSelectorsValid`), serialized
+    // (`a, b:left`), or null if invalid.
     const PAGE_PSEUDO = /:(first|left|right|blank)/gi;
-    const PAGE_SELECTOR = /^(?:-?[_a-zA-Z\u0080-￿][-\w\u0080-￿]*)?(?::(?:first|left|right|blank))*$/i;
-    // A page selector list, serialized (`a, b:left`), or null if invalid.
     const pageSelector = (text) => {
       const t = String(text).replace(/\/\*[^]*?\*\//g, ' ').trim();
+      if (!pageSelectorsValid(t)) return null;
       if (t === '') return '';
-      const parts = t.split(',').map((p) => p.trim());
-      if (parts.some((p) => p === '' || !PAGE_SELECTOR.test(p))) return null;
-      return parts.map((p) => p.replace(PAGE_PSEUDO, (m) => m.toLowerCase())).join(', ');
+      return t.split(',').map((p) => p.trim().replace(PAGE_PSEUDO, (m) => m.toLowerCase())).join(', ');
     };
     // A block's contents split into declarations and nested rules (the
     // margin rules of `@page`), comments removed from declarations.
