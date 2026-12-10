@@ -131,7 +131,7 @@ fn constructable_stylesheets() {
         s.insertRule('b { color: green }', 0);
         console.log(s.cssRules.length, r.adoptedStyleSheets.length, s.cssRules[0].cssText);
         </script>"#);
-    assert_eq!(out[0], "3 1 b { color: green }", "{out:?}");
+    assert_eq!(out[0], "3 1 b { color: green; }", "{out:?}");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn inserted_rules_are_parsed_on_their_own() {
     assert_eq!(
         out,
         [
-            r#"11 .x1{width:calc(1px})} .x3{content:"a}"}"#,
+            r#"11 .x1 { width: calc(1px}); } .x3 { content: "a}"; }"#,
             "SyntaxError SyntaxError 11",
         ],
         "{out:?}"

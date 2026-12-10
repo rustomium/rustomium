@@ -5013,6 +5013,7 @@ dependencies = [
  "rustomium-accessibility",
  "rustomium-base",
  "rustomium-canvas",
+ "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-forms",
  "rustomium-gfx",

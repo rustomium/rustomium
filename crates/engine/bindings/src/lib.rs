@@ -30,6 +30,7 @@ pub mod compression;
 pub mod cookies;
 pub mod crypto;
 pub mod cssom_style;
+mod cssom_text;
 pub mod dom;
 pub mod editing;
 pub mod eventsource;

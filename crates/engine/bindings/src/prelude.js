@@ -2754,7 +2754,7 @@
     };
     const adopted = new WeakMap();
     const push = (owner) => N.adoptSheets(owner, (adopted.get(owner) || []).filter((s) => !state(s).disabled).map((s) => state(s).rules.join('\n')));
-    const changed = (s) => { state(s).list = null; for (const o of state(s).owners) push(o); };
+    const changed = (s) => { state(s).plist = null; for (const o of state(s).owners) push(o); };
     class CSSRule {
       constructor(text) { hidden.set(this, text); }
       get cssText() { return hidden.get(this); }
@@ -2766,8 +2766,8 @@
       }
       get cssRules() {
         const st = state(this);
-        if (!st.list) st.list = st.rules.map((r) => new CSSRule(r));
-        return st.list;
+        if (!st.plist) st.plist = st.rules.map((r) => new CSSRule(r));
+        return st.plist;
       }
       get rules() { return this.cssRules; }
       get disabled() { return state(this).disabled; }
@@ -2808,6 +2808,12 @@
     }
     global('CSSStyleSheet', CSSStyleSheet);
     global('CSSRule', CSSRule);
+    // The state of constructed sheets, for the CSSOM rule objects of
+    // compat.js (which takes this and deletes it before any page script).
+    Object.defineProperty(G, '__rustomiumConstructedSheets', {
+      value: { state: (s) => sheets.get(s) || null, changed },
+      configurable: true, enumerable: false, writable: false,
+    });
     // adoptedStyleSheets is an ObservableArray: in-place changes
     // (`push`, `splice`, index writes) adopt the sheets too.
     const current = new WeakMap();

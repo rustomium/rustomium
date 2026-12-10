@@ -20,6 +20,7 @@ rustomium-dom.workspace = true
 rustomium-forms.workspace = true
 rustomium-accessibility.workspace = true
 rustomium-style.workspace = true
+rustomium-css-parser.workspace = true
 rustomium-url.workspace = true
 # HTMLMediaElement's state machine and player commands (no codecs: those
 # run in the media process).
