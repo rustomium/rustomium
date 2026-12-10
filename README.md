@@ -66,27 +66,27 @@ Measured against the standard test suites on 2026-12-10 (`main` after `0.1.0-alp
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
 | [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0, interpreter and compiled tier) | **94.8%**: 121,422 / 128,022 (the rest: unsupported proposals) |
-| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,276 files) | **78.1%**: 417,908 / 535,162 subtests |
-| WPT reftests (rendering, 26,655 files) | **48.9%**: 13,045 / 26,655 |
+| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,276 files) | **78.3%**: 419,235 / 535,168 subtests |
+| WPT reftests (rendering, 26,655 files) | **48.9%**: 13,033 / 26,655 |
 
 Selected web-platform-tests areas (subtests passed):
 
 | Area | Passed | Area | Passed |
 |---|---|---|---|
 | `dom/ranges` · `selection` | 99.5% · 99.4% | `html/dom` | 96.4% |
-| `shadow-dom` | 98.6% | `dom/nodes` | 98.2% |
-| `webstorage` | 97.3% | `IndexedDB` | 93.7% |
-| `webaudio` | 92.3% | `html/semantics/popovers` | 89.8% |
-| `css/css-ui` · `css/selectors` | 84.4% · 91.3% | `html/canvas` | 80.1% |
-| `custom-elements` | 72.6% | `workers` | 70.2% |
-| `css/css-tables` · `css/css-flexbox` | 73.1% · 60.3% | `html/semantics/forms` | 73.7% |
-| `css/css-sizing` · `css/css-position` | 59.3% · 68.6% | `WebCryptoAPI` | 99.99% |
-| `webrtc` | 51.1% | `css/css-grid` | 51.5% |
-| `editing` | 97.8% | `css/filter-effects` | 77.9% |
-| `css/mediaqueries` | 93.8% | `css/css-properties-values-api` (`@property`) | 56.6% |
-| `css/css-color` | 97.0% | `css/compositing` | 91.8% |
-| `css/css-lists` · `css/cssom` | 90.1% · 84.8% | `css/css-fonts` · `css/css-text` | 60.6% · 58.6% |
-| `css/css-scroll-snap` | 69.6% | `uievents` | 77.5% |
+| `shadow-dom` | 98.6% | `dom/nodes` | 98.3% |
+| `webstorage` | 97.9% | `IndexedDB` | 94.3% |
+| `webaudio` | 92.8% | `html/semantics/popovers` | 89.9% |
+| `css/css-ui` · `css/selectors` | 84.5% · 91.5% | `html/canvas` | 80.3% |
+| `custom-elements` | 72.8% | `workers` | 72.7% |
+| `css/css-tables` · `css/css-flexbox` | 73.1% · 60.3% | `html/semantics/forms` | 74.0% |
+| `css/css-sizing` · `css/css-position` | 59.3% · 68.7% | `WebCryptoAPI` | 99.99% |
+| `webrtc` | 52.3% | `css/css-grid` | 51.6% |
+| `editing` | 97.9% | `css/filter-effects` | 77.9% |
+| `css/mediaqueries` | 94.1% | `css/css-properties-values-api` (`@property`) | 56.8% |
+| `css/css-color` | 97.0% | `css/compositing` | 93.4% |
+| `css/css-lists` · `css/cssom` | 91.1% · 85.9% | `css/css-fonts` · `css/css-text` | 64.1% · 58.6% |
+| `css/css-scroll-snap` | 71.7% | `uievents` | 80.6% |
 
 The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM), vertical writing modes, multi-column layout, the navigation API and `URLPattern`, which are mostly not implemented yet.
 

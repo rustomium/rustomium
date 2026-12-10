@@ -84,7 +84,6 @@ libraries have their own changelogs and versions.
   break no longer include the drawn hyphen.
 - Numbers assigned to numeric style properties from scripts
   (`el.style.gridColumn = 2`) are no longer ignored.
-
 - `getComputedStyle()` returns the used values of `top`, `right`, `bottom`
   and `left` for positioned elements, in pixels, as browsers do: percentages
   are resolved, and `auto` sides of relatively positioned boxes are the
@@ -104,6 +103,19 @@ libraries have their own changelogs and versions.
 - An animation started with `element.animate()` takes effect at once:
   `getComputedStyle()` right after `animate()` sees it (it used to show only
   from the next frame).
+- Gradients in `getComputedStyle()` keep their colours' colour space
+  (`color(srgb …)` is no longer turned into `rgb()`), leave out the default
+  interpolation method and name corners horizontal side first
+  (`to right bottom`).
+- `CSSPageRule` has a working `style` with the `size` and
+  `page-orientation` descriptors, and its margin rules are in `cssRules`;
+  `@page` rules with invalid page selectors are dropped.
+- A style rule's `style` drops invalid declarations, as a style sheet does.
+- `contain` and `content-visibility` are parsed and computed, and style
+  containment scopes counters.
+- `{}`-blocks are allowed in declaration values (`--x: { a }`,
+  `color: {var(--x)}`) where CSS Syntax allows them.
+- SVG presentation attributes cover the full SVG 2 list.
 
 ## [0.1.0-alpha.11] - 2026-12-09
 
