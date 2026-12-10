@@ -132,6 +132,7 @@ pub fn text_style(font: &Font) -> TextStyle {
         features,
         variations,
         optical_sizing: f.optical_sizing,
+        optical_size: None,
         synthesize_bold: f.synthesis[0] != Synthesis::None,
         // `oblique-only`: an italic face is not faked from an upright one.
         synthesize_italic: match f.synthesis[1] {

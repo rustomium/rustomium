@@ -139,6 +139,31 @@ fn optical_sizing_follows_the_font_size() {
         .normalized_coords()
         .to_vec();
     assert_eq!(fixed, at(&mut cx, 14.0, true));
+    // A separate optical size (scaled SVG text) is followed instead of
+    // the size, unless an explicit `opsz` is set.
+    let scaled = TextStyle {
+        optical_sizing: true,
+        optical_size: Some(32.0),
+        ..style(1.0)
+    };
+    let coords = cx.shape("Hamburgefonstiv", &scaled).runs[0]
+        .font
+        .normalized_coords()
+        .to_vec();
+    assert_eq!(coords, at(&mut cx, 32.0, true));
+    let coords = cx
+        .shape(
+            "Hamburgefonstiv",
+            &TextStyle {
+                variations: vec![FontVariation::new(b"opsz", 14.0)],
+                ..scaled
+            },
+        )
+        .runs[0]
+        .font
+        .normalized_coords()
+        .to_vec();
+    assert_eq!(coords, fixed);
 }
 
 #[test]

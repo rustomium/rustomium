@@ -1118,7 +1118,7 @@ impl FontContext {
             && !descriptor_opsz
             && !style.variations.iter().any(|v| v.tag == *b"opsz")
         {
-            set(*b"opsz", style.size);
+            set(*b"opsz", style.optical_size.unwrap_or(style.size));
         }
         for v in &style.variations {
             set(v.tag, v.value);
