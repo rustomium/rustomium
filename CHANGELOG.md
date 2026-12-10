@@ -36,6 +36,21 @@ libraries have their own changelogs and versions.
   palettes built this way used to drop the whole declaration.
   `getComputedStyle()` keeps the colour space of `color()`, `lab()` and
   similar values instead of turning them into `rgb()`.
+- **Scroll snapping and smooth scrolling:** `scroll-snap-type`,
+  `scroll-snap-align`, `scroll-snap-stop`, `scroll-padding-*` and
+  `scroll-margin-*`. Carousels and full-page sections snap after wheel,
+  keyboard and script scrolls, `scroll-behavior: smooth` and the `behavior`
+  option of `scrollTo()`/`scrollIntoView()` animate, and script scrolls fire
+  `scroll` and `scrollend`. Anchor links and `scrollIntoView()` honour
+  `scroll-padding` and `scroll-margin`, so headings no longer hide under a
+  fixed header. `overscroll-behavior-inline`/`-block` are supported.
+- **Forms:** `submit` events are `SubmitEvent`s with `submitter` (React 19
+  form actions, Turbo), `formdata` events fire for `new FormData(form)` and
+  submissions, and forms submit in the page's encoding or `accept-charset`
+  (searches on Shift_JIS, EUC-KR, GBK and windows-1251 pages used to send
+  UTF-8). URLs in such pages encode their query in the page's encoding.
+- **`inert`:** inert content loses focus, is skipped by hit testing and
+  `elementFromPoint()`, and is left out of `Selection.toString()`.
 
 ### Fixed
 
@@ -47,6 +62,11 @@ libraries have their own changelogs and versions.
   absolutely positioned boxes, a grid item's area is the containing block
   of positioned elements placed with `grid-area`, and the static position
   in a right-to-left parent starts at the right edge.
+- White space between table rows or cells no longer creates empty
+  anonymous rows or cells, and replaced elements with a table display are
+  laid out as inline boxes.
+- The client rectangles of a range that ends before a soft hyphen at a line
+  break no longer include the drawn hyphen.
 - Numbers assigned to numeric style properties from scripts
   (`el.style.gridColumn = 2`) are no longer ignored.
 
