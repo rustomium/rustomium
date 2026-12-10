@@ -2912,7 +2912,7 @@ impl Document {
         let moved = self
             .engine
             .borrow_mut()
-            .scroll_element_to(&dom, document, node, x, y);
+            .scroll_element_to(&dom, document, node, x, y, None);
         drop(dom);
         if moved {
             self.dirty = true;
@@ -3039,7 +3039,23 @@ impl Document {
             Some(n) => {
                 let engine = self.engine.borrow();
                 let tree = engine.last_layout()?;
-                tree.bounding_box(n).map(|r| r.y.max(0.0))
+                let y = tree.bounding_box(n)?.y;
+                // The target's `scroll-margin` and the root's
+                // `scroll-padding` (a fixed header) move the position
+                // (CSS Scroll Snap 1 §4, §5).
+                use rustomium_style::computed::StyleLookup;
+                let styles = engine.styles();
+                let margin = styles
+                    .and_then(|s| s.element_styles(n))
+                    .map_or(0.0, |s| s.primary.scroll.margin.top);
+                let padding = dom
+                    .document_element(document)
+                    .and_then(|root| styles?.element_styles(root))
+                    .map_or(0.0, |s| {
+                        let (w, h) = (engine.viewport.width, engine.viewport.height);
+                        s.primary.scroll.padding_px(w, h)[0]
+                    });
+                Some((y - margin - padding).max(0.0))
             }
             None if name.is_empty() || name.eq_ignore_ascii_case("top") => Some(0.0),
             None => None,

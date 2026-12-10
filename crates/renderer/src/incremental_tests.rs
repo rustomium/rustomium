@@ -459,7 +459,8 @@ fn captioned_tables_hold_the_shared_values() {
             "display: inline-table; background: green; position: relative",
         );
         p.check("positioned: the wrapper takes the position");
-        p.dom.set_attribute(e, "style", "display: table; color: blue");
+        p.dom
+            .set_attribute(e, "style", "display: table; color: blue");
         p.check("static again");
     }
 }
@@ -911,7 +912,7 @@ fn passes_over_a_relayout_find_what_changes_add_and_remove() {
             // Scrolled: the page, and the boxes if they scroll.
             p.engine.scroll = (0.0, 40.0);
             p.engine
-                .scroll_element_to(&p.dom, p.document, d4, 0.0, 12.0);
+                .scroll_element_to(&p.dom, p.document, d4, 0.0, 12.0, None);
             compare(&mut p, &format!("{class} scrolled"));
             p.dom.set_attribute(d1, "class", "inner");
             compare(&mut p, &format!("{class} removed"));
@@ -921,7 +922,8 @@ fn passes_over_a_relayout_find_what_changes_add_and_remove() {
             compare(&mut p, &format!("{class} removed everywhere"));
             // (The engine forgets the offsets of boxes that are gone with
             // the next scroll; here by hand.)
-            p.engine.scroll_element_to(&p.dom, p.document, d4, 0.0, 0.0);
+            p.engine
+                .scroll_element_to(&p.dom, p.document, d4, 0.0, 0.0, None);
             p.engine.element_scroll.clear();
             // A text edit elsewhere: everything else is kept.
             let t = p.text_of("sp5");

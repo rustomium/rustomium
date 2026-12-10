@@ -223,6 +223,14 @@ pub(crate) struct Engine {
     /// sticky offsets were last computed for (see
     /// [`rustomium_layout::apply_sticky_offsets`]).
     sticky_applied: Option<(u64, u64, (f32, f32))>,
+    /// The areas each snap container (`None`: the viewport) is snapped
+    /// to (see [`crate::snap`]).
+    pub(crate) snap_targets: HashMap<Option<NodeId>, crate::snap::SnapTargets>,
+    /// The layout (`layout_count`) the snap containers last re-snapped
+    /// after.
+    snap_checked: Option<u64>,
+    /// A document scroll offset a re-snap moved to, for the browser.
+    pub(crate) root_snapped: Option<(f32, f32)>,
     /// A layout (`layout_count`) without sticky boxes.
     no_sticky_layout: Option<u64>,
     style_generation: u64,
@@ -527,6 +535,9 @@ impl Engine {
             element_scroll_left: false,
             sticky_applied: None,
             no_sticky_layout: None,
+            snap_targets: HashMap::new(),
+            snap_checked: None,
+            root_snapped: None,
             style_generation: 0,
             rules_generation: 0,
             layout_generation: 0,
@@ -967,6 +978,11 @@ impl Engine {
     /// Restyles and relays out if any input changed; returns the layout.
     pub(crate) fn ensure_layout(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
         self.ensure_layout_unscrolled(dom, document);
+        // Snap containers snap again after a layout.
+        if self.snap_checked != Some(self.layout_count) {
+            self.snap_checked = Some(self.layout_count);
+            self.resnap_after_layout(dom, document);
+        }
         // Only a new layout (contents placed unscrolled, sizes changed) or
         // new offsets need a pass over the tree.
         let current = (self.layout_count, self.element_scroll_epoch);
@@ -1579,7 +1595,7 @@ impl Engine {
     /// The engine of the frame document `doc` (nested at any depth) for a
     /// query: the frame engines are brought up to date first (a script
     /// may ask before the frame was ever painted).
-    fn frame_engine(
+    pub(crate) fn frame_engine(
         &mut self,
         dom: &Dom,
         document: NodeId,
@@ -1723,8 +1739,16 @@ impl Engine {
         self.children.get_mut(&key)
     }
 
+    /// Sets the offset of scroll container `node` (applied to the layout
+    /// by the next [`Engine::ensure_layout`]).
+    pub(crate) fn set_element_scroll(&mut self, node: NodeId, to: (f32, f32)) {
+        self.element_scroll.insert(node, to);
+        self.element_scroll_epoch += 1;
+    }
+
     /// Scrolls scroll container `node` to `(x, y)` (clamped to its
-    /// scrollable overflow); returns whether its offset changed.
+    /// scrollable overflow; snapped as `snap` intends, `None`: not
+    /// snapped); returns whether its offset changed.
     pub(crate) fn scroll_element_to(
         &mut self,
         dom: &Dom,
@@ -1732,6 +1756,7 @@ impl Engine {
         node: NodeId,
         x: f32,
         y: f32,
+        snap: Option<rustomium_layout::scroll_snap::SnapIntent>,
     ) -> bool {
         if !dom.contains(node) {
             return false;
@@ -1741,8 +1766,12 @@ impl Engine {
         if doc != document
             && let Some((engine, _)) = self.frame_engine(dom, document, doc)
         {
-            return engine.scroll_element_to(dom, doc, node, x, y);
+            return engine.scroll_element_to(dom, doc, node, x, y, snap);
         }
+        let (x, y) = match snap {
+            Some(intent) => self.snap_position(dom, document, Some(node), x, y, intent),
+            None => (x, y),
+        };
         let Some(c) = rustomium_layout::scroll_containers(self.ensure_layout(dom, document))
             .into_iter()
             .find(|c| c.node == node)
@@ -1814,6 +1843,7 @@ impl Engine {
             c.node,
             ox + step(dx, c.user.0),
             oy + step(dy, c.user.1),
+            Some(rustomium_layout::scroll_snap::SnapIntent::Directional),
         )
         .then_some(c.node)
     }

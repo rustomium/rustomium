@@ -196,94 +196,242 @@
   function elementScroll(el) {
     return N.geometry(el, G_SCROLL_POS, 'scrollTop/scrollLeft') || [0, 0];
   }
+  // ----- Script scrolls (CSSOM View "perform a scroll"): snapping (the
+  // host snaps to the snap positions of CSS Scroll Snap), smooth scrolls
+  // run over animation frames, and the `scroll` / `scrollend` events. A
+  // scrolling box is an element or `null` (the viewport).
+  const SNAP_NONE = 0, SNAP_END = 1, SNAP_DIR = 2;
+  const nativeFrame = G.requestAnimationFrame;
+  const frame = (f) => (nativeFrame || G.requestAnimationFrame).call(G, f);
+  const boxOf = (el) => (scrollingRoot(el) ? null : el);
+  const scrollPos = (box) => (box === null ? scroll() : elementScroll(box));
+  // Boxes scrolled since the last frame, and those whose scroll ended.
+  const scrolledBoxes = new Set();
+  const endedBoxes = new Set();
+  // Running smooth scrolls by box.
+  const smoothScrolls = new Map();
+  let scrollEventsQueued = false;
+  function fireScrollEvent(box, type) {
+    if (box === null) {
+      const d = doc();
+      if (d) N.dispatch(d, trusted(new Event(type, { bubbles: true })));
+    } else if (box.isConnected) {
+      N.dispatch(box, trusted(new Event(type)));
+    }
+  }
+  // Fires the events of the boxes scrolled so far ("run the scroll steps").
+  function flushScrollEvents() {
+    const scrolled = [...scrolledBoxes];
+    scrolledBoxes.clear();
+    for (const b of scrolled) fireScrollEvent(b, 'scroll');
+    const ended = [...endedBoxes].filter((b) => !smoothScrolls.has(b));
+    for (const b of ended) {
+      endedBoxes.delete(b);
+      fireScrollEvent(b, 'scrollend');
+    }
+  }
+  function queueScrollEvents() {
+    if (scrollEventsQueued) return;
+    scrollEventsQueued = true;
+    frame(() => {
+      scrollEventsQueued = false;
+      flushScrollEvents();
+    });
+  }
+  // Moves `box` to (x, y) now; whether it moved.
+  function setScrollPos(box, x, y, snap) {
+    const before = scrollPos(box);
+    if (box === null) N.scrollTo(x, y, snap);
+    else N.scrollElement(box, x, y, snap);
+    const after = scrollPos(box);
+    if (after[0] === before[0] && after[1] === before[1]) return false;
+    scrolledBoxes.add(box);
+    return true;
+  }
+  // `scroll-behavior` of the box (the root element's for the viewport).
+  function smoothBox(box, behavior) {
+    if (behavior === 'smooth') return true;
+    if (behavior === 'instant') return false;
+    const el = box === null ? (doc() && doc().documentElement) : box;
+    const s = el && N.scrollStyle(el);
+    return !!(s && s[8]);
+  }
+  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  function smoothStep(box, anim, now) {
+    if (smoothScrolls.get(box) !== anim) return;
+    if (box !== null && !box.isConnected) {
+      smoothScrolls.delete(box);
+      return;
+    }
+    if (anim.start === null) anim.start = now;
+    const t = Math.min(1, Math.max(0, (now - anim.start) / anim.duration));
+    const e = t >= 1 ? 1 : easeInOut(t);
+    const x = anim.from[0] + (anim.to[0] - anim.from[0]) * e;
+    const y = anim.from[1] + (anim.to[1] - anim.from[1]) * e;
+    setScrollPos(box, x, y, SNAP_NONE);
+    if (t >= 1) {
+      smoothScrolls.delete(box);
+      endedBoxes.add(box);
+    } else {
+      frame((n) => smoothStep(box, anim, n));
+    }
+    flushScrollEvents();
+  }
+  // "Perform a scroll" of `box` to (x, y): instantly or smoothly
+  // (`behavior`: 'auto' follows the box's `scroll-behavior`), snapped as
+  // `snap` says. A new scroll of the box ends a running smooth one.
+  function performScroll(box, x, y, behavior, snap) {
+    x = +x; y = +y;
+    if (!Number.isFinite(x)) x = 0;
+    if (!Number.isFinite(y)) y = 0;
+    const running = smoothScrolls.get(box);
+    if (smoothBox(box, behavior)) {
+      const to = N.snapPosition(box, x, y, snap);
+      // A smooth scroll to where one is going changes nothing.
+      if (running && running.to[0] === to[0] && running.to[1] === to[1]) return;
+      smoothScrolls.delete(box);
+      const from = scrollPos(box);
+      if (to[0] === from[0] && to[1] === from[1]) {
+        if (running) {
+          endedBoxes.add(box);
+          queueScrollEvents();
+        }
+        return;
+      }
+      const dist = Math.hypot(to[0] - from[0], to[1] - from[1]);
+      const anim = { from, to, start: null, duration: Math.min(450, 150 + dist / 8) };
+      smoothScrolls.set(box, anim);
+      frame((n) => smoothStep(box, anim, n));
+      return;
+    }
+    smoothScrolls.delete(box);
+    if (setScrollPos(box, x, y, snap) || running) {
+      endedBoxes.add(box);
+      queueScrollEvents();
+    }
+  }
   getter(EP, 'scrollTop', function () {
     return scrollingRoot(this) ? scroll()[1] : elementScroll(this)[1];
   }, function (v) {
-    if (scrollingRoot(this)) N.scrollTo(scroll()[0], +v || 0);
-    else N.scrollElement(this, elementScroll(this)[0], +v || 0);
+    const box = boxOf(this);
+    performScroll(box, scrollPos(box)[0], +v || 0, 'auto', SNAP_END);
   });
   getter(EP, 'scrollLeft', function () {
     return scrollingRoot(this) ? scroll()[0] : elementScroll(this)[0];
   }, function (v) {
-    if (scrollingRoot(this)) N.scrollTo(+v || 0, scroll()[1]);
-    else N.scrollElement(this, +v || 0, elementScroll(this)[1]);
+    const box = boxOf(this);
+    performScroll(box, +v || 0, scrollPos(box)[1], 'auto', SNAP_END);
   });
 
+  // `[x, y, behavior]` of scroll(To|By) arguments: an options dictionary
+  // or two coordinates (the missing ones from `base`).
   function scrollArgs(args, base) {
     let [x, y] = base;
-    if (args.length === 1 && args[0] !== null && typeof args[0] === 'object') {
-      const o = args[0];
+    if (args.length >= 2) return [+args[0] || 0, +args[1] || 0, 'auto'];
+    const o = args[0];
+    if (o !== undefined && o !== null && typeof o !== 'object' && typeof o !== 'function') {
+      throw new TypeError("The provided value is not of type 'ScrollToOptions'.");
+    }
+    let behavior = 'auto';
+    if (o) {
       if (o.left !== undefined) x = +o.left || 0;
       if (o.top !== undefined) y = +o.top || 0;
-      return [x, y, true];
+      if (o.behavior !== undefined) {
+        behavior = String(o.behavior);
+        if (behavior !== 'auto' && behavior !== 'instant' && behavior !== 'smooth') {
+          throw new TypeError(`The provided value '${behavior}' is not a valid enum value of type ScrollBehavior.`);
+        }
+      }
     }
-    if (args.length >= 2) return [+args[0] || 0, +args[1] || 0, false];
-    return [x, y, false];
+    return [x, y, behavior];
   }
-  function windowScrollTo(...args) {
-    const [x, y] = scrollArgs(args, scroll());
-    N.scrollTo(x, y);
+  function boxScrollTo(box, args) {
+    const [x, y, behavior] = scrollArgs(args, scrollPos(box));
+    performScroll(box, x, y, behavior, SNAP_END);
   }
-  function windowScrollBy(...args) {
-    const [dx, dy] = scrollArgs(args, [0, 0]);
-    const [x, y] = scroll();
-    N.scrollTo(x + dx, y + dy);
+  function boxScrollBy(box, args) {
+    const [dx, dy, behavior] = scrollArgs(args, [0, 0]);
+    const [x, y] = scrollPos(box);
+    performScroll(box, x + dx, y + dy, behavior, SNAP_DIR);
   }
+  function windowScrollTo(...args) { boxScrollTo(null, args); }
+  function windowScrollBy(...args) { boxScrollBy(null, args); }
   for (const name of ['scrollTo', 'scroll']) {
-    method(EP, name, function (...args) {
-      if (scrollingRoot(this)) windowScrollTo(...args);
-      else {
-        const [x, y] = scrollArgs(args, elementScroll(this));
-        N.scrollElement(this, x, y);
-      }
-    });
+    method(EP, name, function (...args) { boxScrollTo(boxOf(this), args); });
   }
-  method(EP, 'scrollBy', function (...args) {
-    if (scrollingRoot(this)) windowScrollBy(...args);
-    else {
-      const [dx, dy] = scrollArgs(args, [0, 0]);
-      const [x, y] = elementScroll(this);
-      N.scrollElement(this, x + dx, y + dy);
-    }
-  });
+  method(EP, 'scrollBy', function (...args) { boxScrollBy(boxOf(this), args); });
+
+  // The position along one axis that brings [a0, a1] into the port
+  // [p0, p1] as `align` says (CSSOM View "scroll a target into view"),
+  // from scroll position `cur`.
+  function alignAxis(cur, a0, a1, p0, p1, align) {
+    const size = a1 - a0, port = p1 - p0;
+    if (align === 'start') return cur + a0 - p0;
+    if (align === 'end') return cur + a1 - p1;
+    if (align === 'center') return cur + (a0 + a1) / 2 - (p0 + p1) / 2;
+    // nearest
+    if (a0 < p0 && a1 > p1) return cur;
+    if ((a0 < p0 && size <= port) || (a1 > p1 && size > port)) return cur + a0 - p0;
+    if ((a0 < p0 && size > port) || (a1 > p1 && size <= port)) return cur + a1 - p1;
+    return cur;
+  }
+  const ALIGN = ['start', 'center', 'end', 'nearest'];
   method(EP, 'scrollIntoView', function scrollIntoView(arg) {
-    let m = N.metrics(this, 'scrollIntoView');
-    if (!m || m.boxes.length === 0) return;
-    let u = union(m.boxes);
-    let block = 'start';
+    let block = 'start', inline = 'nearest', behavior = 'auto';
     if (arg === false) block = 'end';
-    else if (arg && typeof arg === 'object' && arg.block) block = String(arg.block);
-    // Scroll containers on the way up first, innermost first.
-    for (let a = this.parentElement; a; a = a.parentElement) {
-      if (scrollingRoot(a)) break;
-      const am = N.metrics(a, 'scrollIntoView');
-      if (!am || am.inline || !am.padding || !am.scrollPos) continue;
-      const port = am.padding;
-      if (am.scroll[1] <= port[3] + 0.5) continue;
-      const top = u[1] - port[1];
-      const ph = port[3];
-      let to = am.scrollPos[1] + top;
-      if (block === 'end') to = am.scrollPos[1] + top + u[3] - ph;
-      else if (block === 'center') to = am.scrollPos[1] + top + u[3] / 2 - ph / 2;
-      else if (block === 'nearest') {
-        if (top >= 0 && top + u[3] <= ph) continue;
-        to = top < 0 ? am.scrollPos[1] + top : am.scrollPos[1] + top + u[3] - ph;
+    else if (arg && typeof arg === 'object') {
+      if (arg.block !== undefined) block = String(arg.block);
+      if (arg.inline !== undefined) inline = String(arg.inline);
+      if (arg.behavior !== undefined) behavior = String(arg.behavior);
+      if (!ALIGN.includes(block) || !ALIGN.includes(inline) ||
+        !['auto', 'instant', 'smooth'].includes(behavior)) {
+        throw new TypeError('The provided value is not a valid enum value.');
       }
-      N.scrollElement(a, am.scrollPos[0], to);
-      m = N.metrics(this, 'scrollIntoView');
-      if (!m || m.boxes.length === 0) return;
-      u = union(m.boxes);
     }
-    const vh = N.viewport()[1];
+    const m = N.metrics(this, 'scrollIntoView');
+    if (!m || m.boxes.length === 0) return;
+    const sm = N.scrollStyle(this);
+    const margin = sm ? sm.slice(4, 8) : [0, 0, 0, 0];
+    const u = union(m.clientBoxes);
+    // The target: the border box grown by `scroll-margin`, moved by the
+    // scrolls of the boxes below the one being scrolled.
+    let t0 = [u[0] - margin[3], u[1] - margin[0]];
+    let t1 = [u[0] + u[2] + margin[1], u[1] + u[3] + margin[2]];
+    const inSticky = (el, box) => {
+      for (let a = el; a && a !== box && a.nodeType === 1; a = a.parentElement) {
+        if (G.getComputedStyle(a).position === 'sticky') return true;
+      }
+      return false;
+    };
+    const scrollBox = (box, port) => {
+      const s = box === null ? N.scrollStyle(doc().documentElement) : N.scrollStyle(box);
+      // A target in a sticky box (stuck to the scrollport) ignores the
+      // padding, as in Gecko and Blink.
+      const pad = s && !inSticky(this, box) ? s.slice(0, 4) : [0, 0, 0, 0];
+      const cur = scrollPos(box);
+      const x = alignAxis(cur[0], t0[0], t1[0], port[0] + pad[3], port[0] + port[2] - pad[1], inline);
+      const y = alignAxis(cur[1], t0[1], t1[1], port[1] + pad[0], port[1] + port[3] - pad[2], block);
+      const to = N.snapPosition(box, x, y, SNAP_END);
+      const dx = to[0] - cur[0], dy = to[1] - cur[1];
+      t0 = [t0[0] - dx, t0[1] - dy];
+      t1 = [t1[0] - dx, t1[1] - dy];
+      if (dx !== 0 || dy !== 0) performScroll(box, to[0], to[1], behavior, SNAP_END);
+    };
+    // Scroll containers on the way up first, innermost first; fixed
+    // boxes stay where they are in the viewport.
+    for (let a = this.parentElement || (this.parentNode && this.parentNode.host); a;
+      a = a.parentElement || (a.parentNode && a.parentNode.host)) {
+      if (scrollingRoot(a)) break;
+      const s = N.scrollStyle(a);
+      if (!s || !s[9]) continue;
+      const am = N.metrics(a, 'scrollIntoView');
+      if (!am || !am.padding) continue;
+      scrollBox(a, am.padding);
+    }
+    if (m.fixed) return;
     const [sx, sy] = scroll();
-    let y = u[1];
-    if (block === 'end') y = u[1] + u[3] - vh;
-    else if (block === 'center') y = u[1] + u[3] / 2 - vh / 2;
-    else if (block === 'nearest') {
-      if (u[1] >= sy && u[1] + u[3] <= sy + vh) return;
-      y = u[1] < sy ? u[1] : u[1] + u[3] - vh;
-    }
-    N.scrollTo(sx, y);
+    const vp = N.viewport();
+    scrollBox(null, [sx, sy, vp[0], vp[1]]);
   });
   method(EP, 'scrollIntoViewIfNeeded', function () {
     this.scrollIntoView({ block: 'nearest' });

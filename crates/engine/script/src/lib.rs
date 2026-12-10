@@ -76,7 +76,7 @@ use rustomium_bindings::Env;
 pub use rustomium_bindings::fonts::FontDescriptors;
 pub use rustomium_bindings::{
     CookieInfo, ElementMetrics, Geometry, GeometryQuery, HostCall, NavigationRequest, NetRequest,
-    NetResponse, RectF, ViewHost, ViewportInfo,
+    NetResponse, RectF, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
 };
 use rustomium_dom::{Dom, NodeId};
 

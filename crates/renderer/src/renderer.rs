@@ -512,6 +512,9 @@ struct Renderer {
     /// When to give back memory next (see [`Renderer::trim_memory`]), and
     /// whether that trim is a full one (after loading, when hidden).
     trim_at: Option<Instant>,
+    /// When the user's scrolls of these boxes (`None`: the document)
+    /// settle, so that their snap containers snap (CSS Scroll Snap 1).
+    user_snap: Option<(Instant, Vec<Option<NodeId>>)>,
     trim_full: bool,
     /// [`rustomium_script::syntax_tree_epoch`] after the last trim that
     /// kept no syntax tree.
@@ -610,6 +613,7 @@ impl Renderer {
             discovered: None,
             discovered_dom: None,
             trim_at: None,
+            user_snap: None,
             trim_full: false,
             trim_epoch: None,
             images_released: false,
@@ -768,6 +772,9 @@ impl Renderer {
         }
         if let Some(t) = self.trim_at {
             at(t);
+        }
+        if let Some((t, _)) = &self.user_snap {
+            at(*t);
         }
         if let Some(t) = self.ax.deadline() {
             at(t);
@@ -999,13 +1006,18 @@ impl Renderer {
                 }
             }
             ToRenderer::Scroll { x, y } => {
+                let mut moved = false;
                 if let Some(doc) = self.doc.as_mut() {
                     let pos = (x.max(0.0), y.max(0.0));
                     let mut engine = doc.engine.borrow_mut();
                     if engine.scroll != pos {
                         engine.scroll = pos;
                         self.input.scrolled = true;
+                        moved = true;
                     }
+                }
+                if moved {
+                    self.user_scrolled(None);
                 }
             }
             ToRenderer::PointerMove(pos) => {
@@ -1754,10 +1766,14 @@ impl Renderer {
             doc.dirty = true;
             return;
         }
+        let scrolled_nodes = scrolled.clone();
         for node in scrolled {
             doc.with_page(|p| p.dispatch_simple_event(node, "scroll", false));
         }
         doc.after_script();
+        for node in scrolled_nodes {
+            self.user_scrolled(Some(node));
+        }
     }
 
     fn wheel(
@@ -1834,6 +1850,7 @@ impl Renderer {
                     doc.engine.borrow_mut().scroll = (sx, sy);
                     self.input.scrolled = true;
                     self.send(FromRenderer::ScrollTo { x: sx, y: sy });
+                    self.user_scrolled(None);
                 }
                 _ => self.send(FromRenderer::WheelUnhandled { dx, dy }),
             }
@@ -2394,6 +2411,7 @@ impl Renderer {
     /// progress.
     fn update(&mut self) {
         self.flush_pointer_move();
+        self.settle_user_scrolls();
         // The first frame goes out as soon as it may (stylesheets and the
         // parser allow it), before the next run of script tasks: start-up
         // scripts that arrived together (preloaded) would otherwise hold it
@@ -2772,6 +2790,14 @@ impl Renderer {
                 doc.engine.borrow_mut().scroll = (0.0, y);
             }
             self.send(FromRenderer::ScrollTo { x: 0.0, y });
+        } else if let Some((x, y)) = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.engine.borrow_mut().take_root_snap())
+        {
+            // The document snapped again after the layout (CSS Scroll
+            // Snap): the frame shows it there.
+            self.send(FromRenderer::ScrollTo { x, y });
         }
         self.update_hover();
     }
@@ -2821,6 +2847,64 @@ impl Renderer {
                 id: navigation,
                 state: LoadState::Interactive,
             });
+        }
+    }
+}
+
+/// How long a user's scroll stays still before its snap container snaps.
+const USER_SNAP_DELAY: Duration = Duration::from_millis(150);
+
+impl Renderer {
+    /// The user scrolled `node` (`None`: the document): it snaps once the
+    /// scroll settles.
+    fn user_scrolled(&mut self, node: Option<NodeId>) {
+        let at = Instant::now() + USER_SNAP_DELAY;
+        let boxes = match self.user_snap.take() {
+            Some((_, mut boxes)) => {
+                if !boxes.contains(&node) {
+                    boxes.push(node);
+                }
+                boxes
+            }
+            None => vec![node],
+        };
+        self.user_snap = Some((at, boxes));
+    }
+
+    /// Snaps the boxes whose user scrolls settled.
+    fn settle_user_scrolls(&mut self) {
+        match self.user_snap {
+            Some((at, _)) if at <= Instant::now() => {}
+            _ => return,
+        }
+        let Some((_, boxes)) = self.user_snap.take() else {
+            return;
+        };
+        let Some(doc) = self.doc.as_mut() else { return };
+        let mut scrolled = Vec::new();
+        let mut root = None;
+        if let Some((dom, document)) = doc.dom() {
+            let mut engine = doc.engine.borrow_mut();
+            for node in boxes {
+                if let Some(to) = engine.settle_user_scroll(&dom, document, node) {
+                    match node {
+                        None => root = Some(to),
+                        Some(n) => scrolled.push(n),
+                    }
+                }
+            }
+        }
+        if let Some((x, y)) = root {
+            self.input.scrolled = true;
+            self.send(FromRenderer::ScrollTo { x, y });
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !scrolled.is_empty() {
+            doc.dirty = true;
+            for node in scrolled {
+                doc.with_page(|p| p.dispatch_simple_event(node, "scroll", false));
+            }
+            doc.after_script();
         }
     }
 }
