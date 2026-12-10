@@ -158,9 +158,6 @@ fn parse_declarations(text: &str) -> Vec<Decl> {
         if !name.starts_with("--") {
             value = canon_numbers(value);
         }
-        if let Some(c) = rustomium_style::color::specified_color_value(&name, &value) {
-            value = c;
-        }
         out.retain(|d| d.name != name);
         out.push(Decl::new(name, value, important));
     };
@@ -250,7 +247,12 @@ fn with_decls<R>(vm: &Vm, el: NodeId, f: impl FnOnce(&[Decl]) -> R) -> R {
 /// side of.
 fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
     if let Some(d) = decls.iter().find(|d| d.name == name) {
-        return Some((d.value.clone(), d.important));
+        // Colours serialize canonically (`#FFF` → `rgb(255, 255, 255)`);
+        // the text is kept as written, as serializing can lose precision
+        // (the origin of a relative colour).
+        let value = rustomium_style::color::specified_color_value(name, &d.value)
+            .unwrap_or_else(|| d.value.clone());
+        return Some((value, d.important));
     }
     for (sh, longhands) in SHORTHANDS {
         if let Some(i) = longhands.iter().position(|l| *l == name)
@@ -334,10 +336,6 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     if !name.starts_with("--") {
         value = canon_numbers(value);
-    }
-    // Colours serialize canonically (`#FFF` → `rgb(255, 255, 255)`).
-    if let Some(c) = rustomium_style::color::specified_color_value(&name, &value) {
-        value = c;
     }
     // A shorthand sets its longhands: their declarations go.
     let longhands: Vec<&'static str> = rustomium_style::properties::ShorthandId::from_name(&name)
