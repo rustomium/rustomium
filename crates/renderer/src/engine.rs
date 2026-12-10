@@ -3536,6 +3536,24 @@ fn serialize_computed(
             SvgColor::CurrentColor => color(cv.color),
         };
         p("filter", filter_list(cv.svg.filter.as_deref(), cv.color));
+        let c = &cv.compositing;
+        p(
+            "backdrop-filter",
+            filter_list(c.backdrop_filter.as_deref(), cv.color),
+        );
+        p("mix-blend-mode", c.mix_blend_mode.name().into());
+        p(
+            "isolation",
+            (if c.isolate { "isolate" } else { "auto" }).into(),
+        );
+        p(
+            "background-blend-mode",
+            rustomium_style::compositing::background_blend_text(c),
+        );
+        p(
+            "will-change",
+            rustomium_style::compositing::will_change_text(c),
+        );
         p("flood-color", svg_color(cv.svg.flood_color));
         p("flood-opacity", num(cv.svg.flood_opacity));
         p("lighting-color", svg_color(cv.svg.lighting_color));
