@@ -219,12 +219,13 @@ pub(crate) fn self_static_align(
     height: f32,
 ) -> Option<StaticAlign> {
     use AlignKeyword as K;
-    let justify = match (child.justify_self.keyword, block) {
+    let (justify_self, align_self) = (child.justify_self.used(), child.align_self.used());
+    let justify = match (justify_self.keyword, block) {
         (K::Auto, Some(parent)) => parent.justify_items,
-        _ => child.justify_self,
+        _ => justify_self,
     };
     let plain = |k: AlignKeyword| matches!(k, K::Normal | K::Stretch | K::Auto);
-    if plain(justify.keyword) && plain(child.align_self.keyword) {
+    if plain(justify.keyword) && plain(align_self.keyword) {
         return None;
     }
     let start = if rtl { 1.0 } else { 0.0 };
@@ -242,7 +243,7 @@ pub(crate) fn self_static_align(
         K::Right => 1.0,
         _ => start,
     };
-    let y = match child.align_self.keyword {
+    let y = match align_self.keyword {
         K::Center => 0.5,
         K::End | K::FlexEnd | K::SelfEnd | K::LastBaseline => 1.0,
         _ => 0.0,
@@ -254,7 +255,7 @@ pub(crate) fn self_static_align(
         x,
         y,
         safe_x: safe(justify, start),
-        safe_y: safe(child.align_self, 0.0),
+        safe_y: safe(align_self, 0.0),
     })
 }
 

@@ -171,8 +171,8 @@ pub(crate) fn layout_abspos_aligned(
     );
     let rtl = style.direction == Direction::Rtl;
     // `auto` behaves as `normal` for the position of an abspos box.
-    let jself = style.justify_self;
-    let aself = style.align_self;
+    let jself = style.justify_self.used();
+    let aself = style.align_self.used();
     let stretch_w = stretches(jself, replaced.is_some());
     let stretch_h = stretches(aself, replaced.is_some());
     let child_cb = Cb {

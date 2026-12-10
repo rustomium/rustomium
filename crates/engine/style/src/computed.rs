@@ -796,6 +796,12 @@ pub enum AlignKeyword {
     SpaceAround,
     /// `space-evenly`.
     SpaceEvenly,
+    /// `anchor-center` (`align-self` / `justify-self` only): centers an
+    /// absolutely positioned box on its default anchor box; without one
+    /// (we implement no anchor positioning, so always) it behaves as
+    /// `center`. Layout reads it through [`Alignment::used`].
+    /// <https://drafts.csswg.org/css-anchor-position-1/#anchor-center>
+    AnchorCenter,
 }
 
 /// A computed alignment value: keyword plus overflow position.
@@ -818,6 +824,18 @@ impl Alignment {
         Alignment {
             keyword,
             overflow: OverflowPosition::Default,
+        }
+    }
+
+    /// The alignment layout applies: `anchor-center` without a default
+    /// anchor box behaves as `center` (CSS Anchor Positioning 1 §5.3).
+    pub const fn used(self) -> Alignment {
+        match self.keyword {
+            AlignKeyword::AnchorCenter => Alignment {
+                keyword: AlignKeyword::Center,
+                overflow: self.overflow,
+            },
+            _ => self,
         }
     }
 }

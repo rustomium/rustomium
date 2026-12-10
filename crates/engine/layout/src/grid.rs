@@ -1436,6 +1436,7 @@ fn column_contrib(ctx: &mut LayoutContext<'_>, it: &Item, tracks: &[Track], gap:
 
 /// The resolved `justify-self` / `align-self` of an item.
 fn self_alignment(own: Alignment, parent: Alignment) -> Alignment {
+    let own = own.used();
     if own.keyword == AlignKeyword::Auto {
         if parent.keyword == AlignKeyword::Auto {
             Alignment::NORMAL
