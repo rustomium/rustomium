@@ -6,7 +6,9 @@
 //! dictionary/LSTM segmentation (Thai, Lao, Khmer, Myanmar) get no
 //! word-internal break opportunities yet.
 
-use icu_segmenter::options::{LineBreakOptions, WordBreakInvariantOptions};
+use icu_segmenter::options::{
+    LineBreakOptions, LineBreakStrictness, LineBreakWordOption, WordBreakInvariantOptions,
+};
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter, WordSegmenter};
 
 /// Returns all grapheme cluster boundaries, including `0` and `text.len()`.
@@ -100,6 +102,24 @@ pub struct LineBreak {
     pub mandatory: bool,
 }
 
+/// A letter or number (CJK included), between which `keep-all` keeps
+/// words together.
+fn is_letter_unit(c: char) -> bool {
+    c.is_alphanumeric()
+}
+
+fn is_hiragana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{309f}')
+}
+
+fn is_katakana(c: char) -> bool {
+    matches!(c, '\u{30a0}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}')
+}
+
+fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
 fn is_hard_break_char(c: char) -> bool {
     matches!(
         c,
@@ -107,16 +127,93 @@ fn is_hard_break_char(c: char) -> bool {
     )
 }
 
+/// The strictness of line breaking rules (CSS `line-break`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Strictness {
+    /// The strictest rules (CSS `strict`, and `auto`).
+    #[default]
+    Strict,
+    /// CSS `normal`: breaks before small kana and some CJK marks.
+    Normal,
+    /// CSS `loose`: the least restrictive rules.
+    Loose,
+    /// CSS `anywhere`: a break opportunity at every grapheme boundary.
+    Anywhere,
+}
+
+/// Breaks inside words (CSS `word-break`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WordRule {
+    /// UAX #14 rules.
+    #[default]
+    Normal,
+    /// Breaks between letters too (CSS `break-all`).
+    BreakAll,
+    /// No breaks between letters and numbers, CJK included (CSS
+    /// `keep-all`).
+    KeepAll,
+    /// `keep-all`, plus breaks between phrases (CSS `auto-phrase`): an
+    /// approximation for Japanese, before kanji or katakana that follow
+    /// hiragana.
+    AutoPhrase,
+}
+
+/// Line breaking rules: [`line_breaks_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BreakRules {
+    /// `line-break`.
+    pub strictness: Strictness,
+    /// `word-break`.
+    pub word: WordRule,
+}
+
 /// Returns line-break opportunities after position 0, ending with `text.len()`
 /// (which is always reported as mandatory).
 pub fn line_breaks(text: &str) -> Vec<LineBreak> {
+    line_breaks_with(text, BreakRules::default())
+}
+
+/// [`line_breaks`] with the given rules.
+pub fn line_breaks_with(text: &str, rules: BreakRules) -> Vec<LineBreak> {
     if text.is_empty() {
         return Vec::new();
     }
-    let segmenter = LineSegmenter::new_for_non_complex_scripts(LineBreakOptions::default());
+    let mut options = LineBreakOptions::default();
+    options.strictness = Some(match rules.strictness {
+        Strictness::Strict => LineBreakStrictness::Strict,
+        Strictness::Normal => LineBreakStrictness::Normal,
+        Strictness::Loose => LineBreakStrictness::Loose,
+        Strictness::Anywhere => LineBreakStrictness::Anywhere,
+    });
+    // `keep-all` suppresses the opportunities between letters (UAX #14
+    // classes AL, NU, ID and the like) of the normal rules; ICU's
+    // keep-all tailoring also drops those after hyphens, so it is not
+    // used.
+    let keep_all = matches!(rules.word, WordRule::KeepAll | WordRule::AutoPhrase);
+    options.word_option = Some(match rules.word {
+        WordRule::BreakAll => LineBreakWordOption::BreakAll,
+        _ => LineBreakWordOption::Normal,
+    });
+    let segmenter = LineSegmenter::new_for_non_complex_scripts(options);
+    let phrase = rules.word == WordRule::AutoPhrase;
     segmenter
         .segment_str(text)
         .filter(|&offset| offset > 0)
+        .filter(|&offset| {
+            if !keep_all || offset == text.len() {
+                return true;
+            }
+            let (Some(before), Some(after)) = (
+                text[..offset].chars().next_back(),
+                text[offset..].chars().next(),
+            ) else {
+                return true;
+            };
+            if !(is_letter_unit(before) && is_letter_unit(after)) {
+                return true;
+            }
+            phrase && is_hiragana(before) && (is_kanji(after) || is_katakana(after))
+        })
         .map(|offset| LineBreak {
             offset,
             mandatory: offset == text.len()

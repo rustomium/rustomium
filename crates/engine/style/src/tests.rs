@@ -5036,3 +5036,35 @@ fn hyphens_and_webkit_hyphens() {
         "(-webkit-hyphens: none) and (not (margin-trim: inline))"
     ));
 }
+
+#[test]
+fn counter_properties_and_functions() {
+    use crate::counters::{CounterProperty as C, to_css};
+    let (dom, d) = doc(&format!(
+        "{STD}<style>#x {{ counter-reset: a reversed(b) c -3 a 2; counter-increment: a; counter-set: none }}\
+         #x::before {{ content: counter(a) counters(b, '.', lower-roman) }}\
+         #y {{ counter-reset: a none; counter-increment: none 1; content: counter(a, none) }}\
+         </style><div id=p style='counter-set: q 4'><p id=x>t</p><p id=y>u</p></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let x = st.element_styles(by_id(&dom, d, "x")).unwrap();
+    let cv = &x.primary;
+    assert_eq!(
+        to_css(&cv.counter_reset, C::Reset),
+        "a 0 reversed(b) c -3 a 2"
+    );
+    assert_eq!(to_css(&cv.counter_increment, C::Increment), "a 1");
+    assert_eq!(to_css(&cv.counter_set, C::Set), "none");
+    let before = x.before.as_ref().expect("::before");
+    assert_eq!(
+        before.content,
+        Content::Items(Arc::from([
+            ContentItem::Counter("a".into(), ListStyleType::Decimal),
+            ContentItem::Counters("b".into(), ".".into(), ListStyleType::LowerRoman),
+        ]))
+    );
+    // Invalid values are dropped; counters are not inherited.
+    let y = &st.element_styles(by_id(&dom, d, "y")).unwrap().primary;
+    assert!(y.counter_reset.is_none() && y.counter_increment.is_none());
+    assert!(y.counter_set.is_none());
+}

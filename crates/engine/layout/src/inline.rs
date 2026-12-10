@@ -46,16 +46,31 @@ use crate::geom::{Edges, Point, Rect};
 use crate::intrinsic::{intrinsic_sizes, margin_horizontal};
 use crate::sizing;
 
+/// Per-byte flags of the paragraph text.
+type Flags = u16;
+
 /// A collapsible space (removed at line start/end).
-const COLLAPSIBLE: u8 = 1;
+const COLLAPSIBLE: Flags = 1;
 /// A preserved space that hangs at the end of a line (`pre-wrap`).
-const HANG: u8 = 2;
+const HANG: Flags = 2;
 /// No soft wrap opportunity after this byte.
-const NOWRAP: u8 = 4;
+const NOWRAP: Flags = 4;
 /// A forced line break character.
-const NEWLINE: u8 = 8;
+const NEWLINE: Flags = 8;
 /// `overflow-wrap`-style emergency breaks are allowed in this text.
-const BREAK_ANYWHERE: u8 = 16;
+const BREAK_ANYWHERE: Flags = 16;
+/// The emergency breaks are soft wrap opportunities for min-content
+/// (`overflow-wrap: anywhere`, `word-break: break-word`).
+const ANYWHERE_MIN: Flags = 32;
+/// The line breaking rules of the text (`word-break`, `line-break`):
+/// four bits from [`RULES_SHIFT`], see [`rules_of`].
+const RULES_MASK: Flags = 0b1111 << RULES_SHIFT;
+const RULES_SHIFT: u32 = 6;
+/// Soft hyphens are not break opportunities (`hyphens: none`).
+const NO_SHY: Flags = 1024;
+
+/// U+00AD SOFT HYPHEN, as UTF-8.
+const SHY: &[u8] = "\u{ad}".as_bytes();
 
 const EPS: f32 = 0.01;
 
@@ -80,6 +95,9 @@ pub(crate) struct Piece {
     glyphs: Vec<Glyph>,
     /// How the glyphs' clusters are ordered (see [`Piece::glyph_span`]).
     order: ClusterOrder,
+    /// The hyphen shown in place of a soft hyphen the line breaks at
+    /// (cluster unused), when the piece has soft hyphens.
+    hyphen: Option<Glyph>,
 }
 
 /// The order of a piece's glyph clusters, from shaping: non-decreasing for
@@ -163,13 +181,25 @@ pub(crate) struct Prepared {
     base_adv: Vec<f32>,
     /// Prefix sums of `base_adv`.
     pre_text: Vec<f64>,
-    flags: Vec<u8>,
+    flags: Vec<Flags>,
     /// Allowed break opportunities `(offset, mandatory)`, ending with `text.len()`.
     breaks: Vec<(usize, bool)>,
     /// Bidi level per byte when the paragraph needs bidi.
     levels: Option<Vec<u8>>,
     base_level: u8,
     has_content: bool,
+    /// The offsets of inline box boundaries inside the text (sorted), with
+    /// the line breaking flags of the boxes' nearest common ancestor,
+    /// which control wrapping there (CSS Text 3 §5.1).
+    boundaries: Vec<(usize, Flags)>,
+    /// The content ranges of inline boxes with `wrap-inside: avoid`.
+    avoid: Vec<Range<usize>>,
+    /// The opportunities `keep-all` suppresses (sorted), taken when a line
+    /// has no other one (CSS Text 3 §5.2).
+    relaxed: Vec<usize>,
+    /// The break opportunities after a soft hyphen, sorted, with the
+    /// width the hyphen shown there adds to the line.
+    hyphens: Vec<(usize, f32)>,
 }
 
 impl Prepared {
@@ -177,6 +207,43 @@ impl Prepared {
     /// space and empty inline boxes).
     pub(crate) fn has_content(&self) -> bool {
         self.has_content
+    }
+
+    /// The width a hyphen adds to a line broken at opportunity `b`
+    /// (after a soft hyphen), if any.
+    fn hyphen_at(&self, b: usize) -> Option<f32> {
+        self.hyphens
+            .binary_search_by_key(&b, |h| h.0)
+            .ok()
+            .map(|i| self.hyphens[i].1)
+    }
+
+    /// Whether an emergency break (`kind`: [`BREAK_ANYWHERE`] for lines,
+    /// [`ANYWHERE_MIN`] for min-content) may cut the text at grapheme
+    /// boundary `at`: by the flags of the text before it, or at an inline
+    /// box boundary by those of the boxes' common ancestor.
+    fn can_cut(&self, at: usize, kind: Flags) -> bool {
+        // (Not after a space ending a `nowrap` box, as in browsers.)
+        let f = match self.boundaries.binary_search_by_key(&at, |x| x.0) {
+            Ok(i) if self.text.as_bytes()[at - 1] != b' ' => self.boundaries[i].1,
+            _ => self.flags[at - 1],
+        };
+        f & (kind | NOWRAP) == kind
+    }
+
+    /// Whether [`Self::can_cut`] may hold somewhere in `[s, e)`.
+    fn may_cut(&self, s: usize, e: usize, kind: Flags) -> bool {
+        self.flags[s..e].iter().any(|f| f & kind != 0)
+            || self
+                .boundaries
+                .iter()
+                .any(|&(o, f)| s < o && o < e && f & kind != 0)
+    }
+
+    /// Whether opportunity `b` is inside an inline box with
+    /// `wrap-inside: avoid`.
+    fn inside_avoid(&self, b: usize) -> bool {
+        self.avoid.iter().any(|r| r.start < b && b < r.end)
     }
 
     /// Whether content follows byte `e` of the paragraph: other than
@@ -220,7 +287,7 @@ fn transform_text(s: &str, t: TextTransform, prev: Option<char>) -> String {
 
 struct Collector {
     text: String,
-    flags: Vec<u8>,
+    flags: Vec<Flags>,
     /// Per byte of `text`: the byte offset in the source text box's data
     /// (for mapping fragments back to DOM offsets).
     src: Vec<u32>,
@@ -232,7 +299,7 @@ struct Collector {
 }
 
 impl Collector {
-    fn append(&mut self, c: char, flags: u8) {
+    fn append(&mut self, c: char, flags: Flags) {
         let start = self.text.len();
         self.text.push(c);
         for _ in start..self.text.len() {
@@ -245,7 +312,7 @@ impl Collector {
     /// transform (as `push_text` would char by char): each run of white
     /// space becomes one collapsible space (none after one), every other
     /// run is copied whole, with the source offset of each byte's char.
-    fn push_collapsed(&mut self, raw: &str, flags: u8) {
+    fn push_collapsed(&mut self, raw: &str, flags: Flags) {
         // The white space of `collapse` is ASCII, so scanning bytes never
         // splits a char.
         let ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
@@ -323,7 +390,7 @@ impl Collector {
         self.src.reserve(transformed.len());
         let mode = style.white_space_collapse;
         let wrap = style.text_wrap_mode == TextWrapMode::Wrap;
-        let base = (if wrap { 0 } else { NOWRAP }) | overflow_wrap_flag(style);
+        let base = (if wrap { 0 } else { NOWRAP }) | break_flags(style);
         let mut seg_start = self.text.len();
         let close = |c: &mut Collector, seg_start: usize| {
             if c.text.len() > seg_start {
@@ -408,13 +475,189 @@ impl Collector {
     }
 }
 
-/// `overflow-wrap: anywhere | break-word` allows emergency breaks.
-fn overflow_wrap_flag(style: &ComputedValues) -> u8 {
+/// The line breaking flags of `style`: emergency breaks
+/// (`overflow-wrap: anywhere | break-word`, `word-break: break-word`), the
+/// `word-break` and `line-break` rules and `hyphens: none`.
+fn break_flags(style: &ComputedValues) -> Flags {
     use rustomium_style::computed::OverflowWrap;
-    match style.overflow_wrap {
+    use rustomium_style::ui::{Hyphens, LineBreak, WordBreak};
+    let mut f = match style.overflow_wrap {
         OverflowWrap::Normal => 0,
-        OverflowWrap::Anywhere | OverflowWrap::BreakWord => BREAK_ANYWHERE,
+        OverflowWrap::BreakWord => BREAK_ANYWHERE,
+        OverflowWrap::Anywhere => BREAK_ANYWHERE | ANYWHERE_MIN,
+    };
+    let word: Flags = match style.word_break {
+        WordBreak::BreakAll => 1,
+        WordBreak::KeepAll => 2,
+        WordBreak::BreakWord => {
+            f |= BREAK_ANYWHERE | ANYWHERE_MIN;
+            0
+        }
+        WordBreak::AutoPhrase => 3,
+        WordBreak::Normal | WordBreak::Manual => 0,
+    };
+    let strictness: Flags = match style.line_break {
+        LineBreak::Auto | LineBreak::Strict => 0,
+        LineBreak::Normal => 1,
+        LineBreak::Loose => 2,
+        LineBreak::Anywhere => 3,
+    };
+    if style.hyphens == Hyphens::None {
+        f |= NO_SHY;
     }
+    f | (word | strictness << 2) << RULES_SHIFT
+}
+
+/// The line breaking rules encoded in `flags` (see [`break_flags`]).
+fn rules_of(flags: Flags) -> segment::BreakRules {
+    let bits = (flags & RULES_MASK) >> RULES_SHIFT;
+    segment::BreakRules {
+        word: match bits & 3 {
+            1 => segment::WordRule::BreakAll,
+            2 => segment::WordRule::KeepAll,
+            3 => segment::WordRule::AutoPhrase,
+            _ => segment::WordRule::Normal,
+        },
+        strictness: match bits >> 2 {
+            1 => segment::Strictness::Normal,
+            2 => segment::Strictness::Loose,
+            3 => segment::Strictness::Anywhere,
+            _ => segment::Strictness::Strict,
+        },
+    }
+}
+
+/// The soft wrap opportunities of `text` that `word-break: keep-all`
+/// (or `auto-phrase`) suppresses from `breaks`.
+fn relaxed_opportunities(text: &str, flags: &[Flags], breaks: &[(usize, bool)]) -> Vec<usize> {
+    let mut rule_sets: Vec<Flags> = Vec::new();
+    for f in flags {
+        let r = f & RULES_MASK;
+        if (r >> RULES_SHIFT) & 3 >= 2 && !rule_sets.contains(&r) {
+            rule_sets.push(r);
+        }
+    }
+    let mut out = Vec::new();
+    for r in rule_sets {
+        let mut rules = rules_of(r);
+        rules.word = segment::WordRule::Normal;
+        for b in segment::line_breaks_with(text, rules) {
+            let o = b.offset;
+            if o < text.len()
+                && flags[o - 1] & (RULES_MASK | NOWRAP) == r
+                && breaks.binary_search_by_key(&o, |x| x.0).is_err()
+            {
+                out.push(o);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The inline box boundaries inside a paragraph of `n` bytes with the
+/// line breaking flags of their nearest common ancestor (the innermost
+/// box open on both sides; `container` when none).
+fn box_boundaries(
+    ctx: &LayoutContext<'_>,
+    container: &ComputedValues,
+    items: &[Item],
+    n: usize,
+) -> Vec<(usize, Flags)> {
+    let flags_of = |style: &ComputedValues| {
+        let wrap = style.text_wrap_mode == TextWrapMode::Wrap;
+        (if wrap { 0 } else { NOWRAP }) | break_flags(style)
+    };
+    let mut out: Vec<(usize, Flags)> = Vec::new();
+    let mut open: Vec<BoxId> = Vec::new();
+    // The boundary being collected: its offset and the least depth of
+    // open boxes reached there.
+    let mut current: Option<(usize, usize)> = None;
+    let flush = |current: Option<(usize, usize)>, open: &[BoxId], out: &mut Vec<_>| {
+        if let Some((o, depth)) = current
+            && o > 0
+            && o < n
+        {
+            let f = match depth.checked_sub(1).and_then(|d| open.get(d)) {
+                Some(&b) => flags_of(&ctx.tree.get(b).style),
+                None => flags_of(container),
+            };
+            out.push((o, f));
+        }
+    };
+    for item in items {
+        let o = item.range.start;
+        if current.is_some_and(|c| c.0 != o) || !item.range.is_empty() {
+            flush(current.take(), &open, &mut out);
+        }
+        match item.kind {
+            ItemKind::Start(b) => {
+                let depth = current.map_or(open.len(), |c| c.1.min(open.len()));
+                current = Some((o, depth));
+                open.push(b);
+            }
+            ItemKind::End(_) => {
+                open.pop();
+                let depth = current.map_or(open.len(), |c| c.1.min(open.len()));
+                current = Some((o, depth));
+            }
+            _ => {}
+        }
+    }
+    flush(current.take(), &open, &mut out);
+    out
+}
+
+/// Whether the text before byte `o` ends with a soft hyphen.
+fn after_shy(text: &str, o: usize) -> bool {
+    o >= SHY.len() && text.as_bytes()[o - SHY.len()..o] == *SHY
+}
+
+/// The soft wrap opportunities of `text`, each under the line breaking
+/// rules of the byte before it (one segmentation per set of rules in
+/// use), without those after `nowrap` text and those after a soft hyphen
+/// with `hyphens: none`.
+fn break_opportunities(text: &str, flags: &[Flags]) -> Vec<(usize, bool)> {
+    let mut rule_sets: Vec<Flags> = Vec::new();
+    for f in flags {
+        let r = f & RULES_MASK;
+        if !rule_sets.contains(&r) {
+            rule_sets.push(r);
+        }
+    }
+    let mut out: Vec<(usize, bool)> = if rule_sets.len() <= 1 {
+        let rules = rules_of(rule_sets.first().copied().unwrap_or(0));
+        segment::line_breaks_with(text, rules)
+            .into_iter()
+            .map(|b| (b.offset, b.mandatory))
+            .collect()
+    } else {
+        let mut all: Vec<(usize, bool)> = Vec::new();
+        for &r in &rule_sets {
+            for b in segment::line_breaks_with(text, rules_of(r)) {
+                if b.offset == text.len() || flags[b.offset - 1] & RULES_MASK == r {
+                    all.push((b.offset, b.mandatory));
+                }
+            }
+        }
+        all.sort_unstable();
+        all.dedup_by(|later, kept| {
+            if later.0 == kept.0 {
+                kept.1 |= later.1;
+                true
+            } else {
+                false
+            }
+        });
+        all
+    };
+    out.retain(|&(o, mandatory)| {
+        mandatory
+            || o == 0
+            || (flags[o - 1] & NOWRAP == 0 && !(flags[o - 1] & NO_SHY != 0 && after_shy(text, o)))
+    });
+    out
 }
 
 fn collect(ctx: &LayoutContext<'_>, id: BoxId, c: &mut Collector, depth: usize) {
@@ -543,6 +786,9 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
                 .fonts
                 .shape_with_direction(&text[start..end], &info.style, dir);
             let mut piece = piece_from_shaped(&shaped, start, end, level);
+            if text[start..end].contains('\u{ad}') {
+                piece.hyphen = shape_hyphen(ctx, &info.style, dir, &mut piece.fonts);
+            }
             apply_spacing(&mut piece, &text, &t.style);
             for g in &piece.glyphs {
                 base_adv[g.cluster as usize] += g.adv;
@@ -559,13 +805,47 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         pre_text.push(acc);
     }
 
-    let mut breaks: Vec<(usize, bool)> = segment::line_breaks(&text)
-        .into_iter()
-        .filter(|b| b.mandatory || b.offset == 0 || flags[b.offset - 1] & NOWRAP == 0)
-        .map(|b| (b.offset, b.mandatory))
-        .collect();
+    let mut breaks = break_opportunities(&text, &flags);
     if breaks.last().is_none_or(|b| b.0 != text.len()) {
         breaks.push((text.len(), true));
+    }
+    let relaxed = relaxed_opportunities(&text, &flags, &breaks);
+    let boundaries = box_boundaries(ctx, &container, &items, text.len());
+    let mut avoid = Vec::new();
+    let mut open: Vec<(BoxId, usize)> = Vec::new();
+    for item in &items {
+        match item.kind {
+            ItemKind::Start(b)
+                if ctx.tree.get(b).style.wrap_inside == rustomium_style::ui::WrapInside::Avoid =>
+            {
+                open.push((b, item.range.start));
+            }
+            ItemKind::End(b) if open.last().is_some_and(|o| o.0 == b) => {
+                if let Some((_, start)) = open.pop() {
+                    avoid.push(start..item.range.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut hyphens = Vec::new();
+    if text.contains('\u{ad}') {
+        for item in &items {
+            let ItemKind::Text(t) = &item.kind else {
+                continue;
+            };
+            for piece in &t.pieces {
+                let Some(h) = piece.hyphen else { continue };
+                for (i, _) in text[piece.range.clone()].match_indices('\u{ad}') {
+                    let at = piece.range.start + i;
+                    let b = at + SHY.len();
+                    if breaks.binary_search_by_key(&b, |x| x.0).is_ok() {
+                        hyphens.push((b, h.adv - base_adv[at]));
+                    }
+                }
+            }
+        }
+        hyphens.sort_unstable_by_key(|h| h.0);
     }
 
     let tree = ctx.tree;
@@ -587,7 +867,50 @@ fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
         levels,
         base_level,
         has_content,
+        boundaries,
+        avoid,
+        relaxed,
+        hyphens,
     }
+}
+
+/// Shapes the hyphen shown where a line breaks at a soft hyphen (U+2010,
+/// else U+002D when the font has no U+2010), adding its font to `fonts`.
+fn shape_hyphen(
+    ctx: &mut LayoutContext<'_>,
+    style: &rustomium_text::TextStyle,
+    dir: BaseDirection,
+    fonts: &mut Vec<(Font, f32)>,
+) -> Option<Glyph> {
+    let mut shaped = ctx.fonts.shape_with_direction("\u{2010}", style, dir);
+    if shaped
+        .runs
+        .iter()
+        .flat_map(|r| &r.glyphs)
+        .any(|g| g.id == 0)
+    {
+        shaped = ctx.fonts.shape_with_direction("-", style, dir);
+    }
+    let run = shaped.runs.iter().find(|r| !r.glyphs.is_empty())?;
+    let g = run.glyphs.first()?;
+    let idx = match fonts
+        .iter()
+        .position(|(f, s)| *f == run.font && *s == run.size)
+    {
+        Some(i) => i,
+        None => {
+            fonts.push((run.font.clone(), run.size));
+            fonts.len() - 1
+        }
+    };
+    Some(Glyph {
+        run: u16::try_from(idx).unwrap_or(u16::MAX),
+        id: g.id,
+        cluster: 0,
+        adv: shaped.width,
+        dx: g.x_offset,
+        dy: g.y_offset,
+    })
 }
 
 fn has_horizontal_mbp(style: &ComputedValues) -> bool {
@@ -639,6 +962,7 @@ fn piece_from_shaped(shaped: &ShapedText, start: usize, end: usize, level: u8) -
         fonts,
         glyphs,
         order,
+        hyphen: None,
     }
 }
 
@@ -764,7 +1088,34 @@ pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> 
     let mut line_start = 0;
     let mut first = true;
     for &(b, mandatory) in &prep.breaks {
-        let w = measure(&pmin, prev, b);
+        let mut w = measure(&pmin, prev, b);
+        if !mandatory {
+            w += prep.hyphen_at(b).unwrap_or(0.0);
+        }
+        // `overflow-wrap: anywhere`: every grapheme boundary of the text
+        // is a soft wrap opportunity for min-content.
+        if prep.may_cut(prev, b, ANYWHERE_MIN) {
+            let mut piece_start = prev;
+            let mut widest: f32 = 0.0;
+            for g in segment::grapheme_boundaries(&prep.text[prev..b]) {
+                let at = prev + g;
+                if at == prev || at == b {
+                    continue;
+                }
+                if prep.can_cut(at, ANYWHERE_MIN) {
+                    widest = widest.max(measure(&pmin, piece_start, at));
+                    piece_start = at;
+                }
+            }
+            if piece_start > prev {
+                let hyphen = if mandatory {
+                    0.0
+                } else {
+                    prep.hyphen_at(b).unwrap_or(0.0)
+                };
+                w = widest.max(measure(&pmin, piece_start, b) + hyphen);
+            }
+        }
         min = min.max(w + if first && prev == 0 { indent } else { 0.0 });
         prev = b;
         if mandatory {
@@ -782,7 +1133,7 @@ pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> 
 
 /// The trimmed content range of `[s, e)`: leading collapsible spaces and
 /// trailing collapsible/hanging spaces and forced breaks removed.
-fn trimmed(flags: &[u8], s: usize, e: usize) -> (usize, usize) {
+fn trimmed(flags: &[Flags], s: usize, e: usize) -> (usize, usize) {
     let mut a = s;
     while a < e && flags[a] & COLLAPSIBLE != 0 {
         a += 1;
@@ -977,6 +1328,8 @@ struct InlineLayout<'p> {
     line_right: f32,
     /// `text-overflow` marks: line-left side, line-right side.
     marks: (Option<Mark>, Option<Mark>),
+    /// The soft hyphen the current line breaks at, shown as a hyphen.
+    line_hyphen: Option<usize>,
 }
 
 impl InlineLayout<'_> {
@@ -994,6 +1347,15 @@ impl InlineLayout<'_> {
 
     fn text_width(&self, range: &Range<usize>) -> f32 {
         (self.prep.pre_text[range.end] - self.prep.pre_text[range.start]) as f32
+    }
+
+    /// [`Self::text_width`] with the hyphen the line ends with.
+    fn text_node_width(&self, range: &Range<usize>) -> f32 {
+        let hyphen = match self.line_hyphen {
+            Some(h) if range.contains(&h) => self.prep.hyphen_at(h + SHY.len()).unwrap_or(0.0),
+            _ => 0.0,
+        };
+        self.text_width(range) + hyphen
     }
 }
 
@@ -1127,6 +1489,7 @@ pub(crate) fn layout_inline_content(
         line_left: 0.0,
         line_right: 0.0,
         marks,
+        line_hyphen: None,
     };
     // Pending abspos inside atomics/floats are attached when the box is placed.
     let mut atomic_pending_map: Vec<Option<Vec<PendingAbs>>> =
@@ -1174,6 +1537,8 @@ pub(crate) fn layout_inline_content(
         let line_indent = if first_line { indent } else { 0.0 };
         let mut avail = (r - l - line_indent).max(0.0);
         let mut last_fit: Option<usize> = None;
+        // The last that fits outside the `wrap-inside: avoid` boxes.
+        let mut last_fit_outside: Option<usize> = None;
         let mut end: Option<(usize, bool)> = None;
         let mut moved_down = false;
         while bi < breaks.len() {
@@ -1201,9 +1566,12 @@ pub(crate) fn layout_inline_content(
                     deferred_floats.push(fi);
                 }
             }
-            let w = st.measure(line_start, b);
+            let w = st.measure(line_start, b) + prep.hyphen_at(b).unwrap_or(0.0);
             if w <= avail + EPS {
                 last_fit = Some(bi);
+                if prep.avoid.is_empty() || !prep.inside_avoid(b) {
+                    last_fit_outside = Some(bi);
+                }
                 bi += 1;
                 if mandatory {
                     end = Some((b, true));
@@ -1211,8 +1579,10 @@ pub(crate) fn layout_inline_content(
                 }
                 continue;
             }
-            if let Some(f) = last_fit {
+            if let Some(f) = last_fit_outside.or(last_fit) {
                 end = Some((breaks[f].0, false));
+                // Back to the opportunity after it.
+                bi = f + 1;
                 break;
             }
             // The first segment does not fit.
@@ -1224,27 +1594,40 @@ pub(crate) fn layout_inline_content(
                 moved_down = true;
                 break;
             }
-            let anywhere = prep
-                .flags
-                .get(line_start)
-                .is_some_and(|f| f & BREAK_ANYWHERE != 0);
-            if anywhere {
+            // The opportunities `keep-all` suppressed, when there is no
+            // other: the last that fits, else the first.
+            let lo = prep.relaxed.partition_point(|&o| o <= line_start);
+            let hi = prep.relaxed.partition_point(|&o| o < b);
+            if lo < hi {
+                let relaxed = &prep.relaxed[lo..hi];
+                let cut = relaxed
+                    .iter()
+                    .rev()
+                    .find(|&&o| st.measure(line_start, o) <= avail + EPS)
+                    .unwrap_or(&relaxed[0]);
+                end = Some((*cut, false));
+                break;
+            }
+            // An emergency break (`overflow-wrap`) inside the segment: at
+            // the last grapheme boundary that fits, else after the first
+            // grapheme, in text that allows it.
+            if prep.may_cut(line_start, b, BREAK_ANYWHERE) {
                 let seg = &prep.text[line_start..b];
-                let mut cut = line_start;
+                let mut cut = None;
                 for g in segment::grapheme_boundaries(seg) {
                     let cand = line_start + g;
-                    if cand == line_start {
+                    if cand == line_start || cand == b || !prep.can_cut(cand, BREAK_ANYWHERE) {
                         continue;
                     }
+                    if cut.is_some() && st.measure(line_start, cand) > avail + EPS {
+                        break;
+                    }
+                    cut = Some(cand);
                     if st.measure(line_start, cand) > avail + EPS {
                         break;
                     }
-                    cut = cand;
                 }
-                if cut == line_start {
-                    cut = line_start + segment::next_grapheme_boundary(seg, 0);
-                }
-                if cut < b {
+                if let Some(cut) = cut {
                     end = Some((cut, false));
                     break;
                 }
@@ -1431,6 +1814,8 @@ fn emit_line(
     let prep = st.prep;
     let tree = ctx.tree;
     let (cs, ce) = trimmed(&prep.flags, s, e);
+    st.line_hyphen = (e < prep.text.len() && !forced_break && prep.hyphen_at(e).is_some())
+        .then(|| e - SHY.len());
     let mut stack: Vec<Node> = vec![Node::new(NodeKind::Root)];
     for &b in &st.open {
         let mut node = Node::new(NodeKind::Inline {
@@ -1821,7 +2206,7 @@ fn measure_node(
             } else {
                 0
             };
-            st.text_width(range) + extra * spaces as f32
+            st.text_node_width(range) + extra * spaces as f32
         }
         NodeKind::Atomic { item } => st.atomics[*item]
             .as_ref()
@@ -2386,12 +2771,28 @@ fn slice_glyphs(
     let mut last_cluster: Option<u32> = None;
     let span = piece.glyph_span(range);
     stops.reserve(span.len());
+    // The soft hyphen the line breaks at shows as a hyphen.
+    let hyphen = st
+        .line_hyphen
+        .filter(|h| range.contains(h))
+        .and_then(|h| Some((u32::try_from(h).ok()?, piece.hyphen?)));
     for (i, g) in piece.glyphs[span.clone()].iter().enumerate() {
         let i = span.start + i;
         let c = g.cluster as usize;
         if c < range.start || c >= range.end {
             continue;
         }
+        let shown;
+        let g = match hyphen {
+            Some((at, h)) if g.cluster == at => {
+                if last_cluster == Some(at) {
+                    continue;
+                }
+                shown = Glyph { cluster: at, ..h };
+                &shown
+            }
+            _ => g,
+        };
         if last_cluster != Some(g.cluster) {
             last_cluster = Some(g.cluster);
             stops.push(((c - range.start) as u32, x));
@@ -2519,13 +2920,14 @@ fn build_fragments(
             let piece = &t.pieces[*piece];
             let tb = tree.get(t.box_id);
             let info = ctx.font_info(&t.style);
-            let spaces_extra = if node.width > st.text_width(range) + EPS {
+            let natural = st.text_node_width(range);
+            let spaces_extra = if node.width > natural + EPS {
                 let spaces = st.prep.text[range.clone()]
                     .bytes()
                     .filter(|&b| b == b' ')
                     .count();
                 if spaces > 0 {
-                    (node.width - st.text_width(range)) / spaces as f32
+                    (node.width - natural) / spaces as f32
                 } else {
                     0.0
                 }
@@ -2708,6 +3110,7 @@ mod tests {
                 fonts: Vec::new(),
                 glyphs,
                 order,
+                hyphen: None,
             }
         };
         // Left to right (a ligature at 4..6), right to left, and an order

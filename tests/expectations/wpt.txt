@@ -49393,488 +49393,31 @@ css/css-link-params/link-parameters-valid.html#e.style['link-parameters'] = "par
 css/css-link-params/link-parameters-valid.html#e.style['link-parameters'] = "param(--a: orange), param(--b: blue)" should set the property value
 css/css-link-params/url-modifier-param-typed.html#e.style['background-image'] = "url(\"icon.svg\" param(--c <color>: green))" should set the property value
 css/css-link-params/url-modifier-param-typed.html#e.style['background-image'] = "url(\"icon.svg\" param(--c type(<color>): green))" should set the property value
-css/css-lists/counter-important.html#CSS Counters: !important flag parsing
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Animations: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions with transition: all: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (-0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (0) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (0.3) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#CSS Transitions: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (-0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (0) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (0.3) should be [add 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [add 5] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-increment> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (-0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.3) should be [foo 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo 123] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (-0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.3) should be [foo]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [foo] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (0.6) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (1) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [initial] to [reversed(foo)] at (1.5) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (-0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.3) should be [reversed(foo) 5]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo) 5] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (-0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.3) should be [reversed(foo)]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (0.6) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-reset> from [reversed(foo)] to [reversed(foo) 123] at (1.5) should be [reversed(foo) 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (-0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (0) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (0.3) should be [initial]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (0.5) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (0.6) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (1) should be [add 123]
-css/css-lists/css-lists-no-interpolation.html#Web Animations: property <counter-set> from [initial] to [add 123] at (1.5) should be [add 123]
-css/css-lists/inheritance.html#Property counter-increment does not inherit
-css/css-lists/inheritance.html#Property counter-increment has initial value none
-css/css-lists/inheritance.html#Property counter-reset does not inherit
-css/css-lists/inheritance.html#Property counter-reset has initial value none
 css/css-lists/inheritance.html#Property list-style-image has initial value none
 css/css-lists/inheritance.html#Property list-style-image inherits
 css/css-lists/inheritance.html#Property list-style-type has initial value disc
 css/css-lists/inheritance.html#Property list-style-type inherits
-css/css-lists/li-counter-increment-computed-style.html#list-item counter-increment shouldn't be visible from computed style
 css/css-lists/list-and-block-textarea-001.html#list and block textarea
 css/css-lists/list-inside-contain.html
-css/css-lists/list-inside-contain.html#CSS Lists: list inside a contain ul
 css/css-lists/list-style-type-transition-tree-scope-custom-ident.html#Transition when an author-defined list-style-type moves to another tree scope
 css/css-lists/list-style-type-transition-tree-scope-keyword.html#No transition when list-style-type: circle moves to another tree scope
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counter(foo, inherit)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counter(foo, initial)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counter(foo, none)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counter(foo, unset)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counters(foo, \"\", inherit)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counters(foo, \"\", initial)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counters(foo, \"\", none)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "\"z\" counters(foo, \"\", unset)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, inherit) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, inherit)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, initial) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, initial)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, none) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, none)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, unset) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counter(foo, unset)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", inherit) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", inherit)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", initial) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", initial)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", none) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", none)" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", unset) \"z\"" should not set the property value
-css/css-lists/parsing/content-invalid.html#e.style['content'] = "counters(foo, \"\", unset)" should not set the property value
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'a 1 b 2 c 3 a 4 b 5'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'a 1 b 2 c 3 d 4 e 5'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter 5'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter 7 otherCounter 8'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter 7 otherCounter'
 css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter calc(10 + (sign(2cqw - 10px) * 10)) otherCounter calc(15 + (sign(2cqw - 10px) * 5))'
 css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter calc(10 + (sign(2cqw - 10px) * 5))'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter otherCounter -8'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'myCounter'
-css/css-lists/parsing/counter-increment-computed.html#Property counter-increment value 'none'
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "a 1 b 2 c 3 a 4 b 5" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "a 1 b 2 c 3 d 4 e 5" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "a\\ 8 9" should set the property value
 css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "chapter" should set the property value
 css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "first -1 second third 99" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "none" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "section -1" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "section calc(-2.5)" should set the property value
-css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "section calc(1)" should set the property value
 css/css-lists/parsing/counter-increment-valid.html#e.style['counter-increment'] = "section calc(10 + (5 * sign(2cqw - 10px)))" should set the property value
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'a 1 b 2 c 3 a 4 b 5'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'a 1 b 2 c 3 d 4 e 5'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter 5'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter 7 otherCounter 8'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter 7 otherCounter'
 css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter calc(10 + (sign(2cqw - 10px) * 5)) otherCounter calc(15 + (sign(2cqw - 10px) * 5))'
 css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter calc(10 + (sign(2cqw - 10px) * 5))'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter otherCounter -8'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'myCounter'
-css/css-lists/parsing/counter-reset-computed.html#Property counter-reset value 'none'
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "a 1 b 2 c 3 a 4 b 5" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "a 1 b 2 c 3 d 4 e 5" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "a\\ 8 9" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "chapter chapter 9" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "chapter reversed(chapter)" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "chapter" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "first -1 second third 99" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "none" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "reversed(chapter) 9 chapter" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "reversed(chapter)" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "reversed(first) -1 reversed(second) third 99" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "reversed(section) -1" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "section -1" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "section calc(-2.5)" should set the property value
-css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "section calc(1)" should set the property value
 css/css-lists/parsing/counter-reset-valid.html#e.style['counter-reset'] = "section calc(10 + (5 * sign(2cqw - 10px)))" should set the property value
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'a 1 b 2 c 3 a 4 b 5'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'a 1 b 2 c 3 d 4 e 5'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter 5'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter 7 otherCounter 8'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter 7 otherCounter'
 css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter calc(10 + (sign(2cqw - 10px) * 5)) otherCounter calc(15 + (sign(2cqw - 10px) * 5))'
 css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter calc(10 + (sign(2cqw - 10px) * 5))'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter otherCounter 8'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'myCounter'
-css/css-lists/parsing/counter-set-computed.html#Property counter-set value 'none'
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "a 1 b 2 c 3 a 4 b 5" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "a 1 b 2 c 3 d 4 e 5" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "a\\ 8 9" should set the property value
 css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "chapter" should set the property value
 css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "first -1 second third 99" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "none" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "section -1" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "section calc(-2.5)" should set the property value
-css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "section calc(1)" should set the property value
 css/css-lists/parsing/counter-set-valid.html#e.style['counter-set'] = "section calc(10 + (5 * sign(2cqw - 10px)))" should set the property value
 css/css-lists/parsing/list-style-computed.sub.html#Property list-style value 'inside none disc'
 css/css-lists/parsing/list-style-computed.sub.html#Property list-style value 'inside url("https://web-platform.test/") square'
@@ -73210,13 +72753,6 @@ css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <h
 css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (-0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (0) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Animations: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (-0.3) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (0) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (0.3) should be [initial]
@@ -73238,13 +72774,6 @@ css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transi
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (-0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (0) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (-0.3) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (0) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-character> from [initial] to ["e"] at (0.3) should be [initial]
@@ -73266,13 +72795,6 @@ css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transi
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (-0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (0) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-character> from [initial] to ["e"] at (-0.3) should be ["e"]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-character> from [initial] to ["e"] at (0) should be ["e"]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-character> from [initial] to ["e"] at (0.3) should be ["e"]
@@ -73294,13 +72816,6 @@ css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transi
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (-0.3) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (0) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (0.3) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions with transition: all: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-character> from [initial] to ["e"] at (-0.3) should be ["e"]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-character> from [initial] to ["e"] at (0) should be ["e"]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-character> from [initial] to ["e"] at (0.3) should be ["e"]
@@ -73322,13 +72837,6 @@ css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (-0.3) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (0) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (0.3) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#CSS Transitions: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-character> from [initial] to ["e"] at (-0.3) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-character> from [initial] to ["e"] at (0) should be [initial]
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-character> from [initial] to ["e"] at (0.3) should be [initial]
@@ -73350,13 +72858,6 @@ css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <h
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-limit-lines> from [initial] to [4] at (0.6) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-limit-lines> from [initial] to [4] at (1) should be [4]
 css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphenate-limit-lines> from [initial] to [4] at (1.5) should be [4]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (-0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (0) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (0.3) should be [initial]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (0.5) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (0.6) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (1) should be [auto]
-css/css-text/animations/hyphen-no-interpolation.html#Web Animations: property <hyphens> from [initial] to [auto] at (1.5) should be [auto]
 css/css-text/animations/hyphenate-limit-chars-interpolation.html#CSS Animations: property <hyphenate-limit-chars> from [5 1 2] to [17 5 10] at (-0.25) should be [2 0]
 css/css-text/animations/hyphenate-limit-chars-interpolation.html#CSS Animations: property <hyphenate-limit-chars> from [5 1 2] to [17 5 10] at (-0.5) should be [-1 -1 -2]
 css/css-text/animations/hyphenate-limit-chars-interpolation.html#CSS Animations: property <hyphenate-limit-chars> from [5 1 2] to [17 5 10] at (0) should be [5 1 2]
@@ -73589,48 +73090,6 @@ css/css-text/animations/letter-spacing-interpolation.html#Web Animations: proper
 css/css-text/animations/letter-spacing-interpolation.html#Web Animations: property <letter-spacing> from [unset] to [20px] at (1.5) should be [29px]
 css/css-text/animations/letter-spacing-interpolation.html#Web Animations: property <letter-spacing> from neutral to [20px] at (-0.3) should be [33px]
 css/css-text/animations/letter-spacing-interpolation.html#Web Animations: property <letter-spacing> from neutral to [20px] at (1.5) should be [15px]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (-0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (0) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Animations: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (-0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (0) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-behavior:allow-discrete: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (-0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (0) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition-property:all and transition-behavor:allow-discrete: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (-0.3) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (0) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (0.3) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions with transition: all: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (-0.3) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (0) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (0.3) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#CSS Transitions: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (-0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (0) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (0.3) should be [initial]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (0.5) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (0.6) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (1) should be [anywhere]
-css/css-text/animations/line-break-no-interpolation.html#Web Animations: property <line-break> from [initial] to [anywhere] at (1.5) should be [anywhere]
 css/css-text/animations/tab-size-interpolation.html#CSS Animations: property <tab-size> from [0] to [10] at (-0.3) should be [0]
 css/css-text/animations/tab-size-interpolation.html#CSS Animations: property <tab-size> from [0] to [10] at (0) should be [0]
 css/css-text/animations/tab-size-interpolation.html#CSS Animations: property <tab-size> from [0] to [10] at (0.3) should be [3]
@@ -74001,108 +73460,6 @@ css/css-text/animations/word-spacing-interpolation.html#Web Animations: property
 css/css-text/animations/word-spacing-interpolation.html#Web Animations: property <word-spacing> from neutral to [20px] at (-0.3) should be [7px]
 css/css-text/animations/word-spacing-interpolation.html#Web Animations: property <word-spacing> from neutral to [20px] at (1.5) should be [25px]
 css/css-text/hyphens/hyphenate-limit-lines-dynamic-001.html#Changing 'hyphenate-limit-lines' via CSSOM triggers a layout
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3041  HIRAGANA LETTER SMALL A may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3043  HIRAGANA LETTER SMALL I may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3045  HIRAGANA LETTER SMALL U may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3047  HIRAGANA LETTER SMALL E may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3049  HIRAGANA LETTER SMALL O may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30A1  KATAKANA LETTER SMALL A may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30A3  KATAKANA LETTER SMALL I may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30A5  KATAKANA LETTER SMALL U may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30A7  KATAKANA LETTER SMALL E may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30A9  KATAKANA LETTER SMALL O may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-loose.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3041  HIRAGANA LETTER SMALL A may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3043  HIRAGANA LETTER SMALL I may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3045  HIRAGANA LETTER SMALL U may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3047  HIRAGANA LETTER SMALL E may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3049  HIRAGANA LETTER SMALL O may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30A1  KATAKANA LETTER SMALL A may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30A3  KATAKANA LETTER SMALL I may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30A5  KATAKANA LETTER SMALL U may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30A7  KATAKANA LETTER SMALL E may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30A9  KATAKANA LETTER SMALL O may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if ja and normal
-css/css-text/i18n/ja/css-text-line-break-ja-cj-normal.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if ja and normal
 css/css-text/i18n/ja/css-text-line-break-ja-cpm-loose.html#203C  DOUBLE EXCLAMATION MARK may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-cpm-loose.html#2047  DOUBLE QUESTION MARK may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-cpm-loose.html#2048  QUESTION EXCLAMATION MARK may appear at line start if ja and loose
@@ -74122,12 +73479,6 @@ css/css-text/i18n/ja/css-text-line-break-ja-in-loose.html#2025  TWO DOT LEADER m
 css/css-text/i18n/ja/css-text-line-break-ja-in-loose.html#2026  HORIZONTAL ELLIPSIS may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-in-loose.html#22EF  MIDLINE HORIZONTAL ELLIPSIS may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-in-loose.html#FE19  PRESENTATION FORM FOR VERTICAL HORIZONTAL ELLIPSIS may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#3005  IDEOGRAPHIC ITERATION MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#303B  VERTICAL IDEOGRAPHIC ITERATION MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#309D  HIRAGANA ITERATION MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#309E  HIRAGANA VOICED ITERATION MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#30FD  KATAKANA ITERATION MARK may appear at line start if ja and loose
-css/css-text/i18n/ja/css-text-line-break-ja-iteration-loose.html#30FE  KATAKANA VOICED ITERATION MARK may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-po-loose.html#00B0  DEGREE SIGN may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-po-loose.html#2030  PER MILLE SIGN may appear at line start if ja and loose
 css/css-text/i18n/ja/css-text-line-break-ja-po-loose.html#2032  PRIME may appear at line start if ja and loose
@@ -74154,334 +73505,16 @@ css/css-text/i18n/ja/css-text-line-break-ja-pr-strict.html#FF04  FULLWIDTH DOLLA
 css/css-text/i18n/ja/css-text-line-break-ja-pr-strict.html#FFE1  FULLWIDTH POUND SIGN may NOT appear at line start if ja and strict
 css/css-text/i18n/ja/css-text-line-break-ja-pr-strict.html#FFE5  FULLWIDTH YEN SIGN may NOT appear at line start if ja and strict
 css/css-text/i18n/ja/css-text-line-break-ja-pr-strict.html#FFE6  FULLWIDTH WON SIGN may NOT appear at line start if ja and strict
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3041  HIRAGANA LETTER SMALL A may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3043  HIRAGANA LETTER SMALL I may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3045  HIRAGANA LETTER SMALL U may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3047  HIRAGANA LETTER SMALL E may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3049  HIRAGANA LETTER SMALL O may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30A1  KATAKANA LETTER SMALL A may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30A3  KATAKANA LETTER SMALL I may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30A5  KATAKANA LETTER SMALL U may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30A7  KATAKANA LETTER SMALL E may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30A9  KATAKANA LETTER SMALL O may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-loose.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3041  HIRAGANA LETTER SMALL A may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3043  HIRAGANA LETTER SMALL I may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3045  HIRAGANA LETTER SMALL U may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3047  HIRAGANA LETTER SMALL E may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3049  HIRAGANA LETTER SMALL O may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30A1  KATAKANA LETTER SMALL A may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30A3  KATAKANA LETTER SMALL I may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30A5  KATAKANA LETTER SMALL U may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30A7  KATAKANA LETTER SMALL E may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30A9  KATAKANA LETTER SMALL O may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if de and normal
-css/css-text/i18n/other-lang/css-text-line-break-de-cj-normal.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if de and normal
 css/css-text/i18n/other-lang/css-text-line-break-de-in-loose.html#2024  ONE DOT LEADER may appear at line start if de and loose
 css/css-text/i18n/other-lang/css-text-line-break-de-in-loose.html#2025  TWO DOT LEADER may appear at line start if de and loose
 css/css-text/i18n/other-lang/css-text-line-break-de-in-loose.html#2026  HORIZONTAL ELLIPSIS may appear at line start if de and loose
 css/css-text/i18n/other-lang/css-text-line-break-de-in-loose.html#22EF  MIDLINE HORIZONTAL ELLIPSIS may appear at line start if de and loose
 css/css-text/i18n/other-lang/css-text-line-break-de-in-loose.html#FE19  PRESENTATION FORM FOR VERTICAL HORIZONTAL ELLIPSIS may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#3005  IDEOGRAPHIC ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#303B  VERTICAL IDEOGRAPHIC ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#309D  HIRAGANA ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#309E  HIRAGANA VOICED ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#30FD  KATAKANA ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/other-lang/css-text-line-break-de-iteration-loose.html#30FE  KATAKANA VOICED ITERATION MARK may appear at line start if de and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3041  HIRAGANA LETTER SMALL A may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3043  HIRAGANA LETTER SMALL I may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3045  HIRAGANA LETTER SMALL U may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3047  HIRAGANA LETTER SMALL E may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3049  HIRAGANA LETTER SMALL O may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30A1  KATAKANA LETTER SMALL A may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30A3  KATAKANA LETTER SMALL I may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30A5  KATAKANA LETTER SMALL U may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30A7  KATAKANA LETTER SMALL E may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30A9  KATAKANA LETTER SMALL O may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-loose.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3041  HIRAGANA LETTER SMALL A may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3043  HIRAGANA LETTER SMALL I may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3045  HIRAGANA LETTER SMALL U may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3047  HIRAGANA LETTER SMALL E may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3049  HIRAGANA LETTER SMALL O may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30A1  KATAKANA LETTER SMALL A may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30A3  KATAKANA LETTER SMALL I may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30A5  KATAKANA LETTER SMALL U may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30A7  KATAKANA LETTER SMALL E may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30A9  KATAKANA LETTER SMALL O may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if normal
-css/css-text/i18n/unknown-lang/css-text-line-break-cj-normal.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if normal
 css/css-text/i18n/unknown-lang/css-text-line-break-in-loose.html#2024  ONE DOT LEADER may appear at line start if loose
 css/css-text/i18n/unknown-lang/css-text-line-break-in-loose.html#2025  TWO DOT LEADER may appear at line start if loose
 css/css-text/i18n/unknown-lang/css-text-line-break-in-loose.html#2026  HORIZONTAL ELLIPSIS may appear at line start if loose
 css/css-text/i18n/unknown-lang/css-text-line-break-in-loose.html#22EF  MIDLINE HORIZONTAL ELLIPSIS may appear at line start if loose
 css/css-text/i18n/unknown-lang/css-text-line-break-in-loose.html#FE19  PRESENTATION FORM FOR VERTICAL HORIZONTAL ELLIPSIS may appear at line start if loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#3005  IDEOGRAPHIC ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#303B  VERTICAL IDEOGRAPHIC ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#309D  HIRAGANA ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#309E  HIRAGANA VOICED ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#30FD  KATAKANA ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/unknown-lang/css-text-line-break-iteration-loose.html#30FE  KATAKANA VOICED ITERATION MARK may appear at line start if lang unknown and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3041  HIRAGANA LETTER SMALL A may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3043  HIRAGANA LETTER SMALL I may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3045  HIRAGANA LETTER SMALL U may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3047  HIRAGANA LETTER SMALL E may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3049  HIRAGANA LETTER SMALL O may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30A1  KATAKANA LETTER SMALL A may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30A3  KATAKANA LETTER SMALL I may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30A5  KATAKANA LETTER SMALL U may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30A7  KATAKANA LETTER SMALL E may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30A9  KATAKANA LETTER SMALL O may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-loose.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3041  HIRAGANA LETTER SMALL A may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3043  HIRAGANA LETTER SMALL I may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3045  HIRAGANA LETTER SMALL U may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3047  HIRAGANA LETTER SMALL E may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3049  HIRAGANA LETTER SMALL O may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3063  HIRAGANA LETTER SMALL TU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3083  HIRAGANA LETTER SMALL YA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3085  HIRAGANA LETTER SMALL YU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3087  HIRAGANA LETTER SMALL YO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#308E  HIRAGANA LETTER SMALL WA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3095  HIRAGANA LETTER SMALL KA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#3096  HIRAGANA LETTER SMALL KE may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30A1  KATAKANA LETTER SMALL A may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30A3  KATAKANA LETTER SMALL I may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30A5  KATAKANA LETTER SMALL U may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30A7  KATAKANA LETTER SMALL E may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30A9  KATAKANA LETTER SMALL O may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30C3  KATAKANA LETTER SMALL TU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30E3  KATAKANA LETTER SMALL YA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30E5  KATAKANA LETTER SMALL YU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30E7  KATAKANA LETTER SMALL YO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30EE  KATAKANA LETTER SMALL WA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30F5  KATAKANA LETTER SMALL KA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30F6  KATAKANA LETTER SMALL KE may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#30FC  KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F0  KATAKANA LETTER SMALL KU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F1  KATAKANA LETTER SMALL SI may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F2  KATAKANA LETTER SMALL SU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F3  KATAKANA LETTER SMALL TO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F4  KATAKANA LETTER SMALL NU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F5  KATAKANA LETTER SMALL HA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F6  KATAKANA LETTER SMALL HI may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F7  KATAKANA LETTER SMALL HU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F8  KATAKANA LETTER SMALL HE may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31F9  KATAKANA LETTER SMALL HO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FA  KATAKANA LETTER SMALL MU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FB  KATAKANA LETTER SMALL RA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FC  KATAKANA LETTER SMALL RI may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FD  KATAKANA LETTER SMALL RU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FE  KATAKANA LETTER SMALL RE may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#31FF  KATAKANA LETTER SMALL RO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF67  HALFWIDTH KATAKANA LETTER SMALL A may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF68  HALFWIDTH KATAKANA LETTER SMALL I may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF69  HALFWIDTH KATAKANA LETTER SMALL U may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6A  HALFWIDTH KATAKANA LETTER SMALL E may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6B  HALFWIDTH KATAKANA LETTER SMALL O may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6C  HALFWIDTH KATAKANA LETTER SMALL YA may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6D  HALFWIDTH KATAKANA LETTER SMALL YU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6E  HALFWIDTH KATAKANA LETTER SMALL YO may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF6F  HALFWIDTH KATAKANA LETTER SMALL TU may appear at line start if zh and normal
-css/css-text/i18n/zh/css-text-line-break-zh-cj-normal.html#FF70  HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK may appear at line start if zh and normal
 css/css-text/i18n/zh/css-text-line-break-zh-cpm-loose.html#203C  DOUBLE EXCLAMATION MARK may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-cpm-loose.html#2047  DOUBLE QUESTION MARK may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-cpm-loose.html#2048  QUESTION EXCLAMATION MARK may appear at line start if zh and loose
@@ -74501,12 +73534,6 @@ css/css-text/i18n/zh/css-text-line-break-zh-in-loose.html#2025  TWO DOT LEADER m
 css/css-text/i18n/zh/css-text-line-break-zh-in-loose.html#2026  HORIZONTAL ELLIPSIS may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-in-loose.html#22EF  MIDLINE HORIZONTAL ELLIPSIS may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-in-loose.html#FE19  PRESENTATION FORM FOR VERTICAL HORIZONTAL ELLIPSIS may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#3005  IDEOGRAPHIC ITERATION MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#303B  VERTICAL IDEOGRAPHIC ITERATION MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#309D  HIRAGANA ITERATION MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#309E  HIRAGANA VOICED ITERATION MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#30FD  KATAKANA ITERATION MARK may appear at line start if zh and loose
-css/css-text/i18n/zh/css-text-line-break-zh-iteration-loose.html#30FE  KATAKANA VOICED ITERATION MARK may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-po-loose.html#00B0  DEGREE SIGN may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-po-loose.html#2030  PER MILLE SIGN may appear at line start if zh and loose
 css/css-text/i18n/zh/css-text-line-break-zh-po-loose.html#2032  PRIME may appear at line start if zh and loose
@@ -74535,12 +73562,6 @@ css/css-text/i18n/zh/css-text-line-break-zh-pr-strict.html#FFE5  FULLWIDTH YEN S
 css/css-text/i18n/zh/css-text-line-break-zh-pr-strict.html#FFE6  FULLWIDTH WON SIGN may NOT appear at line start if zh and strict
 css/css-text/inheritance.html#Property hanging-punctuation has initial value none
 css/css-text/inheritance.html#Property hanging-punctuation inherits
-css/css-text/inheritance.html#Property hyphens has initial value manual
-css/css-text/inheritance.html#Property hyphens inherits
-css/css-text/inheritance.html#Property line-break has initial value auto
-css/css-text/inheritance.html#Property line-break inherits
-css/css-text/inheritance.html#Property overflow-wrap has initial value normal
-css/css-text/inheritance.html#Property overflow-wrap inherits
 css/css-text/inheritance.html#Property tab-size has initial value 8
 css/css-text/inheritance.html#Property tab-size inherits
 css/css-text/inheritance.html#Property text-align-all has initial value start
@@ -74553,27 +73574,14 @@ css/css-text/inheritance.html#Property text-justify has initial value auto
 css/css-text/inheritance.html#Property text-justify inherits
 css/css-text/inheritance.html#Property text-wrap has initial value wrap
 css/css-text/inheritance.html#Property text-wrap inherits
-css/css-text/inheritance.html#Property text-wrap-mode has initial value wrap
-css/css-text/inheritance.html#Property text-wrap-mode inherits
 css/css-text/inheritance.html#Property text-wrap-style has initial value auto
 css/css-text/inheritance.html#Property text-wrap-style inherits
-css/css-text/inheritance.html#Property white-space has initial value normal
-css/css-text/inheritance.html#Property white-space inherits
-css/css-text/inheritance.html#Property white-space-collapse has initial value collapse
-css/css-text/inheritance.html#Property white-space-collapse inherits
-css/css-text/inheritance.html#Property word-break has initial value normal
-css/css-text/inheritance.html#Property word-break inherits
-css/css-text/inheritance.html#Property word-wrap has initial value normal
-css/css-text/inheritance.html#Property word-wrap inherits
 css/css-text/letter-spacing/letter-spacing-trim-start-002.html
-css/css-text/line-break/line-break-var-substitution.html#Test that line-break can be set with a var() substitution
 css/css-text/line-breaking/line-breaking-atomic-nowrap-001.html#CSS Text Test: Check atomic inline+NBSP quirk does not apply if nowrap 2
 css/css-text/line-breaking/line-breaking-atomic-nowrap-001.html#CSS Text Test: Check atomic inline+NBSP quirk does not apply if nowrap 3
 css/css-text/line-breaking/line-breaking-atomic-nowrap-002.html##test 1
 css/css-text/overflow-wrap/overflow-wrap-anywhere-nowrap-span-001.html
-css/css-text/overflow-wrap/overflow-wrap-anywhere-span-002.html##container 1
 css/css-text/overflow-wrap/overflow-wrap-break-word-nowrap-span-001.html
-css/css-text/overflow-wrap/overflow-wrap-break-word-span-002.html##container 1
 css/css-text/overflow-wrap/word-wrap-alias.html#word-wrap is a legacy name alias for overflow-wrap
 css/css-text/overflow-wrap/word-wrap-alias.html#word-wrap should be defined as an alias of overflow-wrap
 css/css-text/parsing/hanging-punctuation-valid.html#e.style['hanging-punctuation'] = "allow-end first" should set the property value
@@ -74634,31 +73642,12 @@ css/css-text/parsing/hyphenate-limit-lines-computed.html#Property hyphenate-limi
 css/css-text/parsing/hyphenate-limit-lines-valid.html#e.style['hyphenate-limit-lines'] = "0" should set the property value
 css/css-text/parsing/hyphenate-limit-lines-valid.html#e.style['hyphenate-limit-lines'] = "4" should set the property value
 css/css-text/parsing/hyphenate-limit-lines-valid.html#e.style['hyphenate-limit-lines'] = "no-limit" should set the property value
-css/css-text/parsing/hyphens-computed.html#Property hyphens value 'auto'
-css/css-text/parsing/hyphens-computed.html#Property hyphens value 'manual'
-css/css-text/parsing/hyphens-computed.html#Property hyphens value 'none'
-css/css-text/parsing/hyphens-valid.html#e.style['hyphens'] = "auto" should set the property value
-css/css-text/parsing/hyphens-valid.html#e.style['hyphens'] = "manual" should set the property value
-css/css-text/parsing/hyphens-valid.html#e.style['hyphens'] = "none" should set the property value
 css/css-text/parsing/letter-spacing-computed.html#Property letter-spacing value '-5%'
 css/css-text/parsing/letter-spacing-computed.html#Property letter-spacing value '110%'
 css/css-text/parsing/letter-spacing-computed.html#Property letter-spacing value 'calc(10% - 20%)'
 css/css-text/parsing/letter-spacing-computed.html#Property letter-spacing value 'calc(10px - (5% + 10%)'
 css/css-text/parsing/letter-spacing-valid.html#e.style['letter-spacing'] = "0" should set the property value
 css/css-text/parsing/letter-spacing-valid.html#e.style['letter-spacing'] = "calc(2ch - 30%)" should set the property value
-css/css-text/parsing/line-break-computed.html#Property line-break value 'anywhere'
-css/css-text/parsing/line-break-computed.html#Property line-break value 'auto'
-css/css-text/parsing/line-break-computed.html#Property line-break value 'loose'
-css/css-text/parsing/line-break-computed.html#Property line-break value 'normal'
-css/css-text/parsing/line-break-computed.html#Property line-break value 'strict'
-css/css-text/parsing/line-break-valid.html#e.style['line-break'] = "anywhere" should set the property value
-css/css-text/parsing/line-break-valid.html#e.style['line-break'] = "auto" should set the property value
-css/css-text/parsing/line-break-valid.html#e.style['line-break'] = "loose" should set the property value
-css/css-text/parsing/line-break-valid.html#e.style['line-break'] = "normal" should set the property value
-css/css-text/parsing/line-break-valid.html#e.style['line-break'] = "strict" should set the property value
-css/css-text/parsing/overflow-wrap-computed.html#Property overflow-wrap value 'anywhere'
-css/css-text/parsing/overflow-wrap-computed.html#Property overflow-wrap value 'break-word'
-css/css-text/parsing/overflow-wrap-computed.html#Property overflow-wrap value 'normal'
 css/css-text/parsing/tab-size-computed.html#Property tab-size value '0'
 css/css-text/parsing/tab-size-computed.html#Property tab-size value '0px'
 css/css-text/parsing/tab-size-computed.html#Property tab-size value '10px'
@@ -74901,8 +73890,6 @@ css/css-text/parsing/text-wrap-invalid.html#e.style['text-wrap'] = "balance stab
 css/css-text/parsing/text-wrap-invalid.html#e.style['text-wrap'] = "pretty balance" should not set the property value
 css/css-text/parsing/text-wrap-invalid.html#e.style['text-wrap'] = "stable pretty" should not set the property value
 css/css-text/parsing/text-wrap-invalid.html#e.style['text-wrap'] = "wrap nowrap" should not set the property value
-css/css-text/parsing/text-wrap-mode-computed.html#Property text-wrap-mode value 'nowrap'
-css/css-text/parsing/text-wrap-mode-computed.html#Property text-wrap-mode value 'wrap'
 css/css-text/parsing/text-wrap-pretty.html#Property text-wrap value 'nowrap pretty'
 css/css-text/parsing/text-wrap-pretty.html#Property text-wrap value 'pretty nowrap'
 css/css-text/parsing/text-wrap-pretty.html#Property text-wrap value 'pretty wrap'
@@ -74937,16 +73924,6 @@ css/css-text/parsing/text-wrap-valid.html#e.style['text-wrap'] = "stable wrap" s
 css/css-text/parsing/text-wrap-valid.html#e.style['text-wrap'] = "wrap auto" should set the property value
 css/css-text/parsing/text-wrap-valid.html#e.style['text-wrap'] = "wrap balance" should set the property value
 css/css-text/parsing/text-wrap-valid.html#e.style['text-wrap'] = "wrap stable" should set the property value
-css/css-text/parsing/white-space-collapse-computed.html#Property white-space-collapse value 'break-spaces'
-css/css-text/parsing/white-space-collapse-computed.html#Property white-space-collapse value 'collapse'
-css/css-text/parsing/white-space-collapse-computed.html#Property white-space-collapse value 'preserve'
-css/css-text/parsing/white-space-collapse-computed.html#Property white-space-collapse value 'preserve-breaks'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'break-spaces'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'normal'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'nowrap'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'pre'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'pre-line'
-css/css-text/parsing/white-space-computed.html#Property white-space value 'pre-wrap'
 css/css-text/parsing/white-space-shorthand-longhands.html#`white-space-trim` set after `white-space` should not be overwritten
 css/css-text/parsing/white-space-shorthand-longhands.html#`white-space` should overwrite a previously set `white-space-trim`
 css/css-text/parsing/white-space-shorthand-longhands.html#white-space: break-spaces
@@ -74973,13 +73950,9 @@ css/css-text/parsing/white-space-shorthand-text-wrap.html#`white-space` should n
 css/css-text/parsing/white-space-shorthand-text-wrap.html#`white-space` should overwrite `text-wrap-mode` on the parent
 css/css-text/parsing/white-space-shorthand-text-wrap.html#`white-space` should overwrite previous `text-wrap-mode: nowrap`
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'break-spaces wrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'break-spaces'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse nowrap'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse wrap discard-after discard-before'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse wrap discard-before discard-after discard-inner'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse wrap discard-before'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse wrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'collapse'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'discard-after discard-before'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'discard-after discard-inner discard-before preserve nowrap'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'discard-after discard-inner discard-before'
@@ -74998,22 +73971,10 @@ css/css-text/parsing/white-space-shorthand.html#Property white-space value 'nowr
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'nowrap discard-after'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'nowrap preserve'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'nowrap preserve-breaks'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'nowrap'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve discard-before'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve nowrap discard-inner discard-before discard-after'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve nowrap discard-inner'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve nowrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve wrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve-breaks nowrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve-breaks wrap'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'preserve-breaks'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap break-spaces'
 css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap collapse discard-before'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap collapse'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap preserve'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap preserve-breaks'
-css/css-text/parsing/white-space-shorthand.html#Property white-space value 'wrap'
 css/css-text/parsing/white-space-shorthand.html#e.style['white-space'] = "break-spaces wrap" should set the property value
 css/css-text/parsing/white-space-shorthand.html#e.style['white-space'] = "collapse nowrap" should set the property value
 css/css-text/parsing/white-space-shorthand.html#e.style['white-space'] = "collapse wrap discard-after discard-before" should set the property value
@@ -75071,17 +74032,6 @@ css/css-text/parsing/white-space-trim-valid.html#e.style['white-space-trim'] = "
 css/css-text/parsing/white-space-trim-valid.html#e.style['white-space-trim'] = "discard-inner discard-before" should set the property value
 css/css-text/parsing/white-space-trim-valid.html#e.style['white-space-trim'] = "discard-inner" should set the property value
 css/css-text/parsing/white-space-trim-valid.html#e.style['white-space-trim'] = "none" should set the property value
-css/css-text/parsing/word-break-computed.html#Property word-break value 'auto-phrase'
-css/css-text/parsing/word-break-computed.html#Property word-break value 'break-all'
-css/css-text/parsing/word-break-computed.html#Property word-break value 'break-word'
-css/css-text/parsing/word-break-computed.html#Property word-break value 'keep-all'
-css/css-text/parsing/word-break-computed.html#Property word-break value 'normal'
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "auto-phrase" should set the property value
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "break-all" should set the property value
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "break-word" should set the property value
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "keep-all" should set the property value
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "manual" should set the property value
-css/css-text/parsing/word-break-valid.html#e.style['word-break'] = "normal" should set the property value
 css/css-text/parsing/word-space-transform-computed.html#Property word-space-transform value 'ideographic-space auto-phrase'
 css/css-text/parsing/word-space-transform-computed.html#Property word-space-transform value 'ideographic-space'
 css/css-text/parsing/word-space-transform-computed.html#Property word-space-transform value 'none'
@@ -75100,9 +74050,6 @@ css/css-text/parsing/word-spacing-computed.html#Property word-spacing value 'cal
 css/css-text/parsing/word-spacing-computed.html#Property word-spacing value 'calc(10px - (5% + 10%)'
 css/css-text/parsing/word-spacing-valid.html#e.style['word-spacing'] = "0" should set the property value
 css/css-text/parsing/word-spacing-valid.html#e.style['word-spacing'] = "calc(2ch - 30%)" should set the property value
-css/css-text/parsing/word-wrap-computed.html#Property word-wrap value 'anywhere'
-css/css-text/parsing/word-wrap-computed.html#Property word-wrap value 'break-word'
-css/css-text/parsing/word-wrap-computed.html#Property word-wrap value 'normal'
 css/css-text/tab-size/tab-size-computed-value-001.html#testing tab-size: 0.5in
 css/css-text/tab-size/tab-size-computed-value-001.html#testing tab-size: 101.6Q
 css/css-text/tab-size/tab-size-computed-value-001.html#testing tab-size: 18pt
@@ -75788,12 +74735,6 @@ css/css-text/white-space/white-space-trim-intrinsic-width.html#discard-after: ma
 css/css-text/white-space/white-space-trim-intrinsic-width.html#discard-after: min-content merges the words (removes the wrap opportunity)
 css/css-text/white-space/white-space-trim-intrinsic-width.html#discard-before: max-content excludes the collapsed leading space
 css/css-text/white-space/white-space-trim-intrinsic-width.html#discard-before: min-content merges the words (removes the wrap opportunity)
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside ignores invalid values
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside initial computed value is 'auto'
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside is not inherited
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside: auto
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside: avoid
-css/css-text/wrap-inside/wrap-inside-computed.html#wrap-inside: inherit resolves to the parent value
 css/css-transforms/2d-rotate-js.html#JS test: Rotate via javascript must show the correct computed rotation
 css/css-transforms/2d-transform-inline-js.html#JS test: Inline renderer must return the correct computed transform
 css/css-transforms/3d-point-mapping-2-transforminterop.html#More point mapping through 3D transform hierarchies, hittesting box10)

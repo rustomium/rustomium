@@ -345,6 +345,9 @@ impl BoxTree {
         if self.rebuild {
             return Plan::Full("requested");
         }
+        if self.uses_counters {
+            return Plan::Full("counters");
+        }
         if !self.has_memos {
             return Plan::Full("no memos");
         }
@@ -476,6 +479,25 @@ impl BoxTree {
         info.replaced_queried = queried.get();
         for &node in &found {
             dirty.touch(dom, node, false, shadows, root);
+        }
+        // Counters starting to be used: their values depend on the whole
+        // document before an element.
+        let counters_in = |n: NodeId| {
+            dom.descendants(n).any(|d| {
+                styles
+                    .element_styles(d)
+                    .is_some_and(|es| super::counters::uses_counters(dom, d, es))
+            })
+        };
+        if found.iter().any(|&n| {
+            styles
+                .element_styles(n)
+                .is_some_and(|es| super::counters::uses_counters(dom, n, es))
+        }) || changes.iter().any(|&(_, change)| match change {
+            DomChange::Inserted(n) => dom.contains(n) && counters_in(n),
+            _ => false,
+        }) {
+            return Plan::Full("counters");
         }
         dirty.memo_dirty = found;
         if dirty.nodes.is_empty() {

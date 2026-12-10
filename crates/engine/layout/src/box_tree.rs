@@ -25,6 +25,7 @@ use rustomium_style::computed::{
 
 use crate::geom::Size;
 
+mod counters;
 mod partial;
 
 use partial::{Dirty, Memo, Memos, NO_BOX};
@@ -391,6 +392,8 @@ pub struct BoxTree {
     has_memos: bool,
     /// The embedder asked for a full build.
     rebuild: bool,
+    /// The last full build found counters (every build is a full one).
+    uses_counters: bool,
     /// What the tree was built from: the document, its root element, the
     /// version of the DOM, and whether the top layer had elements.
     document: Option<NodeId>,
@@ -459,6 +462,13 @@ impl BoxTree {
         }
         let memos = self.has_memos;
         let root_element = root_element_of(dom, document);
+        let counters = if dirty.is_none() {
+            let c = counters::compute(dom, root_element, styles);
+            self.uses_counters = c.is_some();
+            c
+        } else {
+            None
+        };
         let mut builder = Builder {
             dom,
             styles,
@@ -471,6 +481,7 @@ impl BoxTree {
             forced: 0,
             volatile: false,
             list_step: None,
+            counters,
         };
         let mut root_box = None;
         if let Some(root) = root_element {
@@ -1009,6 +1020,8 @@ struct Builder<'a> {
     volatile: bool,
     /// The element being built is a list item: how it counted.
     list_step: Option<ListStep>,
+    /// The document's counters, when it uses any (full builds only).
+    counters: Option<counters::CounterValues>,
 }
 
 /// The root element of `document` (which may be an element itself).
@@ -1117,6 +1130,8 @@ fn content_text(content: &Content) -> Option<String> {
                     ContentItem::String(t) | ContentItem::Attr(t) => s.push_str(t),
                     ContentItem::OpenQuote => s.push('\u{201C}'),
                     ContentItem::CloseQuote => s.push('\u{201D}'),
+                    // (Resolved by the `counters` module when used.)
+                    ContentItem::Counter(..) | ContentItem::Counters(..) => {}
                 }
             }
             Some(s)
@@ -1213,10 +1228,24 @@ fn parse_dimension(v: &str) -> Option<f32> {
     (n.is_finite() && n >= 0.0).then_some(n)
 }
 
-/// Marker text for an ordinal, per CSS Counter Styles 3 predefined styles.
+/// Marker text for an ordinal, per CSS Counter Styles 3 predefined styles:
+/// the counter representation and its suffix (`". "` for numeric
+/// styles, a space for symbols).
 ///
 /// <https://drafts.csswg.org/css-counter-styles-3/#predefined-counters>
 pub(crate) fn marker_string(kind: &ListStyleType, ordinal: i64) -> Option<String> {
+    let text = counter_text(kind, ordinal);
+    Some(match kind {
+        ListStyleType::None => return None,
+        ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => text + " ",
+        ListStyleType::String(_) => text,
+        _ => text + ". ",
+    })
+}
+
+/// The representation of counter value `ordinal` in counter style `kind`
+/// (without a suffix; empty for `none`), as `counter()` gives it.
+pub(crate) fn counter_text(kind: &ListStyleType, ordinal: i64) -> String {
     let alpha = |n: i64, upper: bool| -> String {
         if n <= 0 {
             return n.to_string();
@@ -1277,26 +1306,28 @@ pub(crate) fn marker_string(kind: &ListStyleType, ordinal: i64) -> Option<String
         }
         out.iter().rev().collect()
     };
-    Some(match kind {
-        ListStyleType::None => return None,
-        ListStyleType::Disc => "\u{2022} ".to_owned(),
-        ListStyleType::Circle => "\u{25E6} ".to_owned(),
-        ListStyleType::Square => "\u{25AA} ".to_owned(),
-        ListStyleType::Decimal => format!("{ordinal}. "),
+    match kind {
+        ListStyleType::None => String::new(),
+        ListStyleType::Disc => "\u{2022}".to_owned(),
+        ListStyleType::Circle => "\u{25E6}".to_owned(),
+        ListStyleType::Square => "\u{25AA}".to_owned(),
+        ListStyleType::Decimal => ordinal.to_string(),
         ListStyleType::DecimalLeadingZero => {
             if (0..10).contains(&ordinal) {
-                format!("0{ordinal}. ")
+                format!("0{ordinal}")
+            } else if (-9..0).contains(&ordinal) {
+                format!("-0{}", -ordinal)
             } else {
-                format!("{ordinal}. ")
+                ordinal.to_string()
             }
         }
-        ListStyleType::LowerAlpha => format!("{}. ", alpha(ordinal, false)),
-        ListStyleType::UpperAlpha => format!("{}. ", alpha(ordinal, true)),
-        ListStyleType::LowerRoman => format!("{}. ", roman(ordinal, false)),
-        ListStyleType::UpperRoman => format!("{}. ", roman(ordinal, true)),
-        ListStyleType::LowerGreek => format!("{}. ", greek(ordinal)),
+        ListStyleType::LowerAlpha => alpha(ordinal, false),
+        ListStyleType::UpperAlpha => alpha(ordinal, true),
+        ListStyleType::LowerRoman => roman(ordinal, false),
+        ListStyleType::UpperRoman => roman(ordinal, true),
+        ListStyleType::LowerGreek => greek(ordinal),
         ListStyleType::String(s) => s.to_string(),
-    })
+    }
 }
 
 impl Builder<'_> {
@@ -1588,6 +1619,19 @@ impl Builder<'_> {
             }
         };
 
+        // `<wbr>`: a word break opportunity, as a zero width space
+        // (HTML §15.3.5).
+        if html && &*local == "wbr" && level != Level::Block && !oof {
+            let id = self.new_box(
+                BoxKind::Text(Arc::from("\u{200b}")),
+                Some(node),
+                None,
+                style,
+                Vec::new(),
+                decor,
+            );
+            return Items::One(Item::Inline(id));
+        }
         if html && &*local == "br" {
             let id = self.new_box(
                 BoxKind::LineBreak,
@@ -1776,14 +1820,22 @@ impl Builder<'_> {
             .dom
             .get_attribute(node, "value")
             .and_then(|v| v.trim().parse::<i64>().ok());
-        let ordinal = counter.advance(value);
+        let mut ordinal = counter.advance(value);
+        if let Some(v) = self.counters.as_ref().and_then(|c| c.list_item(node)) {
+            ordinal = v;
+        }
 
         let style = es.marker.clone().unwrap_or_else(|| {
             let mut s = ComputedValues::inherited_from(&es.primary);
             s.display = Display::INLINE;
             Arc::new(s)
         });
-        let content = content_text(&style.content);
+        let content = self
+            .counters
+            .as_ref()
+            .and_then(|c| c.content(node, counters::MARKER))
+            .map(str::to_owned)
+            .or_else(|| content_text(&style.content));
         self.list_step = Some(ListStep {
             value,
             numbered: value.is_none()
@@ -1797,6 +1849,10 @@ impl Builder<'_> {
                         | ListStyleType::String(_)
                 ),
         });
+        // `::marker { content: none }` generates no marker.
+        if matches!(style.content, Content::None) {
+            return None;
+        }
         let text = match content {
             Some(t) => t,
             None => marker_string(&es.primary.list_style_type, ordinal)?,
@@ -1893,13 +1949,30 @@ impl Builder<'_> {
             .get_attribute(parent, "start")
             .and_then(|v| v.trim().parse::<i64>().ok());
         if reversed {
-            let count = self
-                .dom
-                .element_children(parent)
-                .filter(|&c| self.dom.is_html_element(c, "li"))
-                .count() as i64;
+            // The initial value of a reversed counter (CSS Lists 3
+            // §4.4.2): each item decrements it, up to the first `value`.
+            let initial = || {
+                let (mut num, mut last) = (0i64, 0i64);
+                for c in self
+                    .dom
+                    .element_children(parent)
+                    .filter(|&c| self.dom.is_html_element(c, "li"))
+                {
+                    last = 1;
+                    if let Some(v) = self
+                        .dom
+                        .get_attribute(c, "value")
+                        .and_then(|v| v.trim().parse::<i64>().ok())
+                    {
+                        num = num.saturating_add(v);
+                        break;
+                    }
+                    num += 1;
+                }
+                num.saturating_add(last) - 1
+            };
             ListCounter {
-                next: Some(start.unwrap_or(count)),
+                next: Some(start.unwrap_or_else(initial)),
                 step: -1,
             }
         } else {
@@ -1920,7 +1993,16 @@ impl Builder<'_> {
         if matches!(style.display, Display::None) {
             return Vec::new();
         }
-        let Some(text) = content_text(&style.content) else {
+        let slot = match pseudo {
+            PseudoElement::Before => counters::BEFORE,
+            _ => counters::AFTER,
+        };
+        let resolved = self
+            .counters
+            .as_ref()
+            .and_then(|c| c.content(node, slot))
+            .map(str::to_owned);
+        let Some(text) = resolved.or_else(|| content_text(&style.content)) else {
             return Vec::new();
         };
         let level = level_of(style);

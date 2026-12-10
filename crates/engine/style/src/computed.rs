@@ -669,6 +669,10 @@ pub enum ContentItem {
     OpenQuote,
     /// `close-quote`.
     CloseQuote,
+    /// `counter(name, style)`, resolved at box construction.
+    Counter(Arc<str>, ListStyleType),
+    /// `counters(name, separator, style)`, resolved at box construction.
+    Counters(Arc<str>, Arc<str>, ListStyleType),
 }
 
 /// `content`.
@@ -1947,6 +1951,18 @@ pub struct ComputedValues {
     pub scrollbar_color: Option<(Rgba, Rgba)>,
     /// `hyphens` *(inherited)*.
     pub hyphens: crate::ui::Hyphens,
+    /// `word-break` *(inherited)*.
+    pub word_break: crate::ui::WordBreak,
+    /// `line-break` *(inherited)*.
+    pub line_break: crate::ui::LineBreak,
+    /// `wrap-inside`.
+    pub wrap_inside: crate::ui::WrapInside,
+    /// `counter-reset`.
+    pub counter_reset: crate::counters::Counters,
+    /// `counter-increment`.
+    pub counter_increment: crate::counters::Counters,
+    /// `counter-set`.
+    pub counter_set: crate::counters::Counters,
     /// `text-overflow` (`None` = `clip`).
     pub text_overflow: Option<Arc<crate::truncation::TextOverflow>>,
     /// `max-lines`.
@@ -2086,6 +2102,12 @@ impl ComputedValues {
             },
             scrollbar_width: crate::ui::ScrollbarWidth::Auto,
             hyphens: crate::ui::Hyphens::Manual,
+            word_break: crate::ui::WordBreak::Normal,
+            line_break: crate::ui::LineBreak::Auto,
+            wrap_inside: crate::ui::WrapInside::Auto,
+            counter_reset: None,
+            counter_increment: None,
+            counter_set: None,
             text_overflow: None,
             max_lines: crate::truncation::MaxLines::default(),
             block_ellipsis: crate::truncation::BlockEllipsis::NoEllipsis,
@@ -2136,6 +2158,8 @@ impl ComputedValues {
             color_scheme: parent.color_scheme,
             scrollbar_color: parent.scrollbar_color,
             hyphens: parent.hyphens,
+            word_break: parent.word_break,
+            line_break: parent.line_break,
             block_ellipsis: parent.block_ellipsis.clone(),
             pointer_events: parent.pointer_events,
             svg: crate::svg::SvgValues::inherit(&parent.svg),

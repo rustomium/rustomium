@@ -349,3 +349,28 @@ fn shape_cache_stays_bounded_and_clears() {
     let shaped = c.shape("Cell 1 of a long table", &s);
     assert!(shaped.width > 0.0);
 }
+
+#[test]
+fn line_break_rules() {
+    use rustomium_text::segment::{BreakRules, Strictness, WordRule, line_breaks_with};
+    let offsets = |t: &str, word: WordRule, strictness: Strictness| -> Vec<usize> {
+        line_breaks_with(t, BreakRules { strictness, word })
+            .iter()
+            .map(|b| b.offset)
+            .collect()
+    };
+    let (n, s) = (WordRule::Normal, Strictness::Strict);
+    assert_eq!(offsets("XXX/X", n, s), [4, 5]);
+    // break-all: between letters, still not before the slash.
+    assert_eq!(offsets("XXX/X", WordRule::BreakAll, s), [1, 2, 4, 5]);
+    // keep-all keeps the breaks after hyphens, not those between CJK.
+    assert_eq!(offsets("AB-CD-EF", WordRule::KeepAll, s), [3, 6, 8]);
+    let cjk = "\u{6587}\u{6587}\u{6587}";
+    assert_eq!(offsets(cjk, n, s), [3, 6, 9]);
+    assert_eq!(offsets(cjk, WordRule::KeepAll, s), [9]);
+    // auto-phrase: before kanji after hiragana.
+    let ja = "\u{6771}\u{4eac}\u{3078}\u{884c}\u{304d}";
+    assert_eq!(offsets(ja, WordRule::AutoPhrase, s), [9, 15]);
+    // anywhere: every grapheme boundary.
+    assert_eq!(offsets("ab  c", n, Strictness::Anywhere), [1, 2, 3, 4, 5]);
+}

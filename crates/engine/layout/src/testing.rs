@@ -685,7 +685,26 @@ fn parse_content(v: &str) -> Option<Content> {
         } else if t == "close-quote" {
             items.push(ContentItem::CloseQuote);
         } else {
-            return None;
+            // `counter()` / `counters()`.
+            let args = t
+                .strip_prefix("counters(")
+                .or_else(|| t.strip_prefix("counter("))
+                .and_then(|a| a.strip_suffix(')'))?;
+            let args: Vec<&str> = split_top_level(args, ',')
+                .into_iter()
+                .map(str::trim)
+                .collect();
+            let name: Arc<str> = Arc::from(*args.first()?);
+            let style = |i: usize| {
+                args.get(i)
+                    .map_or(Some(ListStyleType::Decimal), |s| parse_list_type(s))
+            };
+            if t.starts_with("counters(") {
+                let sep = args.get(1)?.trim_matches(['"', '\'']);
+                items.push(ContentItem::Counters(name, Arc::from(sep), style(2)?));
+            } else {
+                items.push(ContentItem::Counter(name, style(1)?));
+            }
         }
     }
     Some(Content::Items(Arc::from(items)))
@@ -1120,6 +1139,36 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     _ => TextDecorationStyle::Solid,
                 }
             }
+            "counter-reset" | "counter-increment" | "counter-set" => {
+                use rustomium_style::counters::CounterEntry;
+                let mut list: Vec<CounterEntry> = Vec::new();
+                for t in tokens(v) {
+                    if let Ok(n) = t.parse::<i32>() {
+                        if let Some(last) = list.last_mut() {
+                            last.value = Some(n);
+                        }
+                    } else if t != "none" {
+                        let (name, reversed) = match t
+                            .strip_prefix("reversed(")
+                            .and_then(|r| r.strip_suffix(')'))
+                        {
+                            Some(n) => (n, true),
+                            None => (t, false),
+                        };
+                        list.push(CounterEntry {
+                            name: Arc::from(name),
+                            value: None,
+                            reversed,
+                        });
+                    }
+                }
+                let list = (!list.is_empty()).then(|| Arc::from(list));
+                match k.as_str() {
+                    "counter-reset" => cv.counter_reset = list,
+                    "counter-increment" => cv.counter_increment = list,
+                    _ => cv.counter_set = list,
+                }
+            }
             "content" => {
                 if let Some(c) = parse_content(v) {
                     cv.content = c;
@@ -1165,6 +1214,41 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                 };
                 cv.white_space_collapse = c;
                 cv.text_wrap_mode = w;
+            }
+            "word-break" => {
+                use rustomium_style::ui::WordBreak;
+                cv.word_break = match lv {
+                    "break-all" => WordBreak::BreakAll,
+                    "keep-all" => WordBreak::KeepAll,
+                    "break-word" => WordBreak::BreakWord,
+                    _ => WordBreak::Normal,
+                }
+            }
+            "line-break" => {
+                use rustomium_style::ui::LineBreak;
+                cv.line_break = match lv {
+                    "loose" => LineBreak::Loose,
+                    "normal" => LineBreak::Normal,
+                    "strict" => LineBreak::Strict,
+                    "anywhere" => LineBreak::Anywhere,
+                    _ => LineBreak::Auto,
+                }
+            }
+            "wrap-inside" => {
+                use rustomium_style::ui::WrapInside;
+                cv.wrap_inside = if lv == "avoid" {
+                    WrapInside::Avoid
+                } else {
+                    WrapInside::Auto
+                }
+            }
+            "hyphens" => {
+                use rustomium_style::ui::Hyphens;
+                cv.hyphens = match lv {
+                    "none" => Hyphens::None,
+                    "auto" => Hyphens::Auto,
+                    _ => Hyphens::Manual,
+                }
             }
             "overflow-wrap" | "word-wrap" => {
                 cv.overflow_wrap = match lv {

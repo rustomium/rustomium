@@ -182,6 +182,12 @@ longhands! {
     ScrollbarWidth = "scrollbar-width", inherited: false;
     ScrollbarColor = "scrollbar-color", inherited: true;
     Hyphens = "hyphens", inherited: true;
+    WordBreak = "word-break", inherited: true;
+    LineBreak = "line-break", inherited: true;
+    WrapInside = "wrap-inside", inherited: false;
+    CounterReset = "counter-reset", inherited: false;
+    CounterIncrement = "counter-increment", inherited: false;
+    CounterSet = "counter-set", inherited: false;
     UserSelect = "user-select", inherited: false;
     PointerEvents = "pointer-events", inherited: true;
     BackgroundImage = "background-image", inherited: false;
@@ -506,8 +512,10 @@ pub enum ContentItemSpec {
     CloseQuote,
     NoOpenQuote,
     NoCloseQuote,
-    /// `counter()`/`counters()`: counters are not implemented and render as nothing.
-    Counter,
+    /// `counter(name, style)`.
+    Counter(Arc<str>, ListStyleType),
+    /// `counters(name, separator, style)`.
+    Counters(Arc<str>, Arc<str>, ListStyleType),
 }
 
 /// Specified `content`.
@@ -609,6 +617,8 @@ pub enum SpecifiedValue {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     OverflowWrap(OverflowWrap),
+    /// `counter-reset`, `counter-increment`, `counter-set`.
+    Counters(crate::counters::Counters),
     Overscroll(OverscrollBehavior),
     FlexDirection(FlexDirection),
     FlexWrap(FlexWrap),
@@ -1903,6 +1913,52 @@ fn parse_list_style_type(input: &mut Input<'_>) -> Option<ListStyleType> {
     })
 }
 
+/// Parses `counter(<counter-name>, <counter-style>?)` or
+/// `counters(<counter-name>, <string>, <counter-style>?)`.
+fn parse_counter_function(f: &rustomium_css_parser::Function) -> Option<ContentItemSpec> {
+    let counters = f.name.eq_ignore_ascii_case("counters");
+    let args = split_commas(&f.arguments);
+    let want = if counters { 2..=3 } else { 1..=2 };
+    if !want.contains(&args.len()) {
+        return None;
+    }
+    let mut a = Input::new(args[0]);
+    let name = a.ident()?;
+    if !a.is_exhausted() || name.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let separator = if counters {
+        let mut a = Input::new(args[1]);
+        let s = a.string()?;
+        if !a.is_exhausted() {
+            return None;
+        }
+        Some(Arc::<str>::from(s))
+    } else {
+        None
+    };
+    let style = match args.get(if counters { 2 } else { 1 }) {
+        Some(arg) => {
+            let mut a = Input::new(arg);
+            // A <counter-style>: a name (not a string), not `none`.
+            if a.ident()?.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            let mut a = Input::new(arg);
+            let style = parse_list_style_type(&mut a)?;
+            if !a.is_exhausted() {
+                return None;
+            }
+            style
+        }
+        None => ListStyleType::Decimal,
+    };
+    Some(match separator {
+        Some(sep) => ContentItemSpec::Counters(name.into(), sep, style),
+        None => ContentItemSpec::Counter(name.into(), style),
+    })
+}
+
 fn parse_content(input: &mut Input<'_>) -> Option<ContentSpec> {
     if input.expect_ident("normal") {
         return Some(ContentSpec::Normal);
@@ -1938,7 +1994,7 @@ fn parse_content(input: &mut Input<'_>) -> Option<ContentSpec> {
                     let name = a.ident()?;
                     ContentItemSpec::Attr(name.into())
                 }
-                "counter" | "counters" => ContentItemSpec::Counter,
+                "counter" | "counters" => parse_counter_function(f)?,
                 // Images in `content` are not supported: render nothing.
                 "url" | "image-set" | "linear-gradient" | "-webkit-image-set" => {
                     ContentItemSpec::String("".into())
@@ -2297,6 +2353,21 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::ScrollbarWidth => V::Ui(crate::ui::parse_scrollbar_width(input)?),
         L::ScrollbarColor => V::Ui(crate::ui::parse_scrollbar_color(input)?),
         L::Hyphens => V::Ui(crate::ui::parse_hyphens(input)?),
+        L::WordBreak => V::Ui(crate::ui::parse_word_break(input)?),
+        L::LineBreak => V::Ui(crate::ui::parse_line_break(input)?),
+        L::WrapInside => V::Ui(crate::ui::parse_wrap_inside(input)?),
+        L::CounterReset => V::Counters(crate::counters::parse_counters(
+            input,
+            crate::counters::CounterProperty::Reset,
+        )?),
+        L::CounterIncrement => V::Counters(crate::counters::parse_counters(
+            input,
+            crate::counters::CounterProperty::Increment,
+        )?),
+        L::CounterSet => V::Counters(crate::counters::parse_counters(
+            input,
+            crate::counters::CounterProperty::Set,
+        )?),
         L::UserSelect => V::Ui(crate::ui::parse_user_select(input)?),
         L::PointerEvents => V::Ui(crate::ui::parse_pointer_events(input)?),
         L::BackgroundImage
