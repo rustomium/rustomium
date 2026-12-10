@@ -10,7 +10,10 @@
 //! containing block) finishes; fixed boxes travel to the viewport. Inline
 //! boxes are not used as containing blocks yet (documented gap).
 
-use rustomium_style::computed::{AlignKeyword, Alignment, Direction, OverflowPosition, Position};
+use rustomium_style::computed::{
+    AlignKeyword, Alignment, BoxSizing, Direction, LengthPercentage, OverflowPosition, Position,
+    Size,
+};
 
 use crate::block::{
     Cb, PendingAbs, StaticAlign, layout_bfc_root, new_box_fragment, offset_pending,
@@ -179,7 +182,34 @@ pub(crate) fn layout_abspos_aligned(
     };
 
     // ----- width (§10.3.7) -----
-    let replaced_size = replaced.map(|r| replaced::used_size(&style, &r, child_cb));
+    // `stretch` sizes a replaced box of automatic size to its inset-modified
+    // containing block (the other size follows its aspect ratio).
+    let replaced_size = replaced.map(|r| {
+        let border_box = style.box_sizing == BoxSizing::BorderBox;
+        let stretched = |size: Size, a: Alignment, room: Option<f32>, bp: f32| match (size, room) {
+            (Size::Auto, Some(room)) if a.keyword == AlignKeyword::Stretch => {
+                Some(Size::LengthPercentage(LengthPercentage::px(
+                    (room - bp).max(0.0) + if border_box { bp } else { 0.0 },
+                )))
+            }
+            _ => None,
+        };
+        let room_w = left.zip(right).map(|(l, r)| cbw - l - r - ml0 - mr0);
+        let room_h = top.zip(bottom).map(|(t, b)| cbh - t - b - mt0 - mb0);
+        let w = stretched(style.width, jself, room_w, bp_h);
+        let h = stretched(style.height, aself, room_h, bp_v);
+        if w.is_none() && h.is_none() {
+            return replaced::used_size(&style, &r, child_cb);
+        }
+        let mut st = (*style).clone();
+        if let Some(w) = w {
+            st.width = w;
+        }
+        if let Some(h) = h {
+            st.height = h;
+        }
+        replaced::used_size(&st, &r, child_cb)
+    });
     let width = match replaced_size {
         Some((w, _)) => w,
         None => {

@@ -203,3 +203,18 @@ fn static_position_follows_the_parent_direction() {
     assert_approx!(doc.rect("a").x, 85.0);
     assert_approx!(doc.rect("b").x, 5.0);
 }
+
+#[test]
+fn stretch_sizes_replaced_boxes_keeping_their_ratio() {
+    let doc = run(
+        r#"<div style="position: relative; width: 60px; height: 60px"><canvas id=a width=10 height=10 style="position: absolute; inset: 5px 10px; justify-self: stretch; align-self: start"></canvas><canvas id=b width=10 height=10 style="position: absolute; inset: 5px 10px; place-self: stretch"></canvas><canvas id=c width=10 height=10 style="position: absolute; inset: 5px 10px"></canvas></div>"#,
+        "",
+    );
+    let a = doc.rect("a");
+    assert_eq!((a.width, a.height), (40.0, 40.0));
+    let b = doc.rect("b");
+    assert_eq!((b.width, b.height), (40.0, 50.0));
+    // `normal` does not stretch replaced boxes.
+    let c = doc.rect("c");
+    assert_eq!((c.width, c.height), (10.0, 10.0));
+}
