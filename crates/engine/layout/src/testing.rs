@@ -685,7 +685,26 @@ fn parse_content(v: &str) -> Option<Content> {
         } else if t == "close-quote" {
             items.push(ContentItem::CloseQuote);
         } else {
-            return None;
+            // `counter()` / `counters()`.
+            let args = t
+                .strip_prefix("counters(")
+                .or_else(|| t.strip_prefix("counter("))
+                .and_then(|a| a.strip_suffix(')'))?;
+            let args: Vec<&str> = split_top_level(args, ',')
+                .into_iter()
+                .map(str::trim)
+                .collect();
+            let name: Arc<str> = Arc::from(*args.first()?);
+            let style = |i: usize| {
+                args.get(i)
+                    .map_or(Some(ListStyleType::Decimal), |s| parse_list_type(s))
+            };
+            if t.starts_with("counters(") {
+                let sep = args.get(1)?.trim_matches(['"', '\'']);
+                items.push(ContentItem::Counters(name, Arc::from(sep), style(2)?));
+            } else {
+                items.push(ContentItem::Counter(name, style(1)?));
+            }
         }
     }
     Some(Content::Items(Arc::from(items)))
@@ -1118,6 +1137,36 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     "dashed" => TextDecorationStyle::Dashed,
                     "wavy" => TextDecorationStyle::Wavy,
                     _ => TextDecorationStyle::Solid,
+                }
+            }
+            "counter-reset" | "counter-increment" | "counter-set" => {
+                use rustomium_style::counters::CounterEntry;
+                let mut list: Vec<CounterEntry> = Vec::new();
+                for t in tokens(v) {
+                    if let Ok(n) = t.parse::<i32>() {
+                        if let Some(last) = list.last_mut() {
+                            last.value = Some(n);
+                        }
+                    } else if t != "none" {
+                        let (name, reversed) = match t
+                            .strip_prefix("reversed(")
+                            .and_then(|r| r.strip_suffix(')'))
+                        {
+                            Some(n) => (n, true),
+                            None => (t, false),
+                        };
+                        list.push(CounterEntry {
+                            name: Arc::from(name),
+                            value: None,
+                            reversed,
+                        });
+                    }
+                }
+                let list = (!list.is_empty()).then(|| Arc::from(list));
+                match k.as_str() {
+                    "counter-reset" => cv.counter_reset = list,
+                    "counter-increment" => cv.counter_increment = list,
+                    _ => cv.counter_set = list,
                 }
             }
             "content" => {

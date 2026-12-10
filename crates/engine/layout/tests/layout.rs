@@ -1059,3 +1059,78 @@ fn line_clamp_keeps_n_lines_and_ends_with_an_ellipsis() {
     assert!(texts.iter().all(|(t, _)| !t.contains("fifteen")));
     assert!(d.tree.bounding_box(d.node("hidden")).is_none());
 }
+
+fn marker_texts(d: &Doc) -> Vec<String> {
+    d.texts()
+        .into_iter()
+        .map(|t| t.0)
+        .filter(|t| t.ends_with(". "))
+        .collect()
+}
+
+#[test]
+fn reversed_lists_count_down() {
+    let d = run(
+        r#"<ol reversed start=3><li>a</li><li>b</li><li>c</li></ol>
+           <ol reversed><li style="counter-increment: list-item -2">a</li><li>b</li><li>c</li></ol>
+           <ol reversed><li>a</li><li value=6>b</li><li>c</li></ol>"#,
+        "",
+    );
+    assert_eq!(
+        marker_texts(&d),
+        [
+            "3. ", "2. ", "1. ", "3. ", "2. ", "1. ", "7. ", "6. ", "5. "
+        ]
+    );
+}
+
+#[test]
+fn counters_nest_and_format() {
+    let d = run(
+        // The inner reset stays in scope for its following siblings.
+        r#"<div id=a class=s><p class=h>x</p><p class=h>y</p>
+             <div class=s><p class=h>z</p></div><p class=h>w</p></div>"#,
+        ".s { counter-reset: c } .h { counter-increment: c }
+         .h::before { content: counters(c, '.') ' ' counter(c, upper-roman) ':' }",
+    );
+    let befores: Vec<String> = d
+        .texts()
+        .into_iter()
+        .map(|t| t.0)
+        .filter(|t| t.ends_with(':'))
+        .collect();
+    assert_eq!(befores, ["1 I:", "2 II:", "2.1 I:", "2.2 II:"]);
+}
+
+#[test]
+fn counter_set_and_sibling_scope() {
+    let d = run(
+        r#"<p class=r>a</p><p class=i>b</p><p class=r>c</p><p class=i style="counter-set: n 10">d</p>
+           <p class=i>e</p>"#,
+        ".r { counter-reset: n 5 } .i { counter-increment: n 2 }
+         .i::after { content: '=' counter(n) }",
+    );
+    let afters: Vec<String> = d
+        .texts()
+        .into_iter()
+        .map(|t| t.0)
+        .filter(|t| t.starts_with('='))
+        .collect();
+    assert_eq!(afters, ["=7", "=10", "=12"]);
+}
+
+#[test]
+fn display_contents_does_not_scope_counters() {
+    let d = run(
+        r#"<div style="display: contents"><p class=c>a</p></div>
+           <div style="display: contents"><p class=c>b</p></div>"#,
+        ".c { counter-increment: s } .c::before { content: 'C=' counter(s) }",
+    );
+    let befores: Vec<String> = d
+        .texts()
+        .into_iter()
+        .map(|t| t.0)
+        .filter(|t| t.starts_with("C="))
+        .collect();
+    assert_eq!(befores, ["C=1", "C=2"]);
+}
