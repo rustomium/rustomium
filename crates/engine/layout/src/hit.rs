@@ -74,9 +74,10 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
             || b.transform.is_some()
             || !b.style.backgrounds.mask.layers.is_none()
             || b.style.svg.clip_shape.is_some()
+            || b.style.compositing.creates_stacking_context()
             || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
-                && b.style.z_index.is_some()))
+                && (b.style.z_index.is_some() || b.style.compositing.will_change("z-index"))))
 }
 
 /// Painted as a layer of the stacking context, not with the in-flow content.
