@@ -1100,11 +1100,24 @@ fn encode_border(border: &Border, transform: kurbo::Affine, backend: &mut impl B
     }
     let ring = ring(border.rect, border.radii, w);
     let [top, right, bottom, left] = border.colors;
-    if top == right && right == bottom && bottom == left {
+    // One colour for the sides that are there (a side of no width, as the
+    // bottom of a box broken across columns, has none): one fill, without
+    // seams at the corners.
+    let widths = [w.top, w.right, w.bottom, w.left];
+    let mut present = border
+        .colors
+        .iter()
+        .zip(widths)
+        .filter(|&(_, width)| width > 0.0)
+        .map(|(c, _)| *c);
+    let first = present.next();
+    if let Some(c) = first
+        && present.all(|x| x == c)
+    {
         backend.fill(
             &ring,
             Fill::EvenOdd,
-            &peniko::Brush::Solid(to_color(top)),
+            &peniko::Brush::Solid(to_color(c)),
             transform,
         );
         return;

@@ -817,6 +817,23 @@ fn scroller(b: &BoxFragment) -> Option<(u64, Vec2)> {
     })
 }
 
+/// Padding box `pr` of `b` as its overflow clip: unbounded along an axis
+/// whose `overflow` is `visible` (beside `clip` on the other axis).
+fn clip_axes(b: &BoxFragment, pr: Rect) -> Rect {
+    use rustomium_style::computed::Overflow;
+    const FAR: f32 = 1e7;
+    let mut r = pr;
+    if b.style.overflow_x == Overflow::Visible {
+        r.x = -FAR;
+        r.width = 2.0 * FAR;
+    }
+    if b.style.overflow_y == Overflow::Visible {
+        r.y = -FAR;
+        r.height = 2.0 * FAR;
+    }
+    r
+}
+
 impl<'o> Painter<'_, 'o> {
     /// Pushes `b`'s overflow clip (if it clips) and its scroller group (if
     /// the user can scroll it); returns how many items were pushed.
@@ -837,9 +854,9 @@ impl<'o> Painter<'_, 'o> {
 
     fn clip_shape(b: &BoxFragment, abs: Rect, scale: f32) -> Shape {
         let abs = snap(abs, scale);
-        let pr = abs.deflate(b.border);
+        let pr = clip_axes(b, abs.deflate(b.border));
         let rad = radii(&b.style, abs);
-        if rad.is_zero() {
+        if rad.is_zero() || pr != abs.deflate(b.border) {
             Shape::Rect(grect(pr))
         } else {
             let bw = b.border;
@@ -1284,7 +1301,7 @@ impl<'o> Painter<'_, 'o> {
                 rounded: None,
             }
         } else if b.clips_overflow() {
-            let pr = snap(abs, self.options.scale()).deflate(b.border);
+            let pr = clip_axes(b, snap(abs, self.options.scale()).deflate(b.border));
             let mut c = Clip {
                 steps: clip.steps,
                 rect: Some(clip.rect.map_or(pr, |c| c.intersect(&pr))),
