@@ -219,9 +219,13 @@ pub(crate) fn layout_abspos_aligned(
             };
             // With both insets `auto` the box starts at its static position
             // (CSS 2 §10.3.7 rule 3: available width up to the far edge).
+            // A static position outside the containing block never makes
+            // the available width exceed the containing block's (as in
+            // other engines; WPT css-tables/absolute-tables-010).
+            let inside = |offset: f32| offset.max(0.0).min(cbw.max(0.0));
             let (from_left, from_right) = match (left, right, static_align) {
-                (None, None, None) if static_rtl => (0.0, cbw - (static_pos.x - cb.x)),
-                (None, None, None) => (static_pos.x - cb.x, 0.0),
+                (None, None, None) if static_rtl => (0.0, inside(cbw - (static_pos.x - cb.x))),
+                (None, None, None) => (inside(static_pos.x - cb.x), 0.0),
                 _ => (left.unwrap_or(0.0), right.unwrap_or(0.0)),
             };
             let avail = (cbw - from_left - from_right - ml0 - mr0 - bp_h).max(0.0);
