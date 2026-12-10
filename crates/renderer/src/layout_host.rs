@@ -117,6 +117,26 @@ impl LayoutHost {
         }
     }
 
+    /// Sets the element under the pointer (`:hover`) and the one being
+    /// activated (`:active`), as the renderer's input handling does.
+    pub fn set_pointer_state(&self, hover: Option<NodeId>, active: Option<NodeId>) {
+        self.engine
+            .borrow_mut()
+            .set_element_state(crate::element_state::ElementState { hover, active });
+    }
+
+    /// Sets the focused element and whether it shows a focus indicator
+    /// (`:focus`, `:focus-within`, `:focus-visible`).
+    pub fn set_focus(&self, focused: Option<NodeId>, visible: bool) {
+        let mut e = self.engine.borrow_mut();
+        let visible = visible && focused.is_some();
+        if e.forms.focused != focused || e.forms.focus_visible != visible {
+            e.forms.focused = focused;
+            e.forms.focus_visible = visible;
+            e.invalidate_style();
+        }
+    }
+
     /// When the timeline needs its next frame (ms on the page clock), if
     /// anything is animating or waiting to start.
     pub fn animation_deadline(&self) -> Option<f64> {

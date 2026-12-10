@@ -1375,7 +1375,8 @@ pub(crate) fn drive(
         }
         after_round(page);
         view.tick_animations(page);
-        let delivered = view.pump(page);
+        // `test_driver` input waits for the tasks before it.
+        let delivered = view.pump(page) || crate::wpt_input::pump(page, view);
         if !released {
             released = true;
             page.set_load_delayed(false);
