@@ -171,3 +171,52 @@ fn content_overflowing_a_box_continues_in_the_next_columns() {
     assert_rect(d.rects("c")[0], 0.0, 0.0, 100.0, 100.0);
     assert_rect(d.rects("c")[1], 110.0, 0.0, 100.0, 0.0);
 }
+
+#[test]
+fn percentage_heights_resolve_against_the_column_height() {
+    let d = run(
+        "<div id=m><div id=r><div id=a></div></div></div>",
+        "#m { columns: 2; height: 200px; column-fill: auto } #r { position: relative; height: 100% } #a { position: absolute; bottom: 0; width: 50px; height: 120px }",
+    );
+    assert_rect(d.rect("a"), 0.0, 80.0, 50.0, 120.0);
+}
+
+#[test]
+fn no_break_before_a_block_in_an_inline() {
+    // (Not between the empty anonymous block before #c and #c: no break
+    // fits, the column overflows.)
+    let d = run(
+        "<div id=m><div id=o><span><div id=c><div id=a></div></div></span></div></div>",
+        "#m { columns: 2; column-gap: 10px; column-fill: auto; width: 210px; height: 100px } #o { border-top: 10px solid } #c { padding-bottom: 50px } #a { contain: size; height: 90px }",
+    );
+    assert_rect(d.rect("a"), 0.0, 10.0, 100.0, 90.0);
+}
+
+#[test]
+fn absolutely_positioned_boxes_take_room_when_balancing() {
+    let d = run(
+        "<div id=m><div class=b></div><div class=b></div><div style='position: relative'><div style='position: absolute; height: 100px'></div></div></div>",
+        "#m { columns: 2; width: 200px; column-gap: 0 } .b { contain: size; height: 100px }",
+    );
+    assert_rect(d.rect("m"), 0.0, 0.0, 200.0, 200.0);
+}
+
+#[test]
+fn absolutely_positioned_boxes_continue_in_later_columns() {
+    let d = run(
+        "<div id=m><div id=x style='height: 50px'></div><div id=r style='position: relative'><div id=y style='height: 60px'></div><div id=a></div></div></div>",
+        "#m { columns: 3; column-gap: 50px; column-fill: auto; width: 400px; height: 100px } #a { position: absolute; width: 10px; height: 120px }",
+    );
+    let a = d.rects("a");
+    assert_eq!(a.len(), 2, "{a:?}");
+}
+
+#[test]
+fn monolithic_absolutely_positioned_boxes_are_not_broken() {
+    let d = run(
+        "<div id=m><div class=b></div><div style='position: relative; height: 100px'><div class='a b'></div></div><div style='position: relative'><div id=last class='a b'></div></div></div>",
+        "#m { columns: 2; width: 200px; column-gap: 0 } .b { contain: size; height: 100px } .a { position: absolute; width: 10px }",
+    );
+    assert_rect(d.rect("m"), 0.0, 0.0, 200.0, 200.0);
+    assert_rect(d.rect("last"), 100.0, 0.0, 10.0, 100.0);
+}

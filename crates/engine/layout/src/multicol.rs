@@ -44,7 +44,7 @@
 use std::collections::HashSet;
 
 use rustomium_dom::NodeId;
-use rustomium_style::computed::{ComputedValues, DisplayInside, Overflow};
+use rustomium_style::computed::{ComputedValues, DisplayInside, Overflow, Position};
 use rustomium_style::multicol::{ColumnFill, ColumnSpan};
 use rustomium_style::ui::Contain;
 
@@ -58,6 +58,8 @@ use crate::geom::{Point, Rect};
 const EPS: f32 = 0.01;
 
 /// Most columns made for one column set (degenerate heights).
+/// A column height that no content reaches.
+const UNBOUNDED: f32 = 1e9;
 const MAX_COLUMNS: usize = 2000;
 
 /// Whether `id` is laid out as a multi-column container: a block container
@@ -223,11 +225,19 @@ pub(crate) struct Breaks {
     pub(crate) forbid: Vec<(f32, f32)>,
     /// The bottom of the content.
     pub(crate) bottom: f32,
+    /// Monolithic absolutely positioned boxes (top, bottom): no break at
+    /// a free position inside them.
+    pub(crate) abs: Vec<(f32, f32)>,
 }
 
 impl Breaks {
     fn forbidden(&self, y: f32) -> bool {
         self.forbid.iter().any(|&(a, b)| y > a + EPS && y < b - EPS)
+    }
+
+    /// Whether free position `y` may be a break.
+    fn free_at(&self, y: f32) -> bool {
+        !self.forbidden(y) && !self.abs.iter().any(|&(a, b)| y > a + EPS && y < b - EPS)
     }
 
     /// The next break of a column starting at `s` of height `h`: `None`
@@ -258,7 +268,7 @@ impl Breaks {
                 .max_by(|a, b| a.end.total_cmp(&b.end))
                 .copied();
             if t > s + EPS
-                && !self.forbidden(t)
+                && self.free_at(t)
                 && self.free.iter().any(|&(a, b)| t > a + EPS && t < b - EPS)
                 && best.is_none_or(|b| b.end < t)
             {
@@ -290,7 +300,7 @@ impl Breaks {
             .iter()
             .filter(|&&(a, b)| b > s + EPS && a.max(s) + EPS < b)
             .map(|&(a, b)| (a.max(s) + h.max(1.0)).min(b))
-            .filter(|&y| !self.forbidden(y))
+            .filter(|&y| self.free_at(y))
             .min_by(f32::total_cmp);
         match (after, free_after) {
             (Some(c), Some(y)) if y < c.end => Some(Cand {
@@ -418,7 +428,6 @@ fn breakable_box(b: &BoxFragment) -> bool {
         && !b.is_flex_or_grid_item()
         && b.style.overflow_x == Overflow::Visible
         && b.style.overflow_y == Overflow::Visible
-        && b.transform.is_none()
         && !b.style.multicol.is_multicol()
         // (Size, layout and paint containment make boxes monolithic.)
         && !b.style.contain.has(Contain::SIZE)
@@ -500,7 +509,30 @@ fn collect(
             out.bottom = out.bottom.max(bottom + b.margin.bottom.max(0.0));
             continue;
         }
+        if let Fragment::Box(b) = c
+            && b.style.position == Position::Absolute
+        {
+            if r.height <= EPS {
+                continue;
+            }
+            // (Absolutely positioned boxes take room in the columns: the
+            // balanced height leaves it to them.)
+            out.bottom = out.bottom.max(bottom);
+            if !breakable_box(b) {
+                out.abs.push((top, bottom));
+            }
+            continue;
+        }
         if !in_flow(c) || matches!(c, Fragment::Box(b) if spanners.is_spanner(b)) {
+            continue;
+        }
+        // (An empty anonymous block, as the one before a block in an
+        // inline, is no content to break after.)
+        if let Fragment::Box(b) = c
+            && b.node.is_none()
+            && r.height <= EPS
+            && !b.children.iter().any(in_flow)
+        {
             continue;
         }
         out.bottom = out.bottom.max(bottom);
@@ -552,7 +584,21 @@ fn collect(
                         spanners,
                         out,
                     );
-                } else if !inner_avoid && cbot - ct > EPS {
+                } else {
+                    for a in b.children.iter() {
+                        if let Fragment::Box(ab) = a
+                            && ab.style.position == Position::Absolute
+                            && ab.rect.height > EPS
+                        {
+                            let (t, bt) = (top + ab.rect.y, top + ab.rect.y + ab.rect.height);
+                            out.bottom = out.bottom.max(bt);
+                            if !breakable_box(ab) {
+                                out.abs.push((t, bt));
+                            }
+                        }
+                    }
+                }
+                if !b.children.iter().any(in_flow) && !inner_avoid && cbot - ct > EPS {
                     // (Breaks go inside the content box: not into the
                     // padding or the borders.)
                     out.free.push((ct, cbot));
@@ -862,7 +908,10 @@ fn distribute(
 fn overflow_bottom(b: &BoxFragment, top: f32) -> f32 {
     let mut bottom = top + b.rect.height;
     if breakable_box(b) {
-        for c in b.children.iter().filter(|c| in_flow(c)) {
+        // (Absolutely positioned descendants go to the columns they are
+        // in as well.)
+        let abspos = |c: &Fragment| matches!(c, Fragment::Box(cb) if cb.style.position == Position::Absolute);
+        for c in b.children.iter().filter(|c| in_flow(c) || abspos(c)) {
             let r = c.rect();
             bottom = bottom.max(match c {
                 Fragment::Box(cb) => overflow_bottom(cb, top + r.y),
@@ -912,6 +961,7 @@ fn sub_breaks(all: &Breaks, a: f32, b: f32, bottom: f32) -> Breaks {
             .collect(),
         forbid: all.forbid.iter().map(|&(x, y)| (x - a, y - a)).collect(),
         bottom: (bottom - a).max(0.0),
+        abs: all.abs.iter().map(|&(x, y)| (x - a, y - a)).collect(),
     }
 }
 
@@ -976,9 +1026,11 @@ pub(crate) fn layout_columns(
     let snap = |v: f64| ((v * 64.0).round() / 64.0) as f32;
     let pitch = (f64::from(cb.width.max(0.0)) + f64::from(gap)) / f64::from(n);
     let w = snap((pitch - f64::from(gap)).max(0.0));
+    // (Percentage heights resolve against the column height: the
+    // container's, when definite.)
     let col_cb = Cb {
         width: w,
-        height: None,
+        height: cb.height,
         rtl: cb.rtl,
     };
     let col_x = |k: usize| {
@@ -1063,6 +1115,10 @@ pub(crate) fn layout_columns(
     // 2. Break opportunities and the column sets between the spanners.
     let mut all = Breaks::default();
     collect(&seg, 0.0, &style, (0.0, 0.0), false, &spanners, &mut all);
+    // (After the flow, absolutely positioned boxes break anywhere.)
+    if all.bottom > flow_end + EPS {
+        all.free.push((flow_end, all.bottom));
+    }
     let mut extents = Vec::new();
     spanners.extents(&seg, 0.0, &mut extents);
     // (start, end) of each column set in the flow.
@@ -1099,6 +1155,13 @@ pub(crate) fn layout_columns(
         let (h, spans) = match (style.multicol.fill, remaining) {
             // (Column sets before a spanner are balanced.)
             (ColumnFill::Auto, Some(r)) if last => (r, breaks.fill(r)),
+            // (With no height to fill, the first column takes everything
+            // up to a forced break.)
+            (ColumnFill::Auto, None) if last => {
+                let spans = breaks.fill(UNBOUNDED);
+                let h = spans.iter().map(|&(s, e)| e - s).fold(0.0f32, f32::max);
+                (h, spans)
+            }
             (_, cap) => breaks.balanced(n, cap),
         };
         // The column height: the tallest column's content.
