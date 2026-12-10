@@ -140,3 +140,54 @@ fn static_position_alignment_in_block_containers() {
     let b = doc.rect("b");
     assert_eq!((b.x, b.y), (70.0, 10.0));
 }
+
+/// Grid area of an abspos box in a positioned 2x2 grid (columns 50px
+/// 100px, rows 30px 60px) with 10px padding.
+fn grid_area(style: &str, nested: bool) -> Rect {
+    let abs = format!(
+        r#"<div id=a style="position: absolute; width: 100%; height: 100%; {style}"></div>"#
+    );
+    let item = if nested {
+        format!("<div>{abs}</div>")
+    } else {
+        abs
+    };
+    let doc = run(
+        &format!(
+            r#"<div style="display: grid; position: relative; grid: 30px 60px / 50px 100px; width: 150px; height: 90px; padding: 10px">{item}</div>"#
+        ),
+        "",
+    );
+    doc.rect("a")
+}
+
+#[test]
+fn grid_areas_are_the_containing_block_of_abspos_descendants() {
+    let r = grid_area("grid-column: 2 / 3; grid-row: 1 / 2", false);
+    assert_eq!((r.x, r.y, r.width, r.height), (60.0, 10.0, 100.0, 30.0));
+    // Also for descendants of grid items (§9.1); without insets they stay
+    // at their static position (in the first item, in column 1).
+    let r = grid_area("grid-column: 2 / 3; grid-row: 1 / 2", true);
+    assert_eq!((r.x, r.y, r.width, r.height), (10.0, 10.0, 100.0, 30.0));
+    let r = grid_area(
+        "grid-column: 2 / 3; grid-row: 2 / 3; left: 5px; top: 0",
+        true,
+    );
+    assert_eq!((r.x, r.y, r.width, r.height), (65.0, 40.0, 100.0, 60.0));
+    // `auto` lines and lines outside the grid are the padding edges; an
+    // unknown name is an implicit line after the explicit grid.
+    let r = grid_area("grid-column: 4 / 2; grid-row: auto / 2", false);
+    assert_eq!((r.x, r.y, r.width, r.height), (60.0, 0.0, 110.0, 40.0));
+    let r = grid_area("grid-column: foo / 2", false);
+    assert_eq!((r.x, r.width), (60.0, 110.0));
+}
+
+#[test]
+fn an_empty_grid_has_no_implicit_tracks() {
+    let doc = run(
+        r#"<div style="display: grid; position: relative; width: 100px; height: 50px; padding: 5px"><div id=a style="position: absolute; width: 100%; height: 100%; grid-column: 2; grid-row: 2"></div></div>"#,
+        "",
+    );
+    let r = doc.rect("a");
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 0.0, 110.0, 60.0));
+}

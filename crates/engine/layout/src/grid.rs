@@ -834,7 +834,10 @@ fn setup(
         }
     }
     let mut count = [(hi[ROW] - lo[ROW]) as usize, (hi[COL] - lo[COL]) as usize];
-    count[minor] = count[minor].max(minor_count);
+    // A grid without items has no implicit tracks (only explicit ones).
+    if !items.is_empty() {
+        count[minor] = count[minor].max(minor_count);
+    }
     for it in &items {
         for axis in [ROW, COL] {
             count[axis] = count[axis].max(it.span[axis].1);
@@ -2036,100 +2039,111 @@ pub(crate) fn layout_grid(
     frag.baseline = container_baseline;
 
     // ----- absolutely positioned children (§9) -----
-    let positioned_container = style.position != Position::Static;
+    // Whether the grid container is the containing block of an abspos
+    // (`fixed`: fixed) box: positioned, or transformed (CSS Transforms 1 §2).
+    let transformed = crate::transform::is_transformed(&style);
+    let positioned_container = style.position != Position::Static || transformed;
+    let is_cb = |fixed: bool| {
+        if fixed {
+            transformed
+        } else {
+            positioned_container
+        }
+    };
     let n_rows = rows.len();
     let n_cols = cols.len();
     let padding_box = frag.padding_rect();
+    let border_box = frag.rect;
     let abspos = std::mem::take(&mut g.abspos);
     let item_ids: Vec<BoxId> = g.items.iter().map(|it| it.id).collect();
-    let slots = block::container_abspos_slots(ctx, id, &item_ids, &abspos);
-    for (a, slot) in abspos.into_iter().zip(slots) {
-        let fixed = ctx.tree.get(a).style.position == Position::Fixed;
-        if positioned_container && !fixed {
-            let ast = ctx.tree.get(a).style.clone();
-            let gg = &ast.grid;
-            let lines = [
-                Lines {
-                    names: &g.explicit[ROW].names,
-                    n: g.explicit[ROW].tracks.len() as i32,
-                },
-                Lines {
-                    names: &g.explicit[COL].names,
-                    n: g.explicit[COL].tracks.len() as i32,
-                },
-            ];
-            // Edges per axis: Some(track line index) or None (padding edge).
-            let edge = |axis: usize, l: &GridLine, start: bool| -> Option<usize> {
-                let v = lines[axis].line(l, start)? + g.offset[axis];
-                let count = if axis == ROW { n_rows } else { n_cols } as i32;
-                (0..=count).contains(&v).then_some(v as usize)
-            };
-            let resolve =
-                |axis: usize, s: &GridLine, e: &GridLine| -> (Option<usize>, Option<usize>) {
-                    let mut a0 = edge(axis, s, true);
-                    let mut a1 = edge(axis, e, false);
-                    if let (Some(x), None) = (a0, a1)
-                        && let GridLine::Span { count, .. } = e
-                    {
-                        a1 = Some(x + *count as usize)
-                            .filter(|v| *v <= if axis == ROW { n_rows } else { n_cols });
-                    }
-                    if let (None, Some(y)) = (a0, a1)
-                        && let GridLine::Span { count, .. } = s
-                    {
-                        a0 = y.checked_sub(*count as usize);
-                    }
-                    if let (Some(x), Some(y)) = (a0, a1)
-                        && x > y
-                    {
-                        return (Some(y), Some(x));
-                    }
-                    (a0, a1)
-                };
-            let (r0, r1) = resolve(ROW, &gg.row_start, &gg.row_end);
-            let (c0, c1) = resolve(COL, &gg.column_start, &gg.column_end);
-            let line_pos = |starts: &[f32], sizes: &[f32], l: usize, start: bool| -> f32 {
-                if start {
-                    starts.get(l).copied().unwrap_or_else(|| {
-                        l.checked_sub(1)
-                            .and_then(|k| Some(starts.get(k)? + sizes.get(k)?))
-                            .unwrap_or(0.0)
-                    })
-                } else {
+    // The grid area given by an abspos box's placement properties, the
+    // containing block when the grid container is (§9.1; `auto` lines are
+    // the padding edges). Also for abspos descendants of grid items.
+    let area_of = |ast: &ComputedValues| -> Rect {
+        let gg = &ast.grid;
+        let lines = [
+            Lines {
+                names: &g.explicit[ROW].names,
+                n: g.explicit[ROW].tracks.len() as i32,
+            },
+            Lines {
+                names: &g.explicit[COL].names,
+                n: g.explicit[COL].tracks.len() as i32,
+            },
+        ];
+        // Edges per axis: Some(track line index) or None (padding edge).
+        // Lines outside the grid are `auto` (§9.1).
+        let resolve = |axis: usize, s: &GridLine, e: &GridLine| -> (Option<usize>, Option<usize>) {
+            let raw =
+                |l: &GridLine, start: bool| Some(lines[axis].line(l, start)? + g.offset[axis]);
+            let mut a0 = raw(s, true);
+            let mut a1 = raw(e, false);
+            if let (Some(x), None, GridLine::Span { count, .. }) = (a0, a1, e) {
+                a1 = Some(x + *count as i32);
+            }
+            if let (None, Some(y), GridLine::Span { count, .. }) = (a0, a1, s) {
+                a0 = Some(y - *count as i32);
+            }
+            if let (Some(x), Some(y)) = (a0, a1)
+                && x > y
+            {
+                (a0, a1) = (a1, a0);
+            }
+            let count = if axis == ROW { n_rows } else { n_cols } as i32;
+            let inside = |v: Option<i32>| v.filter(|v| (0..=count).contains(v)).map(|v| v as usize);
+            (inside(a0), inside(a1))
+        };
+        let (r0, r1) = resolve(ROW, &gg.row_start, &gg.row_end);
+        let (c0, c1) = resolve(COL, &gg.column_start, &gg.column_end);
+        let line_pos = |starts: &[f32], sizes: &[f32], l: usize, start: bool| -> f32 {
+            if start {
+                starts.get(l).copied().unwrap_or_else(|| {
                     l.checked_sub(1)
                         .and_then(|k| Some(starts.get(k)? + sizes.get(k)?))
                         .unwrap_or(0.0)
-                }
-            };
-            let pl = padding_box.x - frag.rect.x;
-            let pt = padding_box.y - frag.rect.y;
-            let pr = pl + padding_box.width;
-            let pb = pt + padding_box.height;
-            let to_x = |v: f32| {
-                if rtl {
-                    content_x + content_w - v
-                } else {
-                    content_x + v
-                }
-            };
-            let (mut x0, mut x1) = (
-                c0.map_or(if rtl { pr } else { pl }, |l| {
-                    to_x(line_pos(&col_starts, &col_sizes, l, true))
-                }),
-                c1.map_or(if rtl { pl } else { pr }, |l| {
-                    to_x(line_pos(&col_starts, &col_sizes, l, false))
-                }),
-            );
-            if x1 < x0 {
-                std::mem::swap(&mut x0, &mut x1);
+                })
+            } else {
+                l.checked_sub(1)
+                    .and_then(|k| Some(starts.get(k)? + sizes.get(k)?))
+                    .unwrap_or(0.0)
             }
-            let y0 = r0.map_or(pt, |l| {
-                content_y + line_pos(&row_starts, &row_sizes, l, true)
-            });
-            let y1 = r1.map_or(pb, |l| {
-                content_y + line_pos(&row_starts, &row_sizes, l, false)
-            });
-            let area_rect = Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+        };
+        let pl = padding_box.x - border_box.x;
+        let pt = padding_box.y - border_box.y;
+        let pr = pl + padding_box.width;
+        let pb = pt + padding_box.height;
+        let to_x = |v: f32| {
+            if rtl {
+                content_x + content_w - v
+            } else {
+                content_x + v
+            }
+        };
+        let (mut x0, mut x1) = (
+            c0.map_or(if rtl { pr } else { pl }, |l| {
+                to_x(line_pos(&col_starts, &col_sizes, l, true))
+            }),
+            c1.map_or(if rtl { pl } else { pr }, |l| {
+                to_x(line_pos(&col_starts, &col_sizes, l, false))
+            }),
+        );
+        if x1 < x0 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        let y0 = r0.map_or(pt, |l| {
+            content_y + line_pos(&row_starts, &row_sizes, l, true)
+        });
+        let y1 = r1.map_or(pb, |l| {
+            content_y + line_pos(&row_starts, &row_sizes, l, false)
+        });
+        Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    };
+    let slots = block::container_abspos_slots(ctx, id, &item_ids, &abspos);
+    for (a, slot) in abspos.into_iter().zip(slots) {
+        let fixed = ctx.tree.get(a).style.position == Position::Fixed;
+        if is_cb(fixed) {
+            let ast = ctx.tree.get(a).style.clone();
+            let area_rect = area_of(&ast);
             let static_pos = Point::new(area_rect.x, area_rect.y);
             let align = static_align(&style, &ast, area_rect.width, area_rect.height);
             let (mut child, mut more) =
@@ -2151,6 +2165,32 @@ pub(crate) fn layout_grid(
                 crossed_clip: false,
             });
         }
+    }
+    // Abspos descendants of the items whose containing block is the grid
+    // container: their grid area is the containing block too (§9.1).
+    if positioned_container {
+        let mut rest = Vec::with_capacity(pending.len());
+        for p in std::mem::take(&mut pending) {
+            if !is_cb(p.fixed) {
+                rest.push(p);
+                continue;
+            }
+            let ast = ctx.tree.get(p.box_id).style.clone();
+            let area_rect = area_of(&ast);
+            let (mut child, mut more) = positioned::layout_abspos_aligned(
+                ctx,
+                p.box_id,
+                p.static_pos,
+                p.static_align,
+                area_rect,
+                rtl,
+            );
+            child.in_slot = p.in_slot && !p.crossed_clip;
+            child.containing_block = Some(Box::new(area_rect));
+            frag.children.push(Fragment::Box(child));
+            rest.append(&mut more);
+        }
+        pending = rest;
     }
     block::claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     let pending = positioned::resolve_pending(ctx, &mut frag, pending);
