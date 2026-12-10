@@ -3,7 +3,10 @@
 
 use rustomium_text::bidi::{BaseDirection, BidiLevels, visual_order};
 use rustomium_text::segment;
-use rustomium_text::{BUNDLED_FAMILY, FontContext, FontFamily, FontFeature, FontWeight, TextStyle};
+use rustomium_text::{
+    BUNDLED_FAMILY, FontContext, FontFamily, FontFeature, FontVariation, FontWeight, SmallCaps,
+    TextStyle,
+};
 
 fn ctx() -> FontContext {
     FontContext::bundled_only()
@@ -75,6 +78,118 @@ fn shaping_is_deterministic() {
             .collect()
     };
     assert_eq!(ids(&a), ids(&b));
+}
+
+#[test]
+fn variation_settings_select_the_instance() {
+    let mut cx = ctx();
+    let regular = cx.shape("Wide words", &style(16.0));
+    let heavy_style = TextStyle {
+        variations: vec![FontVariation::new(b"wght", 900.0)],
+        ..style(16.0)
+    };
+    let heavy = cx.shape("Wide words", &heavy_style);
+    assert!(
+        heavy.width > regular.width,
+        "{} vs {}",
+        heavy.width,
+        regular.width
+    );
+    // The run draws the varied instance; the default one is unchanged.
+    assert_ne!(
+        heavy.runs[0].font.normalized_coords(),
+        regular.runs[0].font.normalized_coords()
+    );
+    // Axes the face does not have change nothing.
+    let unknown = TextStyle {
+        variations: vec![FontVariation::new(b"ZZZZ", 1.0)],
+        ..style(16.0)
+    };
+    assert_eq!(cx.shape("Wide words", &unknown), regular);
+    // The same settings give the same face.
+    assert_eq!(
+        cx.shape("Wide words", &heavy_style).runs[0].font,
+        heavy.runs[0].font
+    );
+}
+
+#[test]
+fn optical_sizing_follows_the_font_size() {
+    let mut cx = ctx();
+    let at = |cx: &mut FontContext, size: f32, auto: bool| {
+        let s = TextStyle {
+            optical_sizing: auto,
+            ..style(size)
+        };
+        cx.shape("Hamburgefonstiv", &s).runs[0]
+            .font
+            .normalized_coords()
+            .to_vec()
+    };
+    // Inter has an `opsz` axis (14–32): large text uses the display design.
+    assert_ne!(at(&mut cx, 32.0, true), at(&mut cx, 32.0, false));
+    // An explicit `opsz` wins.
+    let explicit = TextStyle {
+        optical_sizing: true,
+        variations: vec![FontVariation::new(b"opsz", 14.0)],
+        ..style(32.0)
+    };
+    let fixed = cx.shape("Hamburgefonstiv", &explicit).runs[0]
+        .font
+        .normalized_coords()
+        .to_vec();
+    assert_eq!(fixed, at(&mut cx, 14.0, true));
+}
+
+#[test]
+fn small_caps_are_synthesized_without_smcp() {
+    let mut cx = ctx();
+    let font = cx.resolve(&style(20.0)).swap_remove(0);
+    if font.has_substitution(b"smcp") {
+        return;
+    }
+    let caps = TextStyle {
+        small_caps: SmallCaps::Lowercase,
+        ..style(20.0)
+    };
+    let shaped = cx.shape("Hello", &caps);
+    // "H" at full size, "ELLO" smaller.
+    assert_eq!(shaped.runs.len(), 2);
+    assert_eq!(shaped.runs[0].size, 20.0);
+    assert!((shaped.runs[1].size - 14.0).abs() < 1e-3);
+    let upper = cx.shape("ELLO", &style(14.0));
+    let ids = |r: &rustomium_text::ShapedRun| r.glyphs.iter().map(|g| g.id).collect::<Vec<_>>();
+    assert_eq!(ids(&shaped.runs[1]), ids(&upper.runs[0]));
+    // Offsets are the source text's.
+    assert_eq!(shaped.text_len, 5);
+    assert_eq!(shaped.clusters.last().map(|c| c.end), Some(5));
+    // All small caps shrink capitals too.
+    let all = TextStyle {
+        small_caps: SmallCaps::All,
+        ..style(20.0)
+    };
+    let shaped = cx.shape("Hello", &all);
+    assert_eq!(shaped.runs.len(), 1);
+    assert!((shaped.runs[0].size - 14.0).abs() < 1e-3);
+}
+
+#[test]
+fn kerning_and_ligature_features_change_shaping() {
+    let mut cx = ctx();
+    let plain = cx.shape("AV fi", &style(32.0));
+    let off = cx.shape(
+        "AV fi",
+        &TextStyle {
+            features: vec![
+                FontFeature::new(b"kern", 0),
+                FontFeature::new(b"liga", 0),
+                FontFeature::new(b"calt", 0),
+            ],
+            ..style(32.0)
+        },
+    );
+    // Without kerning "AV" is wider.
+    assert!(off.width > plain.width, "{} vs {}", off.width, plain.width);
 }
 
 #[test]

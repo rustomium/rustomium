@@ -124,6 +124,12 @@ pub struct WebFontFace {
     pub stretch: Option<f32>,
     /// `unicode-range` (inclusive); empty means all code points.
     pub unicode_range: Vec<(u32, u32)>,
+    /// `font-feature-settings`: features applied to text in this face
+    /// before the element's own (CSS Fonts 4 §7.2).
+    pub features: Vec<crate::FontFeature>,
+    /// `font-variation-settings`: axis values of the face, before the
+    /// element's own.
+    pub variations: Vec<crate::FontVariation>,
 }
 
 impl WebFontFace {
@@ -135,6 +141,8 @@ impl WebFontFace {
             italic: None,
             stretch: None,
             unicode_range: Vec::new(),
+            features: Vec::new(),
+            variations: Vec::new(),
         }
     }
 

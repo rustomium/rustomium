@@ -6,7 +6,7 @@ use harfrust::{Buffer, BufferFlags, Direction, Feature, Language, ShapeOptions, 
 
 use crate::bidi::{BaseDirection, BidiLevels, visual_order};
 use crate::context::FontContext;
-use crate::font::{Font, FontMetrics, TextStyle};
+use crate::font::{Font, FontMetrics, SmallCaps, TextStyle};
 use crate::segment;
 
 /// One shaped glyph. Positions are in pixels; `y_offset` grows downwards.
@@ -247,7 +247,7 @@ impl FontContext {
 
     fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
         let stack = self.resolve(style);
-        let primary = stack[0].metrics(style.size);
+        let primary = self.varied(&stack[0], style).metrics(style.size);
         let bidi = BidiLevels::new(text, base);
         if text.is_empty() {
             return empty_text(primary, bidi.is_rtl());
@@ -340,19 +340,70 @@ impl FontContext {
             .collect();
         let language = style.language.as_deref().and_then(Language::new);
 
-        let mut runs: Vec<ShapedRun> = items
-            .iter()
-            .map(|item| {
-                shape_item(
+        // The faces at the style's variation settings (itemized by their
+        // default instances, so that fallback keeps runs together).
+        let fonts: Vec<Font> = fonts.iter().map(|f| self.varied(f, style)).collect();
+        let mut runs: Vec<ShapedRun> = Vec::with_capacity(items.len());
+        // The text with lowercase letters uppercased, for synthesized
+        // small caps (built on first use).
+        let mut upper: Option<(String, Vec<bool>)> = None;
+        for item in &items {
+            let font = &fonts[item.font];
+            if !synthesizes_small_caps(font, style.small_caps) {
+                runs.push(shape_item(
                     text,
                     item,
-                    &fonts[item.font],
+                    font,
                     style.size,
                     &features,
                     language.clone(),
-                )
-            })
-            .collect();
+                ));
+                continue;
+            }
+            let (upper, small_at) =
+                &*upper.get_or_insert_with(|| small_caps_plan(text, style.small_caps));
+            // Pieces of the item by whether their letters are drawn small.
+            let mut piece: Option<(usize, bool)> = None;
+            let flush = |runs: &mut Vec<ShapedRun>, start: usize, end: usize, small: bool| {
+                let sub = Item {
+                    range: start..end,
+                    font: item.font,
+                    script: item.script,
+                    level: item.level,
+                };
+                let size = if small {
+                    style.size * SMALL_CAPS_SCALE
+                } else {
+                    style.size
+                };
+                let mut run = shape_item(upper, &sub, font, size, &features, language.clone());
+                // A letter uppercased to several (`ﬃ` → `FFI`) is one
+                // cluster of the source text.
+                for g in &mut run.glyphs {
+                    let mut c = g.cluster as usize;
+                    while !text.is_char_boundary(c) {
+                        c -= 1;
+                    }
+                    g.cluster = c as u32;
+                }
+                runs.push(run);
+            };
+            for (o, _) in text[item.range.clone()].char_indices() {
+                let at = item.range.start + o;
+                let small = small_at[at];
+                match piece {
+                    Some((start, s)) if s != small => {
+                        flush(&mut runs, start, at, s);
+                        piece = Some((at, small));
+                    }
+                    None => piece = Some((at, small)),
+                    _ => {}
+                }
+            }
+            if let Some((start, s)) = piece {
+                flush(&mut runs, start, item.range.end, s);
+            }
+        }
 
         // Visual order of runs and pen positions.
         let levels: Vec<u8> = runs.iter().map(|r| r.level).collect();
@@ -421,7 +472,8 @@ impl FontContext {
 
     /// Metrics of the primary font of `style`.
     pub fn metrics(&mut self, style: &TextStyle) -> FontMetrics {
-        self.resolve(style)[0].metrics(style.size)
+        let primary = self.resolve(style).swap_remove(0);
+        self.varied(&primary, style).metrics(style.size)
     }
 }
 
@@ -457,6 +509,7 @@ impl CachedShape {
     fn heap_bytes(&self) -> usize {
         let style = self.style.families.capacity() * size_of::<crate::FontFamily>()
             + self.style.features.capacity() * size_of::<crate::FontFeature>()
+            + self.style.variations.capacity() * size_of::<crate::FontVariation>()
             + self.style.language.as_ref().map_or(0, String::capacity);
         let runs = self.shaped.runs.capacity() * size_of::<ShapedRun>()
             + self
@@ -490,6 +543,14 @@ impl ShapeCache {
         style.italic.hash(&mut h);
         style.language.hash(&mut h);
         style.features.hash(&mut h);
+        for v in &style.variations {
+            v.tag.hash(&mut h);
+            v.value.to_bits().hash(&mut h);
+        }
+        style.optical_sizing.hash(&mut h);
+        style.synthesize_bold.hash(&mut h);
+        style.synthesize_italic.hash(&mut h);
+        style.small_caps.hash(&mut h);
         (base as u8).hash(&mut h);
         h.finish()
     }
@@ -590,7 +651,11 @@ impl ShapeCache {
         }
         self.entries += 1;
         self.bytes += size_of::<CachedShape>() + c.heap_bytes();
-        self.current.entry(hash).or_default().push(c);
+        // (Most hashes have one entry: a list sized for one, not four.)
+        self.current
+            .entry(hash)
+            .or_insert_with(|| Vec::with_capacity(1))
+            .push(c);
     }
 }
 
@@ -630,6 +695,76 @@ impl std::hash::Hasher for FxHasher {
     }
 }
 
+/// The size of synthesized small capitals, relative to the font size.
+const SMALL_CAPS_SCALE: f32 = 0.7;
+
+/// Whether small caps are synthesized for `font`: requested, and the face
+/// has no small-cap glyphs of its own.
+fn synthesizes_small_caps(font: &Font, mode: SmallCaps) -> bool {
+    match mode {
+        SmallCaps::None => false,
+        SmallCaps::Lowercase => !font.has_substitution(b"smcp"),
+        SmallCaps::All => !(font.has_substitution(b"smcp") && font.has_substitution(b"c2sc")),
+    }
+}
+
+fn is_mark(c: char) -> bool {
+    harfrust::unicode::script(c as u32).tag() == Tag::new(b"Zinh")
+}
+
+/// The uppercase letters drawn for `c` in synthesized small caps: letters
+/// with the same UTF-8 length (offsets stay valid: `ß` → `SS`, `ﬃ` →
+/// `FFI`). A lowercase letter whose capital needs a combining mark (`ǰ`)
+/// is drawn as it is.
+fn small_cap_of(c: char) -> Option<impl Iterator<Item = char>> {
+    if !c.is_lowercase() {
+        return None;
+    }
+    let up = c.to_uppercase();
+    let len: usize = up.clone().map(char::len_utf8).sum();
+    (len == c.len_utf8() && !up.clone().eq(std::iter::once(c)) && !up.clone().any(is_mark))
+        .then_some(up)
+}
+
+/// Synthesized small caps for `text`: the text with the letters drawn
+/// small uppercased, and whether the character at each byte offset is
+/// drawn small. A base letter and its combining marks are one unit,
+/// decided by their composition (`a` + grave like `à`, `j` + caron like
+/// `ǰ`).
+fn small_caps_plan(text: &str, mode: SmallCaps) -> (String, Vec<bool>) {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut small = vec![false; text.len()];
+    let mut i = 0;
+    while i < chars.len() {
+        let (_, c) = chars[i];
+        let mut composed = c;
+        let mut j = i + 1;
+        while j < chars.len() && is_mark(chars[j].1) {
+            if let Some(x) = harfrust::unicode::compose(composed as u32, chars[j].1 as u32)
+                .and_then(char::from_u32)
+            {
+                composed = x;
+            }
+            j += 1;
+        }
+        let is_small =
+            small_cap_of(composed).is_some() || (mode == SmallCaps::All && composed.is_uppercase());
+        match small_cap_of(c).filter(|_| is_small) {
+            Some(up) => out.extend(up),
+            None => out.push(c),
+        }
+        for &(o, m) in &chars[i..j] {
+            if o != chars[i].0 {
+                out.push(m);
+            }
+            small[o] = is_small;
+        }
+        i = j;
+    }
+    (out, small)
+}
+
 fn empty_text(m: FontMetrics, rtl: bool) -> ShapedText {
     ShapedText {
         runs: Vec::new(),
@@ -651,6 +786,51 @@ fn shape_item(
     features: &[Feature],
     language: Option<Language>,
 ) -> ShapedRun {
+    // A web face's `font-feature-settings` descriptor comes first: the
+    // text's own settings override it.
+    let merged: Vec<Feature>;
+    let features = if font.face_features().is_empty() {
+        features
+    } else {
+        merged = font
+            .face_features()
+            .iter()
+            .map(|f| Feature::new(Tag::new(&f.tag), f.value, ..))
+            .chain(features.iter().copied())
+            .collect();
+        &merged
+    };
+    // CJK text is kerned only when asked for, and then with proportional
+    // widths (`palt`): its `kern` data assumes them (CSS Fonts 4 §6.4).
+    let cjk: Vec<Feature>;
+    let features = if matches!(
+        &item.script,
+        b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo"
+    ) {
+        let value = |tag: &[u8; 4]| {
+            features
+                .iter()
+                .rev()
+                .find(|f| f.tag == Tag::new(tag))
+                .map(|f| f.value)
+        };
+        let extra = match value(b"kern") {
+            None => Some(Feature::new(Tag::new(b"kern"), 0, ..)),
+            Some(v) if v != 0 && value(b"palt").is_none() => {
+                Some(Feature::new(Tag::new(b"palt"), 1, ..))
+            }
+            _ => None,
+        };
+        match extra {
+            Some(f) => {
+                cjk = std::iter::once(f).chain(features.iter().copied()).collect();
+                &cjk
+            }
+            None => features,
+        }
+    } else {
+        features
+    };
     let mut buffer = Buffer::new();
     for (i, c) in text[item.range.clone()].char_indices() {
         buffer.push(c as u32, (item.range.start + i) as u32);
