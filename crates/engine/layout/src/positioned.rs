@@ -172,8 +172,14 @@ pub(crate) fn layout_abspos_aligned(
                 let i = intrinsic_sizes(ctx, id);
                 ((i.min - bp_h).max(0.0), (i.max - bp_h).max(0.0))
             };
-            let avail =
-                (cbw - left.unwrap_or(0.0) - right.unwrap_or(0.0) - ml0 - mr0 - bp_h).max(0.0);
+            // With both insets `auto` the box starts at its static position
+            // (CSS 2 §10.3.7 rule 3: available width up to the far edge).
+            let (from_left, from_right) = match (left, right, static_align) {
+                (None, None, None) if rtl => (0.0, cbw - (static_pos.x - cb.x)),
+                (None, None, None) => (static_pos.x - cb.x, 0.0),
+                _ => (left.unwrap_or(0.0), right.unwrap_or(0.0)),
+            };
+            let avail = (cbw - from_left - from_right - ml0 - mr0 - bp_h).max(0.0);
             let spec = {
                 let cell = std::cell::RefCell::new(&mut *ctx);
                 let f = || {
