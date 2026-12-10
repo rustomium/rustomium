@@ -420,13 +420,23 @@ fn fire_submission_events(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) 
         }
     }
     let w = rt::wrap_node(vm, form);
-    let e = crate::dom::events::new_trusted_event(vm, "submit", true, true);
     let submitter_value = match submitter {
         Some(s) => crate::wrap(vm, s),
         None => Value::Null,
     };
-    rt::define_data(vm, e, "submitter", submitter_value);
-    let go = crate::dom::events::dispatch(vm, w, e)?;
+    // A `SubmitEvent` (forms.js); a plain event if the hook is missing.
+    let go = match crate::view::call_hook(
+        vm,
+        "fireSubmit",
+        &[Value::Object(w), submitter_value.clone()],
+    )? {
+        Some(v) => v.to_boolean(),
+        None => {
+            let e = crate::dom::events::new_trusted_event(vm, "submit", true, true);
+            rt::define_data(vm, e, "submitter", submitter_value);
+            crate::dom::events::dispatch(vm, w, e)?
+        }
+    };
     Ok(go && dom_r(vm, |d| d.is_connected(form)))
 }
 
@@ -479,12 +489,85 @@ pub fn submit_form(
     let Some((base, url)) = document_urls(vm, form) else {
         return Ok(());
     };
-    let plan = dom_r(vm, |d| submit::plan(d, form, submitter, &base, &url));
+    // The entry list in the form's encoding, after the `formdata` event
+    // (forms.js); `None` when the form is already constructing one.
+    let charset = dom_r(vm, |d| submit::form_encoding(d, form).name());
+    let entries = match submission_entries(vm, form, submitter, charset)? {
+        Some(entries) => entries,
+        None => return Ok(()),
+    };
+    if !dom_r(vm, |d| d.is_connected(form)) {
+        return Ok(());
+    }
+    let plan = dom_r(vm, |d| {
+        submit::plan_with(d, form, submitter, &base, &url, &entries)
+    });
     let Some(plan) = plan else {
         return Ok(());
     };
     navigate_to(vm, form, plan);
     Ok(())
+}
+
+/// The entry list of a submission of `form` (see [`submit_form`]).
+fn submission_entries(
+    vm: &mut Vm,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    charset: &str,
+) -> JsResult<Option<Vec<submit::Entry>>> {
+    let w = crate::wrap(vm, form);
+    let s = match submitter {
+        Some(s) => crate::wrap(vm, s),
+        None => Value::Null,
+    };
+    let list = match crate::view::call_hook(vm, "submissionEntries", &[w, s, Value::str(charset)])?
+    {
+        Some(Value::Object(list)) => list,
+        Some(_) => return Ok(None),
+        None => {
+            return Ok(Some(dom_r(vm, |d| {
+                submit::entry_list_with_charset(d, form, submitter, charset)
+            })));
+        }
+    };
+    use oxide_js::vm::PropertyKey;
+    let this = Value::Object(list);
+    let len = vm.get(list, &PropertyKey::from_static("length"), &this)?;
+    let len = vm.to_number(&len)? as usize;
+    let mut entries = Vec::with_capacity(len / 2);
+    for i in (0..len.saturating_sub(1)).step_by(2) {
+        let n = vm.get(list, &PropertyKey::from(i as u32), &this)?;
+        let name = vm.to_string(&n)?.to_rust_string();
+        let v = vm.get(list, &PropertyKey::from((i + 1) as u32), &this)?;
+        let entry = match v {
+            // A file: `[filename, type, ArrayBuffer]`.
+            Value::Object(rec) => {
+                let rv = Value::Object(rec);
+                let f = vm.get(rec, &PropertyKey::from(0u32), &rv)?;
+                let t = vm.get(rec, &PropertyKey::from(1u32), &rv)?;
+                let b = vm.get(rec, &PropertyKey::from(2u32), &rv)?;
+                let filename = vm.to_string(&f)?.to_rust_string();
+                let mime = vm.to_string(&t)?.to_rust_string();
+                let data: Vec<u8> = match &b {
+                    Value::Object(o) => match &vm.obj_for_kind(*o).kind {
+                        oxide_js::vm::object::ObjectKind::ArrayBuffer(buf) => {
+                            buf.bytes.get().map(<[u8]>::to_vec).unwrap_or_default()
+                        }
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                submit::Entry::file(&name, &filename, &mime, data.into())
+            }
+            v => {
+                let value = vm.to_string(&v)?.to_rust_string();
+                submit::Entry::new(&name, &value)
+            }
+        };
+        entries.push(entry);
+    }
+    Ok(Some(entries))
 }
 
 /// The frame a form submission navigates (its `target` names a frame, or
@@ -2116,7 +2199,13 @@ fn n_form_entries(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value>
         return Ok(Value::Object(vm.new_array(Vec::new())));
     };
     let submitter = node_arg(vm, &c.arg(1));
-    let list = with_dom(vm, |d| submit::entry_list(d, form, submitter));
+    let charset = match c.arg(2) {
+        Value::Undefined => "UTF-8".to_owned(),
+        v => vm.to_string(&v)?.to_rust_string(),
+    };
+    let list = with_dom(vm, |d| {
+        submit::entry_list_with_charset(d, form, submitter, &charset)
+    });
     let mut flat = Vec::with_capacity(list.len() * 2);
     for e in list {
         flat.push(Value::str(&e.name));
@@ -2138,6 +2227,13 @@ fn n_form_entries(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value>
 fn n_is_form(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
     let r =
         node_arg(vm, &c.arg(0)).is_some_and(|n| with_dom(vm, |d| ftypes::is_html(d, n, "form")));
+    Ok(Value::Bool(r))
+}
+
+/// `N.isSubmitButton(v)`.
+fn n_is_submit_button(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
+    let r =
+        node_arg(vm, &c.arg(0)).is_some_and(|n| with_dom(vm, |d| ftypes::is_submit_button(d, n)));
     Ok(Value::Bool(r))
 }
 
@@ -2280,9 +2376,13 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setRangeText", 5, n_set_range_text),
     ("selectionApplies", 1, n_selection_applies),
     ("validity", 1, n_validity),
-    ("formEntries", 2, n_form_entries),
+    ("formEntries", 3, n_form_entries),
     ("isForm", 1, n_is_form),
+    ("isSubmitButton", 1, n_is_submit_button),
     ("multipart", 1, n_multipart),
+    ("trusted", 1, crate::view::n_trusted),
+    ("dispatch", 2, crate::view::n_dispatch),
+    ("setHook", 2, crate::view::n_set_hook),
 ];
 
 /// Runs [`FORMS_PRELUDE`] in the current realm.

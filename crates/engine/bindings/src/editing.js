@@ -321,10 +321,18 @@
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       hidden.set(this, dt);
     }
-    get length() { return hidden.get(hidden.get(this)).order.length; }
+    get length() {
+      const st = hidden.get(hidden.get(this));
+      return st.order.length + st.files.length;
+    }
     add(data, type) {
       const st = hidden.get(hidden.get(this));
       if (st.readOnly) return null;
+      // A File item (what `input.files = dt.files` assigns).
+      if (typeof G.File === 'function' && data instanceof G.File) {
+        st.files.push(data);
+        return null;
+      }
       if (typeof data === 'string') {
         const t = String(type).toLowerCase();
         if (st.data.has(t)) throw domError('The item already exists.', 'NotSupportedError');
@@ -337,7 +345,7 @@
   }
   class DataTransfer {
     constructor() {
-      hidden.set(this, { data: new Map(), order: [], readOnly: false, dropEffect: 'none', effectAllowed: 'uninitialized' });
+      hidden.set(this, { data: new Map(), order: [], files: [], readOnly: false, dropEffect: 'none', effectAllowed: 'uninitialized' });
     }
     get dropEffect() { return hidden.get(this).dropEffect; }
     set dropEffect(v) { if (/^(none|copy|link|move)$/.test(v)) hidden.get(this).dropEffect = v; }
@@ -349,7 +357,13 @@
       return st.items;
     }
     get types() { return Object.freeze(hidden.get(this).order.slice()); }
-    get files() { return Object.freeze([]); }
+    get files() {
+      const st = hidden.get(this);
+      const fl = G.__rustomiumFileList;
+      if (!fl) return Object.freeze(st.files.slice());
+      if (!st.fileList || fl.items(st.fileList).length !== st.files.length) st.fileList = fl.make(st.files.slice());
+      return st.fileList;
+    }
     getData(format) {
       let f = String(format).toLowerCase();
       if (f === 'text') f = 'text/plain';
