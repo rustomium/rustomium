@@ -8597,7 +8597,6 @@ css/css-overflow/line-clamp/line-clamp-045.html
 css/css-overflow/line-clamp/line-clamp-auto-006.html
 css/css-overflow/line-clamp/line-clamp-auto-007.html
 css/css-overflow/line-clamp/line-clamp-auto-008.html
-css/css-overflow/line-clamp/line-clamp-auto-010.html
 css/css-overflow/line-clamp/line-clamp-auto-012.html
 css/css-overflow/line-clamp/line-clamp-baseline-001.html
 css/css-overflow/line-clamp/line-clamp-bfc.html
@@ -8689,14 +8688,12 @@ css/css-overflow/line-clamp/webkit-line-clamp-013.html
 css/css-overflow/line-clamp/webkit-line-clamp-014.html
 css/css-overflow/line-clamp/webkit-line-clamp-015.html
 css/css-overflow/line-clamp/webkit-line-clamp-016.html
-css/css-overflow/line-clamp/webkit-line-clamp-027.html
 css/css-overflow/line-clamp/webkit-line-clamp-029.html
 css/css-overflow/line-clamp/webkit-line-clamp-030.html
 css/css-overflow/line-clamp/webkit-line-clamp-031.html
 css/css-overflow/line-clamp/webkit-line-clamp-032.html
 css/css-overflow/line-clamp/webkit-line-clamp-033.html
 css/css-overflow/line-clamp/webkit-line-clamp-034.html
-css/css-overflow/line-clamp/webkit-line-clamp-037.html
 css/css-overflow/line-clamp/webkit-line-clamp-038.html
 css/css-overflow/line-clamp/webkit-line-clamp-039.html
 css/css-overflow/line-clamp/webkit-line-clamp-040.html
