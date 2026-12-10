@@ -3505,9 +3505,10 @@ fn serialize_scroll(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
 /// keeps its computed value, so the margin that absorbs an over-constrained
 /// block's free space (CSS 2 §10.3.3) reads as specified, as in other
 /// engines. Inline boxes (whose fragments drop the margins of edges they
-/// do not hold), table-internal boxes (margins do not apply) and tables
-/// (whose element box sits in an anonymous wrapper holding the margins
-/// when there are captions) keep their computed values.
+/// do not hold) resolve only `auto` (to zero); table-internal boxes
+/// (margins do not apply) and tables (whose element box sits in an
+/// anonymous wrapper holding the margins when there are captions) keep
+/// their computed values.
 fn used_margins(b: &BoxFragment, cv: &ComputedValues) -> Option<[Option<f32>; 4]> {
     use rustomium_style::computed::DisplayInternal;
     let table_like = match cv.display {
@@ -3515,11 +3516,15 @@ fn used_margins(b: &BoxFragment, cv: &ComputedValues) -> Option<[Option<f32>; 4]
         Display::Internal(i) => i != DisplayInternal::TableCaption,
         Display::None | Display::Contents => true,
     };
-    if b.kind == BoxFragmentKind::Inline || table_like {
+    if table_like {
         return None;
     }
+    let inline = b.kind == BoxFragmentKind::Inline;
     let side = |computed: LengthPercentageAuto, used: f32| match computed {
         LengthPercentageAuto::LengthPercentage(l) if !l.has_percentage() => None,
+        // Auto margins of inline boxes are zero (CSS 2 §10.3.1, §10.6.1).
+        LengthPercentageAuto::Auto if inline => Some(0.0),
+        _ if inline => None,
         _ => Some(used),
     };
     let (m, u) = (cv.margin, b.margin);
@@ -4234,6 +4239,29 @@ mod tests {
             "margin-left: 20px; transition: margin-left 100s -50s linear",
         );
         assert_eq!(left(&mut engine, &dom).as_deref(), Some("15px"));
+    }
+
+    #[test]
+    fn margins_resolve_to_used_values() {
+        // CSSOM Â§9: auto and percentage margins read as the margins layout
+        // used; lengths as computed (also an over-constrained block's).
+        let (mut engine, dom, document) = engine_for(
+            "<div style='width: 200px'><div id=a style='width: 50px; margin: 0 auto'></div>\
+             <div id=b style='width: 50px; margin-left: 10%'></div>\
+             <div id=c style='width: 50px; margin-right: 7px'></div>\
+             <span id=d style='margin-left: auto'>x</span></div>",
+        );
+        let mut get = |id: &str, name: &str| {
+            let n = by_id(&dom, document, id);
+            engine.computed_style_property(&dom, document, n, None, name, false)
+        };
+        assert_eq!(get("a", "margin-left").as_deref(), Some("75px"));
+        assert_eq!(get("a", "margin-right").as_deref(), Some("75px"));
+        assert_eq!(get("a", "margin-top").as_deref(), Some("0px"));
+        assert_eq!(get("b", "margin-left").as_deref(), Some("20px"));
+        assert_eq!(get("c", "margin-right").as_deref(), Some("7px"));
+        // Auto margins of inline boxes are zero (CSS 2 §10.3.1).
+        assert_eq!(get("d", "margin-left").as_deref(), Some("0px"));
     }
 
     /// A page whose elements are mostly unrendered: `groups` blocks, each
