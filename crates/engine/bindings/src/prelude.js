@@ -686,7 +686,8 @@
     // Form events (input, change, submit, invalid, …) pass their own flags.
     if (!('bubbles' in init)) init.bubbles = !NON_BUBBLING.has(type);
     if (!('cancelable' in init)) init.cancelable = !NON_CANCELABLE.has(type);
-    init.composed = true;
+    // Enter / leave events are not composed (UI Events §4.3.4).
+    init.composed = !NON_BUBBLING.has(type);
     init.view = G;
     const e = trusted(new Ctor(type, init));
     return N.dispatch(target, e);
