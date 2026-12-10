@@ -154,6 +154,16 @@ pub fn record_prefix(
     let (mut list, failed, bytes) = recorded.map_err(|_| Unsupported::Panic)?;
     // (hayro balances its pushes and pops; a broken content stream, or a
     // recording cut short, could leave some open.)
+    while list.depth() > 1 {
+        list.pop();
+    }
+    // The page is an isolated group (PDF 11.4.7): what blends in it does
+    // not blend with the paper (clips do not isolate).
+    let blends = |i: &DisplayItem| matches!(i, DisplayItem::PushBlend(m) if *m != Blend::Normal);
+    if list.depth() == 1 && list.items().iter().any(blends) {
+        // (After the paper and the crop box clip.)
+        list.wrap_since(2, DisplayItem::PushBlend(Blend::Normal));
+    }
     while list.depth() > 0 {
         list.pop();
     }
