@@ -1,5 +1,5 @@
 //! User input for WPT runs: `test_driver.click()`, `send_keys()` and
-//! `action_sequence()`.
+//! `action_sequence()` (and `set_permission()`, queued the same way).
 //!
 //! The runner's `testdriver-vendor.js` queues each request as flat steps
 //! in viewport coordinates (pointer moves, button and key presses, wheel
@@ -137,6 +137,9 @@ fn perform(page: &mut Page, view: &WptView, steps: &[Value]) -> Result<(), Strin
                 page.set_time(now);
                 page.run_virtual(now);
             }
+            // `test_driver.set_permission()` (not input; queued alike so it
+            // takes effect in order with the page's tasks).
+            "permission" => view.set_permission(&text("name"), &text("state")),
             other => return Err(format!("unknown input step {other:?}")),
         }
         sync_state(view);

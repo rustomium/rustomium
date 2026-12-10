@@ -4245,6 +4245,10 @@ css/css-anchor-position/anchor-center-vrl-vrl.html#.target 7
 css/css-anchor-position/anchor-fallback-invalidation.html#Correct invalidation when fallbacks match the old style
 css/css-anchor-position/anchor-fallback-scroll-axis.html#Horizontal overflow fallback
 css/css-anchor-position/anchor-function-chain.html
+css/css-anchor-position/anchor-function-chain.html#.target 2
+css/css-anchor-position/anchor-function-chain.html#.target 3
+css/css-anchor-position/anchor-function-chain.html#.target 4
+css/css-anchor-position/anchor-function-chain.html#.target 5
 css/css-anchor-position/anchor-function-pseudo-element-basic.html#Anchored position after moving
 css/css-anchor-position/anchor-function-pseudo-element-basic.html#Initial anchored position
 css/css-anchor-position/anchor-function-pseudo-element-implicit-anchor.html#Anchored position after moving
@@ -4273,6 +4277,8 @@ css/css-anchor-position/anchor-ident-function.html#Property position-anchor valu
 css/css-anchor-position/anchor-ident-function.html#Property width value 'anchor-size(--a1)'
 css/css-anchor-position/anchor-ident-function.html#Property width value 'calc(anchor-size(--a1)*2)'
 css/css-anchor-position/anchor-in-anchor-positioned.html
+css/css-anchor-position/anchor-in-anchor-positioned.html#.target 1
+css/css-anchor-position/anchor-in-anchor-positioned.html#.target 2
 css/css-anchor-position/anchor-in-popover.html#.target 1
 css/css-anchor-position/anchor-in-popover.html#.target 2
 css/css-anchor-position/anchor-in-scroller-with-left-side-scrollbar.html#anchor-positioned element using anchor() in horizontal, right-to-left scroller
@@ -4280,7 +4286,13 @@ css/css-anchor-position/anchor-in-scroller-with-left-side-scrollbar.html#anchor-
 css/css-anchor-position/anchor-in-scroller-with-left-side-scrollbar.html#anchor-positioned element using position-area in horizontal, right-to-left scroller
 css/css-anchor-position/anchor-in-scroller-with-left-side-scrollbar.html#anchor-positioned element using position-area in vertical-rl scroller
 css/css-anchor-position/anchor-inherited.html
+css/css-anchor-position/anchor-inherited.html#.child 1
 css/css-anchor-position/anchor-inline-box-vrl.html
+css/css-anchor-position/anchor-inline-box-vrl.html#.target 1
+css/css-anchor-position/anchor-inline-box-vrl.html#.target 2
+css/css-anchor-position/anchor-inline-box-vrl.html#.target 3
+css/css-anchor-position/anchor-inline-box-vrl.html#.target 4
+css/css-anchor-position/anchor-inline-box-vrl.html#.target 5
 css/css-anchor-position/anchor-inside-outside.html#.target 1
 css/css-anchor-position/anchor-inside-outside.html#.target 10
 css/css-anchor-position/anchor-inside-outside.html#.target 11
@@ -4304,10 +4316,56 @@ css/css-anchor-position/anchor-invalid-fallback.html#Element can use <length> fa
 css/css-anchor-position/anchor-invalid-fallback.html#Element can use <length> fallback with percentage
 css/css-anchor-position/anchor-invalid-fallback.html#Flip to invalid anchor()
 css/css-anchor-position/anchor-name-001.html
+css/css-anchor-position/anchor-name-001.html#.target 1
+css/css-anchor-position/anchor-name-001.html#.target 2
+css/css-anchor-position/anchor-name-001.html#.target 3
 css/css-anchor-position/anchor-name-002.html
+css/css-anchor-position/anchor-name-002.html#.target 3
+css/css-anchor-position/anchor-name-002.html#.target 4
+css/css-anchor-position/anchor-name-002.html#.target 5
+css/css-anchor-position/anchor-name-002.html#.target 6
 css/css-anchor-position/anchor-name-003.html
+css/css-anchor-position/anchor-name-003.html#.target 1
+css/css-anchor-position/anchor-name-003.html#.target 11
+css/css-anchor-position/anchor-name-003.html#.target 12
+css/css-anchor-position/anchor-name-003.html#.target 13
+css/css-anchor-position/anchor-name-003.html#.target 14
+css/css-anchor-position/anchor-name-003.html#.target 15
+css/css-anchor-position/anchor-name-003.html#.target 16
+css/css-anchor-position/anchor-name-003.html#.target 18
+css/css-anchor-position/anchor-name-003.html#.target 19
+css/css-anchor-position/anchor-name-003.html#.target 2
+css/css-anchor-position/anchor-name-003.html#.target 20
+css/css-anchor-position/anchor-name-003.html#.target 21
+css/css-anchor-position/anchor-name-003.html#.target 22
+css/css-anchor-position/anchor-name-003.html#.target 23
+css/css-anchor-position/anchor-name-003.html#.target 24
+css/css-anchor-position/anchor-name-003.html#.target 25
+css/css-anchor-position/anchor-name-003.html#.target 26
+css/css-anchor-position/anchor-name-003.html#.target 27
+css/css-anchor-position/anchor-name-003.html#.target 28
+css/css-anchor-position/anchor-name-003.html#.target 29
+css/css-anchor-position/anchor-name-003.html#.target 30
+css/css-anchor-position/anchor-name-003.html#.target 31
+css/css-anchor-position/anchor-name-003.html#.target 33
+css/css-anchor-position/anchor-name-003.html#.target 34
+css/css-anchor-position/anchor-name-003.html#.target 35
+css/css-anchor-position/anchor-name-003.html#.target 36
+css/css-anchor-position/anchor-name-003.html#.target 37
+css/css-anchor-position/anchor-name-003.html#.target 38
+css/css-anchor-position/anchor-name-003.html#.target 39
+css/css-anchor-position/anchor-name-003.html#.target 4
+css/css-anchor-position/anchor-name-003.html#.target 5
+css/css-anchor-position/anchor-name-003.html#.target 6
+css/css-anchor-position/anchor-name-003.html#.target 7
+css/css-anchor-position/anchor-name-003.html#.target 8
+css/css-anchor-position/anchor-name-003.html#.target 9
 css/css-anchor-position/anchor-name-004.html
+css/css-anchor-position/anchor-name-004.html#.target 1
+css/css-anchor-position/anchor-name-004.html#.target 2
+css/css-anchor-position/anchor-name-004.html#.target 3
 css/css-anchor-position/anchor-name-008.html
+css/css-anchor-position/anchor-name-008.html#.target 1
 css/css-anchor-position/anchor-name-basics.html#CSS Animations: property <anchor-name> from [--foo] to [none] at (-0.3) should be [--foo]
 css/css-anchor-position/anchor-name-basics.html#CSS Animations: property <anchor-name> from [--foo] to [none] at (0) should be [--foo]
 css/css-anchor-position/anchor-name-basics.html#CSS Animations: property <anchor-name> from [--foo] to [none] at (0.3) should be [--foo]
@@ -4370,6 +4428,7 @@ css/css-anchor-position/anchor-name-inline-001.html#.target 6
 css/css-anchor-position/anchor-name-inline-001.html#.target 7
 css/css-anchor-position/anchor-name-multicol-001.html
 css/css-anchor-position/anchor-name-multicol-002.html
+css/css-anchor-position/anchor-name-multicol-002.html#.target 1
 css/css-anchor-position/anchor-name-mutation.html#Tests when a new anchor candidate is added (which loses out previous anchor) positioned-using-anchor-function-explicit-name
 css/css-anchor-position/anchor-name-mutation.html#Tests when a new anchor candidate is added (which loses out previous anchor) positioned-using-anchor-function-implicit-name
 css/css-anchor-position/anchor-name-mutation.html#Tests when a new anchor candidate is added (which loses out previous anchor) positioned-using-position-area
@@ -6747,10 +6806,63 @@ css/css-anchor-position/anchor-parse-valid.html#e.style['top'] = "calc(anchor(--
 css/css-anchor-position/anchor-parse-valid.html#e.style['top'] = "calc(anchor(--foo left, 1px) + 10%)" should set the property value
 css/css-anchor-position/anchor-parse-valid.html#e.style['top'] = "min(100px, 10%, anchor(--foo top), anchor(--bar bottom))" should set the property value
 css/css-anchor-position/anchor-position-001.html
+css/css-anchor-position/anchor-position-001.html##target 1
 css/css-anchor-position/anchor-position-002.html
+css/css-anchor-position/anchor-position-002.html#.target 1
+css/css-anchor-position/anchor-position-002.html#.target 2
+css/css-anchor-position/anchor-position-002.html#.target 3
 css/css-anchor-position/anchor-position-003.html
+css/css-anchor-position/anchor-position-003.html#.target 1
+css/css-anchor-position/anchor-position-003.html#.target 2
+css/css-anchor-position/anchor-position-003.html#.target 3
+css/css-anchor-position/anchor-position-003.html#.target 4
+css/css-anchor-position/anchor-position-003.html#.target 5
 css/css-anchor-position/anchor-position-004.html
+css/css-anchor-position/anchor-position-004.html#.target 1
+css/css-anchor-position/anchor-position-004.html#.target 10
+css/css-anchor-position/anchor-position-004.html#.target 11
+css/css-anchor-position/anchor-position-004.html#.target 12
+css/css-anchor-position/anchor-position-004.html#.target 13
+css/css-anchor-position/anchor-position-004.html#.target 14
+css/css-anchor-position/anchor-position-004.html#.target 15
+css/css-anchor-position/anchor-position-004.html#.target 16
+css/css-anchor-position/anchor-position-004.html#.target 17
+css/css-anchor-position/anchor-position-004.html#.target 18
+css/css-anchor-position/anchor-position-004.html#.target 19
+css/css-anchor-position/anchor-position-004.html#.target 2
+css/css-anchor-position/anchor-position-004.html#.target 20
+css/css-anchor-position/anchor-position-004.html#.target 21
+css/css-anchor-position/anchor-position-004.html#.target 22
+css/css-anchor-position/anchor-position-004.html#.target 23
+css/css-anchor-position/anchor-position-004.html#.target 24
+css/css-anchor-position/anchor-position-004.html#.target 25
+css/css-anchor-position/anchor-position-004.html#.target 26
+css/css-anchor-position/anchor-position-004.html#.target 27
+css/css-anchor-position/anchor-position-004.html#.target 28
+css/css-anchor-position/anchor-position-004.html#.target 29
+css/css-anchor-position/anchor-position-004.html#.target 3
+css/css-anchor-position/anchor-position-004.html#.target 30
+css/css-anchor-position/anchor-position-004.html#.target 31
+css/css-anchor-position/anchor-position-004.html#.target 32
+css/css-anchor-position/anchor-position-004.html#.target 4
+css/css-anchor-position/anchor-position-004.html#.target 5
+css/css-anchor-position/anchor-position-004.html#.target 6
+css/css-anchor-position/anchor-position-004.html#.target 7
+css/css-anchor-position/anchor-position-004.html#.target 8
+css/css-anchor-position/anchor-position-004.html#.target 9
 css/css-anchor-position/anchor-position-borders-001.html
+css/css-anchor-position/anchor-position-borders-001.html#.target 1
+css/css-anchor-position/anchor-position-borders-001.html#.target 10
+css/css-anchor-position/anchor-position-borders-001.html#.target 11
+css/css-anchor-position/anchor-position-borders-001.html#.target 12
+css/css-anchor-position/anchor-position-borders-001.html#.target 2
+css/css-anchor-position/anchor-position-borders-001.html#.target 3
+css/css-anchor-position/anchor-position-borders-001.html#.target 4
+css/css-anchor-position/anchor-position-borders-001.html#.target 5
+css/css-anchor-position/anchor-position-borders-001.html#.target 6
+css/css-anchor-position/anchor-position-borders-001.html#.target 7
+css/css-anchor-position/anchor-position-borders-001.html#.target 8
+css/css-anchor-position/anchor-position-borders-001.html#.target 9
 css/css-anchor-position/anchor-position-borders-002.html#anchor-position-borders-002
 css/css-anchor-position/anchor-position-borders-002.html#anchor-position-borders-002 1
 css/css-anchor-position/anchor-position-borders-002.html#anchor-position-borders-002 2
@@ -6782,14 +6894,30 @@ css/css-anchor-position/anchor-position-inline-001.html
 css/css-anchor-position/anchor-position-inline-002.html
 css/css-anchor-position/anchor-position-inline-003.html
 css/css-anchor-position/anchor-position-multicol-001.html
+css/css-anchor-position/anchor-position-multicol-001.html#.target 1
+css/css-anchor-position/anchor-position-multicol-001.html#.target 2
+css/css-anchor-position/anchor-position-multicol-001.html#.target 3
 css/css-anchor-position/anchor-position-multicol-005.html
+css/css-anchor-position/anchor-position-multicol-005.html#.target 1
 css/css-anchor-position/anchor-position-multicol-006.html
+css/css-anchor-position/anchor-position-multicol-006.html#.target 1
+css/css-anchor-position/anchor-position-multicol-006.html#.target 2
+css/css-anchor-position/anchor-position-multicol-006.html#.target 3
+css/css-anchor-position/anchor-position-multicol-006.html#.target 4
 css/css-anchor-position/anchor-position-multicol-colspan-001.html
+css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 1
+css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 2
+css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 3
+css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 4
+css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 5
 css/css-anchor-position/anchor-position-multicol-colspan-002.html
+css/css-anchor-position/anchor-position-multicol-colspan-002.html#.target 1
+css/css-anchor-position/anchor-position-multicol-colspan-002.html#.target 2
 css/css-anchor-position/anchor-position-multicol-inline-containing-block.html#anchor() resolves against an anchor with insets in an inline box containing block in the second column
 css/css-anchor-position/anchor-position-multicol-inline-containing-block.html#anchor() resolves against an anchor without insets in an inline box containing block in the second column
 css/css-anchor-position/anchor-position-sibling-index.html#Percentage based anchor() position with sibling-index()
 css/css-anchor-position/anchor-position-top-layer-007.html
+css/css-anchor-position/anchor-position-top-layer-007.html##target 1
 css/css-anchor-position/anchor-position-writing-modes-001.html#0: htb-ltr/htb-ltr/htb-ltr/htb-ltr
 css/css-anchor-position/anchor-position-writing-modes-001.html#1000: vrl-ltr/vlr-rtl/vrl-ltr/vrl-ltr
 css/css-anchor-position/anchor-position-writing-modes-001.html#1001: vrl-ltr/vlr-rtl/vrl-ltr/vrl-rtl
@@ -8138,6 +8266,22 @@ css/css-anchor-position/anchor-positioned-containing-block-resize.html#Anchored 
 css/css-anchor-position/anchor-positioned-containing-block-resize.html#Initial anchored position
 css/css-anchor-position/anchor-query-custom-property-registration.html
 css/css-anchor-position/anchor-query-fallback.html
+css/css-anchor-position/anchor-query-fallback.html#.target 1
+css/css-anchor-position/anchor-query-fallback.html#.target 10
+css/css-anchor-position/anchor-query-fallback.html#.target 11
+css/css-anchor-position/anchor-query-fallback.html#.target 12
+css/css-anchor-position/anchor-query-fallback.html#.target 13
+css/css-anchor-position/anchor-query-fallback.html#.target 14
+css/css-anchor-position/anchor-query-fallback.html#.target 15
+css/css-anchor-position/anchor-query-fallback.html#.target 16
+css/css-anchor-position/anchor-query-fallback.html#.target 2
+css/css-anchor-position/anchor-query-fallback.html#.target 3
+css/css-anchor-position/anchor-query-fallback.html#.target 4
+css/css-anchor-position/anchor-query-fallback.html#.target 5
+css/css-anchor-position/anchor-query-fallback.html#.target 6
+css/css-anchor-position/anchor-query-fallback.html#.target 7
+css/css-anchor-position/anchor-query-fallback.html#.target 8
+css/css-anchor-position/anchor-query-fallback.html#.target 9
 css/css-anchor-position/anchor-scope-basic.html#Can anchor to a name both defined and scoped by the same element
 css/css-anchor-position/anchor-scope-basic.html#Sibling can not anchor into anchor-scope, even when anchor-name present
 css/css-anchor-position/anchor-scope-basic.html#anchor-scope:--a on common ancestor
@@ -8255,9 +8399,43 @@ css/css-anchor-position/anchor-scroll-single-axis.html#inner scrollable in both 
 css/css-anchor-position/anchor-scroll-single-axis.html#inner scrollable in x only: anchors share outer for y; y scroll is compensated
 css/css-anchor-position/anchor-scroll-single-axis.html#inner scrollable in y only: anchors share outer for x; x scroll is compensated
 css/css-anchor-position/anchor-size-001.html
+css/css-anchor-position/anchor-size-001.html#.target 1
+css/css-anchor-position/anchor-size-001.html#.target 10
+css/css-anchor-position/anchor-size-001.html#.target 11
+css/css-anchor-position/anchor-size-001.html#.target 12
+css/css-anchor-position/anchor-size-001.html#.target 13
+css/css-anchor-position/anchor-size-001.html#.target 15
+css/css-anchor-position/anchor-size-001.html#.target 16
+css/css-anchor-position/anchor-size-001.html#.target 17
+css/css-anchor-position/anchor-size-001.html#.target 18
+css/css-anchor-position/anchor-size-001.html#.target 19
+css/css-anchor-position/anchor-size-001.html#.target 2
+css/css-anchor-position/anchor-size-001.html#.target 20
+css/css-anchor-position/anchor-size-001.html#.target 21
+css/css-anchor-position/anchor-size-001.html#.target 22
+css/css-anchor-position/anchor-size-001.html#.target 23
+css/css-anchor-position/anchor-size-001.html#.target 25
+css/css-anchor-position/anchor-size-001.html#.target 26
+css/css-anchor-position/anchor-size-001.html#.target 27
+css/css-anchor-position/anchor-size-001.html#.target 28
+css/css-anchor-position/anchor-size-001.html#.target 3
+css/css-anchor-position/anchor-size-001.html#.target 4
+css/css-anchor-position/anchor-size-001.html#.target 5
+css/css-anchor-position/anchor-size-001.html#.target 6
+css/css-anchor-position/anchor-size-001.html#.target 7
+css/css-anchor-position/anchor-size-001.html#.target 8
+css/css-anchor-position/anchor-size-001.html#.target 9
 css/css-anchor-position/anchor-size-animation.html#Animation with anchor-size()
 css/css-anchor-position/anchor-size-function-chain.html
+css/css-anchor-position/anchor-size-function-chain.html#.target 2
+css/css-anchor-position/anchor-size-function-chain.html#.target 3
+css/css-anchor-position/anchor-size-function-chain.html#.target 4
+css/css-anchor-position/anchor-size-function-chain.html#.target 5
 css/css-anchor-position/anchor-size-minmax-001.html
+css/css-anchor-position/anchor-size-minmax-001.html#.target 1
+css/css-anchor-position/anchor-size-minmax-001.html#.target 2
+css/css-anchor-position/anchor-size-minmax-001.html#.target 3
+css/css-anchor-position/anchor-size-minmax-001.html#.target 4
 css/css-anchor-position/anchor-size-parse-valid.html#e.style['block-size'] = "anchor-size(--foo block)" should set the property value
 css/css-anchor-position/anchor-size-parse-valid.html#e.style['block-size'] = "anchor-size(--foo block, 1px)" should set the property value
 css/css-anchor-position/anchor-size-parse-valid.html#e.style['block-size'] = "anchor-size(--foo block, 50%)" should set the property value
@@ -12572,6 +12750,30 @@ css/css-anchor-position/anchor-size-replaced-001.html#.target 6
 css/css-anchor-position/anchor-size-replaced-001.html#.target 7
 css/css-anchor-position/anchor-size-replaced-001.html#.target 8
 css/css-anchor-position/anchor-size-writing-modes-001.html
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 1
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 10
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 11
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 12
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 13
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 14
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 15
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 16
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 17
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 18
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 19
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 2
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 20
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 21
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 22
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 23
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 24
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 3
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 4
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 5
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 6
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 7
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 8
+css/css-anchor-position/anchor-size-writing-modes-001.html#.target 9
 css/css-anchor-position/anchor-transition-001.html#Transition of anchor() when changing target anchor element name
 css/css-anchor-position/anchor-transition-001.html#Transition of anchor-size() when changing target anchor element name
 css/css-anchor-position/anchor-transition-002.html#Transition with anchor names defined in different tree scopes
@@ -13004,6 +13206,15 @@ css/css-anchor-position/last-successful-pseudo-element-fallbacks.html#No success
 css/css-anchor-position/last-successful-pseudo-element-fallbacks.html#No successful position, last successful invalidated by position-try-fallbacks change
 css/css-anchor-position/last-successful-pseudo-element-fallbacks.html#Starts rendering with flip-block
 css/css-anchor-position/mixed-dependency-chain.html
+css/css-anchor-position/mixed-dependency-chain.html#.target 10
+css/css-anchor-position/mixed-dependency-chain.html#.target 2
+css/css-anchor-position/mixed-dependency-chain.html#.target 3
+css/css-anchor-position/mixed-dependency-chain.html#.target 4
+css/css-anchor-position/mixed-dependency-chain.html#.target 5
+css/css-anchor-position/mixed-dependency-chain.html#.target 6
+css/css-anchor-position/mixed-dependency-chain.html#.target 7
+css/css-anchor-position/mixed-dependency-chain.html#.target 8
+css/css-anchor-position/mixed-dependency-chain.html#.target 9
 css/css-anchor-position/parsing/anchor-scope-computed.html#Property anchor-scope does not inherit
 css/css-anchor-position/parsing/anchor-scope-computed.html#Property anchor-scope has initial value none
 css/css-anchor-position/parsing/anchor-scope-computed.html#Property anchor-scope value '--a'
@@ -13384,6 +13595,10 @@ css/css-anchor-position/position-area-basic.html#Offsets for: y-start center
 css/css-anchor-position/position-area-basic.html#Offsets for: y-start x-end
 css/css-anchor-position/position-area-basic.html#Offsets for: y-start x-start
 css/css-anchor-position/position-area-chain.html
+css/css-anchor-position/position-area-chain.html#.target 2
+css/css-anchor-position/position-area-chain.html#.target 3
+css/css-anchor-position/position-area-chain.html#.target 4
+css/css-anchor-position/position-area-chain.html#.target 5
 css/css-anchor-position/position-area-computed-insets.html#position-area does not affect insets at computed value time
 css/css-anchor-position/position-area-computed.html#Property position-area does not inherit
 css/css-anchor-position/position-area-computed.html#Property position-area has initial value none
@@ -14837,9 +15052,20 @@ css/css-anchor-position/position-area-wm-dir.html#Offsets for: x-start y-start w
 css/css-anchor-position/position-area-wm-dir.html#Offsets for: x-start y-start with writing-mode / direction: self: vertical-rl / ltr
 css/css-anchor-position/position-area-wm-dir.html#Offsets for: x-start y-start with writing-mode / direction: self: vertical-rl / rtl
 css/css-anchor-position/position-try-001.html
+css/css-anchor-position/position-try-001.html#.target 1
+css/css-anchor-position/position-try-001.html#.target 2
+css/css-anchor-position/position-try-001.html#.target 3
+css/css-anchor-position/position-try-001.html#.target 4
+css/css-anchor-position/position-try-001.html#.target 5
+css/css-anchor-position/position-try-001.html#.target 6
 css/css-anchor-position/position-try-002.html
+css/css-anchor-position/position-try-002.html#.target 1
 css/css-anchor-position/position-try-003.html
+css/css-anchor-position/position-try-003.html#.anchored 1
+css/css-anchor-position/position-try-003.html#.anchored 2
+css/css-anchor-position/position-try-003.html#.anchored 3
 css/css-anchor-position/position-try-004.html
+css/css-anchor-position/position-try-004.html#.target 2
 css/css-anchor-position/position-try-backdrop.html#::backdrop can use position-try-fallbacks
 css/css-anchor-position/position-try-cascade-layer-reorder.html#When in different layers, the rule of each name in the highest layer wins
 css/css-anchor-position/position-try-cascade-layer-reorder.html#When in the same layer, the last rule of each name wins
@@ -14852,6 +15078,8 @@ css/css-anchor-position/position-try-cascade.html#@position-try rule wins over i
 css/css-anchor-position/position-try-container-query.html#Size container query responds to fallback width
 css/css-anchor-position/position-try-container-query.html#Size container query responds to fallback width and applies height to not fit the first fallback
 css/css-anchor-position/position-try-custom-property.html
+css/css-anchor-position/position-try-custom-property.html#.target 1
+css/css-anchor-position/position-try-custom-property.html#.target 2
 css/css-anchor-position/position-try-dynamic.html#Left position set to right edge of anchor with @position-try
 css/css-anchor-position/position-try-fallbacks-003.html#initial position
 css/css-anchor-position/position-try-fallbacks-003.html#redisplay at 100
@@ -14865,6 +15093,7 @@ css/css-anchor-position/position-try-fallbacks-limit.html#Must support At least 
 css/css-anchor-position/position-try-fallbacks-limit.html#Try fallbacks which are not found are not part of the limit
 css/css-anchor-position/position-try-fallbacks-no-fit-after-fit.html#Nothing fits after a fallback fit in a previous layout without rendering
 css/css-anchor-position/position-try-grid-001.html
+css/css-anchor-position/position-try-grid-001.html#.target 1
 css/css-anchor-position/position-try-ident-function.html#Property position-try value 'ident("--myident" calc(42 * sign(1em - 1px)))'
 css/css-anchor-position/position-try-ident-function.html#Property position-try value 'most-width ident("--myident" calc(42 * sign(1em - 1px)))'
 css/css-anchor-position/position-try-ident-function.html#Property position-try-fallbacks value 'flip-block, ident("--myident" calc(42 * sign(1em - 1px)))'
@@ -14929,6 +15158,7 @@ css/css-anchor-position/position-try-order-position-area.html#most-width --right
 css/css-anchor-position/position-try-order-position-area.html#normal --right, --left, --bottom, --top | --right
 css/css-anchor-position/position-try-order-position-area.html#normal --top, --left, --bottom, --right | --top
 css/css-anchor-position/position-try-position-anchor.html
+css/css-anchor-position/position-try-position-anchor.html##anchored 1
 css/css-anchor-position/position-try-pseudo-element.html#::after using first fallback
 css/css-anchor-position/position-try-pseudo-element.html#::before using second fallback
 css/css-anchor-position/position-try-rule-caching-001.html#Modifying one sheet containing @position-try rule doesn't affect another sheet
@@ -15506,8 +15736,26 @@ css/css-anchor-position/registered-custom-property-anchor.html#anchor() function
 css/css-anchor-position/registered-custom-property-anchor.html#anchor-size() using fallback value for registered custom properties accepting <length> or <length-percentage>
 css/css-anchor-position/remove-position-try-rules-001.html#Remove fallback rules
 css/css-anchor-position/scrollable-containing-block-position-area.html
+css/css-anchor-position/scrollable-containing-block-position-area.html#.target 1
+css/css-anchor-position/scrollable-containing-block-position-area.html#.target 2
+css/css-anchor-position/scrollable-containing-block-position-area.html#.target 3
+css/css-anchor-position/scrollable-containing-block-position-area.html#.target 4
 css/css-anchor-position/scrollable-containing-block-size.html
+css/css-anchor-position/scrollable-containing-block-size.html#.target 1
+css/css-anchor-position/scrollable-containing-block-size.html#.target 10
+css/css-anchor-position/scrollable-containing-block-size.html#.target 11
+css/css-anchor-position/scrollable-containing-block-size.html#.target 12
+css/css-anchor-position/scrollable-containing-block-size.html#.target 13
+css/css-anchor-position/scrollable-containing-block-size.html#.target 2
+css/css-anchor-position/scrollable-containing-block-size.html#.target 3
+css/css-anchor-position/scrollable-containing-block-size.html#.target 4
+css/css-anchor-position/scrollable-containing-block-size.html#.target 5
+css/css-anchor-position/scrollable-containing-block-size.html#.target 6
+css/css-anchor-position/scrollable-containing-block-size.html#.target 7
+css/css-anchor-position/scrollable-containing-block-size.html#.target 8
+css/css-anchor-position/scrollable-containing-block-size.html#.target 9
 css/css-anchor-position/scrollable-containing-block-validity.html
+css/css-anchor-position/scrollable-containing-block-validity.html#.target 2
 css/css-anchor-position/transform-010.html#Animation being updated
 css/css-anchor-position/transform-011.html#Animation being updated
 css/css-anchor-position/transform-012.html#Animation being updated
@@ -21737,7 +21985,10 @@ css/css-box/animation/padding-top-composition.html#Compositing Web Animations: p
 css/css-box/inheritance.html#Property margin-trim does not inherit
 css/css-box/inheritance.html#Property margin-trim has initial value none
 css/css-box/margin-trim/block-container-block-end-last-child-with-border.html
+css/css-box/margin-trim/block-container-block-end-last-child-with-border.html#.collapsed 2
 css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html
+css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html#.collapsed 2
+css/css-box/margin-trim/block-container-block-end-nested-last-child-with-border.html#.collapsed 3
 css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Block-end trimming through a auto wrapper
 css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Block-end trimming through a bfc wrapper
 css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Block-end trimming through a border wrapper
@@ -21749,11 +22000,26 @@ css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Bl
 css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Block-end trimming through a small-minimum wrapper
 css/css-box/margin-trim/block-container-block-end-propagation-boundaries.html#Block-end trimming updates after sibling and boundary changes
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 1
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 2
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 3
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 4
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 5
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 6
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-at-bottom.html#.collapsed 7
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-margin-trim.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-nested-margin-trim.html#.collapsed 1
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-nested-multiple-times.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-nested-multiple-times.html#.collapsed 1
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-nested-once.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-nested-once.html#container > item 2
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-nested-once.html#container > item 3
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-vert-lr.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-vert-lr.html#container > item 2
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets-vert-lr.html#container > item 3
 css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets.html
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets.html#container > item 2
+css/css-box/margin-trim/block-container-block-end-self-collapsing-children-offsets.html#container > item 3
 css/css-box/margin-trim/computed-margin-values/block-container-style-change-triggers-layout-block.html#Adding margin-trim: block trims the adjoining margins
 css/css-box/margin-trim/computed-margin-values/block-container-style-change-triggers-layout-block.html#Narrowing margin-trim to block-end restores the block-start margin
 css/css-box/margin-trim/margin-trim-computed-value.html#block-end margin of a trimmed last child is still the used value
@@ -24322,8 +24588,38 @@ css/css-contain/contain-paint-dynamic-001.html#switching contain from none to pa
 css/css-contain/contain-size-dynamic-001.html#contain: size
 css/css-contain/contain-size-dynamic-001.html#switching contain from none to size
 css/css-contain/contain-size-grid-003.html
+css/css-contain/contain-size-grid-003.html#.grid 38
+css/css-contain/contain-size-grid-003.html#.grid 39
+css/css-contain/contain-size-grid-003.html#.grid 4
+css/css-contain/contain-size-grid-003.html#.grid 6
 css/css-contain/contain-size-grid-004.html
+css/css-contain/contain-size-grid-004.html#.grid 10
+css/css-contain/contain-size-grid-004.html#.grid 14
+css/css-contain/contain-size-grid-004.html#.grid 16
+css/css-contain/contain-size-grid-004.html#.grid 2
+css/css-contain/contain-size-grid-004.html#.grid 22
+css/css-contain/contain-size-grid-004.html#.grid 26
+css/css-contain/contain-size-grid-004.html#.grid 28
+css/css-contain/contain-size-grid-004.html#.grid 32
+css/css-contain/contain-size-grid-004.html#.grid 34
+css/css-contain/contain-size-grid-004.html#.grid 38
+css/css-contain/contain-size-grid-004.html#.grid 4
+css/css-contain/contain-size-grid-004.html#.grid 40
+css/css-contain/contain-size-grid-004.html#.grid 44
+css/css-contain/contain-size-grid-004.html#.grid 46
+css/css-contain/contain-size-grid-004.html#.grid 7
+css/css-contain/contain-size-grid-004.html#.grid 8
+css/css-contain/contain-size-grid-004.html#.grid 9
 css/css-contain/contain-size-grid-006.html
+css/css-contain/contain-size-grid-006.html#.grid 1
+css/css-contain/contain-size-grid-006.html#.grid 10
+css/css-contain/contain-size-grid-006.html#.grid 11
+css/css-contain/contain-size-grid-006.html#.grid 12
+css/css-contain/contain-size-grid-006.html#.grid 14
+css/css-contain/contain-size-grid-006.html#.grid 2
+css/css-contain/contain-size-grid-006.html#.grid 3
+css/css-contain/contain-size-grid-006.html#.grid 4
+css/css-contain/contain-size-grid-006.html#.grid 9
 css/css-contain/contain-size-multicol-as-flex-item.html##flex 1
 css/css-contain/contain-style-dynamic-001.html#contain: none
 css/css-contain/contain-style-dynamic-001.html#switching contain from style to none
@@ -24920,7 +25216,11 @@ css/css-counter-styles/idlharness.html#idl_test setup
 css/css-device-adapt/viewport-clamp-initial-scale-to-max.tentative.html#Page with meta viewport "width=device-width, initial-scale=10.0, maximum-scale=2.0" should scale to 2.0.
 css/css-device-adapt/viewport-clamp-initial-scale-to-min.tentative.html#Page with meta viewport "width=device-width, initial-scale=1.0, minimum-scale=2.0" should scale to 2.0.
 css/css-display/accessibility/display-contents-role-and-label.html
+css/css-display/accessibility/display-contents-role-and-label.html#Label: g element with display: contents, as child of svg, is labelled via title element
+css/css-display/accessibility/display-contents-role-and-label.html#Role: g element with display: contents, as child of svg, is labelled via title element
 css/css-display/accessibility/display-contents-widget-container-roles.html
+css/css-display/accessibility/display-contents-widget-container-roles.html#Label: custom element with ElementInternals listbox role and display: contents host has listbox role and is labelled via elementInternals
+css/css-display/accessibility/display-contents-widget-container-roles.html#Role: custom element with ElementInternals listbox role and display: contents host has listbox role and is labelled via elementInternals
 css/css-display/animations/display-interpolation-none.html#CSS Animations: property <display> from [none] to [flex] at (0.3) should be [flex]
 css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [flex] to [none] at (0.5) should be [flex]
 css/css-display/animations/display-interpolation-none.html#CSS Transitions: property <display> from [flex] to [none] at (0.7) should be [flex]
@@ -43532,6 +43832,7 @@ css/css-images/object-fit-svg-intersection-observer.sub.html#intersectionRect is
 css/css-images/object-fit-svg-pointer-events.html#A pointer event over the fitted SVG document targets it, with client coordinates relative to it
 css/css-images/object-fit-svg-pointer-events.html#A pointer event where the fitted SVG document does not cover the content box targets the object
 css/css-images/object-fit-svg-scroll-into-view.html
+css/css-images/object-fit-svg-scroll-into-view.html#scrollIntoView scrolls to the position of the element in the fitted SVG document
 css/css-images/object-view-box-parsing.html#e.style['object-view-box'] = "inset(10%)" should set the property value
 css/css-images/object-view-box-parsing.html#e.style['object-view-box'] = "inset(10px 20px 30px 40px)" should set the property value
 css/css-images/object-view-box-parsing.html#e.style['object-view-box'] = "rect(1px 10% 100px 50%)" should set the property value
@@ -44804,17 +45105,181 @@ css/css-inline/baseline-source/baseline-source-computed.html#Property baseline-s
 css/css-inline/baseline-source/baseline-source-computed.html#Property baseline-source value 'first'
 css/css-inline/baseline-source/baseline-source-computed.html#Property baseline-source value 'last'
 css/css-inline/baseline-source/baseline-source-first-001.html
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-002.html
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 13
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 14
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 16
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 18
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 19
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 21
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 22
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-003.html
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 13
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 14
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 16
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 18
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 19
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 21
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 22
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html
+css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-001.html
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 13
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 19
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 21
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-002.html
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 13
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 14
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 16
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 18
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 19
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 21
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 22
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-003.html
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 13
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 14
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 15
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 16
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 17
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 18
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 19
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 20
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 21
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 22
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 1
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 10
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 11
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 12
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 2
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 3
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 4
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 5
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 6
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 7
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 8
+css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (-0.3) should be [initial]
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (0) should be [initial]
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (0.3) should be [initial]
@@ -53258,6 +53723,18 @@ css/css-multicol/multicol-gap-animation-001.html#column-gap property is animatab
 css/css-multicol/multicol-gap-animation-002.html#column-gap: normal is not interpolable
 css/css-multicol/multicol-gap-animation-003.html#Default column-gap is not interpolable
 css/css-multicol/multicol-gap-percentage-001.html
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 1
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 10
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 11
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 12
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 2
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 3
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 4
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 5
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 6
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 7
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 8
+css/css-multicol/multicol-gap-percentage-001.html#.multicol 9
 css/css-multicol/multicol-nested-006.html#Check that orphans and widows don't make a multicol container taller than necessary
 css/css-multicol/multicol-nested-012.html#.outer 1
 css/css-multicol/multicol-overflow-positioned-transform-001.html#Check scrollHeight before and after transform chage
@@ -53417,6 +53894,10 @@ css/css-multicol/parsing/columns-valid.html#e.style['columns'] = "inherit" shoul
 css/css-multicol/parsing/columns-valid.html#e.style['columns'] = "initial" should set the property value
 css/css-multicol/resize-multicol-with-fixed-size-children-003.html#Resize multicol with fixed-width child
 css/css-multicol/scroll-width-height.tentative.html
+css/css-multicol/scroll-width-height.tentative.html#.child, .grandchild 3
+css/css-multicol/scroll-width-height.tentative.html#.child, .grandchild 4
+css/css-multicol/scroll-width-height.tentative.html#.child, .grandchild 5
+css/css-multicol/scroll-width-height.tentative.html#.child, .grandchild 6
 css/css-multicol/subpixel-column-progression.html#No space for columns, only gaps
 css/css-multicol/subpixel-column-progression.html#Should be exactly to the right of the multicol container
 css/css-multicol/subpixel-column-progression.html#Should equal to two multicol container widths
@@ -54477,13 +54958,6 @@ css/css-page/page-rule-declarations-002.html#e.style['page'] = "small_page" shou
 css/css-page/page-rule-declarations-003.html#CSS Paged Media: parsing @page selectors
 css/css-page/page-rule-declarations-003.html#expected empty selector when assigning blank string
 css/css-page/page-rule-declarations-004.html
-css/css-page/page-rule-declarations-004.html#adding a blank @page rule
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['--a']
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['-3']
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['0.17']
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['1']
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['7cm']
-css/css-page/page-rule-declarations-004.html#assigning invalid selector text ['a, 123']
 css/css-page/parsing/margin-rules-001.html#@bottom-center{ } should be an invalid rule
 css/css-page/parsing/margin-rules-001.html#@bottom-left-corner{ } should be an invalid rule
 css/css-page/parsing/margin-rules-001.html#@bottom-left{ } should be an invalid rule
@@ -54513,14 +54987,6 @@ css/css-page/parsing/page-computed.html#Property page value 'auto'
 css/css-page/parsing/page-computed.html#Property page value 'blablabla'
 css/css-page/parsing/page-computed.html#Property page value 'table'
 css/css-page/parsing/page-orientation-computed.tentative.html#page-orientation is not a property (only a descriptor)
-css/css-page/parsing/page-rules-001.html#@page , { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page ,a { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page a { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page a, { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page name1, name2 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page name1\{\}name2 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page page1 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page { } should be a valid rule
 css/css-page/parsing/page-valid.html#e.style['page'] = "auto" should set the property value
 css/css-page/parsing/page-valid.html#e.style['page'] = "table" should set the property value
 css/css-page/parsing/page-valid.html#e.style['page'] = "xyzabc" should set the property value
@@ -56709,8 +57175,11 @@ css/css-scrollbars/inheritance.html#Property scrollbar-width does not inherit
 css/css-scrollbars/inheritance.html#Property scrollbar-width has initial value auto
 css/css-scrollbars/scrollbar-color-002.html#scrollbar-color non-auto on the root overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-color-003.html
+css/css-scrollbars/scrollbar-color-003.html#scrollbar-color yellow blue overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-color-004.html
+css/css-scrollbars/scrollbar-color-004.html#scrollbar-color yellow blue on body overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-color-005.html
+css/css-scrollbars/scrollbar-color-005.html#scrollbar-color yellow blue on body overrides ::-webkit-scrollbar on scrollable area
 css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "#FF0000 #00FF00" should set the property value
 css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "auto" should set the property value
 css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "currentcolor currentcolor" should set the property value
@@ -56720,9 +57189,27 @@ css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "re
 css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "revert" should set the property value
 css/css-scrollbars/scrollbar-color-parsing.html#e.style['scrollbar-color'] = "unset" should set the property value
 css/css-scrollbars/scrollbar-width-001.html
+css/css-scrollbars/scrollbar-width-001.html#horizontal-tb, ltr, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-001.html#horizontal-tb, ltr, scrollbar-width thin
+css/css-scrollbars/scrollbar-width-001.html#horizontal-tb, rtl, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-001.html#horizontal-tb, rtl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-002.html
+css/css-scrollbars/scrollbar-width-002.html#vertical-lr, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-002.html#vertical-lr, scrollbar-width thin
+css/css-scrollbars/scrollbar-width-002.html#vertical-rl, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-002.html#vertical-rl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-003.html
+css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, ltr, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, ltr, scrollbar-width thin
+css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width none
+css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-004.html
+css/css-scrollbars/scrollbar-width-004.html#vertical-lr, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-004.html#vertical-lr, scrollbar-width thin
+css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width auto
+css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width none
+css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-005.html#viewport displays a scrollbar
 css/css-scrollbars/scrollbar-width-006.html#viewport displays a scrollbar
 css/css-scrollbars/scrollbar-width-008.html#viewport displays a scrollbar
@@ -56730,7 +57217,9 @@ css/css-scrollbars/scrollbar-width-009.html#viewport displays a scrollbar
 css/css-scrollbars/scrollbar-width-011.html#scrollbar-width thin on the root overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-width-013.html#scrollbar-width thin on the root overridess ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-width-015.html
+css/css-scrollbars/scrollbar-width-015.html#scrollbar-width thin overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-width-016.html
+css/css-scrollbars/scrollbar-width-016.html#scrollbar-width thin overrides ::-webkit-scrollbar
 css/css-scrollbars/scrollbar-width-parsing.html#e.style['scrollbar-width'] = "auto" should set the property value
 css/css-scrollbars/scrollbar-width-parsing.html#e.style['scrollbar-width'] = "none" should set the property value
 css/css-scrollbars/scrollbar-width-parsing.html#e.style['scrollbar-width'] = "thin" should set the property value
@@ -64906,6 +65395,8 @@ css/css-sizing/aspect-ratio/flex-aspect-ratio-orthogonal-percentage-child.html#s
 css/css-sizing/aspect-ratio/flex-aspect-ratio-row-percentage-height-child.html#child height:100% resolves against a row flex item's aspect-ratio derived height
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html
 css/css-sizing/aspect-ratio/intrinsic-contribution-transferred-min-width-001.html
+css/css-sizing/aspect-ratio/intrinsic-contribution-transferred-min-width-001.html#.container 2
+css/css-sizing/aspect-ratio/intrinsic-contribution-transferred-min-width-001.html#.container 3
 css/css-sizing/aspect-ratio/parsing/aspect-ratio-computed.html#Property aspect-ratio value '0 / 0'
 css/css-sizing/aspect-ratio/parsing/aspect-ratio-computed.html#Property aspect-ratio value '0 / 9'
 css/css-sizing/aspect-ratio/parsing/aspect-ratio-computed.html#Property aspect-ratio value '0 auto'
@@ -64933,7 +65424,12 @@ css/css-sizing/aspect-ratio/replaced-element-043.html#canvas 66
 css/css-sizing/aspect-ratio/replaced-element-intrinsic-contribution-transferred-min-width-001.html
 css/css-sizing/aspect-ratio/sign-function-aspect-ratio.html#Property aspect-ratio value 'sign(1rem - 1px) / sign(1rem - 1px)'
 css/css-sizing/aspect-ratio/table-element-002.html
+css/css-sizing/aspect-ratio/table-element-002.html#table 1
+css/css-sizing/aspect-ratio/table-element-002.html#table 2
+css/css-sizing/aspect-ratio/table-element-002.html#table 3
+css/css-sizing/aspect-ratio/table-element-002.html#table 4
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html
+css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html#.container 1
 css/css-sizing/button-min-width.html#min-width should force all buttons to be 200px wide
 css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html#CSS Animations: property <contain-intrinsic-size> from [0px 0px] to [10px] at (-0.3) should be [0px 0px]
 css/css-sizing/contain-intrinsic-size/animation/contain-intrinsic-size-interpolation.html#CSS Animations: property <contain-intrinsic-size> from [0px 0px] to [10px] at (0) should be [0px 0px]
@@ -65463,6 +65959,14 @@ css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-028.html#.test 7
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-028.html#.test 8
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-028.html#.test 9
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 1
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 2
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 3
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 4
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 5
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 6
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 7
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-029.html#.test 8
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html#.test 1
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html#.test 10
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html#.test 11
@@ -65628,6 +66132,9 @@ css/css-sizing/intrinsic-percent-replaced-028.html#.wrapper 6
 css/css-sizing/intrinsic-percent-replaced-028.html#.wrapper 7
 css/css-sizing/intrinsic-percent-replaced-028.html#.wrapper 8
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html
+css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html#.container 1
+css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html#.container 2
+css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html#.container 3
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html#.test 1
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html#.test 2
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html#.test 3
@@ -66064,6 +66571,9 @@ css/css-sizing/replaced-element-transferred-size-flex.html#Replaced element in f
 css/css-sizing/replaced-element-transferred-size-flex.html#Replaced element in flex: min-height with 3:1 ratio
 css/css-sizing/replaced-element-transferred-size-flex.html#Replaced element in grid: min-height transfers to preferred width via aspect ratio
 css/css-sizing/replaced-keyword-max-width-contribution.html
+css/css-sizing/replaced-keyword-max-width-contribution.html#.container 1
+css/css-sizing/replaced-keyword-max-width-contribution.html#.container 2
+css/css-sizing/replaced-keyword-max-width-contribution.html#.container 3
 css/css-sizing/responsive-iframe/parsing/frame-sizing-computed.html#Property frame-sizing value 'auto'
 css/css-sizing/responsive-iframe/parsing/frame-sizing-computed.html#Property frame-sizing value 'content-block-size'
 css/css-sizing/responsive-iframe/parsing/frame-sizing-computed.html#Property frame-sizing value 'content-height'
@@ -66918,8 +67428,11 @@ css/css-sizing/svg-intrinsic-size-001.html
 css/css-sizing/svg-intrinsic-size-002.html
 css/css-sizing/svg-intrinsic-size-003.html
 css/css-sizing/svg-intrinsic-size-004.html
+css/css-sizing/svg-intrinsic-size-004.html#svg 5
 css/css-sizing/svg-intrinsic-size-008.html
 css/css-sizing/svg-intrinsic-size-009.html
+css/css-sizing/svg-intrinsic-size-009.html#.block, svg 11
+css/css-sizing/svg-intrinsic-size-009.html#.block, svg 12
 css/css-sizing/svg-intrinsic-size-010.html
 css/css-sizing/svg-intrinsic-size-011.html
 css/css-sizing/svg-intrinsic-size-012.html#"100pX" is a valid natural size
@@ -67174,7 +67687,14 @@ css/css-tables/percent-width-ignored-001.tentative.html##outerTable 1
 css/css-tables/percent-width-ignored-003.tentative.html##outerTable 1
 css/css-tables/table-cell-writing-mode-computed.html#Computed value of orthogonal writing-mode on table cell
 css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html
+css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 1
+css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 2
+css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 3
+css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 4
+css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 5
 css/css-tables/table-min-max-width-intrinsic-contribution.html
+css/css-tables/table-min-max-width-intrinsic-contribution.html#.container 1
+css/css-tables/table-min-max-width-intrinsic-contribution.html#.container 4
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (1/3)
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (2/3)
 css/css-tables/table-stretch-in-flex-and-grid.html#Flex vertical: table with padding stretches correctly
@@ -76222,6 +76742,9 @@ css/css-values/attr-cycle.html#CSS Values and Units Test: attr 28
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 29
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 3
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 31
+css/css-values/attr-cycle.html#CSS Values and Units Test: attr 34
+css/css-values/attr-cycle.html#CSS Values and Units Test: attr 35
+css/css-values/attr-cycle.html#CSS Values and Units Test: attr 36
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 4
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 5
 css/css-values/attr-cycle.html#CSS Values and Units Test: attr 6
@@ -76288,8 +76811,11 @@ css/css-values/attr-security-transition-interpolated.html#Transitioning <length>
 css/css-values/attr-security-transition-interpolated.html#Transitioning <number> from attr() should remain attr-tainted in if(style())
 css/css-values/attr-security-transition-retarget-taint.html#A taint-only destination change must rebuild an active registered-property transition
 css/css-values/attr-security.html
+css/css-values/attr-security.html#'--registered-color: attr(data-foo type(<color>))' with data-foo="blue"
+css/css-values/attr-security.html#'--registered-url: attr(data-foo type(<url>))' with data-foo="${url}"
 css/css-values/attr-security.html#'--x: image(attr(data-foo))' with data-foo="https://does-not-exist.test/404.png"
 css/css-values/attr-security.html#'--x: image-set(attr(data-foo))' with data-foo="https://does-not-exist.test/404.png"
+css/css-values/attr-security.html#'--x: image-set(var(--some-other-url))' with data-foo="https://does-not-exist.test/404.png"
 css/css-values/attr-security.html#'--x: image-set(var(--some-string))' with data-foo="https://does-not-exist.test/404.png"
 css/css-values/attr-security.html#'--x: image-set(var(--some-string-list))' with data-foo="https://does-not-exist.test/404.png"
 css/css-values/attr-security.html#'--x: image-set(var(--y, attr(data-foo)))' with data-foo="https://does-not-exist.test/404.png"
@@ -105685,8 +106211,93 @@ intersection-observer/v2/text-shadow.html#occluder.style.textShadow = "none"
 intersection-observer/v2/z-index-changes.html
 intersection-observer/v2/z-index-changes.html#IntersectionObserver observes visibility changes from z-index
 intersection-observer/zoom-scaled-target.html#Validate intersection rect
+mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cloning cropped tracks preserves target and allows independent cropTo
+mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping MediaStreamTrack objects works as expected
+mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping cloned MediaStreamTrack objects works independently
+mediacapture-streams/BrowserCaptureMediaStreamTrack-restrictTo.https.html#Tests that restricting MediaStreamTrack objects works as expected (FlattenedIn3D).
+mediacapture-streams/BrowserCaptureMediaStreamTrack-restrictTo.https.html#Tests that restricting MediaStreamTrack objects works as expected (OnlyOneBoxFragment).
+mediacapture-streams/BrowserCaptureMediaStreamTrack-restrictTo.https.html#Tests that restricting MediaStreamTrack objects works as expected (StackingContext).
+mediacapture-streams/GUM-echoCancellation-all.https.html#getUserMedia suports "all"
+mediacapture-streams/GUM-echoCancellation-remote-only.https.html#getUserMedia suports "remote-only"
+mediacapture-streams/GUM-optional-constraint.https.html#Tests that setting an optional constraint in getUserMedia is handled as optional
+mediacapture-streams/GUM-permissions-query.https.html#camera is granted after getUserMedia, according to permissions.query()
+mediacapture-streams/GUM-permissions-query.https.html#microphone is granted after getUserMedia, according to permissions.query()
+mediacapture-streams/GUM-required-constraint-with-ideal-value.https.html
+mediacapture-streams/GUM-required-constraint-with-ideal-value.https.html#Tests that setting a required constraint with an ideal value in getUserMedia works
+mediacapture-streams/MediaDevices-SecureContext.html#MediaDevices and SecureContext
+mediacapture-streams/MediaDevices-after-discard.https.html#enumerateDevices() in a discarded browsing context
+mediacapture-streams/MediaDevices-after-discard.https.html#getUserMedia() in a discarded browsing context
+mediacapture-streams/MediaDevices-enumerateDevices-not-allowed-camera.https.html#Camera is not exposed in mediaDevices.enumerateDevices() when blocked by Permissions-Policy header
+mediacapture-streams/MediaDevices-enumerateDevices-not-allowed-mic.https.html#Microphone is not exposed in mediaDevices.enumerateDevices() when blocked by Permissions-Policy
+mediacapture-streams/MediaDevices-enumerateDevices-per-origin-ids.sub.https.html#enumerateDevices has stable deviceIds across same-origin iframe
+mediacapture-streams/MediaDevices-enumerateDevices-per-origin-ids.sub.https.html#enumerateDevices rotates deviceId after clearing site data
+mediacapture-streams/MediaDevices-enumerateDevices-persistent-permission.https.html#enumerateDevices depends only on capture state, not permission state
+mediacapture-streams/MediaDevices-enumerateDevices-returned-objects.https.html#enumerateDevices exposes mostly empty objects ahead of successful getUserMedia call
+mediacapture-streams/MediaDevices-enumerateDevices.https.html#mediaDevices.enumerateDevices() is present and working - before capture
+mediacapture-streams/MediaDevices-enumerateDevices.https.html#mediaDevices.enumerateDevices() is working - after video capture
+mediacapture-streams/MediaDevices-getUserMedia.https.html#getUserMedia() fails with exact invalid resizeMode.
+mediacapture-streams/MediaDevices-getUserMedia.https.html#getUserMedia() supports setting crop-and-scale as resizeMode with decimation.
+mediacapture-streams/MediaDevices-getUserMedia.https.html#getUserMedia() supports setting crop-and-scale as resizeMode with downscaling.
+mediacapture-streams/MediaDevices-getUserMedia.https.html#getUserMedia() supports setting crop-and-scale as resizeMode without downscaling.
+mediacapture-streams/MediaStream-MediaElement-firstframe.https.html
+mediacapture-streams/MediaStream-MediaElement-firstframe.https.html#Tests that loading a MediaStream in a media element eventually results in "canplay" even when not playing or autoplaying
+mediacapture-streams/MediaStream-MediaElement-firstframe.https.html#Tests that loading a MediaStream in a media element sees all the expected (deterministic) events even when not playing or autoplaying
+mediacapture-streams/MediaStream-MediaElement-preload-none.https.html
+mediacapture-streams/MediaStream-MediaElement-preload-none.https.html#Test that preload 'none' is ignored for MediaStream object URL used as srcObject for audio
+mediacapture-streams/MediaStream-MediaElement-preload-none.https.html#Test that preload 'none' is ignored for MediaStream used as srcObject for video
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a MediaStream assigned to a video element has expected duration
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a MediaStream assigned to a video element is in readyState HAVE_NOTHING initially
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream does not advance currentTime while paused
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream does not start advancing currentTime until potentially playing
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream ends when the MediaStream becomes inactive through track removal
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream ends when the MediaStream becomes inactive through tracks ending
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream reports the currentTime attribute as expected
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream reports the played attribute as expected
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a media element with an assigned MediaStream starts its timeline at 0 regardless of when the MediaStream was created
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a video element with a MediaStream assigned ignores playbackRate attributes (defaultPlaybackRate is different)
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a video element with a MediaStream assigned ignores playbackRate attributes (defaultPlaybackRate is identical)
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that a video element with a MediaStream assigned is not preloaded
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that an audio element with an assigned MediaStream ends when the MediaStream becomes inaudible through audio tracks ending
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that an audio element with an assigned MediaStream ends when the MediaStream becomes inaudible through track removal
+mediacapture-streams/MediaStream-MediaElement-srcObject.https.html#Tests that the loop attribute has no effect on a media element with an assigned MediaStream
+mediacapture-streams/MediaStream-default-permissions-policy.https.html
+mediacapture-streams/MediaStream-removetrack.https.html
+mediacapture-streams/MediaStream-removetrack.https.html#Test that removal from a MediaStream fires ended on media elements (audio first)
+mediacapture-streams/MediaStream-removetrack.https.html#Test that removal from a MediaStream fires ended on media elements (video first)
+mediacapture-streams/MediaStream-supported-by-permissions-policy.html#document.permissionsPolicy.features should advertise camera.
+mediacapture-streams/MediaStream-supported-by-permissions-policy.html#document.permissionsPolicy.features should advertise microphone.
+mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html
+mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html#Test that a video element rendering a disabled video track reports correct intrinsic dimensions
+mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html#Test that frames are black for a disabled video track with an enabled clone
+mediacapture-streams/MediaStreamTrack-MediaElement-disabled-video-is-black.https.html#Tests that a disabled video track in a MediaStream is rendered as blackness
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects invalid groupID
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects invalid resizeMode
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects long string groupID
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects long string ideal groupID
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints rejects using both mandatory and specific constraints
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints({"height":{"min":100,"max":10}}) for video user media must fail with OverconstrainedError
+mediacapture-streams/MediaStreamTrack-applyConstraints.https.html#applyConstraints({"width":{"min":100,"max":10}}) for video user media must fail with OverconstrainedError
+mediacapture-streams/MediaStreamTrack-getCapabilities.https.html#Video track getCapabilities() facingMode properly supported.
+mediacapture-streams/MediaStreamTrack-getCapabilities.https.html#Video track getCapabilities() facingMode property present.
+mediacapture-streams/MediaStreamTrack-iframe-audio-transfer.https.html#MediaStreamTrack transfer to iframe
+mediacapture-streams/MediaStreamTrack-iframe-transfer.https.html#MediaStreamTrack transfer to iframe
+mediacapture-streams/MediaStreamTrack-transfer-cross-agent-cluster.https.html#MediaStreamTrack can be transferred to a same-origin iframe
+mediacapture-streams/MediaStreamTrack-transfer-cross-agent-cluster.https.html#MediaStreamTrack cannot be transferred to a cross-site iframe
 mediacapture-streams/MediaStreamTrack-transfer-to-shared-and-service-workers.https.html#MediaStreamTrack cannot be transferred to a service worker
 mediacapture-streams/MediaStreamTrack-transfer-to-shared-and-service-workers.https.html#MediaStreamTrack cannot be transferred to a shared worker
+mediacapture-streams/MediaStreamTrack-transfer-video.https.html
+mediacapture-streams/MediaStreamTrack-transfer-video.https.html#MediaStreamTrack transfer to iframe
+mediacapture-streams/MediaStreamTrack-transfer.https.html#MediaStreamTrack transfer to Worker
+mediacapture-streams/MediaStreamTrackEvent-constructor.https.html#The MediaStreamTrackEvent instance's track attribute is set.
+mediacapture-streams/enumerateDevices-with-navigation.https.html
+mediacapture-streams/enumerateDevices-with-navigation.https.html#enumerateDevices with navigation
+mediacapture-streams/historical.https.html#navigator.getUserMedia should not exist
+mediacapture-streams/historical.https.html#navigator.webkitGetUserMedia should not exist
+mediacapture-streams/historical.https.html#webkitMediaStream interface should not exist
+mediacapture-streams/idlharness.https.window.html#idl_test setup
+mediacapture-streams/parallel-capture-requests.https.html#getDisplayMedia() and parallel getUserMedia()
+mediacapture-streams/parallel-capture-requests.https.html#getUserMedia() and parallel getDisplayMedia()
 navigation-api/currententrychange-event/anchor-click.html#currententrychange fires for link click
 navigation-api/currententrychange-event/constructor.html#all properties are reflected back
 navigation-api/currententrychange-event/constructor.html#can't bypass required members by omitting the dictionary entirely
@@ -106437,6 +107048,7 @@ resize-observer/svg-with-css-box-002.svg#test1: `foreignObject` SVG resize obser
 resize-observer/svg.html
 resize-observer/svg.html#guard
 resize-observer/svg.html#test0: observe svg:circle
+resize-observer/svg.html#test12: observe svg:rect content box
 resize-observer/svg.html#test1: observe svg:ellipse
 resize-observer/svg.html#test2: observe svg:foreignObject
 resize-observer/svg.html#test3: observe svg:image
@@ -106445,7 +107057,6 @@ resize-observer/svg.html#test5: observe svg:path
 resize-observer/svg.html#test6: observe svg:polygon
 resize-observer/svg.html#test7: observe svg:polyline
 resize-observer/svg.html#test8: observe svg:rect
-resize-observer/svg.html#test9: observe svg:text
 resize-observer/zoom-fractional.html#A change smaller than 1/64px is observed
 resize-observer/zoom-fractional.html#contentRect, contentBoxSize and borderBoxSize are not rounded
 resize-observer/zoom-fractional.html#devicePixelContentBoxSize is the content box in device pixels
@@ -107393,6 +108004,7 @@ scroll-animations/css/get-animations-inactive-timeline.html#getAnimations includ
 scroll-animations/css/merge-timeline-offset-keyframes.html#Keyframes with same easing and timeline offset are merged.
 scroll-animations/css/merge-timeline-offset-keyframes.html#Keyframes with same timeline offset but different easing function are not merged.
 scroll-animations/css/named-range-keyframes-with-document-timeline.tentative.html
+scroll-animations/css/named-range-keyframes-with-document-timeline.tentative.html#Named range keyframe offset when you have a document timeline
 scroll-animations/css/progress-based-animation-animation-longhand-properties.tentative.html#animation-delay with a negative value
 scroll-animations/css/progress-based-animation-animation-longhand-properties.tentative.html#animation-delay with a positive value
 scroll-animations/css/progress-based-animation-animation-longhand-properties.tentative.html#animation-direction: alternate
@@ -107590,6 +108202,7 @@ scroll-animations/css/timeline-offset-keyframes-with-scroll-timeline.html#Keyfra
 scroll-animations/css/timeline-offset-keyframes-zero-length-attachment-range.html#A non-degenerate attachment range still maps timeline range offsets outside [0,1]
 scroll-animations/css/timeline-offset-keyframes-zero-length-attachment-range.html#A zero-length attachment range yields unresolved computed keyframe offsets, not infinite ones
 scroll-animations/css/timeline-range-name-offset-in-keyframes.tentative.html
+scroll-animations/css/timeline-range-name-offset-in-keyframes.tentative.html#Timeline offset in Animation Keyframes
 scroll-animations/css/timeline-scope-all.html#Inner scope is isolated from outer scope
 scroll-animations/css/timeline-scope-all.html#timeline-scope:all scopes all names (basic)
 scroll-animations/css/timeline-scope-all.html#timeline-scope:all scopes all names (multiple)
@@ -107859,6 +108472,7 @@ scroll-animations/css/view-timeline-used-values.html#Use the last value from vie
 scroll-animations/css/view-timeline-used-values.html#Use the last value from view-timeline-inset if omitted
 scroll-animations/css/view-timeline-with-delay-and-range.tentative.html#ViewTimeline with animation delays and range
 scroll-animations/css/view-timeline-with-transform-on-subject.html#ViewTimeline use untransformed box for range calculations
+scroll-animations/scroll-timelines/cancel-animation.html
 scroll-animations/scroll-timelines/cancel-animation.html#A pause-pending ready promise should be rejected when the animation is canceled
 scroll-animations/scroll-timelines/cancel-animation.html#A play-pending ready promise should be rejected when the animation is canceled
 scroll-animations/scroll-timelines/cancel-animation.html#Canceling an animation should cause its start time and hold time to be unresolved
@@ -107892,11 +108506,73 @@ scroll-animations/scroll-timelines/current-time-writing-modes.html#currentTime h
 scroll-animations/scroll-timelines/current-time-writing-modes.html#currentTime handles writing-mode: vertical-rl correctly
 scroll-animations/scroll-timelines/duration.html#The duration of a scroll timeline is 100%
 scroll-animations/scroll-timelines/effect-updateTiming.html
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows creating scroll linked animation with duration Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting iterations to a double value
 scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the delay of an animation in progress: large negative delay that causes the animation to be finished
 scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the delay of an animation in progress: negative delay that seeks into the active interval
 scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the delay of an animation in progress: positive delay that causes the animation to be no longer in-effect
 scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the delay to a negative number
 scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the delay to a positive number
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction of an animation in progress from 'alternate' to 'alternate-reverse'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction of an animation in progress from 'normal' to 'alternate'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction of an animation in progress from 'normal' to 'reverse'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction of an animation in progress from 'normal' to 'reverse' while at start of active interval
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction of an animation in progress from 'normal' to 'reverse' while filling backwards
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the direction to each of the possible keywords
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the duration of an animation in progress
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the duration of an animation in progress such that the the start and current time do not change
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the duration to 123.45
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the duration to Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the duration to auto
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing of an animation in progress
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a ease function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a ease-in function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a ease-in-out function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a ease-out function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a easing function which produces values greater than 1
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a easing function which produces values less than 1
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a linear function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a step-end function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a step-start function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a steps(1) function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a steps(1, end) function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a steps(1, start) function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a steps(2, end) function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the easing to a steps(2, start) function
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the endDelay to a negative number
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the endDelay to a positive number
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the fill to 'backwards'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the fill to 'both'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the fill to 'forwards'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the fill to 'none'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the iterationStart of an animation in progress: active phase
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the iterationStart of an animation in progress: backwards-filling
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the iterationStart of an animation in progress: forwards-filling
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the iterations of an animation in progress
+scroll-animations/scroll-timelines/effect-updateTiming.html#Allows setting the iterations of an animation in progress with duration "auto"
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid delay value: -Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid delay value: Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid delay value: NaN
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid duration: "100"
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid duration: "abc"
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid duration: -1
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid duration: -Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid duration: NaN
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid iterationStart value: -1
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid iterationStart value: -Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid iterationStart value: Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting invalid iterationStart value: NaN
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting iterations to Infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting the endDelay to infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Throws when setting the endDelay to negative infinity
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'cubic-bezier(0.1, 5, 0.23, 0)'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'ease'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'ease-in'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'ease-in-out'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'ease-out'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'linear'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'steps(3)'
+scroll-animations/scroll-timelines/effect-updateTiming.html#Updates the specified value when setting the easing to 'steps(3, start)'
 scroll-animations/scroll-timelines/effect-updateTiming.tentative.html#Reflects a zero startTime as a percentage on a progress-based timeline
 scroll-animations/scroll-timelines/finish-animation.html#A pending playback rate should be applied immediately when an animation is finished
 scroll-animations/scroll-timelines/finish-animation.html#A pending ready promise is resolved and not replaced when the animation is finished
@@ -110139,6 +110815,7 @@ svg/animations/attribute-value-unaffected-by-animation-002.html#An animation of 
 svg/animations/attributeTypes.html#This verifies several attributeTypes combiniations
 svg/animations/begin-attribute-mutation.html
 svg/animations/begin-attribute-mutation.html#Mutating the 'begin' attribute after the element has started
+svg/animations/begin-end-accesskey-keypress.tentative.html
 svg/animations/begin-end-accesskey-keypress.tentative.html#begin='accessKey(a)' does not begin when the user presses 'a'
 svg/animations/begin-end-accesskey-keypress.tentative.html#begin='accesskey(a)' does not begin when the user presses 'a'
 svg/animations/begin-end-accesskey-keypress.tentative.html#end='accessKey(a)' does not end when the user presses 'a'
@@ -110413,8 +111090,23 @@ svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface,
 svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface, insertItemBefore() with SVGTransform that already exist in a list
 svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface, replaceItem() with SVGTransform that already exist in a list
 svg/coordinate-systems/outer-svg-intrinsic-size-002.html
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#adding specified height, in presence of specified viewBox
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#adding specified width, in presence of specified viewBox
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#modified specified height
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#modified specified width
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#modified viewBox to 50x20
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#modifiying specified viewBox, in presence of specified height
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#modifiying specified viewBox, in presence of specified width
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#removing specified width, in presence of specified viewBox
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#set a 10x8 viewBox
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#specified height
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#specified width
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#specified width and height
+svg/coordinate-systems/outer-svg-intrinsic-size-002.html#specified width and modified specified height
 svg/coordinate-systems/outer-svg-resize-001e.html
+svg/coordinate-systems/outer-svg-resize-001e.html#initial size
 svg/coordinate-systems/outer-svg-resize-001o.html
+svg/coordinate-systems/outer-svg-resize-001o.html#initial size
 svg/coordinate-systems/outer-svg-transform-attribute-computed-style.html#transform="skewX(30)" on an outermost svg element computes to skewX(30deg)
 svg/coordinate-systems/outer-svg-transform-attribute-computed-style.html#transform="skewY(30)" on an outermost svg element computes to skewY(30deg)
 svg/coordinate-systems/outer-svg-transform-attribute-scrollable-overflow.html#The transform attribute of an outermost svg element contributes to scrollable overflow
@@ -119315,6 +120007,8 @@ web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html
 web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html#After setting timeline on paused animation it is still paused
 web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html#After transitioning from a null timeline on an animation with a start time it is still running
 web-animations/timing-model/animations/setting-the-timeline-of-an-animation.html#After transitioning from a null timeline on an animation with a sufficiently ancient start time it is finished
+web-animations/timing-model/animations/start-time-compat.html
+web-animations/timing-model/animations/start-time-compat.html#Checking the start time of animations started at various times between two page rendering updates
 web-animations/timing-model/animations/the-current-time-of-an-animation.html#The current time is calculated from the timeline time, start time and playback rate
 web-animations/timing-model/animations/the-current-time-of-an-animation.html#The current time returns the hold time when set
 web-animations/timing-model/animations/updating-the-finished-state.html#Animation finished promise is replaced after seeking back to start
@@ -119636,6 +120330,7 @@ webaudio/the-audio-api/the-delaynode-interface/delaynode-channel-count-1.html#Te
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/cors-check.https.html
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSourceToScriptProcessorTest.html
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSourceToScriptProcessorTest.html#Element Source tests completed
+webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSource_volumeChange.html
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSource_volumeChange.html#createMediaElementSource() output reflects HTMLMediaElement effective volume changes (volume/muted)(src-file)
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSource_volumeChange.html#createMediaElementSource() output reflects HTMLMediaElement effective volume changes (volume/muted)(src-stream)
 webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/no-cors.https.html
@@ -120581,6 +121276,7 @@ webrtc/protocol/dtls-setup.https.html#PC with setup=passive should have a dtlsRo
 webrtc/protocol/dtls-setup.https.html#dtlsRole is `unknown` before negotiation of the DTLS handshake
 webrtc/protocol/fingerprint-change-requires-ice-restart.html#setRemoteDescription rejects a changed DTLS fingerprint in a re-offer without an ICE restart
 webrtc/protocol/fingerprint-change-requires-ice-restart.html#setRemoteDescription rejects a changed DTLS fingerprint without an ICE restart
+webrtc/protocol/h264-fmtp-modifies-level.https.html
 webrtc/protocol/h264-fmtp-modifies-level.https.html#Level 2.0 alone limits the sent video to level 2.0
 webrtc/protocol/h264-fmtp-modifies-level.https.html#Level 2.0 with max-fs/max-mbps raised allows level 3.1 sized video
 webrtc/protocol/h264-fmtp-modifies-level.https.html#Level 3.1 with max-fs/max-mbps lowered limits video to level 2.0 sizes
@@ -120646,6 +121342,7 @@ webrtc/protocol/unknown-media-types-negotiation.html#Endpoints disagreeing about
 webrtc/protocol/unknown-media-types-negotiation.html#Once negotiated with a rejected unknown media type both endpoints have it in both descriptions
 webrtc/protocol/unknown-mediatypes.html#Unknown media types are rejected with the port set to 0
 webrtc/protocol/vp8-fmtp.html#setRemoteDescription parses max-fr and max-fs fmtp parameters
+webrtc/receiver-track-live.https.html
 webrtc/receiver-track-live.https.html#Clean-up
 webrtc/receiver-track-live.https.html#Inactivate the audio transceiver
 webrtc/receiver-track-live.https.html#Reactivate the audio transceiver
@@ -120657,9 +121354,13 @@ webrtc/simplecall-no-ssrcs.https.html
 webrtc/simplecall-no-ssrcs.https.html#Can set up a basic WebRTC call without announcing ssrcs.
 webrtc/simplecall.https.html
 webrtc/simplecall.https.html#Can set up a basic WebRTC call.
+webrtc/simulcast/av1.https.html
 webrtc/simulcast/av1.https.html#AV1 simulcast setup with two streams
+webrtc/simulcast/basic.https.html
 webrtc/simulcast/basic.https.html#Basic simulcast setup with two spatial layers
+webrtc/simulcast/getStats.https.html
 webrtc/simulcast/getStats.https.html#Simulcast getStats results
+webrtc/simulcast/h264.https.html
 webrtc/simulcast/h264.https.html#H264 simulcast setup with two streams
 webrtc/simulcast/negotiation-encodings.https.html#Choices in rids in sRD(offer) are ignored
 webrtc/simulcast/negotiation-encodings.https.html#Duplicate rids in sRD(offer) are ignored
@@ -120681,6 +121382,7 @@ webrtc/simulcast/negotiation-encodings.https.html#sRD(simulcast offer), addTrack
 webrtc/simulcast/negotiation-encodings.https.html#sender renegotiation to inactive does not disable simulcast
 webrtc/simulcast/negotiation-encodings.https.html#sender renegotiation to recvonly does not disable simulcast
 webrtc/simulcast/screenshare.https.html#Basic simulcast setup with two spatial layers
+webrtc/simulcast/setParameters-active.https.html
 webrtc/simulcast/setParameters-active.https.html#Simulcast setParameters active=false on first encoding stops sending frames for that encoding
 webrtc/simulcast/setParameters-active.https.html#Simulcast setParameters active=false on second encoding stops sending frames for that encoding
 webrtc/simulcast/setParameters-active.https.html#Simulcast setParameters active=false stops sending frames
@@ -120699,9 +121401,13 @@ webrtc/simulcast/setParameters-encodings.https.html#sRD(simulcast answer) interr
 webrtc/simulcast/setParameters-encodings.https.html#sRD(simulcast offer) can narrow the simulcast envelope when interrupted by a setParameters
 webrtc/simulcast/setParameters-encodings.https.html#sRD(unicast answer) interrupted by setParameters(simulcast) results in keeping the first encoding
 webrtc/simulcast/setParameters-encodings.https.html#sRD(unicast reoffer) interrupted by setParameters(simulcast) results in keeping the first encoding
+webrtc/simulcast/setParameters-maxFramerate.https.html
 webrtc/simulcast/setParameters-maxFramerate.https.html#Simulcast setParameters maxFramerate reduces the framerate
+webrtc/simulcast/vp8.https.html
 webrtc/simulcast/vp8.https.html#VP8 simulcast setup with two streams
+webrtc/simulcast/vp9-scalability-mode.https.html
 webrtc/simulcast/vp9-scalability-mode.https.html#VP9 simulcast setup with two streams and L1T2 set
+webrtc/simulcast/vp9.https.html
 webrtc/simulcast/vp9.https.html#VP9 simulcast setup with two streams
 webrtc/transfer-datachannel.html
 webrtc/transfer-datachannel.html#Check that a variety of kinds of worker/non-worker DataChannel can work simultaneously
