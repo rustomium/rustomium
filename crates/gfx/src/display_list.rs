@@ -158,7 +158,8 @@ pub enum FillRule {
 }
 
 /// How a group's colours combine with what is under it: the blend modes
-/// of Compositing and Blending Level 1 (the same sixteen as PDF's).
+/// of Compositing and Blending Level 1 (the same sixteen as PDF's), and
+/// `plus-lighter`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BlendMode {
     /// The group's colour (plain source-over).
@@ -194,6 +195,9 @@ pub enum BlendMode {
     Color,
     /// Luminosity of the group.
     Luminosity,
+    /// The sum of the group and the backdrop, clamped (Porter-Duff
+    /// plus-lighter, Compositing and Blending 2).
+    PlusLighter,
 }
 
 /// Line cap style.
@@ -618,6 +622,24 @@ impl DisplayList {
         let mut out = Vec::new();
         walk(self, &mut out, 0);
         out
+    }
+
+    /// Puts the items from index `start` on (which must be balanced) into
+    /// a group started by `push` (a `Push*` item).
+    pub fn wrap_since(&mut self, start: usize, push: DisplayItem) {
+        assert!(push.is_push(), "wrapping needs a push");
+        let start = start.min(self.items.len());
+        self.items.insert(start, push);
+        self.items.push(DisplayItem::Pop);
+    }
+
+    /// Inserts `item` (one that draws, not a push or `Pop`) at `index`.
+    pub fn insert(&mut self, index: usize, item: DisplayItem) {
+        assert!(
+            !item.is_push() && item != DisplayItem::Pop,
+            "only drawing items are inserted"
+        );
+        self.items.insert(index.min(self.items.len()), item);
     }
 
     /// Appends all items of `other` (which must be balanced).

@@ -164,8 +164,9 @@ fn blend_groups() {
     dl.pop();
     let px = render(&dl, 10, 10).pixel(5, 5);
     assert!(px[1] > px[0] && px[1] > px[2], "{px:?}");
-    // A clip isolates the blend groups in it, even one covering the view:
-    // white below the clip is not blended with.
+    // A clip does not isolate the blend groups in it (Compositing and
+    // Blending 1 §3.2), even one covering the view: white below the clip
+    // is blended with.
     for clip in [
         Rect::new(0.0, 0.0, 10.0, 10.0),
         Rect::new(-50.0, -50.0, 50.0, 50.0),
@@ -179,8 +180,19 @@ fn blend_groups() {
         dl.pop();
         dl.pop();
         dl.pop();
-        assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(255, 255, 0));
+        assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(0, 0, 255));
     }
+    // An opacity group does isolate: inside it, the blend sees nothing.
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+    dl.push_opacity(0.999);
+    dl.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    dl.push_blend(BlendMode::Difference);
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::rgb(255, 255, 0));
+    dl.pop();
+    dl.pop();
+    dl.pop();
+    assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(255, 255, 0));
 }
 
 #[test]

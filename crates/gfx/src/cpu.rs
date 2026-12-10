@@ -413,16 +413,16 @@ impl Backend for CpuBackend<'_> {
         self.ctx.push_layer(Some(clip), None, opacity, None, None);
     }
 
-    fn push_blend_layer(&mut self, clip: &BezPath, mix: Mix, transform: kurbo::Affine) {
+    fn push_blend_layer(
+        &mut self,
+        clip: &BezPath,
+        mode: peniko::BlendMode,
+        transform: kurbo::Affine,
+    ) {
         self.ctx.set_transform(transform);
         self.ctx.set_fill_rule(Fill::NonZero);
-        self.ctx.push_layer(
-            Some(clip),
-            Some(BlendMode::new(mix, Compose::SrcOver)),
-            None,
-            None,
-            None,
-        );
+        self.ctx
+            .push_layer(Some(clip), Some(mode), None, None, None);
     }
 
     fn pop_layer(&mut self) {

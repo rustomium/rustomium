@@ -39,7 +39,7 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use vello::kurbo::{self, BezPath, PathEl, Shape as _, Stroke};
-use vello::peniko::{self, Color as PColor, Fill, Mix};
+use vello::peniko::{self, Color as PColor, Fill};
 
 use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend};
@@ -717,9 +717,15 @@ impl Backend for Recorder<'_> {
         self.push(clip, transform, h);
     }
 
-    fn push_blend_layer(&mut self, clip: &BezPath, mix: Mix, transform: kurbo::Affine) {
+    fn push_blend_layer(
+        &mut self,
+        clip: &BezPath,
+        mode: peniko::BlendMode,
+        transform: kurbo::Affine,
+    ) {
         let mut h = hasher(10);
-        h.write_u8(mix as u8);
+        h.write_u8(mode.mix as u8);
+        h.write_u8(mode.compose as u8);
         self.push(clip, transform, h);
     }
 
