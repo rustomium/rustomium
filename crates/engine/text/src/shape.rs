@@ -548,6 +548,7 @@ impl ShapeCache {
             v.value.to_bits().hash(&mut h);
         }
         style.optical_sizing.hash(&mut h);
+        style.optical_size.map(f32::to_bits).hash(&mut h);
         style.synthesize_bold.hash(&mut h);
         style.synthesize_italic.hash(&mut h);
         style.small_caps.hash(&mut h);

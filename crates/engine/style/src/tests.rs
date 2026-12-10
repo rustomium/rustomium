@@ -1067,6 +1067,10 @@ fn pseudo_elements() {
         }
     ));
     assert_eq!(li.marker.as_ref().unwrap().color, rgb(0, 128, 0));
+    // CSS Lists 3 §3.1.1: the UA `::marker` rule.
+    let m = li.marker.as_ref().unwrap();
+    assert_eq!(m.font.features.numeric, crate::font_features::num::TABULAR);
+    assert_eq!(li.primary.font.features.numeric, 0);
     let y = st.element_styles(by_id(&dom, d, "y")).unwrap();
     assert_eq!(y.after.as_ref().unwrap().display, Display::BLOCK);
 }

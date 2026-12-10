@@ -662,20 +662,13 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
             }
             DisplayItem::PushBlend(mode) => {
                 if *mode != BlendMode::Normal {
-                    for &(host, k) in stack.iter().rev() {
-                        match k {
-                            Kind::Moving => {}
-                            Kind::Clip => out.push(host),
-                            Kind::Isolating => {
-                                out.push(host);
-                                break;
-                            }
-                            Kind::Mask => break,
-                        }
-                    }
+                    blend_hosts(&stack, &mut out);
                 }
                 stack.push((i, Kind::Isolating));
             }
+            // An embedded list draws in the group around it: one that
+            // blends there needs that group to be a layer as well.
+            DisplayItem::List(sub) if list_blends(sub, 1) => blend_hosts(&stack, &mut out),
             DisplayItem::PushClip(..) => stack.push((i, Kind::Clip)),
             DisplayItem::PushOpacity(_) => {
                 stack.push((i, Kind::Isolating));
@@ -695,6 +688,56 @@ fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The groups of `stack` (innermost last) that a blend group that is not
+/// normal, opened inside them, blends in (see [`clips_hosting_masks`]).
+fn blend_hosts(stack: &[(usize, GroupKind)], out: &mut Vec<usize>) {
+    for &(host, k) in stack.iter().rev() {
+        match k {
+            GroupKind::Moving => {}
+            GroupKind::Clip => out.push(host),
+            GroupKind::Isolating => {
+                out.push(host);
+                break;
+            }
+            GroupKind::Mask => break,
+        }
+    }
+}
+
+/// Whether `list` has a blend group that is not normal outside the
+/// opacity, blend and mask groups it opens (in lists it embeds too): it
+/// then blends with what is drawn before the list.
+fn list_blends(list: &DisplayList, nesting: usize) -> bool {
+    // Open groups that isolate what they contain.
+    let mut isolating = 0usize;
+    let mut stack: Vec<bool> = Vec::new();
+    for item in list.items() {
+        match item {
+            DisplayItem::PushBlend(m) if *m != BlendMode::Normal && isolating == 0 => return true,
+            DisplayItem::List(sub)
+                if isolating == 0
+                    && nesting < MAX_LIST_NESTING
+                    && list_blends(sub, nesting + 1) =>
+            {
+                return true;
+            }
+            DisplayItem::Pop => {
+                if stack.pop() == Some(true) {
+                    isolating -= 1;
+                }
+            }
+            i if i.is_push() => {
+                let isolates =
+                    matches!(group_kind(i), Some(GroupKind::Isolating | GroupKind::Mask));
+                isolating += usize::from(isolates);
+                stack.push(isolates);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn encode_list<'a>(

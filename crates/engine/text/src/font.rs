@@ -126,6 +126,10 @@ pub struct TextStyle {
     /// Whether the `opsz` axis follows the font size (CSS
     /// `font-optical-sizing: auto`) unless `variations` sets it.
     pub optical_sizing: bool,
+    /// The size `opsz` follows under [`TextStyle::optical_sizing`] when
+    /// it is not `size`: SVG text, shaped in user units, is drawn scaled
+    /// by its transforms and takes the design of its size on the canvas.
+    pub optical_size: Option<f32>,
     /// Whether bold may be synthesized for a face without one (CSS
     /// `font-synthesis-weight`).
     pub synthesize_bold: bool,
@@ -170,6 +174,7 @@ impl Default for TextStyle {
             features: Vec::new(),
             variations: Vec::new(),
             optical_sizing: false,
+            optical_size: None,
             synthesize_bold: true,
             synthesize_italic: true,
             small_caps: SmallCaps::None,

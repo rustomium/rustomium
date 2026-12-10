@@ -326,6 +326,13 @@ impl Collector<'_, '_> {
 /// Lays out the text element `node`.
 fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Option<Layout> {
     let fonts = r.opts.fonts?;
+    // How much the text element's user space is scaled in the SVG's
+    // viewport (the geometric mean of the axes' scales).
+    let scale = {
+        let [a, b, c, d, ..] = st.ctm.0;
+        let s = (a * d - b * c).abs().sqrt();
+        if s.is_finite() && s > 0.0 { s as f32 } else { 1.0 }
+    };
     let mut c = Collector {
         r,
         st,
@@ -414,6 +421,12 @@ fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Opti
         let s = &styles[c0.style];
         let mut ts = rustomium_layout::text_style(&s.cv.font);
         ts.size = ts.size.clamp(0.0, 10_000.0);
+        // (Automatic optical sizing follows the size the text is drawn
+        // at in the SVG's viewport, as in Blink and Gecko, which lay out
+        // SVG text with a font scaled by the transforms.)
+        if ts.optical_sizing && scale != 1.0 {
+            ts.optical_size = Some(ts.size * scale);
+        }
         let shaped = fonts.shape(&text, &ts);
         let advance = shaped.width + s.cv.letter_spacing * text.chars().count() as f32;
         runs.push(Run {

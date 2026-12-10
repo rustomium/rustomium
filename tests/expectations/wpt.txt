@@ -84586,22 +84586,6 @@ css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.st
 css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.style['view-transition-group'] = "nearest" should set the property value
 css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.style['view-transition-group'] = "none" should set the property value
 css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.style['view-transition-group'] = "normal" should set the property value
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'bar'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'baz'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'foo'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'inherit'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'initial'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'maTch-element'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'match-element'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'none'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'revert'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'revert-layer'
-css/css-view-transitions/parsing/view-transition-name-computed.html#Property view-transition-name value 'unset'
-css/css-view-transitions/parsing/view-transition-name-valid.html#e.style['view-transition-name'] = "bar" should set the property value
-css/css-view-transitions/parsing/view-transition-name-valid.html#e.style['view-transition-name'] = "baz" should set the property value
-css/css-view-transitions/parsing/view-transition-name-valid.html#e.style['view-transition-name'] = "foo" should set the property value
-css/css-view-transitions/parsing/view-transition-name-valid.html#e.style['view-transition-name'] = "match-element" should set the property value
-css/css-view-transitions/parsing/view-transition-name-valid.html#e.style['view-transition-name'] = "none" should set the property value
 css/css-view-transitions/paused-animation-at-end.html#view transition is not over if animations are paused
 css/css-view-transitions/pseudo-computed-style-stays-in-sync-with-new-element.html#computed style on pseudo-element stays in sync with the DOM element
 css/css-view-transitions/pseudo-element-animations-rerun.html#CSS Animations on view transitions are canceled and restarted when the view transition starts and ends.
