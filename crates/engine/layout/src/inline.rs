@@ -1330,6 +1330,10 @@ struct InlineLayout<'p> {
     marks: (Option<Mark>, Option<Mark>),
     /// The soft hyphen the current line breaks at, shown as a hyphen.
     line_hyphen: Option<usize>,
+    /// Height of the line whose fragments are being built.
+    line_h: f32,
+    /// Inline boxes open around the fragments being built.
+    inline_depth: u32,
 }
 
 impl InlineLayout<'_> {
@@ -1490,6 +1494,8 @@ pub(crate) fn layout_inline_content(
         line_right: 0.0,
         marks,
         line_hyphen: None,
+        line_h: 0.0,
+        inline_depth: 0,
     };
     // Pending abspos inside atomics/floats are attached when the box is placed.
     let mut atomic_pending_map: Vec<Option<Vec<PendingAbs>>> =
@@ -1755,6 +1761,7 @@ fn pending_after_clamp(
                 box_id: b,
                 static_pos: at,
                 fixed: ctx.tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
+                static_rtl: false,
                 static_align: None,
                 slot: Some((id, slot)),
                 in_slot: false,
@@ -2028,13 +2035,18 @@ fn emit_line(
     if !has_content {
         // Zero-height line box (CSS 2 §9.4.2); still record abspos anchors.
         let mut anchors = Vec::new();
-        collect_anchors(&root, &mut anchors);
-        for (b, x) in anchors {
+        collect_anchors(&root, false, &mut anchors);
+        st.line_h = 0.0;
+        for (b, x, in_inline) in anchors {
+            let at = Point::new(st.content_x + x, y);
+            let (static_pos, static_align) =
+                anchor_static_align(st, &tree.get(b).style, at, in_inline);
             st.pending.push(PendingAbs {
                 box_id: b,
-                static_pos: Point::new(st.content_x + x, y),
+                static_pos,
                 fixed: tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
-                static_align: None,
+                static_rtl: st.cb.rtl,
+                static_align,
                 // Before the line (approximately where it is in tree order).
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
@@ -2106,6 +2118,7 @@ fn emit_line(
     // ----- fragments -----
     let mut children = Vec::new();
     let line_origin = Point::ZERO;
+    st.line_h = line_h;
     for child in &root.children {
         build_fragments(
             ctx,
@@ -2141,12 +2154,45 @@ fn node_at<'n>(root: &'n mut Node, path: &[usize]) -> &'n mut Node {
     node
 }
 
-fn collect_anchors(node: &Node, out: &mut Vec<(BoxId, f32)>) {
+/// The abspos anchors under `node`, with their position and whether an
+/// inline box contains them.
+fn collect_anchors(node: &Node, in_inline: bool, out: &mut Vec<(BoxId, f32, bool)>) {
     if let NodeKind::Anchor { box_id } = node.kind {
-        out.push((box_id, node.x));
+        out.push((box_id, node.x, in_inline));
     }
+    let in_inline = in_inline || matches!(node.kind, NodeKind::Inline { .. });
     for c in &node.children {
-        collect_anchors(c, out);
+        collect_anchors(c, in_inline, out);
+    }
+}
+
+/// Static position and alignment of an abspos box anchored at `at` in the
+/// current line (CSS Position 3 §4.3, CSS Align 3): with an inline box
+/// parent the static-position rectangle is zero-width at `at` and as tall
+/// as the line (`justify-self` / `align-self` only); with the block
+/// container as parent it is the container's content box inline and the
+/// line's top edge (zero height) in the block axis.
+fn anchor_static_align(
+    st: &InlineLayout<'_>,
+    child: &ComputedValues,
+    at: Point,
+    in_inline: bool,
+) -> (Point, Option<crate::block::StaticAlign>) {
+    if in_inline {
+        let a = crate::block::self_static_align(None, child, st.cb.rtl, 0.0, st.line_h);
+        (at, a)
+    } else {
+        let a = crate::block::self_static_align(
+            Some(&st.container),
+            child,
+            st.cb.rtl,
+            st.cb.width,
+            0.0,
+        );
+        match a {
+            Some(a) => (Point::new(st.content_x, at.y), Some(a)),
+            None => (at, None),
+        }
     }
 }
 
@@ -2874,6 +2920,7 @@ fn build_fragments(
             // Children are positioned relative to the unshifted origin, so
             // they move together with a relatively positioned inline box.
             let mut children = Vec::new();
+            st.inline_depth += 1;
             for c in &node.children {
                 build_fragments(
                     ctx,
@@ -2886,6 +2933,7 @@ fn build_fragments(
                     &mut children,
                 );
             }
+            st.inline_depth -= 1;
             out.push(Fragment::Box(BoxFragment {
                 node: b.node,
                 pseudo: b.pseudo,
@@ -3036,12 +3084,16 @@ fn build_fragments(
             }));
         }
         NodeKind::Anchor { box_id } => {
+            let at = Point::new(st.content_x + node.x, line_y);
+            let (static_pos, static_align) =
+                anchor_static_align(st, &tree.get(*box_id).style, at, st.inline_depth > 0);
             st.pending.push(PendingAbs {
                 box_id: *box_id,
-                static_pos: Point::new(st.content_x + node.x, line_y),
+                static_pos,
                 fixed: tree.get(*box_id).style.position
                     == rustomium_style::computed::Position::Fixed,
-                static_align: None,
+                static_rtl: st.cb.rtl,
+                static_align,
                 // Before the line (approximately where it is in tree order).
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,

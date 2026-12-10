@@ -19,7 +19,8 @@
 use std::sync::Arc;
 
 use rustomium_style::computed::{
-    ComputedValues, Display, DisplayInside, DisplayInternal, Overflow, Position,
+    AlignKeyword, Alignment, ComputedValues, Direction, Display, DisplayInside, DisplayInternal,
+    Overflow, OverflowPosition, Position,
 };
 
 use crate::box_tree::{BoxId, BoxKind};
@@ -145,6 +146,9 @@ pub(crate) struct PendingAbs {
     /// coordinates of whatever holds the list (see module docs).
     pub(crate) static_pos: Point,
     pub(crate) fixed: bool,
+    /// The static position is the right edge of the hypothetical box
+    /// (an `rtl` parent, CSS 2 §10.3.7), when there is no `static_align`.
+    pub(crate) static_rtl: bool,
     /// Alignment within the static-position rectangle (CSS Align 3 §4.3,
     /// grid and flex containers), for axes whose insets are both `auto`.
     pub(crate) static_align: Option<StaticAlign>,
@@ -161,8 +165,9 @@ pub(crate) struct PendingAbs {
 }
 
 /// The static-position rectangle of an absolutely positioned child of a
-/// grid container (its top-left is the static position) and where the box
-/// aligns in it: 0 = start, 0.5 = center, 1 = end, per axis.
+/// grid or flex container (its top-left is the static position) and where
+/// the box's margin box aligns in it, per physical axis: 0 = left / top,
+/// 0.5 = center, 1 = right / bottom.
 /// <https://www.w3.org/TR/css-align-3/#align-abspos-static>
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct StaticAlign {
@@ -170,6 +175,87 @@ pub(crate) struct StaticAlign {
     pub(crate) height: f32,
     pub(crate) x: f32,
     pub(crate) y: f32,
+    /// `safe` alignment: the factor used instead of `x` / `y` when the
+    /// margin box would overflow the containing block (the `start` side;
+    /// csswg-drafts#11934).
+    pub(crate) safe_x: Option<f32>,
+    pub(crate) safe_y: Option<f32>,
+}
+
+impl StaticAlign {
+    /// Position along one axis of a margin box of size `size` aligned in a
+    /// rectangle at `start` of size `room`, in a containing block of size
+    /// `cb` (all relative to the containing block's start edge).
+    pub(crate) fn place(
+        start: f32,
+        room: f32,
+        size: f32,
+        factor: f32,
+        safe: Option<f32>,
+        cb: f32,
+    ) -> f32 {
+        let free = room - size;
+        let pos = start + free * factor;
+        match safe {
+            Some(s) if pos < 0.0 || pos + size > cb => start + free * s,
+            _ => pos,
+        }
+    }
+}
+
+/// Alignment of an abspos box in a `width` x `height` static-position
+/// rectangle given by its parent (CSS Align 3 §5.1 / §6.1, CSS Position 3
+/// §4.3): for a block container parent its content box inline and the
+/// static position (zero height) in the block axis. `justify-self: auto`
+/// takes the `justify-items` of a block container parent (`block`), else
+/// is `normal`; `align-self: auto` is `normal` (`align-items` does not
+/// apply in block and inline layout). `None` when both are `normal` (the
+/// CSS 2 static position). `rtl`: the parent's direction.
+pub(crate) fn self_static_align(
+    block: Option<&ComputedValues>,
+    child: &ComputedValues,
+    rtl: bool,
+    width: f32,
+    height: f32,
+) -> Option<StaticAlign> {
+    use AlignKeyword as K;
+    let justify = match (child.justify_self.keyword, block) {
+        (K::Auto, Some(parent)) => parent.justify_items,
+        _ => child.justify_self,
+    };
+    let plain = |k: AlignKeyword| matches!(k, K::Normal | K::Stretch | K::Auto);
+    if plain(justify.keyword) && plain(child.align_self.keyword) {
+        return None;
+    }
+    let start = if rtl { 1.0 } else { 0.0 };
+    let self_start = if child.direction == Direction::Rtl {
+        1.0
+    } else {
+        0.0
+    };
+    let x = match justify.keyword {
+        K::Center => 0.5,
+        K::End | K::FlexEnd | K::LastBaseline => 1.0 - start,
+        K::SelfStart => self_start,
+        K::SelfEnd => 1.0 - self_start,
+        K::Left => 0.0,
+        K::Right => 1.0,
+        _ => start,
+    };
+    let y = match child.align_self.keyword {
+        K::Center => 0.5,
+        K::End | K::FlexEnd | K::SelfEnd | K::LastBaseline => 1.0,
+        _ => 0.0,
+    };
+    let safe = |a: Alignment, s: f32| (a.overflow == OverflowPosition::Safe).then_some(s);
+    Some(StaticAlign {
+        width,
+        height,
+        x,
+        y,
+        safe_x: safe(justify, start),
+        safe_y: safe(child.align_self, 0.0),
+    })
 }
 
 pub(crate) fn offset_pending(pending: &mut [PendingAbs], dx: f32, dy: f32) {
@@ -734,11 +820,27 @@ fn layout_block_children(
         }
         if cbox.is_absolutely_positioned() {
             flow.note_unresolved_read();
+            let static_align = self_static_align(
+                Some(&tree.get(id).style),
+                &cbox.style,
+                cb.rtl,
+                cb.width,
+                0.0,
+            );
+            // In an `rtl` parent the static position is its content box's
+            // right edge (unless aligned in the content box).
+            let static_rtl = cb.rtl && static_align.is_none();
+            let x = if static_rtl {
+                content_x + cb.width
+            } else {
+                content_x
+            };
             pending.push(PendingAbs {
                 box_id: child,
-                static_pos: Point::new(content_x, flow.hypothetical_y()),
+                static_pos: Point::new(x, flow.hypothetical_y()),
                 fixed: cbox.style.position == Position::Fixed,
-                static_align: None,
+                static_rtl,
+                static_align,
                 slot: Some((id, u32::try_from(out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
                 crossed_clip: false,

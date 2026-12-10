@@ -385,3 +385,67 @@ fn column_items_take_their_height_from_aspect_ratio() {
     // ...unless it clips them.
     assert_approx!(d.rect("e").height, 100.0);
 }
+
+/// Static position of an abspos child: the sole flex item position
+/// (CSS Flexbox 1 §4.1), in a 100x40 content box at (10, 5).
+fn abspos_static(container: &str, child: &str) -> Rect {
+    let doc = run(
+        &format!(
+            r#"<div style="display: flex; position: relative; width: 100px; height: 40px; padding: 5px 10px; {container}"><div id=a style="position: absolute; width: 20px; height: 10px; {child}"></div></div>"#
+        ),
+        "",
+    );
+    doc.rect("a")
+}
+
+#[test]
+fn abspos_static_position_follows_justify_content_and_align_self() {
+    let r = abspos_static("align-items: center", "");
+    assert_approx!(r.y, 20.0);
+    assert_approx!(r.x, 10.0);
+    let r = abspos_static("justify-content: center", "align-self: end");
+    assert_approx!(r.x, 50.0);
+    assert_approx!(r.y, 35.0);
+    // Distributions fall back to flex-start / center.
+    assert_approx!(abspos_static("justify-content: space-between", "").x, 10.0);
+    assert_approx!(abspos_static("justify-content: space-evenly", "").x, 50.0);
+    // Reverse directions move flex-start; `start` follows the writing mode.
+    assert_approx!(abspos_static("flex-direction: row-reverse", "").x, 90.0);
+    assert_approx!(
+        abspos_static("flex-direction: row-reverse; justify-content: start", "").x,
+        10.0
+    );
+    assert_approx!(abspos_static("flex-wrap: wrap-reverse", "").y, 35.0);
+    assert_approx!(
+        abspos_static("flex-wrap: wrap-reverse", "align-self: start").y,
+        5.0
+    );
+    assert_approx!(abspos_static("direction: rtl", "").x, 90.0);
+    let r = abspos_static("flex-direction: column; justify-content: flex-end", "");
+    assert_approx!(r.y, 35.0);
+    assert_approx!(r.x, 10.0);
+    // Margins: the margin box is aligned; `auto` margins are zero.
+    let r = abspos_static("justify-content: flex-end", "margin: auto 4px 2px auto");
+    assert_approx!(r.x, 86.0);
+    let r = abspos_static("align-items: flex-end", "margin: auto 4px 2px auto");
+    assert_approx!(r.y, 33.0);
+    // align-content does not apply.
+    assert_approx!(
+        abspos_static("flex-wrap: wrap; align-content: center", "").y,
+        5.0
+    );
+}
+
+#[test]
+fn abspos_static_position_overflow_is_unsafe_unless_safe() {
+    // 120px wide child in a 100px content box: centered, overflowing.
+    let r = abspos_static("justify-content: center", "width: 120px");
+    assert_approx!(r.x, 0.0);
+    // `safe` falls back to start when the box would overflow its
+    // containing block.
+    let r = abspos_static("justify-content: safe center", "width: 130px");
+    assert_approx!(r.x, 10.0);
+    // ... but not when it fits in the containing block (the padding box).
+    let r = abspos_static("justify-content: safe center", "width: 110px");
+    assert_approx!(r.x, 5.0);
+}

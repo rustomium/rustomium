@@ -1199,6 +1199,7 @@ pub(crate) fn layout_table(
             box_id: a,
             static_pos: Point::new(content_x, content_y),
             fixed: ctx.tree.get(a).style.position == Position::Fixed,
+            static_rtl: false,
             static_align: None,
             slot: None,
             in_slot: false,

@@ -363,7 +363,10 @@
   // The properties the style crate parses (longhands, shorthands, legacy
   // aliases): `CSS.supports()` and the attributes of CSSStyleDeclaration.
   const UNITLESS = new Set(
-    'opacity z-index line-height flex flex-grow flex-shrink order font-weight zoom orphans widows column-count fill-opacity'.split(' '),
+    ('opacity z-index line-height flex flex-grow flex-shrink order font-weight zoom orphans widows column-count fill-opacity ' +
+      'grid-row grid-column grid-area grid-row-start grid-row-end grid-column-start grid-column-end ' +
+      'tab-size animation-iteration-count aspect-ratio scale stroke-opacity stroke-miterlimit stop-opacity flood-opacity ' +
+      '-webkit-line-clamp').split(' '),
   );
   function normName(name) {
     name = String(name);
