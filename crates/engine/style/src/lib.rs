@@ -37,6 +37,7 @@ pub mod interpolate;
 mod invalidation;
 pub mod matching;
 pub mod media;
+pub mod multicol;
 pub mod outline;
 pub mod properties;
 pub mod registry;
