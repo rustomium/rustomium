@@ -1169,6 +1169,9 @@ shorthands! {
     Outline = "outline";
     Columns = "columns";
     ColumnRule = "column-rule";
+    PageBreakBefore = "page-break-before";
+    PageBreakAfter = "page-break-after";
+    PageBreakInside = "page-break-inside";
     Container = "container";
     LineClamp = "line-clamp";
     WebkitLineClamp = "-webkit-line-clamp";
@@ -1312,6 +1315,9 @@ impl ShorthandId {
             S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
             S::Columns => crate::multicol::COLUMNS_LONGHANDS.to_vec(),
             S::ColumnRule => crate::multicol::COLUMN_RULE_LONGHANDS.to_vec(),
+            S::PageBreakBefore => vec![L::BreakBefore],
+            S::PageBreakAfter => vec![L::BreakAfter],
+            S::PageBreakInside => vec![L::BreakInside],
             S::Container => crate::container::CONTAINER_LONGHANDS.to_vec(),
             S::LineClamp | S::WebkitLineClamp => crate::truncation::LINE_CLAMP_LONGHANDS.to_vec(),
             S::All => LonghandId::ALL
@@ -3582,6 +3588,10 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Outline => return crate::outline::parse_shorthand(value),
         S::Columns => return crate::multicol::parse_shorthand(true, value),
         S::ColumnRule => return crate::multicol::parse_shorthand(false, value),
+        S::PageBreakBefore | S::PageBreakAfter | S::PageBreakInside => {
+            let longhand = crate::multicol::legacy_page_break_longhand(id.name())?;
+            return crate::multicol::parse_legacy_page_break(longhand, value);
+        }
         S::FontVariant | S::FontSynthesis => {
             return crate::font_features::parse_shorthand(id.name(), value).flatten();
         }

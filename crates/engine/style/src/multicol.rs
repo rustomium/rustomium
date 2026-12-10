@@ -620,8 +620,77 @@ pub fn serialize_computed(cv: &ComputedValues, p: &mut impl FnMut(&str, String))
     p("break-before", m.break_before.name().into());
     p("break-after", m.break_after.name().into());
     p("break-inside", m.break_inside.name().into());
+    for (name, value) in [
+        ("page-break-before", m.break_before.name()),
+        ("page-break-after", m.break_after.name()),
+        ("page-break-inside", m.break_inside.name()),
+    ] {
+        p(
+            name,
+            legacy_page_break_from(value).unwrap_or_default().into(),
+        );
+    }
     p("orphans", m.orphans.to_string());
     p("widows", m.widows.to_string());
+}
+
+/// The longhand of legacy shorthand `page-break-before`/`-after`/`-inside`
+/// (CSS Fragmentation 3 §3.4).
+pub fn legacy_page_break_longhand(name: &str) -> Option<LonghandId> {
+    match name {
+        "page-break-before" => Some(L::BreakBefore),
+        "page-break-after" => Some(L::BreakAfter),
+        "page-break-inside" => Some(L::BreakInside),
+        _ => None,
+    }
+}
+
+/// The longhand value a legacy `page-break-*` keyword sets (`always` is
+/// `page`); `None` for keywords it does not take.
+pub fn legacy_page_break_to(longhand: LonghandId, keyword: &str) -> Option<&'static str> {
+    let k = keyword.trim().to_ascii_lowercase();
+    match (longhand, k.as_str()) {
+        (L::BreakInside, "auto") => Some("auto"),
+        (L::BreakInside, "avoid") => Some("avoid"),
+        (L::BreakInside, _) => None,
+        (_, "always") => Some("page"),
+        (_, "auto") => Some("auto"),
+        (_, "avoid") => Some("avoid"),
+        (_, "left") => Some("left"),
+        (_, "right") => Some("right"),
+        _ => None,
+    }
+}
+
+/// The legacy `page-break-*` value of a `break-*` value (`page` is
+/// `always`); `None` when the legacy shorthand cannot express it.
+pub fn legacy_page_break_from(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "page" => Some("always"),
+        "auto" => Some("auto"),
+        "avoid" => Some("avoid"),
+        "left" => Some("left"),
+        "right" => Some("right"),
+        _ => None,
+    }
+}
+
+/// Parses legacy shorthand `page-break-*` (for `longhand`).
+pub(crate) fn parse_legacy_page_break(
+    longhand: LonghandId,
+    value: &[ComponentValue],
+) -> Option<Vec<(LonghandId, SpecifiedValue)>> {
+    let t = texts(value);
+    let [(k, ComponentValue::Token(Token::Ident(_), _))] = t.as_slice() else {
+        return None;
+    };
+    let mapped = legacy_page_break_to(longhand, k)?;
+    let v = if longhand == L::BreakInside {
+        MulticolValue::Inside(INSIDE.iter().find(|(n, _)| *n == mapped)?.1)
+    } else {
+        MulticolValue::Between(BETWEEN.iter().find(|(n, _)| *n == mapped)?.1)
+    };
+    Some(vec![(longhand, self::value(v))])
 }
 
 /// The written components of a value (a unitless zero is `0px`, keywords

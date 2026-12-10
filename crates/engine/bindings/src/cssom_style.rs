@@ -257,6 +257,15 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
             .unwrap_or_else(|| d.value.clone());
         return Some((value, d.important));
     }
+    // Legacy shorthands `page-break-*`: their longhand, mapped back.
+    if let Some(lh) = rustomium_style::multicol::legacy_page_break_longhand(name) {
+        let (v, important) = get(decls, lh.name())?;
+        if rustomium_style::properties::CssWide::from_ident(v.trim()).is_some() {
+            return Some((v, important));
+        }
+        let v = rustomium_style::multicol::legacy_page_break_from(&v)?;
+        return Some((v.to_owned(), important));
+    }
     if let Some(v) = rustomium_style::multicol::cssom_value(name, |n| {
         decls
             .iter()
@@ -439,6 +448,22 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         _ => return Ok(Value::Undefined),
     };
     let mut value = js_trim(&value).to_owned();
+    let mut name = name;
+    // Legacy shorthands `page-break-*` set their longhand, under its name
+    // (they never appear in `cssText`; CSS Fragmentation 3 §3.4).
+    if let Some(lh) = rustomium_style::multicol::legacy_page_break_longhand(&name) {
+        if value.is_empty() {
+            name = lh.name().to_owned();
+        } else if rustomium_style::properties::CssWide::from_ident(&value).is_some() {
+            name = lh.name().to_owned();
+            value = value.to_ascii_lowercase();
+        } else if let Some(v) = rustomium_style::multicol::legacy_page_break_to(lh, &value) {
+            name = lh.name().to_owned();
+            value = v.to_owned();
+        } else if !value.to_ascii_lowercase().contains("var(") {
+            return Ok(Value::Undefined);
+        }
+    }
     // (`{}`-blocks are allowed in values, as in `--x: { a }` and
     // `color: {var(--x)}`, css-syntax-3: only unbalanced ones and a `;`
     // would end the declaration.)
