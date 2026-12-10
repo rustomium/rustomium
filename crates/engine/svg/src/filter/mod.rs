@@ -278,8 +278,21 @@ impl Renderer<'_> {
         border_box: Rect,
         transform: Affine,
     ) -> Option<DisplayList> {
+        let filters = self.style_for(node, None, false).svg.filter.clone()?;
+        self.filter_html_with(node, &filters, content, border_box, transform)
+    }
+
+    /// [`Self::filter_html`] with the filter functions `filters` (a
+    /// `backdrop-filter`).
+    pub(crate) fn filter_html_with(
+        &mut self,
+        node: NodeId,
+        filters: &[FilterFunction],
+        content: &DisplayList,
+        border_box: Rect,
+        transform: Affine,
+    ) -> Option<DisplayList> {
         let style = self.style_for(node, None, false);
-        let filters = style.svg.filter.clone()?;
         let (w, h) = (border_box.width(), border_box.height());
         let st = State {
             vw: w,
@@ -297,7 +310,7 @@ impl Renderer<'_> {
         let bbox = (w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h));
         self.list
             .push_transform(Affine::translate(border_box.x0, border_box.y0));
-        self.apply_filter(&style, &st, &filters, local, bbox);
+        self.apply_filter(&style, &st, filters, local, bbox);
         self.list.pop();
         Some(std::mem::take(&mut self.list))
     }

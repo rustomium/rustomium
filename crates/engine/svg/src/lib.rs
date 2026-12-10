@@ -237,6 +237,27 @@ pub fn filter_html(
     Some((out, r.filter_limited))
 }
 
+/// [`filter_html`] with the filter functions `filters` instead of `node`'s
+/// `filter` (its `backdrop-filter`, run on its backdrop `content`).
+#[allow(clippy::too_many_arguments)]
+pub fn filter_html_with(
+    dom: &Dom,
+    node: NodeId,
+    styles: &dyn StyleLookup,
+    ids: &IdMap,
+    filters: &[rustomium_style::svg::FilterFunction],
+    content: &DisplayList,
+    border_box: rustomium_gfx::Rect,
+    transform: rustomium_gfx::Affine,
+    visible: Option<rustomium_gfx::Rect>,
+    options: &RenderOptions<'_>,
+) -> Option<(DisplayList, bool)> {
+    let mut r = render::Renderer::new(dom, styles, ids, options);
+    r.filter_limit = visible;
+    let out = r.filter_html_with(node, filters, content, border_box, transform)?;
+    Some((out, r.filter_limited))
+}
+
 /// The bounding boxes (in the root's coordinate space, i.e. relative to the
 /// box the root is rendered into) of the rendered shape elements of an
 /// inline `<svg>`, topmost last; for hit testing individual shapes.
