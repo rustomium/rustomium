@@ -76,7 +76,7 @@ const DIRS: &[&str] = &[
 ];
 
 /// Searched (instead of [`DIRS`]) when a filter is given.
-const FILTER_ROOTS: &[&str] = &["css", "svg"];
+const FILTER_ROOTS: &[&str] = &["css", "svg", "html/canvas/element"];
 
 const ORIGIN: &str = "http://web-platform.test:8000";
 
