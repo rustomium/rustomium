@@ -13,6 +13,7 @@ fn computed(css: &str) -> String {
     serialize_computed(&c.resolve(&ResolveContext {
         current: AbsoluteColor::srgb(1.0, 0.0, 0.0, 1.0),
         scheme: ColorScheme::Light,
+        lengths: crate::values::Context::default(),
     }))
 }
 
@@ -226,4 +227,29 @@ fn conversions() {
         computed("lch(50 calc(infinity) 0)"),
         "lch(50 calc(infinity) 0)"
     );
+}
+
+#[test]
+fn lengths_in_math_functions() {
+    assert_eq!(
+        specified("rgb(calc(50% + (sign(1em - 10px) * 10%)), 0%, 0%, 50%)"),
+        "rgb(calc(50% + (10% * sign(1em - 10px))) 0 0 / 0.5)"
+    );
+    assert_eq!(
+        specified("rgba(calc(50 + (sign(1em - 10px) * 10)) 400 -400 / 0.5)"),
+        "rgb(calc(50 + (10 * sign(1em - 10px))) 255 0 / 0.5)"
+    );
+    assert_eq!(
+        specified("hsla(calc(50deg + (sign(1em - 10px) * 10deg)) -100% 300% / 0.5)"),
+        "hsl(calc(50deg + (10deg * sign(1em - 10px))) 0 300 / 0.5)"
+    );
+    assert_eq!(
+        computed("rgb(calc(50% + (sign(1em - 10px) * 10%)), 0%, 0%, 50%)"),
+        "rgba(153, 0, 0, 0.5)"
+    );
+    assert_eq!(
+        computed("lab(60 30 50 / calc(50% + (sign(1em - 10px) * 10%)))"),
+        "lab(60 30 50 / 0.6)"
+    );
+    assert!(parse_color_str("rgb(calc(1em) 0 0)").is_none());
 }

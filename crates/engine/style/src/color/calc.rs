@@ -6,7 +6,7 @@
 use rustomium_css_parser::{BlockKind, ComponentValue, Function, Token};
 
 use crate::input::{Input, split_commas};
-use crate::values::angle_to_deg;
+use crate::values::{Context, Length, LengthUnit, angle_to_deg};
 
 /// How deep math functions may nest.
 const MAX_DEPTH: u32 = 32;
@@ -20,6 +20,9 @@ pub enum CalcType {
     Percentage,
     /// `<angle>` (degrees)
     Angle,
+    /// `<length>`: only inside functions giving other types (`sign()`),
+    /// resolved at computed-value time.
+    Length,
 }
 
 /// A rounding strategy of `round()`.
@@ -118,6 +121,8 @@ pub enum Node {
     Angle(f64),
     /// A channel keyword: its index in the keyword list (a `<number>`).
     Keyword(u8),
+    /// A length and its unit (lowercase).
+    Length(f64, Box<str>),
     /// A sum.
     Sum(Vec<Node>),
     /// A product.
@@ -167,7 +172,7 @@ fn math_fn(name: &str) -> Option<Option<MathFn>> {
 pub fn parse(f: &Function, keywords: &[&str]) -> Option<(Node, CalcType)> {
     let node = parse_fn(f, keywords, 0)?.simplify();
     let ty = node.ty()?;
-    Some((node, ty))
+    (ty != CalcType::Length).then_some((node, ty))
 }
 
 fn parse_fn(f: &Function, kws: &[&str], depth: u32) -> Option<Node> {
@@ -290,7 +295,13 @@ fn parse_value(input: &mut Input<'_>, kws: &[&str], depth: u32) -> Option<Node> 
         ComponentValue::Token(t, _) => match t {
             Token::Number(n) => Node::Number(n.value),
             Token::Percentage(n) => Node::Percentage(n.value),
-            Token::Dimension(n, unit) => Node::Angle(f64::from(angle_to_deg(1.0, unit)?) * n.value),
+            Token::Dimension(n, unit) => match angle_to_deg(1.0, unit) {
+                Some(deg) => Node::Angle(f64::from(deg) * n.value),
+                None => {
+                    LengthUnit::from_name(unit)?;
+                    Node::Length(n.value, unit.to_ascii_lowercase().into())
+                }
+            },
             Token::Ident(s) => {
                 if let Some(i) = kws.iter().position(|k| k.eq_ignore_ascii_case(s)) {
                     return Some(Node::Keyword(i as u8));
@@ -336,6 +347,7 @@ fn leaf(v: f64, ty: CalcType) -> Node {
         CalcType::Number => Node::Number(v),
         CalcType::Percentage => Node::Percentage(v),
         CalcType::Angle => Node::Angle(v),
+        CalcType::Length => Node::Length(v, "px".into()),
     }
 }
 
@@ -347,6 +359,7 @@ impl Node {
             Node::Number(_) | Node::Keyword(_) => T::Number,
             Node::Percentage(_) => T::Percentage,
             Node::Angle(_) => T::Angle,
+            Node::Length(..) => T::Length,
             Node::Negate(n) => n.ty()?,
             Node::Invert(n) => {
                 if n.ty()? != T::Number {
@@ -381,7 +394,7 @@ impl Node {
                 }
                 MathFn::Sin | MathFn::Cos | MathFn::Tan => match args[0].ty()? {
                     T::Number | T::Angle => T::Number,
-                    T::Percentage => return None,
+                    T::Percentage | T::Length => return None,
                 },
                 MathFn::Asin | MathFn::Acos | MathFn::Atan => {
                     if args[0].ty()? != T::Number {
@@ -407,7 +420,7 @@ impl Node {
     pub fn has_keywords(&self) -> bool {
         match self {
             Node::Keyword(_) => true,
-            Node::Number(_) | Node::Percentage(_) | Node::Angle(_) => false,
+            Node::Number(_) | Node::Percentage(_) | Node::Angle(_) | Node::Length(..) => false,
             Node::Negate(n) | Node::Invert(n) => n.has_keywords(),
             Node::Sum(v) | Node::Product(v) | Node::Func(_, v) => v.iter().any(Node::has_keywords),
         }
@@ -422,17 +435,43 @@ impl Node {
         }
     }
 
-    /// Evaluates with the channel keywords' values (missing ones are 0).
+    /// Whether the tree has lengths (and resolves at computed-value time).
+    pub fn has_lengths(&self) -> bool {
+        match self {
+            Node::Length(..) => true,
+            Node::Number(_) | Node::Percentage(_) | Node::Angle(_) | Node::Keyword(_) => false,
+            Node::Negate(n) | Node::Invert(n) => n.has_lengths(),
+            Node::Sum(v) | Node::Product(v) | Node::Func(_, v) => v.iter().any(Node::has_lengths),
+        }
+    }
+
+    /// Evaluates with the channel keywords' values (missing ones are 0),
+    /// lengths in px for a default context.
     pub fn eval(&self, kws: &[Option<f64>]) -> f64 {
+        self.eval_in(kws, &Context::default())
+    }
+
+    /// Evaluates with the channel keywords' values (missing ones are 0),
+    /// lengths in px in `ctx`.
+    pub fn eval_in(&self, kws: &[Option<f64>], ctx: &Context) -> f64 {
         match self {
             Node::Number(v) | Node::Percentage(v) | Node::Angle(v) => *v,
+            Node::Length(v, unit) => LengthUnit::from_name(unit).map_or(0.0, |unit| {
+                f64::from(
+                    Length {
+                        value: *v as f32,
+                        unit,
+                    }
+                    .to_px(ctx),
+                )
+            }),
             Node::Keyword(i) => kws.get(usize::from(*i)).copied().flatten().unwrap_or(0.0),
-            Node::Sum(items) => items.iter().map(|n| n.eval(kws)).sum(),
-            Node::Product(items) => items.iter().map(|n| n.eval(kws)).product(),
-            Node::Negate(n) => -n.eval(kws),
-            Node::Invert(n) => 1.0 / n.eval(kws),
+            Node::Sum(items) => items.iter().map(|n| n.eval_in(kws, ctx)).sum(),
+            Node::Product(items) => items.iter().map(|n| n.eval_in(kws, ctx)).product(),
+            Node::Negate(n) => -n.eval_in(kws, ctx),
+            Node::Invert(n) => 1.0 / n.eval_in(kws, ctx),
             Node::Func(f, args) => {
-                let a = |i: usize| args[i].eval(kws);
+                let a = |i: usize| args[i].eval_in(kws, ctx);
                 let to_rad = |n: &Node, v: f64| {
                     if n.ty() == Some(CalcType::Angle) {
                         v.to_radians()
@@ -441,19 +480,20 @@ impl Node {
                     }
                 };
                 match f {
-                    MathFn::Min => args
-                        .iter()
-                        .map(|n| n.eval(kws))
-                        .fold(f64::INFINITY, |m, v| {
-                            if v.is_nan() || m.is_nan() {
-                                f64::NAN
-                            } else {
-                                m.min(v)
-                            }
-                        }),
+                    MathFn::Min => {
+                        args.iter()
+                            .map(|n| n.eval_in(kws, ctx))
+                            .fold(f64::INFINITY, |m, v| {
+                                if v.is_nan() || m.is_nan() {
+                                    f64::NAN
+                                } else {
+                                    m.min(v)
+                                }
+                            })
+                    }
                     MathFn::Max => {
                         args.iter()
-                            .map(|n| n.eval(kws))
+                            .map(|n| n.eval_in(kws, ctx))
                             .fold(f64::NEG_INFINITY, |m, v| {
                                 if v.is_nan() || m.is_nan() {
                                     f64::NAN
@@ -515,7 +555,11 @@ impl Node {
                     MathFn::Atan2 => a(0).atan2(a(1)).to_degrees(),
                     MathFn::Pow => a(0).powf(a(1)),
                     MathFn::Sqrt => a(0).sqrt(),
-                    MathFn::Hypot => args.iter().map(|n| n.eval(kws).powi(2)).sum::<f64>().sqrt(),
+                    MathFn::Hypot => args
+                        .iter()
+                        .map(|n| n.eval_in(kws, ctx).powi(2))
+                        .sum::<f64>()
+                        .sqrt(),
                     MathFn::Log => {
                         if args.len() > 1 {
                             a(0).ln() / a(1).ln()
@@ -534,9 +578,14 @@ impl Node {
     /// combine their numeric terms.
     pub fn simplify(self) -> Node {
         match self {
-            Node::Number(_) | Node::Percentage(_) | Node::Angle(_) | Node::Keyword(_) => self,
+            Node::Number(_)
+            | Node::Percentage(_)
+            | Node::Angle(_)
+            | Node::Keyword(_)
+            | Node::Length(..) => self,
             Node::Negate(n) => match n.simplify() {
                 Node::Number(v) => Node::Number(-v),
+                Node::Length(v, unit) => Node::Length(-v, unit),
                 Node::Percentage(v) => Node::Percentage(-v),
                 Node::Angle(v) => Node::Angle(-v),
                 Node::Negate(inner) => *inner,
@@ -611,6 +660,8 @@ impl Node {
                 if let Some(f) = factor {
                     out.push(Node::Number(f));
                 }
+                // Numeric values before the rest.
+                rest.sort_by_key(|n| n.numeric().is_none());
                 out.extend(rest);
                 if out.len() == 1 {
                     out.pop().unwrap_or(Node::Number(0.0))
@@ -662,6 +713,10 @@ impl Node {
                 s.push_str(&number(*v));
                 s.push_str("deg");
             }
+            Node::Length(v, unit) => {
+                s.push_str(&number(*v));
+                s.push_str(unit);
+            }
             Node::Keyword(i) => s.push_str(kws.get(usize::from(*i)).copied().unwrap_or("")),
             Node::Sum(items) => {
                 s.push('(');
@@ -674,6 +729,10 @@ impl Node {
                         Node::Negate(inner) => {
                             s.push_str(" - ");
                             inner.write(s, kws);
+                        }
+                        Node::Length(v, unit) if *v < 0.0 => {
+                            s.push_str(" - ");
+                            Node::Length(-v, unit.clone()).write(s, kws);
                         }
                         _ if n.numeric().is_some_and(|(v, _)| v < 0.0) => {
                             s.push_str(" - ");

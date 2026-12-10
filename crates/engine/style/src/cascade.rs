@@ -1671,6 +1671,7 @@ impl Computer<'_, '_> {
         let exact = c.resolve(&crate::color::ResolveContext {
             current,
             scheme: self.scheme,
+            lengths: self.ctx,
         });
         let rgba = exact.to_rgba();
         (rgba, (!exact.space.is_legacy()).then(|| Arc::new(exact)))

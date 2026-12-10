@@ -19,7 +19,7 @@ use rustomium_css_parser::{ComponentValue, Function, Token, parse_component_valu
 
 use crate::computed::{ColorScheme, HueInterpolation, Rgba};
 use crate::input::{Input, split_commas};
-use crate::values::angle_to_deg;
+use crate::values::{Context, angle_to_deg};
 
 use convert::{convert_missing, from_xyz, hsl_to_rgb, to_xyz};
 pub use mix::interpolate_oklab;
@@ -471,7 +471,7 @@ pub struct ColorFunction {
 
 impl ColorFunction {
     /// The colour, given the origin's (resolved) colour.
-    fn compute(&self, origin: Option<&AbsoluteColor>) -> AbsoluteColor {
+    fn compute(&self, origin: Option<&AbsoluteColor>, lengths: &Context) -> AbsoluteColor {
         if self.kind == FunctionKind::Alpha {
             let o = origin
                 .copied()
@@ -490,9 +490,9 @@ impl ColorFunction {
                 Some(ChannelValue::Keyword(_)) => kws[3],
                 Some(ChannelValue::Calc(n)) => {
                     Some(if n.ty() == Some(calc::CalcType::Percentage) {
-                        n.eval(&kws) / 100.0
+                        n.eval_in(&kws, lengths) / 100.0
                     } else {
-                        n.eval(&kws)
+                        n.eval_in(&kws, lengths)
                     })
                 }
                 Some(ChannelValue::Angle(_)) => Some(0.0),
@@ -525,7 +525,7 @@ impl ColorFunction {
                 ChannelValue::Percentage(p) => f64::from(*p) / 100.0 * scale,
                 ChannelValue::Keyword(k) => kws[usize::from(*k)]?,
                 ChannelValue::Calc(node) => {
-                    let v = node.eval(&kws);
+                    let v = node.eval_in(&kws, lengths);
                     if node.ty() == Some(calc::CalcType::Percentage) {
                         v / 100.0 * scale
                     } else {
@@ -675,7 +675,7 @@ impl ColorFunction {
             return;
         }
         // Channels with math functions as simplified, others resolved.
-        let c = self.compute(None);
+        let c = self.compute(None, &Context::default());
         if let FunctionKind::Color(s) = self.kind {
             out.push_str(s.color_fn_name());
             out.push(' ');
@@ -686,6 +686,9 @@ impl ColorFunction {
             }
             match ch {
                 ChannelValue::Calc(n) => out.push_str(&n.to_css(&kws)),
+                _ if self.kind == FunctionKind::Rgb => {
+                    out.push_str(&opt_num(c.components[i].map(|v| v * 255.0)));
+                }
                 _ => out.push_str(&opt_num(c.components[i])),
             }
         }
@@ -707,6 +710,8 @@ pub struct ResolveContext {
     pub current: AbsoluteColor,
     /// The used colour scheme (for `light-dark()` and system colours).
     pub scheme: ColorScheme,
+    /// What lengths in math functions resolve against.
+    pub lengths: Context,
 }
 
 impl SpecifiedColor {
@@ -763,7 +768,7 @@ impl SpecifiedColor {
             SpecifiedColor::Mix(m) => mix::resolve(m, cx),
             SpecifiedColor::Function(f) => {
                 let origin = f.origin.as_ref().map(|o| o.resolve(cx));
-                f.compute(origin.as_ref())
+                f.compute(origin.as_ref(), &cx.lengths)
             }
             SpecifiedColor::Contrast(c) => {
                 // WCAG 2.1 contrast against white and black.
@@ -812,6 +817,7 @@ impl SpecifiedColor {
                 .resolve(&ResolveContext {
                     current: AbsoluteColor::from_rgba(current),
                     scheme,
+                    lengths: Context::default(),
                 })
                 .to_rgba(),
         }
@@ -827,6 +833,7 @@ impl SpecifiedColor {
         let c = self.resolve(&ResolveContext {
             current: AbsoluteColor::srgb(0.0, 0.0, 0.0, 1.0),
             scheme: ColorScheme::Light,
+            lengths: Context::default(),
         });
         serialize_computed(&c)
     }
@@ -840,6 +847,7 @@ impl SpecifiedColor {
         let c = self.resolve(&ResolveContext {
             current: AbsoluteColor::srgb(0.0, 0.0, 0.0, 1.0),
             scheme: ColorScheme::Light,
+            lengths: Context::default(),
         });
         if c.space.is_legacy() {
             serialize_computed(&c.convert(ColorSpace::Srgb))
@@ -1156,7 +1164,9 @@ fn parse_channel(input: &mut Input<'_>) -> Option<Channel> {
             }
             ComponentValue::Function(f) if calc::is_math_function(&f.name) => {
                 let (node, ty) = calc::parse(f, &[])?;
-                if node.has_keywords() {
+                // (Lengths resolve at computed-value time: see
+                // `legacy_function`.)
+                if node.has_keywords() || node.has_lengths() {
                     return None;
                 }
                 let v = node.eval(&[]);
@@ -1169,11 +1179,45 @@ fn parse_channel(input: &mut Input<'_>) -> Option<Channel> {
                     calc::CalcType::Number => Channel::Number(v),
                     calc::CalcType::Percentage => Channel::Percentage(v),
                     calc::CalcType::Angle => Channel::Angle(v),
+                    calc::CalcType::Length => return None,
                 }
             }
             _ => return None,
         })
     })
+}
+
+/// A legacy (comma-separated) `rgb()`/`hsl()` whose math functions have
+/// lengths, which resolve at computed-value time.
+fn legacy_function(kind: FunctionKind, args: &[ComponentValue]) -> Option<SpecifiedColor> {
+    let parts = split_commas(args);
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let mut values = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let mut input = Input::new(part);
+        let v = parse_channel_value(&mut input, &[], i < 3 && kind.is_hue(i))?;
+        if !input.is_exhausted() || v == ChannelValue::None {
+            return None;
+        }
+        values.push(v);
+    }
+    let has_lengths = values
+        .iter()
+        .any(|v| matches!(v, ChannelValue::Calc(n) if n.has_lengths()));
+    if !has_lengths {
+        return None;
+    }
+    let alpha = (values.len() == 4).then(|| values.pop()).flatten();
+    let mut it = values.into_iter();
+    let channels = [it.next()?, it.next()?, it.next()?];
+    Some(SpecifiedColor::Function(Box::new(ColorFunction {
+        kind,
+        origin: None,
+        channels,
+        alpha,
+    })))
 }
 
 /// Parses legacy comma-separated arguments: `n` channels (+ optional alpha).
@@ -1255,7 +1299,9 @@ pub(crate) fn rgb_or_hsl(
             None => None,
         },
     };
-    Some(SpecifiedColor::Absolute(f.compute(None)))
+    Some(SpecifiedColor::Absolute(
+        f.compute(None, &Context::default()),
+    ))
 }
 
 /// Parses one channel of a colour function: `none`, a number, a
@@ -1359,7 +1405,9 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
         "rgb" | "rgba" | "hsl" | "hsla" | "hwb" => {
             let kind = FunctionKind::from_name(&name)?;
             if is_legacy && kind != FunctionKind::Hwb {
-                let mut v = parse_legacy_args(args, 3)?;
+                let Some(mut v) = parse_legacy_args(args, 3) else {
+                    return legacy_function(kind, args);
+                };
                 let alpha = (v.len() == 4).then(|| v.pop()).flatten();
                 return rgb_or_hsl(&name, true, &v, alpha);
             }
@@ -1370,7 +1418,17 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
                 channels,
                 alpha,
             };
-            Some(SpecifiedColor::Absolute(f.compute(None)))
+            let has_lengths = f
+                .channels
+                .iter()
+                .chain(&f.alpha)
+                .any(|v| matches!(v, ChannelValue::Calc(n) if n.has_lengths()));
+            if has_lengths {
+                return Some(SpecifiedColor::Function(Box::new(f)));
+            }
+            Some(SpecifiedColor::Absolute(
+                f.compute(None, &Context::default()),
+            ))
         }
         "lab" | "oklab" | "lch" | "oklch" => {
             let kind = FunctionKind::from_name(&name)?;
@@ -1495,7 +1553,7 @@ fn function_color(
     if has_calc {
         SpecifiedColor::Function(Box::new(f))
     } else {
-        SpecifiedColor::Absolute(f.compute(None))
+        SpecifiedColor::Absolute(f.compute(None, &Context::default()))
     }
 }
 

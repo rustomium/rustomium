@@ -11,6 +11,7 @@ use super::{
 };
 use crate::computed::HueInterpolation;
 use crate::input::{Input, split_commas};
+use crate::values::Context;
 
 /// Parses the arguments of `color-mix()`: an optional
 /// `in <space> [<hue-method> hue]?`, then one or more colours with
@@ -80,11 +81,11 @@ fn percentage(input: &mut Input<'_>) -> Option<MixPercentage> {
     })
 }
 
-fn percentage_value(p: &MixPercentage) -> f64 {
+fn percentage_value(p: &MixPercentage, lengths: &Context) -> f64 {
     match p {
         MixPercentage::Value(v) => f64::from(*v),
         MixPercentage::Calc(n) => {
-            let v = n.eval(&[]);
+            let v = n.eval_in(&[], lengths);
             if v.is_nan() { 0.0 } else { v.clamp(0.0, 100.0) }
         }
     }
@@ -116,7 +117,7 @@ pub(super) fn resolve(m: &ColorMix, cx: &ResolveContext) -> AbsoluteColor {
     let pcts: Vec<Option<f64>> = m
         .items
         .iter()
-        .map(|(_, p)| p.as_ref().map(percentage_value))
+        .map(|(_, p)| p.as_ref().map(|p| percentage_value(p, &cx.lengths)))
         .collect();
     let (weights, mult) = normalize(&pcts);
     let mut acc: Option<(AbsoluteColor, f64)> = None;
@@ -246,7 +247,7 @@ pub(super) fn serialize(m: &ColorMix, out: &mut String) {
         let pcts: Vec<Option<f64>> = m
             .items
             .iter()
-            .map(|(_, p)| p.as_ref().map(percentage_value))
+            .map(|(_, p)| p.as_ref().map(|p| percentage_value(p, &Context::default())))
             .collect();
         let given: f64 = pcts.iter().flatten().sum();
         let omitted = pcts.iter().filter(|p| p.is_none()).count();
