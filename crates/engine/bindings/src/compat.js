@@ -2141,6 +2141,10 @@
       if (name === 'namespace') return NAMESPACE_RULE.test(r);
       if (name === 'import') return /^@import\s*(url\(|["'])/i.test(r);
       if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
+      if (name === 'page') {
+        const b = blockStart(r);
+        return b >= 0 && pageSelector(r.slice(m[0].length, b)) !== null;
+      }
       return name !== 'property' || N.cssPropertyRule(r) !== null;
     };
     // The end of a qualified rule's prelude (its `{`), past strings,
@@ -2337,7 +2341,9 @@
     const regroup = (rule) => {
       const t = srcText(rule);
       const kids = groupLists.get(rule) || [];
-      ruleChanged(rule, `${t.slice(0, blockStart(t)).trim()} { ${kids.map(srcText).join(' ')} }`);
+      // (`@page` keeps its declarations before its margin rules.)
+      const decls = rule instanceof CSSPageRule ? rule.style.cssText : '';
+      ruleChanged(rule, `${t.slice(0, blockStart(t)).trim()} { ${[decls, ...kids.map(srcText)].filter((x) => x).join(' ')} }`);
     };
     // Whether `r` is inside a style rule (CSS Nesting).
     const inStyleRule = (r) => {
@@ -2635,19 +2641,260 @@
         return `@namespace ${prefix ? prefix + ' ' : ''}url(${serializeString(uri)});`;
       }
     }
-    // `@page <page-selector-list>?`: a name and/or page pseudo-classes.
+    // `@page <page-selector-list>?` (CSS Paged Media §3): each selector a
+    // name and/or page pseudo-classes, with no white space inside.
     const PAGE_PSEUDO = /:(first|left|right|blank)/gi;
+    const PAGE_SELECTOR = /^(?:-?[_a-zA-Z\u0080-￿][-\w\u0080-￿]*)?(?::(?:first|left|right|blank))*$/i;
+    // A page selector list, serialized (`a, b:left`), or null if invalid.
+    const pageSelector = (text) => {
+      const t = String(text).replace(/\/\*[^]*?\*\//g, ' ').trim();
+      if (t === '') return '';
+      const parts = t.split(',').map((p) => p.trim());
+      if (parts.some((p) => p === '' || !PAGE_SELECTOR.test(p))) return null;
+      return parts.map((p) => p.replace(PAGE_PSEUDO, (m) => m.toLowerCase())).join(', ');
+    };
+    // A block's contents split into declarations and at-rules (the margin
+    // rules of `@page`), comments removed from declarations.
+    const blockParts = (text) => {
+      const decls = [], rules = [];
+      let depth = 0, start = 0, q = null;
+      const n = text.length;
+      for (let i = 0; i <= n; i++) {
+        const c = text[i];
+        if (q) {
+          if (c === '\\') i++;
+          else if (c === q) q = null;
+          continue;
+        }
+        if (c === '"' || c === "'") { q = c; continue; }
+        if (c === '/' && text[i + 1] === '*') {
+          const e = text.indexOf('*/', i + 2);
+          i = e < 0 ? n - 1 : e + 1;
+          continue;
+        }
+        if (c === '(' || c === '[' || c === '{') { depth++; continue; }
+        if (c === ')' || c === ']') { depth--; continue; }
+        if (c === '}') {
+          depth--;
+          const part = text.slice(start, i + 1).replace(/^(\s|\/\*[^]*?\*\/)*/, '');
+          if (depth <= 0 && part[0] === '@') {
+            rules.push(part.trim());
+            start = i + 1;
+            depth = 0;
+          }
+          continue;
+        }
+        if (i === n || (c === ';' && depth <= 0)) {
+          const part = text.slice(start, i).replace(/\/\*[^]*?\*\//g, ' ').trim();
+          start = i + 1;
+          if (part) (part[0] === '@' ? rules : decls).push(part);
+        }
+      }
+      return { decls, rules };
+    };
+    // The page descriptors the style system has no properties for: their
+    // values serialized, or null when invalid (CSS-wide keywords are not
+    // valid for descriptors).
+    const PAGE_SIZES = new Set(['a5', 'a4', 'a3', 'b5', 'b4', 'jis-b5', 'jis-b4', 'letter', 'legal', 'ledger']);
+    const PAGE_LENGTH = /^(?:0|\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px|cm|mm|q|in|pt|pc|em|rem|ex|rex|ch|rch|cap|rcap|ic|ric|lh|rlh|vw|vh|vi|vb|vmin|vmax|svw|svh|lvw|lvh|dvw|dvh))$/i;
+    const PAGE_DESCRIPTORS = new Set(['size', 'page-orientation']);
+    const pageDescriptor = (name, value) => {
+      const v = String(value).trim();
+      if (v === '') return null;
+      const words = v.split(/\s+/);
+      const lower = words.map((w) => w.toLowerCase());
+      if (name === 'page-orientation') {
+        return words.length === 1 && /^(upright|rotate-left|rotate-right)$/.test(lower[0]) ? lower[0] : null;
+      }
+      // `size: <length [0,∞]>{1,2} | auto | [ <page-size> || [ portrait | landscape ] ]`
+      if (words.length > 2) return null;
+      if (words.length === 1 && lower[0] === 'auto') return 'auto';
+      if (words.every((w) => PAGE_LENGTH.test(w))) return words.join(' ');
+      let size = null, orient = null;
+      for (const w of lower) {
+        if (size === null && PAGE_SIZES.has(w)) size = w;
+        else if (orient === null && (w === 'portrait' || w === 'landscape')) orient = w;
+        else return null;
+      }
+      // (`portrait` is the default orientation of a named size.)
+      return [size, size !== null && orient === 'portrait' ? null : orient].filter((x) => x !== null).join(' ');
+    };
+    const IMPORTANT = /!\s*important\s*$/i;
+    // A live declaration block for a page-context rule (`@page` and its
+    // margin rules): properties through an element's declarations,
+    // `@page`'s descriptors kept here; `write` gets its new text.
+    const pageStyles = new WeakMap();
+    const pageStyleFor = (rule, decls, write, descriptors) => {
+      let p = pageStyles.get(rule);
+      if (p) return p;
+      const d = G.document.createElement('div');
+      const decl = d.style;
+      const extra = new Map();
+      const load = (list) => {
+        extra.clear();
+        const plain = [];
+        for (const t of list) {
+          const c = t.indexOf(':');
+          const name = c < 0 ? '' : t.slice(0, c).trim().toLowerCase();
+          if (descriptors && PAGE_DESCRIPTORS.has(name)) {
+            let v = t.slice(c + 1);
+            const important = IMPORTANT.test(v);
+            if (important) v = v.replace(IMPORTANT, '');
+            const value = pageDescriptor(name, v);
+            if (value !== null) {
+              extra.delete(name);
+              extra.set(name, { value, important });
+            }
+          } else {
+            plain.push(t);
+          }
+        }
+        d.setAttribute('style', plain.join('; '));
+      };
+      load(decls);
+      const text = () => {
+        const a = decl.cssText;
+        const b = [...extra].map(([k, e]) => `${k}: ${e.value}${e.important ? ' !important' : ''};`).join(' ');
+        return a && b ? `${a} ${b}` : a || b;
+      };
+      const sync = () => write(text());
+      const own = (n) => descriptors && PAGE_DESCRIPTORS.has(n);
+      const methods = {
+        getPropertyValue: (n) => {
+          n = String(n).toLowerCase();
+          return own(n) ? (extra.has(n) ? extra.get(n).value : '') : decl.getPropertyValue(n);
+        },
+        getPropertyPriority: (n) => {
+          n = String(n).toLowerCase();
+          return own(n) ? (extra.has(n) && extra.get(n).important ? 'important' : '') : decl.getPropertyPriority(n);
+        },
+        setProperty: (n, v, prio = '') => {
+          n = String(n).toLowerCase();
+          if (own(n)) {
+            if (v === null || String(v) === '') {
+              extra.delete(n);
+            } else {
+              const value = pageDescriptor(n, v);
+              if (value === null) return;
+              extra.set(n, { value, important: String(prio).toLowerCase() === 'important' });
+            }
+          } else {
+            decl.setProperty(n, v, prio);
+          }
+          sync();
+        },
+        removeProperty: (n) => {
+          n = String(n).toLowerCase();
+          let old;
+          if (own(n)) {
+            old = extra.has(n) ? extra.get(n).value : '';
+            extra.delete(n);
+          } else {
+            old = decl.removeProperty(n);
+          }
+          sync();
+          return old;
+        },
+        item: (i) => {
+          i >>>= 0;
+          return i < decl.length ? decl.item(i) : [...extra.keys()][i - decl.length] || '';
+        },
+      };
+      p = new Proxy(decl, {
+        get: (o, k) => {
+          if (k === 'cssText') return text();
+          if (k === 'length') return o.length + extra.size;
+          if (Object.prototype.hasOwnProperty.call(methods, k)) return methods[k];
+          if (isIndex(k)) return methods.item(Number(k)) || undefined;
+          const v = Reflect.get(o, k, o);
+          return typeof v === 'function' && k !== 'constructor' ? v.bind(o) : v;
+        },
+        set: (o, k, v) => {
+          if (k === 'cssText') load(blockParts(String(v)).decls);
+          else Reflect.set(o, k, v, o);
+          sync();
+          return true;
+        },
+      });
+      pageStyles.set(rule, p);
+      return p;
+    };
+    // The margin rules of `@page` (CSS Paged Media §5.2).
+    const MARGIN_RULE = /^@(top-left-corner|top-left|top-center|top-right|top-right-corner|bottom-left-corner|bottom-left|bottom-center|bottom-right|bottom-right-corner|left-top|left-middle|left-bottom|right-top|right-middle|right-bottom)\s*\{/i;
+    const pageTexts = new WeakMap();
+    // A page rule's parts: its declarations and its margin rules.
+    const pageParts = (r) => {
+      const t = srcText(r);
+      let c = pageTexts.get(r);
+      if (!c || c.t !== t) {
+        const parts = blockParts(inner(t));
+        c = { t, decls: parts.decls, rules: parts.rules.filter((x) => MARGIN_RULE.test(x)) };
+        pageTexts.set(r, c);
+      }
+      return c;
+    };
+    class CSSMarginRule extends BaseRule {
+      get type() { return 9; }
+      get name() { return MARGIN_RULE.exec(srcText(this))[1].toLowerCase(); }
+      get style() {
+        return pageStyleFor(this, blockParts(inner(srcText(this))).decls, (body) => {
+          ruleChanged(this, `@${this.name} { ${body}${body ? ' ' : ''}}`);
+        }, false);
+      }
+      set style(v) { this.style.cssText = v; }
+      get cssText() {
+        const b = this.style.cssText;
+        return `@${this.name} { ${b}${b ? ' ' : ''}}`;
+      }
+    }
     class CSSPageRule extends CSSGroupingRule {
       get type() { return 6; }
       get selectorText() {
         const t = srcText(this);
-        return t.slice(5, blockStart(t)).trim().replace(PAGE_PSEUDO, (m) => m.toLowerCase());
+        return pageSelector(t.slice(5, blockStart(t))) || '';
       }
       set selectorText(v) {
-        const sel = String(v).trim();
-        if (!/^([-a-zA-Z_][-\w]*)?(:(first|left|right|blank))*$/i.test(sel)) return;
+        const sel = pageSelector(v);
+        if (sel === null) return;
         const t = srcText(this);
-        ruleChanged(this, `@page ${sel.replace(PAGE_PSEUDO, (m) => m.toLowerCase())} ${t.slice(blockStart(t))}`);
+        ruleChanged(this, `@page ${sel}${sel ? ' ' : ''}${t.slice(blockStart(t))}`);
+      }
+      get cssRules() {
+        let l = groupLists.get(this);
+        if (!l) {
+          l = ruleList(pageParts(this).rules.map((t) => new CSSMarginRule(t)));
+          for (const r of l) ruleParents.set(r, { rule: this });
+          groupLists.set(this, l);
+        }
+        return l;
+      }
+      get style() {
+        return pageStyleFor(this, pageParts(this).decls, (body) => {
+          const t = srcText(this);
+          const kids = (groupLists.get(this) || []).map(srcText).join(' ');
+          ruleChanged(this, `${t.slice(0, blockStart(t)).trim()} { ${[body, kids].filter((x) => x).join(' ')} }`);
+        }, true);
+      }
+      set style(v) { this.style.cssText = v; }
+      // Only margin rules go inside `@page`.
+      insertRule(rule, index = 0) {
+        if (arguments.length === 0) throw new TypeError("Failed to execute 'insertRule' on 'CSSGroupingRule': 1 argument required.");
+        const l = this.cssRules;
+        index = index >>> 0;
+        if (index > l.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
+        const parts = blockParts(String(rule));
+        const text = parts.decls.length === 0 && parts.rules.length === 1 ? parts.rules[0] : '';
+        if (!MARGIN_RULE.test(text) || !text.endsWith('}')) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
+        const r = new CSSMarginRule(text);
+        ruleParents.set(r, { rule: this });
+        l.splice(index, 0, r);
+        regroup(this);
+        return index;
+      }
+      get cssText() {
+        const sel = this.selectorText;
+        const b = [this.style.cssText, ...this.cssRules.map((r) => r.cssText)].filter((x) => x).join(' ');
+        return `@page ${sel}${sel ? ' ' : ''}{ ${b}${b ? ' ' : ''}}`;
       }
     }
     class CSSImportRule extends BaseRule {
@@ -2783,11 +3030,11 @@
       ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule],
       ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap],
       ['CSSConditionRule', CSSConditionRule], ['MediaList', MediaList], ['CSSRuleList', CSSRuleList],
-      ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule]]) {
+      ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],
-      ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12],
+      ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['MARGIN_RULE', 9], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12],
       ['FONT_FEATURE_VALUES_RULE', 14]]) {
       if (!(k in BaseRule)) Object.defineProperty(BaseRule, k, { value: v, enumerable: true });
       if (!(k in BaseRule.prototype)) Object.defineProperty(BaseRule.prototype, k, { value: v, enumerable: true });
