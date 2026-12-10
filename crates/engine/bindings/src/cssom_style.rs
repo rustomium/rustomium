@@ -253,8 +253,26 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
         let value = rustomium_style::color::specified_color_value(name, &d.value)
             .or_else(|| rustomium_style::scroll_snap::specified_value(name, &d.value))
             .or_else(|| rustomium_style::font_features::specified_value(name, &d.value))
+            .or_else(|| rustomium_style::multicol::specified_value(name, &d.value))
             .unwrap_or_else(|| d.value.clone());
         return Some((value, d.important));
+    }
+    // Legacy shorthands `page-break-*`: their longhand, mapped back.
+    if let Some(lh) = rustomium_style::multicol::legacy_page_break_longhand(name) {
+        let (v, important) = get(decls, lh.name())?;
+        if rustomium_style::properties::CssWide::from_ident(v.trim()).is_some() {
+            return Some((v, important));
+        }
+        let v = rustomium_style::multicol::legacy_page_break_from(&v)?;
+        return Some((v.to_owned(), important));
+    }
+    if let Some(v) = rustomium_style::multicol::cssom_value(name, |n| {
+        decls
+            .iter()
+            .find(|d| d.name == n)
+            .map(|d| (d.value.clone(), d.important))
+    }) {
+        return Some(v);
     }
     if let Some(v) = rustomium_style::font_features::cssom_value(name, |n| {
         // (Declared ones only: no recursion.)
@@ -430,6 +448,22 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         _ => return Ok(Value::Undefined),
     };
     let mut value = js_trim(&value).to_owned();
+    let mut name = name;
+    // Legacy shorthands `page-break-*` set their longhand, under its name
+    // (they never appear in `cssText`; CSS Fragmentation 3 §3.4).
+    if let Some(lh) = rustomium_style::multicol::legacy_page_break_longhand(&name) {
+        if value.is_empty() {
+            name = lh.name().to_owned();
+        } else if rustomium_style::properties::CssWide::from_ident(&value).is_some() {
+            name = lh.name().to_owned();
+            value = value.to_ascii_lowercase();
+        } else if let Some(v) = rustomium_style::multicol::legacy_page_break_to(lh, &value) {
+            name = lh.name().to_owned();
+            value = v.to_owned();
+        } else if !value.to_ascii_lowercase().contains("var(") {
+            return Ok(Value::Undefined);
+        }
+    }
     // (`{}`-blocks are allowed in values, as in `--x: { a }` and
     // `color: {var(--x)}`, css-syntax-3: only unbalanced ones and a `;`
     // would end the declaration.)

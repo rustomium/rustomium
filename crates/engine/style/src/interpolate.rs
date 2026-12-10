@@ -555,6 +555,7 @@ pub fn is_paint_only(id: LonghandId) -> bool {
             | L::BorderLeftColor
             | L::OutlineColor
             | L::OutlineOffset
+            | L::ColumnRuleColor
             | L::BoxShadow
             | L::TextDecorationColor
             | L::Color
@@ -640,6 +641,11 @@ pub fn is_interpolable(id: LonghandId) -> bool {
             | L::OutlineWidth
             | L::OutlineOffset
             | L::OutlineColor
+            | L::ColumnCount
+            | L::ColumnWidth
+            | L::ColumnHeight
+            | L::ColumnRuleWidth
+            | L::ColumnRuleColor
             | L::Fill
             | L::FillOpacity
             | L::Stroke
@@ -695,6 +701,10 @@ fn outline_color(cv: &ComputedValues) -> Rgba {
     cv.outline.color.unwrap_or(cv.color)
 }
 
+fn column_rule_color(cv: &ComputedValues) -> Rgba {
+    cv.multicol.rule_color.unwrap_or(cv.color)
+}
+
 fn svg_paint_color(p: &SvgPaint, current: Rgba) -> Option<Rgba> {
     match p {
         SvgPaint::Color(c) => Some(*c),
@@ -726,6 +736,7 @@ pub fn values_equal(id: LonghandId, a: &ComputedValues, b: &ComputedValues) -> b
         L::TransformOrigin => a.transforms.origin == b.transforms.origin,
         L::BoxShadow => a.backgrounds.box_shadow == b.backgrounds.box_shadow,
         L::OutlineColor => outline_color(a) == outline_color(b),
+        L::ColumnRuleColor => column_rule_color(a) == column_rule_color(b),
         _ => {
             if Arc::ptr_eq(&a.backgrounds, &b.backgrounds)
                 && Arc::ptr_eq(&a.svg, &b.svg)
@@ -794,6 +805,7 @@ fn compared_directly(id: LonghandId) -> bool {
             | L::TransformOrigin
             | L::BoxShadow
             | L::OutlineColor
+            | L::ColumnRuleColor
     )
 }
 
@@ -1254,6 +1266,38 @@ fn interpolate_smooth(
         }
         L::OutlineColor => {
             out.outline.color = Some(lerp_color(outline_color(a), outline_color(b), p));
+            true
+        }
+        L::ColumnCount => match (a.multicol.count, b.multicol.count) {
+            (Some(x), Some(y)) => {
+                let v = lerp(x as f32, y as f32, p).round().max(1.0);
+                out.multicol.count = Some(v.min(u32::MAX as f32) as u32);
+                true
+            }
+            _ => false,
+        },
+        L::ColumnWidth => match (a.multicol.width, b.multicol.width) {
+            (Some(x), Some(y)) => {
+                out.multicol.width = Some(lerp(x, y, p).max(0.0));
+                true
+            }
+            _ => false,
+        },
+        L::ColumnHeight => match (a.multicol.height, b.multicol.height) {
+            (Some(x), Some(y)) => {
+                out.multicol.height = Some(lerp(x, y, p).max(0.0));
+                true
+            }
+            _ => false,
+        },
+        L::ColumnRuleWidth => {
+            out.multicol.rule_width =
+                lerp(a.multicol.rule_width, b.multicol.rule_width, p).max(0.0);
+            true
+        }
+        L::ColumnRuleColor => {
+            out.multicol.rule_color =
+                Some(lerp_color(column_rule_color(a), column_rule_color(b), p));
             true
         }
         L::AccentColor => match (a.accent_color, b.accent_color) {

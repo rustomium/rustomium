@@ -208,6 +208,19 @@ longhands! {
     AlignSelf = "align-self", inherited: false;
     RowGap = "row-gap", inherited: false;
     ColumnGap = "column-gap", inherited: false;
+    ColumnCount = "column-count", inherited: false;
+    ColumnWidth = "column-width", inherited: false;
+    ColumnHeight = "column-height", inherited: false;
+    ColumnRuleStyle = "column-rule-style", inherited: false;
+    ColumnRuleWidth = "column-rule-width", inherited: false;
+    ColumnRuleColor = "column-rule-color", inherited: false;
+    ColumnSpan = "column-span", inherited: false;
+    ColumnFill = "column-fill", inherited: false;
+    BreakBefore = "break-before", inherited: false;
+    BreakAfter = "break-after", inherited: false;
+    BreakInside = "break-inside", inherited: false;
+    Orphans = "orphans", inherited: true;
+    Widows = "widows", inherited: true;
     TableLayout = "table-layout", inherited: false;
     BorderCollapse = "border-collapse", inherited: true;
     BorderSpacing = "border-spacing", inherited: true;
@@ -722,6 +735,8 @@ pub enum SpecifiedValue {
     Animation(Box<crate::animation::AnimValue>),
     /// Outline longhands (see [`crate::outline`]).
     Outline(Box<crate::outline::OutlineValue>),
+    /// Multi-column and break longhands (see [`crate::multicol`]).
+    Multicol(Box<crate::multicol::MulticolValue>),
     /// `container-type` / `container-name` (see [`crate::container`]).
     Container(Box<crate::container::ContainerValue>),
     /// Scroll snapping, `scroll-padding`, `scroll-margin`, `scroll-behavior`
@@ -1152,6 +1167,11 @@ shorthands! {
     Animation = "animation";
     Transition = "transition";
     Outline = "outline";
+    Columns = "columns";
+    ColumnRule = "column-rule";
+    PageBreakBefore = "page-break-before";
+    PageBreakAfter = "page-break-after";
+    PageBreakInside = "page-break-inside";
     Container = "container";
     LineClamp = "line-clamp";
     WebkitLineClamp = "-webkit-line-clamp";
@@ -1293,6 +1313,11 @@ impl ShorthandId {
             S::Animation => crate::animation::ANIMATION_LONGHANDS.to_vec(),
             S::Transition => crate::animation::TRANSITION_LONGHANDS.to_vec(),
             S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
+            S::Columns => crate::multicol::COLUMNS_LONGHANDS.to_vec(),
+            S::ColumnRule => crate::multicol::COLUMN_RULE_LONGHANDS.to_vec(),
+            S::PageBreakBefore => vec![L::BreakBefore],
+            S::PageBreakAfter => vec![L::BreakAfter],
+            S::PageBreakInside => vec![L::BreakInside],
             S::Container => crate::container::CONTAINER_LONGHANDS.to_vec(),
             S::LineClamp | S::WebkitLineClamp => crate::truncation::LINE_CLAMP_LONGHANDS.to_vec(),
             S::All => LonghandId::ALL
@@ -1557,6 +1582,10 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     if crate::outline::is_outline_longhand(id) {
         return crate::outline::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Outline(Box::new(v)));
+    }
+    if crate::multicol::is_multicol_longhand(id) {
+        return crate::multicol::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Multicol(Box::new(v)));
     }
     if crate::animation::is_animation_longhand(id) {
         return crate::animation::parse_longhand(id, value)
@@ -2711,6 +2740,23 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             while input.next_raw().is_some() {}
             V::Outline(Box::new(v))
         }
+        L::ColumnCount
+        | L::ColumnWidth
+        | L::ColumnHeight
+        | L::ColumnRuleStyle
+        | L::ColumnRuleWidth
+        | L::ColumnRuleColor
+        | L::ColumnSpan
+        | L::ColumnFill
+        | L::BreakBefore
+        | L::BreakAfter
+        | L::BreakInside
+        | L::Orphans
+        | L::Widows => {
+            let v = crate::multicol::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Multicol(Box::new(v))
+        }
         L::ContainerType | L::ContainerName => {
             let v = crate::container::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
@@ -3540,6 +3586,12 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Animation => return crate::animation::parse_animation_shorthand(value),
         S::Transition => return crate::animation::parse_transition_shorthand(value),
         S::Outline => return crate::outline::parse_shorthand(value),
+        S::Columns => return crate::multicol::parse_shorthand(true, value),
+        S::ColumnRule => return crate::multicol::parse_shorthand(false, value),
+        S::PageBreakBefore | S::PageBreakAfter | S::PageBreakInside => {
+            let longhand = crate::multicol::legacy_page_break_longhand(id.name())?;
+            return crate::multicol::parse_legacy_page_break(longhand, value);
+        }
         S::FontVariant | S::FontSynthesis => {
             return crate::font_features::parse_shorthand(id.name(), value).flatten();
         }

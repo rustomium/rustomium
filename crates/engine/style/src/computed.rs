@@ -2058,6 +2058,8 @@ pub struct ComputedValues {
     pub animations: Arc<crate::animation::AnimationValues>,
     /// Outline longhands (see [`crate::outline`]).
     pub outline: crate::outline::Outline,
+    /// Multi-column and break properties (see [`crate::multicol`]).
+    pub multicol: crate::multicol::Multicol,
     /// `container-type` / `container-name` (see [`crate::container`]).
     pub container: crate::container::ContainerValues,
 }
@@ -2214,6 +2216,7 @@ impl ComputedValues {
                 color: None,
                 offset: 0.0,
             },
+            multicol: crate::multicol::Multicol::default(),
         }
     }
 
@@ -2251,6 +2254,7 @@ impl ComputedValues {
             line_break: parent.line_break,
             block_ellipsis: parent.block_ellipsis.clone(),
             pointer_events: parent.pointer_events,
+            multicol: crate::multicol::Multicol::inherit(&parent.multicol),
             svg: crate::svg::SvgValues::inherit(&parent.svg),
             cursor: parent.cursor,
             image_rendering: parent.image_rendering,

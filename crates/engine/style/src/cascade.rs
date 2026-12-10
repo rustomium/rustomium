@@ -1954,6 +1954,7 @@ impl Computer<'_, '_> {
             (_, V::Transform(t)) => crate::transform::apply(id, t, &ctx, cv),
             (_, V::Animation(a)) => crate::animation::apply(id, a, cv),
             (_, V::Outline(o)) => crate::outline::apply(id, o, &ctx, self.scheme, cv),
+            (_, V::Multicol(m)) => crate::multicol::apply(id, m, &ctx, self.scheme, cv),
             (_, V::Scroll(s)) => crate::scroll_snap::apply(id, s, &ctx, cv),
             (_, V::Compositing(c)) => crate::compositing::apply(id, c, &ctx, self.scheme, cv),
             (_, V::FontFeature(f)) => crate::font_features::apply(id, f, cv),
@@ -2130,6 +2131,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
                 || crate::transform::copy_field(id, src, dst)
                 || crate::animation::copy_field(id, src, dst)
                 || crate::outline::copy_field(id, src, dst)
+                || crate::multicol::copy_field(id, src, dst)
                 || crate::scroll_snap::copy_field(id, src, dst)
                 || crate::compositing::copy_field(id, src, dst)
                 || crate::font_features::copy_field(id, src, dst)

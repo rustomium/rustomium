@@ -68,6 +68,7 @@ mod hit;
 mod incremental;
 mod inline;
 mod intrinsic;
+mod multicol;
 mod observe;
 mod positioned;
 mod replaced;
