@@ -406,7 +406,12 @@ fn button(page: &mut Page, view: &WptView, down: bool, button: i16) {
     let init = mouse_init(page, view, common, pos, button, count, None);
     match button {
         0 => {
-            page.dispatch_input(common, "click", &init);
+            // A link is followed like the browser's renderer does (frames
+            // and same-document navigations; the runner has no top-level
+            // navigation).
+            if page.dispatch_input(common, "click", &init) {
+                let _ = page.follow_link(common, None);
+            }
             if count == 2 {
                 page.dispatch_input(common, "dblclick", &init);
             }
