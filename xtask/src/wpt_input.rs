@@ -15,7 +15,7 @@
 
 use rustomium_dom::{Dom, NodeId};
 use rustomium_forms::{Editor, Widget, owner, types, value, widget};
-use rustomium_script::{InitValue, Page, ViewHost};
+use rustomium_script::{InitValue, Page, ScrollSnap, ViewHost};
 use serde_json::Value;
 
 use crate::wpt_serve::WptView;
@@ -476,14 +476,21 @@ fn wheel(page: &mut Page, view: &WptView, x: f64, y: f64, dx: f64, dy: f64) {
                         .computed_style_property(dom, document, el, None, "overflow-x", false)
                         .is_some_and(|v| v == "auto" || v == "scroll");
                 if scroller && (can_x || can_y) && dom.parent_element(el).is_some() {
-                    view.scroll_element(dom, document, el, ox + dx, oy + dy);
+                    view.scroll_element(
+                        dom,
+                        document,
+                        el,
+                        ox + dx,
+                        oy + dy,
+                        ScrollSnap::Directional,
+                    );
                     return Some(el);
                 }
             }
             n = dom.parent_element(el);
         }
         let (sx, sy) = view.scroll_offset();
-        view.scroll_to(dom, document, sx + dx, sy + dy);
+        view.scroll_to(dom, document, sx + dx, sy + dy, ScrollSnap::Directional);
         ((sx, sy) != view.scroll_offset()).then_some(document)
     });
     match scrolled {
