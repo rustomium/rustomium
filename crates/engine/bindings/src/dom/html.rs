@@ -131,7 +131,19 @@ pub fn spec_for_node(dom: &Dom, id: NodeId) -> &'static InterfaceSpec {
 pub fn resolve_url(vm: &Vm, node: NodeId, url: &str) -> String {
     let doc = with_dom(vm, |d| d.node_document(node));
     let base = crate::dom::document::document_base_url(vm, doc);
-    match rustomium_url::Url::parse(&base).and_then(|b| b.join(url.trim())) {
+    // The query of a URL in a document with a legacy encoding is encoded
+    // with that encoding (the URL parser's encoding override).
+    let encoding = with_dom(vm, |d| rustomium_forms::submit::document_encoding(d, doc));
+    let parsed = rustomium_url::Url::parse(&base).and_then(|b| {
+        if encoding.name() == "UTF-8" {
+            b.join(url.trim())
+        } else {
+            rustomium_url::Url::parse_with_encoding(url.trim(), Some(&b), &|q| {
+                rustomium_forms::submit::encode(q, encoding)
+            })
+        }
+    });
+    match parsed {
         Ok(u) => u.href(),
         Err(_) => url.to_owned(),
     }

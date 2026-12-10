@@ -100,6 +100,7 @@ pub(crate) fn basic_parse(
     base: Option<&Url>,
     url: &mut Url,
     state_override: Option<State>,
+    encoding: Option<crate::QueryEncoder<'_>>,
 ) -> Result<(), Failure> {
     let trimmed = if state_override.is_none() {
         input.trim_matches(|c: char| c <= ' ')
@@ -598,9 +599,25 @@ pub(crate) fn basic_parse(
                     } else {
                         EncodeSet::Query
                     };
+                    // The encoding override applies to special URLs other
+                    // than ws: and wss: (and only matters for non-ASCII).
+                    let encoder = encoding.filter(|_| {
+                        url.is_special()
+                            && !matches!(url.scheme.as_str(), "ws" | "wss")
+                            && !buffer.is_ascii()
+                    });
                     let query = url.query.get_or_insert_with(String::new);
-                    for ch in buffer.chars() {
-                        percent::encode_char(query, ch, set);
+                    match encoder {
+                        Some(encode) => query.push_str(&percent::percent_encode_bytes(
+                            &encode(&buffer),
+                            set,
+                            false,
+                        )),
+                        None => {
+                            for ch in buffer.chars() {
+                                percent::encode_char(query, ch, set);
+                            }
+                        }
                     }
                     buffer.clear();
                     if c == Some('#') {

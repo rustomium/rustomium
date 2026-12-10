@@ -33,6 +33,10 @@ pub use host::Host;
 pub use origin::{OpaqueOrigin, Origin};
 pub use psl::Site;
 
+/// Encodes a URL query with a document's character encoding (see
+/// [`Url::parse_with_encoding`]).
+pub type QueryEncoder<'a> = &'a dyn Fn(&str) -> Vec<u8>;
+
 use parser::{Failure, State};
 use percent::EncodeSet;
 
@@ -127,7 +131,24 @@ impl Url {
     /// <https://url.spec.whatwg.org/#api-url-parser>
     pub fn parse_with_base(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
         let mut url = Url::empty();
-        parser::basic_parse(input, base, &mut url, None)?;
+        parser::basic_parse(input, base, &mut url, None, None)?;
+        Ok(url)
+    }
+
+    /// Parses `input` relative to `base` with an encoding override: the
+    /// query of a special URL is encoded with `encode` (which turns
+    /// characters the encoding cannot represent into `&#NNNN;` references)
+    /// before percent-encoding, as for URLs in documents with a legacy
+    /// character encoding.
+    ///
+    /// <https://url.spec.whatwg.org/#concept-basic-url-parser> (encoding)
+    pub fn parse_with_encoding(
+        input: &str,
+        base: Option<&Url>,
+        encode: QueryEncoder<'_>,
+    ) -> Result<Url, ParseError> {
+        let mut url = Url::empty();
+        parser::basic_parse(input, base, &mut url, None, Some(encode))?;
         Ok(url)
     }
 
@@ -348,7 +369,7 @@ impl Url {
     /// URL is modified in place: changes made before a failure are kept
     /// (e.g. setting `host` to `example.com:65536` changes the host only).
     fn parse_override(&mut self, input: &str, state: State) {
-        let _ = parser::basic_parse(input, None, self, Some(state));
+        let _ = parser::basic_parse(input, None, self, Some(state), None);
     }
 
     /// <https://url.spec.whatwg.org/#dom-url-href> (setter). On error the URL is unchanged.
@@ -467,6 +488,28 @@ mod tests {
         Url::parse_with_base(input, base.as_ref())
             .ok()
             .map(|u| u.href())
+    }
+
+    #[test]
+    fn query_encoding_override() {
+        // A Latin-1 encoder: other characters become numeric references.
+        let latin1 = |s: &str| -> Vec<u8> {
+            s.chars()
+                .flat_map(|c| match u8::try_from(u32::from(c)) {
+                    Ok(b) => vec![b],
+                    Err(_) => format!("&#{};", u32::from(c)).into_bytes(),
+                })
+                .collect()
+        };
+        let base = Url::parse("http://example.com/a").unwrap();
+        let u =
+            Url::parse_with_encoding("?end=\u{DF}\u{20AC}#\u{DF}", Some(&base), &latin1).unwrap();
+        assert_eq!(u.href(), "http://example.com/a?end=%DF&%238364;#%C3%9F");
+        // Not for non-special URLs, nor for ASCII.
+        let u = Url::parse_with_encoding("foo:x?\u{DF}", None, &latin1).unwrap();
+        assert_eq!(u.href(), "foo:x?%C3%9F");
+        let u = Url::parse_with_encoding("?a b", Some(&base), &latin1).unwrap();
+        assert_eq!(u.href(), "http://example.com/a?a%20b");
     }
 
     #[test]

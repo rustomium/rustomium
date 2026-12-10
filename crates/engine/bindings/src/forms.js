@@ -218,21 +218,57 @@
     if (argc >= 3) throw new TypeError("Failed to execute 'append' on 'FormData': parameter 2 is not of type 'Blob'.");
     return str(value);
   };
+  // Forms whose entry list is being constructed (the "constructing entry
+  // list" flag): `new FormData(form)` from a `formdata` listener throws and
+  // a submission from one does nothing.
+  const constructing = new WeakSet();
+  // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set
+  // (with the `formdata` event); `null` when the flag is already set.
+  const constructEntryList = (form, submitter, charset) => {
+    if (constructing.has(form)) return null;
+    constructing.add(form);
+    try {
+      const flat = N.formEntries(form, submitter, charset);
+      // File entries are the selected File objects of the form's file
+      // inputs, in tree order (an input without files gives one empty File).
+      const files = [];
+      for (const el of form.elements) {
+        if (el.localName === 'input' && el.type === 'file' && el.files) files.push(...el.files);
+      }
+      const list = [];
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        let v = flat[i + 1];
+        if (Array.isArray(v)) {
+          const j = files.findIndex((f) => f.name === v[0] && f.size === v[2].byteLength);
+          v = j >= 0 ? files.splice(j, 1)[0] : new G.File([v[2]], v[0], { type: v[1] });
+        }
+        list.push([flat[i], v]);
+      }
+      const fd = new FormData();
+      data.set(fd, list);
+      const e = new FormDataEvent('formdata', { bubbles: true, formData: fd });
+      N.trusted(e);
+      N.dispatch(form, e);
+      return data.get(fd).slice();
+    } finally {
+      constructing.delete(form);
+    }
+  };
   class FormData {
     constructor(form, submitter) {
-      const list = [];
+      let list = [];
       if (form !== undefined) {
         if (!N.isForm(form)) throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
         if (submitter !== undefined && submitter !== null) {
+          if (!N.isSubmitButton(submitter)) {
+            throw new TypeError("Failed to construct 'FormData': The specified element is not a submit button.");
+          }
           if (submitter.form !== form) {
             throw new DOMException('The specified element is not owned by this form element', 'NotFoundError');
           }
         }
-        const flat = N.formEntries(form, submitter == null ? null : submitter);
-        for (let i = 0; i + 1 < flat.length; i += 2) {
-          const v = flat[i + 1];
-          list.push([flat[i], Array.isArray(v) ? new G.File([v[2]], v[0], { type: v[1] }) : v]);
-        }
+        list = constructEntryList(form, submitter == null ? null : submitter, 'UTF-8');
+        if (list === null) throw new DOMException('The form is already constructing its entry list', 'InvalidStateError');
       }
       data.set(this, list);
     }
@@ -281,6 +317,73 @@
   }
   def(FormData.prototype, Symbol.toStringTag, { value: 'FormData', enumerable: false });
   global('FormData', FormData);
+
+  // ------------------------------------------------------------ SubmitEvent, FormDataEvent
+
+  const eventInit = new WeakMap();
+  class SubmitEvent extends Event {
+    constructor(type, init) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'SubmitEvent': 1 argument required, but only 0 present.");
+      super(type, init);
+      let submitter = init == null ? null : init.submitter;
+      if (submitter === undefined) submitter = null;
+      if (submitter !== null && !(submitter instanceof G.HTMLElement)) {
+        throw new TypeError("Failed to construct 'SubmitEvent': member submitter is not of type 'HTMLElement'.");
+      }
+      eventInit.set(this, submitter);
+    }
+    get submitter() {
+      if (!eventInit.has(this)) throw new TypeError('Illegal invocation');
+      return eventInit.get(this);
+    }
+  }
+  def(SubmitEvent.prototype, Symbol.toStringTag, { value: 'SubmitEvent', enumerable: false });
+  global('SubmitEvent', SubmitEvent);
+  class FormDataEvent extends Event {
+    constructor(type, init) {
+      if (arguments.length < 2) throw new TypeError(`Failed to construct 'FormDataEvent': 2 arguments required, but only ${arguments.length} present.`);
+      if (init === null || (typeof init !== 'object' && typeof init !== 'function')) {
+        throw new TypeError("Failed to construct 'FormDataEvent': parameter 2 is not of type 'FormDataEventInit'.");
+      }
+      const formData = init.formData;
+      if (!(formData instanceof FormData)) {
+        throw new TypeError("Failed to construct 'FormDataEvent': member formData is not of type 'FormData'.");
+      }
+      super(type, init);
+      eventInit.set(this, formData);
+    }
+    get formData() {
+      if (!eventInit.has(this)) throw new TypeError('Illegal invocation');
+      return eventInit.get(this);
+    }
+  }
+  def(FormDataEvent.prototype, Symbol.toStringTag, { value: 'FormDataEvent', enumerable: false });
+  global('FormDataEvent', FormDataEvent);
+
+  // The form submission algorithm's `submit` event: `true` unless canceled.
+  N.setHook('fireSubmit', function (form, submitter) {
+    // Composed, as in browsers (SubmitEvent.window.js).
+    const e = new SubmitEvent('submit', { bubbles: true, cancelable: true, composed: true, submitter: submitter || null });
+    N.trusted(e);
+    return N.dispatch(form, e);
+  });
+  // The entry list of a submission in `charset` (after the `formdata`
+  // event), flat as N.formEntries returns it (files as `[filename, type,
+  // ArrayBuffer]`); `null` when the form is constructing its entry list.
+  N.setHook('submissionEntries', function (form, submitter, charset) {
+    const list = constructEntryList(form, submitter || null, charset);
+    if (list === null) return null;
+    const flat = [];
+    for (const [k, v] of list) {
+      if (typeof v === 'string') {
+        flat.push(k, v);
+      } else {
+        const r = G.__rustomiumFormDataBody(v);
+        flat.push(k, [v.name, v.type, r ? r[1] : new ArrayBuffer(0)]);
+      }
+    }
+    return flat;
+  });
 
   // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart-form-data
   // with File values (their bytes come from the Blob store).

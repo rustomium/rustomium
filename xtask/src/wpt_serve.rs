@@ -182,20 +182,9 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
     let body = if path.ends_with(".any.worker.js") {
         crate::wpt::any_worker_script(root, path)?.into_bytes()
     } else if path == "/resources/testdriver-vendor.js" {
-        // This runner automates no user input: `test_driver.click()` and
-        // `send_keys()` fail at once instead of waiting for a person
-        // (wptrunner's vendor files set the flag for what they automate).
-        // Computed roles and names come from the engine's accessibility
-        // code (`__rustomium_ax`, installed by the runner).
-        b"window.test_driver_internal.in_automation = true;
-if (window.__rustomium_ax) {
-  const ax = window.__rustomium_ax;
-  window.test_driver_internal.get_computed_role = async (el) => ax.role(el);
-  window.test_driver_internal.get_computed_label = async (el) => ax.label(el);
-  window.test_driver_internal.get_computed_name = async (el) => ax.label(el);
-}
-"
-        .to_vec()
+        // Computed roles and names, and user input performed by the runner
+        // through the engine's input path (see `crate::wpt_input`).
+        include_bytes!("testdriver-vendor.js").to_vec()
     } else {
         let host = crate::wpt::WptHost {
             root: root.to_path_buf(),
@@ -469,6 +458,8 @@ pub(crate) struct WptView {
     /// process here): source → capture session.
     media: rustomium_media::capture::InProcessMedia,
     sessions: RefCell<Vec<(u64, u64)>>,
+    /// `test_driver` input devices (see `crate::wpt_input`).
+    pub(crate) input: RefCell<crate::wpt_input::InputState>,
 }
 
 impl Drop for WptView {
@@ -533,6 +524,7 @@ impl WptView {
             capture: RefCell::default(),
             media: rustomium_media::capture::InProcessMedia::default(),
             sessions: RefCell::default(),
+            input: RefCell::default(),
         }
     }
 
@@ -755,6 +747,11 @@ impl WptView {
         }
     }
 
+    /// The style and layout of the page (input state for `:hover`).
+    pub(crate) fn layout_host(&self) -> &rustomium_renderer::LayoutHost {
+        &self.layout
+    }
+
     /// When the document's animations need their next frame (page clock).
     pub(crate) fn animation_deadline(&self) -> Option<f64> {
         self.layout.animation_deadline()
@@ -847,6 +844,21 @@ impl WptView {
     /// changed since the last query (as the renderer's loader would have
     /// by the time a script runs: the checkout answers at once).
     fn sync(&self, dom: &Dom, document: NodeId) {
+        // `:focus` and `:focus-visible` follow the page's focus (as the
+        // renderer's `forms_sync_focus`).
+        if let Some(env) = self.env.borrow().upgrade()
+            && let Ok(state) = env.state.try_borrow()
+        {
+            let focused = state
+                .focused
+                .filter(|&f| dom.contains(f) && dom.is_connected(f));
+            let visible = focused.is_some_and(|f| {
+                self.input.borrow().focus_visible()
+                    || rustomium_forms::types::is_text_control(dom, f)
+                    || rustomium_forms::types::is_html(dom, f, "select")
+            });
+            self.layout.set_focus(focused, visible);
+        }
         // Frame documents get engines of their own (as the renderer's
         // `Document::sync_frames`).
         if let Some(env) = self.env.borrow().upgrade()

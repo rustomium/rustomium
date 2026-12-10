@@ -5090,6 +5090,7 @@ dependencies = [
 name = "rustomium-forms"
 version = "0.0.0"
 dependencies = [
+ "encoding_rs",
  "oxide-js-regexp",
  "rustomium-dom",
  "rustomium-gfx",

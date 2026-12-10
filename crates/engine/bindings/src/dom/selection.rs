@@ -675,6 +675,21 @@ impl SelectionMethods for Imp {
         let Some(b) = bounds(vm, doc) else {
             return Ok(String::new());
         };
+        // Inert text is not selectable: it is left out.
+        let inert = with_dom(vm, |d| {
+            let root = d.root(b.start.node);
+            d.contains(root)
+                && d.descendants(root).any(|n| {
+                    d.character_data(n).is_some()
+                        && (n == b.start.node || n == b.end.node || ranges::contains_node(d, &b, n))
+                        && d.is_inert(n)
+                })
+        });
+        if inert {
+            return Ok(with_dom(vm, |d| {
+                ranges::range_text_where(d, &b, |n| !d.is_inert(n))
+            }));
+        }
         // The rendered text when laid out (line breaks between blocks), as
         // browsers do; the range's text otherwise.
         if let Some(h) = crate::view::host_of(vm) {

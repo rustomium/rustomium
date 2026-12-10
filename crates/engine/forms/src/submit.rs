@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use encoding_rs::{Encoding, UTF_8};
 use rustomium_dom::{Dom, NodeId};
 use rustomium_url::Url;
 
@@ -37,7 +38,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn new(name: &str, value: impl Into<String>) -> Entry {
+    /// A string entry.
+    pub fn new(name: &str, value: impl Into<String>) -> Entry {
         Entry {
             name: name.to_owned(),
             value: value.into(),
@@ -63,10 +65,22 @@ impl Entry {
     }
 }
 
-/// Constructs the entry list of `form` with an optional `submitter`.
+/// Constructs the entry list of `form` with an optional `submitter`
+/// (UTF-8: the `_charset_` control's value, as for `new FormData(form)`).
 ///
 /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set>
 pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<Entry> {
+    entry_list_with_charset(dom, form, submitter, "UTF-8")
+}
+
+/// [`entry_list`] for a submission in the encoding named `charset` (the
+/// value of a hidden `_charset_` control).
+pub fn entry_list_with_charset(
+    dom: &Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    charset: &str,
+) -> Vec<Entry> {
     let mut out = Vec::new();
     for el in owner::listed_elements(dom, form) {
         if !crate::types::is_submittable(dom, el)
@@ -142,7 +156,7 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<Ent
             Some(ControlKind::Input(InputType::Hidden))
                 if name.eq_ignore_ascii_case("_charset_") =>
             {
-                out.push(Entry::new(name, "UTF-8"));
+                out.push(Entry::new(name, charset));
             }
             _ => out.push(Entry::new(name, value::value(dom, el))),
         }
@@ -177,14 +191,71 @@ fn crlf(s: &str) -> String {
         .replace('\n', "\r\n")
 }
 
+/// The encoding of a form submission ("picking an encoding for the form"):
+/// the first label of `accept-charset` that names an encoding (UTF-8 when
+/// none does), else the document's encoding; UTF-16 and `replacement`
+/// submit as UTF-8 (their output encoding).
+///
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#picking-an-encoding-for-the-form>
+pub fn form_encoding(dom: &Dom, form: NodeId) -> &'static Encoding {
+    let encoding = match dom.get_attribute(form, "accept-charset") {
+        Some(labels) => labels
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|l| !l.is_empty())
+            .find_map(|l| Encoding::for_label(l.as_bytes()))
+            .unwrap_or(UTF_8),
+        None => document_encoding(dom, dom.node_document(form)),
+    };
+    encoding.output_encoding()
+}
+
+/// The character encoding of `doc` (UTF-8 when unknown).
+pub fn document_encoding(dom: &Dom, doc: NodeId) -> &'static Encoding {
+    dom.document_data(doc)
+        .and_then(|d| d.encoding)
+        .and_then(|name| Encoding::for_label(name.as_bytes()))
+        .unwrap_or(UTF_8)
+}
+
+/// `s` in `encoding`; characters it cannot represent become `&#NNNN;`
+/// references (the HTML form submission convention).
+pub fn encode(s: &str, encoding: &'static Encoding) -> Vec<u8> {
+    if encoding == UTF_8 {
+        return s.as_bytes().to_vec();
+    }
+    let (bytes, _, _) = encoding.encode(s);
+    bytes.into_owned()
+}
+
 /// `application/x-www-form-urlencoded` serialization (line breaks
 /// normalized to CRLF first).
 pub fn urlencode(entries: &[Entry]) -> String {
-    let pairs: Vec<(String, String)> = entries
-        .iter()
-        .map(|e| (crlf(&e.name), crlf(&e.value)))
-        .collect();
-    rustomium_url::form_urlencoded::serialize(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())))
+    urlencode_in(entries, UTF_8)
+}
+
+/// [`urlencode`] in `encoding`.
+pub fn urlencode_in(entries: &[Entry], encoding: &'static Encoding) -> String {
+    use rustomium_url::percent::{EncodeSet, percent_encode_bytes};
+    let mut out = String::new();
+    for e in entries {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        let name = encode(&crlf(&e.name), encoding);
+        let value = encode(&crlf(&e.value), encoding);
+        out.push_str(&percent_encode_bytes(
+            &name,
+            EncodeSet::FormUrlencoded,
+            true,
+        ));
+        out.push('=');
+        out.push_str(&percent_encode_bytes(
+            &value,
+            EncodeSet::FormUrlencoded,
+            true,
+        ));
+    }
+    out
 }
 
 /// `text/plain` encoding.
@@ -208,12 +279,17 @@ fn escape_multipart_name(s: &str) -> String {
 
 /// `multipart/form-data` encoding with `boundary`.
 pub fn multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
+    multipart_in(entries, boundary, UTF_8)
+}
+
+/// [`multipart`] with names, values and file names in `encoding`.
+pub fn multipart_in(entries: &[Entry], boundary: &str, encoding: &'static Encoding) -> Vec<u8> {
     let mut out = Vec::new();
     for e in entries {
         out.extend_from_slice(b"--");
         out.extend_from_slice(boundary.as_bytes());
         out.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
-        out.extend_from_slice(escape_multipart_name(&e.name).as_bytes());
+        out.extend_from_slice(&encode(&escape_multipart_name(&e.name), encoding));
         out.push(b'"');
         match &e.file {
             Some(f) => {
@@ -225,7 +301,7 @@ pub fn multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
                     .replace('\r', "%0D")
                     .replace('"', "%22");
                 out.extend_from_slice(b"; filename=\"");
-                out.extend_from_slice(filename.as_bytes());
+                out.extend_from_slice(&encode(&filename, encoding));
                 out.extend_from_slice(b"\"\r\nContent-Type: ");
                 out.extend_from_slice(f.mime.as_bytes());
                 out.extend_from_slice(b"\r\n\r\n");
@@ -233,7 +309,7 @@ pub fn multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
             }
             None => {
                 out.extend_from_slice(b"\r\n\r\n");
-                out.extend_from_slice(crlf(&e.value).as_bytes());
+                out.extend_from_slice(&encode(&crlf(&e.value), encoding));
             }
         }
         out.extend_from_slice(b"\r\n");
@@ -347,7 +423,16 @@ pub fn action_url(
     document_url: &Url,
 ) -> Option<Url> {
     match overridden(dom, form, submitter, "formaction", "action") {
-        Some(a) if !a.trim().is_empty() => base.join(a.trim()).ok(),
+        // Parsed with the document's encoding (the query of a legacy
+        // encoded document's action is in that encoding).
+        Some(a) if !a.trim().is_empty() => {
+            let encoding = document_encoding(dom, dom.node_document(form));
+            if encoding == UTF_8 {
+                base.join(a.trim()).ok()
+            } else {
+                Url::parse_with_encoding(a.trim(), Some(base), &|q| encode(q, encoding)).ok()
+            }
+        }
         _ => Some(document_url.clone()),
     }
 }
@@ -378,6 +463,21 @@ pub fn plan(
     base: &Url,
     document_url: &Url,
 ) -> Option<Submission> {
+    let charset = form_encoding(dom, form).name();
+    let entries = entry_list_with_charset(dom, form, submitter, charset);
+    plan_with(dom, form, submitter, base, document_url, &entries)
+}
+
+/// [`plan`] with the entry list already constructed (scripts saw it in
+/// the `formdata` event and may have changed it).
+pub fn plan_with(
+    dom: &Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    base: &Url,
+    document_url: &Url,
+    entries: &[Entry],
+) -> Option<Submission> {
     let mut url = action_url(dom, form, submitter, base, document_url)?;
     let method = form_method(dom, form, submitter);
     if method == Method::Dialog {
@@ -387,7 +487,7 @@ pub fn plan(
     let target = overridden(dom, form, submitter, "formtarget", "target")
         .unwrap_or("")
         .to_owned();
-    let entries = entry_list(dom, form, submitter);
+    let encoding = form_encoding(dom, form);
     let scheme = url.scheme().to_ascii_lowercase();
     // Schemes the table in the spec does not list behave "in a manner
     // analogous" to similar ones: GET mutates the action URL as for http
@@ -397,7 +497,7 @@ pub fn plan(
         && !matches!(scheme.as_str(), "http" | "https" | "javascript" | "mailto");
     match (scheme.as_str(), method) {
         _ if other_get => {
-            url.set_search(&urlencode(&entries));
+            url.set_search(&urlencode_in(entries, encoding));
             Some(Submission {
                 url: url.href(),
                 method: Method::Get,
@@ -409,7 +509,7 @@ pub fn plan(
         ("http" | "https", Method::Get) | ("data" | "file", Method::Post) => {
             // "Mutate action URL" (POST to file:/data: just gets the action).
             if method == Method::Get {
-                let q = urlencode(&entries);
+                let q = urlencode_in(entries, encoding);
                 url.set_search(&q);
             }
             Some(Submission {
@@ -423,17 +523,17 @@ pub fn plan(
         ("http" | "https", Method::Post) => {
             let (body, ct) = match enctype {
                 Enctype::UrlEncoded => (
-                    urlencode(&entries).into_bytes(),
+                    urlencode_in(entries, encoding).into_bytes(),
                     Enctype::UrlEncoded.as_str().to_owned(),
                 ),
                 Enctype::TextPlain => (
-                    text_plain(&entries).into_bytes(),
-                    "text/plain;charset=UTF-8".to_owned(),
+                    encode(&text_plain(entries), encoding),
+                    format!("text/plain;charset={}", encoding.name()),
                 ),
                 Enctype::Multipart => {
                     let b = new_boundary();
                     (
-                        multipart(&entries, &b),
+                        multipart_in(entries, &b, encoding),
                         format!("multipart/form-data; boundary={b}"),
                     )
                 }
@@ -448,11 +548,11 @@ pub fn plan(
         }
         ("mailto", _) => {
             let body = match enctype {
-                Enctype::TextPlain => text_plain(&entries),
-                _ => urlencode(&entries),
+                Enctype::TextPlain => text_plain(entries),
+                _ => urlencode_in(entries, encoding),
             };
             if method == Method::Get {
-                url.set_search(&urlencode(&entries));
+                url.set_search(&urlencode_in(entries, encoding));
             } else {
                 url.set_search(&urlencode(&[Entry::new("body", body)]));
             }
