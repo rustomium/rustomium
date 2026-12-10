@@ -5,6 +5,29 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- **Line breaking:** `word-break` (`break-all`, `keep-all`, `break-word`),
+  `line-break` (`loose`, `normal`, `strict`, `anywhere`) and
+  `overflow-wrap: anywhere`, so long URLs, hashes and e-mail addresses
+  break instead of overflowing their boxes. Soft hyphens (`&shy;`) show a
+  hyphen when a line breaks there (none with `hyphens: none`), and `<wbr>`
+  is a break opportunity.
+- **CSS counters:** `counter-reset`, `counter-increment`, `counter-set` and
+  `counter()`/`counters()` in `content`, with the scoping rules of CSS
+  Lists 3 and the `list-item` counter (numbered headings, step indicators
+  and custom list numbers used to render nothing). `<ol start reversed>`
+  and `<li value>` follow the specification, `::marker { content: none }`
+  removes the marker, and size containers keep counter changes inside.
+- **CSSOM:** `insertRule()` and style sheets reject rules whose selector
+  is invalid (CSS-in-JS libraries rely on this for prefixed selectors),
+  `cssText` and `selectorText` are serialized as in other browsers
+  (`b { color: green; }`), and `media` is a real `MediaList`
+  (`mediaText`, `appendMedium()`, `deleteMedium()`). Rules in constructed
+  style sheets report their real type, and grouping rules have
+  `insertRule()`/`deleteRule()`. `::-webkit-` pseudo-elements no longer
+  invalidate a selector list, as in Chrome.
+
 ### Fixed
 
 - `getComputedStyle()` returns the used values of `top`, `right`, `bottom`
