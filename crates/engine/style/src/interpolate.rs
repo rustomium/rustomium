@@ -649,6 +649,7 @@ pub fn is_interpolable(id: LonghandId) -> bool {
             | L::AccentColor
             | L::CaretColor
             | L::Filter
+            | L::BackdropFilter
             | L::FloodColor
             | L::FloodOpacity
             | L::LightingColor
@@ -1345,6 +1346,18 @@ fn interpolate_smooth(
         ) {
             Some(v) => {
                 Arc::make_mut(&mut out.svg).filter = v;
+                true
+            }
+            None => false,
+        },
+        L::BackdropFilter => match lerp_filters(
+            a.compositing.backdrop_filter.as_deref(),
+            b.compositing.backdrop_filter.as_deref(),
+            (a.color, b.color),
+            p,
+        ) {
+            Some(v) => {
+                Arc::make_mut(&mut out.compositing).backdrop_filter = v;
                 true
             }
             None => false,

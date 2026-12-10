@@ -801,7 +801,7 @@ fn parse_d(input: &mut Input<'_>) -> Option<Option<Arc<str>>> {
 }
 
 /// `none | [ <url> | <filter-function> ]+` (Filter Effects 1 §5).
-fn parse_filter_list(input: &mut Input<'_>) -> Option<Option<Vec<SpecifiedFilter>>> {
+pub(crate) fn parse_filter_list(input: &mut Input<'_>) -> Option<Option<Vec<SpecifiedFilter>>> {
     if input.expect_ident("none") {
         return Some(None);
     }
@@ -1059,7 +1059,7 @@ fn paint_value(p: &SpecifiedPaint, current: Rgba, scheme: ColorScheme) -> SvgPai
     }
 }
 
-fn filter_value(
+pub(crate) fn filter_value(
     f: &SpecifiedFilter,
     ctx: &Context,
     current: Rgba,

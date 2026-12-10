@@ -299,6 +299,11 @@ longhands! {
     X = "x", inherited: false;
     Y = "y", inherited: false;
     D = "d", inherited: false;
+    MixBlendMode = "mix-blend-mode", inherited: false;
+    Isolation = "isolation", inherited: false;
+    BackgroundBlendMode = "background-blend-mode", inherited: false;
+    BackdropFilter = "backdrop-filter", inherited: false;
+    WillChange = "will-change", inherited: false;
     AnimationName = "animation-name", inherited: false;
     AnimationDuration = "animation-duration", inherited: false;
     AnimationTimingFunction = "animation-timing-function", inherited: false;
@@ -691,6 +696,9 @@ pub enum SpecifiedValue {
     Transform(Box<crate::transform::TransformValue>),
     /// SVG painting, markers, stops and geometry (see [`crate::svg`]).
     Svg(Box<crate::svg::SvgValue>),
+    /// Blend modes, `isolation`, `backdrop-filter` (see
+    /// [`crate::compositing`]).
+    Compositing(Box<crate::compositing::CompositingValue>),
     /// Animation and transition longhands (see [`crate::animation`]).
     Animation(Box<crate::animation::AnimValue>),
     /// Outline longhands (see [`crate::outline`]).
@@ -1292,6 +1300,7 @@ aliases! {
     "-webkit-text-decoration-style" => "text-decoration-style",
     "-webkit-border-radius" => "border-radius",
     "-webkit-opacity" => "opacity",
+    "-webkit-backdrop-filter" => "backdrop-filter",
     "-webkit-hyphens" | "-ms-hyphens" => "hyphens",
     "grid-gap" => "gap",
     "grid-row-gap" => "row-gap",
@@ -1457,6 +1466,9 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     if crate::scroll_snap::is_scroll_longhand(id) {
         return crate::scroll_snap::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Scroll(Box::new(v)));
+    }
+    if crate::compositing::is_compositing_longhand(id) {
+        return crate::compositing::parse_longhand(id, value).map(crate::compositing::value);
     }
     if crate::outline::is_outline_longhand(id) {
         return crate::outline::parse_longhand(id, value)
@@ -2498,6 +2510,15 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::X
         | L::Y
         | L::D => crate::svg::value(crate::svg::parse_longhand(id, input)?),
+        L::MixBlendMode
+        | L::Isolation
+        | L::BackgroundBlendMode
+        | L::BackdropFilter
+        | L::WillChange => {
+            let v = crate::compositing::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            crate::compositing::value(v)
+        }
         L::AnimationName
         | L::AnimationDuration
         | L::AnimationTimingFunction
