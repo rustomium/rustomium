@@ -2563,7 +2563,13 @@ impl Engine {
         let layout = layout
             || (pseudo_slot == 0
                 && matches!(name, "top" | "right" | "bottom" | "left")
-                && self.is_positioned(dom, document, node));
+                && self.is_positioned(dom, document, node))
+            // So do margins that layout resolves.
+            || (pseudo_slot == 0
+                && name
+                    .strip_prefix("margin-")
+                    .filter(|side| matches!(*side, "top" | "right" | "bottom" | "left"))
+                    .is_some_and(|side| self.margin_needs_layout(dom, document, node, side)));
         let key = self.key(dom, document);
         // Without `layout`, a current layout still gives used sizes.
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
@@ -2685,7 +2691,18 @@ impl Engine {
         } else {
             None
         };
-        let mut out = serialize_computed(&cv, used, insets);
+        // Used margins of a rendered element (CSSOM §9).
+        let margins = if pseudo.is_none() && laid_out && rendered {
+            self.with_fragments(dom, document, node, |engine, entry| {
+                let (path, _) = entry.first.as_ref()?;
+                let b = MetricsIndex::box_at(engine.layout.as_ref()?, path)?;
+                used_margins(b, &cv)
+            })
+            .flatten()
+        } else {
+            None
+        };
+        let mut out = serialize_computed(&cv, used, insets, margins);
         out.extend(custom);
         out
     }
@@ -2693,6 +2710,41 @@ impl Engine {
     /// Whether `node` (of `document` or one of its frame documents) is
     /// positioned: its resolved insets depend on the layout.
     fn is_positioned(&mut self, dom: &Dom, document: NodeId, node: NodeId) -> bool {
+        self.primary_style_matches(dom, document, node, &|cv| cv.position != Position::Static)
+    }
+
+    /// Whether the used value of `margin-<side>` of `node` may differ from
+    /// its computed value (`auto` or a percentage; see [`used_margins`]).
+    fn margin_needs_layout(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        side: &str,
+    ) -> bool {
+        self.primary_style_matches(dom, document, node, &|cv| {
+            let m = match side {
+                "top" => cv.margin.top,
+                "right" => cv.margin.right,
+                "bottom" => cv.margin.bottom,
+                _ => cv.margin.left,
+            };
+            match m {
+                LengthPercentageAuto::Auto => true,
+                LengthPercentageAuto::LengthPercentage(l) => l.has_percentage(),
+            }
+        })
+    }
+
+    /// Whether `node` (of `document` or one of its frame documents) is
+    /// rendered with computed values for which `test` holds.
+    fn primary_style_matches(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        test: &dyn Fn(&ComputedValues) -> bool,
+    ) -> bool {
         if !dom.contains(node) {
             return false;
         }
@@ -2700,11 +2752,11 @@ impl Engine {
         if doc != document {
             return self
                 .frame_engine(dom, document, doc)
-                .is_some_and(|(engine, _)| engine.is_positioned(dom, doc, node));
+                .is_some_and(|(engine, _)| engine.primary_style_matches(dom, doc, node, test));
         }
         self.ensure_styles(dom, document)
             .and_then(|s| s.element_styles(node))
-            .is_some_and(|s| s.primary.position != Position::Static)
+            .is_some_and(|s| test(&s.primary))
     }
 }
 
@@ -3443,10 +3495,47 @@ fn serialize_scroll(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
     }
 }
 
+/// The resolved values of `margin-top`, `-right`, `-bottom` and `-left`
+/// (CSSOM §9: the used values) of an element with computed values `cv`
+/// whose first box fragment is `b`, in pixels; `None` for a side whose
+/// computed value is kept.
+///
+/// `auto` and percentage sides are the margins layout used (CSS 2 §10.3,
+/// §10.6, auto margins of flex and grid items, abspos boxes). A length
+/// keeps its computed value, so the margin that absorbs an over-constrained
+/// block's free space (CSS 2 §10.3.3) reads as specified, as in other
+/// engines. Inline boxes (whose fragments drop the margins of edges they
+/// do not hold), table-internal boxes (margins do not apply) and tables
+/// (whose element box sits in an anonymous wrapper holding the margins
+/// when there are captions) keep their computed values.
+fn used_margins(b: &BoxFragment, cv: &ComputedValues) -> Option<[Option<f32>; 4]> {
+    use rustomium_style::computed::DisplayInternal;
+    let table_like = match cv.display {
+        Display::Normal { inside, .. } => inside == DisplayInside::Table,
+        Display::Internal(i) => i != DisplayInternal::TableCaption,
+        Display::None | Display::Contents => true,
+    };
+    if b.kind == BoxFragmentKind::Inline || table_like {
+        return None;
+    }
+    let side = |computed: LengthPercentageAuto, used: f32| match computed {
+        LengthPercentageAuto::LengthPercentage(l) if !l.has_percentage() => None,
+        _ => Some(used),
+    };
+    let (m, u) = (cv.margin, b.margin);
+    Some([
+        side(m.top, u.top),
+        side(m.right, u.right),
+        side(m.bottom, u.bottom),
+        side(m.left, u.left),
+    ])
+}
+
 fn serialize_computed(
     cv: &ComputedValues,
     used: Option<(f32, f32)>,
     insets: Option<[Option<f32>; 4]>,
+    margins: Option<[Option<f32>; 4]>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut p = |k: &str, v: String| out.push((k.to_owned(), v));
@@ -3509,7 +3598,7 @@ fn serialize_computed(
     p("min-height", size(cv.min_height));
     p("max-width", max_size(cv.max_width));
     p("max-height", max_size(cv.max_height));
-    for (side, m, pd, b) in [
+    for (side, m, pd, b, used) in [
         ("top", cv.margin.top, cv.padding.top, &cv.border.top),
         ("right", cv.margin.right, cv.padding.right, &cv.border.right),
         (
@@ -3519,8 +3608,15 @@ fn serialize_computed(
             &cv.border.bottom,
         ),
         ("left", cv.margin.left, cv.padding.left, &cv.border.left),
-    ] {
-        p(&format!("margin-{side}"), length_percentage_auto(m));
+    ]
+    .into_iter()
+    .zip(margins.unwrap_or_default())
+    .map(|((side, m, pd, b), used)| (side, m, pd, b, used))
+    {
+        p(
+            &format!("margin-{side}"),
+            used.map_or_else(|| length_percentage_auto(m), px),
+        );
         p(&format!("padding-{side}"), length_percentage(pd));
         p(&format!("border-{side}-width"), px(b.width));
         p(&format!("border-{side}-style"), keyword(&b.style));
@@ -4244,7 +4340,7 @@ mod tests {
                         assert!(got.is_empty(), "{n:?} {pseudo:?}");
                         continue;
                     };
-                    let mut expected = serialize_computed(cv, None, None);
+                    let mut expected = serialize_computed(cv, None, None, None);
                     if pseudo.is_none() {
                         expected.extend(reference.custom_properties(n));
                     }
@@ -4254,7 +4350,16 @@ mod tests {
                                 !rendered
                                     || !matches!(
                                         k.as_str(),
-                                        "width" | "height" | "top" | "right" | "bottom" | "left"
+                                        "width"
+                                            | "height"
+                                            | "top"
+                                            | "right"
+                                            | "bottom"
+                                            | "left"
+                                            | "margin-top"
+                                            | "margin-right"
+                                            | "margin-bottom"
+                                            | "margin-left"
                                     )
                             })
                             .collect()
