@@ -669,6 +669,10 @@ pub enum ContentItem {
     OpenQuote,
     /// `close-quote`.
     CloseQuote,
+    /// `counter(name, style)`, resolved at box construction.
+    Counter(Arc<str>, ListStyleType),
+    /// `counters(name, separator, style)`, resolved at box construction.
+    Counters(Arc<str>, Arc<str>, ListStyleType),
 }
 
 /// `content`.
@@ -1953,6 +1957,12 @@ pub struct ComputedValues {
     pub line_break: crate::ui::LineBreak,
     /// `wrap-inside`.
     pub wrap_inside: crate::ui::WrapInside,
+    /// `counter-reset`.
+    pub counter_reset: crate::counters::Counters,
+    /// `counter-increment`.
+    pub counter_increment: crate::counters::Counters,
+    /// `counter-set`.
+    pub counter_set: crate::counters::Counters,
     /// `text-overflow` (`None` = `clip`).
     pub text_overflow: Option<Arc<crate::truncation::TextOverflow>>,
     /// `max-lines`.
@@ -2095,6 +2105,9 @@ impl ComputedValues {
             word_break: crate::ui::WordBreak::Normal,
             line_break: crate::ui::LineBreak::Auto,
             wrap_inside: crate::ui::WrapInside::Auto,
+            counter_reset: None,
+            counter_increment: None,
+            counter_set: None,
             text_overflow: None,
             max_lines: crate::truncation::MaxLines::default(),
             block_ellipsis: crate::truncation::BlockEllipsis::NoEllipsis,

@@ -3488,6 +3488,15 @@ fn serialize_computed(
     p("word-break", keyword(&cv.word_break));
     p("line-break", keyword(&cv.line_break));
     p("wrap-inside", keyword(&cv.wrap_inside));
+    {
+        use rustomium_style::counters::{CounterProperty as C, to_css};
+        p("counter-reset", to_css(&cv.counter_reset, C::Reset));
+        p(
+            "counter-increment",
+            to_css(&cv.counter_increment, C::Increment),
+        );
+        p("counter-set", to_css(&cv.counter_set, C::Set));
+    }
     p("overflow-wrap", keyword(&cv.overflow_wrap));
     p("word-wrap", keyword(&cv.overflow_wrap));
     {

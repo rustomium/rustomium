@@ -1888,6 +1888,9 @@ impl Computer<'_, '_> {
             (L::WordBreak, V::Ui(crate::ui::UiValue::WordBreak(w))) => cv.word_break = *w,
             (L::LineBreak, V::Ui(crate::ui::UiValue::LineBreak(l))) => cv.line_break = *l,
             (L::WrapInside, V::Ui(crate::ui::UiValue::WrapInside(w))) => cv.wrap_inside = *w,
+            (L::CounterReset, V::Counters(c)) => cv.counter_reset = c.clone(),
+            (L::CounterIncrement, V::Counters(c)) => cv.counter_increment = c.clone(),
+            (L::CounterSet, V::Counters(c)) => cv.counter_set = c.clone(),
             (
                 L::TextOverflow | L::MaxLines | L::BlockEllipsis | L::Continue | L::WebkitBoxOrient,
                 V::Ui(v),
@@ -1952,9 +1955,13 @@ impl Computer<'_, '_> {
                         }
                         ContentItemSpec::OpenQuote => out.push(ContentItem::OpenQuote),
                         ContentItemSpec::CloseQuote => out.push(ContentItem::CloseQuote),
-                        ContentItemSpec::NoOpenQuote
-                        | ContentItemSpec::NoCloseQuote
-                        | ContentItemSpec::Counter => {}
+                        ContentItemSpec::Counter(name, style) => {
+                            out.push(ContentItem::Counter(name.clone(), style.clone()));
+                        }
+                        ContentItemSpec::Counters(name, sep, style) => out.push(
+                            ContentItem::Counters(name.clone(), sep.clone(), style.clone()),
+                        ),
+                        ContentItemSpec::NoOpenQuote | ContentItemSpec::NoCloseQuote => {}
                     }
                 }
                 Content::Items(out.into())
@@ -2060,6 +2067,9 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::WordBreak => dst.word_break = src.word_break,
         L::LineBreak => dst.line_break = src.line_break,
         L::WrapInside => dst.wrap_inside = src.wrap_inside,
+        L::CounterReset => dst.counter_reset = src.counter_reset.clone(),
+        L::CounterIncrement => dst.counter_increment = src.counter_increment.clone(),
+        L::CounterSet => dst.counter_set = src.counter_set.clone(),
         L::ScrollbarColor => dst.scrollbar_color = src.scrollbar_color,
         L::UserSelect => dst.user_select = src.user_select,
         L::PointerEvents => dst.pointer_events = src.pointer_events,

@@ -23,6 +23,7 @@ mod cascade;
 pub mod color;
 pub mod computed;
 pub mod container;
+pub mod counters;
 mod dependencies;
 pub mod easing;
 pub mod fast_value;
