@@ -80044,20 +80044,21 @@ css/css-view-transitions/composite-accumulate.html#Composite accumulate of scrip
 css/css-view-transitions/computed-style-no-active-transition.html#Check default values of VT pseudo properties outside of an active view transition
 css/css-view-transitions/computed-style-no-active-transition.html#Value of inherited VT pseudo properties
 css/css-view-transitions/computed-style-no-active-transition.html#Values of VT pseudo properties with author stylesheet outside of an active view transition
+css/css-view-transitions/content-visibility-auto-ancestor-skipped-after-finish.html
 css/css-view-transitions/content-visibility-auto-ancestor-skipped-after-finish.html#content-visibility:auto ancestor is skipped again once the transition finishes
 css/css-view-transitions/content-visibility-hidden-name.html#Ready and finished promises don't reject because of hidden content
-css/css-view-transitions/document-active-view-transition.html#document.activeViewTransition returns the active transition
+css/css-view-transitions/duplicate-tag-rejects-capture.html
 css/css-view-transitions/duplicate-tag-rejects-capture.html#Two different elements with the same name in the old DOM should skip the transition
-css/css-view-transitions/duplicate-tag-rejects-start.html#Two different elements with the same name in the new DOM should skip the transition
 css/css-view-transitions/dynamic-stylesheet-animations-timing-function.html#Changing the timing function of ::view-transition-group() when animating
 css/css-view-transitions/dynamic-stylesheet-animations-timing-function.html#The sizing properties with linear on ::view-transition-group()
 css/css-view-transitions/dynamic-stylesheet-animations-timing-function.html#The transform property with ease on ::view-transition-group()
 css/css-view-transitions/dynamic-stylesheet-animations.html#Both old and new snapshots
 css/css-view-transitions/dynamic-stylesheet-animations.html#Only new snapshot
 css/css-view-transitions/dynamic-stylesheet-animations.html#Only old snapshot
-css/css-view-transitions/elements-at-point.html#elementsFromPoint resolves pseudos to owning element
+css/css-view-transitions/event-pseudo-name.html
 css/css-view-transitions/event-pseudo-name.html#verifies pseudo name includes a tag
 css/css-view-transitions/finished-promise-defers-cleanup.tentative.html#View transition cleanup is deferred until after the frame where `finished` promise resolves
+css/css-view-transitions/group-animation-for-root-transition.html
 css/css-view-transitions/group-animation-for-root-transition.html#incorrect UA animations for root transition
 css/css-view-transitions/group-transform-preserves-subpixel.html#Verify that view-transition-group preserves subpixel translation
 css/css-view-transitions/hit-test-pseudo-element-element-from-point.html#Hit-testing view transition pseudo-elements should always return the document element
@@ -80067,6 +80068,7 @@ css/css-view-transitions/iframe-transition-with-compositor-animation.html#An ifr
 css/css-view-transitions/input-pointer-capture-while-render-blocked.html#Input with active pointer capture targets captured element while render-blocked
 css/css-view-transitions/input-targets-root-while-render-blocked.html#Input in render-blocked document targets root
 css/css-view-transitions/input-targets-root-while-render-blocked.html#Input in render-blocked subframe targets subframe root
+css/css-view-transitions/input-touch-while-render-blocked.html
 css/css-view-transitions/input-touch-while-render-blocked.html#Releasing touch during render-blocking targets touched element
 css/css-view-transitions/input-touch-while-render-blocked.html#While render-blocked, new touch targets root
 css/css-view-transitions/mix-blend-mode-only-on-transition.html#Blend modes are set up on paired transitions
@@ -80214,28 +80216,33 @@ css/css-view-transitions/navigation/zero-named-elements.html
 css/css-view-transitions/navigation/zero-named-elements.html#transition finishes with no named elements
 css/css-view-transitions/nested/group-children-animations.html#CSS Animations and Web Animations on view transition pseudos
 css/css-view-transitions/new-element-hidden-during-animation-skips-transition.html#Skipping the content of the captured new element during the animation phase skips the transition
-css/css-view-transitions/no-crash-set-exception.html#An exception thrown during a transition shouldn't crash.
-css/css-view-transitions/no-crash-view-transition-in-massive-iframe.html#startViewTransition in massive iframe shouldn't crash.
+css/css-view-transitions/no-css-animation-while-render-blocked.html
 css/css-view-transitions/no-css-animation-while-render-blocked.html#CSS animation is blocked until prepare callback
 css/css-view-transitions/no-raf-while-render-blocked.html#rAF is blocked until prepare callback
+css/css-view-transitions/only-child-group.html
 css/css-view-transitions/only-child-group.html#:only-child should match because ::view-transition-group is generated for root element only
 css/css-view-transitions/only-child-group.html#:only-child should match because ::view-transition-group is generated for sub element only
 css/css-view-transitions/only-child-group.html#:only-child should not match because ::view-transition-group is generated for multiple elements
 css/css-view-transitions/only-child-group.html#:only-child should not match because ::view-transition-group is generated for multiple sub elements
+css/css-view-transitions/only-child-image-pair.html
 css/css-view-transitions/only-child-image-pair.html#:only-child should always match for ::view-transition-image-pair
+css/css-view-transitions/only-child-new.html
 css/css-view-transitions/only-child-new.html#:only-child should match because ::view-transition-old is not generated (none to element)
 css/css-view-transitions/only-child-new.html#:only-child should match because ::view-transition-old is not generated (none to root)
 css/css-view-transitions/only-child-new.html#:only-child should not match because ::view-transition-old is generated (element to element)
 css/css-view-transitions/only-child-new.html#:only-child should not match because ::view-transition-old is generated (element to root)
 css/css-view-transitions/only-child-new.html#:only-child should not match because ::view-transition-old is generated (root to element)
 css/css-view-transitions/only-child-new.html#:only-child should not match because ::view-transition-old is generated (root to root)
+css/css-view-transitions/only-child-old.html
 css/css-view-transitions/only-child-old.html#:only-child should match because ::view-transition-new is not generated (element to none)
 css/css-view-transitions/only-child-old.html#:only-child should match because ::view-transition-new is not generated (root to none)
 css/css-view-transitions/only-child-old.html#:only-child should not match because ::view-transition-new is generated (element to element)
 css/css-view-transitions/only-child-old.html#:only-child should not match because ::view-transition-new is generated (element to root)
 css/css-view-transitions/only-child-old.html#:only-child should not match because ::view-transition-new is generated (root to element)
 css/css-view-transitions/only-child-old.html#:only-child should not match because ::view-transition-new is generated (root to root)
+css/css-view-transitions/only-child-on-root-element-with-view-transition.html
 css/css-view-transitions/only-child-on-root-element-with-view-transition.html#:only-child is not supported on view-transition
+css/css-view-transitions/only-child-view-transition.html
 css/css-view-transitions/only-child-view-transition.html#:only-child is not supported on view-transition
 css/css-view-transitions/parsing/pseudo-elements-invalid-with-classes.html#"::view-transition-group(*. cls)" should be an invalid selector
 css/css-view-transitions/parsing/pseudo-elements-invalid-with-classes.html#"::view-transition-group(*.*)" should be an invalid selector
@@ -80604,6 +80611,7 @@ css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.st
 css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.style['view-transition-group'] = "none" should set the property value
 css/css-view-transitions/parsing/view-transition-group-valid.tentative.html#e.style['view-transition-group'] = "normal" should set the property value
 css/css-view-transitions/paused-animation-at-end.html#view transition is not over if animations are paused
+css/css-view-transitions/pseudo-computed-style-stays-in-sync-with-new-element.html
 css/css-view-transitions/pseudo-computed-style-stays-in-sync-with-new-element.html#computed style on pseudo-element stays in sync with the DOM element
 css/css-view-transitions/pseudo-element-animations-rerun.html#CSS Animations on view transitions are canceled and restarted when the view transition starts and ends.
 css/css-view-transitions/pseudo-element-animations.html#Script animations preserve case-sensitive view-transition-name in pseudoElement.
@@ -80692,8 +80700,6 @@ css/css-view-transitions/scoped/shadow-roots-options.tentative.html#Default empt
 css/css-view-transitions/scoped/shadow-roots-options.tentative.html#Duplicate ShadowRoots in shadowRoots sequence are deduplicated without collision
 css/css-view-transitions/scoped/shadow-roots-options.tentative.html#Mutating the passed shadowRoots array after startViewTransition() has no effect
 css/css-view-transitions/scoped/shadow-roots-options.tentative.html#shadowRoots accepts Array, Set, and custom iterables with open and closed ShadowRoots
-css/css-view-transitions/scoped/shadow-roots-pairing-and-collisions.tentative.html#Duplicate view-transition-name across two opted-in ShadowRoots in new phase skips transition with InvalidStateError
-css/css-view-transitions/scoped/shadow-roots-pairing-and-collisions.tentative.html#Duplicate view-transition-name between Document and opted-in ShadowRoot in old phase skips transition with InvalidStateError
 css/css-view-transitions/scoped/shadow-roots-pairing-and-collisions.tentative.html#Light DOM outgoing element pairs with ShadowRoot incoming element
 css/css-view-transitions/scoped/shadow-roots-pairing-and-collisions.tentative.html#Same view-transition-name in an unopted-in ShadowRoot does not collide with participating trees
 css/css-view-transitions/scoped/shadow-roots-pairing-and-collisions.tentative.html#ShadowRoot sr1 outgoing element pairs with ShadowRoot sr2 incoming element
@@ -80708,32 +80714,32 @@ css/css-view-transitions/scoped/view-transition-scope-name-discovery.html#Settin
 css/css-view-transitions/start-skip-start.html#Synchronously starting a view transition blocks on DOM callback for previously skipped transitions
 css/css-view-transitions/start-view-transtion-skips-active.html#Synchronously starting a view transition skips the previously active  transition.
 css/css-view-transitions/style-inheritance.html#style inheritance of pseudo elements
-css/css-view-transitions/synchronous-callback-skipped-before-run.html#finished promise should be resolved if skipTransition() is invoked before a synchronous updateCallbackDone callback is dispatched
+css/css-view-transitions/to-keyframe-values.html
 css/css-view-transitions/to-keyframe-values.html#CSS View Transitions: Verify to keyframe values
+css/css-view-transitions/transition-in-hidden-page.html
 css/css-view-transitions/transition-in-hidden-page.html#A view transition should be immediately skipped if started when document is hidden
 css/css-view-transitions/transition-in-hidden-page.html#A view transition should be skipped when a document becomes hidden while animating
 css/css-view-transitions/transition-in-hidden-page.html#A view transition should be skipped when a document becomes hidden while processing update callback
 css/css-view-transitions/transition-in-removed-iframe.html#A view transition in a removed iframe should return a skipped transition object and not return null
-css/css-view-transitions/transition-in-removed-iframe.html#A view transition with types in a removed iframe should preserve those types
+css/css-view-transitions/transition-skipped-after-animation-started.html
 css/css-view-transitions/transition-skipped-after-animation-started.html#skipTransition() after animations have started running should resolve finished promise
 css/css-view-transitions/transition-skipped-callback-from-detached-iframe.html#Using a callback from a detached iframe should not crash
-css/css-view-transitions/transition-skipped-from-invalid-callback.html#transition skipped because callback has invalid syntax
+css/css-view-transitions/unhandled-rejection.html
 css/css-view-transitions/unhandled-rejection.html#If the promise returned by updateCallback rejects, the transition is skipped.
 css/css-view-transitions/unhandled-rejection.html#Reference error in callback triggers rejection of view-transition promises
-css/css-view-transitions/unhandled-rejection.html#Reject ready promise due to skipping a view-transition with an AbortError
 css/css-view-transitions/unhandled-rejection.html#Unhandled rejection of ready promise due to skipping a view-transition throws an DOMException
+css/css-view-transitions/unset-and-initial-view-transition-name.html
 css/css-view-transitions/unset-and-initial-view-transition-name.html#validates that view-transition-name: unset or initial are ignored
-css/css-view-transitions/update-callback-timeout.html#View transition should have an implementation-defined timeout on the update callback
+css/css-view-transitions/view-transition-name-on-removed-element.html
 css/css-view-transitions/view-transition-name-on-removed-element.html#view-transition-name on an element removed by script should not be visited when discovering named elements
-css/css-view-transitions/view-transition-types-mutable-no-document-element-crashtest.html#ViewTransitionTypeSet should not crash when documentElement is null
-css/css-view-transitions/view-transition-types-mutable.html#ViewTransition.types is a ViewTransitionTypeSet
-css/css-view-transitions/view-transition-types-mutable.html#ViewTransitionTypeSet behaves like an ordinary Set of strings
-css/css-view-transitions/view-transition-types-mutable.html#ViewTransitionTypeSet should reflect its members for a non-active transition
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by a rejecting waitUntil promise
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by multiple waitUntil calls
 css/css-view-transitions/view-transition-waituntil-finished-promise.html#View transition finished promise is delayed by waitUntil
+css/css-view-transitions/web-animation-pseudo-incorrect-name.html
 css/css-view-transitions/web-animation-pseudo-incorrect-name.html#animation created with incorrect name
+css/css-view-transitions/window-resize-aborts-transition-before-ready.html
 css/css-view-transitions/window-resize-aborts-transition-before-ready.html# View transitions: Resizing viewport before animating rejects the ready promise. 
+css/css-view-transitions/window-resize-aborts-transition.html
 css/css-view-transitions/window-resize-aborts-transition.html#View transitions: Resizing viewport skips the transition
 css/css-viewport/animations/zoom-interpolation.html#Animating zoom affects layout using the interpolated value
 css/css-viewport/animations/zoom-interpolation.html#CSS Animations: property <zoom> from [0.5] to [1.5] at (-0.3) should be [0.2]
