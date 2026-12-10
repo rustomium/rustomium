@@ -67591,13 +67591,6 @@ css/css-syntax/urange-parsing.html#"u/**/+0/**/?" => "U+0-F"
 css/css-syntax/urange-parsing.html#"u/**/+0a/**/?" => "U+A0-AF"
 css/css-syntax/urange-parsing.html#"u/**/0" is invalid
 css/css-syntax/url-whitespace-consumption.html#whitespace is optional between url( token and the string token
-css/css-syntax/var-with-blocks.html#In-block var() with leading token
-css/css-syntax/var-with-blocks.html#In-block var() with trailing token
-css/css-syntax/var-with-blocks.html#Leading block, trailing var()
-css/css-syntax/var-with-blocks.html#Plain var()
-css/css-syntax/var-with-blocks.html#Trailing block, leading var()
-css/css-syntax/var-with-blocks.html#Whole-value block with var()
-css/css-syntax/var-with-blocks.html#Whole-value block with var() (spaces)
 css/css-tables/absolute-tables-002.html#.table 1
 css/css-tables/absolute-tables-002.html#.table 2
 css/css-tables/absolute-tables-002.html#.table 3
@@ -107015,6 +107008,7 @@ permissions/all-permissions.html#Query "xr-spatial-tracking" permission
 permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" in same-origin iframe by default.
 permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" with allow="camera" in cross-origin iframe.
 permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" with allow="camera" in same-origin iframe.
+permissions/event-model.https.html
 permissions/event-model.https.html#Multiple PermissionStatus objects observe the same transition
 permissions/event-model.https.html#Multiple listeners on a single PermissionStatus should all fire on change
 permissions/event-model.https.html#Multiple transitions generate multiple "change" events
@@ -107030,8 +107024,10 @@ permissions/permissions-garbage-collect.https.html#Events fire even if the statu
 permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permission.state is "prompt" in same-origin iframes.
 permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permissions.state is "prompt" with allow="geolocation" in cross-origin iframes.
 permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permissions.state is "prompt" with allow="geolocation" in same-origin iframes.
+permissions/revocation.https.html
 permissions/revocation.https.html#Transition "granted" -> "denied" fires a "change" event
 permissions/revocation.https.html#Transition "granted" -> "prompt" fires a "change" event
+permissions/worker.https.html
 permissions/worker.https.html#Worker can query the 'geolocation' permission and detect a transition to 'granted'
 resize-observer/callback-cross-realm-report-exception.html#ResizeObserver reports the exception from its callback in the callback's global object
 resize-observer/fragments.html#Adding 2nd fragment
