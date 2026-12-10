@@ -779,12 +779,22 @@ impl<'a> Renderer<'a> {
             self.list.push_clip(Shape::Rect(r));
         }
         self.list.push_transform(Affine::translate(r.x0, r.y0));
+        // SVG 2 §8.10 (EstablishingStackingContex): the content is a
+        // stacking context, so an isolated group (Compositing and
+        // Blending 1 §3.1): what blends in it blends only with it.
+        let isolate = blends(&content, 0);
+        if isolate {
+            self.list.push_blend(rustomium_gfx::BlendMode::Normal);
+        }
         if st.lum {
             // Mask content: colours become luminance.
             let converted = self.convert_list(&content);
             self.list.push_list(Arc::new(converted));
         } else {
             self.list.push_list(content);
+        }
+        if isolate {
+            self.list.pop();
         }
         self.list.pop();
         if clip {
@@ -2112,6 +2122,16 @@ fn css_matrix(
     }
 }
 
+/// Whether `list` (or a list it embeds, up to a few levels) has a group
+/// that blends with what is under it in a mode other than normal.
+fn blends(list: &DisplayList, depth: usize) -> bool {
+    list.items().iter().any(|i| match i {
+        DisplayItem::PushBlend(m) => *m != rustomium_gfx::BlendMode::Normal,
+        DisplayItem::List(l) => depth < 8 && blends(l, depth + 1),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2121,5 +2141,19 @@ mod tests {
         assert!((parse_angle("90").unwrap() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((parse_angle("0.5turn").unwrap() - std::f32::consts::PI).abs() < 1e-5);
         assert!(parse_angle("x").is_none());
+    }
+
+    #[test]
+    fn blending_content_is_found_in_embedded_lists() {
+        let mut inner = DisplayList::new();
+        inner.push_blend(rustomium_gfx::BlendMode::Difference);
+        inner.pop();
+        let inner = Arc::new(inner);
+        let mut outer = DisplayList::new();
+        outer.push_blend(rustomium_gfx::BlendMode::Normal);
+        outer.pop();
+        assert!(!blends(&outer, 0));
+        outer.push_list(inner);
+        assert!(blends(&outer, 0));
     }
 }
