@@ -1169,6 +1169,30 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     _ => cv.counter_set = list,
                 }
             }
+            "contain" => {
+                use rustomium_style::ui::Contain as C;
+                let bits = lv.split_whitespace().fold(0, |b, w| {
+                    b | match w {
+                        "strict" => C::SIZE | C::LAYOUT | C::STYLE | C::PAINT,
+                        "content" => C::LAYOUT | C::STYLE | C::PAINT,
+                        "size" => C::SIZE,
+                        "inline-size" => C::INLINE_SIZE,
+                        "layout" => C::LAYOUT,
+                        "style" => C::STYLE,
+                        "paint" => C::PAINT,
+                        _ => 0,
+                    }
+                });
+                cv.contain = C::from_bits(bits);
+            }
+            "content-visibility" => {
+                use rustomium_style::ui::ContentVisibility as V;
+                cv.content_visibility = match lv.trim() {
+                    "auto" => V::Auto,
+                    "hidden" => V::Hidden,
+                    _ => V::Visible,
+                };
+            }
             "container-type" => {
                 use rustomium_style::container::ContainerType;
                 cv.container.ty = match lv.trim() {

@@ -650,6 +650,32 @@ pub enum ListStyleType {
     LowerGreek,
     /// A `<string>` marker.
     String(Arc<str>),
+    /// An anonymous counter style, `symbols()` (CSS Counter Styles 3 §6.1).
+    Symbols(Arc<CounterSymbols>),
+}
+
+/// The `<symbols-type>` of `symbols()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolsType {
+    /// `cyclic`.
+    Cyclic,
+    /// `numeric`.
+    Numeric,
+    /// `alphabetic`.
+    Alphabetic,
+    /// `symbolic` (the default).
+    Symbolic,
+    /// `fixed`.
+    Fixed,
+}
+
+/// `symbols(<symbols-type>? <string>+)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterSymbols {
+    /// The counter system.
+    pub kind: SymbolsType,
+    /// The symbols (two or more for `numeric` and `alphabetic`).
+    pub symbols: Vec<Arc<str>>,
 }
 
 /// `list-style-position`.
@@ -1392,6 +1418,9 @@ pub enum GradientItem {
     Stop {
         /// The colour (`currentcolor` resolved).
         color: Rgba,
+        /// The colour with its space when it is not a legacy sRGB colour
+        /// (CSS Color 4 computed value, for serialization).
+        exact: Option<crate::color::AbsoluteColor>,
         /// The position, `None` when omitted (fixed up at paint time).
         position: Option<LengthPercentage>,
     },
@@ -1412,8 +1441,10 @@ pub enum InterpolationSpace {
     Lab,
     /// `oklab`.
     Oklab,
-    /// `xyz`, `xyz-d50`, `xyz-d65`.
+    /// `xyz`, `xyz-d65`.
     Xyz,
+    /// `xyz-d50`.
+    XyzD50,
     /// `hsl`.
     Hsl,
     /// `hwb`.
@@ -1991,6 +2022,10 @@ pub struct ComputedValues {
     pub line_break: crate::ui::LineBreak,
     /// `wrap-inside`.
     pub wrap_inside: crate::ui::WrapInside,
+    /// `contain`.
+    pub contain: crate::ui::Contain,
+    /// `content-visibility`.
+    pub content_visibility: crate::ui::ContentVisibility,
     /// `counter-reset`.
     pub counter_reset: crate::counters::Counters,
     /// `counter-increment`.
@@ -2156,6 +2191,8 @@ impl ComputedValues {
             word_break: crate::ui::WordBreak::Normal,
             line_break: crate::ui::LineBreak::Auto,
             wrap_inside: crate::ui::WrapInside::Auto,
+            contain: crate::ui::Contain::default(),
+            content_visibility: crate::ui::ContentVisibility::Visible,
             counter_reset: None,
             counter_increment: None,
             counter_set: None,

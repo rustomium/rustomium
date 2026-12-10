@@ -223,6 +223,8 @@ longhands! {
     WordBreak = "word-break", inherited: true;
     LineBreak = "line-break", inherited: true;
     WrapInside = "wrap-inside", inherited: false;
+    Contain = "contain", inherited: false;
+    ContentVisibility = "content-visibility", inherited: false;
     CounterReset = "counter-reset", inherited: false;
     CounterIncrement = "counter-increment", inherited: false;
     CounterSet = "counter-set", inherited: false;
@@ -1953,9 +1955,45 @@ fn parse_text_decoration_style(input: &mut Input<'_>) -> Option<TextDecorationSt
     )
 }
 
+/// Parses `symbols(<symbols-type>? [<string> | <image>]+)` (images are
+/// not supported).
+fn parse_symbols(input: &mut Input<'_>) -> Option<ListStyleType> {
+    use crate::computed::{CounterSymbols, SymbolsType};
+    let f = input.function()?;
+    if !f.name.eq_ignore_ascii_case("symbols") {
+        return None;
+    }
+    let mut a = Input::new(&f.arguments);
+    let kind = a
+        .try_parse(|a| {
+            Some(match a.ident()?.to_ascii_lowercase().as_str() {
+                "cyclic" => SymbolsType::Cyclic,
+                "numeric" => SymbolsType::Numeric,
+                "alphabetic" => SymbolsType::Alphabetic,
+                "symbolic" => SymbolsType::Symbolic,
+                "fixed" => SymbolsType::Fixed,
+                _ => return None,
+            })
+        })
+        .unwrap_or(SymbolsType::Symbolic);
+    let mut symbols = Vec::new();
+    while !a.is_exhausted() {
+        symbols.push(Arc::<str>::from(a.string()?));
+    }
+    let min = match kind {
+        SymbolsType::Numeric | SymbolsType::Alphabetic => 2,
+        _ => 1,
+    };
+    (symbols.len() >= min)
+        .then(|| ListStyleType::Symbols(Arc::new(CounterSymbols { kind, symbols })))
+}
+
 fn parse_list_style_type(input: &mut Input<'_>) -> Option<ListStyleType> {
     if let Some(s) = input.string() {
         return Some(ListStyleType::String(s.into()));
+    }
+    if let Some(s) = input.try_parse(parse_symbols) {
+        return Some(s);
     }
     let id = input.ident()?.to_ascii_lowercase();
     Some(match id.as_str() {
@@ -2046,8 +2084,9 @@ fn parse_counter_function(f: &rustomium_css_parser::Function) -> Option<ContentI
     let style = match args.get(if counters { 2 } else { 1 }) {
         Some(arg) => {
             let mut a = Input::new(arg);
-            // A <counter-style>: a name (not a string), not `none`.
-            if a.ident()?.eq_ignore_ascii_case("none") {
+            // A <counter-style>: a name (not a string), not `none`, or
+            // `symbols()`.
+            if a.string().is_some() || a.ident().is_some_and(|n| n.eq_ignore_ascii_case("none")) {
                 return None;
             }
             let mut a = Input::new(arg);
@@ -2463,6 +2502,8 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::WordBreak => V::Ui(crate::ui::parse_word_break(input)?),
         L::LineBreak => V::Ui(crate::ui::parse_line_break(input)?),
         L::WrapInside => V::Ui(crate::ui::parse_wrap_inside(input)?),
+        L::Contain => V::Ui(crate::ui::parse_contain(input)?),
+        L::ContentVisibility => V::Ui(crate::ui::parse_content_visibility(input)?),
         L::CounterReset => V::Counters(crate::counters::parse_counters(
             input,
             crate::counters::CounterProperty::Reset,

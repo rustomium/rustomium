@@ -133,8 +133,7 @@ struct Walk {
     /// previous sibling instantiated.
     origin: Option<NodeId>,
     parent: Option<NodeId>,
-    /// The innermost element with style containment (a size or
-    /// inline-size container) being walked, and the stack length when it
+    /// The innermost element with style containment being walked, and the stack length when it
     /// was entered: `counter-increment` and `counter-set` inside it do not
     /// change counters from outside but a new counter that ends with its
     /// subtree (CSS Containment 2 §3.3).
@@ -437,7 +436,16 @@ impl Walk {
             None
         };
         let outer_containment = self.contained;
-        if style.container.ty != rustomium_style::container::ContainerType::Normal {
+        // (Size and inline-size containers, `contain: style` and the
+        // style containment `content-visibility: auto | hidden` implies;
+        // the latter two only for an element with a box, csswg-drafts
+        // #7392.)
+        let boxed = !matches!(style.display, Display::Contents | Display::None);
+        if style.container.ty != rustomium_style::container::ContainerType::Normal
+            || (boxed
+                && (style.contain.has(rustomium_style::ui::Contain::STYLE)
+                    || style.content_visibility != rustomium_style::ui::ContentVisibility::Visible))
+        {
             self.contained = Some((self.stack.len(), node));
         }
         self.origin = Some(node);

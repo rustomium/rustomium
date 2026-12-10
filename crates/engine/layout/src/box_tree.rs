@@ -1241,6 +1241,8 @@ pub(crate) fn marker_string(kind: &ListStyleType, ordinal: i64) -> Option<String
         ListStyleType::None => return None,
         ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => text + " ",
         ListStyleType::String(_) => text,
+        // (`symbols()` styles have a space as their suffix.)
+        ListStyleType::Symbols(_) => text + " ",
         _ => text + ". ",
     })
 }
@@ -1329,6 +1331,57 @@ pub(crate) fn counter_text(kind: &ListStyleType, ordinal: i64) -> String {
         ListStyleType::UpperRoman => roman(ordinal, true),
         ListStyleType::LowerGreek => greek(ordinal),
         ListStyleType::String(s) => s.to_string(),
+        ListStyleType::Symbols(s) => symbols_text(s, ordinal),
+    }
+}
+
+/// The representation of `ordinal` in a `symbols()` counter style (CSS
+/// Counter Styles 3 §3.1): `decimal` outside the system's range.
+fn symbols_text(s: &rustomium_style::computed::CounterSymbols, ordinal: i64) -> String {
+    use rustomium_style::computed::SymbolsType;
+    let sym = &s.symbols;
+    let n = sym.len() as i64;
+    match s.kind {
+        SymbolsType::Cyclic => sym[(ordinal - 1).rem_euclid(n) as usize].to_string(),
+        SymbolsType::Fixed => match usize::try_from(ordinal - 1) {
+            Ok(i) if i < sym.len() => sym[i].to_string(),
+            _ => ordinal.to_string(),
+        },
+        SymbolsType::Symbolic if ordinal >= 1 => {
+            let i = ((ordinal - 1) % n) as usize;
+            let reps = ((ordinal - 1) / n + 1).min(1000) as usize;
+            sym[i].repeat(reps)
+        }
+        SymbolsType::Alphabetic if ordinal >= 1 => {
+            let mut v = ordinal;
+            let mut out = Vec::new();
+            while v > 0 {
+                v -= 1;
+                out.push(&*sym[(v % n) as usize]);
+                v /= n;
+            }
+            out.iter().rev().copied().collect()
+        }
+        SymbolsType::Numeric => {
+            // (Negative values take a `-` sign, as `symbols()` styles do.)
+            let mut v = ordinal.unsigned_abs();
+            let n = n as u64;
+            let mut out = Vec::new();
+            loop {
+                out.push(&*sym[(v % n) as usize]);
+                v /= n;
+                if v == 0 {
+                    break;
+                }
+            }
+            let digits: String = out.iter().rev().copied().collect();
+            if ordinal < 0 {
+                format!("-{digits}")
+            } else {
+                digits
+            }
+        }
+        SymbolsType::Symbolic | SymbolsType::Alphabetic => ordinal.to_string(),
     }
 }
 
@@ -2562,6 +2615,41 @@ mod tests {
             Some("07. ")
         );
         assert_eq!(marker_string(&ListStyleType::None, 1), None);
+    }
+
+    #[test]
+    fn symbols_counter_styles() {
+        use rustomium_style::computed::{CounterSymbols, SymbolsType as T};
+        let s = |kind, syms: &[&str]| {
+            ListStyleType::Symbols(Arc::new(CounterSymbols {
+                kind,
+                symbols: syms.iter().map(|&x| Arc::from(x)).collect(),
+            }))
+        };
+        let texts = |k: &ListStyleType, ns: &[i64]| {
+            ns.iter()
+                .map(|&n| counter_text(k, n))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(texts(&s(T::Cyclic, &["a", "b"]), &[1, 2, 3, 0]), "a,b,a,b");
+        assert_eq!(texts(&s(T::Fixed, &["a", "b"]), &[1, 2, 3, 0]), "a,b,3,0");
+        assert_eq!(
+            texts(&s(T::Symbolic, &["*", "+"]), &[1, 2, 3, 4, 0]),
+            "*,+,**,++,0"
+        );
+        assert_eq!(
+            texts(&s(T::Alphabetic, &["a", "b"]), &[1, 2, 3, 6, 0]),
+            "a,b,aa,bb,0"
+        );
+        assert_eq!(
+            texts(&s(T::Numeric, &["0", "1"]), &[0, 1, 2, 5, -2]),
+            "0,1,10,101,-10"
+        );
+        assert_eq!(
+            marker_string(&s(T::Cyclic, &["x"]), 4).as_deref(),
+            Some("x ")
+        );
     }
 
     #[test]

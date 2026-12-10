@@ -126,6 +126,10 @@ pub enum UiValue {
     LineBreak(LineBreak),
     /// `wrap-inside`.
     WrapInside(WrapInside),
+    /// `contain`.
+    Contain(Contain),
+    /// `content-visibility`.
+    ContentVisibility(ContentVisibility),
     /// `text-overflow` (see [`crate::truncation`]).
     TextOverflow(std::sync::Arc<crate::truncation::TextOverflow>),
     /// `max-lines`.
@@ -243,6 +247,115 @@ pub fn parse_wrap_inside(input: &mut Input<'_>) -> Option<UiValue> {
     Some(UiValue::WrapInside(match id.as_str() {
         "auto" => WrapInside::Auto,
         "avoid" => WrapInside::Avoid,
+        _ => return None,
+    }))
+}
+
+/// `contain` (CSS Containment 2 §3): the containment types of a box.
+/// (Only style containment has an effect so far: counters.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Contain(u8);
+
+impl Contain {
+    /// `size`.
+    pub const SIZE: u8 = 1;
+    /// `inline-size`.
+    pub const INLINE_SIZE: u8 = 2;
+    /// `layout`.
+    pub const LAYOUT: u8 = 4;
+    /// `style`.
+    pub const STYLE: u8 = 8;
+    /// `paint`.
+    pub const PAINT: u8 = 16;
+    const NAMES: [(&str, u8); 5] = [
+        ("size", Self::SIZE),
+        ("inline-size", Self::INLINE_SIZE),
+        ("layout", Self::LAYOUT),
+        ("style", Self::STYLE),
+        ("paint", Self::PAINT),
+    ];
+
+    /// The containment types `bits` (of the constants above).
+    pub fn from_bits(bits: u8) -> Contain {
+        Contain(bits & 31)
+    }
+
+    /// Whether every type of `types` is on.
+    pub fn has(self, types: u8) -> bool {
+        self.0 & types == types
+    }
+
+    /// The computed value, serialized: `strict` and `content` for the
+    /// types they stand for.
+    pub fn to_css(self) -> String {
+        const STRICT: u8 = Contain::SIZE | Contain::LAYOUT | Contain::STYLE | Contain::PAINT;
+        const CONTENT: u8 = Contain::LAYOUT | Contain::STYLE | Contain::PAINT;
+        match self.0 {
+            0 => "none".into(),
+            STRICT => "strict".into(),
+            CONTENT => "content".into(),
+            bits => Self::NAMES
+                .iter()
+                .filter(|(_, b)| bits & b != 0)
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
+/// Parses `contain`: `none | strict | content | [ [size | inline-size] ||
+/// layout || style || paint ]`.
+pub fn parse_contain(input: &mut Input<'_>) -> Option<UiValue> {
+    let first = input.ident()?.to_ascii_lowercase();
+    let single = match first.as_str() {
+        "none" => Some(0),
+        "strict" => Some(Contain::SIZE | Contain::LAYOUT | Contain::STYLE | Contain::PAINT),
+        "content" => Some(Contain::LAYOUT | Contain::STYLE | Contain::PAINT),
+        _ => None,
+    };
+    if let Some(bits) = single {
+        return input
+            .is_exhausted()
+            .then_some(UiValue::Contain(Contain(bits)));
+    }
+    let bit = |name: &str| {
+        Contain::NAMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, b)| *b)
+    };
+    let mut bits = bit(&first)?;
+    while !input.is_exhausted() {
+        let b = bit(&input.ident()?.to_ascii_lowercase())?;
+        let sizes = Contain::SIZE | Contain::INLINE_SIZE;
+        if bits & b != 0 || (b & sizes != 0 && bits & sizes != 0) {
+            return None;
+        }
+        bits |= b;
+    }
+    Some(UiValue::Contain(Contain(bits)))
+}
+
+/// `content-visibility` (CSS Containment 2 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContentVisibility {
+    /// `visible` (the initial value).
+    #[default]
+    Visible,
+    /// `auto`.
+    Auto,
+    /// `hidden`.
+    Hidden,
+}
+
+/// Parses `content-visibility`.
+pub fn parse_content_visibility(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::ContentVisibility(match id.as_str() {
+        "visible" => ContentVisibility::Visible,
+        "auto" => ContentVisibility::Auto,
+        "hidden" => ContentVisibility::Hidden,
         _ => return None,
     }))
 }

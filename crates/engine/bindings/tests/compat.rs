@@ -213,6 +213,54 @@ fn cssom_element_sheets() {
 }
 
 #[test]
+fn cssom_rule_style_drops_invalid_declarations() {
+    let out = run(&format!(
+        "{LOG}
+        const st = document.getElementById('st');
+        st.textContent = 'p {{ block-size: 1; page-orientation: upright; color: red; & .x {{ color: blue }} margin-top: 2px }}';
+        const r = st.sheet.cssRules[0];
+        log(r.style.cssText, r.style.length);
+        r.style = 'inline-size: 1; width: 3px';
+        log(r.style.cssText);
+        "
+    ));
+    assert_eq!(out, ["color: red; margin-top: 2px; 2", "width: 3px;"]);
+}
+
+#[test]
+fn cssom_page_rules() {
+    let out = run(&format!(
+        "{LOG}
+        const st = document.getElementById('st');
+        st.textContent = '@page :visited {{ color: red }} @page A,b:LEFT {{ margin-top: 5cm; size: landscape jis-b4; page-orientation: inherit; @top-center {{ color: blue }} @herring {{}} }} @page {{ size: portrait a4 }} @page x {{ size: 10cm letter }}';
+        const rules = st.sheet.cssRules;
+        log(rules.length, rules[0].type, rules[0].selectorText);
+        log(rules[0].style.cssText, rules[0].style.length, rules[0].style.getPropertyValue('size'));
+        log(rules[0].cssRules.length, rules[0].cssRules[0].type, rules[0].cssRules[0].name, rules[0].cssRules[0].style.cssText);
+        log(JSON.stringify(rules[1].selectorText), rules[1].style.cssText, JSON.stringify(rules[2].style.cssText));
+        rules[0].style.setProperty('page-orientation', 'ROTATE-LEFT');
+        rules[0].insertRule('@bottom-left {{}}', 1);
+        try {{ rules[0].insertRule('p {{}}'); }} catch (e) {{ log(e.name); }}
+        log(rules[0].cssText);
+        rules[0].selectorText = '1';
+        log(rules[0].selectorText);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "3 6 A, b:left",
+            "margin-top: 5cm; size: jis-b4 landscape; 2 jis-b4 landscape",
+            "1 9 top-center color: blue;",
+            "\"\" size: a4; \"\"",
+            "SyntaxError",
+            "@page A, b:left { margin-top: 5cm; size: jis-b4 landscape; page-orientation: rotate-left; @top-center { color: blue; } @bottom-left { } }",
+            "A, b:left",
+        ]
+    );
+}
+
+#[test]
 fn reflected_members() {
     let out = run(&format!(
         "{LOG}

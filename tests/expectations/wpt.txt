@@ -24096,8 +24096,10 @@ css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-home-en
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-hv.html#Check that scroll-state(scrolled) horizontal state is persisted across vertical scroll event
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-hv.html#Check that scroll-state(scrolled) state before scrolling
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-hv.html#Check that scroll-state(scrolled) vertical state is persisted across horizontal scroll event
+css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-keyboard-scroll-on-body.html
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-keyboard-scroll-on-body.html#Spacebar scroll on body
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-keyboard-scroll-on-root.html#Spacebar scroll on root
+css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-multiple-scrollers.html
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-multiple-scrollers.html#User scroll caused programmatic relative scroll
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-programmatic-absolute-scrolls.html#Check that scroll-state(scrolled) state before scrolling
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-programmatic-absolute-scrolls.html#scrollTo scrolls should not affect scroll-state(scrolled)
@@ -24114,6 +24116,7 @@ css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-pu-pd-s
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-spacebar-scroll.html#Spacebar scroll
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-user-touch-scroll.html#Fling gesture scroll is a relative scroll
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-user-touch-scroll.html#Panning gesture scroll is a relative scroll
+css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-wheel-scroll.html
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-wheel-scroll.html#Mouse wheel scroll
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-wm.html#scroll-state(scrolled) horizontal scrollbar horizontal-tb/ltr
 css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-wm.html#scroll-state(scrolled) horizontal scrollbar horizontal-tb/rtl
@@ -56247,6 +56250,7 @@ css/css-rhythm/parsing/block-step-valid.html#e.style['block-step'] = "up" should
 css/css-ruby/br-clear-all-000.html##container 1
 css/css-ruby/br-clear-all-001.html##container 1
 css/css-ruby/br-clear-all-002.html##container 1
+css/css-ruby/break-within-bases/overflow-wrap-break-word.html#overflow-wrap: break-word on inner span inside <ruby> defers to prior space and breaks when wider than line
 css/css-ruby/break-within-bases/overflow-wrap-break-word.html#overflow-wrap: break-word wraps ruby at prior space instead of breaking mid-word
 css/css-ruby/inheritance.html#Property ruby-align has initial value space-around
 css/css-ruby/inheritance.html#Property ruby-align inherits
@@ -72723,7 +72727,9 @@ css/css-transforms/css-transform-property-existence.html#Check the existence of 
 css/css-transforms/css-transform-property-existence.html#Check the existence of perspective-origin.
 css/css-transforms/css-transform-property-existence.html#Check the existence of perspective.
 css/css-transforms/css-transform-property-existence.html#Check the existence of transform-style.
+css/css-transforms/hittest-preserve-3d-2.html
 css/css-transforms/hittest-preserve-3d-2.html#Hit test preserve-3d descendant
+css/css-transforms/hittest-preserve-3d.html
 css/css-transforms/hittest-preserve-3d.html#Hit test preserve-3d descendant
 css/css-transforms/inheritance.html#Property backface-visibility does not inherit
 css/css-transforms/inheritance.html#Property backface-visibility has initial value visible
@@ -81235,7 +81241,6 @@ css/css-values/random-computed.tentative.html#random() shared by property in typ
 css/css-values/random-computed.tentative.html#random() shared by shorthand property in var(), test random() value index
 css/css-values/random-computed.tentative.html#random() with percentages inside multiple nested functions should have 'fixed'
 css/css-values/random-computed.tentative.html#random(--identifier element-scoped, ...) should be different between elements
-css/css-values/random-in-animations.tentative.html#CSS Animations: property <--number> from [100] to [random(300, 100)] at (-0.5) should be [0]
 css/css-values/random-in-animations.tentative.html#CSS Animations: property <--number> from [100] to [random(300, 100)] at (0) should be [100]
 css/css-values/random-in-animations.tentative.html#CSS Animations: property <--number> from [100] to [random(300, 100)] at (0.5) should be [200]
 css/css-values/random-in-animations.tentative.html#CSS Animations: property <--number> from [100] to [random(300, 100)] at (1) should be [300]
@@ -81260,7 +81265,7 @@ css/css-values/random-in-animations.tentative.html#CSS Transitions: property <fo
 css/css-values/random-in-animations.tentative.html#CSS Transitions: property <font-weight> from [100] to [random(300, 100)] at (0.5) should be [200]
 css/css-values/random-in-animations.tentative.html#CSS Transitions: property <font-weight> from [100] to [random(300, 100)] at (1) should be [300]
 css/css-values/random-in-animations.tentative.html#CSS Transitions: property <font-weight> from [100] to [random(300, 100)] at (1.5) should be [400]
-css/css-values/random-in-animations.tentative.html#Web Animations: property <--number> from [100] to [random(300, 100)] at (-0.5) should be [0]
+css/css-values/random-in-animations.tentative.html#Test custom property animation with random() endpoints
 css/css-values/random-in-animations.tentative.html#Web Animations: property <--number> from [100] to [random(300, 100)] at (0) should be [100]
 css/css-values/random-in-animations.tentative.html#Web Animations: property <--number> from [100] to [random(300, 100)] at (0.5) should be [200]
 css/css-values/random-in-animations.tentative.html#Web Animations: property <--number> from [100] to [random(300, 100)] at (1) should be [300]

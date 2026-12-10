@@ -12,7 +12,7 @@ use std::sync::Arc;
 use rustomium_css_parser::{ComponentValue, Function, Token};
 use rustomium_url::Url;
 
-use crate::color::{SpecifiedColor, parse_color};
+use crate::color::{AbsoluteColor, ResolveContext, SpecifiedColor, parse_color};
 use crate::computed::{
     BackgroundAttachment, BackgroundRepeat, BackgroundSize, BoxArea, ColorInterpolation,
     ColorScheme, ComputedValues, CssImage, Cursor, Gradient, GradientItem, GradientKind,
@@ -764,7 +764,7 @@ fn parse_interpolation(input: &mut Input<'_>) -> Option<ColorInterpolation> {
                 ("lab", S::Lab),
                 ("oklab", S::Oklab),
                 ("xyz", S::Xyz),
-                ("xyz-d50", S::Xyz),
+                ("xyz-d50", S::XyzD50),
                 ("xyz-d65", S::Xyz),
                 ("hsl", S::Hsl),
                 ("hwb", S::Hwb),
@@ -1485,6 +1485,8 @@ pub(crate) struct ComputeContext<'a> {
     pub ctx: &'a Context,
     pub scheme: ColorScheme,
     pub current_color: Rgba,
+    /// `currentcolor` with its colour space.
+    pub current_exact: AbsoluteColor,
 }
 
 fn compute_lp(lp: &SpecifiedLP, cx: &ComputeContext<'_>) -> LengthPercentage {
@@ -1503,6 +1505,22 @@ fn compute_stop_position(p: &StopPosition, cx: &ComputeContext<'_>) -> LengthPer
 
 fn is_legacy(c: &SpecifiedColor) -> bool {
     c.is_legacy()
+}
+
+/// A stop's computed colour, and the colour with its space when that is
+/// not legacy sRGB (CSS Color 4 §4.6: computed colours keep their space).
+fn stop_color(c: &SpecifiedColor, cx: &ComputeContext<'_>) -> (Rgba, Option<AbsoluteColor>) {
+    if let SpecifiedColor::Absolute(a) | SpecifiedColor::Named { color: a, .. } = c
+        && a.space.is_legacy()
+    {
+        return (a.to_rgba(), None);
+    }
+    let exact = c.resolve(&ResolveContext {
+        current: cx.current_exact,
+        scheme: cx.scheme,
+        lengths: *cx.ctx,
+    });
+    (exact.to_rgba(), (!exact.space.is_legacy()).then_some(exact))
 }
 
 /// Computes a specified image.
@@ -1542,8 +1560,10 @@ pub(crate) fn compute_image(img: &SpecifiedImage, cx: &ComputeContext<'_>) -> Cs
                 .map(|s| match s {
                     SpecifiedStop::Stop(c, p) => {
                         all_legacy &= is_legacy(c);
+                        let (color, exact) = stop_color(c, cx);
                         GradientItem::Stop {
-                            color: c.to_rgba(cx.current_color, cx.scheme),
+                            color,
+                            exact,
                             position: p.as_ref().map(|p| compute_stop_position(p, cx)),
                         }
                     }
@@ -1867,8 +1887,8 @@ fn serialize_gradient(g: &Gradient) -> String {
                 LineDirection::Angle(a) => prelude.push(format!("{}deg", num(a))),
                 LineDirection::Corner { right, bottom } => prelude.push(format!(
                     "to {} {}",
-                    if bottom { "bottom" } else { "top" },
-                    if right { "right" } else { "left" }
+                    if right { "right" } else { "left" },
+                    if bottom { "bottom" } else { "top" }
                 )),
             }
             "linear-gradient"
@@ -1927,14 +1947,29 @@ fn serialize_gradient(g: &Gradient) -> String {
             "conic-gradient"
         }
     };
-    if g.interpolation != ColorInterpolation::SRGB {
+    // The default method (sRGB when every stop is a legacy colour, else
+    // Oklab) is omitted (CSS Images 4 §3.1).
+    let legacy = g
+        .items
+        .iter()
+        .all(|i| !matches!(i, GradientItem::Stop { exact: Some(_), .. }));
+    let default = if legacy {
+        ColorInterpolation::SRGB
+    } else {
+        ColorInterpolation {
+            space: InterpolationSpace::Oklab,
+            hue: HueInterpolation::Shorter,
+        }
+    };
+    if g.interpolation != default {
         let space = match g.interpolation.space {
             InterpolationSpace::Srgb => "srgb",
             InterpolationSpace::SrgbLinear => "srgb-linear",
             InterpolationSpace::OtherRgb => "display-p3",
             InterpolationSpace::Lab => "lab",
             InterpolationSpace::Oklab => "oklab",
-            InterpolationSpace::Xyz => "xyz",
+            InterpolationSpace::Xyz => "xyz-d65",
+            InterpolationSpace::XyzD50 => "xyz-d50",
             InterpolationSpace::Hsl => "hsl",
             InterpolationSpace::Hwb => "hwb",
             InterpolationSpace::Lch => "lch",
@@ -1964,10 +1999,20 @@ fn serialize_gradient(g: &Gradient) -> String {
     };
     for item in &g.items {
         prelude.push(match item {
-            GradientItem::Stop { color, position } => match position {
-                Some(p) => format!("{} {}", serialize_rgba(*color), pos(*p)),
-                None => serialize_rgba(*color),
-            },
+            GradientItem::Stop {
+                color,
+                exact,
+                position,
+            } => {
+                let c = match exact {
+                    Some(e) => crate::color::serialize_computed(e),
+                    None => serialize_rgba(*color),
+                };
+                match position {
+                    Some(p) => format!("{c} {}", pos(*p)),
+                    None => c,
+                }
+            }
             GradientItem::Hint(p) => pos(*p),
         });
     }
@@ -2184,6 +2229,44 @@ mod tests {
     }
 
     #[test]
+    fn gradient_stops_keep_colour_space_and_default_method_is_omitted() {
+        let s = style("background-image: linear-gradient(30deg, color(srgb 1 0 0), blue)");
+        assert_eq!(
+            images(&s),
+            "linear-gradient(30deg, color(srgb 1 0 0), rgb(0, 0, 255))"
+        );
+        // Oklab is the default once a stop is not legacy; sRGB is not.
+        let s = style("background-image: linear-gradient(in oklab, color(srgb 1 0 0), blue)");
+        assert_eq!(
+            images(&s),
+            "linear-gradient(color(srgb 1 0 0), rgb(0, 0, 255))"
+        );
+        let s = style("background-image: linear-gradient(in srgb, color(srgb 1 0 0), blue)");
+        assert_eq!(
+            images(&s),
+            "linear-gradient(in srgb, color(srgb 1 0 0), rgb(0, 0, 255))"
+        );
+        let s = style("background-image: linear-gradient(in oklab, red, blue)");
+        assert_eq!(
+            images(&s),
+            "linear-gradient(in oklab, rgb(255, 0, 0), rgb(0, 0, 255))"
+        );
+        let s = style(
+            "background-image: linear-gradient(in xyz, red, blue), linear-gradient(in xyz-d50, red, blue)",
+        );
+        assert_eq!(
+            images(&s),
+            "linear-gradient(in xyz-d65, rgb(255, 0, 0), rgb(0, 0, 255)), linear-gradient(in xyz-d50, rgb(255, 0, 0), rgb(0, 0, 255))"
+        );
+        // Corners serialize horizontal keyword first.
+        let s = style("background-image: linear-gradient(to bottom right in lab, red, blue)");
+        assert_eq!(
+            images(&s),
+            "linear-gradient(to right bottom in lab, rgb(255, 0, 0), rgb(0, 0, 255))"
+        );
+    }
+
+    #[test]
     fn background_image_lists_and_gradients_serialize() {
         let s = style(
             "background-image: url(a.png), linear-gradient(to right, red, blue 40%, 60%, lime), none",
@@ -2214,7 +2297,7 @@ mod tests {
         let s = style("background-image: linear-gradient(to top left, red, blue)");
         assert_eq!(
             images(&s),
-            "linear-gradient(to top left, rgb(255, 0, 0), rgb(0, 0, 255))"
+            "linear-gradient(to left top, rgb(255, 0, 0), rgb(0, 0, 255))"
         );
         // Two-position stops expand; interpolation methods are kept.
         let s = style("background-image: linear-gradient(in oklch longer hue, red 10% 20%, blue)");

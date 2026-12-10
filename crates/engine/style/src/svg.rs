@@ -1262,6 +1262,8 @@ pub(crate) fn set_specified(mask: u32, cv: &mut ComputedValues) {
 
 /// Presentation attributes that map 1:1 to a property of the same name.
 const PRESENTATION_ATTRIBUTES: &[&str] = &[
+    "alignment-baseline",
+    "baseline-shift",
     "clip-path",
     "clip-rule",
     "color",
@@ -1279,8 +1281,10 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "flood-opacity",
     "font-family",
     "font-size",
+    "font-size-adjust",
     "font-stretch",
     "font-style",
+    "font-variant",
     "font-weight",
     "image-rendering",
     "letter-spacing",
@@ -1289,9 +1293,11 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "marker-mid",
     "marker-start",
     "mask",
+    "mask-type",
     "opacity",
     "overflow",
     "paint-order",
+    "pointer-events",
     "shape-rendering",
     "stop-color",
     "stop-opacity",
@@ -1305,11 +1311,15 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "stroke-width",
     "text-anchor",
     "text-decoration",
+    "text-overflow",
+    "text-rendering",
     "transform-origin",
+    "unicode-bidi",
     "vector-effect",
     "visibility",
     "white-space",
     "word-spacing",
+    "writing-mode",
 ];
 
 /// An SVG `transform` attribute (SVG 1.1 syntax: unitless numbers,
@@ -1398,7 +1408,9 @@ fn geometry_attribute(name: &str, an: &str, outermost: bool) -> bool {
 fn is_presentation_attribute(an: &str) -> bool {
     let yes = matches!(
         an,
-        "clip-path"
+        "alignment-baseline"
+            | "baseline-shift"
+            | "clip-path"
             | "clip-rule"
             | "color"
             | "color-interpolation"
@@ -1415,8 +1427,10 @@ fn is_presentation_attribute(an: &str) -> bool {
             | "flood-opacity"
             | "font-family"
             | "font-size"
+            | "font-size-adjust"
             | "font-stretch"
             | "font-style"
+            | "font-variant"
             | "font-weight"
             | "image-rendering"
             | "letter-spacing"
@@ -1425,9 +1439,11 @@ fn is_presentation_attribute(an: &str) -> bool {
             | "marker-mid"
             | "marker-start"
             | "mask"
+            | "mask-type"
             | "opacity"
             | "overflow"
             | "paint-order"
+            | "pointer-events"
             | "shape-rendering"
             | "stop-color"
             | "stop-opacity"
@@ -1441,11 +1457,15 @@ fn is_presentation_attribute(an: &str) -> bool {
             | "stroke-width"
             | "text-anchor"
             | "text-decoration"
+            | "text-overflow"
+            | "text-rendering"
             | "transform-origin"
+            | "unicode-bidi"
             | "vector-effect"
             | "visibility"
             | "white-space"
             | "word-spacing"
+            | "writing-mode"
     );
     debug_assert_eq!(yes, PRESENTATION_ATTRIBUTES.contains(&an));
     yes
@@ -1676,6 +1696,18 @@ mod tests {
         let st = get(&dom, &s, "s");
         assert_eq!(st.svg.stop_color, SvgColor::CurrentColor);
         assert_eq!(st.svg.stop_opacity, 0.5);
+    }
+
+    #[test]
+    fn svg2_presentation_attributes() {
+        // font-variant, text-overflow and pointer-events (SVG 2 §6.6).
+        let (dom, s) = styles(
+            r#"<svg><text id=t font-variant="small-caps" text-overflow="ellipsis" pointer-events="none">x</text></svg>"#,
+        );
+        let t = get(&dom, &s, "t");
+        assert_eq!(t.font.features.caps, crate::font_features::Caps::SmallCaps);
+        assert!(t.text_overflow.is_some());
+        assert_eq!(t.pointer_events, crate::ui::PointerEvents::None);
     }
 
     #[test]

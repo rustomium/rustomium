@@ -5135,6 +5135,36 @@ fn hyphens_and_webkit_hyphens() {
 }
 
 #[test]
+fn contain_and_content_visibility() {
+    use crate::ui::{Contain, ContentVisibility};
+    let css = |v: &str| {
+        style_of(&format!("{STD}<p id=x style='contain: {v}'></p>"), "x")
+            .contain
+            .to_css()
+    };
+    assert_eq!(css("none"), "none");
+    assert_eq!(css("style layout paint"), "content");
+    assert_eq!(css("paint style size layout"), "strict");
+    assert_eq!(css("layout inline-size"), "inline-size layout");
+    assert_eq!(css("size layout paint"), "size layout paint");
+    // Invalid: repeats, both sizes, keywords with others.
+    for bad in [
+        "style style",
+        "size inline-size",
+        "strict paint",
+        "none style",
+    ] {
+        assert_eq!(css(bad), "none", "{bad}");
+    }
+    assert!(Contain::from_bits(Contain::LAYOUT | Contain::STYLE).has(Contain::STYLE));
+    let s = style_of(
+        &format!("{STD}<p id=x style='content-visibility: hidden'></p>"),
+        "x",
+    );
+    assert_eq!(s.content_visibility, ContentVisibility::Hidden);
+}
+
+#[test]
 fn counter_properties_and_functions() {
     use crate::counters::{CounterProperty as C, to_css};
     let (dom, d) = doc(&format!(
@@ -5160,6 +5190,46 @@ fn counter_properties_and_functions() {
             ContentItem::Counters("b".into(), ".".into(), ListStyleType::LowerRoman),
         ]))
     );
+    // `symbols()` styles (symbolic by default; numeric and alphabetic
+    // need two symbols).
+    use crate::computed::{CounterSymbols, SymbolsType};
+    let s = style_of(
+        &format!(
+            "{STD}<p id=x style='content: counter(a, symbols(\"*\")) counters(b, \".\", symbols(numeric \"0\" \"1\"))'></p>"
+        ),
+        "x",
+    );
+    let sym = |kind, l: &[&str]| {
+        ListStyleType::Symbols(Arc::new(CounterSymbols {
+            kind,
+            symbols: l.iter().map(|&x| Arc::from(x)).collect(),
+        }))
+    };
+    assert_eq!(
+        s.content,
+        Content::Items(Arc::from([
+            ContentItem::Counter("a".into(), sym(SymbolsType::Symbolic, &["*"])),
+            ContentItem::Counters(
+                "b".into(),
+                ".".into(),
+                sym(SymbolsType::Numeric, &["0", "1"])
+            ),
+        ]))
+    );
+    for bad in [
+        "symbols()",
+        "symbols(fixed)",
+        "symbols(a b)",
+        "symbols(additive \"a\" \"b\")",
+        "symbols(alphabetic \"a\")",
+        "\"a\"",
+    ] {
+        let s = style_of(
+            &format!("{STD}<p id=x style='content: counter(a, {bad})'></p>"),
+            "x",
+        );
+        assert!(!matches!(s.content, Content::Items(_)), "{bad}");
+    }
     // Invalid values are dropped; counters are not inherited.
     let y = &st.element_styles(by_id(&dom, d, "y")).unwrap().primary;
     assert!(y.counter_reset.is_none() && y.counter_increment.is_none());

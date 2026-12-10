@@ -1093,7 +1093,6 @@ css/CSS2/css1/c5525-fltmrgn-000.xht
 css/CSS2/css1/c5525-fltwidth-001.xht
 css/CSS2/css1/c5525-fltwidth-003.xht
 css/CSS2/css1/c5526-fltclr-000.xht
-css/CSS2/css1/c561-list-displ-000.xht
 css/CSS2/css1/c562-white-sp-000.xht
 css/CSS2/css1/c563-list-type-000.xht
 css/CSS2/css1/c62-percent-000.xht

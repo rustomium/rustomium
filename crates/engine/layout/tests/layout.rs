@@ -1140,6 +1140,42 @@ fn containers_scope_counter_changes() {
 }
 
 #[test]
+fn style_containment_scopes_counter_changes() {
+    // `contain: style` (also in `strict` and `content`) and the style
+    // containment of `content-visibility: auto | hidden`.
+    for c in [
+        "contain: style",
+        "contain: content",
+        "contain: strict",
+        "content-visibility: hidden",
+        "content-visibility: auto",
+    ] {
+        let d = run(
+            r#"<div class=r><p class=a>a</p><section class=c>
+               <p class=i>c</p><p class=a>d</p></section><p class=a>e</p></div>"#,
+            &format!(
+                ".r {{ counter-reset: n 5 }} .i {{ counter-increment: n 1000 }} .c {{ {c} }}
+                 .a::after {{ content: '=' counter(n) }}"
+            ),
+        );
+        let afters: Vec<String> = d
+            .texts()
+            .into_iter()
+            .map(|t| t.0)
+            .filter(|t| t.starts_with('='))
+            .collect();
+        assert_eq!(afters, ["=5", "=1000", "=5"], "{c}");
+    }
+    // An element without a box has no style containment.
+    let d = run(
+        r#"<div class=r><section class=c><p class=i>c</p></section><p class=a>e</p></div>"#,
+        ".r { counter-reset: n 5 } .i { counter-increment: n 1000 }
+         .c { contain: style; display: contents } .a::after { content: '=' counter(n) }",
+    );
+    assert!(d.texts().iter().any(|t| t.0 == "=1005"));
+}
+
+#[test]
 fn display_contents_does_not_scope_counters() {
     let d = run(
         r#"<div style="display: contents"><p class=c>a</p></div>
