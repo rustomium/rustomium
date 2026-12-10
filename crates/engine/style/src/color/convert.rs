@@ -340,25 +340,14 @@ fn prophoto_gamma(v: f64) -> f64 {
     }
 }
 
-const REC2020_A: f64 = 1.099_296_826_809_44;
-const REC2020_B: f64 = 0.018_053_968_510_807;
-
+/// `rec2020` uses the BT.1886 transfer function, a pure 2.4 gamma (CSS
+/// Color 4 §10.7).
 fn rec2020_linear(v: f64) -> f64 {
-    let a = v.abs();
-    if a < REC2020_B * 4.5 {
-        v / 4.5
-    } else {
-        v.signum() * ((a + REC2020_A - 1.0) / REC2020_A).powf(1.0 / 0.45)
-    }
+    v.signum() * v.abs().powf(2.4)
 }
 
 fn rec2020_gamma(v: f64) -> f64 {
-    let a = v.abs();
-    if a >= REC2020_B {
-        v.signum() * (REC2020_A * a.powf(0.45) - (REC2020_A - 1.0))
-    } else {
-        4.5 * v
-    }
+    v.signum() * v.abs().powf(1.0 / 2.4)
 }
 
 /// `[h, s, l]` (saturation and lightness in `0..=100`) to sRGB.
@@ -414,7 +403,22 @@ pub(super) fn rgb_to_hsl_pct([r, g, b]: [f64; 3]) -> [f64; 3] {
 /// NaN when powerless.
 pub(super) fn rgb_to_hwb_pct(rgb: [f64; 3]) -> [f64; 3] {
     let [r, g, b] = rgb;
-    let mut hue = rgb_to_hsl_pct(rgb)[0];
+    // The hue as `rgb_to_hsl_pct` finds it, but without the half turn for
+    // negative saturations (out of gamut colours).
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let mut hue = if d == 0.0 {
+        f64::NAN
+    } else {
+        (if max == r {
+            (g - b) / d + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / d + 2.0
+        } else {
+            (r - g) / d + 4.0
+        } * 60.0)
+            .rem_euclid(360.0)
+    };
     let white = r.min(g).min(b);
     let black = 1.0 - r.max(g).max(b);
     if white + black >= 1.0 - 1e-6 {
@@ -428,10 +432,16 @@ const LCH_POWERLESS: f64 = 0.0015;
 /// The chroma under which an OKLCh hue is powerless.
 const OKLCH_POWERLESS: f64 = 0.000_004;
 
+/// Whether `v` is at most `epsilon`, give or take the precision of the
+/// `f32` components are kept in.
+fn at_most(v: f64, epsilon: f64) -> bool {
+    v <= epsilon * (1.0 + 1e-6)
+}
+
 /// Lab to LCH (hue NaN when powerless).
 fn lab_to_lch_powerless(lab: [f64; 3], epsilon: f64) -> [f64; 3] {
     let mut lch = lab_to_lch(lab);
-    if lch[1] <= epsilon {
+    if at_most(lch[1], epsilon) {
         lch[2] = f64::NAN;
     }
     lch
@@ -439,7 +449,7 @@ fn lab_to_lch_powerless(lab: [f64; 3], epsilon: f64) -> [f64; 3] {
 
 /// LCH to Lab, an achromatic colour when the hue is powerless.
 fn lch_to_lab_powerless([l, c, h]: [f64; 3], epsilon: f64) -> [f64; 3] {
-    if c <= epsilon {
+    if at_most(c, epsilon) {
         [l, 0.0, 0.0]
     } else {
         lch_to_lab([l, c, h])
@@ -545,11 +555,33 @@ pub(super) fn convert_missing(
     comps: [Option<f64>; 3],
     to: ColorSpace,
 ) -> [Option<f64>; 3] {
+    use ColorSpace as S;
     if same_model(from, to) {
         return comps;
     }
-    let raw = comps.map(|c| c.unwrap_or(0.0));
-    let out = from_xyz(to, to_xyz(from, raw));
+    let mut raw = comps.map(|c| c.unwrap_or(0.0));
+    // A colour whose hue is powerless converts as the grey it is (its
+    // chroma or saturation 0), and its hue stays missing in polar spaces.
+    let achromatic = match from {
+        S::Lch => at_most(raw[1], LCH_POWERLESS),
+        S::Oklch => at_most(raw[1], OKLCH_POWERLESS),
+        S::Hsl | S::LegacyHsl => at_most(raw[1].abs(), HSL_POWERLESS * 100.0),
+        S::Hwb | S::LegacyHwb => raw[1] + raw[2] >= 100.0 * (1.0 - 1e-6),
+        _ => false,
+    };
+    if achromatic && matches!(from, S::Lch | S::Oklch | S::Hsl | S::LegacyHsl) {
+        raw[1] = 0.0;
+    }
+    let mut out = from_xyz(to, to_xyz(from, raw));
+    // A powerless hue has no chroma (or saturation) either.
+    if let Some(h) = to.hue_index()
+        && (achromatic || out[h].is_nan())
+    {
+        out[h] = f64::NAN;
+        if matches!(to, S::Lch | S::Oklch | S::Hsl) {
+            out[1] = 0.0;
+        }
+    }
     let src = categories(from);
     let dst = categories(to);
     let missing = |cat: Cat| {

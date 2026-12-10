@@ -180,3 +180,50 @@ fn computed_serialization() {
     );
     assert_eq!(computed("oklch(0.5 0.1 none)"), "oklch(0.5 0.1 none)");
 }
+
+#[test]
+fn conversions() {
+    // `rec2020` has a pure 2.4 gamma.
+    assert_eq!(
+        computed("color(from color(rec2020 0.25 0.5 0.75) srgb r g b)"),
+        "color(srgb -0.328686 0.491201 0.761852)"
+    );
+    // HWB hues of colours out of gamut are not turned by half a turn.
+    assert_eq!(
+        computed("hwb(from lch(none 20 180) h w b)"),
+        computed("rgb(from lch(none 20 180) r g b)")
+    );
+    assert_eq!(
+        computed("hwb(from lch(none 20 none) h w b)"),
+        "hwb(none -5.952886% 86.900169%)"
+    );
+    // Achromatic colours convert without chroma, their hue missing.
+    assert_eq!(
+        computed("oklch(from lch(20 0.0015 180) l c h)"),
+        "oklch(0.310345 0 none)"
+    );
+    assert_eq!(
+        computed("hwb(from hsl(180 0.001% 50%) h w b)"),
+        "hwb(none 50% 50%)"
+    );
+    assert_eq!(
+        computed("color-mix(in hsl, lch(100% 0 0), blue)"),
+        "color(srgb 0.625 0.625 0.875)"
+    );
+    // `alpha()`
+    assert_eq!(computed("alpha(from red / 0.5)"), "color(srgb 1 0 0 / 0.5)");
+    assert_eq!(
+        computed("alpha(from rgba(255, 0, 0, 0.8) / calc(alpha + 0.1))"),
+        "color(srgb 1 0 0 / 0.9)"
+    );
+    assert_eq!(
+        specified("alpha(from currentcolor / calc(alpha * 0.5))"),
+        "alpha(from currentcolor / calc(0.5 * alpha))"
+    );
+    assert!(parse_color_str("alpha(from red)").is_none());
+    // Infinite channels serialize as `calc()`.
+    assert_eq!(
+        computed("lch(50 calc(infinity) 0)"),
+        "lch(50 calc(infinity) 0)"
+    );
+}

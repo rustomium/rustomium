@@ -74,11 +74,6 @@ fn percentage(input: &mut Input<'_>) -> Option<MixPercentage> {
             if ty != CalcType::Percentage || node.has_keywords() {
                 return None;
             }
-            if let calc::Node::Percentage(v) = node
-                && !(0.0..=100.0).contains(&v)
-            {
-                return None;
-            }
             Some(MixPercentage::Calc(Box::new(node)))
         }
         _ => None,

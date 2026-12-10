@@ -373,6 +373,8 @@ pub enum FunctionKind {
     Oklch,
     /// `color()` with a predefined space.
     Color(ColorSpace),
+    /// `alpha(from <color> / <alpha>)`: the origin with another alpha.
+    Alpha,
 }
 
 impl FunctionKind {
@@ -400,6 +402,7 @@ impl FunctionKind {
             FunctionKind::Oklab => ColorSpace::Oklab,
             FunctionKind::Oklch => ColorSpace::Oklch,
             FunctionKind::Color(s) => s,
+            FunctionKind::Alpha => ColorSpace::Srgb,
         }
     }
 
@@ -407,6 +410,7 @@ impl FunctionKind {
         match self {
             FunctionKind::Rgb => "rgb",
             FunctionKind::Color(_) => "color",
+            FunctionKind::Alpha => "alpha",
             k => k.space().color_fn_name(),
         }
     }
@@ -423,6 +427,7 @@ impl FunctionKind {
                 ["x", "y", "z", "alpha"]
             }
             FunctionKind::Color(_) => ["r", "g", "b", "alpha"],
+            FunctionKind::Alpha => ["", "", "", "alpha"],
         }
     }
 
@@ -446,7 +451,7 @@ impl FunctionKind {
             (FunctionKind::Lch, _) => 150.0,
             (FunctionKind::Oklab, 0) | (FunctionKind::Oklch, 0) => 1.0,
             (FunctionKind::Oklab | FunctionKind::Oklch, _) => 0.4,
-            (FunctionKind::Color(_), _) => 1.0,
+            (FunctionKind::Color(_) | FunctionKind::Alpha, _) => 1.0,
         }
     }
 }
@@ -467,6 +472,34 @@ pub struct ColorFunction {
 impl ColorFunction {
     /// The colour, given the origin's (resolved) colour.
     fn compute(&self, origin: Option<&AbsoluteColor>) -> AbsoluteColor {
+        if self.kind == FunctionKind::Alpha {
+            let o = origin
+                .copied()
+                .unwrap_or(AbsoluteColor::srgb(0.0, 0.0, 0.0, 0.0));
+            let mut c = if o.space.is_legacy() {
+                o.convert(ColorSpace::Srgb)
+            } else {
+                o
+            };
+            let kws = [None, None, None, o.alpha.map(f64::from)];
+            c.alpha = match &self.alpha {
+                None => kws[3],
+                Some(ChannelValue::None) => None,
+                Some(ChannelValue::Number(n)) => Some(f64::from(*n)),
+                Some(ChannelValue::Percentage(p)) => Some(f64::from(*p) / 100.0),
+                Some(ChannelValue::Keyword(_)) => kws[3],
+                Some(ChannelValue::Calc(n)) => {
+                    Some(if n.ty() == Some(calc::CalcType::Percentage) {
+                        n.eval(&kws) / 100.0
+                    } else {
+                        n.eval(&kws)
+                    })
+                }
+                Some(ChannelValue::Angle(_)) => Some(0.0),
+            }
+            .map(|a| if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) } as f32);
+            return c;
+        }
         let space = self.kind.space();
         // The channel keywords' values, in the channels' units.
         let mut kws = [None; 4];
@@ -513,7 +546,6 @@ impl ColorFunction {
         }
         .map(|a| a.clamp(0.0, 1.0));
         let relative = origin.is_some();
-        let finite = |v: f64| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
         let hue = |v: Option<f64>| {
             v.map(|h| {
                 if h.is_finite() {
@@ -539,11 +571,10 @@ impl ColorFunction {
             }
             FunctionKind::Hsl | FunctionKind::Hwb => {
                 let mut v = [hue(c[0]), c[1], c[2]];
-                if !relative {
+                // (Whiteness and blackness are not clamped: computed values
+                // out of gamut round-trip.)
+                if !relative && self.kind == FunctionKind::Hsl {
                     v[1] = v[1].map(|s| s.max(0.0));
-                    if self.kind == FunctionKind::Hwb {
-                        v[2] = v[2].map(|b| b.max(0.0));
-                    }
                 }
                 let legacy = !relative && v.iter().all(Option::is_some) && alpha.is_some();
                 let space = match (self.kind, legacy) {
@@ -577,11 +608,11 @@ impl ColorFunction {
                     ],
                 )
             }
-            FunctionKind::Color(_) => (space, c),
+            FunctionKind::Color(_) | FunctionKind::Alpha => (space, c),
         };
         AbsoluteColor {
             space,
-            components: comps.map(|v| v.map(|v| finite(v) as f32)),
+            components: comps.map(|v| v.map(|v| v as f32)),
             alpha: alpha.map(|a| a as f32),
         }
     }
@@ -593,6 +624,24 @@ impl ColorFunction {
         if let Some(origin) = &self.origin {
             out.push_str("from ");
             origin.write_specified(out);
+            if self.kind == FunctionKind::Alpha {
+                if let Some(a) = &self.alpha {
+                    out.push_str(" / ");
+                    match a {
+                        ChannelValue::None => out.push_str("none"),
+                        ChannelValue::Number(n) => out.push_str(&num(*n)),
+                        ChannelValue::Percentage(p) => {
+                            out.push_str(&num(*p));
+                            out.push('%');
+                        }
+                        ChannelValue::Keyword(_) => out.push_str("alpha"),
+                        ChannelValue::Calc(n) => out.push_str(&n.to_css(&kws)),
+                        ChannelValue::Angle(a) => out.push_str(&num(*a)),
+                    }
+                }
+                out.push(')');
+                return;
+            }
             out.push(' ');
             if let FunctionKind::Color(s) = self.kind {
                 out.push_str(s.color_fn_name());
@@ -852,7 +901,11 @@ impl SpecifiedColor {
 
 /// Formats a number for serialization (at most six decimals).
 fn num(v: f32) -> String {
-    calc::number(f64::from(v))
+    if v.is_finite() {
+        calc::number(f64::from(v))
+    } else {
+        format!("calc({})", calc::number(f64::from(v)))
+    }
 }
 
 fn opt_num(v: Option<f32>) -> String {
@@ -1265,6 +1318,24 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
     let mut input = Input::new(args);
     // Relative colours: `rgb(from <color> …)`, `color(from <color> <space> …)`.
     if input.expect_ident("from") {
+        if name == "alpha" {
+            let origin = parse_color_inner(&mut input, depth + 1)?;
+            let kws = FunctionKind::Alpha.keywords();
+            // (The alpha is required.)
+            if !input.delim('/') {
+                return None;
+            }
+            let alpha = Some(parse_channel_value(&mut input, &kws, false)?);
+            if !input.is_exhausted() {
+                return None;
+            }
+            return Some(SpecifiedColor::Function(Box::new(ColorFunction {
+                kind: FunctionKind::Alpha,
+                origin: Some(origin),
+                channels: [ChannelValue::None, ChannelValue::None, ChannelValue::None],
+                alpha,
+            })));
+        }
         let kind = if name == "color" {
             None
         } else {
