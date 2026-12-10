@@ -689,7 +689,7 @@ fn new_window_for(vm: &mut Vm, w: &WindowInfo) -> WindowInfo {
     if let Some(p) = w.parent {
         reindex_frames(vm, p);
     }
-    discard_window(vm, w);
+    discard_window(vm, w, false);
     out
 }
 
@@ -715,7 +715,34 @@ pub fn window_document(vm: &Vm, global: ObjRef) -> Option<NodeId> {
 /// objects; those keep working.
 ///
 /// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#destroy-a-document>
-fn discard_window(vm: &mut Vm, w: &WindowInfo) {
+/// `detached`: the frame was removed (not navigated to a new document).
+fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
+    // The Navigation API of a removed frame aborts its ongoing navigation
+    // and rejects its pending traversals ("inform the navigation API about
+    // child navigable destruction").
+    // "Unload a document": `pagehide` and `unload` (the Navigation API
+    // refuses new navigations meanwhile).
+    {
+        let saved = vm.realm;
+        vm.realm = w.realm;
+        if let Some(f) = realm_hook(vm, w.realm, "unloading") {
+            let _ = vm.call(&f, Value::Undefined, &[Value::Bool(true)]);
+        }
+        let _ = crate::dom::events::fire_page_transition(vm, w.global, "pagehide");
+        let _ = crate::dom::events::fire_event(vm, w.global, "unload", false, false);
+        if let Some(f) = realm_hook(vm, w.realm, "unloading") {
+            let _ = vm.call(&f, Value::Undefined, &[Value::Bool(false)]);
+        }
+        vm.realm = saved;
+    }
+    if let Some(f) = realm_hook(vm, w.realm, "destroy") {
+        let saved = vm.realm;
+        vm.realm = w.realm;
+        if let Err(t) = vm.call(&f, Value::Undefined, &[Value::Bool(detached)]) {
+            let _ = crate::dom::events::report_exception(vm, t);
+        }
+        vm.realm = saved;
+    }
     let env = env(vm);
     let realm = w.realm;
     let doc = w.document.get();
@@ -961,7 +988,7 @@ pub fn disconnect_frames(vm: &mut Vm) {
     }
     for w in &discarded {
         crate::oopif::discarded(&env, w);
-        discard_window(vm, w);
+        discard_window(vm, w, true);
     }
 }
 
@@ -1014,6 +1041,19 @@ pub fn find_named_frame(env: &Env, global: ObjRef, name: &str) -> Option<NodeId>
 /// document), as for `location.href = url` or a link with a matching
 /// `target`.
 pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
+    navigate_frame_with(vm, frame, url, &crate::navigation::NavParams::default());
+}
+
+/// [`navigate_frame_to`] with the navigation's history handling and
+/// initiator: unless `params.hook` is false, the frame window's
+/// Navigation API sees the navigation first (it handles same-document
+/// navigations itself and may cancel or intercept the others).
+pub fn navigate_frame_with(
+    vm: &mut Vm,
+    frame: NodeId,
+    url: &str,
+    params: &crate::navigation::NavParams,
+) {
     let env = env(vm);
     let Some(w) = window_for_frame(&env, frame) else {
         return;
@@ -1039,6 +1079,9 @@ pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
     if matches!(abs.scheme(), "javascript") {
         return;
     }
+    if params.hook && !crate::navigation::nav_hook(vm, w.realm, &href, params) {
+        return;
+    }
     // A fragment navigation stays in the document (and its Window).
     let current = w.document.get().and_then(|d| {
         env.dom
@@ -1047,6 +1090,7 @@ pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
             .and_then(|d| d.url.as_deref().map(str::to_owned))
     });
     if let Some(current) = current
+        && !params.cross_document
         && href.contains('#')
         && strip_fragment(&current) == strip_fragment(&href)
     {
@@ -1326,7 +1370,7 @@ fn child_window(env: &Env, global: ObjRef, i: usize) -> Option<ObjRef> {
 }
 
 /// `N.registerRealmHook(name, fn)`.
-fn n_register_realm_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_register_realm_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();
     let realm = vm.realm;
     let env = env(vm);

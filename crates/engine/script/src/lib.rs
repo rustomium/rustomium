@@ -1476,6 +1476,21 @@ impl Page {
         });
     }
 
+    /// The user followed the link at or around `node` (a trusted click) in
+    /// the current tab, or in the frame element `frame` its `target` names:
+    /// frames navigate here, and the top-level window's Navigation API sees
+    /// the navigation first (see
+    /// [`rustomium_bindings::navigation::follow_link`]). Returns the URL
+    /// the embedder should load in the tab, if any.
+    pub fn follow_link(&mut self, node: NodeId, frame: Option<NodeId>) -> Option<String> {
+        let mut out = None;
+        self.guard(|vm, s| {
+            out = rustomium_bindings::navigation::follow_link(vm, node, frame);
+            loader::microtask_checkpoint(vm, s)
+        });
+        out
+    }
+
     /// Runs `f` (an out-of-process iframe event, see
     /// [`rustomium_bindings::oopif`]) as a task: under the task budget,
     /// with a microtask checkpoint after it.

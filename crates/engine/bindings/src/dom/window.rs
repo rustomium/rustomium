@@ -548,6 +548,15 @@ impl WindowMethods for Imp {
         let realm = crate::frames::window_for_global(&env, this).map(|w| w.realm);
         if let Some(realm) = realm {
             crate::netstream::abort_realm(&env, realm);
+            drop(env);
+            // The Navigation API aborts its ongoing navigation.
+            if let Some(f) = crate::frames::realm_hook(vm, realm, "stop") {
+                let saved = vm.realm;
+                vm.realm = realm;
+                let r = vm.call(&f, Value::Undefined, &[]);
+                vm.realm = saved;
+                r?;
+            }
         }
         Ok(())
     }
@@ -559,11 +568,14 @@ impl WindowMethods for Imp {
     }
     fn open(
         vm: &mut Vm,
-        _this: ObjRef,
+        this: ObjRef,
         u: String,
-        _t: String,
+        t: String,
         _f: String,
     ) -> JsResult<Option<ObjRef>> {
+        if let Some(w) = crate::navigation::open_existing(vm, this, u.trim(), &t) {
+            return Ok(Some(w));
+        }
         // A new tab cannot be scripted from here: the opener gets `null`
         // (as with `noopener`).
         crate::view::open_window(vm, &u);
@@ -763,27 +775,15 @@ impl LocationMethods for Imp {
         Ok(loc_url(vm, this))
     }
     fn set_href(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
-        if let Some(frame) = frame_of_location(vm, this) {
-            crate::frames::navigate_frame_to(vm, frame, &value);
-            return Ok(());
-        }
-        crate::view::navigate(vm, &value, false);
+        location_navigate(vm, this, &value, "auto");
         Ok(())
     }
     fn assign(vm: &mut Vm, this: ObjRef, url: String) -> JsResult<()> {
-        if let Some(frame) = frame_of_location(vm, this) {
-            crate::frames::navigate_frame_to(vm, frame, &url);
-            return Ok(());
-        }
-        crate::view::navigate(vm, &url, false);
+        location_navigate(vm, this, &url, "auto");
         Ok(())
     }
     fn replace(vm: &mut Vm, this: ObjRef, url: String) -> JsResult<()> {
-        if let Some(frame) = frame_of_location(vm, this) {
-            crate::frames::navigate_frame_to(vm, frame, &url);
-            return Ok(());
-        }
-        crate::view::navigate(vm, &url, true);
+        location_navigate(vm, this, &url, "replace");
         Ok(())
     }
     fn set_protocol(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
@@ -843,17 +843,41 @@ impl LocationMethods for Imp {
     }
     fn set_hash(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
         let current = loc_url(vm, this);
-        let base = current.split('#').next().unwrap_or(&current).to_owned();
+        let Ok(mut u) = rustomium_url::Url::parse(&current) else {
+            return Ok(());
+        };
+        let old = u.fragment().map(str::to_owned);
         let frag = value.strip_prefix('#').unwrap_or(&value);
-        navigate_fragment(vm, &format!("{base}#{frag}"));
+        u.set_hash(&format!("#{frag}"));
+        // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-location-hash
+        // (the same fragment does not navigate).
+        if u.fragment().map(str::to_owned) == old {
+            return Ok(());
+        }
+        let href = u.href();
+        location_navigate(vm, this, &href, "auto");
         Ok(())
     }
     fn reload(vm: &mut Vm, this: ObjRef) -> JsResult<()> {
-        main_location(vm, this)?;
-        if let Some(h) = env(vm).view.borrow().clone() {
-            h.navigate(crate::view::NavigationRequest::Reload);
-        }
+        let current = loc_url(vm, this);
+        location_navigate(vm, this, &current, "reload");
         Ok(())
+    }
+}
+
+/// Navigates the window of the `Location` object `loc` to `url` (a
+/// `Location` method or setter): the window's Navigation API sees it
+/// first.
+fn location_navigate(vm: &mut Vm, loc: ObjRef, url: &str, handling: &'static str) {
+    let p = crate::navigation::NavParams {
+        handling,
+        source: "location",
+        cross_document: handling == "reload",
+        ..Default::default()
+    };
+    match frame_of_location(vm, loc) {
+        Some(frame) => crate::frames::navigate_frame_with(vm, frame, url, &p),
+        None => crate::view::navigate_with(vm, url, &p),
     }
 }
 
@@ -918,7 +942,11 @@ fn set_location_part(vm: &mut Vm, f: impl FnOnce(&mut rustomium_url::Url)) {
     f(&mut u);
     let href = u.href();
     if href != current {
-        crate::view::navigate(vm, &href, false);
+        let p = crate::navigation::NavParams {
+            source: "location",
+            ..Default::default()
+        };
+        crate::view::navigate_with(vm, &href, &p);
     }
 }
 

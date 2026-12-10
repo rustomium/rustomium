@@ -831,6 +831,8 @@ fn frame_document_load(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, doc: NodeId) 
     let saved = vm.realm;
     vm.realm = w.realm;
     let r = events::fire_event(vm, w.global, "load", false, false)
+        .and_then(|_| microtask_checkpoint(vm, s))
+        .and_then(|_| events::fire_pageshow(vm, w.global))
         .and_then(|_| microtask_checkpoint(vm, s));
     vm.realm = saved;
     let mut st = s.state.borrow_mut();
@@ -1066,6 +1068,8 @@ fn drive_frame_parser(
         events::fire_event(vm, d, "DOMContentLoaded", true, false)?;
         microtask_checkpoint(vm, s)?;
         events::fire_event(vm, w.global, "load", false, false)?;
+        microtask_checkpoint(vm, s)?;
+        events::fire_pageshow(vm, w.global)?;
         microtask_checkpoint(vm, s)
     })();
     vm.realm = saved;
@@ -1843,6 +1847,8 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 fire_document_event(vm, s, "readystatechange", false)?;
                 if let Some(g) = s.env.global.get() {
                     events::fire_event(vm, g, "load", false, false)?;
+                    microtask_checkpoint(vm, s)?;
+                    events::fire_pageshow(vm, g)?;
                 }
             }
         }

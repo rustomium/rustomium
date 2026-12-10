@@ -2000,6 +2000,18 @@ pub fn navigate_top(vm: &mut Vm, url: &str) {
 /// Navigates the window to `url` (relative to the document base). Fragment
 /// changes stay in the document.
 pub fn navigate(vm: &mut Vm, url: &str, replace: bool) {
+    let params = crate::navigation::NavParams {
+        handling: if replace { "replace" } else { "auto" },
+        ..Default::default()
+    };
+    navigate_with(vm, url, &params);
+}
+
+/// [`navigate`] with the navigation's history handling and initiator:
+/// unless `params.hook` is false, the window's Navigation API sees the
+/// navigation first (it handles same-document navigations itself and may
+/// cancel or intercept the others).
+pub fn navigate_with(vm: &mut Vm, url: &str, params: &crate::navigation::NavParams) {
     let base = document_base(vm);
     let Some(target) = rustomium_url::Url::parse(&base)
         .ok()
@@ -2012,9 +2024,24 @@ pub fn navigate(vm: &mut Vm, url: &str, replace: bool) {
         return;
     }
     let href = target.href();
+    if params.hook {
+        let realm = env(vm).windows.borrow().first().map(|w| w.realm);
+        if let Some(realm) = realm
+            && !crate::navigation::nav_hook(vm, realm, &href, params)
+        {
+            return;
+        }
+    }
+    let replace = params.handling == "replace";
+    if params.handling == "reload" {
+        if let Some(h) = host(vm) {
+            h.navigate(NavigationRequest::Reload);
+        }
+        return;
+    }
     let current = env(vm).url.borrow().clone();
     let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
-    if href.contains('#') && strip(&href) == strip(&current) {
+    if !params.cross_document && href.contains('#') && strip(&href) == strip(&current) {
         crate::dom::window::navigate_fragment(vm, &href);
         if let Some(h) = host(vm) {
             h.navigate(NavigationRequest::UrlChanged { url: href, replace });
@@ -2383,7 +2410,11 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
 pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let natives = vm.new_object();
     vm.root(&Value::Object(natives));
-    for &(name, len, f) in NATIVES.iter().chain(crate::urlpattern::NATIVES) {
+    for &(name, len, f) in NATIVES
+        .iter()
+        .chain(crate::urlpattern::NATIVES)
+        .chain(crate::navigation::NATIVES)
+    {
         let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
         vm.define_value(
             natives,

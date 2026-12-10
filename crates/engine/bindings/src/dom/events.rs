@@ -1933,6 +1933,30 @@ impl AbortControllerMethods for Imp {
 }
 
 /// Fires a simple trusted event named `type_` at `target`.
+/// Fires `pageshow` (a `PageTransitionEvent`, `persisted` false) at the
+/// window `global` once its document has loaded.
+pub fn fire_pageshow(vm: &mut Vm, global: ObjRef) -> JsResult<bool> {
+    fire_page_transition(vm, global, "pageshow")
+}
+
+/// Fires `pageshow` or `pagehide` (`persisted` false) at `global`.
+pub fn fire_page_transition(vm: &mut Vm, global: ObjRef, type_: &str) -> JsResult<bool> {
+    let proto = rt::interface_proto(vm, &crate::generated::PAGE_TRANSITION_EVENT_SPEC);
+    let e = new_event_object(
+        vm,
+        &crate::generated::PAGE_TRANSITION_EVENT_CLASS,
+        proto,
+        type_,
+        false,
+        false,
+    );
+    set_field(vm, e, "persisted", Value::Bool(false));
+    if let Some(d) = event_data_mut(vm, e) {
+        d.is_trusted = true;
+    }
+    dispatch(vm, global, e)
+}
+
 pub fn fire_event(
     vm: &mut Vm,
     target: ObjRef,

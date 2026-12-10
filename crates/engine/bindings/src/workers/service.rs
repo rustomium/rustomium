@@ -196,7 +196,11 @@ struct Registration {
 #[derive(Debug, Clone)]
 struct Client {
     id: String,
+    /// The creation URL (`Client.url`).
     url: String,
+    /// The document's current URL (changed by `pushState` and fragment
+    /// navigations): the runner finds nested documents' clients by it.
+    current_url: String,
     origin: String,
     inbox: Weak<Inbox>,
     inbox_id: u64,
@@ -931,7 +935,7 @@ impl ServiceWorkers {
         let c = st
             .clients
             .iter()
-            .filter(|c| c.inbox_id == inbox_id && c.url == url)
+            .filter(|c| c.inbox_id == inbox_id && c.current_url == url)
             .max_by_key(|c| c.seq)?;
         let controller = c
             .controller
@@ -1465,6 +1469,32 @@ pub(crate) fn discard_client_realm(vm: &Vm, realm: RealmId) -> bool {
     true
 }
 
+/// The document of the window realm `realm` changed its URL without
+/// navigating (`pushState`, fragments): its client is still found by it
+/// (its creation URL and controller stay).
+pub(crate) fn client_url_changed(vm: &Vm, realm: RealmId, url: &str) {
+    let Some(agent) = super::agent(vm) else {
+        return;
+    };
+    let Some(id) = agent
+        .service
+        .borrow()
+        .realms
+        .iter()
+        .find(|(r, _)| *r == realm)
+        .map(|(_, id)| id.clone())
+    else {
+        return;
+    };
+    let sw = lock(&agent.cluster().services).clone();
+    if let Some(sw) = sw {
+        let mut st = lock(&sw.state);
+        for c in st.clients.iter_mut().filter(|c| c.id == id) {
+            c.current_url = url.to_owned();
+        }
+    }
+}
+
 /// The initial `about:blank` document of the window realm `realm` was
 /// replaced by a document that reuses its Window: if the realm was a
 /// client, it becomes the new document's client (its URL and controller
@@ -1527,6 +1557,7 @@ fn ensure_client(vm: &mut Vm, agent: &AgentContext, sw: &ServiceWorkers) -> Stri
     let seq = st.seq;
     st.clients.push(Client {
         id: id.clone(),
+        current_url: url.clone(),
         url,
         origin,
         inbox: Arc::downgrade(&agent.inbox),
