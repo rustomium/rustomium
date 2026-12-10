@@ -1,32 +1,49 @@
-//! `<color>` parsing, conversion to sRGB and serialization.
+//! `<color>` parsing, conversion and serialization.
 //!
-//! <https://www.w3.org/TR/css-color-4/> and parts of
-//! <https://www.w3.org/TR/css-color-5/> (`color-mix()`, `light-dark()`,
-//! `device-cmyk()`).
+//! <https://www.w3.org/TR/css-color-4/> and
+//! <https://drafts.csswg.org/css-color-5/> (`color-mix()`, relative colour
+//! syntax, `light-dark()`, `contrast-color()`, `device-cmyk()`).
 //!
-//! Specified colours keep their colour space (so they can be serialized as
-//! CSS Color 4 requires); [`SpecifiedColor::to_rgba`] converts to the sRGB
-//! [`Rgba`] used by computed values, clipping out-of-gamut colours.
-//! Relative colour syntax (`rgb(from …)`) is not supported.
+//! A [`SpecifiedColor`] keeps what serializing the specified value needs
+//! (keywords, `calc()` in channels, relative colours and `color-mix()`
+//! as written); [`SpecifiedColor::resolve`] gives the computed
+//! [`AbsoluteColor`] (colour space kept, `none` components kept where CSS
+//! Color 4 keeps them), and [`SpecifiedColor::to_rgba`] the clipped sRGB
+//! [`Rgba`] used for rendering.
+
+pub mod calc;
+mod convert;
+mod mix;
 
 use rustomium_css_parser::{ComponentValue, Function, Token, parse_component_values};
 
-use crate::computed::{ColorScheme, Rgba};
+use crate::computed::{ColorScheme, HueInterpolation, Rgba};
 use crate::input::{Input, split_commas};
-use crate::values::{self, CalcKind, Context, angle_to_deg, is_math_function};
+use crate::values::angle_to_deg;
+
+use convert::{convert_missing, from_xyz, hsl_to_rgb, to_xyz};
+pub use mix::interpolate_oklab;
 
 /// A colour space of an absolute colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorSpace {
-    /// sRGB from a legacy syntax (`#hex`, names, `rgb()`, `hsl()`, `hwb()`),
-    /// components in `0..=1`.
+    /// sRGB from a legacy syntax (`#hex`, names, `rgb()`), components in
+    /// `0..=1`; serializes as `rgb()`.
     LegacySrgb,
+    /// `hsl()` without `none`: `[h, s, l]`, saturation and lightness in
+    /// `0..=100`; serializes as `rgb()`.
+    LegacyHsl,
+    /// `hwb()` without `none`: `[h, w, b]`, whiteness and blackness in
+    /// `0..=100`; serializes as `rgb()`.
+    LegacyHwb,
     /// `color(srgb …)`
     Srgb,
     /// `color(srgb-linear …)`
     SrgbLinear,
     /// `color(display-p3 …)`
     DisplayP3,
+    /// `color(display-p3-linear …)`
+    DisplayP3Linear,
     /// `color(a98-rgb …)`
     A98Rgb,
     /// `color(prophoto-rgb …)`
@@ -45,6 +62,11 @@ pub enum ColorSpace {
     Oklab,
     /// `oklch()`
     Oklch,
+    /// HSL as a modern colour (with `none`, or the result of a mix or a
+    /// relative colour): like [`ColorSpace::LegacyHsl`].
+    Hsl,
+    /// HWB as a modern colour: like [`ColorSpace::LegacyHwb`].
+    Hwb,
 }
 
 impl ColorSpace {
@@ -53,6 +75,7 @@ impl ColorSpace {
             "srgb" => ColorSpace::Srgb,
             "srgb-linear" => ColorSpace::SrgbLinear,
             "display-p3" => ColorSpace::DisplayP3,
+            "display-p3-linear" => ColorSpace::DisplayP3Linear,
             "a98-rgb" => ColorSpace::A98Rgb,
             "prophoto-rgb" => ColorSpace::ProphotoRgb,
             "rec2020" => ColorSpace::Rec2020,
@@ -62,11 +85,25 @@ impl ColorSpace {
         })
     }
 
+    /// The space of `color-mix(in <name>, …)`.
+    fn from_mix_name(name: &str) -> Option<ColorSpace> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "lab" => ColorSpace::Lab,
+            "lch" => ColorSpace::Lch,
+            "oklab" => ColorSpace::Oklab,
+            "oklch" => ColorSpace::Oklch,
+            "hsl" => ColorSpace::Hsl,
+            "hwb" => ColorSpace::Hwb,
+            other => return ColorSpace::from_color_fn_name(other),
+        })
+    }
+
     fn color_fn_name(self) -> &'static str {
         match self {
             ColorSpace::LegacySrgb | ColorSpace::Srgb => "srgb",
             ColorSpace::SrgbLinear => "srgb-linear",
             ColorSpace::DisplayP3 => "display-p3",
+            ColorSpace::DisplayP3Linear => "display-p3-linear",
             ColorSpace::A98Rgb => "a98-rgb",
             ColorSpace::ProphotoRgb => "prophoto-rgb",
             ColorSpace::Rec2020 => "rec2020",
@@ -76,6 +113,28 @@ impl ColorSpace {
             ColorSpace::Lch => "lch",
             ColorSpace::Oklab => "oklab",
             ColorSpace::Oklch => "oklch",
+            ColorSpace::LegacyHsl | ColorSpace::Hsl => "hsl",
+            ColorSpace::LegacyHwb | ColorSpace::Hwb => "hwb",
+        }
+    }
+
+    /// Whether colours of this space serialize with the legacy `rgb()`
+    /// syntax.
+    pub fn is_legacy(self) -> bool {
+        matches!(
+            self,
+            ColorSpace::LegacySrgb | ColorSpace::LegacyHsl | ColorSpace::LegacyHwb
+        )
+    }
+
+    /// The index of the hue component of a polar space.
+    fn hue_index(self) -> Option<usize> {
+        match self {
+            ColorSpace::Lch | ColorSpace::Oklch => Some(2),
+            ColorSpace::Hsl | ColorSpace::Hwb | ColorSpace::LegacyHsl | ColorSpace::LegacyHwb => {
+                Some(0)
+            }
+            _ => None,
         }
     }
 }
@@ -101,6 +160,11 @@ impl AbsoluteColor {
         }
     }
 
+    /// The legacy sRGB colour of a computed [`Rgba`].
+    pub fn from_rgba(c: Rgba) -> Self {
+        AbsoluteColor::srgb(c.r, c.g, c.b, c.a)
+    }
+
     /// Converts to sRGB, clipped to gamut.
     pub fn to_rgba(&self) -> Rgba {
         let [r, g, b] = self.to_srgb_unclipped();
@@ -120,7 +184,13 @@ impl AbsoluteColor {
     }
 
     fn comps(&self) -> [f64; 3] {
-        self.components.map(|c| f64::from(c.unwrap_or(0.0)))
+        self.components
+            .map(|c| f64::from(c.unwrap_or(0.0)))
+            .map(|v| if v.is_nan() { 0.0 } else { v })
+    }
+
+    fn comps_opt(&self) -> [Option<f64>; 3] {
+        self.components.map(|c| c.map(f64::from))
     }
 
     /// Converts to (unclipped) gamma-encoded sRGB.
@@ -128,56 +198,15 @@ impl AbsoluteColor {
         let c = self.comps();
         match self.space {
             ColorSpace::LegacySrgb | ColorSpace::Srgb => c,
-            _ => {
-                let xyz = self.to_xyz_d65();
-                let lin = mat(&XYZ_TO_LIN_SRGB, xyz);
-                lin.map(srgb_gamma)
-            }
+            ColorSpace::LegacyHsl | ColorSpace::Hsl => convert::hsl_pct_to_rgb(c),
+            ColorSpace::LegacyHwb | ColorSpace::Hwb => convert::hwb_pct_to_rgb(c),
+            _ => from_xyz(ColorSpace::Srgb, self.to_xyz_d65()),
         }
     }
 
     /// Converts to CIE XYZ (D65).
     pub fn to_xyz_d65(&self) -> [f64; 3] {
-        let c = self.comps();
-        match self.space {
-            ColorSpace::LegacySrgb | ColorSpace::Srgb => mat(&LIN_SRGB_TO_XYZ, c.map(srgb_linear)),
-            ColorSpace::SrgbLinear => mat(&LIN_SRGB_TO_XYZ, c),
-            ColorSpace::DisplayP3 => mat(&LIN_P3_TO_XYZ, c.map(srgb_linear)),
-            ColorSpace::A98Rgb => mat(
-                &LIN_A98_TO_XYZ,
-                c.map(|v| v.signum() * v.abs().powf(563.0 / 256.0)),
-            ),
-            ColorSpace::ProphotoRgb => {
-                let lin = c.map(|v| {
-                    let a = v.abs();
-                    if a <= 16.0 / 512.0 {
-                        v / 16.0
-                    } else {
-                        v.signum() * a.powf(1.8)
-                    }
-                });
-                mat(&D50_TO_D65, mat(&LIN_PROPHOTO_TO_XYZ_D50, lin))
-            }
-            ColorSpace::Rec2020 => {
-                const A: f64 = 1.099_296_826_809_44;
-                const B: f64 = 0.018_053_968_510_807;
-                let lin = c.map(|v| {
-                    let a = v.abs();
-                    if a < B * 4.5 {
-                        v / 4.5
-                    } else {
-                        v.signum() * ((a + A - 1.0) / A).powf(1.0 / 0.45)
-                    }
-                });
-                mat(&LIN_2020_TO_XYZ, lin)
-            }
-            ColorSpace::XyzD50 => mat(&D50_TO_D65, c),
-            ColorSpace::XyzD65 => c,
-            ColorSpace::Lab => mat(&D50_TO_D65, lab_to_xyz_d50(c)),
-            ColorSpace::Lch => mat(&D50_TO_D65, lab_to_xyz_d50(lch_to_lab(c))),
-            ColorSpace::Oklab => oklab_to_xyz(c),
-            ColorSpace::Oklch => oklab_to_xyz(lch_to_lab(c)),
-        }
+        to_xyz(self.space, self.comps())
     }
 
     /// Converts this colour into `space` (components never `none`).
@@ -185,358 +214,94 @@ impl AbsoluteColor {
         if space == self.space {
             return *self;
         }
-        let xyz = self.to_xyz_d65();
-        let c: [f64; 3] = match space {
-            ColorSpace::LegacySrgb | ColorSpace::Srgb => mat(&XYZ_TO_LIN_SRGB, xyz).map(srgb_gamma),
-            ColorSpace::SrgbLinear => mat(&XYZ_TO_LIN_SRGB, xyz),
-            ColorSpace::XyzD65 => xyz,
-            ColorSpace::XyzD50 => mat(&D65_TO_D50, xyz),
-            ColorSpace::Lab => xyz_d50_to_lab(mat(&D65_TO_D50, xyz)),
-            ColorSpace::Lch => lab_to_lch(xyz_d50_to_lab(mat(&D65_TO_D50, xyz))),
-            ColorSpace::Oklab => xyz_to_oklab(xyz),
-            ColorSpace::Oklch => lab_to_lch(xyz_to_oklab(xyz)),
-            // Other RGB spaces are only used as mixing spaces rarely: mix in sRGB.
-            _ => mat(&XYZ_TO_LIN_SRGB, xyz).map(srgb_gamma),
-        };
-        let space = match space {
-            ColorSpace::DisplayP3
-            | ColorSpace::A98Rgb
-            | ColorSpace::ProphotoRgb
-            | ColorSpace::Rec2020 => ColorSpace::Srgb,
-            s => s,
-        };
+        let c = from_xyz(space, self.to_xyz_d65());
         AbsoluteColor {
             space,
-            components: c.map(|v| Some(v as f32)),
+            components: c.map(|v| Some(if v.is_nan() { 0.0 } else { v as f32 })),
+            alpha: self.alpha,
+        }
+    }
+
+    /// Converts this colour into `space` as interpolation and relative
+    /// colours do: missing components carry forward to analogous ones and
+    /// powerless hues become missing (CSS Color 4 §12.2, §4.4).
+    pub fn convert_missing(&self, space: ColorSpace) -> AbsoluteColor {
+        let c = convert_missing(self.space, self.comps_opt(), space);
+        AbsoluteColor {
+            space,
+            components: c.map(|v| v.map(|v| v as f32)),
             alpha: self.alpha,
         }
     }
 }
 
-fn mat(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
-    ]
-}
-
-fn srgb_linear(v: f64) -> f64 {
-    let a = v.abs();
-    if a <= 0.04045 {
-        v / 12.92
-    } else {
-        v.signum() * ((a + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn srgb_gamma(v: f64) -> f64 {
-    let a = v.abs();
-    if a > 0.003_130_8 {
-        v.signum() * (1.055 * a.powf(1.0 / 2.4) - 0.055)
-    } else {
-        12.92 * v
-    }
-}
-
-// Matrices from CSS Color 4, §18 (sample code for colour conversions).
-const LIN_SRGB_TO_XYZ: [[f64; 3]; 3] = [
-    [
-        0.412_390_799_265_959_34,
-        0.357_584_339_383_878,
-        0.180_480_788_401_834_3,
-    ],
-    [
-        0.212_639_005_871_510_27,
-        0.715_168_678_767_756,
-        0.072_192_315_360_733_71,
-    ],
-    [
-        0.019_330_818_715_591_82,
-        0.119_194_779_794_625_98,
-        0.950_532_152_249_660_7,
-    ],
+/// A system colour keyword (CSS Color 4 §6.2), resolved for light schemes.
+const SYSTEM_COLORS: &[(&str, u32)] = &[
+    ("accentcolor", 0x0075ff),
+    ("accentcolortext", 0xffffff),
+    ("activeborder", 0x767676),
+    ("activecaption", 0xefefef),
+    ("activetext", 0xff0000),
+    ("appworkspace", 0xefefef),
+    ("background", 0xffffff),
+    ("buttonborder", 0x767676),
+    ("buttonface", 0xefefef),
+    ("buttonhighlight", 0xefefef),
+    ("buttonshadow", 0x767676),
+    ("buttontext", 0x000000),
+    ("canvas", 0xffffff),
+    ("canvastext", 0x000000),
+    ("captiontext", 0x000000),
+    ("field", 0xffffff),
+    ("fieldtext", 0x000000),
+    ("graytext", 0x6d6d6d),
+    ("highlight", 0x0075ff),
+    ("highlighttext", 0xffffff),
+    ("inactiveborder", 0x767676),
+    ("inactivecaption", 0xefefef),
+    ("inactivecaptiontext", 0x6d6d6d),
+    ("infobackground", 0xefefef),
+    ("infotext", 0x000000),
+    ("linktext", 0x0000ee),
+    ("mark", 0xffff00),
+    ("marktext", 0x000000),
+    ("menu", 0xefefef),
+    ("menutext", 0x000000),
+    ("scrollbar", 0xefefef),
+    ("selecteditem", 0x0075ff),
+    ("selecteditemtext", 0xffffff),
+    ("threeddarkshadow", 0x767676),
+    ("threedface", 0xefefef),
+    ("threedhighlight", 0x767676),
+    ("threedlightshadow", 0xefefef),
+    ("threedshadow", 0x767676),
+    ("visitedtext", 0x551a8b),
+    ("window", 0xffffff),
+    ("windowframe", 0x767676),
+    ("windowtext", 0x000000),
 ];
-const XYZ_TO_LIN_SRGB: [[f64; 3]; 3] = [
-    [
-        3.240_969_941_904_522_6,
-        -1.537_383_177_570_094,
-        -0.498_610_760_293_003_4,
-    ],
-    [
-        -0.969_243_636_280_879_6,
-        1.875_967_501_507_720_2,
-        0.041_555_057_407_175_59,
-    ],
-    [
-        0.055_630_079_696_993_66,
-        -0.203_976_958_888_976_52,
-        1.056_971_514_242_878_6,
-    ],
-];
-const LIN_P3_TO_XYZ: [[f64; 3]; 3] = [
-    [
-        0.486_570_948_648_216_2,
-        0.265_667_693_169_093_06,
-        0.198_217_285_234_362_5,
-    ],
-    [
-        0.228_974_564_069_748_8,
-        0.691_738_521_836_506_4,
-        0.079_286_914_093_745,
-    ],
-    [0.0, 0.045_113_381_858_902_64, 1.043_944_368_900_976],
-];
-const LIN_A98_TO_XYZ: [[f64; 3]; 3] = [
-    [
-        0.576_669_042_910_130_5,
-        0.185_558_237_906_546_3,
-        0.188_228_646_234_994_7,
-    ],
-    [
-        0.297_344_975_250_536_05,
-        0.627_363_566_255_466_1,
-        0.075_291_458_493_997_8,
-    ],
-    [
-        0.027_031_361_386_412_34,
-        0.070_688_852_535_827_23,
-        0.991_337_536_837_638_8,
-    ],
-];
-const LIN_PROPHOTO_TO_XYZ_D50: [[f64; 3]; 3] = [
-    [
-        0.797_766_644_900_642_3,
-        0.135_181_297_400_533_08,
-        0.031_347_734_128_392_2,
-    ],
-    [
-        0.288_074_828_819_401_3,
-        0.711_835_234_241_873,
-        0.000_089_936_938_725_64,
-    ],
-    [0.0, 0.0, 0.825_104_602_510_460_2],
-];
-const LIN_2020_TO_XYZ: [[f64; 3]; 3] = [
-    [
-        0.636_958_048_301_291_4,
-        0.144_616_903_586_208_32,
-        0.168_880_975_164_172_1,
-    ],
-    [
-        0.262_700_212_011_267_1,
-        0.677_998_071_518_870_8,
-        0.059_301_716_469_861_96,
-    ],
-    [0.0, 0.028_072_693_049_087_428, 1.060_985_057_710_791],
-];
-const D50_TO_D65: [[f64; 3]; 3] = [
-    [
-        0.955_473_421_488_075,
-        -0.023_098_454_948_764_71,
-        0.063_259_243_200_570_72,
-    ],
-    [
-        -0.028_369_709_333_863_7,
-        1.009_995_398_081_304_1,
-        0.021_041_441_191_917_323,
-    ],
-    [
-        0.012_314_014_864_481_998,
-        -0.020_507_649_298_898_964,
-        1.330_365_926_242_124,
-    ],
-];
-const D65_TO_D50: [[f64; 3]; 3] = [
-    [
-        1.047_929_792_544_996_9,
-        0.022_946_870_601_609_652,
-        -0.050_192_266_289_205_24,
-    ],
-    [
-        0.029_627_808_770_055_99,
-        0.990_434_426_753_879_9,
-        -0.017_073_799_063_418_826,
-    ],
-    [
-        -0.009_243_040_646_204_504,
-        0.015_055_191_490_298_152,
-        0.751_874_281_428_137_1,
-    ],
-];
-const D50_WHITE: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
-const XYZ_TO_LMS: [[f64; 3]; 3] = [
-    [
-        0.819_022_437_996_703,
-        0.361_906_260_052_890_4,
-        -0.128_873_781_520_987_9,
-    ],
-    [
-        0.032_983_653_932_388_5,
-        0.929_286_861_586_343_4,
-        0.036_144_666_350_642_4,
-    ],
-    [
-        0.048_177_189_359_624_2,
-        0.264_239_531_752_730_8,
-        0.633_547_828_469_430_9,
-    ],
-];
-const LMS_TO_OKLAB: [[f64; 3]; 3] = [
-    [
-        0.210_454_268_309_314,
-        0.793_617_774_702_305_4,
-        -0.004_072_043_011_619_3,
-    ],
-    [
-        1.977_998_532_431_168_4,
-        -2.428_592_242_048_58,
-        0.450_593_709_617_411,
-    ],
-    [
-        0.025_904_042_465_547_8,
-        0.782_771_712_457_529_6,
-        -0.808_675_754_923_077_4,
-    ],
-];
-const OKLAB_TO_LMS: [[f64; 3]; 3] = [
-    [1.0, 0.396_337_777_376_174_9, 0.215_803_757_309_913_6],
-    [1.0, -0.105_561_345_815_658_6, -0.063_854_172_825_813_3],
-    [1.0, -0.089_484_177_529_811_9, -1.291_485_548_019_409_2],
-];
-const LMS_TO_XYZ: [[f64; 3]; 3] = [
-    [
-        1.226_879_875_845_924_3,
-        -0.557_814_994_460_217_1,
-        0.281_391_045_665_964_7,
-    ],
-    [
-        -0.040_575_745_214_800_8,
-        1.112_286_803_280_317,
-        -0.071_711_058_065_516_4,
-    ],
-    [
-        -0.076_372_936_674_660_1,
-        -0.421_493_332_402_243_2,
-        1.586_924_019_836_781_6,
-    ],
-];
-
-const KAPPA: f64 = 24389.0 / 27.0;
-const EPSILON: f64 = 216.0 / 24389.0;
-
-fn lab_to_xyz_d50([l, a, b]: [f64; 3]) -> [f64; 3] {
-    let f1 = (l + 16.0) / 116.0;
-    let f0 = a / 500.0 + f1;
-    let f2 = f1 - b / 200.0;
-    let x = if f0.powi(3) > EPSILON {
-        f0.powi(3)
-    } else {
-        (116.0 * f0 - 16.0) / KAPPA
-    };
-    let y = if l > KAPPA * EPSILON {
-        ((l + 16.0) / 116.0).powi(3)
-    } else {
-        l / KAPPA
-    };
-    let z = if f2.powi(3) > EPSILON {
-        f2.powi(3)
-    } else {
-        (116.0 * f2 - 16.0) / KAPPA
-    };
-    [x * D50_WHITE[0], y * D50_WHITE[1], z * D50_WHITE[2]]
-}
-
-fn xyz_d50_to_lab(xyz: [f64; 3]) -> [f64; 3] {
-    let f = |i: usize| {
-        let v = xyz[i] / D50_WHITE[i];
-        if v > EPSILON {
-            v.cbrt()
-        } else {
-            (KAPPA * v + 16.0) / 116.0
-        }
-    };
-    let (f0, f1, f2) = (f(0), f(1), f(2));
-    [116.0 * f1 - 16.0, 500.0 * (f0 - f1), 200.0 * (f1 - f2)]
-}
-
-fn lch_to_lab([l, c, h]: [f64; 3]) -> [f64; 3] {
-    let h = h.to_radians();
-    [l, c * h.cos(), c * h.sin()]
-}
-
-fn lab_to_lch([l, a, b]: [f64; 3]) -> [f64; 3] {
-    let c = (a * a + b * b).sqrt();
-    let mut h = b.atan2(a).to_degrees();
-    if h < 0.0 {
-        h += 360.0;
-    }
-    [l, c, h]
-}
-
-fn oklab_to_xyz(lab: [f64; 3]) -> [f64; 3] {
-    let lms = mat(&OKLAB_TO_LMS, lab).map(|v| v * v * v);
-    mat(&LMS_TO_XYZ, lms)
-}
-
-fn xyz_to_oklab(xyz: [f64; 3]) -> [f64; 3] {
-    let lms = mat(&XYZ_TO_LMS, xyz).map(f64::cbrt);
-    mat(&LMS_TO_OKLAB, lms)
-}
-
-fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [f64; 3] {
-    let h = h.rem_euclid(360.0);
-    let f = |n: f64| {
-        let k = (n + h / 30.0) % 12.0;
-        let a = s * l.min(1.0 - l);
-        l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
-    };
-    [f(0.0), f(8.0), f(4.0)]
-}
-
-fn hwb_to_rgb(h: f64, w: f64, b: f64) -> [f64; 3] {
-    if w + b >= 1.0 {
-        let gray = w / (w + b);
-        return [gray; 3];
-    }
-    hsl_to_rgb(h, 1.0, 0.5).map(|c| c * (1.0 - w - b) + w)
-}
-
-/// A system colour keyword (CSS Color 4 §6.2), resolved for light schemes
-/// unless noted.
-fn system_color(name: &str) -> Option<(u8, u8, u8)> {
-    Some(match name.to_ascii_lowercase().as_str() {
-        "canvas" | "field" | "window" | "background" => (255, 255, 255),
-        "canvastext" | "fieldtext" | "buttontext" | "windowtext" | "captiontext" | "infotext"
-        | "menutext" | "marktext" => (0, 0, 0),
-        "linktext" => (0, 0, 238),
-        "visitedtext" => (85, 26, 139),
-        "activetext" => (255, 0, 0),
-        "buttonface" | "threedface" | "buttonhighlight" | "threedlightshadow" | "menu"
-        | "scrollbar" | "appworkspace" | "activecaption" | "inactivecaption" | "infobackground" => {
-            (239, 239, 239)
-        }
-        "buttonborder" | "activeborder" | "inactiveborder" | "threeddarkshadow"
-        | "threedhighlight" | "threedshadow" | "buttonshadow" | "windowframe" => (118, 118, 118),
-        "graytext" | "inactivecaptiontext" => (109, 109, 109),
-        "highlight" | "selecteditem" | "accentcolor" => (0, 117, 255),
-        "highlighttext" | "selecteditemtext" | "accentcolortext" => (255, 255, 255),
-        "mark" => (255, 255, 0),
-        _ => return None,
-    })
-}
 
 /// A specified `<color>`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpecifiedColor {
     /// An absolute colour.
     Absolute(AbsoluteColor),
+    /// A named or system colour keyword (or `transparent`), lowercase.
+    Named {
+        /// The keyword.
+        name: &'static str,
+        /// Its colour.
+        color: AbsoluteColor,
+    },
     /// `currentcolor`.
     CurrentColor,
     /// `light-dark(light, dark)`.
     LightDark(Box<SpecifiedColor>, Box<SpecifiedColor>),
-    /// `color-mix()` whose operands need computed-time resolution.
+    /// `color-mix()`.
     Mix(Box<ColorMix>),
+    /// A colour function kept as written: a relative colour, or channels
+    /// with math functions.
+    Function(Box<ColorFunction>),
     /// `contrast-color(color)`: white or black, whichever contrasts more.
     Contrast(Box<SpecifiedColor>),
     /// `device-cmyk()` or `color(--custom …)`: kept for serialization,
@@ -551,15 +316,348 @@ pub enum SpecifiedColor {
     },
 }
 
-/// A `color-mix()` with unresolved operands.
+/// A percentage of a `color-mix()` item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MixPercentage {
+    /// A percentage (`50%` is `50.0`).
+    Value(f32),
+    /// A math function resolving to a percentage.
+    Calc(Box<calc::Node>),
+}
+
+/// A `color-mix()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorMix {
-    /// The interpolation space.
+    /// The interpolation space (`oklab` when not given).
     pub space: ColorSpace,
-    /// First colour and percentage.
-    pub first: (SpecifiedColor, Option<f32>),
-    /// Second colour and percentage.
-    pub second: (SpecifiedColor, Option<f32>),
+    /// The hue interpolation method.
+    pub hue: HueInterpolation,
+    /// The colours and their percentages.
+    pub items: Vec<(SpecifiedColor, Option<MixPercentage>)>,
+}
+
+/// A channel of a colour function as written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChannelValue {
+    /// `none`
+    None,
+    /// A number.
+    Number(f32),
+    /// A percentage.
+    Percentage(f32),
+    /// An angle in degrees.
+    Angle(f32),
+    /// A channel keyword of a relative colour (`r`, `l`, `alpha`, …): its
+    /// index (3 is `alpha`).
+    Keyword(u8),
+    /// A math function.
+    Calc(Box<calc::Node>),
+}
+
+/// The function of a [`ColorFunction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionKind {
+    /// `rgb()` / `rgba()`
+    Rgb,
+    /// `hsl()` / `hsla()`
+    Hsl,
+    /// `hwb()`
+    Hwb,
+    /// `lab()`
+    Lab,
+    /// `lch()`
+    Lch,
+    /// `oklab()`
+    Oklab,
+    /// `oklch()`
+    Oklch,
+    /// `color()` with a predefined space.
+    Color(ColorSpace),
+}
+
+impl FunctionKind {
+    fn from_name(name: &str) -> Option<FunctionKind> {
+        Some(match name {
+            "rgb" | "rgba" => FunctionKind::Rgb,
+            "hsl" | "hsla" => FunctionKind::Hsl,
+            "hwb" => FunctionKind::Hwb,
+            "lab" => FunctionKind::Lab,
+            "lch" => FunctionKind::Lch,
+            "oklab" => FunctionKind::Oklab,
+            "oklch" => FunctionKind::Oklch,
+            _ => return None,
+        })
+    }
+
+    /// The space the channels are in.
+    fn space(self) -> ColorSpace {
+        match self {
+            FunctionKind::Rgb => ColorSpace::Srgb,
+            FunctionKind::Hsl => ColorSpace::Hsl,
+            FunctionKind::Hwb => ColorSpace::Hwb,
+            FunctionKind::Lab => ColorSpace::Lab,
+            FunctionKind::Lch => ColorSpace::Lch,
+            FunctionKind::Oklab => ColorSpace::Oklab,
+            FunctionKind::Oklch => ColorSpace::Oklch,
+            FunctionKind::Color(s) => s,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            FunctionKind::Rgb => "rgb",
+            FunctionKind::Color(_) => "color",
+            k => k.space().color_fn_name(),
+        }
+    }
+
+    /// The channel keywords (and `alpha`).
+    fn keywords(self) -> [&'static str; 4] {
+        match self {
+            FunctionKind::Rgb => ["r", "g", "b", "alpha"],
+            FunctionKind::Hsl => ["h", "s", "l", "alpha"],
+            FunctionKind::Hwb => ["h", "w", "b", "alpha"],
+            FunctionKind::Lab | FunctionKind::Oklab => ["l", "a", "b", "alpha"],
+            FunctionKind::Lch | FunctionKind::Oklch => ["l", "c", "h", "alpha"],
+            FunctionKind::Color(ColorSpace::XyzD50 | ColorSpace::XyzD65) => {
+                ["x", "y", "z", "alpha"]
+            }
+            FunctionKind::Color(_) => ["r", "g", "b", "alpha"],
+        }
+    }
+
+    /// Whether channel `i` is a hue (takes angles).
+    fn is_hue(self, i: usize) -> bool {
+        match self {
+            FunctionKind::Hsl | FunctionKind::Hwb => i == 0,
+            FunctionKind::Lch | FunctionKind::Oklch => i == 2,
+            _ => false,
+        }
+    }
+
+    /// What 100% of channel `i` is (in the channel's units).
+    fn percent_scale(self, i: usize) -> f64 {
+        match (self, i) {
+            (_, 3) => 1.0,
+            (FunctionKind::Rgb, _) => 255.0,
+            (FunctionKind::Hsl | FunctionKind::Hwb, _) => 100.0,
+            (FunctionKind::Lab, 0) | (FunctionKind::Lch, 0) => 100.0,
+            (FunctionKind::Lab, _) => 125.0,
+            (FunctionKind::Lch, _) => 150.0,
+            (FunctionKind::Oklab, 0) | (FunctionKind::Oklch, 0) => 1.0,
+            (FunctionKind::Oklab | FunctionKind::Oklch, _) => 0.4,
+            (FunctionKind::Color(_), _) => 1.0,
+        }
+    }
+}
+
+/// A colour function kept as written (see [`SpecifiedColor::Function`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorFunction {
+    /// The function.
+    pub kind: FunctionKind,
+    /// The origin colour of a relative colour.
+    pub origin: Option<SpecifiedColor>,
+    /// The three channels.
+    pub channels: [ChannelValue; 3],
+    /// The alpha channel (`None` when omitted).
+    pub alpha: Option<ChannelValue>,
+}
+
+impl ColorFunction {
+    /// The colour, given the origin's (resolved) colour.
+    fn compute(&self, origin: Option<&AbsoluteColor>) -> AbsoluteColor {
+        let space = self.kind.space();
+        // The channel keywords' values, in the channels' units.
+        let mut kws = [None; 4];
+        if let Some(o) = origin {
+            let c = o.convert_missing(space);
+            for (kw, comp) in kws.iter_mut().zip(c.components) {
+                *kw = comp.map(|v| {
+                    let v = f64::from(v);
+                    if self.kind == FunctionKind::Rgb {
+                        v * 255.0
+                    } else {
+                        v
+                    }
+                });
+            }
+            kws[3] = o.alpha.map(f64::from);
+        }
+        let channel = |v: &ChannelValue, i: usize| -> Option<f64> {
+            let scale = self.kind.percent_scale(i);
+            let v = match v {
+                ChannelValue::None => return None,
+                ChannelValue::Number(n) | ChannelValue::Angle(n) => f64::from(*n),
+                ChannelValue::Percentage(p) => f64::from(*p) / 100.0 * scale,
+                ChannelValue::Keyword(k) => kws[usize::from(*k)]?,
+                ChannelValue::Calc(node) => {
+                    let v = node.eval(&kws);
+                    if node.ty() == Some(calc::CalcType::Percentage) {
+                        v / 100.0 * scale
+                    } else {
+                        v
+                    }
+                }
+            };
+            Some(if v.is_nan() { 0.0 } else { v })
+        };
+        let mut c = [None; 3];
+        for (i, out) in c.iter_mut().enumerate() {
+            *out = channel(&self.channels[i], i);
+        }
+        let alpha = match &self.alpha {
+            None if origin.is_some() => kws[3],
+            None => Some(1.0),
+            Some(a) => channel(a, 3),
+        }
+        .map(|a| a.clamp(0.0, 1.0));
+        let relative = origin.is_some();
+        let finite = |v: f64| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+        let hue = |v: Option<f64>| {
+            v.map(|h| {
+                if h.is_finite() {
+                    h.rem_euclid(360.0)
+                } else {
+                    0.0
+                }
+            })
+        };
+        let (space, comps) = match self.kind {
+            FunctionKind::Rgb => {
+                let mut v = c.map(|v| v.map(|v| v / 255.0));
+                if !relative {
+                    v = v.map(|v| v.map(|v| v.clamp(0.0, 1.0)));
+                }
+                let legacy = !relative && v.iter().all(Option::is_some) && alpha.is_some();
+                let space = if legacy {
+                    ColorSpace::LegacySrgb
+                } else {
+                    ColorSpace::Srgb
+                };
+                (space, v)
+            }
+            FunctionKind::Hsl | FunctionKind::Hwb => {
+                let mut v = [hue(c[0]), c[1], c[2]];
+                if !relative {
+                    v[1] = v[1].map(|s| s.max(0.0));
+                    if self.kind == FunctionKind::Hwb {
+                        v[2] = v[2].map(|b| b.max(0.0));
+                    }
+                }
+                let legacy = !relative && v.iter().all(Option::is_some) && alpha.is_some();
+                let space = match (self.kind, legacy) {
+                    (FunctionKind::Hsl, true) => ColorSpace::LegacyHsl,
+                    (FunctionKind::Hsl, false) => ColorSpace::Hsl,
+                    (_, true) => ColorSpace::LegacyHwb,
+                    (_, false) => ColorSpace::Hwb,
+                };
+                (space, v)
+            }
+            FunctionKind::Lab | FunctionKind::Oklab => {
+                let max = if self.kind == FunctionKind::Lab {
+                    100.0
+                } else {
+                    1.0
+                };
+                (space, [c[0].map(|l| l.clamp(0.0, max)), c[1], c[2]])
+            }
+            FunctionKind::Lch | FunctionKind::Oklch => {
+                let max = if self.kind == FunctionKind::Lch {
+                    100.0
+                } else {
+                    1.0
+                };
+                (
+                    space,
+                    [
+                        c[0].map(|l| l.clamp(0.0, max)),
+                        c[1].map(|c| c.max(0.0)),
+                        hue(c[2]),
+                    ],
+                )
+            }
+            FunctionKind::Color(_) => (space, c),
+        };
+        AbsoluteColor {
+            space,
+            components: comps.map(|v| v.map(|v| finite(v) as f32)),
+            alpha: alpha.map(|a| a as f32),
+        }
+    }
+
+    fn serialize(&self, out: &mut String) {
+        let kws = self.kind.keywords();
+        out.push_str(self.kind.name());
+        out.push('(');
+        if let Some(origin) = &self.origin {
+            out.push_str("from ");
+            origin.write_specified(out);
+            out.push(' ');
+            if let FunctionKind::Color(s) = self.kind {
+                out.push_str(s.color_fn_name());
+                out.push(' ');
+            }
+            let write = |v: &ChannelValue, out: &mut String| match v {
+                ChannelValue::None => out.push_str("none"),
+                ChannelValue::Number(n) => out.push_str(&num(*n)),
+                ChannelValue::Percentage(p) => {
+                    out.push_str(&num(*p));
+                    out.push('%');
+                }
+                ChannelValue::Angle(a) => {
+                    out.push_str(&num(*a));
+                    out.push_str("deg");
+                }
+                ChannelValue::Keyword(k) => out.push_str(kws[usize::from(*k)]),
+                ChannelValue::Calc(n) => out.push_str(&n.to_css(&kws)),
+            };
+            for (i, c) in self.channels.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                write(c, out);
+            }
+            if let Some(a) = &self.alpha {
+                out.push_str(" / ");
+                write(a, out);
+            }
+            out.push(')');
+            return;
+        }
+        // Channels with math functions as simplified, others resolved.
+        let c = self.compute(None);
+        if let FunctionKind::Color(s) = self.kind {
+            out.push_str(s.color_fn_name());
+            out.push(' ');
+        }
+        for (i, ch) in self.channels.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            match ch {
+                ChannelValue::Calc(n) => out.push_str(&n.to_css(&kws)),
+                _ => out.push_str(&opt_num(c.components[i])),
+            }
+        }
+        match &self.alpha {
+            Some(ChannelValue::Calc(n)) => {
+                out.push_str(" / ");
+                out.push_str(&n.to_css(&kws));
+            }
+            _ => push_alpha(out, c.alpha),
+        }
+        out.push(')');
+    }
+}
+
+/// What resolving a colour needs: the current colour and colour scheme.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveContext {
+    /// The value of `currentcolor`.
+    pub current: AbsoluteColor,
+    /// The used colour scheme (for `light-dark()` and system colours).
+    pub scheme: ColorScheme,
 }
 
 impl SpecifiedColor {
@@ -568,11 +666,12 @@ impl SpecifiedColor {
         match self {
             SpecifiedColor::CurrentColor => true,
             SpecifiedColor::LightDark(a, b) => a.uses_current_color() || b.uses_current_color(),
-            SpecifiedColor::Mix(m) => {
-                m.first.0.uses_current_color() || m.second.0.uses_current_color()
-            }
+            SpecifiedColor::Mix(m) => m.items.iter().any(|(c, _)| c.uses_current_color()),
+            SpecifiedColor::Function(f) => f.origin.as_ref().is_some_and(Self::uses_current_color),
             SpecifiedColor::Contrast(c) => c.uses_current_color(),
-            SpecifiedColor::Absolute(_) | SpecifiedColor::Other { .. } => false,
+            SpecifiedColor::Absolute(_)
+            | SpecifiedColor::Named { .. }
+            | SpecifiedColor::Other { .. } => false,
         }
     }
 
@@ -590,30 +689,36 @@ impl SpecifiedColor {
         alpha: Some(0.0),
     });
 
-    /// Resolves to sRGB given the current colour and colour scheme.
-    pub fn to_rgba(&self, current: Rgba, scheme: ColorScheme) -> Rgba {
+    /// Whether the colour is a legacy sRGB colour (or `currentcolor`), as
+    /// gradients' default interpolation asks.
+    pub fn is_legacy(&self) -> bool {
         match self {
-            SpecifiedColor::Absolute(c) => c.to_rgba(),
-            SpecifiedColor::CurrentColor => current,
-            SpecifiedColor::LightDark(l, d) => match scheme {
-                ColorScheme::Light => l.to_rgba(current, scheme),
-                ColorScheme::Dark => d.to_rgba(current, scheme),
+            SpecifiedColor::Absolute(a) | SpecifiedColor::Named { color: a, .. } => {
+                a.space.is_legacy()
+            }
+            SpecifiedColor::CurrentColor => true,
+            SpecifiedColor::LightDark(a, b) => a.is_legacy() && b.is_legacy(),
+            _ => false,
+        }
+    }
+
+    /// The computed colour.
+    pub fn resolve(&self, cx: &ResolveContext) -> AbsoluteColor {
+        match self {
+            SpecifiedColor::Absolute(c) | SpecifiedColor::Named { color: c, .. } => *c,
+            SpecifiedColor::CurrentColor => cx.current,
+            SpecifiedColor::LightDark(l, d) => match cx.scheme {
+                ColorScheme::Light => l.resolve(cx),
+                ColorScheme::Dark => d.resolve(cx),
             },
-            SpecifiedColor::Mix(m) => {
-                let resolve = |c: &SpecifiedColor| {
-                    let rgba = c.to_rgba(current, scheme);
-                    AbsoluteColor::srgb(rgba.r, rgba.g, rgba.b, rgba.a)
-                };
-                mix(
-                    m.space,
-                    (resolve(&m.first.0), m.first.1),
-                    (resolve(&m.second.0), m.second.1),
-                )
-                .map_or(Rgba::TRANSPARENT, |c| c.to_rgba())
+            SpecifiedColor::Mix(m) => mix::resolve(m, cx),
+            SpecifiedColor::Function(f) => {
+                let origin = f.origin.as_ref().map(|o| o.resolve(cx));
+                f.compute(origin.as_ref())
             }
             SpecifiedColor::Contrast(c) => {
                 // WCAG 2.1 contrast against white and black.
-                let c = c.to_rgba(current, scheme);
+                let c = c.resolve(cx).to_rgba();
                 let lin = |v: f32| {
                     if v <= 0.04045 {
                         v / 12.92
@@ -622,11 +727,11 @@ impl SpecifiedColor {
                     }
                 };
                 let l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-                if 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 {
+                AbsoluteColor::from_rgba(if 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 {
                     Rgba::WHITE
                 } else {
                     Rgba::BLACK
-                }
+                })
             }
             SpecifiedColor::Other {
                 space,
@@ -636,103 +741,163 @@ impl SpecifiedColor {
                 if &**space == "device-cmyk" && components.len() == 4 {
                     let k = components[3];
                     let ch = |c: f32| 1.0 - (c * (1.0 - k) + k).min(1.0);
-                    Rgba {
-                        r: ch(components[0]),
-                        g: ch(components[1]),
-                        b: ch(components[2]),
-                        a: *alpha,
-                    }
+                    AbsoluteColor::srgb(
+                        ch(components[0]),
+                        ch(components[1]),
+                        ch(components[2]),
+                        *alpha,
+                    )
                 } else {
-                    Rgba {
-                        a: *alpha,
-                        ..Rgba::BLACK
-                    }
+                    AbsoluteColor::srgb(0.0, 0.0, 0.0, *alpha)
                 }
             }
         }
     }
 
-    /// Serializes as CSS Color 4 requires for specified values.
-    ///
-    /// <https://www.w3.org/TR/css-color-4/#serializing-color-values>
+    /// Resolves to sRGB given the current colour and colour scheme.
+    pub fn to_rgba(&self, current: Rgba, scheme: ColorScheme) -> Rgba {
+        match self {
+            SpecifiedColor::Absolute(c) | SpecifiedColor::Named { color: c, .. } => c.to_rgba(),
+            SpecifiedColor::CurrentColor => current,
+            _ => self
+                .resolve(&ResolveContext {
+                    current: AbsoluteColor::from_rgba(current),
+                    scheme,
+                })
+                .to_rgba(),
+        }
+    }
+
+    /// Serializes the computed value when it does not depend on
+    /// `currentcolor` (and the specified value otherwise), as registered
+    /// custom properties of syntax `<color>` do.
     pub fn to_css_string(&self) -> String {
-        self.serialize(false)
+        if self.uses_current_color() {
+            return self.to_specified_css();
+        }
+        let c = self.resolve(&ResolveContext {
+            current: AbsoluteColor::srgb(0.0, 0.0, 0.0, 1.0),
+            scheme: ColorScheme::Light,
+        });
+        serialize_computed(&c)
     }
 
     /// Like [`to_css_string`](Self::to_css_string), but legacy sRGB colours
-    /// are written as `color(srgb …)` (as inside `light-dark()`).
+    /// are written as `color(srgb …)`.
     pub fn to_css_string_modern(&self) -> String {
-        self.serialize(true)
+        if self.uses_current_color() {
+            return self.to_specified_css();
+        }
+        let c = self.resolve(&ResolveContext {
+            current: AbsoluteColor::srgb(0.0, 0.0, 0.0, 1.0),
+            scheme: ColorScheme::Light,
+        });
+        if c.space.is_legacy() {
+            serialize_computed(&c.convert(ColorSpace::Srgb))
+        } else {
+            serialize_computed(&c)
+        }
     }
 
-    fn serialize(&self, modern: bool) -> String {
+    /// Serializes the specified value (CSS Color 4 §15, CSS Color 5 §11).
+    pub fn to_specified_css(&self) -> String {
+        let mut s = String::new();
+        self.write_specified(&mut s);
+        s
+    }
+
+    fn write_specified(&self, out: &mut String) {
         match self {
-            SpecifiedColor::Absolute(c) => serialize_absolute(c, modern),
-            SpecifiedColor::CurrentColor => "currentcolor".into(),
+            SpecifiedColor::Absolute(c) => out.push_str(&serialize_computed(c)),
+            SpecifiedColor::Named { name, .. } => out.push_str(name),
+            SpecifiedColor::CurrentColor => out.push_str("currentcolor"),
             SpecifiedColor::LightDark(l, d) => {
-                format!(
-                    "light-dark({}, {})",
-                    l.serialize(modern),
-                    d.serialize(modern)
-                )
+                out.push_str("light-dark(");
+                l.write_specified(out);
+                out.push_str(", ");
+                d.write_specified(out);
+                out.push(')');
             }
-            SpecifiedColor::Mix(m) => {
-                let pct = |p: Option<f32>| p.map(|p| format!(" {}%", num(p))).unwrap_or_default();
-                format!(
-                    "color-mix(in {}, {}{}, {}{})",
-                    m.space.color_fn_name(),
-                    m.first.0.serialize(modern),
-                    pct(m.first.1),
-                    m.second.0.serialize(modern),
-                    pct(m.second.1)
-                )
+            SpecifiedColor::Mix(m) => mix::serialize(m, out),
+            SpecifiedColor::Function(f) => f.serialize(out),
+            SpecifiedColor::Contrast(c) => {
+                out.push_str("contrast-color(");
+                c.write_specified(out);
+                out.push(')');
             }
-            SpecifiedColor::Contrast(c) => format!("contrast-color({})", c.serialize(modern)),
             SpecifiedColor::Other {
                 space,
                 components,
                 alpha,
             } => {
-                let mut s = format!("color({space}");
-                for c in components {
-                    s.push(' ');
-                    s.push_str(&num(*c));
+                if &**space == "device-cmyk" {
+                    out.push_str("device-cmyk(");
+                } else {
+                    out.push_str("color(");
+                    out.push_str(space);
+                    out.push(' ');
                 }
-                if *alpha < 1.0 {
-                    s.push_str(" / ");
-                    s.push_str(&num(*alpha));
+                for (i, c) in components.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    out.push_str(&num(*c));
                 }
-                s.push(')');
-                s
+                push_alpha(out, Some(*alpha));
+                out.push(')');
             }
         }
     }
 }
 
-/// Formats a number for serialization (shortest form, no exponent).
+/// Formats a number for serialization (at most six decimals).
 fn num(v: f32) -> String {
-    let v = if v == 0.0 { 0.0 } else { v };
-    let r = (f64::from(v) * 1e6).round() / 1e6;
-    let mut s = format!("{r}");
-    if s.contains('e') {
-        s = format!("{r:.6}");
-        while s.contains('.') && (s.ends_with('0') || s.ends_with('.')) {
-            s.pop();
-        }
-    }
-    s
+    calc::number(f64::from(v))
 }
 
 fn opt_num(v: Option<f32>) -> String {
     v.map_or_else(|| "none".to_owned(), num)
 }
 
-fn serialize_absolute(c: &AbsoluteColor, modern: bool) -> String {
+fn pct(v: Option<f32>) -> String {
+    v.map_or_else(|| "none".to_owned(), |v| format!("{}%", num(v)))
+}
+
+/// Writes ` / alpha` unless alpha is 1 (without the closing parenthesis).
+fn push_alpha(s: &mut String, alpha: Option<f32>) {
+    match alpha {
+        Some(a) if a >= 1.0 => {}
+        a => {
+            s.push_str(" / ");
+            s.push_str(&opt_num(a));
+        }
+    }
+}
+
+/// The alpha of a legacy `rgba()`: two decimals when they give the same
+/// 8-bit value, else three (CSS Color 4 §15.2).
+fn legacy_alpha(a: f32) -> String {
+    let a = f64::from(a.clamp(0.0, 1.0));
+    let a8 = (a * 255.0).round();
+    let two = (a * 100.0).round() / 100.0;
+    if (two * 255.0).round() == a8 {
+        calc::number(two)
+    } else {
+        calc::number((a * 1000.0).round() / 1000.0)
+    }
+}
+
+/// Serializes a computed colour (CSS Color 4 §15.2): legacy colours as
+/// `rgb()`/`rgba()`, HSL and HWB results as `color(srgb …)` unless they
+/// have missing components, others in their own function.
+pub fn serialize_computed(c: &AbsoluteColor) -> String {
     let alpha = c.alpha;
     match c.space {
-        ColorSpace::LegacySrgb if !modern => {
-            let ch = |v: Option<f32>| num(v.unwrap_or(0.0) * 255.0);
-            let [r, g, b] = c.components;
+        ColorSpace::LegacySrgb | ColorSpace::LegacyHsl | ColorSpace::LegacyHwb => {
+            let [r, g, b] = c.to_srgb_unclipped();
+            // (Rounded as `f32`, as the components are kept: `hwb(120 30%
+            // 50%)` has a green of 127.5.)
+            let ch = |v: f64| ((v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8;
             match alpha {
                 Some(a) if a >= 1.0 => format!("rgb({}, {}, {})", ch(r), ch(g), ch(b)),
                 a => format!(
@@ -740,9 +905,25 @@ fn serialize_absolute(c: &AbsoluteColor, modern: bool) -> String {
                     ch(r),
                     ch(g),
                     ch(b),
-                    num(a.unwrap_or(0.0))
+                    legacy_alpha(a.unwrap_or(0.0))
                 ),
             }
+        }
+        ColorSpace::Hsl | ColorSpace::Hwb => {
+            if c.components.iter().all(Option::is_some) && alpha.is_some() {
+                return serialize_computed(&c.convert(ColorSpace::Srgb));
+            }
+            let [h, x, y] = c.components;
+            let mut s = format!(
+                "{}({} {} {}",
+                c.space.color_fn_name(),
+                opt_num(h),
+                pct(x),
+                pct(y)
+            );
+            push_alpha(&mut s, alpha);
+            s.push(')');
+            s
         }
         ColorSpace::Lab | ColorSpace::Lch | ColorSpace::Oklab | ColorSpace::Oklch => {
             let [a, b, d] = c.components;
@@ -754,6 +935,7 @@ fn serialize_absolute(c: &AbsoluteColor, modern: bool) -> String {
                 opt_num(d)
             );
             push_alpha(&mut s, alpha);
+            s.push(')');
             s
         }
         _ => {
@@ -766,20 +948,41 @@ fn serialize_absolute(c: &AbsoluteColor, modern: bool) -> String {
                 opt_num(d)
             );
             push_alpha(&mut s, alpha);
+            s.push(')');
             s
         }
     }
 }
 
-fn push_alpha(s: &mut String, alpha: Option<f32>) {
-    match alpha {
-        Some(a) if a >= 1.0 => {}
-        a => {
-            s.push_str(" / ");
-            s.push_str(&opt_num(a));
-        }
+/// The canonical specified value of a declaration of `property` whose
+/// value is a single `<color>` (for `element.style`), or `None` when the
+/// property is not a colour property or the value does not parse (has
+/// `var()`, for example).
+pub fn specified_color_value(property: &str, value: &str) -> Option<String> {
+    const COLOR_PROPERTIES: &[&str] = &[
+        "color",
+        "background-color",
+        "border-top-color",
+        "border-right-color",
+        "border-bottom-color",
+        "border-left-color",
+        "border-block-start-color",
+        "border-block-end-color",
+        "border-inline-start-color",
+        "border-inline-end-color",
+        "outline-color",
+        "text-decoration-color",
+        "text-emphasis-color",
+        "caret-color",
+        "column-rule-color",
+        "flood-color",
+        "lighting-color",
+        "stop-color",
+    ];
+    if !COLOR_PROPERTIES.contains(&property) {
+        return None;
     }
-    s.push(')');
+    Some(parse_color_str(value)?.to_specified_css())
 }
 
 /// Parses a colour from text (for tests and tools).
@@ -846,21 +1049,36 @@ pub fn parse_hex(value: &str) -> Option<SpecifiedColor> {
     )))
 }
 
+fn rgb_u32(v: u32, a: f32) -> AbsoluteColor {
+    AbsoluteColor::srgb(
+        f32::from((v >> 16) as u8) / 255.0,
+        f32::from((v >> 8) as u8) / 255.0,
+        f32::from(v as u8) / 255.0,
+        a,
+    )
+}
+
 fn parse_named(name: &str) -> Option<SpecifiedColor> {
     let lower = name.to_ascii_lowercase();
     if lower == "currentcolor" {
         return Some(SpecifiedColor::CurrentColor);
     }
     if lower == "transparent" {
-        return Some(SpecifiedColor::TRANSPARENT);
+        return Some(SpecifiedColor::Named {
+            name: "transparent",
+            color: AbsoluteColor::srgb(0.0, 0.0, 0.0, 0.0),
+        });
     }
-    let rgb = named_color(&lower).or_else(|| system_color(&lower))?;
-    Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
-        f32::from(rgb.0) / 255.0,
-        f32::from(rgb.1) / 255.0,
-        f32::from(rgb.2) / 255.0,
-        1.0,
-    )))
+    let table = |t: &'static [(&'static str, u32)]| {
+        t.binary_search_by(|(n, _)| (*n).cmp(lower.as_str()))
+            .ok()
+            .map(|i| t[i])
+    };
+    let (name, v) = table(NAMED_COLORS).or_else(|| table(SYSTEM_COLORS))?;
+    Some(SpecifiedColor::Named {
+        name,
+        color: rgb_u32(v, 1.0),
+    })
 }
 
 /// One parsed channel.
@@ -883,38 +1101,26 @@ fn parse_channel(input: &mut Input<'_>) -> Option<Channel> {
             ComponentValue::Token(Token::Dimension(n, unit), _) => {
                 Channel::Angle(angle_to_deg(n.f32(), unit)?)
             }
-            ComponentValue::Function(f) if is_math_function(&f.name) => {
-                let c = values::parse_math_function(f)?;
-                if !c.is_context_free() {
+            ComponentValue::Function(f) if calc::is_math_function(&f.name) => {
+                let (node, ty) = calc::parse(f, &[])?;
+                if node.has_keywords() {
                     return None;
                 }
-                let v = c.eval(&Context::default(), 0.0);
-                match c.kind()? {
-                    CalcKind::Number => Channel::Number(v.number as f32),
-                    CalcKind::Percentage => Channel::Percentage((v.fraction * 100.0) as f32),
-                    CalcKind::Angle => Channel::Angle(v.number as f32),
-                    _ => return None,
+                let v = node.eval(&[]);
+                let v = if v.is_nan() {
+                    0.0
+                } else {
+                    v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+                };
+                match ty {
+                    calc::CalcType::Number => Channel::Number(v),
+                    calc::CalcType::Percentage => Channel::Percentage(v),
+                    calc::CalcType::Angle => Channel::Angle(v),
                 }
             }
             _ => return None,
         })
     })
-}
-
-/// Parses the arguments of a modern (space-separated) colour function:
-/// exactly `n` channels and an optional `/ alpha`.
-fn parse_modern_args(args: &[ComponentValue], n: usize) -> Option<(Vec<Channel>, Option<Channel>)> {
-    let mut input = Input::new(args);
-    let mut channels = Vec::with_capacity(n);
-    for _ in 0..n {
-        channels.push(parse_channel(&mut input)?);
-    }
-    let alpha = if input.delim('/') {
-        Some(parse_channel(&mut input)?)
-    } else {
-        None
-    };
-    input.is_exhausted().then_some((channels, alpha))
 }
 
 /// Parses legacy comma-separated arguments: `n` channels (+ optional alpha).
@@ -945,24 +1151,6 @@ fn alpha_value(c: Option<Channel>) -> Option<Option<f32>> {
     })
 }
 
-fn hue(c: Channel) -> Option<Option<f32>> {
-    Some(match c {
-        Channel::None => None,
-        Channel::Number(n) | Channel::Angle(n) => Some(n),
-        Channel::Percentage(_) => return None,
-    })
-}
-
-/// A number-or-percentage channel; `pct_scale` maps 100% to a value.
-fn num_pct(c: Channel, pct_scale: f32) -> Option<Option<f32>> {
-    Some(match c {
-        Channel::None => None,
-        Channel::Number(n) => Some(n),
-        Channel::Percentage(p) => Some(p / 100.0 * pct_scale),
-        Channel::Angle(_) => return None,
-    })
-}
-
 /// The colour of `rgb()`/`rgba()`/`hsl()`/`hsla()`/`hwb()` (`name`, in
 /// lowercase) with three `channels` (and `alpha`) as parsed, the
 /// comma-separated syntax when `legacy` (which `hwb()` has not).
@@ -975,126 +1163,164 @@ pub(crate) fn rgb_or_hsl(
     if channels.len() != 3 {
         return None;
     }
-    if matches!(name, "rgb" | "rgba") {
-        // Legacy syntax: all numbers or all percentages.
-        if legacy {
+    let kind = FunctionKind::from_name(name)?;
+    if legacy {
+        if kind == FunctionKind::Rgb {
+            // Legacy syntax: all numbers or all percentages.
             let all_num = channels.iter().all(|c| matches!(c, Channel::Number(_)));
             let all_pct = channels.iter().all(|c| matches!(c, Channel::Percentage(_)));
             if !all_num && !all_pct {
                 return None;
             }
-        }
-        let mut rgb = [0.0f32; 3];
-        for (out, c) in rgb.iter_mut().zip(channels) {
-            *out = match *c {
-                Channel::None => 0.0,
-                Channel::Number(n) => n / 255.0,
-                Channel::Percentage(p) => p / 100.0,
-                Channel::Angle(_) => return None,
-            }
-            .clamp(0.0, 1.0);
-        }
-        let a = alpha_value(alpha)?.unwrap_or(0.0);
-        return Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
-            rgb[0], rgb[1], rgb[2], a,
-        )));
-    }
-    let is_hwb = name == "hwb";
-    if legacy
-        && (matches!(channels[0], Channel::Percentage(_))
+        } else if matches!(channels[0], Channel::Percentage(_))
             || !matches!(channels[1], Channel::Percentage(_))
-            || !matches!(channels[2], Channel::Percentage(_)))
-    {
-        return None;
+            || !matches!(channels[2], Channel::Percentage(_))
+        {
+            return None;
+        }
     }
-    let h = f64::from(hue(channels[0])?.unwrap_or(0.0));
-    let pct =
-        |c: Channel| -> Option<f64> { Some(f64::from(num_pct(c, 100.0)?.unwrap_or(0.0)) / 100.0) };
-    let (x, y) = (pct(channels[1])?, pct(channels[2])?);
-    let rgb = if is_hwb {
-        hwb_to_rgb(h, x.max(0.0), y.max(0.0))
-    } else {
-        hsl_to_rgb(h, x.max(0.0), y)
+    let value = |c: Channel, i: usize| -> Option<ChannelValue> {
+        Some(match c {
+            Channel::None => ChannelValue::None,
+            Channel::Number(n) => ChannelValue::Number(n),
+            Channel::Percentage(_) if kind.is_hue(i) => return None,
+            Channel::Percentage(p) => ChannelValue::Percentage(p),
+            Channel::Angle(a) if kind.is_hue(i) => ChannelValue::Angle(a),
+            Channel::Angle(_) => return None,
+        })
     };
-    let a = alpha_value(alpha)?.unwrap_or(0.0);
-    Some(SpecifiedColor::Absolute(AbsoluteColor::srgb(
-        rgb[0] as f32,
-        rgb[1] as f32,
-        rgb[2] as f32,
-        a,
-    )))
+    let f = ColorFunction {
+        kind,
+        origin: None,
+        channels: [
+            value(channels[0], 0)?,
+            value(channels[1], 1)?,
+            value(channels[2], 2)?,
+        ],
+        alpha: match alpha {
+            Some(a) => Some(value(a, 3)?),
+            None => None,
+        },
+    };
+    Some(SpecifiedColor::Absolute(f.compute(None)))
+}
+
+/// Parses one channel of a colour function: `none`, a number, a
+/// percentage, an angle (hues), a channel keyword of `kws` or a math
+/// function over them.
+fn parse_channel_value(input: &mut Input<'_>, kws: &[&str], hue: bool) -> Option<ChannelValue> {
+    input.try_parse(|i| {
+        Some(match i.next()? {
+            ComponentValue::Token(Token::Ident(s), _) => {
+                if let Some(k) = kws.iter().position(|k| k.eq_ignore_ascii_case(s)) {
+                    ChannelValue::Keyword(k as u8)
+                } else if s.eq_ignore_ascii_case("none") {
+                    ChannelValue::None
+                } else {
+                    return None;
+                }
+            }
+            ComponentValue::Token(Token::Number(n), _) => ChannelValue::Number(n.f32()),
+            ComponentValue::Token(Token::Percentage(n), _) if !hue => {
+                ChannelValue::Percentage(n.f32())
+            }
+            ComponentValue::Token(Token::Dimension(n, unit), _) if hue => {
+                ChannelValue::Angle(angle_to_deg(n.f32(), unit)?)
+            }
+            ComponentValue::Function(f) if calc::is_math_function(&f.name) => {
+                let (node, ty) = calc::parse(f, kws)?;
+                match ty {
+                    calc::CalcType::Angle if !hue => return None,
+                    calc::CalcType::Percentage if hue => return None,
+                    _ => {}
+                }
+                ChannelValue::Calc(Box::new(node))
+            }
+            _ => return None,
+        })
+    })
+}
+
+/// Parses the channels (and optional `/ alpha`) of a modern colour
+/// function until the input ends.
+fn parse_function_channels(
+    input: &mut Input<'_>,
+    kind: FunctionKind,
+    kws: &[&str],
+) -> Option<([ChannelValue; 3], Option<ChannelValue>)> {
+    let c0 = parse_channel_value(input, kws, kind.is_hue(0))?;
+    let c1 = parse_channel_value(input, kws, kind.is_hue(1))?;
+    let c2 = parse_channel_value(input, kws, kind.is_hue(2))?;
+    let alpha = if input.delim('/') {
+        Some(parse_channel_value(input, kws, false)?)
+    } else {
+        None
+    };
+    input.is_exhausted().then_some(([c0, c1, c2], alpha))
 }
 
 fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
     let name = f.name.to_ascii_lowercase();
     let args = &f.arguments;
+    let mut input = Input::new(args);
+    // Relative colours: `rgb(from <color> …)`, `color(from <color> <space> …)`.
+    if input.expect_ident("from") {
+        let kind = if name == "color" {
+            None
+        } else {
+            Some(FunctionKind::from_name(&name)?)
+        };
+        let origin = parse_color_inner(&mut input, depth + 1)?;
+        let kind = match kind {
+            Some(k) => k,
+            None => FunctionKind::Color(ColorSpace::from_color_fn_name(input.ident()?)?),
+        };
+        let (channels, alpha) = parse_function_channels(&mut input, kind, &kind.keywords())?;
+        return Some(SpecifiedColor::Function(Box::new(ColorFunction {
+            kind,
+            origin: Some(origin),
+            channels,
+            alpha,
+        })));
+    }
     let is_legacy = args.iter().any(|v| matches!(v.token(), Some(Token::Comma)));
     match name.as_str() {
         "rgb" | "rgba" | "hsl" | "hsla" | "hwb" => {
-            let legacy = is_legacy && name != "hwb";
-            let (channels, alpha) = if legacy {
+            let kind = FunctionKind::from_name(&name)?;
+            if is_legacy && kind != FunctionKind::Hwb {
                 let mut v = parse_legacy_args(args, 3)?;
                 let alpha = (v.len() == 4).then(|| v.pop()).flatten();
-                (v, alpha)
-            } else {
-                parse_modern_args(args, 3)?
+                return rgb_or_hsl(&name, true, &v, alpha);
+            }
+            let (channels, alpha) = parse_function_channels(&mut input, kind, &[])?;
+            let f = ColorFunction {
+                kind,
+                origin: None,
+                channels,
+                alpha,
             };
-            rgb_or_hsl(&name, legacy, &channels, alpha)
+            Some(SpecifiedColor::Absolute(f.compute(None)))
         }
         "lab" | "oklab" | "lch" | "oklch" => {
-            let (channels, alpha) = parse_modern_args(args, 3)?;
-            let ok = name.starts_with("ok");
-            let l = num_pct(channels[0], if ok { 1.0 } else { 100.0 })?;
-            let (space, c1, c2) = if name.ends_with("lab") {
-                let scale = if ok { 0.4 } else { 125.0 };
-                (
-                    if ok {
-                        ColorSpace::Oklab
-                    } else {
-                        ColorSpace::Lab
-                    },
-                    num_pct(channels[1], scale)?,
-                    num_pct(channels[2], scale)?,
-                )
-            } else {
-                let scale = if ok { 0.4 } else { 150.0 };
-                let h = hue(channels[2])?.map(|h| h.rem_euclid(360.0));
-                (
-                    if ok {
-                        ColorSpace::Oklch
-                    } else {
-                        ColorSpace::Lch
-                    },
-                    num_pct(channels[1], scale)?,
-                    h,
-                )
-            };
-            Some(SpecifiedColor::Absolute(AbsoluteColor {
-                space,
-                components: [l, c1, c2],
-                alpha: alpha_value(alpha)?,
-            }))
+            let kind = FunctionKind::from_name(&name)?;
+            let (channels, alpha) = parse_function_channels(&mut input, kind, &[])?;
+            Some(function_color(kind, channels, alpha))
         }
         "color" => {
-            let mut input = Input::new(args);
             let space_name = input.ident()?;
-            let rest = input.rest();
             if let Some(space) = ColorSpace::from_color_fn_name(space_name) {
-                let (channels, alpha) = parse_modern_args(rest, 3)?;
-                let mut comps = [None; 3];
-                for (out, c) in comps.iter_mut().zip(&channels) {
-                    *out = num_pct(*c, 1.0)?;
-                }
-                Some(SpecifiedColor::Absolute(AbsoluteColor {
-                    space,
-                    components: comps,
-                    alpha: alpha_value(alpha)?,
-                }))
+                let kind = FunctionKind::Color(space);
+                let (channels, alpha) = parse_function_channels(&mut input, kind, &[])?;
+                Some(function_color(kind, channels, alpha))
             } else if space_name.starts_with("--") {
-                let mut input = Input::new(rest);
                 let mut comps = Vec::new();
                 while let Some(c) = input.try_parse(parse_channel) {
-                    comps.push(num_pct(c, 1.0)?.unwrap_or(0.0));
+                    comps.push(match c {
+                        Channel::None => 0.0,
+                        Channel::Number(n) => n,
+                        Channel::Percentage(p) => p / 100.0,
+                        Channel::Angle(_) => return None,
+                    });
                 }
                 let alpha = if input.delim('/') {
                     Some(parse_channel(&mut input)?)
@@ -1114,23 +1340,44 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
             }
         }
         "device-cmyk" => {
-            let (channels, alpha) = if is_legacy {
+            let channels = if is_legacy {
                 let v = parse_legacy_args(args, 4)?;
                 if v.len() != 4 || !v.iter().all(|c| matches!(c, Channel::Number(_))) {
                     return None;
                 }
-                (v, None)
+                v
             } else {
-                parse_modern_args(args, 4)?
+                let mut v = Vec::new();
+                for _ in 0..4 {
+                    v.push(parse_channel(&mut input)?);
+                }
+                let alpha = if input.delim('/') {
+                    Some(parse_channel(&mut input)?)
+                } else {
+                    None
+                };
+                if !input.is_exhausted() {
+                    return None;
+                }
+                v.extend(alpha);
+                v
             };
             let mut comps = Vec::new();
-            for c in channels {
-                comps.push(num_pct(c, 1.0)?.unwrap_or(0.0).clamp(0.0, 1.0));
+            for c in &channels[..4] {
+                comps.push(
+                    match *c {
+                        Channel::None => 0.0,
+                        Channel::Number(n) => n,
+                        Channel::Percentage(p) => p / 100.0,
+                        Channel::Angle(_) => return None,
+                    }
+                    .clamp(0.0, 1.0),
+                );
             }
             Some(SpecifiedColor::Other {
                 space: "device-cmyk".into(),
                 components: comps,
-                alpha: alpha_value(alpha)?.unwrap_or(0.0),
+                alpha: alpha_value(channels.get(4).copied())?.unwrap_or(0.0),
             })
         }
         "light-dark" => {
@@ -1145,7 +1392,7 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
             (a.is_exhausted() && b.is_exhausted())
                 .then(|| SpecifiedColor::LightDark(Box::new(light), Box::new(dark)))
         }
-        "color-mix" => parse_color_mix(args, depth),
+        "color-mix" => mix::parse(args, depth),
         "contrast-color" => {
             let mut a = Input::new(args);
             let c = parse_color_inner(&mut a, depth + 1)?;
@@ -1156,126 +1403,32 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
     }
 }
 
-fn parse_color_mix(args: &[ComponentValue], depth: u32) -> Option<SpecifiedColor> {
-    let parts = split_commas(args);
-    if parts.len() != 3 {
-        return None;
-    }
-    let mut head = Input::new(parts[0]);
-    if !head.expect_ident("in") {
-        return None;
-    }
-    let space_name = head.ident()?;
-    let space = match space_name.to_ascii_lowercase().as_str() {
-        "lab" => ColorSpace::Lab,
-        "lch" => ColorSpace::Lch,
-        "oklab" => ColorSpace::Oklab,
-        "oklch" => ColorSpace::Oklch,
-        "hsl" | "hwb" | "srgb" => ColorSpace::Srgb,
-        other => ColorSpace::from_color_fn_name(other)?,
+/// A modern colour function without origin: absolute unless a channel
+/// has a math function (kept for the specified value).
+fn function_color(
+    kind: FunctionKind,
+    channels: [ChannelValue; 3],
+    alpha: Option<ChannelValue>,
+) -> SpecifiedColor {
+    let f = ColorFunction {
+        kind,
+        origin: None,
+        channels,
+        alpha,
     };
-    // An optional hue interpolation method (`shorter hue` etc.) is accepted
-    // and treated as `shorter`.
-    if head.ident().is_some() && !head.expect_ident("hue") {
-        return None;
-    }
-    if !head.is_exhausted() {
-        return None;
-    }
-    let mut operands = Vec::new();
-    for part in &parts[1..] {
-        let mut input = Input::new(part);
-        let mut pct = values::parse_percentage(&mut input);
-        let color = parse_color_inner(&mut input, depth + 1)?;
-        if pct.is_none() {
-            pct = values::parse_percentage(&mut input);
-        }
-        if !input.is_exhausted() || pct.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
-            return None;
-        }
-        operands.push((color, pct));
-    }
-    let second = operands.pop()?;
-    let first = operands.pop()?;
-    if let (SpecifiedColor::Absolute(a), SpecifiedColor::Absolute(b)) = (&first.0, &second.0) {
-        return mix(space, (*a, first.1), (*b, second.1)).map(SpecifiedColor::Absolute);
-    }
-    Some(SpecifiedColor::Mix(Box::new(ColorMix {
-        space,
-        first,
-        second,
-    })))
-}
-
-/// `color-mix()` of two absolute colours (premultiplied interpolation).
-///
-/// <https://www.w3.org/TR/css-color-5/#color-mix>
-fn mix(
-    space: ColorSpace,
-    (a, pa): (AbsoluteColor, Option<f32>),
-    (b, pb): (AbsoluteColor, Option<f32>),
-) -> Option<AbsoluteColor> {
-    let (p1, p2) = match (pa, pb) {
-        (None, None) => (50.0, 50.0),
-        (Some(p), None) => (p, 100.0 - p),
-        (None, Some(p)) => (100.0 - p, p),
-        (Some(x), Some(y)) => (x, y),
-    };
-    let sum = p1 + p2;
-    if sum <= 0.0 {
-        return None;
-    }
-    let (w1, w2) = (p1 / sum, p2 / sum);
-    let alpha_mult = if sum < 100.0 { sum / 100.0 } else { 1.0 };
-    let ca = a.convert(space);
-    let cb = b.convert(space);
-    let aa = ca.alpha.unwrap_or(1.0);
-    let ab = cb.alpha.unwrap_or(1.0);
-    let alpha = aa * w1 + ab * w2;
-    let hue_index = match space {
-        ColorSpace::Lch | ColorSpace::Oklch => Some(2),
-        _ => None,
-    };
-    let mut comps = [Some(0.0); 3];
-    #[allow(clippy::needless_range_loop)]
-    for i in 0..3 {
-        let x = ca.components[i].unwrap_or(0.0);
-        let y = cb.components[i].unwrap_or(0.0);
-        comps[i] = Some(if Some(i) == hue_index {
-            let mut d = y - x;
-            if d > 180.0 {
-                d -= 360.0;
-            } else if d < -180.0 {
-                d += 360.0;
-            }
-            (x + d * w2).rem_euclid(360.0)
-        } else if alpha > 0.0 {
-            (x * aa * w1 + y * ab * w2) / alpha
-        } else {
-            x * w1 + y * w2
-        });
-    }
-    let space = if space == ColorSpace::Srgb && a.space == ColorSpace::LegacySrgb {
-        ColorSpace::Srgb
+    let has_calc = f
+        .channels
+        .iter()
+        .chain(&f.alpha)
+        .any(|c| matches!(c, ChannelValue::Calc(_)));
+    if has_calc {
+        SpecifiedColor::Function(Box::new(f))
     } else {
-        space
-    };
-    Some(AbsoluteColor {
-        space,
-        components: comps,
-        alpha: Some(alpha * alpha_mult),
-    })
+        SpecifiedColor::Absolute(f.compute(None))
+    }
 }
 
 /// The CSS named colours (CSS Color 4 §6.1).
-fn named_color(name: &str) -> Option<(u8, u8, u8)> {
-    let idx = NAMED_COLORS
-        .binary_search_by(|(n, _)| (*n).cmp(name))
-        .ok()?;
-    let v = NAMED_COLORS[idx].1;
-    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
-}
-
 const NAMED_COLORS: &[(&str, u32)] = &[
     ("aliceblue", 0xf0f8ff),
     ("antiquewhite", 0xfaebd7),
@@ -1559,3 +1712,6 @@ fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
     };
     [h * 60.0, s, l]
 }
+
+#[cfg(test)]
+mod tests;
