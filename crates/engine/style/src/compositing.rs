@@ -1,7 +1,8 @@
 //! Compositing effects: Compositing and Blending 1 (`mix-blend-mode`,
 //! `isolation`, `background-blend-mode`), Filter Effects 2
-//! (`backdrop-filter`) and the compositing hint `will-change` (CSS Will
-//! Change 1). They are rare, so their computed values share one
+//! (`backdrop-filter`), the compositing hint `will-change` (CSS Will
+//! Change 1) and `view-transition-name` (CSS View Transitions 1), whose
+//! elements are stacking contexts and backdrop roots. They are rare, so their computed values share one
 //! allocation ([`CompositingValues`]) until an element sets one.
 
 use std::sync::{Arc, LazyLock};
@@ -106,6 +107,8 @@ pub struct CompositingValues {
     pub backdrop_filter: Option<Arc<[FilterFunction]>>,
     /// `will-change` features as written (empty = `auto`).
     pub will_change: Arc<[Arc<str>]>,
+    /// `view-transition-name` (`None` = `none`).
+    pub view_transition_name: Option<Arc<str>>,
 }
 
 /// Properties whose non-initial values make a stacking context.
@@ -184,6 +187,7 @@ impl CompositingValues {
     pub fn backdrop_root(&self) -> bool {
         self.mix_blend_mode != BlendMode::Normal
             || self.backdrop_filter.is_some()
+            || self.view_transition_name.is_some()
             || (!self.will_change.is_empty() && self.will_change_any(BACKDROP_ROOT))
     }
     fn initial() -> Self {
@@ -193,6 +197,7 @@ impl CompositingValues {
             background_blend_mode: Arc::from([BlendMode::Normal]),
             backdrop_filter: None,
             will_change: Arc::from([]),
+            view_transition_name: None,
         }
     }
 
@@ -203,6 +208,7 @@ impl CompositingValues {
         self.mix_blend_mode != BlendMode::Normal
             || self.isolate
             || self.backdrop_filter.is_some()
+            || self.view_transition_name.is_some()
             || (!self.will_change.is_empty() && self.will_change_any(STACKING))
     }
 
@@ -237,6 +243,8 @@ pub enum CompositingValue {
     BackdropFilter(Option<Vec<SpecifiedFilter>>),
     /// `will-change` (empty = `auto`).
     WillChange(Vec<Arc<str>>),
+    /// `view-transition-name` (`None` = `none`).
+    ViewTransitionName(Option<Arc<str>>),
 }
 
 use LonghandId as L;
@@ -245,7 +253,12 @@ use LonghandId as L;
 pub(crate) fn is_compositing_longhand(id: LonghandId) -> bool {
     matches!(
         id,
-        L::MixBlendMode | L::Isolation | L::BackgroundBlendMode | L::BackdropFilter | L::WillChange
+        L::MixBlendMode
+            | L::Isolation
+            | L::BackgroundBlendMode
+            | L::BackdropFilter
+            | L::WillChange
+            | L::ViewTransitionName
     )
 }
 
@@ -279,6 +292,9 @@ pub(crate) fn parse_longhand(id: LonghandId, value: &[ComponentValue]) -> Option
             CompositingValue::BackdropFilter(crate::svg::parse_filter_list(&mut input)?)
         }
         L::WillChange => CompositingValue::WillChange(parse_will_change(&mut input)?),
+        L::ViewTransitionName => {
+            CompositingValue::ViewTransitionName(parse_view_transition_name(&mut input)?)
+        }
         _ => return None,
     };
     input.is_exhausted().then_some(v)
@@ -315,6 +331,34 @@ fn parse_will_change(input: &mut Input<'_>) -> Option<Vec<Arc<str>>> {
     }
 }
 
+/// `none | <custom-ident>` (CSS View Transitions 1 §2.1), and the
+/// `auto` and `match-element` keywords of level 2 (kept as written).
+fn parse_view_transition_name(input: &mut Input<'_>) -> Option<Option<Arc<str>>> {
+    let id = input.ident()?;
+    if id.eq_ignore_ascii_case("none") {
+        return Some(None);
+    }
+    const EXCLUDED: [&str; 7] = [
+        "initial",
+        "inherit",
+        "unset",
+        "revert",
+        "revert-layer",
+        "revert-rule",
+        "default",
+    ];
+    if EXCLUDED.iter().any(|e| id.eq_ignore_ascii_case(e)) {
+        return None;
+    }
+    // (Keywords are ASCII case-insensitive; other names are case-sensitive.)
+    let name = if id.eq_ignore_ascii_case("auto") || id.eq_ignore_ascii_case("match-element") {
+        id.to_ascii_lowercase()
+    } else {
+        id.to_owned()
+    };
+    Some(Some(Arc::from(name)))
+}
+
 /// Wraps a value of this module.
 pub(crate) fn value(v: CompositingValue) -> SpecifiedValue {
     SpecifiedValue::Compositing(Box::new(v))
@@ -346,6 +390,9 @@ pub(crate) fn apply(
         (L::WillChange, CompositingValue::WillChange(w)) => {
             c.will_change = Arc::from(w.as_slice());
         }
+        (L::ViewTransitionName, CompositingValue::ViewTransitionName(n)) => {
+            c.view_transition_name = n.clone();
+        }
         _ => {}
     }
 }
@@ -367,6 +414,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::BackgroundBlendMode => d.background_blend_mode = s.background_blend_mode.clone(),
         L::BackdropFilter => d.backdrop_filter = s.backdrop_filter.clone(),
         L::WillChange => d.will_change = s.will_change.clone(),
+        L::ViewTransitionName => d.view_transition_name = s.view_transition_name.clone(),
         _ => {}
     }
     true
@@ -475,6 +523,29 @@ mod tests {
         assert!(!c.backdrop_root());
         c.will_change = Arc::from([Arc::from("background-color")].as_slice());
         assert!(!c.creates_stacking_context());
+    }
+
+    #[test]
+    fn view_transition_name_is_a_stacking_context_and_backdrop_root() {
+        let n = |s: &str| match parse(L::ViewTransitionName, s) {
+            Some(CompositingValue::ViewTransitionName(n)) => Some(n),
+            _ => None,
+        };
+        assert_eq!(n("none"), Some(None));
+        assert_eq!(n("NONE"), Some(None));
+        assert_eq!(n("Shared"), Some(Some(Arc::from("Shared"))));
+        assert_eq!(n("Match-Element"), Some(Some(Arc::from("match-element"))));
+        assert_eq!(n("inherit x"), None);
+        assert_eq!(n("default"), None);
+        assert_eq!(n("a b"), None);
+        assert_eq!(n("'a'"), None);
+        let mut c = CompositingValues::initial();
+        assert!(!c.creates_stacking_context() && !c.backdrop_root());
+        c.view_transition_name = Some(Arc::from("shared"));
+        // CSS View Transitions 1 §2.1.1, at all times.
+        assert!(c.creates_stacking_context());
+        assert!(c.backdrop_root());
+        assert!(!c.will_change_containing_block());
     }
 
     #[test]

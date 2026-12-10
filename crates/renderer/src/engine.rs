@@ -3554,6 +3554,10 @@ fn serialize_computed(
             "will-change",
             rustomium_style::compositing::will_change_text(c),
         );
+        p(
+            "view-transition-name",
+            c.view_transition_name.as_deref().unwrap_or("none").into(),
+        );
         p("flood-color", svg_color(cv.svg.flood_color));
         p("flood-opacity", num(cv.svg.flood_opacity));
         p("lighting-color", svg_color(cv.svg.lighting_color));

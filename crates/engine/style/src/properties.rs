@@ -320,6 +320,7 @@ longhands! {
     BackgroundBlendMode = "background-blend-mode", inherited: false;
     BackdropFilter = "backdrop-filter", inherited: false;
     WillChange = "will-change", inherited: false;
+    ViewTransitionName = "view-transition-name", inherited: false;
     AnimationName = "animation-name", inherited: false;
     AnimationDuration = "animation-duration", inherited: false;
     AnimationTimingFunction = "animation-timing-function", inherited: false;
@@ -2544,7 +2545,8 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::Isolation
         | L::BackgroundBlendMode
         | L::BackdropFilter
-        | L::WillChange => {
+        | L::WillChange
+        | L::ViewTransitionName => {
             let v = crate::compositing::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
             crate::compositing::value(v)
