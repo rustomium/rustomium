@@ -158,6 +158,9 @@ fn parse_declarations(text: &str) -> Vec<Decl> {
         if !name.starts_with("--") {
             value = canon_numbers(value);
         }
+        if let Some(c) = rustomium_style::color::specified_color_value(&name, &value) {
+            value = c;
+        }
         out.retain(|d| d.name != name);
         out.push(Decl::new(name, value, important));
     };
@@ -331,6 +334,10 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     if !name.starts_with("--") {
         value = canon_numbers(value);
+    }
+    // Colours serialize canonically (`#FFF` → `rgb(255, 255, 255)`).
+    if let Some(c) = rustomium_style::color::specified_color_value(&name, &value) {
+        value = c;
     }
     // A shorthand sets its longhands: their declarations go.
     let longhands: Vec<&'static str> = rustomium_style::properties::ShorthandId::from_name(&name)
