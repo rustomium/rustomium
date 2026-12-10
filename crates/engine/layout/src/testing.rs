@@ -1166,6 +1166,41 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                 cv.white_space_collapse = c;
                 cv.text_wrap_mode = w;
             }
+            "word-break" => {
+                use rustomium_style::ui::WordBreak;
+                cv.word_break = match lv {
+                    "break-all" => WordBreak::BreakAll,
+                    "keep-all" => WordBreak::KeepAll,
+                    "break-word" => WordBreak::BreakWord,
+                    _ => WordBreak::Normal,
+                }
+            }
+            "line-break" => {
+                use rustomium_style::ui::LineBreak;
+                cv.line_break = match lv {
+                    "loose" => LineBreak::Loose,
+                    "normal" => LineBreak::Normal,
+                    "strict" => LineBreak::Strict,
+                    "anywhere" => LineBreak::Anywhere,
+                    _ => LineBreak::Auto,
+                }
+            }
+            "wrap-inside" => {
+                use rustomium_style::ui::WrapInside;
+                cv.wrap_inside = if lv == "avoid" {
+                    WrapInside::Avoid
+                } else {
+                    WrapInside::Auto
+                }
+            }
+            "hyphens" => {
+                use rustomium_style::ui::Hyphens;
+                cv.hyphens = match lv {
+                    "none" => Hyphens::None,
+                    "auto" => Hyphens::Auto,
+                    _ => Hyphens::Manual,
+                }
+            }
             "overflow-wrap" | "word-wrap" => {
                 cv.overflow_wrap = match lv {
                     "break-word" => OverflowWrap::BreakWord,

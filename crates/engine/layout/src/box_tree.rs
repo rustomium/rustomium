@@ -1588,6 +1588,19 @@ impl Builder<'_> {
             }
         };
 
+        // `<wbr>`: a word break opportunity, as a zero width space
+        // (HTML §15.3.5).
+        if html && &*local == "wbr" && level != Level::Block && !oof {
+            let id = self.new_box(
+                BoxKind::Text(Arc::from("\u{200b}")),
+                Some(node),
+                None,
+                style,
+                Vec::new(),
+                decor,
+            );
+            return Items::One(Item::Inline(id));
+        }
         if html && &*local == "br" {
             let id = self.new_box(
                 BoxKind::LineBreak,

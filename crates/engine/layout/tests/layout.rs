@@ -388,6 +388,107 @@ fn overflow_wrap_breaks_long_words() {
 }
 
 #[test]
+fn word_break_break_all_breaks_inside_words() {
+    let long = "x".repeat(49);
+    let d = run(
+        &format!(
+            r#"<p id=a style="width: 40px; margin:0">{long}</p><p id=b style="width: 40px; word-break: break-all; margin:0">{long}</p>"#
+        ),
+        RESET,
+    );
+    let texts = d.texts();
+    assert_eq!(texts[0].0.len(), 49, "normal: overflows on one line");
+    assert!(texts.len() > 3, "break-all: several lines");
+    for (_, r) in &texts[1..] {
+        assert!(r.width <= 40.01, "{r:?}");
+    }
+    // The break-all opportunities count for min-content.
+    let d = run(
+        &format!(
+            r#"<p id=c style="width: min-content; word-break: break-all; margin:0">{long}</p>"#
+        ),
+        RESET,
+    );
+    assert!(d.rect("c").width < 20.0, "{:?}", d.rect("c"));
+}
+
+#[test]
+fn line_break_anywhere_and_keep_all() {
+    let d = run(
+        "<p id=a style='width: min-content; line-break: anywhere; margin:0'>abc def</p>\
+         <p id=b style='width: min-content; word-break: keep-all; margin:0'>\u{4e00}\u{4e8c}\u{4e09}</p>\
+         <p id=c style='width: min-content; margin:0'>\u{4e00}\u{4e8c}\u{4e09}</p>",
+        RESET,
+    );
+    let one = d.rect("c").width;
+    assert!(d.rect("a").width < one * 1.5, "{:?}", d.rect("a"));
+    assert!(
+        d.rect("b").width > one * 2.5,
+        "keep-all: no break between ideographs"
+    );
+}
+
+#[test]
+fn overflow_wrap_anywhere_counts_for_min_content() {
+    let long = "x".repeat(30);
+    let d = run(
+        &format!(
+            r#"<div style="width: 0"><p id=a style="width: min-content; overflow-wrap: anywhere; margin:0">{long}</p><p id=b style="width: min-content; overflow-wrap: break-word; margin:0">{long}</p><p id=c style="width: min-content; word-break: break-word; margin:0">{long}</p></div>"#
+        ),
+        RESET,
+    );
+    let full = d.rect("b").width;
+    assert!(d.rect("a").width < full / 10.0, "{:?}", d.rect("a"));
+    assert!(d.rect("c").width < full / 10.0, "{:?}", d.rect("c"));
+}
+
+#[test]
+fn wrap_inside_avoid_prefers_breaks_outside_the_box() {
+    let html = |avoid: &str| {
+        format!(
+            "<p id=w style='width: max-content; margin:0'>XX YYY</p><p id=t style='margin:0'>XX <span style='word-break: break-all;{avoid}'>YYYY</span></p>"
+        )
+    };
+    let word = run(&html(""), RESET).rect("w").width;
+    // "XX YYY" and "YYYY" fit, "XX YYYY" does not.
+    let css = format!("{RESET} #t {{ width: {}px }}", word + 0.5);
+    let ys = |d: Doc| {
+        d.texts()
+            .into_iter()
+            .filter(|(t, _)| t.starts_with('Y'))
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ys(run(&html(""), &css)), ["YYY", "Y"]);
+    assert_eq!(ys(run(&html(" wrap-inside: avoid"), &css)), ["YYYY"]);
+}
+
+#[test]
+fn soft_hyphens_break_and_show_a_hyphen() {
+    let word = "abc\u{ad}def\u{ad}ghi";
+    let d = run(
+        &format!(
+            r#"<p id=one style="width: max-content; margin:0">abcdefghi</p><p id=a style="width: 0; margin:0">{word}</p><p id=b style="width: 0; hyphens: none; margin:0">{word}</p><p id=c style="width: max-content; margin:0">{word}</p>"#
+        ),
+        RESET,
+    );
+    let full = d.rect("one").width;
+    let line = d.rect("one").height;
+    // Unbroken, the soft hyphens are invisible.
+    assert_approx!(d.rect("c").width, full);
+    assert_approx!(d.rect("a").height, 3.0 * line);
+    assert_approx!(d.rect("b").height, line);
+    // Broken lines end with a visible hyphen.
+    let texts = d.texts();
+    let broken: Vec<_> = texts
+        .iter()
+        .filter(|(t, _)| t.ends_with('\u{ad}'))
+        .collect();
+    assert_eq!(broken.len(), 2, "{texts:?}");
+    assert!(broken[0].1.width > full / 3.0 + 0.5, "{:?}", broken[0]);
+}
+
+#[test]
 fn text_transform_and_generated_content() {
     let d = run(
         r#"<p id=p style="text-transform: uppercase">hello <span id=s class=q>x</span></p>"#,
