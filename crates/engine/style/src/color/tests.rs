@@ -252,4 +252,5 @@ fn lengths_in_math_functions() {
         "lab(60 30 50 / 0.6)"
     );
     assert!(parse_color_str("rgb(calc(1em) 0 0)").is_none());
+    assert!(parse_color_str("hsl(calc(sign(50%) * 1deg) 82% 43%)").is_none());
 }

@@ -170,9 +170,14 @@ fn math_fn(name: &str) -> Option<Option<MathFn>> {
 /// Parses a math function whose identifiers may be `keywords` (matched
 /// ASCII case-insensitively), simplified, with its type.
 pub fn parse(f: &Function, keywords: &[&str]) -> Option<(Node, CalcType)> {
-    let node = parse_fn(f, keywords, 0)?.simplify();
+    let node = parse_fn(f, keywords, 0)?;
+    let percentages = node.has_percentages();
+    let node = node.simplify();
     let ty = node.ty()?;
-    (ty != CalcType::Length).then_some((node, ty))
+    // (A percentage inside a calculation of another type, `sign(50%)`,
+    // has nothing to resolve against.)
+    (ty != CalcType::Length && (ty == CalcType::Percentage || !percentages))
+        .then_some((node, ty))
 }
 
 fn parse_fn(f: &Function, kws: &[&str], depth: u32) -> Option<Node> {
@@ -432,6 +437,18 @@ impl Node {
             Node::Percentage(v) => Some((v, CalcType::Percentage)),
             Node::Angle(v) => Some((v, CalcType::Angle)),
             _ => None,
+        }
+    }
+
+    /// Whether the tree has percentages.
+    pub fn has_percentages(&self) -> bool {
+        match self {
+            Node::Percentage(_) => true,
+            Node::Number(_) | Node::Angle(_) | Node::Keyword(_) | Node::Length(..) => false,
+            Node::Negate(n) | Node::Invert(n) => n.has_percentages(),
+            Node::Sum(v) | Node::Product(v) | Node::Func(_, v) => {
+                v.iter().any(Node::has_percentages)
+            }
         }
     }
 
