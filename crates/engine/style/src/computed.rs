@@ -650,6 +650,32 @@ pub enum ListStyleType {
     LowerGreek,
     /// A `<string>` marker.
     String(Arc<str>),
+    /// An anonymous counter style, `symbols()` (CSS Counter Styles 3 §6.1).
+    Symbols(Arc<CounterSymbols>),
+}
+
+/// The `<symbols-type>` of `symbols()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolsType {
+    /// `cyclic`.
+    Cyclic,
+    /// `numeric`.
+    Numeric,
+    /// `alphabetic`.
+    Alphabetic,
+    /// `symbolic` (the default).
+    Symbolic,
+    /// `fixed`.
+    Fixed,
+}
+
+/// `symbols(<symbols-type>? <string>+)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterSymbols {
+    /// The counter system.
+    pub kind: SymbolsType,
+    /// The symbols (two or more for `numeric` and `alphabetic`).
+    pub symbols: Vec<Arc<str>>,
 }
 
 /// `list-style-position`.

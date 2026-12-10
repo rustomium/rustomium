@@ -5160,6 +5160,46 @@ fn counter_properties_and_functions() {
             ContentItem::Counters("b".into(), ".".into(), ListStyleType::LowerRoman),
         ]))
     );
+    // `symbols()` styles (symbolic by default; numeric and alphabetic
+    // need two symbols).
+    use crate::computed::{CounterSymbols, SymbolsType};
+    let s = style_of(
+        &format!(
+            "{STD}<p id=x style='content: counter(a, symbols(\"*\")) counters(b, \".\", symbols(numeric \"0\" \"1\"))'></p>"
+        ),
+        "x",
+    );
+    let sym = |kind, l: &[&str]| {
+        ListStyleType::Symbols(Arc::new(CounterSymbols {
+            kind,
+            symbols: l.iter().map(|&x| Arc::from(x)).collect(),
+        }))
+    };
+    assert_eq!(
+        s.content,
+        Content::Items(Arc::from([
+            ContentItem::Counter("a".into(), sym(SymbolsType::Symbolic, &["*"])),
+            ContentItem::Counters(
+                "b".into(),
+                ".".into(),
+                sym(SymbolsType::Numeric, &["0", "1"])
+            ),
+        ]))
+    );
+    for bad in [
+        "symbols()",
+        "symbols(fixed)",
+        "symbols(a b)",
+        "symbols(additive \"a\" \"b\")",
+        "symbols(alphabetic \"a\")",
+        "\"a\"",
+    ] {
+        let s = style_of(
+            &format!("{STD}<p id=x style='content: counter(a, {bad})'></p>"),
+            "x",
+        );
+        assert!(!matches!(s.content, Content::Items(_)), "{bad}");
+    }
     // Invalid values are dropped; counters are not inherited.
     let y = &st.element_styles(by_id(&dom, d, "y")).unwrap().primary;
     assert!(y.counter_reset.is_none() && y.counter_increment.is_none());
