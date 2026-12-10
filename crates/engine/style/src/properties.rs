@@ -182,6 +182,9 @@ longhands! {
     ScrollbarWidth = "scrollbar-width", inherited: false;
     ScrollbarColor = "scrollbar-color", inherited: true;
     Hyphens = "hyphens", inherited: true;
+    WordBreak = "word-break", inherited: true;
+    LineBreak = "line-break", inherited: true;
+    WrapInside = "wrap-inside", inherited: false;
     UserSelect = "user-select", inherited: false;
     PointerEvents = "pointer-events", inherited: true;
     BackgroundImage = "background-image", inherited: false;
@@ -2297,6 +2300,9 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::ScrollbarWidth => V::Ui(crate::ui::parse_scrollbar_width(input)?),
         L::ScrollbarColor => V::Ui(crate::ui::parse_scrollbar_color(input)?),
         L::Hyphens => V::Ui(crate::ui::parse_hyphens(input)?),
+        L::WordBreak => V::Ui(crate::ui::parse_word_break(input)?),
+        L::LineBreak => V::Ui(crate::ui::parse_line_break(input)?),
+        L::WrapInside => V::Ui(crate::ui::parse_wrap_inside(input)?),
         L::UserSelect => V::Ui(crate::ui::parse_user_select(input)?),
         L::PointerEvents => V::Ui(crate::ui::parse_pointer_events(input)?),
         L::BackgroundImage

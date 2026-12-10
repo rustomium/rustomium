@@ -3485,6 +3485,11 @@ fn serialize_computed(
     p("text-indent", length_percentage(cv.text_indent));
     p("text-transform", keyword(&cv.text_transform));
     p("hyphens", keyword(&cv.hyphens));
+    p("word-break", keyword(&cv.word_break));
+    p("line-break", keyword(&cv.line_break));
+    p("wrap-inside", keyword(&cv.wrap_inside));
+    p("overflow-wrap", keyword(&cv.overflow_wrap));
+    p("word-wrap", keyword(&cv.overflow_wrap));
     {
         use rustomium_style::truncation as t;
         p(

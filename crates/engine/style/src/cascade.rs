@@ -1885,6 +1885,9 @@ impl Computer<'_, '_> {
                 cv.scrollbar_width = *w;
             }
             (L::Hyphens, V::Ui(crate::ui::UiValue::Hyphens(h))) => cv.hyphens = *h,
+            (L::WordBreak, V::Ui(crate::ui::UiValue::WordBreak(w))) => cv.word_break = *w,
+            (L::LineBreak, V::Ui(crate::ui::UiValue::LineBreak(l))) => cv.line_break = *l,
+            (L::WrapInside, V::Ui(crate::ui::UiValue::WrapInside(w))) => cv.wrap_inside = *w,
             (
                 L::TextOverflow | L::MaxLines | L::BlockEllipsis | L::Continue | L::WebkitBoxOrient,
                 V::Ui(v),
@@ -2054,6 +2057,9 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::ColorScheme => dst.color_scheme = src.color_scheme,
         L::ScrollbarWidth => dst.scrollbar_width = src.scrollbar_width,
         L::Hyphens => dst.hyphens = src.hyphens,
+        L::WordBreak => dst.word_break = src.word_break,
+        L::LineBreak => dst.line_break = src.line_break,
+        L::WrapInside => dst.wrap_inside = src.wrap_inside,
         L::ScrollbarColor => dst.scrollbar_color = src.scrollbar_color,
         L::UserSelect => dst.user_select = src.user_select,
         L::PointerEvents => dst.pointer_events = src.pointer_events,

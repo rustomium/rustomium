@@ -120,6 +120,12 @@ pub enum UiValue {
     ScrollbarColor(Option<Box<(SpecifiedColor, SpecifiedColor)>>),
     /// `hyphens` (and `-webkit-hyphens`).
     Hyphens(Hyphens),
+    /// `word-break`.
+    WordBreak(WordBreak),
+    /// `line-break`.
+    LineBreak(LineBreak),
+    /// `wrap-inside`.
+    WrapInside(WrapInside),
     /// `text-overflow` (see [`crate::truncation`]).
     TextOverflow(std::sync::Arc<crate::truncation::TextOverflow>),
     /// `max-lines`.
@@ -132,8 +138,9 @@ pub enum UiValue {
     BoxOrient(crate::truncation::BoxOrient),
 }
 
-/// `hyphens` (CSS Text 3 §5.4). Parsed and computed; line breaking does
-/// not hyphenate (`auto` breaks like `manual`, at soft hyphens only).
+/// `hyphens` (CSS Text 3 §5.4). Soft hyphens (U+00AD) are break
+/// opportunities unless `none`; there is no hyphenation dictionary, so
+/// `auto` breaks like `manual`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Hyphens {
     /// `none`.
@@ -152,6 +159,90 @@ pub fn parse_hyphens(input: &mut Input<'_>) -> Option<UiValue> {
         "none" => Hyphens::None,
         "manual" => Hyphens::Manual,
         "auto" => Hyphens::Auto,
+        _ => return None,
+    }))
+}
+
+/// `word-break` (CSS Text 3 §5.2, CSS Text 4 for `manual` and
+/// `auto-phrase`, which break like `normal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WordBreak {
+    /// `normal` (the initial value).
+    #[default]
+    Normal,
+    /// `break-all`: breaks between letters of words too.
+    BreakAll,
+    /// `keep-all`: no breaks inside CJK words.
+    KeepAll,
+    /// `manual`.
+    Manual,
+    /// `auto-phrase`.
+    AutoPhrase,
+    /// `break-word` (legacy): `normal` plus `overflow-wrap: anywhere`.
+    BreakWord,
+}
+
+/// Parses `word-break`.
+pub fn parse_word_break(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::WordBreak(match id.as_str() {
+        "normal" => WordBreak::Normal,
+        "break-all" => WordBreak::BreakAll,
+        "keep-all" => WordBreak::KeepAll,
+        "manual" => WordBreak::Manual,
+        "auto-phrase" => WordBreak::AutoPhrase,
+        "break-word" => WordBreak::BreakWord,
+        _ => return None,
+    }))
+}
+
+/// `line-break` (CSS Text 3 §5.3): the strictness of the line breaking
+/// rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineBreak {
+    /// `auto` (the initial value).
+    #[default]
+    Auto,
+    /// `loose`.
+    Loose,
+    /// `normal`.
+    Normal,
+    /// `strict`.
+    Strict,
+    /// `anywhere`: a break opportunity around every typographic unit.
+    Anywhere,
+}
+
+/// Parses `line-break`.
+pub fn parse_line_break(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::LineBreak(match id.as_str() {
+        "auto" => LineBreak::Auto,
+        "loose" => LineBreak::Loose,
+        "normal" => LineBreak::Normal,
+        "strict" => LineBreak::Strict,
+        "anywhere" => LineBreak::Anywhere,
+        _ => return None,
+    }))
+}
+
+/// `wrap-inside` (CSS Text 4 §5.6): whether line breaks inside an inline
+/// box are avoided in favour of those outside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WrapInside {
+    /// `auto` (the initial value).
+    #[default]
+    Auto,
+    /// `avoid`.
+    Avoid,
+}
+
+/// Parses `wrap-inside`.
+pub fn parse_wrap_inside(input: &mut Input<'_>) -> Option<UiValue> {
+    let id = input.ident()?.to_ascii_lowercase();
+    Some(UiValue::WrapInside(match id.as_str() {
+        "auto" => WrapInside::Auto,
+        "avoid" => WrapInside::Avoid,
         _ => return None,
     }))
 }
