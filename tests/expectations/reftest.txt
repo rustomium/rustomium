@@ -6128,8 +6128,6 @@ css/css-counter-styles/counter-style-at-rule/empty-string-symbol.html
 css/css-counter-styles/counter-style-at-rule/redefine-builtin.html
 css/css-counter-styles/counter-style-at-rule/system-extends-fixed.html
 css/css-counter-styles/symbols-function/invalid.html
-css/css-counter-styles/symbols-function/used-in-counter.html
-css/css-counter-styles/symbols-function/used-in-counters.html
 css/css-display/display-contents-alignment-001.html
 css/css-display/display-contents-alignment-002.html
 css/css-display/display-contents-block-001.html
