@@ -252,8 +252,15 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
         // (the origin of a relative colour).
         let value = rustomium_style::color::specified_color_value(name, &d.value)
             .or_else(|| rustomium_style::scroll_snap::specified_value(name, &d.value))
+            .or_else(|| rustomium_style::font_features::specified_value(name, &d.value))
             .unwrap_or_else(|| d.value.clone());
         return Some((value, d.important));
+    }
+    if let Some(v) = rustomium_style::font_features::cssom_value(name, |n| {
+        // (Declared ones only: no recursion.)
+        decls.iter().any(|d| d.name == n).then(|| get(decls, n)).flatten()
+    }) {
+        return Some(v);
     }
     // Sides of `scroll-padding` / `scroll-margin` (and their logical
     // pairs), canonical.
@@ -422,6 +429,15 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let mut style = with_dom_mut(vm, |dom| current(dom, el));
     let l = &mut style.decls;
+    // (`font` covers `font-variant`.)
+    if !longhands.is_empty() && !value.is_empty() {
+        l.retain(|d| {
+            d.name == name
+                || !rustomium_style::properties::ShorthandId::from_name(&d.name).is_some_and(|s| {
+                    s.longhands().iter().all(|x| longhands.contains(&x.name()))
+                })
+        });
+    }
     let i = l.iter().position(|d| d.name == name);
     let before = l.len();
     let mut split = false;
@@ -445,6 +461,11 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         l.retain(|d| !longhands.contains(&d.name.as_str()));
     } else {
         l.retain(|d| !longhands.contains(&d.name.as_str()));
+        if rustomium_style::properties::LonghandId::from_name(&name)
+            .is_some_and(rustomium_style::font_features::is_font_feature_longhand)
+        {
+            split_shorthand(l, &name);
+        }
         let mut d = Decl::new(name, value, important);
         d.parsed = parsed;
         l.push(d);

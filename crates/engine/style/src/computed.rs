@@ -482,6 +482,9 @@ pub struct Font {
     pub style: FontStyle,
     /// `font-stretch` as a percentage (100 = normal).
     pub stretch: f32,
+    /// `font-feature-settings`, `font-variant-*`, `font-variation-settings`
+    /// and the other OpenType feature properties (shared until set).
+    pub features: Arc<crate::font_features::FontFeatures>,
 }
 
 /// `line-height`.
@@ -2078,6 +2081,7 @@ impl ComputedValues {
                 weight: 400.0,
                 style: FontStyle::Normal,
                 stretch: 100.0,
+                features: crate::font_features::initial(),
             }),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,

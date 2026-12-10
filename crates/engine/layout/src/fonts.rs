@@ -13,7 +13,10 @@
 //! <https://drafts.csswg.org/css-fonts-4/#generic-font-families>
 
 use rustomium_style::computed::{Font, FontFamily, FontStyle, GenericFamily};
-use rustomium_text::{FontFamily as TextFamily, FontWeight, TextStyle};
+use rustomium_style::font_features::{Caps, Synthesis};
+use rustomium_text::{
+    FontFamily as TextFamily, FontFeature, FontVariation, FontWeight, SmallCaps, TextStyle,
+};
 
 /// Named families tried for generics the text crate has no direct mapping for.
 fn generic_names(generic: GenericFamily) -> &'static [&'static str] {
@@ -103,13 +106,45 @@ pub fn text_style(font: &Font) -> TextStyle {
     } else {
         16.0
     };
+    let f = &font.features;
+    let features = f
+        .shaping_features()
+        .into_iter()
+        .map(|(tag, value)| FontFeature { tag, value })
+        .collect();
+    // `font-stretch` selects the width axis of a variable face (CSS Fonts
+    // 4 §7.2: before `font-variation-settings`, which overrides it).
+    let mut variations = Vec::with_capacity(f.variation_settings.len() + 1);
+    if font.stretch != 100.0 && font.stretch.is_finite() {
+        variations.push(FontVariation::new(b"wdth", font.stretch));
+    }
+    variations.extend(
+        f.variation_settings
+            .iter()
+            .map(|&(tag, value)| FontVariation { tag, value }),
+    );
     TextStyle {
         families,
         size,
         weight: FontWeight(font.weight.clamp(1.0, 1000.0)),
         italic: !matches!(font.style, FontStyle::Normal),
         language: None,
-        features: Vec::new(),
+        features,
+        variations,
+        optical_sizing: f.optical_sizing,
+        synthesize_bold: f.synthesis[0] != Synthesis::None,
+        // `oblique-only`: an italic face is not faked from an upright one.
+        synthesize_italic: match f.synthesis[1] {
+            Synthesis::Auto => true,
+            Synthesis::None => false,
+            Synthesis::ObliqueOnly => matches!(font.style, FontStyle::Oblique(_)),
+        },
+        small_caps: match (f.caps, f.synthesis[2]) {
+            (_, Synthesis::None) => SmallCaps::None,
+            (Caps::SmallCaps | Caps::PetiteCaps, _) => SmallCaps::Lowercase,
+            (Caps::AllSmallCaps | Caps::AllPetiteCaps, _) => SmallCaps::All,
+            _ => SmallCaps::None,
+        },
     }
 }
 
@@ -127,6 +162,7 @@ mod tests {
             weight: 700.0,
             style: FontStyle::Italic,
             stretch: 100.0,
+            features: rustomium_style::font_features::initial(),
         };
         let ts = text_style(&font);
         assert!(matches!(ts.families.last(), Some(TextFamily::SansSerif)));

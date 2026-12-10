@@ -32,7 +32,10 @@ pub use context::{
     BUNDLED_FAMILY, BUNDLED_FONT, FontContext, FontRegistrationError, FontSource,
     common_font_requests,
 };
-pub use font::{Blob, Font, FontFamily, FontFeature, FontMetrics, FontWeight, TextStyle};
+pub use font::{
+    Blob, Font, FontFamily, FontFeature, FontMetrics, FontVariation, FontWeight, SmallCaps,
+    TextStyle,
+};
 pub use lines::Line;
 pub use shape::{ClusterExtent, ShapedGlyph, ShapedRun, ShapedText};
 pub use system::{

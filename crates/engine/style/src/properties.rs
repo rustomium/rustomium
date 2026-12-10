@@ -167,6 +167,22 @@ longhands! {
     FontWeight = "font-weight", inherited: true;
     FontStyle = "font-style", inherited: true;
     FontStretch = "font-stretch", inherited: true;
+    FontFeatureSettings = "font-feature-settings", inherited: true;
+    FontVariationSettings = "font-variation-settings", inherited: true;
+    FontVariantLigatures = "font-variant-ligatures", inherited: true;
+    FontVariantCaps = "font-variant-caps", inherited: true;
+    FontVariantAlternates = "font-variant-alternates", inherited: true;
+    FontVariantNumeric = "font-variant-numeric", inherited: true;
+    FontVariantEastAsian = "font-variant-east-asian", inherited: true;
+    FontVariantPosition = "font-variant-position", inherited: true;
+    FontVariantEmoji = "font-variant-emoji", inherited: true;
+    FontKerning = "font-kerning", inherited: true;
+    FontOpticalSizing = "font-optical-sizing", inherited: true;
+    FontSynthesisWeight = "font-synthesis-weight", inherited: true;
+    FontSynthesisStyle = "font-synthesis-style", inherited: true;
+    FontSynthesisSmallCaps = "font-synthesis-small-caps", inherited: true;
+    FontSynthesisPosition = "font-synthesis-position", inherited: true;
+    FontLanguageOverride = "font-language-override", inherited: true;
     LineHeight = "line-height", inherited: true;
     TextAlign = "text-align", inherited: true;
     TextIndent = "text-indent", inherited: true;
@@ -708,6 +724,9 @@ pub enum SpecifiedValue {
     /// Scroll snapping, `scroll-padding`, `scroll-margin`, `scroll-behavior`
     /// (see [`crate::scroll_snap`]).
     Scroll(Box<crate::scroll_snap::ScrollValue>),
+    /// Font features, variations, kerning, synthesis (see
+    /// [`crate::font_features`]).
+    FontFeature(Box<crate::font_features::FontFeatureValue>),
 }
 
 /// Specified `flex-basis`.
@@ -1101,6 +1120,8 @@ shorthands! {
     BackgroundPosition = "background-position";
     Mask = "mask";
     Font = "font";
+    FontVariant = "font-variant";
+    FontSynthesis = "font-synthesis";
     WhiteSpace = "white-space";
     TextDecoration = "text-decoration";
     ListStyle = "list-style";
@@ -1209,14 +1230,19 @@ impl ShorthandId {
             S::Background => crate::background::BACKGROUND_LONGHANDS.to_vec(),
             S::BackgroundPosition => vec![L::BackgroundPositionX, L::BackgroundPositionY],
             S::Mask => crate::background::MASK_LONGHANDS.to_vec(),
-            S::Font => vec![
+            S::Font => [
                 L::FontStyle,
                 L::FontWeight,
                 L::FontStretch,
                 L::FontSize,
                 L::LineHeight,
                 L::FontFamily,
-            ],
+            ]
+            .into_iter()
+            .chain(crate::font_features::FONT_RESET_LONGHANDS.iter().copied())
+            .collect(),
+            S::FontVariant => crate::font_features::VARIANT_LONGHANDS.to_vec(),
+            S::FontSynthesis => crate::font_features::SYNTHESIS_LONGHANDS.to_vec(),
             S::WhiteSpace => vec![L::WhiteSpaceCollapse, L::TextWrapMode],
             S::TextDecoration => vec![
                 L::TextDecorationLine,
@@ -1469,6 +1495,10 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     }
     if crate::compositing::is_compositing_longhand(id) {
         return crate::compositing::parse_longhand(id, value).map(crate::compositing::value);
+    }
+    if crate::font_features::is_font_feature_longhand(id) {
+        return crate::font_features::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::FontFeature(Box::new(v)));
     }
     if crate::outline::is_outline_longhand(id) {
         return crate::outline::parse_longhand(id, value)
@@ -2562,6 +2592,26 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             while input.next_raw().is_some() {}
             V::Scroll(Box::new(v))
         }
+        L::FontFeatureSettings
+        | L::FontVariationSettings
+        | L::FontVariantLigatures
+        | L::FontVariantCaps
+        | L::FontVariantAlternates
+        | L::FontVariantNumeric
+        | L::FontVariantEastAsian
+        | L::FontVariantPosition
+        | L::FontVariantEmoji
+        | L::FontKerning
+        | L::FontOpticalSizing
+        | L::FontSynthesisWeight
+        | L::FontSynthesisStyle
+        | L::FontSynthesisSmallCaps
+        | L::FontSynthesisPosition
+        | L::FontLanguageOverride => {
+            let v = crate::font_features::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::FontFeature(Box::new(v))
+        }
         L::OutlineStyle | L::OutlineWidth | L::OutlineColor | L::OutlineOffset => {
             let v = crate::outline::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
@@ -2826,7 +2876,7 @@ fn parse_font_shorthand(input: &mut Input<'_>) -> Option<Parsed> {
         if !input.is_exhausted() {
             return None;
         }
-        return Some(vec![
+        let mut v = vec![
             (L::FontStyle, V::FontStyle(FontStyle::Normal)),
             (
                 L::FontWeight,
@@ -2842,7 +2892,9 @@ fn parse_font_shorthand(input: &mut Input<'_>) -> Option<Parsed> {
                 L::FontFamily,
                 V::FontFamily(Arc::from([FontFamily::Generic(GenericFamily::SystemUi)])),
             ),
-        ]);
+        ];
+        v.extend(crate::font_features::font_shorthand_resets(false));
+        return Some(v);
     }
     let mut style = None;
     let mut weight = None;
@@ -2899,7 +2951,7 @@ fn parse_font_shorthand(input: &mut Input<'_>) -> Option<Parsed> {
         LineHeightSpec::Normal
     };
     let family = parse_font_family(input)?;
-    Some(vec![
+    let mut v = vec![
         (
             L::FontStyle,
             V::FontStyle(style.unwrap_or(FontStyle::Normal)),
@@ -2912,7 +2964,9 @@ fn parse_font_shorthand(input: &mut Input<'_>) -> Option<Parsed> {
         (L::FontSize, V::FontSize(size)),
         (L::LineHeight, V::LineHeight(line_height)),
         (L::FontFamily, V::FontFamily(family)),
-    ])
+    ];
+    v.extend(crate::font_features::font_shorthand_resets(variant));
+    Some(v)
 }
 
 /// `none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]`.
@@ -3388,6 +3442,9 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Animation => return crate::animation::parse_animation_shorthand(value),
         S::Transition => return crate::animation::parse_transition_shorthand(value),
         S::Outline => return crate::outline::parse_shorthand(value),
+        S::FontVariant | S::FontSynthesis => {
+            return crate::font_features::parse_shorthand(id.name(), value).flatten();
+        }
         S::ScrollPadding
         | S::ScrollMargin
         | S::ScrollPaddingBlock

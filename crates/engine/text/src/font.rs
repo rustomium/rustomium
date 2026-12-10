@@ -73,6 +73,38 @@ impl FontFeature {
     }
 }
 
+/// Small caps to synthesize when a face has no small-cap glyphs (CSS
+/// `font-variant-caps` with `font-synthesis-small-caps: auto`):
+/// lowercase letters are drawn as uppercase ones at a smaller size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SmallCaps {
+    /// None.
+    #[default]
+    None,
+    /// `small-caps` / `petite-caps` (faces without `smcp`).
+    Lowercase,
+    /// `all-small-caps` / `all-petite-caps`: uppercase letters too (faces
+    /// without `smcp` and `c2sc`).
+    All,
+}
+
+/// A variation axis setting such as `wght=650` (CSS
+/// `font-variation-settings`). Axes a face does not have are ignored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontVariation {
+    /// Four-byte OpenType axis tag.
+    pub tag: [u8; 4],
+    /// Axis value, in design units.
+    pub value: f32,
+}
+
+impl FontVariation {
+    /// Creates an axis setting from a tag such as `b"wght"`.
+    pub const fn new(tag: &[u8; 4], value: f32) -> Self {
+        Self { tag: *tag, value }
+    }
+}
+
 /// Style parameters for shaping a run of text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
@@ -88,6 +120,20 @@ pub struct TextStyle {
     pub language: Option<String>,
     /// OpenType feature settings.
     pub features: Vec<FontFeature>,
+    /// Variation axis settings, applied in order to faces that have the
+    /// axis (shaping and drawing use the varied instance).
+    pub variations: Vec<FontVariation>,
+    /// Whether the `opsz` axis follows the font size (CSS
+    /// `font-optical-sizing: auto`) unless `variations` sets it.
+    pub optical_sizing: bool,
+    /// Whether bold may be synthesized for a face without one (CSS
+    /// `font-synthesis-weight`).
+    pub synthesize_bold: bool,
+    /// Whether italics may be synthesized (slanted) for a face without
+    /// them (CSS `font-synthesis-style`).
+    pub synthesize_italic: bool,
+    /// Small caps to synthesize for faces without them.
+    pub small_caps: SmallCaps,
 }
 
 impl TextStyle {
@@ -122,6 +168,11 @@ impl Default for TextStyle {
             italic: false,
             language: None,
             features: Vec::new(),
+            variations: Vec::new(),
+            optical_sizing: false,
+            synthesize_bold: true,
+            synthesize_italic: true,
+            small_caps: SmallCaps::None,
         }
     }
 }
@@ -176,12 +227,20 @@ pub(crate) struct FontInner {
     pub(crate) index: u32,
     pub(crate) shaper: harfrust::Font,
     pub(crate) coords: Vec<i16>,
+    /// The variation settings the face was loaded with.
+    pub(crate) variations: Vec<([u8; 4], f32)>,
+    /// The face's variation axes.
+    pub(crate) axes: Vec<[u8; 4]>,
     pub(crate) family_name: String,
     pub(crate) unscaled: FontMetrics,
     pub(crate) embolden: bool,
     pub(crate) skew: Option<f32>,
     /// A web font's `unicode-range` (`None`: all code points).
     pub(crate) unicode_range: Option<Arc<[(u32, u32)]>>,
+    /// A web font's `font-feature-settings` descriptor.
+    pub(crate) face_features: Option<Arc<[FontFeature]>>,
+    /// The face's GSUB feature tags (read on first use).
+    pub(crate) gsub_features: std::sync::OnceLock<Vec<[u8; 4]>>,
     /// The content key of the installed font file the data was mapped
     /// from (system fonts, see [`crate::system`]).
     pub(crate) system_file: Option<u64>,
@@ -229,6 +288,11 @@ impl Font {
             .map(|&c| NormalizedCoord::from_bits(c))
             .collect();
         let m = font_ref.metrics(Size::unscaled(), LocationRef::new(&sk_coords));
+        let axes: Vec<[u8; 4]> = font_ref
+            .axes()
+            .iter()
+            .map(|a| a.tag().to_be_bytes())
+            .collect();
         let upem = m.units_per_em;
         let (ul_offset, ul_thickness) = m
             .underline
@@ -250,11 +314,18 @@ impl Font {
             index,
             shaper,
             coords,
+            variations: variations
+                .iter()
+                .map(|(t, v)| (t.to_be_bytes(), *v))
+                .collect(),
+            axes,
             family_name,
             unscaled,
             embolden,
             skew,
             unicode_range: None,
+            face_features: None,
+            gsub_features: std::sync::OnceLock::new(),
             system_file: None,
             plans: Mutex::new(Vec::new()),
         })))
@@ -287,6 +358,46 @@ impl Font {
             inner.unicode_range = range;
         }
         self
+    }
+
+    /// Sets a freshly loaded web face's `font-feature-settings` descriptor.
+    pub(crate) fn with_face_features(mut self, features: Option<Arc<[FontFeature]>>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.face_features = features;
+        }
+        self
+    }
+
+    /// Whether the face's glyph substitutions include feature `tag`.
+    pub fn has_substitution(&self, tag: &[u8; 4]) -> bool {
+        self.0
+            .gsub_features
+            .get_or_init(|| {
+                use skrifa::raw::TableProvider;
+                let Ok(font) = skrifa::FontRef::from_index(self.0.blob.as_ref(), self.0.index)
+                else {
+                    return Vec::new();
+                };
+                let Ok(list) = font.gsub().and_then(|g| g.feature_list()) else {
+                    return Vec::new();
+                };
+                let mut tags: Vec<[u8; 4]> = list
+                    .feature_records()
+                    .iter()
+                    .map(|r| r.feature_tag().to_be_bytes())
+                    .collect();
+                tags.sort_unstable();
+                tags.dedup();
+                tags
+            })
+            .binary_search(tag)
+            .is_ok()
+    }
+
+    /// The features a web face's `font-feature-settings` descriptor sets
+    /// (applied before the text's own).
+    pub fn face_features(&self) -> &[FontFeature] {
+        self.0.face_features.as_deref().unwrap_or(&[])
     }
 
     /// Records the installed font file a freshly loaded face comes from

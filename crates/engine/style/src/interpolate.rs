@@ -616,6 +616,7 @@ pub fn is_interpolable(id: LonghandId) -> bool {
             | L::FontSize
             | L::FontWeight
             | L::FontStretch
+            | L::FontVariationSettings
             | L::LineHeight
             | L::TextIndent
             | L::LetterSpacing
@@ -1084,6 +1085,7 @@ fn interpolate_smooth(
             Arc::make_mut(&mut out.font).stretch = lerp(a.font.stretch, b.font.stretch, p).max(0.0);
             true
         }
+        L::FontVariationSettings => crate::font_features::interpolate_variations(a, b, p, out),
         L::LineHeight => match (a.line_height, b.line_height) {
             (LineHeight::Number(x), LineHeight::Number(y)) => {
                 out.line_height = LineHeight::Number(lerp(x, y, p).max(0.0));

@@ -3582,6 +3582,8 @@ fn serialize_computed(
             FontStyle::Oblique(a) => format!("oblique {}deg", num(a)),
         },
     );
+    p("font-stretch", format!("{}%", num(cv.font.stretch)));
+    rustomium_style::font_features::serialize_computed(&cv.font.features, &mut p);
     p(
         "line-height",
         match cv.line_height {

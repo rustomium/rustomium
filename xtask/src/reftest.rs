@@ -1315,6 +1315,39 @@ pub(crate) fn register_font_face(
             }
             FontFaceSource::Local(_) => continue,
         };
+        // `font-feature-settings` / `font-variation-settings` descriptors
+        // need a web font face; others register as before.
+        let raw = |name: &str| {
+            face.descriptors
+                .iter()
+                .find(|(n, _)| &**n == name)
+                .map(|(_, v)| rustomium_css_parser::serialize_component_values(v))
+        };
+        let features = raw("font-feature-settings")
+            .and_then(|t| rustomium_style::font_features::parse_feature_settings_text(&t))
+            .unwrap_or_default();
+        let variations = raw("font-variation-settings")
+            .and_then(|t| rustomium_style::font_features::parse_variation_settings_text(&t))
+            .unwrap_or_default();
+        // (WOFF data stays unsupported here, as for other faces.)
+        let woff = data.starts_with(b"wOFF") || data.starts_with(b"wOF2");
+        if (!features.is_empty() || !variations.is_empty()) && !woff {
+            let mut web = rustomium_text::WebFontFace::new(family);
+            web.weight = weight.map(|w| (w, w));
+            web.italic = italic;
+            web.features = features
+                .iter()
+                .map(|(t, v)| rustomium_text::FontFeature::new(t, *v))
+                .collect();
+            web.variations = variations
+                .iter()
+                .map(|(t, v)| rustomium_text::FontVariation::new(t, *v))
+                .collect();
+            if fonts.register_web_font(&data, &web).is_ok() {
+                return true;
+            }
+            continue;
+        }
         if fonts.register_font_as(data, family, weight, italic).is_ok() {
             return true;
         }

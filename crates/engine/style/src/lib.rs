@@ -28,6 +28,7 @@ pub mod counters;
 mod dependencies;
 pub mod easing;
 pub mod fast_value;
+pub mod font_features;
 pub(crate) mod fxhash;
 pub mod grid;
 pub mod inline_style;

@@ -149,6 +149,7 @@ impl FontSpec {
             italic: self.italic || self.oblique,
             language: None,
             features: Vec::new(),
+            ..TextStyle::default()
         }
     }
 }

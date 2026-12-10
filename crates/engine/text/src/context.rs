@@ -367,6 +367,10 @@ struct WebFonts {
     groups: HashMap<(String, Vec<(u32, u32)>), String>,
     /// `unicode-range` of each registered blob.
     ranges: HashMap<u64, std::sync::Arc<[(u32, u32)]>>,
+    /// `font-feature-settings` descriptor of each registered blob.
+    features: HashMap<u64, std::sync::Arc<[crate::FontFeature]>>,
+    /// `font-variation-settings` descriptor of each registered blob.
+    variations: HashMap<u64, Vec<([u8; 4], f32)>>,
     /// Registered faces, for unregistering.
     registered: Vec<(FamilyId, FontWidth, FontStyle, FontWeight)>,
 }
@@ -659,6 +663,17 @@ impl FontContext {
         }
         if !ranges.is_empty() {
             self.web.ranges.insert(blob_id, ranges.into());
+        }
+        if !face.variations.is_empty() {
+            self.web.variations.insert(
+                blob_id,
+                face.variations.iter().map(|v| (v.tag, v.value)).collect(),
+            );
+        }
+        if !face.features.is_empty() {
+            self.web
+                .features
+                .insert(blob_id, face.features.as_slice().into());
         }
         self.stacks.clear();
         self.fallbacks.clear();
@@ -1035,11 +1050,21 @@ impl FontContext {
 
     fn load(&mut self, candidate: &QueryFont) -> Option<Font> {
         let synthesis = candidate.synthesis;
-        let vars: Vec<([u8; 4], f32)> = synthesis
+        let mut vars: Vec<([u8; 4], f32)> = synthesis
             .variation_settings()
             .iter()
             .map(|(tag, value)| (tag.to_be_bytes(), *value))
             .collect();
+        // A web face's `font-variation-settings` descriptor overrides the
+        // axes matched from weight, width and style (CSS Fonts 4 §7.2).
+        if let Some(descriptor) = self.web.variations.get(&candidate.blob.id()) {
+            for &(tag, value) in descriptor {
+                match vars.iter_mut().find(|(t, _)| *t == tag) {
+                    Some(v) => v.1 = value,
+                    None => vars.push((tag, value)),
+                }
+            }
+        }
         let family_name = self
             .collection
             .family_name(candidate.family.0)
@@ -1056,6 +1081,62 @@ impl FontContext {
             None,
             ranges,
         )
+    }
+
+    /// `font` with the variation settings of `style` applied (see
+    /// [`TextStyle::variations`] and [`TextStyle::optical_sizing`]) and
+    /// without the synthesis it disallows: the face itself when that
+    /// changes nothing.
+    pub fn varied(&mut self, font: &Font, style: &TextStyle) -> Font {
+        let inner = &font.0;
+        let embolden = inner.embolden && style.synthesize_bold;
+        let skew = inner.skew.filter(|_| style.synthesize_italic);
+        let synthesis_kept = embolden == inner.embolden && skew == inner.skew;
+        if synthesis_kept
+            && (inner.axes.is_empty() || (style.variations.is_empty() && !style.optical_sizing))
+        {
+            return font.clone();
+        }
+        let mut vars = inner.variations.clone();
+        let mut set = |tag: [u8; 4], value: f32| {
+            if !inner.axes.contains(&tag) || !value.is_finite() {
+                return;
+            }
+            match vars.iter_mut().find(|(t, _)| *t == tag) {
+                Some(v) => v.1 = value,
+                None => vars.push((tag, value)),
+            }
+        };
+        // The face's `font-variation-settings` descriptor overrides the
+        // automatic optical size; the element's property overrides both.
+        let descriptor_opsz = self
+            .web
+            .variations
+            .get(&inner.blob.id())
+            .is_some_and(|d| d.iter().any(|(t, _)| t == b"opsz"));
+        if style.optical_sizing
+            && !descriptor_opsz
+            && !style.variations.iter().any(|v| v.tag == *b"opsz")
+        {
+            set(*b"opsz", style.size);
+        }
+        for v in &style.variations {
+            set(v.tag, v.value);
+        }
+        if vars == inner.variations && synthesis_kept {
+            return font.clone();
+        }
+        self.load_face(
+            inner.blob.clone(),
+            inner.index,
+            inner.family_name.clone(),
+            &vars,
+            embolden,
+            skew,
+            inner.system_file,
+            inner.unicode_range.clone(),
+        )
+        .unwrap_or_else(|| font.clone())
     }
 
     /// Loads an installed face named by the provider.
@@ -1099,9 +1180,11 @@ impl FontContext {
             .collect();
         let id = self.next_id;
         self.next_id += 1;
+        let face_features = self.web.features.get(&blob.id()).cloned();
         let font = Font::load(id, blob, index, family_name, &vars, embolden, skew)?
             .with_system_file(system_file)
-            .with_unicode_range(unicode_range);
+            .with_unicode_range(unicode_range)
+            .with_face_features(face_features);
         self.faces.insert(key, font.clone());
         Some(font)
     }

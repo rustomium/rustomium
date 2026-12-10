@@ -29,7 +29,7 @@ fn by_id(dom: &Dom, document: NodeId, id: &str) -> NodeId {
 }
 
 /// Resolves `html` and returns the primary style of `#id`.
-fn style_of(html: &str, id: &str) -> Arc<ComputedValues> {
+pub(crate) fn style_of(html: &str, id: &str) -> Arc<ComputedValues> {
     let (dom, d) = doc(html);
     let styles = Stylist::new().resolve(&dom, d, &DEVICE);
     let el = by_id(&dom, d, id);
@@ -127,7 +127,7 @@ fn matches_with(html: &str, selector: &str, id: &str, state: &dyn ElementStatePr
     ctx.matches_any(&sel, el)
 }
 
-const STD: &str = "<!DOCTYPE html>";
+pub(crate) const STD: &str = "<!DOCTYPE html>";
 
 #[test]
 fn simple_selector_matching() {

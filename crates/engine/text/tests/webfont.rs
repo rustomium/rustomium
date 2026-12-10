@@ -99,3 +99,39 @@ fn web_fonts_are_used_by_family_and_unicode_range() {
             .is_err()
     );
 }
+
+#[test]
+fn face_descriptors_set_variations_and_features() {
+    use rustomium_text::{BUNDLED_FONT, FontFeature, FontVariation};
+    let mut cx = FontContext::bundled_only();
+    let mut plain = WebFontFace::new("Plain");
+    plain.weight = Some((100.0, 900.0));
+    cx.register_web_font(BUNDLED_FONT, &plain)
+        .expect("registers");
+    let mut heavy = WebFontFace::new("Heavy");
+    heavy.weight = Some((100.0, 900.0));
+    heavy.variations = vec![FontVariation::new(b"wght", 900.0)];
+    heavy.features = vec![FontFeature::new(b"tnum", 1)];
+    cx.register_web_font(BUNDLED_FONT, &heavy)
+        .expect("registers");
+    let a = cx.shape("Wide words", &style("Plain"));
+    let b = cx.shape("Wide words", &style("Heavy"));
+    assert!(b.width > a.width, "{} vs {}", b.width, a.width);
+    // The element's settings override the descriptor's.
+    let light = TextStyle {
+        variations: vec![FontVariation::new(b"wght", 400.0)],
+        ..style("Heavy")
+    };
+    let plain_tnum = TextStyle {
+        features: vec![FontFeature::new(b"tnum", 1)],
+        ..style("Plain")
+    };
+    assert_eq!(
+        cx.shape("Wide words", &light).width,
+        cx.shape("Wide words", &plain_tnum).width
+    );
+    // `tnum` from the descriptor: "1" as wide as "0".
+    let one = cx.shape("1", &style("Heavy")).width;
+    let zero = cx.shape("0", &style("Heavy")).width;
+    assert!((one - zero).abs() < 0.01, "{one} vs {zero}");
+}
