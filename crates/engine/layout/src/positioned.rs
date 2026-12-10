@@ -171,8 +171,8 @@ pub(crate) fn layout_abspos_aligned(
     );
     let rtl = style.direction == Direction::Rtl;
     // `auto` behaves as `normal` for the position of an abspos box.
-    let jself = style.justify_self;
-    let aself = style.align_self;
+    let jself = style.justify_self.used();
+    let aself = style.align_self.used();
     let stretch_w = stretches(jself, replaced.is_some());
     let stretch_h = stretches(aself, replaced.is_some());
     let child_cb = Cb {
@@ -225,6 +225,16 @@ pub(crate) fn layout_abspos_aligned(
                 _ => (left.unwrap_or(0.0), right.unwrap_or(0.0)),
             };
             let avail = (cbw - from_left - from_right - ml0 - mr0 - bp_h).max(0.0);
+            // A table never gets more than its containing block's width,
+            // even from a static position before the near edge (as in
+            // other engines: WPT css-tables/absolute-tables-010; other
+            // boxes do, css-grid/abspos/descendant-static-position-001).
+            let is_table = ctx.tree.get(id).kind == BoxKind::Table;
+            let avail = if is_table {
+                avail.min((cbw - ml0 - mr0 - bp_h).max(0.0))
+            } else {
+                avail
+            };
             let spec = {
                 let cell = std::cell::RefCell::new(&mut *ctx);
                 let f = || {
@@ -242,7 +252,6 @@ pub(crate) fn layout_abspos_aligned(
                 )
             };
             // An auto-width table is always shrink-to-fit (CSS Tables 3 §3.9.3).
-            let is_table = ctx.tree.get(id).kind == BoxKind::Table;
             let w = match spec {
                 Some(w) => w,
                 None => match (left, right) {

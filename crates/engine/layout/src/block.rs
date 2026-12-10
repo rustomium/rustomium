@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use rustomium_style::computed::{
     AlignKeyword, Alignment, ComputedValues, Direction, Display, DisplayInside, DisplayInternal,
-    Overflow, OverflowPosition, Position,
+    LengthPercentageAuto, Overflow, OverflowPosition, Position,
 };
 
 use crate::box_tree::{BoxId, BoxKind};
@@ -219,12 +219,13 @@ pub(crate) fn self_static_align(
     height: f32,
 ) -> Option<StaticAlign> {
     use AlignKeyword as K;
-    let justify = match (child.justify_self.keyword, block) {
+    let (justify_self, align_self) = (child.justify_self.used(), child.align_self.used());
+    let justify = match (justify_self.keyword, block) {
         (K::Auto, Some(parent)) => parent.justify_items,
-        _ => child.justify_self,
+        _ => justify_self,
     };
     let plain = |k: AlignKeyword| matches!(k, K::Normal | K::Stretch | K::Auto);
-    if plain(justify.keyword) && plain(child.align_self.keyword) {
+    if plain(justify.keyword) && plain(align_self.keyword) {
         return None;
     }
     let start = if rtl { 1.0 } else { 0.0 };
@@ -242,7 +243,7 @@ pub(crate) fn self_static_align(
         K::Right => 1.0,
         _ => start,
     };
-    let y = match child.align_self.keyword {
+    let y = match align_self.keyword {
         K::Center => 0.5,
         K::End | K::FlexEnd | K::SelfEnd | K::LastBaseline => 1.0,
         _ => 0.0,
@@ -254,7 +255,7 @@ pub(crate) fn self_static_align(
         x,
         y,
         safe_x: safe(justify, start),
-        safe_y: safe(child.align_self, 0.0),
+        safe_y: safe(align_self, 0.0),
     })
 }
 
@@ -1317,6 +1318,10 @@ fn layout_in_flow_bfc_root(
     };
     let mut h = compute_h(ctx, cb.width);
     let mut x = cb_x;
+    // Whether the box was moved or narrowed to fit beside floats.
+    let mut beside_floats = false;
+    let auto_left = style.margin.left == LengthPercentageAuto::Auto;
+    let auto_right = style.margin.right == LengthPercentageAuto::Auto;
     if !bfc.floats.is_empty() {
         let auto_width = sizing::width_is_auto(&style) && replaced.is_none();
         for _ in 0..64 {
@@ -1325,6 +1330,7 @@ fn layout_in_flow_bfc_root(
                 break;
             }
             let avail = (r - l).max(0.0);
+            beside_floats = true;
             if auto_width {
                 h = compute_h(ctx, avail);
                 x = l;
@@ -1333,7 +1339,17 @@ fn layout_in_flow_bfc_root(
             let needed = h.content_width + h.border.horizontal() + h.padding.horizontal();
             if needed <= avail + 0.01 {
                 x = l;
-                h.margin_left = h.margin_left.min(avail - needed).max(0.0);
+                // Auto margins share the space left beside the floats
+                // (as in other engines; CSS 2 §9.5 leaves it open).
+                let free = (avail - needed).max(0.0);
+                h.margin_left = match (auto_left, auto_right) {
+                    (true, true) => free / 2.0,
+                    (true, false) => {
+                        let mr = sizing::lpa(style.margin.right, cb.width).unwrap_or(0.0);
+                        (free - mr).max(0.0)
+                    }
+                    _ => h.margin_left.min(free).max(0.0),
+                };
                 break;
             }
             match bfc.floats.next_bottom_after(y) {
@@ -1365,6 +1381,16 @@ fn layout_in_flow_bfc_root(
     frag.margin.top = mt;
     frag.margin.bottom = mb;
     let bx = x + h.margin_left;
+    if beside_floats {
+        // The used values of auto margins still satisfy CSS 2 §10.3.3 in
+        // the containing block: they reach its content edges.
+        if auto_left {
+            frag.margin.left = bx - cb_x;
+        }
+        if auto_right {
+            frag.margin.right = cb_x + cb.width - (bx + frag.rect.width);
+        }
+    }
     frag.translate(bx, y);
     flow.cursor_y = y + frag.rect.height;
     flow.strut = Strut::default();

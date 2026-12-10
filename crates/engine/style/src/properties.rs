@@ -2728,6 +2728,10 @@ fn parse_alignment(input: &mut Input<'_>, prop: AlignProp) -> Option<Alignment> 
             return simple(K::Auto);
         }
         "stretch" => return simple(K::Stretch),
+        // <https://drafts.csswg.org/css-anchor-position-1/#anchor-center>
+        "anchor-center" if matches!(prop, AlignProp::AlignSelf | AlignProp::JustifySelf) => {
+            return simple(K::AnchorCenter);
+        }
         "baseline" if prop != AlignProp::JustifyContent => return simple(K::Baseline),
         "first" | "last" if prop != AlignProp::JustifyContent => {
             if !input.expect_ident("baseline") {

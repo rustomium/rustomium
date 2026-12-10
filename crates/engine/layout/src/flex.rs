@@ -622,7 +622,7 @@ fn new_item(
     let align = match (container.webkit_box_align, s.align_self.keyword) {
         (Some(legacy), _) => legacy,
         (None, AlignKeyword::Auto) => parent_align,
-        (None, _) => s.align_self,
+        (None, _) => s.align_self.used(),
     };
     Item {
         id: c,
@@ -690,7 +690,7 @@ fn static_align(
     let align = match (container.webkit_box_align, child.align_self.keyword) {
         (Some(legacy), _) => legacy,
         (None, K::Auto) => container.align_items,
-        (None, _) => child.align_self,
+        (None, _) => child.align_self.used(),
     };
     // `self-start` follows the child's own writing mode.
     let self_ws = if !row && child.direction == Direction::Rtl {

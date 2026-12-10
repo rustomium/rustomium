@@ -4963,9 +4963,11 @@ css/css-align/abspos/align-items-static-position.html
 css/css-align/abspos/align-self-static-position-001.html
 css/css-align/abspos/align-self-static-position-005.html
 css/css-align/abspos/align-self-static-position-006.html
+css/css-align/abspos/align-self-static-position-008.html
 css/css-align/abspos/align-self-stretch-auto-margins.html
 css/css-align/abspos/align-self-stretch-auto-size.tentative.html
 css/css-align/abspos/align-self-with-flex-grid-parent.html
+css/css-align/abspos/justify-self-static-position-001.html
 css/css-align/abspos/justify-self-stretch-auto-margins-aspect-ratio.html
 css/css-align/abspos/justify-self-stretch-auto-margins.html
 css/css-align/baseline-of-scrollable-2.html
@@ -4994,9 +4996,12 @@ css/css-align/self-alignment/self-align-safe-unsafe-flex-003.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-001.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-002.html
 css/css-align/self-alignment/self-align-start-end-flex-001.html
+css/css-anchor-position/anchor-center-002.html
 css/css-anchor-position/anchor-center-no-default.html
+css/css-anchor-position/anchor-center-overflow-003.html
 css/css-anchor-position/anchor-fixed-pos-descendant.html
 css/css-anchor-position/anchor-position-dynamic-005.html
+css/css-anchor-position/no-anchor-anchor-center.html
 css/css-anchor-position/position-anchor-none-pseudo-element-implicit-001.html
 css/css-anchor-position/position-anchor-none-pseudo-element-implicit-002.html
 css/css-anchor-position/position-anchor-normal-pseudo-element-implicit-002.html
@@ -9341,7 +9346,10 @@ css/css-style-attr/style-attr-urls-001.xht
 css/css-style-attr/style-attr-urls-003.xht
 css/css-syntax/missing-semicolon.html
 css/css-tables/absolute-tables-007.html
+css/css-tables/absolute-tables-008.tentative.html
+css/css-tables/absolute-tables-009.tentative.html
 css/css-tables/absolute-tables-010.tentative.html
+css/css-tables/absolute-tables-011.tentative.html
 css/css-tables/absolute-tables-012.html
 css/css-tables/absolute-tables-013.html
 css/css-tables/absolute-tables-014.html
