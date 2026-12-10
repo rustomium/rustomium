@@ -1180,7 +1180,13 @@ fn n_hit(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         (Some(h), Some(doc)) => {
             let env = env(vm);
             let dom = env.dom.borrow();
-            h.hit_test(&dom, doc, x, y).filter(|&n| dom.contains(n))
+            // Inert nodes are not hit-testable: the point hits their nearest
+            // non-inert ancestor.
+            let mut hit = h.hit_test(&dom, doc, x, y).filter(|&n| dom.contains(n));
+            while let Some(n) = hit.filter(|&n| dom.is_inert(n)) {
+                hit = dom.parent(n);
+            }
+            hit
         }
         _ => None,
     };
@@ -2014,12 +2020,14 @@ fn n_focused(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     })
 }
 
-/// The focused element of the main document, if it is still connected.
+/// The focused element of the main document, if it is still connected
+/// and not inert (the focus fixup rule: an element that became inert, or
+/// is outside a modal dialog shown since, loses the focus).
 pub fn focused(vm: &Vm) -> Option<NodeId> {
     let env = env(vm);
     let f = env.state.borrow().focused?;
     let dom = env.dom.borrow();
-    (dom.contains(f) && dom.is_connected(f)).then_some(f)
+    (dom.contains(f) && dom.is_connected(f) && !dom.is_inert(f)).then_some(f)
 }
 
 fn n_set_focused(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {

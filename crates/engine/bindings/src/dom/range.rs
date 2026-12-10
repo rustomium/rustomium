@@ -514,24 +514,32 @@ pub fn insert_node(vm: &mut Vm, live: &LiveRange, node: NodeId) -> JsResult<()> 
 
 /// The text of a range (the stringifier).
 pub fn range_text(d: &Dom, b: &RangeBounds) -> String {
+    range_text_where(d, b, |_| true)
+}
+
+/// [`range_text`] with only the text nodes `keep` accepts.
+pub fn range_text_where(d: &Dom, b: &RangeBounds, keep: impl Fn(NodeId) -> bool) -> String {
     let (s, e) = (b.start, b.end);
     if !d.contains(s.node) || !d.contains(e.node) {
         return String::new();
     }
     if s.node == e.node && is_text(d, s.node) {
+        if !keep(s.node) {
+            return String::new();
+        }
         return substring16(d, s.node, s.offset, e.offset.saturating_sub(s.offset));
     }
     let mut out = String::new();
-    if is_text(d, s.node) {
+    if is_text(d, s.node) && keep(s.node) {
         out.push_str(&substring16(d, s.node, s.offset, u32::MAX));
     }
     let root = d.root(s.node);
     for n in d.descendants(root) {
-        if is_text(d, n) && contains_node(d, b, n) {
+        if is_text(d, n) && contains_node(d, b, n) && keep(n) {
             out.push_str(d.character_data(n).unwrap_or(""));
         }
     }
-    if is_text(d, e.node) {
+    if is_text(d, e.node) && keep(e.node) {
         out.push_str(&substring16(d, e.node, 0, e.offset));
     }
     out

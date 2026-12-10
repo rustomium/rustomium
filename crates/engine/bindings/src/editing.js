@@ -870,11 +870,13 @@
       if (showing(this)) throw domError('The dialog is already open as a Popover.', 'InvalidStateError');
       if (!fireBeforeToggle(this, 'closed', 'open', true, null)) return;
       if (this.hasAttribute('open') || !this.isConnected || showing(this)) return;
+      // The focused element before the rest of the document becomes inert
+      // (and loses the focus to the focus fixup rule).
+      const f = this.ownerDocument.activeElement;
       this.setAttribute('open', '');
       N.modalState(this, true);
       modalStack.push(this);
       N.topLayer(this, 'add');
-      const f = this.ownerDocument.activeElement;
       dialogFocus.set(this, f && f !== this.ownerDocument.body ? f : null);
       hideAllUntil(null, this.ownerDocument, false, true);
       queueToggle(this, 'closed', 'open', null);
