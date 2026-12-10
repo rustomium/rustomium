@@ -169,6 +169,35 @@ pub(crate) fn face_descriptors(rule: &FontFaceRule) -> (WebFontFace, FontDisplay
             p => p.strip_suffix('%').and_then(|n| n.parse().ok()),
         };
     }
+    // (Feature tags are case-sensitive: the value as written.)
+    if let Some((_, v)) = rule
+        .descriptors
+        .iter()
+        .rev()
+        .find(|(n, _)| &**n == "font-feature-settings")
+        && let Some(list) = rustomium_style::font_features::parse_feature_settings_text(
+            &rustomium_css_parser::serialize_component_values(v),
+        )
+    {
+        face.features = list
+            .into_iter()
+            .map(|(tag, value)| rustomium_text::FontFeature { tag, value })
+            .collect();
+    }
+    if let Some((_, v)) = rule
+        .descriptors
+        .iter()
+        .rev()
+        .find(|(n, _)| &**n == "font-variation-settings")
+        && let Some(list) = rustomium_style::font_features::parse_variation_settings_text(
+            &rustomium_css_parser::serialize_component_values(v),
+        )
+    {
+        face.variations = list
+            .into_iter()
+            .map(|(tag, value)| rustomium_text::FontVariation { tag, value })
+            .collect();
+    }
     let display = match descriptor(rule, "font-display").as_deref() {
         Some("block") => FontDisplay::Block,
         Some("swap") => FontDisplay::Swap,
