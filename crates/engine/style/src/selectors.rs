@@ -566,6 +566,58 @@ pub fn parse_selector_list(
     p.selector_list(values, ctx.parent.is_some(), false)
 }
 
+/// `-webkit-` pseudo-elements Blink implements: the others are valid in
+/// selectors (never generated) but not "supported" for
+/// `@supports selector()`.
+const KNOWN_WEBKIT_PSEUDO_ELEMENTS: &[&str] = &[
+    "-webkit-scrollbar",
+    "-webkit-scrollbar-button",
+    "-webkit-scrollbar-corner",
+    "-webkit-scrollbar-thumb",
+    "-webkit-scrollbar-track",
+    "-webkit-scrollbar-track-piece",
+    "-webkit-resizer",
+    "-webkit-input-placeholder",
+    "-webkit-file-upload-button",
+    "-webkit-search-cancel-button",
+    "-webkit-search-decoration",
+    "-webkit-search-results-button",
+    "-webkit-search-results-decoration",
+    "-webkit-inner-spin-button",
+    "-webkit-outer-spin-button",
+    "-webkit-details-marker",
+    "-webkit-calendar-picker-indicator",
+    "-webkit-datetime-edit",
+    "-webkit-progress-bar",
+    "-webkit-progress-value",
+    "-webkit-progress-inner-element",
+    "-webkit-meter-bar",
+    "-webkit-meter-optimum-value",
+    "-webkit-meter-suboptimum-value",
+    "-webkit-meter-even-less-good-value",
+    "-webkit-slider-thumb",
+    "-webkit-slider-runnable-track",
+    "-webkit-color-swatch",
+    "-webkit-color-swatch-wrapper",
+    "-webkit-textfield-decoration-container",
+];
+
+/// Whether `values` (a selector) uses a `-webkit-` pseudo-element that is
+/// not one Blink implements (`@supports selector(::-webkit-x)` is false).
+pub fn uses_unknown_webkit_pseudo_element(values: &[ComponentValue]) -> bool {
+    values.windows(3).any(|w| {
+        matches!(w[0].token(), Some(Token::Colon))
+            && matches!(w[1].token(), Some(Token::Colon))
+            && w[2].ident().is_some_and(|n| {
+                let n = n.to_ascii_lowercase();
+                n.starts_with("-webkit-") && !KNOWN_WEBKIT_PSEUDO_ELEMENTS.contains(&n.as_str())
+            })
+    }) || values.iter().any(|v| match v {
+        ComponentValue::Function(f) => uses_unknown_webkit_pseudo_element(&f.arguments),
+        _ => false,
+    })
+}
+
 /// Parses a single complex selector (convenience for tests and tools).
 pub fn parse_selector_str(text: &str) -> Option<Vec<Selector>> {
     let values = rustomium_css_parser::parse_component_values(text).output;
@@ -995,10 +1047,11 @@ impl Parser<'_> {
             | "scroll-marker-group"
             | "view-transition"
             | "search-text" => PseudoElement::Unsupported,
-            // Prefixed pseudo-elements are commonly used; parse them so the
-            // rest of a selector list is not invalidated by `:is()`… but a
-            // plain list containing them is invalid in all engines except
-            // the one they target, so reject them like browsers do.
+            // `-webkit-` pseudo-elements are valid (and never generated), as
+            // in WebKit and Blink, whose behaviour pages written for them
+            // expect: `::-webkit-scrollbar` keeps its rule and list. Other
+            // prefixes make the selector invalid.
+            n if n.starts_with("-webkit-") => PseudoElement::Unsupported,
             _ => return None,
         })
     }
@@ -1041,7 +1094,6 @@ impl Parser<'_> {
                     | "current"
                     | "past"
                     | "future"
-                    | "state"
                     | "user-valid"
                     | "interest-source"
                     | "interest-target"
@@ -1107,12 +1159,11 @@ impl Parser<'_> {
                 Component::Not(list.into())
             }
             "has" => {
+                // A `<relative-selector-list>`: not forgiving (an invalid
+                // relative selector invalidates `:has()`).
                 let mut rels = Vec::new();
                 for part in split_commas(args) {
-                    // Forgiving: drop invalid relative selectors.
-                    if let Some(r) = self.nested().relative(part) {
-                        rels.push(r);
-                    }
+                    rels.push(self.nested().relative(part)?);
                 }
                 if rels.is_empty() {
                     return None;
@@ -1159,16 +1210,17 @@ impl Parser<'_> {
             "dir" => {
                 let mut t = Toks::new(args);
                 t.skip_ws();
+                // Any identifier is valid; others than `ltr`/`rtl` match nothing.
                 let d = match t.bump()?.ident()?.to_ascii_lowercase().as_str() {
-                    "ltr" => Dir::Ltr,
-                    "rtl" => Dir::Rtl,
-                    _ => return None,
+                    "ltr" => Some(Dir::Ltr),
+                    "rtl" => Some(Dir::Rtl),
+                    _ => None,
                 };
                 t.skip_ws();
                 if !t.at_end() {
                     return None;
                 }
-                Component::Dir(d)
+                d.map_or(Component::Never, Component::Dir)
             }
             "heading" => {
                 let mut levels = Vec::new();
@@ -1199,7 +1251,18 @@ impl Parser<'_> {
                     Component::HostContext(list.into())
                 }
             }
-            "state" | "active-view-transition-type" => Component::Never,
+            "state" => {
+                // `:state(<custom-ident>)`
+                let mut t = Toks::new(args);
+                t.skip_ws();
+                t.bump()?.ident()?;
+                t.skip_ws();
+                if !t.at_end() {
+                    return None;
+                }
+                Component::Never
+            }
+            "active-view-transition-type" => Component::Never,
             _ => return None,
         })
     }

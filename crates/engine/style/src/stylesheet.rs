@@ -761,8 +761,11 @@ fn supports_in_parens(input: &mut Input<'_>) -> Option<bool> {
         ComponentValue::Function(f) => {
             let name = f.name.to_ascii_lowercase();
             Some(match name.as_str() {
-                "selector" => parse_selector_list(&f.arguments, &SelectorContext::default())
-                    .is_some_and(|l| l.len() == 1),
+                "selector" => {
+                    parse_selector_list(&f.arguments, &SelectorContext::default())
+                        .is_some_and(|l| l.len() == 1)
+                        && !crate::selectors::uses_unknown_webkit_pseudo_element(&f.arguments)
+                }
                 "font-format" => single_ident(&f.arguments).is_some_and(supported_font_format),
                 "font-tech" => single_ident(&f.arguments).is_some_and(supported_font_tech),
                 "at-rule" => match trim_whitespace(&f.arguments) {

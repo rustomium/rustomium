@@ -294,11 +294,13 @@ fn parse_query(values: &[ComponentValue]) -> Option<MediaQuery> {
             invalid: false,
         });
     }
+    // `not <media-in-parens>` (a `<general-enclosed>` function too).
     if input.peek().is_some_and(|v| v.is_ident("not"))
-        && let Some(ComponentValue::Block(_)) = Input::new(input.rest()).try_parse(|i| {
-            i.next()?;
-            i.next()
-        })
+        && let Some(ComponentValue::Block(_) | ComponentValue::Function(_)) =
+            Input::new(input.rest()).try_parse(|i| {
+                i.next()?;
+                i.next()
+            })
     {
         let cond = parse_condition(&mut input, true)?;
         return input.is_exhausted().then_some(MediaQuery {
