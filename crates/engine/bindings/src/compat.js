@@ -2141,7 +2141,21 @@
       if (name === 'namespace') return NAMESPACE_RULE.test(r);
       if (name === 'import') return /^@import\s*(url\(|["'])/i.test(r);
       if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
+      if (name === 'page') return pageSelectorsValid(r.slice(m[0].length, blockStart(r)));
       return name !== 'property' || N.cssPropertyRule(r) !== null;
+    };
+    // `<page-selector-list>?` (css-page §3): each selector a page name
+    // and/or page pseudo-classes, without whitespace inside.
+    // A page name: an ident token (escapes included; \x5c is `\`).
+    const PAGE_NAME_ESCAPE = /\x5c(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[^\n\r\f0-9a-fA-F])/.source;
+    const PAGE_NAME = String.raw`-?(?:[a-zA-Z_]|[^\0-\x7f]|${PAGE_NAME_ESCAPE})(?:[-\w]|[^\0-\x7f]|${PAGE_NAME_ESCAPE})*`;
+    const PAGE_SELECTOR = new RegExp(`^(${PAGE_NAME})?(:(first|left|right|blank))*$`, 'i');
+    const pageSelectorsValid = (text) => {
+      const t = String(text).trim();
+      return t === '' || t.split(',').every((s) => {
+        const sel = s.trim();
+        return sel !== '' && PAGE_SELECTOR.test(sel);
+      });
     };
     // The end of a qualified rule's prelude (its `{`), past strings,
     // comments and () and [] blocks; -1 for none.
@@ -2645,7 +2659,7 @@
       }
       set selectorText(v) {
         const sel = String(v).trim();
-        if (!/^([-a-zA-Z_][-\w]*)?(:(first|left|right|blank))*$/i.test(sel)) return;
+        if (!pageSelectorsValid(sel)) return;
         const t = srcText(this);
         ruleChanged(this, `@page ${sel.replace(PAGE_PSEUDO, (m) => m.toLowerCase())} ${t.slice(blockStart(t))}`);
       }
