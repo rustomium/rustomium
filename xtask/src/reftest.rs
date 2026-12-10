@@ -1642,6 +1642,41 @@ impl ImageProvider for Images<'_> {
         .map(|(list, _)| list)
     }
 
+    fn backdrop_filter(
+        &self,
+        node: NodeId,
+        backdrop: &rustomium_gfx::DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<rustomium_gfx::DisplayList> {
+        let filters = rustomium_style::computed::StyleLookup::element_styles(self.styles, node)?
+            .primary
+            .compositing
+            .backdrop_filter
+            .clone()?;
+        let options = rustomium_svg::RenderOptions {
+            fonts: Some(self.fonts),
+            images: Some(self.loader),
+            foreign: Some(self),
+            document_url: None,
+            raster_scale: 1.0,
+        };
+        rustomium_svg::filter_html_with(
+            self.dom,
+            node,
+            self.styles,
+            self.ids,
+            &filters,
+            backdrop,
+            border_box,
+            transform,
+            Some(viewport),
+            &options,
+        )
+        .map(|(list, _)| list)
+    }
+
     fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {
         let image = self.css_image(url)?;
         let svg = rustomium_renderer::svg::vector_source(&image)?;

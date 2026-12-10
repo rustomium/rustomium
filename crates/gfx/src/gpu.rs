@@ -663,14 +663,14 @@ impl Backend for GpuBackend<'_> {
             .push_layer(rule, BlendMode::default(), opacity, transform, clip);
     }
 
-    fn push_blend_layer(&mut self, clip: &BezPath, mix: Mix, transform: kurbo::Affine) {
-        self.scene.push_layer(
-            Fill::NonZero,
-            BlendMode::new(mix, Compose::SrcOver),
-            1.0,
-            transform,
-            clip,
-        );
+    fn push_blend_layer(
+        &mut self,
+        clip: &BezPath,
+        mode: peniko::BlendMode,
+        transform: kurbo::Affine,
+    ) {
+        self.scene
+            .push_layer(Fill::NonZero, mode, 1.0, transform, clip);
     }
 
     fn pop_layer(&mut self) {

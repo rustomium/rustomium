@@ -33,6 +33,7 @@ use rustomium_gfx::{
 };
 use rustomium_layout::{BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect};
 use rustomium_style::color::interpolate_rgba;
+use rustomium_style::compositing::BlendMode;
 use rustomium_style::computed::{
     BackgroundAttachment, BackgroundRepeat, BackgroundSize, BoxArea, ColorInterpolation,
     ComputedValues, CssImage, Gradient, GradientItem, GradientKind, ImageLayer, ImageLayers,
@@ -906,6 +907,14 @@ pub(crate) fn paint_background(
         // Isolated group masked by the glyphs.
         list.push_clip(Shape::Rect(to_grect(abs)));
     }
+    // Compositing and Blending 1 §7: layers blend with the layers below
+    // them and the colour only, in an isolated group.
+    let blend = |i: usize| style.compositing.background_blend(i);
+    let blending =
+        (0..layers.len()).any(|i| layers.layer(i).image.is_some() && blend(i) != BlendMode::Normal);
+    if blending {
+        list.push_blend(rustomium_gfx::BlendMode::Normal);
+    }
     let bottom = layers.layer(layers.len().saturating_sub(1));
     if has_color {
         let area = if bottom.clip == BoxArea::Text {
@@ -936,7 +945,12 @@ pub(crate) fn paint_background(
             clip: area_rect(b, abs, clip_area),
             clip_shape: clip_shape(b, abs, rad, clip_area),
         };
-        paint_layer(list, &layer, &src, &geo, smooth, false, cx.images);
+        paint_blended_layer(list, blend(i), |list| {
+            paint_layer(list, &layer, &src, &geo, smooth, false, cx.images);
+        });
+    }
+    if blending {
+        list.pop();
     }
     if text_clip {
         list.push_mask(Shape::Rect(to_grect(abs)));
@@ -1037,7 +1051,30 @@ pub(crate) fn paint_canvas(
             clip: canvas,
             clip_shape: None,
         };
-        paint_layer(list, &layer, &src, &geo, smooth, false, cx.images);
+        let mode = source.style.compositing.background_blend(i);
+        paint_blended_layer(list, mode, |list| {
+            paint_layer(list, &layer, &src, &geo, smooth, false, cx.images);
+        });
+    }
+}
+
+/// Paints a background layer with `paint`, blended with what is under it
+/// with `mode` (`background-blend-mode`).
+fn paint_blended_layer(
+    list: &mut DisplayList,
+    mode: BlendMode,
+    paint: impl FnOnce(&mut DisplayList),
+) {
+    if mode == BlendMode::Normal {
+        return paint(list);
+    }
+    let start = list.len();
+    list.push_blend(crate::compositing::blend(mode));
+    paint(list);
+    if list.draws_since(start) {
+        list.pop();
+    } else {
+        list.truncate(start);
     }
 }
 

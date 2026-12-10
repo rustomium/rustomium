@@ -226,6 +226,20 @@ impl ImageProvider for Recorder<'_> {
         self.images?
             .filter(node, content, border_box, transform, viewport)
     }
+
+    fn backdrop_filter(
+        &self,
+        node: NodeId,
+        backdrop: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<DisplayList> {
+        // (What is behind the box is not the context's to keep.)
+        self.note(Dep::Opaque);
+        self.images?
+            .backdrop_filter(node, backdrop, border_box, transform, viewport)
+    }
 }
 
 impl WidgetPainter for Recorder<'_> {

@@ -413,6 +413,17 @@ pub(crate) fn paint_only_difference(a: &ComputedValues, b: &ComputedValues) -> b
     if a.transforms.is_transformed() == b.transforms.is_transformed() {
         x.transforms = a.transforms.clone();
     }
+    // Blend modes and isolation; backdrop filters and `will-change` that
+    // keep containing positioned descendants or not (as transforms do).
+    let contains = |c: &rustomium_style::compositing::CompositingValues| {
+        (
+            c.backdrop_filter.is_some(),
+            c.will_change_containing_block(),
+        )
+    };
+    if contains(&a.compositing) == contains(&b.compositing) {
+        x.compositing = a.compositing.clone();
+    }
     x == *a
 }
 

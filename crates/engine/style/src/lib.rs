@@ -21,6 +21,7 @@ pub mod animation;
 pub mod background;
 mod cascade;
 pub mod color;
+pub mod compositing;
 pub mod computed;
 pub mod container;
 pub mod counters;

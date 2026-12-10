@@ -1792,6 +1792,8 @@ pub struct ComputedValues {
     /// Scroll snapping, `scroll-padding`, `scroll-margin` and
     /// `scroll-behavior` (shared until set).
     pub scroll: Arc<crate::scroll_snap::ScrollValues>,
+    /// Blend modes, `isolation` and `backdrop-filter` (shared until set).
+    pub compositing: Arc<crate::compositing::CompositingValues>,
     /// `top` / `right` / `bottom` / `left`.
     pub inset: Sides<LengthPercentageAuto>,
     /// `z-index` (`None` = `auto`).
@@ -2042,6 +2044,7 @@ impl ComputedValues {
             overflow_y: Overflow::Visible,
             overscroll_behavior: (OverscrollBehavior::Auto, OverscrollBehavior::Auto),
             scroll: crate::scroll_snap::initial(),
+            compositing: crate::compositing::initial(),
             inset: Sides::all(LengthPercentageAuto::Auto),
             z_index: None,
             width: Size::Auto,

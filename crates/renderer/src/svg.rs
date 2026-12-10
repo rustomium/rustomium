@@ -556,6 +556,72 @@ impl ImageProvider for Provider<'_> {
             .svg
             .filter
             .clone()?;
+        self.run_filter(
+            node, filters, false, content, border_box, transform, viewport,
+        )
+    }
+
+    fn backdrop_filter(
+        &self,
+        node: NodeId,
+        backdrop: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<DisplayList> {
+        let styles = self.styles?;
+        let filters = rustomium_style::computed::StyleLookup::element_styles(styles, node)?
+            .primary
+            .compositing
+            .backdrop_filter
+            .clone()?;
+        self.run_filter(
+            node, filters, true, backdrop, border_box, transform, viewport,
+        )
+    }
+
+    fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {
+        let image = self.base.css_image(url)?;
+        let svg = vector_source(&image)?;
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        let pw = (width * scale).ceil();
+        let ph = (height * scale).ceil();
+        if !(pw >= 1.0 && ph >= 1.0 && pw.is_finite() && ph.is_finite()) {
+            return None;
+        }
+        let key = RasterKey::Sized(image.id(), pw as u32, ph as u32);
+        if let Some(i) = cached_raster(&key) {
+            return Some(i);
+        }
+        let loader = DataUrls;
+        let options = RenderOptions {
+            images: Some(&loader),
+            raster_scale: scale,
+            ..RenderOptions::default()
+        };
+        // Rendered at the tile size in CSS px, rasterized at the scale.
+        let raster = svg.rasterize(pw / scale, ph / scale, scale, &options)?;
+        let out = Image::from_rgba(raster);
+        cache_raster(key, out.clone());
+        Some(out)
+    }
+}
+
+impl Provider<'_> {
+    /// `content` run through `filters` (`node`'s `filter`, or its
+    /// `backdrop-filter`), through the cache of filter results.
+    #[allow(clippy::too_many_arguments)]
+    fn run_filter(
+        &self,
+        node: NodeId,
+        filters: Arc<[rustomium_style::svg::FilterFunction]>,
+        backdrop: bool,
+        content: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<DisplayList> {
+        let styles = self.styles?;
         let version = self.dom.version();
         {
             let mut cache = filter_cache();
@@ -589,17 +655,32 @@ impl ImageProvider for Provider<'_> {
             document_url: None,
             raster_scale: self.scale,
         };
-        let out = rustomium_svg::filter_html(
-            self.dom,
-            node,
-            styles,
-            ids,
-            content,
-            border_box,
-            transform,
-            Some(viewport),
-            &options,
-        )?;
+        let out = if backdrop {
+            rustomium_svg::filter_html_with(
+                self.dom,
+                node,
+                styles,
+                ids,
+                &filters,
+                content,
+                border_box,
+                transform,
+                Some(viewport),
+                &options,
+            )?
+        } else {
+            rustomium_svg::filter_html(
+                self.dom,
+                node,
+                styles,
+                ids,
+                content,
+                border_box,
+                transform,
+                Some(viewport),
+                &options,
+            )?
+        };
         let (out, limited) = out;
         let mut cache = filter_cache();
         if cache.len() >= MAX_FILTER_CACHE {
@@ -616,32 +697,6 @@ impl ImageProvider for Provider<'_> {
             content: content.clone(),
             output: out.clone(),
         });
-        Some(out)
-    }
-
-    fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {
-        let image = self.base.css_image(url)?;
-        let svg = vector_source(&image)?;
-        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
-        let pw = (width * scale).ceil();
-        let ph = (height * scale).ceil();
-        if !(pw >= 1.0 && ph >= 1.0 && pw.is_finite() && ph.is_finite()) {
-            return None;
-        }
-        let key = RasterKey::Sized(image.id(), pw as u32, ph as u32);
-        if let Some(i) = cached_raster(&key) {
-            return Some(i);
-        }
-        let loader = DataUrls;
-        let options = RenderOptions {
-            images: Some(&loader),
-            raster_scale: scale,
-            ..RenderOptions::default()
-        };
-        // Rendered at the tile size in CSS px, rasterized at the scale.
-        let raster = svg.rasterize(pw / scale, ph / scale, scale, &options)?;
-        let out = Image::from_rgba(raster);
-        cache_raster(key, out.clone());
         Some(out)
     }
 }
