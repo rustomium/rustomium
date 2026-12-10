@@ -89,6 +89,43 @@ pub struct ElementMetrics {
     pub inline: bool,
 }
 
+/// How a script's scroll snaps (CSS Scroll Snap 1 §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollSnap {
+    /// Not at all (a step of a smooth scroll, whose end was snapped).
+    None,
+    /// To the snap position closest to the end (`scrollTo()`,
+    /// `scrollTop = …`, `scrollIntoView()`).
+    End,
+    /// Past the start in the scroll's direction, stopping at
+    /// `scroll-snap-stop: always` areas (`scrollBy()`).
+    Directional,
+}
+
+impl ScrollSnap {
+    /// The mode numbered `code` by the scripts (0, 1, 2).
+    pub fn from_code(code: f64) -> ScrollSnap {
+        match code as i32 {
+            1 => ScrollSnap::End,
+            2 => ScrollSnap::Directional,
+            _ => ScrollSnap::None,
+        }
+    }
+}
+
+/// The scrolling values of an element (see [`ViewHost::scroll_style`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScrollStyle {
+    /// `scroll-padding` (top, right, bottom, left), in px.
+    pub padding: [f64; 4],
+    /// `scroll-margin` (top, right, bottom, left), in px.
+    pub margin: [f64; 4],
+    /// `scroll-behavior: smooth`.
+    pub smooth: bool,
+    /// Whether it is a scroll container.
+    pub container: bool,
+}
+
 /// One piece of an element's geometry: what a CSSOM View attribute needs
 /// from the layout, so that reading `offsetWidth` does not compute (and
 /// hand to the script) everything [`ElementMetrics`] holds. See
@@ -424,11 +461,41 @@ pub trait ViewHost: std::fmt::Debug {
     fn scroll_offset(&self) -> (f64, f64) {
         (0.0, 0.0)
     }
-    /// Scrolls the document (the host clamps to the scrollable area).
-    fn scroll_to(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) {}
+    /// Scrolls the document (the host clamps to the scrollable area and
+    /// snaps as `snap` says).
+    fn scroll_to(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64, _snap: ScrollSnap) {}
     /// Scrolls the scroll container `node` (`element.scrollTop = …`; the
-    /// host clamps to its scrollable overflow; no effect on other boxes).
-    fn scroll_element(&self, _dom: &Dom, _document: NodeId, _node: NodeId, _x: f64, _y: f64) {}
+    /// host clamps to its scrollable overflow and snaps as `snap` says; no
+    /// effect on other boxes).
+    fn scroll_element(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _node: NodeId,
+        _x: f64,
+        _y: f64,
+        _snap: ScrollSnap,
+    ) {
+    }
+    /// Where a scroll of `node` (`None`: the document) to `(x, y)` would
+    /// end: clamped and snapped as `snap` says (forces layout).
+    fn snap_position(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _node: Option<NodeId>,
+        x: f64,
+        y: f64,
+        _snap: ScrollSnap,
+    ) -> (f64, f64) {
+        (x, y)
+    }
+    /// The scrolling values of `node` (forces style): its
+    /// `scroll-padding` resolved against its scrollport (the viewport for
+    /// the root element), `scroll-margin` and `scroll-behavior`.
+    fn scroll_style(&self, _dom: &Dom, _document: NodeId, _node: NodeId) -> Option<ScrollStyle> {
+        None
+    }
     /// The scrollable size of the document (forces layout).
     fn document_size(&self, _dom: &Dom, _document: NodeId) -> (f64, f64) {
         let v = self.viewport();
@@ -1013,34 +1080,102 @@ fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(numbers(vm, &[x, y]))
 }
 
+/// `N.scrollTo(x, y, snap)`: scrolls the document (`snap`: a
+/// [`ScrollSnap`] code, absent: 1).
 fn n_scroll_to(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let x = num(vm, &c.arg(0))?;
     let y = num(vm, &c.arg(1))?;
+    let snap = snap_arg(vm, &c.arg(2))?;
     if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
         let env = env(vm);
         let dom = env.dom.borrow();
-        h.scroll_to(&dom, doc, x, y);
+        h.scroll_to(&dom, doc, x, y, snap);
         crate::observers::set_observations_due(&env);
     }
     Ok(Value::Undefined)
 }
 
-/// `N.scrollElement(el, x, y)`: scrolls a scroll container.
+fn snap_arg(vm: &mut Vm, v: &Value) -> JsResult<ScrollSnap> {
+    Ok(match v {
+        Value::Undefined => ScrollSnap::End,
+        v => ScrollSnap::from_code(num(vm, v)?),
+    })
+}
+
+/// The element argument `v`, if it is an element of the window's
+/// document that is connected.
+fn own_element(vm: &mut Vm, v: &Value, doc: NodeId) -> Option<NodeId> {
+    let node = node_arg(vm, v)?;
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    (dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc).then_some(node)
+}
+
+/// `N.scrollElement(el, x, y, snap)`: scrolls a scroll container.
 fn n_scroll_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(node) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Undefined);
     };
     let x = num(vm, &c.arg(1))?;
     let y = num(vm, &c.arg(2))?;
+    let snap = snap_arg(vm, &c.arg(3))?;
     if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
         let env = env(vm);
         let dom = env.dom.borrow();
         if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
-            h.scroll_element(&dom, doc, node, x, y);
+            h.scroll_element(&dom, doc, node, x, y, snap);
             crate::observers::set_observations_due(&env);
         }
     }
     Ok(Value::Undefined)
+}
+
+/// `N.snapPosition(el, x, y, snap)`: `[x, y]` where a scroll of `el`
+/// (`null`: the document) to `(x, y)` would end.
+fn n_snap_position(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let x = num(vm, &c.arg(1))?;
+    let y = num(vm, &c.arg(2))?;
+    let snap = snap_arg(vm, &c.arg(3))?;
+    let mut out = (x, y);
+    if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
+        let node = match c.arg(0) {
+            Value::Null | Value::Undefined => None,
+            v => match own_element(vm, &v, doc) {
+                Some(n) => Some(n),
+                None => return Ok(numbers(vm, &[x, y])),
+            },
+        };
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        out = h.snap_position(&dom, doc, node, x, y, snap);
+    }
+    Ok(numbers(vm, &[out.0, out.1]))
+}
+
+/// `N.scrollStyle(el)`: `[padding top, right, bottom, left, margin top,
+/// right, bottom, left, smooth, scroll container]` of an element (see
+/// [`ViewHost::scroll_style`]), or `null`.
+fn n_scroll_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let (Some(h), Some(doc)) = (host(vm), document(vm)) else {
+        return Ok(Value::Null);
+    };
+    let Some(node) = own_element(vm, &c.arg(0), doc) else {
+        return Ok(Value::Null);
+    };
+    let s = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        h.scroll_style(&dom, doc, node)
+    };
+    let Some(s) = s else {
+        return Ok(Value::Null);
+    };
+    let mut v = Vec::with_capacity(10);
+    v.extend(s.padding);
+    v.extend(s.margin);
+    v.push(f64::from(u8::from(s.smooth)));
+    v.push(f64::from(u8::from(s.container)));
+    Ok(numbers(vm, &v))
 }
 
 /// Marks the web API (argument `i`, else `default`) that forces the style
@@ -2148,8 +2283,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
     ("screen", 0, n_screen),
     ("scroll", 0, n_scroll),
-    ("scrollTo", 2, n_scroll_to),
-    ("scrollElement", 3, n_scroll_element),
+    ("scrollTo", 3, n_scroll_to),
+    ("snapPosition", 4, n_snap_position),
+    ("scrollStyle", 1, n_scroll_style),
+    ("scrollElement", 4, n_scroll_element),
     ("docSize", 0, n_document_size),
     ("metrics", 1, n_metrics),
     ("geometry", 2, n_geometry),

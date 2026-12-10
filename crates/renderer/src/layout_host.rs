@@ -20,7 +20,7 @@ use std::sync::Arc;
 use rustomium_dom::{Dom, NodeId};
 use rustomium_gfx::Image;
 use rustomium_layout::Size;
-use rustomium_script::{ElementMetrics, RectF, ViewHost, ViewportInfo};
+use rustomium_script::{ElementMetrics, RectF, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo};
 use rustomium_style::stylesheet::Stylesheet;
 use rustomium_text::FontContext;
 
@@ -185,16 +185,45 @@ impl ViewHost for LayoutHost {
         (f64::from(x), f64::from(y))
     }
 
-    fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64) {
+    fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64, snap: ScrollSnap) {
         let mut engine = self.engine.borrow_mut();
-        let pos = engine.clamp_scroll(dom, document, x as f32, y as f32);
+        let pos = engine.document_scroll_target(dom, document, x as f32, y as f32, snap);
         engine.scroll = pos;
     }
 
-    fn scroll_element(&self, dom: &Dom, document: NodeId, node: NodeId, x: f64, y: f64) {
-        self.engine
-            .borrow_mut()
-            .scroll_element_to(dom, document, node, x as f32, y as f32);
+    fn scroll_element(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        x: f64,
+        y: f64,
+        snap: ScrollSnap,
+    ) {
+        self.engine.borrow_mut().scroll_element_to(
+            dom,
+            document,
+            node,
+            x as f32,
+            y as f32,
+            crate::snap::intent(snap),
+        );
+    }
+
+    fn snap_position(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: Option<NodeId>,
+        x: f64,
+        y: f64,
+        snap: ScrollSnap,
+    ) -> (f64, f64) {
+        crate::snap::snap_position(&self.engine, dom, document, node, x, y, snap)
+    }
+
+    fn scroll_style(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<ScrollStyle> {
+        self.engine.borrow_mut().scroll_style(dom, document, node)
     }
 
     fn document_size(&self, dom: &Dom, document: NodeId) -> (f64, f64) {

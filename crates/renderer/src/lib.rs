@@ -97,6 +97,7 @@ pub mod protocol;
 pub mod remote;
 mod renderer;
 mod selection;
+mod snap;
 pub mod srcset;
 mod stats;
 mod style_check;

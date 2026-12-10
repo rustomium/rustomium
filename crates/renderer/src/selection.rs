@@ -934,6 +934,45 @@ mod tests {
     }
 
     #[test]
+    fn range_rects_leave_out_the_hyphen_of_a_soft_hyphen() {
+        let html = "<!doctype html><body style='margin:0'>\
+            <div style='font: 10px sans-serif; width: 40px'>123456\u{ad}789012</div>";
+        let mut dom = Dom::new();
+        let document =
+            rustomium_dom::parse_document(&mut dom, html, rustomium_dom::ParseOptions::default());
+        let fonts = Rc::new(RefCell::new(FontContext::bundled_only()));
+        let mut engine = Engine::new(
+            fonts,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+                scale: 1.0,
+                dark: false,
+            },
+        );
+        let text = dom
+            .descendants(document)
+            .find(|&n| matches!(dom.data(n), NodeData::Text(_)))
+            .unwrap();
+        let tree = engine.ensure_layout(&dom, document);
+        let width = |s: u32, e: u32| {
+            let b = RangeBounds {
+                start: BoundaryPoint::new(text, s),
+                end: BoundaryPoint::new(text, e),
+            };
+            range_rects(tree, &dom, &b)
+                .iter()
+                .map(|r| r.width)
+                .sum::<f32>()
+        };
+        // The line breaks at the soft hyphen (shown as a hyphen): ranges
+        // ending before it leave the hyphen out, those across it have it.
+        let (w5, w6, w7) = (width(0, 5), width(0, 6), width(0, 7));
+        assert!((w6 - w5 - width(5, 6)).abs() < 0.01, "{w5} {w6}");
+        assert!(w7 > w6 + 1.0, "{w6} {w7}");
+        assert!((width(1, 6) - (w6 - width(0, 1))).abs() < 0.01);
+    }
+    #[test]
     fn range_rects_of_long_documents_are_linear() {
         // Every text box used to be compared with both ends of the range
         // by walking sibling lists: quadratic in the number of lines.

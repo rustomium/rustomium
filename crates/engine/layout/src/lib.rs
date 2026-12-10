@@ -72,6 +72,7 @@ mod observe;
 mod positioned;
 mod replaced;
 mod scroll;
+pub mod scroll_snap;
 mod sizing;
 mod sticky;
 mod table;

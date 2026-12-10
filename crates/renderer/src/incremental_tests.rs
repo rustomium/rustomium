@@ -459,7 +459,8 @@ fn captioned_tables_hold_the_shared_values() {
             "display: inline-table; background: green; position: relative",
         );
         p.check("positioned: the wrapper takes the position");
-        p.dom.set_attribute(e, "style", "display: table; color: blue");
+        p.dom
+            .set_attribute(e, "style", "display: table; color: blue");
         p.check("static again");
     }
 }
@@ -911,7 +912,7 @@ fn passes_over_a_relayout_find_what_changes_add_and_remove() {
             // Scrolled: the page, and the boxes if they scroll.
             p.engine.scroll = (0.0, 40.0);
             p.engine
-                .scroll_element_to(&p.dom, p.document, d4, 0.0, 12.0);
+                .scroll_element_to(&p.dom, p.document, d4, 0.0, 12.0, None);
             compare(&mut p, &format!("{class} scrolled"));
             p.dom.set_attribute(d1, "class", "inner");
             compare(&mut p, &format!("{class} removed"));
@@ -921,7 +922,8 @@ fn passes_over_a_relayout_find_what_changes_add_and_remove() {
             compare(&mut p, &format!("{class} removed everywhere"));
             // (The engine forgets the offsets of boxes that are gone with
             // the next scroll; here by hand.)
-            p.engine.scroll_element_to(&p.dom, p.document, d4, 0.0, 0.0);
+            p.engine
+                .scroll_element_to(&p.dom, p.document, d4, 0.0, 0.0, None);
             p.engine.element_scroll.clear();
             // A text edit elsewhere: everything else is kept.
             let t = p.text_of("sp5");
@@ -1057,4 +1059,57 @@ fn kept_stacking_contexts_paint_as_a_full_paint_does() {
     // (`#b` is kept while only `#a` changes.)
     let stats = p.engine.paint_cache.stats();
     assert!(stats.hits >= 4, "{stats:?}");
+}
+
+#[test]
+fn anonymous_table_objects_after_dom_changes() {
+    let mut p = Page::new(
+        "<!doctype html><body style='font-family: monospace'><div style='font-size: 2em'>\
+<div style='padding: 1px'>\n    <span style='display: table-row-group'>\n      <span style='display: table-cell'>Row 1, Col 1</span>\n      <span style='display: table-cell'>Row 1, Col 2</span>\n    </span>\n    <span style='display: table-row-group'>\n      <span style='display: table-cell'>Row 22, Col 1</span>\n      <span id=t>To be removed</span>\n      <span style='display: table-cell'>Row 22, Col 2</span>\n    </span>\n  </div></div>",
+    );
+    let t = p.id("t");
+    let parent = p.dom.parent(t).unwrap();
+    p.dom.remove_child(parent, t).unwrap();
+    p.check("remove");
+    let mut q = Page::new(
+        "<!doctype html><body><div style='font-size: 2em'><span style='display: block'>\n    <span style='display: table-cell'>a</span>\n    <span style='display: table-cell; white-space: pre'> </span>\n    <span style='display: table-cell; white-space: pre' id=t> </span>\n    <span style='display: table-cell'>d</span>\n</span></div>",
+    );
+    let t = q.id("t");
+    let parent = q.dom.parent(t).unwrap();
+    let c = q.element("span", "bc");
+    q.dom.set_attribute(c, "style", "display: table-cell");
+    q.dom.insert_before(parent, c, Some(t)).unwrap();
+    q.check("insert");
+}
+
+/// White space between internal table boxes generates no anonymous
+/// cells, even preserved (CSS 2 §17.2.1 rule 1.3); replaced elements with
+/// `display: table-cell` are inline and share one anonymous cell with the
+/// white space around them.
+#[test]
+fn table_white_space_and_replaced_cells() {
+    let mut p = Page::new(
+        "<!doctype html><style>.table { display: table; white-space: pre } \
+         .row { display: table-row } .c { display: table-cell } \
+         img { width: 10px; height: 10px }</style><div class=table id=table>\n    \
+         <div class=row>\n      <div class=c> <img id=a1>\t <img id=a2>   </div>\n    </div>\n    \
+         <div class=row> <img class=c id=b1>\t <img class=c id=b2>   </div>\n  </div>",
+    );
+    let (table, a1, a2, b1, b2) = (
+        p.id("table"),
+        p.id("a1"),
+        p.id("a2"),
+        p.id("b1"),
+        p.id("b2"),
+    );
+    let tree = p.engine.ensure_layout(&p.dom, p.document);
+    let rect = |n| tree.border_boxes(n)[0];
+    let line = rect(a2).y - rect(a1).y;
+    assert_eq!(line, 0.0);
+    assert_eq!(rect(b1).x, rect(a1).x);
+    assert_eq!(rect(b2).x, rect(a2).x);
+    assert_eq!(rect(b1).y, rect(b2).y);
+    // Two rows of one line each.
+    assert_eq!(rect(table).height, 2.0 * (rect(b1).y - rect(a1).y));
+    p.check("table white space");
 }

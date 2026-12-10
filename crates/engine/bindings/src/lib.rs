@@ -65,7 +65,7 @@ pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
     BoxSizes, CookieInfo, ElementMetrics, Geometry, GeometryQuery, IntersectionGeometry,
     IntersectionQuery, IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse,
-    RectF, ScreenInfo, ViewHost, ViewportInfo,
+    RectF, ScreenInfo, ScrollSnap, ScrollStyle, ViewHost, ViewportInfo,
 };
 
 /// The generated glue.

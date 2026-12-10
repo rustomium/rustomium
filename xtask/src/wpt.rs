@@ -1359,6 +1359,10 @@ pub(crate) fn drive(
     after_round: &mut dyn FnMut(&Page),
 ) -> Vec<rustomium_bindings::ConsoleMessage> {
     let mut released = false;
+    // Animation frames run on a 16 ms grid from the last one (a vsync
+    // clock): timers due all the time (`setInterval(f)`) do not hold
+    // them back.
+    let mut last_frame: Option<f64> = None;
     let mut console = Vec::new();
     loop {
         let now = page.time();
@@ -1386,11 +1390,11 @@ pub(crate) fn drive(
         // The next animation frame: `requestAnimationFrame` callbacks and
         // running animations get one every 16 ms.
         let frame = if page.has_animation_frame_callbacks() || page.observations_due() {
-            Some(now + FRAME_MS)
+            Some(next_frame(last_frame, now))
         } else {
             view.animation_deadline()
                 .filter(|t| t.is_finite())
-                .map(|t| t.max(now + FRAME_MS))
+                .map(|t| t.max(next_frame(last_frame, now)))
         };
         let timer = page.next_timer_due();
         // Animation frames are only run until the harness reported (pages
@@ -1403,6 +1407,7 @@ pub(crate) fn drive(
         match (timer, frame) {
             (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
             (_, Some(f)) if f <= max_ms => {
+                last_frame = Some(f);
                 page.run_animation_frame(f);
                 view.tick_animations(page);
                 // "Update the rendering": resize observations after style
@@ -1415,5 +1420,15 @@ pub(crate) fn drive(
                 return console;
             }
         }
+    }
+}
+
+/// The first tick of the 16 ms frame grid that started at `last` (the
+/// last animation frame) after `now`.
+fn next_frame(last: Option<f64>, now: f64) -> f64 {
+    match last {
+        Some(l) if l + FRAME_MS > now => l + FRAME_MS,
+        Some(l) => now + FRAME_MS - (now - l) % FRAME_MS,
+        None => now + FRAME_MS,
     }
 }

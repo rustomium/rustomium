@@ -21936,10 +21936,6 @@ css/css-box/parsing/margin-computed.html#Property margin value '10px 20px 30px 4
 css/css-box/parsing/margin-computed.html#Property margin value '10px'
 css/css-box/parsing/margin-computed.html#Property margin value '30%'
 css/css-box/parsing/margin-computed.html#Property margin value 'calc(0.5em + 10px)'
-css/css-box/parsing/margin-shorthand.html#e.style['margin'] = "1px 2px 3px 4px" should not set unrelated longhands
-css/css-box/parsing/margin-shorthand.html#e.style['margin'] = "1px 2px 3px" should not set unrelated longhands
-css/css-box/parsing/margin-shorthand.html#e.style['margin'] = "1px 2px" should not set unrelated longhands
-css/css-box/parsing/margin-shorthand.html#e.style['margin'] = "1px" should not set unrelated longhands
 css/css-box/parsing/margin-trim-computed.html#Property margin-trim value 'block'
 css/css-box/parsing/margin-trim-computed.html#Property margin-trim value 'block-end block-start'
 css/css-box/parsing/margin-trim-computed.html#Property margin-trim value 'block-end'
@@ -21960,10 +21956,6 @@ css/css-box/parsing/padding-computed.html#Property padding-bottom value 'calc(10
 css/css-box/parsing/padding-computed.html#Property padding-right value '20%'
 css/css-box/parsing/padding-computed.html#Property padding-right value 'calc(10% + 40px)'
 css/css-box/parsing/padding-computed.html#Property padding-top value 'calc(10% - 40px)'
-css/css-box/parsing/padding-shorthand.html#e.style['padding'] = "1px 2px 3px 4px" should not set unrelated longhands
-css/css-box/parsing/padding-shorthand.html#e.style['padding'] = "1px 2px 3px" should not set unrelated longhands
-css/css-box/parsing/padding-shorthand.html#e.style['padding'] = "1px 2px" should not set unrelated longhands
-css/css-box/parsing/padding-shorthand.html#e.style['padding'] = "1px" should not set unrelated longhands
 css/css-box/parsing/padding-valid.html#e.style['padding-right'] = "calc(2em + 3%)" should set the property value
 css/css-break/animation/break-no-interpolation.html#CSS Animations: property <break-after> from [initial] to [avoid] at (-0.3) should be [initial]
 css/css-break/animation/break-no-interpolation.html#CSS Animations: property <break-after> from [initial] to [avoid] at (0) should be [initial]
@@ -55593,14 +55585,6 @@ css/css-overflow/unicode-bidi-plaintext-scroll-direction.html#dir=auto makes rtl
 css/css-overflow/unicode-bidi-plaintext-scroll-direction.html#dir=auto makes rtl-dominant content scrollable (#auto-textarea)
 css/css-overflow/unicode-bidi-plaintext-scroll-direction.html#unicode-bidi: plaintext content opposite to the container's direction isn't scrollable (#plaintext-div-span)
 css/css-overflow/unicode-bidi-plaintext-scroll-direction.html#unicode-bidi: plaintext content opposite to the container's direction isn't scrollable (#plaintext-div-text)
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-block does not inherit
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-block has initial value auto
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-inline does not inherit
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-inline has initial value auto
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-x does not inherit
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-x has initial value auto
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-y does not inherit
-css/css-overscroll-behavior/inheritance.html#Property overscroll-behavior-y has initial value auto
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll-child-frame.html
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll-child-frame.html#scrolling is not propagated from iframe to the main frame
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior allows inner scrolling when both axes are none
@@ -55609,8 +55593,6 @@ css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-x: none prevents scroll propagation on x axis
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-y: chain allows scroll propagation on y axis
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-y: none prevents scroll propagation on y axis
-css/css-overscroll-behavior/overscroll-behavior-logical.html#Logical overscroll-behavior maps correctly when element has horizontal-tb writing mode
-css/css-overscroll-behavior/overscroll-behavior-logical.html#Logical overscroll-behavior maps correctly when element has horizontal-tb writing mode and is not affected by rtl direction
 css/css-overscroll-behavior/overscroll-behavior-logical.html#Logical overscroll-behavior maps correctly when element has vertical-rl writing mode
 css/css-overscroll-behavior/overscroll-behavior-root.html#overscroll-behavior in root works
 css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html#Keyboard: overscroll-behavior-x:contain on a y-only scroller does not block horizontal chaining
@@ -55632,62 +55614,20 @@ css/css-overscroll-behavior/overscroll-behavior.html#overscroll-behavior-x: chai
 css/css-overscroll-behavior/overscroll-behavior.html#overscroll-behavior-x: none prevents scroll propagation on x axis
 css/css-overscroll-behavior/overscroll-behavior.html#overscroll-behavior-y: chain allows scroll propagation on y axis
 css/css-overscroll-behavior/overscroll-behavior.html#overscroll-behavior-y: none prevents scroll propagation on y axis
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'auto auto'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'auto contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'auto none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'auto'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'contain auto'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'contain contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'contain none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'none auto'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'none contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'none none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior value 'none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-block value 'auto'
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-block value 'chain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-block value 'contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-block value 'none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-inline value 'auto'
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-inline value 'chain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-inline value 'contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-inline value 'none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-x value 'auto'
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-x value 'chain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-x value 'contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-x value 'none'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-y value 'auto'
 css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-y value 'chain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-y value 'contain'
-css/css-overscroll-behavior/parsing/overscroll-behavior-computed.html#Property overscroll-behavior-y value 'none'
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "auto auto" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "auto contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "chain auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "chain chain" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "chain" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "contain contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "contain none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "none auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "none none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior'] = "none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-block'] = "auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-block'] = "chain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-block'] = "contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-block'] = "none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-inline'] = "auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-inline'] = "chain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-inline'] = "contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-inline'] = "none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-x'] = "auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-x'] = "chain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-x'] = "contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-x'] = "none" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-y'] = "auto" should set the property value
 css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-y'] = "chain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-y'] = "contain" should set the property value
-css/css-overscroll-behavior/parsing/overscroll-behavior-valid.html#e.style['overscroll-behavior-y'] = "none" should set the property value
 css/css-page/cssom/margin-001.html#Rule #1
 css/css-page/cssom/margin-001.html#Rule #2
 css/css-page/cssom/margin-002.html#Add declarations
@@ -57686,45 +57626,6 @@ css/css-scroll-anchoring/wrapped-text.html#Anchoring with text wrapping changes.
 css/css-scroll-anchoring/zero-scroll-offset-001.html#Scroll anchoring suppressed when scroll offset is zero.
 css/css-scroll-anchoring/zero-scroll-offset-002.html#Scroll anchoring suppressed when scroll offset is zero.
 css/css-scroll-snap/capturing-snap-positions.html#The third item should be snapped to by default, not the second's child.
-css/css-scroll-snap/ignore-snap-points-orthogonal-to-snap-axis.html#Ignore snap points orthogonal to scroll snap axis
-css/css-scroll-snap/inheritance.html#Property scroll-margin-block-end does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-block-end has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-block-start does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-block-start has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-bottom does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-bottom has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-inline-end does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-inline-end has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-inline-start does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-inline-start has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-left does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-left has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-right does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-right has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-margin-top does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-margin-top has initial value 0px
-css/css-scroll-snap/inheritance.html#Property scroll-padding-block-end does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-block-end has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-block-start does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-block-start has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-bottom does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-bottom has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-inline-end does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-inline-end has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-inline-start does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-inline-start has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-left does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-left has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-right does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-right has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-padding-top does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-padding-top has initial value auto
-css/css-scroll-snap/inheritance.html#Property scroll-snap-align does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-snap-align has initial value none
-css/css-scroll-snap/inheritance.html#Property scroll-snap-stop does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-snap-stop has initial value normal
-css/css-scroll-snap/inheritance.html#Property scroll-snap-type does not inherit
-css/css-scroll-snap/inheritance.html#Property scroll-snap-type has initial value none
 css/css-scroll-snap/input/keyboard-snap-interruption.html#Interrupting a snap animation with another key press targeting the same node preserves snapping destination
 css/css-scroll-snap/input/keyboard.html
 css/css-scroll-snap/input/keyboard.html#If the original intended offset is valid as making a snap area cover the snapport, but there's a defined snap offset in between, use the defined snap offset.
@@ -57754,336 +57655,18 @@ css/css-scroll-snap/multicol-002.html#start
 css/css-scroll-snap/multicol-003.html#scroll-snap-align: center
 css/css-scroll-snap/multicol-003.html#scroll-snap-align: end
 css/css-scroll-snap/multicol-003.html#scroll-snap-align: start
-css/css-scroll-snap/nested-scrollIntoView-snaps.html#All the scrollers affected by scrollIntoView should land on a snap position if one exists. Otherwise, land according to the specified alignment
 css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area which covers snapport on x selects a valid snap position that avoids the overlapping areas at 800-1000 and 1400-1600.
 css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area which covers snapport on y selects a valid snap position that avoids the overlapping areas at 800-1000 and 1400-1600.
-css/css-scroll-snap/overflowing-snap-areas.html#Snap to current scroll position on x as the area is covering x axis.However, we snap to the specified snap position on y as the area is not covering y axis.
 css/css-scroll-snap/overflowing-snap-areas.html#Snaps to a snap area (400) that is closer than the position that reveals the space between snap areas (600) within the larger snap area on x.
 css/css-scroll-snap/overflowing-snap-areas.html#Snaps to a snap area (400) that is closer than the position that reveals the space between snap areas (600) within the larger snap area on y.
-css/css-scroll-snap/overflowing-snap-areas.html#Snaps to the snap position if the snap area doesn't cover the snapport on x.
 css/css-scroll-snap/overscroll-snap.html#snapport covered by snap area doesn't jump
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block value '1px 2px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block-end value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block-end value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block-start value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-block-start value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline value '1px 2px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline-end value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline-end value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline-start value '10px'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-computed.html#Property scroll-margin-inline-start value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "10px 20px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "10px 20px" should set scroll-margin-block-end
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "10px 20px" should set scroll-margin-block-start
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "30px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "30px" should set scroll-margin-block-end
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-block'] = "30px" should set scroll-margin-block-start
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "-40px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "-40px" should set scroll-margin-inline-end
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "-40px" should set scroll-margin-inline-start
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "50px 60px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "50px 60px" should set scroll-margin-inline-end
-css/css-scroll-snap/parsing/scroll-margin-block-inline-shorthand.html#e.style['scroll-margin-inline'] = "50px 60px" should set scroll-margin-inline-start
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block-end'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block-end'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block-start'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-block-start'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline-end'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline-end'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline-start'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-block-inline-valid.html#e.style['scroll-margin-inline-start'] = "calc(2em + 3ex)" should set the property value
 css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin value '10.4375px 6.5px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin value '10px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin value '1px 2px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-bottom value '10px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-bottom value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-left value '10px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-left value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-right value '10px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-right value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-top value '10px'
-css/css-scroll-snap/parsing/scroll-margin-computed.html#Property scroll-margin-top value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "-1px 2px 3px 0" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "-1px 2px 3px 0" should set scroll-margin-bottom
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "-1px 2px 3px 0" should set scroll-margin-left
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "-1px 2px 3px 0" should set scroll-margin-right
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "-1px 2px 3px 0" should set scroll-margin-top
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "10px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "10px" should set scroll-margin-bottom
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "10px" should set scroll-margin-left
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "10px" should set scroll-margin-right
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "10px" should set scroll-margin-top
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "1px 2px 3px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "1px 2px 3px" should set scroll-margin-bottom
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "1px 2px 3px" should set scroll-margin-left
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "1px 2px 3px" should set scroll-margin-right
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "1px 2px 3px" should set scroll-margin-top
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "30px 20px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "30px 20px" should set scroll-margin-bottom
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "30px 20px" should set scroll-margin-left
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "30px 20px" should set scroll-margin-right
-css/css-scroll-snap/parsing/scroll-margin-shorthand.html#e.style['scroll-margin'] = "30px 20px" should set scroll-margin-top
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "0 0 0 0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "1px 2px 3px 4px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "1px 2px 3px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-bottom'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-bottom'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-bottom'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-left'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-left'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-left'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-right'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-right'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-right'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-top'] = "-10px" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-top'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-margin-valid.html#e.style['scroll-margin-top'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value '1px 2px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value '1px auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value 'auto auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-end value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-block-start value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value '1px 2px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value '1px auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value 'auto auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-end value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value '10px'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value '20%'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-computed.html#Property scroll-padding-inline-start value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "20%" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "20%" should set scroll-padding-block-end
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "20%" should set scroll-padding-block-start
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "auto 10px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "auto 10px" should set scroll-padding-block-end
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-block'] = "auto 10px" should set scroll-padding-block-start
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "0%" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "0%" should set scroll-padding-inline-end
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "0%" should set scroll-padding-inline-start
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "10px auto" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "10px auto" should set scroll-padding-inline-end
-css/css-scroll-snap/parsing/scroll-padding-block-inline-shorthand.html#e.style['scroll-padding-inline'] = "10px auto" should set scroll-padding-inline-start
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "1px auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "auto auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-end'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-end'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-end'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-end'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-end'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-start'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-start'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-start'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-start'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-block-start'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "1px auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "auto auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-end'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-end'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-end'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-end'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-end'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-start'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-start'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-start'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-start'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-block-inline-valid.html#e.style['scroll-padding-inline-start'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '0 0 0 0'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '0'
 css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '10.4375px 6.5px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '10px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '1px 2px 3% 4px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '1px 2px 3%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '1px 2px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '1px auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value '20%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value 'auto auto auto auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding value 'calc(50px + 10%) 20px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value '0'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value '10px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value '20%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-bottom value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value '0'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value '10px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value '20%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-left value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value '0'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value '10px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value '20%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-right value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value '0'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value '10px'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value '20%'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value 'auto'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value 'calc(10px + 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value 'calc(10px - 0.5em)'
-css/css-scroll-snap/parsing/scroll-padding-computed.html#Property scroll-padding-top value 'calc(50% + 60px)'
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1% 2px 3px 0" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1% 2px 3px 0" should set scroll-padding-bottom
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1% 2px 3px 0" should set scroll-padding-left
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1% 2px 3px 0" should set scroll-padding-right
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1% 2px 3px 0" should set scroll-padding-top
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "10px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "10px" should set scroll-padding-bottom
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "10px" should set scroll-padding-left
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "10px" should set scroll-padding-right
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "10px" should set scroll-padding-top
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1px 2px 3px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1px 2px 3px" should set scroll-padding-bottom
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1px 2px 3px" should set scroll-padding-left
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1px 2px 3px" should set scroll-padding-right
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "1px 2px 3px" should set scroll-padding-top
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "auto 20px" should not set unrelated longhands
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "auto 20px" should set scroll-padding-bottom
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "auto 20px" should set scroll-padding-left
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "auto 20px" should set scroll-padding-right
-css/css-scroll-snap/parsing/scroll-padding-shorthand.html#e.style['scroll-padding'] = "auto 20px" should set scroll-padding-top
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "0 0 0 0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "1px 2px 3% 4px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "1px 2px 3%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "1px 2px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "1px auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "auto auto auto auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "calc(2em + 3ex)" should set the property value
 css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding'] = "calc(50px + 10%) 20px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-bottom'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-left'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-right'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "0" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "10px" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "20%" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "auto" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "calc(2em + 3ex)" should set the property value
-css/css-scroll-snap/parsing/scroll-padding-valid.html#e.style['scroll-padding-top'] = "calc(50% + 60px)" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'center end'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'center'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'end'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'none'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'start none'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'start start'
-css/css-scroll-snap/parsing/scroll-snap-align-computed.html#Property scroll-snap-align value 'start'
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "center end" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "center" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "end" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "none" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "start end" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "start none" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "start start" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-align-valid.html#e.style['scroll-snap-align'] = "start" should set the property value
 css/css-scroll-snap/parsing/scroll-snap-stop-before.html#e.style['scroll-snap-stop'] = "before" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-stop-computed.html#Property scroll-snap-stop value 'always'
-css/css-scroll-snap/parsing/scroll-snap-stop-computed.html#Property scroll-snap-stop value 'normal'
-css/css-scroll-snap/parsing/scroll-snap-stop-valid.html#e.style['scroll-snap-stop'] = "always" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-stop-valid.html#e.style['scroll-snap-stop'] = "normal" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'block'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'both'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'inline proximity'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'inline'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'none'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'x'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'y mandatory'
-css/css-scroll-snap/parsing/scroll-snap-type-computed.html#Property scroll-snap-type value 'y'
 css/css-scroll-snap/parsing/scroll-snap-type-pair.html#e.style['scroll-snap-type'] = "pair mandatory" should set the property value
 css/css-scroll-snap/parsing/scroll-snap-type-pair.html#e.style['scroll-snap-type'] = "pair proximity" should set the property value
 css/css-scroll-snap/parsing/scroll-snap-type-pair.html#e.style['scroll-snap-type'] = "pair" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "block mandatory" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "block" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "both mandatory" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "both" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "inline proximity" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "inline" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "none" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "x proximity" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "x" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "y mandatory" should set the property value
-css/css-scroll-snap/parsing/scroll-snap-type-valid.html#e.style['scroll-snap-type'] = "y" should set the property value
-css/css-scroll-snap/resnap-on-layout-is-immediate.html#When re-snap happens on layout, the new scroll position should be set immediately
 css/css-scroll-snap/resnap-on-snap-alignment-change.html
 css/css-scroll-snap/scroll-initial-target/parsing/scroll-initial-target-computed.html#Property scroll-initial-target value 'nearest'
 css/css-scroll-snap/scroll-initial-target/parsing/scroll-initial-target-computed.html#Property scroll-initial-target value 'none'
@@ -58113,36 +57696,19 @@ css/css-scroll-snap/scroll-margin-editable.html#already-in-view div should not c
 css/css-scroll-snap/scroll-margin-focus.html#Focus should scroll button outside of scroll margin
 css/css-scroll-snap/scroll-margin-overflow-ancestor.html#scroll-margin and scroll-padding are respected when overflowing an overflow: auto container
 css/css-scroll-snap/scroll-margin-overflow-ancestor.html#scroll-margin is respected when overflowing an overflow: auto container
-css/css-scroll-snap/scroll-margin-overflow-ancestor.html#scroll-margin is respected when overflowing an overflow: clip container
 css/css-scroll-snap/scroll-margin-overflow-ancestor.html#scroll-margin is respected when overflowing an overflow: visible container
 css/css-scroll-snap/scroll-margin-visibility-check.html
 css/css-scroll-snap/scroll-margin-visibility-check.html#scroll-margin-visibility-check
-css/css-scroll-snap/scroll-margin.html#Snaps to the positions adjusted by scroll-margin
-css/css-scroll-snap/scroll-margin.html#scroll-margin doesn't contribute to the snap position of the element if it's outside of the scroll port
 css/css-scroll-snap/scroll-on-large-element-not-covering-snapport.html#snaps to bottom edge of large snap area that doesn't cover the snap port.
-css/css-scroll-snap/scroll-padding-and-margin.html#scroll-padding-and-margin
-css/css-scroll-snap/scroll-padding-and-margin.html#scroll-padding-and-margin 1
 css/css-scroll-snap/scroll-padding-focus.html#Avoid left scroll-padding
 css/css-scroll-snap/scroll-padding-focus.html#Avoid right scroll-padding
-css/css-scroll-snap/scroll-padding.html#Snaps to the positions adjusted by scroll-padding
 css/css-scroll-snap/scroll-snap-nested-snap-area-layout-changed.html
 css/css-scroll-snap/scroll-snap-nested-snap-area-layout-changed.html#newly larger-than-snapport area is snapped to when straddled close to bottom.
 css/css-scroll-snap/scroll-snap-nested-snap-area-layout-changed.html#snapport remains within newly covering snap area when already in covering position.
-css/css-scroll-snap/scroll-snap-stop-001.html#A scroll outside bounds in the non-snapping axis with intended direction and end position should not pass a snap area with scroll-snap-stop: always.
-css/css-scroll-snap/scroll-snap-stop-001.html#A scroll outside bounds in the snapping axis with intended direction and end position should not pass a snap area with scroll-snap-stop: always.
-css/css-scroll-snap/scroll-snap-stop-001.html#A scroll with intended direction and end position should not pass a snap area with scroll-snap-stop: always.
-css/css-scroll-snap/scroll-snap-stop-001.html#A scroll with intended end position should always choose the closest snap position regardless of the scroll-snap-stop value.
 css/css-scroll-snap/scroll-snap-stop-002-nested.html#`scroll-snap-stop: always` snap point is further than the scroll destination and a snap area covers the snapport
-css/css-scroll-snap/scroll-snap-stop-002.html#The closest snap point is preferred than scroll-snap-stop: always where it's further than the destination (the closest one is closer to the scroll start position than the destination)
-css/css-scroll-snap/scroll-snap-stop-002.html#The closest snap point is preferred than scroll-snap-stop: always where it's further than the destination (the closest one is further than the destination from the start position)
-css/css-scroll-snap/scroll-snap-stop-002.html#`scroll-snap-stop: always` snap point is further than the scroll destination
 css/css-scroll-snap/scroll-snap-stop-002.html#`scroll-snap-stop: always` snap point is preferred even if the snap area entire snapport
-css/css-scroll-snap/scroll-snap-stop-change.html#scroll-snap-stop for areas on DIV should control snapping behavior and changing it takes effect
 css/css-scroll-snap/scroll-snap-stop-change.html#scroll-snap-stop for areas on HTML should control snapping behavior and changing it takes effect
-css/css-scroll-snap/scroll-snap-type-change.html#scroll-snap-type on DIV should control snapping behavior and changing it takes effect
 css/css-scroll-snap/scroll-snap-type-change.html#scroll-snap-type on HTML should control snapping behavior and changing it takes effect
-css/css-scroll-snap/scroll-snap-type-on-root-element.html#The scroll-snap-type on the root element is applied
-css/css-scroll-snap/scroll-snap-type-on-root-element.html#The writing-mode (horizontal-tb) on the body is used 
 css/css-scroll-snap/scroll-snap-type-on-root-element.html#The writing-mode (vertical-lr) on the body is used
 css/css-scroll-snap/scroll-snap-type-pair-001.html#Single-axis snap areas (start none / none start) are skipped under scroll-snap-type: pair
 css/css-scroll-snap/scroll-snap-type-pair-002.html#Single-axis scroll prioritizes candidates along the scrolled axis without jumping axes
@@ -58152,56 +57718,11 @@ css/css-scroll-snap/scroll-snap-type-pair-005.html
 css/css-scroll-snap/scroll-snap-type-pair-005.html#Dispatches scrollsnapchange with the single dual-axis target under scroll-snap-type: pair
 css/css-scroll-snap/scroll-snap-type-pair-006.html#Relatively positioned targets with scroll-snap-align: center snap accurately under pair mandatory
 css/css-scroll-snap/scroll-snap-type-pair-007.html#DirectionStrategy prefers higher cosine similarity candidate during 2D scrollBy
-css/css-scroll-snap/scroll-snap-type.html#mandatory scroll-snap-type should snap as long as the element is visible.
-css/css-scroll-snap/scroll-snap-type.html#proximity scroll-snap-type should snap if the snap position is close.
 css/css-scroll-snap/scroll-target-margin-005.html
 css/css-scroll-snap/scroll-target-margin-005.html#scroll-margin on input widget
-css/css-scroll-snap/scroll-target-margin-006.html#scroll-margin is taken into account when scrolling an inline element into view
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 10000, top: -100} on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 10000, top: -100} on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 800, top: -100} on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 800, top: -100} on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 800} on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 800} on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 900, top: 800} on div lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {left: 900, top: 800} on viewport-defining element lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {top: 900} on div lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#assign scrollLeft and scrollTop for {top: 900} on viewport-defining element lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 10000, top: -100}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 10000, top: -100}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 10000, top: -100}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800, top: -100}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800, top: -100}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800, top: -100}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 800}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 900, top: 800}) on div lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 900, top: 800}) on viewport-defining element lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({left: 900, top: 800}) on window lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({top: 900}) on div lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({top: 900}) on viewport-defining element lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollBy({top: 900}) on window lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 10000, top: -100}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 10000, top: -100}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 10000, top: -100}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800, top: -100}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800, top: -100}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800, top: -100}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800}) on div lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800}) on viewport-defining element lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 800}) on window lands on (1000, 0)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 900, top: 800}) on div lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 900, top: 800}) on viewport-defining element lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({left: 900, top: 800}) on window lands on (1000, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({top: 900}) on div lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({top: 900}) on viewport-defining element lands on (0, 1000)
-css/css-scroll-snap/scrollTo-scrollBy-snaps.html#scrollTo({top: 900}) on window lands on (0, 1000)
 css/css-scroll-snap/selection-target.html#Test scrolling into view when typing
 css/css-scroll-snap/single-axis-001.html#Single-axis scroll container with overflow-x: clip propagates horizontal snap area to outer scroller
 css/css-scroll-snap/single-axis-001.html#Single-axis scroll container with overflow-y: clip propagates vertical snap area to outer scroller
-css/css-scroll-snap/single-axis-002.html#Scroll container with overflow-x: hidden consumes both snap axes and does not propagate to outer scroller
-css/css-scroll-snap/single-axis-002.html#Scroll container with overflow-y: hidden consumes both snap axes and does not propagate to outer scroller
 css/css-scroll-snap/single-axis-003.html#Single-axis scroll container with overflow-y: clip propagates column pseudo element vertical snap area to outer scroller
 css/css-scroll-snap/single-axis-004.html#Single-axis scroll container with overflow-x: clip propagates horizontal snap area to outer scroller (vertical-lr)
 css/css-scroll-snap/single-axis-004.html#Single-axis scroll container with overflow-y: clip propagates vertical snap area to outer scroller (vertical-lr)
@@ -58217,19 +57738,11 @@ css/css-scroll-snap/smooth-anchor-scroll-in-snap-container.html
 css/css-scroll-snap/smooth-anchor-scroll-in-snap-container.html#smooth scroll to anchor link target in snap container works.
 css/css-scroll-snap/snap-after-initial-layout/initial-snap-matches-scroll.html
 css/css-scroll-snap/snap-after-initial-layout/initial-snap-matches-scroll.html#initial scroll snap matches scrolling scroll snap position.
-css/css-scroll-snap/snap-after-relayout/adding-only-snap-area.html#Adding a new snap area when there are none should make the scroller snap to it.
-css/css-scroll-snap/snap-after-relayout/adding-snap-area-while-snapped.html#Adding a new snap area while already snapped should not make the scroller snap to it.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align-nested.html#Changing a large target's snap alignment shouldn't make the scroller resnap if the scroller is already in a valid snap position.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align-nested.html#Changing the current (non-covering) target's snap alignment should make the scroller snap according to the new alignment.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align.html#Changing an element snap alignment from none to start by adding a class should make the scroller resnap.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align.html#Changing an element snap alignment from none to start should make thescroller resnap.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align.html#Removing the current target's snap alignment should make the scroller resnap to a new snap area.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type-on-root-element.html#Changing the scroller's snap type axis should make it resnap.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type-on-root-element.html#Changing the scroller's snap type to x should make it resnap on the x-axis.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type-on-root-element.html#Changing the scroller's snap type to y should make it resnap on the y-axis.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type.html#Changing the scroller's snap type axis should make it resnap.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type.html#Changing the scroller's snap type to x should make it resnap on the x-axis.
-css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-type.html#Changing the scroller's snap type to y should make it resnap on the y-axis.
 css/css-scroll-snap/snap-after-relayout/instant-resnap-to-target.tentative.html
 css/css-scroll-snap/snap-after-relayout/instant-resnap-to-target.tentative.html#The re-snap to the same target is instant
 css/css-scroll-snap/snap-after-relayout/layout-follows-focused-targeted-block.html#block axis area is preferred (vertical writing-mode).
@@ -58237,8 +57750,6 @@ css/css-scroll-snap/snap-after-relayout/layout-follows-focused-targeted-block.ht
 css/css-scroll-snap/snap-after-relayout/layout-follows-focused-targeted-block.html#focused area prefered over targeted area.
 css/css-scroll-snap/snap-after-relayout/layout-follows-focused-targeted-block.html#targeted area prefered over non-focused area.
 css/css-scroll-snap/snap-after-relayout/move-current-target.html#Applying two property changes that do not change the visual offset of the target should not change the scroll offset.
-css/css-scroll-snap/snap-after-relayout/move-current-target.html#Changing the layout of other elements should be able to cause resnapping to the target.
-css/css-scroll-snap/snap-after-relayout/move-current-target.html#Moving the current snap target should make the scroller resnap to it.
 css/css-scroll-snap/snap-after-relayout/move-current-target.html#Transforming the current snap target should make the scroller resnap to it.
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/common-to-both-axes-supercedes-first-in-tree-order.html
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/common-to-both-axes-supercedes-first-in-tree-order.html#box0 is common to both axes and is the snap target despite being last in tree order.
@@ -58280,7 +57791,6 @@ css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element-positioned.html#prefer-targeted-element-positioned 3
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element-positioned.html#prefer-targeted-element-positioned 4
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element.html
-css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element.html#scroller selects targeted area box1 among multiple aligned areas.
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element.html#scroller selects targeted area box2 among multiple aligned areas.
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element.html#scroller selects targeted area box3 among multiple aligned areas.
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/prefer-targeted-element.html#scroller selects targeted area box4 among multiple aligned areas.
@@ -58295,25 +57805,16 @@ css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/re-snap-focused
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/re-snap-focused-target-after-scrollBy.html#Scroller re-snaps to the focused target after scrollBy
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/re-snap-per-axis-target.html
 css/css-scroll-snap/snap-after-relayout/multiple-aligned-targets/re-snap-per-axis-target.html#Re-snap tracks snap target on each axis independently
-css/css-scroll-snap/snap-after-relayout/remove-current-target.html#Removing the current snap target should make the scroller snap to a new target.
-css/css-scroll-snap/snap-after-relayout/resnap-equidistant-snap-positions.html#Re-snapping on both axes from a position equidistant between two snap positions chooses the earlier one.
-css/css-scroll-snap/snap-after-relayout/resnap-equidistant-snap-positions.html#Re-snapping on the x-axis from a position equidistant between two snap positions chooses the earlier one.
-css/css-scroll-snap/snap-after-relayout/resnap-equidistant-snap-positions.html#Re-snapping on the y-axis from a position equidistant between two snap positions chooses the earlier one.
 css/css-scroll-snap/snap-after-relayout/resnap-on-oveflow-hidden-container.html
-css/css-scroll-snap/snap-after-relayout/resnap-on-oveflow-hidden-container.html#resnap-on-oveflow-hidden-container
 css/css-scroll-snap/snap-after-relayout/resnap-on-overflowing-snap-area.html
 css/css-scroll-snap/snap-after-relayout/resnap-on-overflowing-snap-area.html#Keep the same snap position on overflowing-snap-area when re-snapping
 css/css-scroll-snap/snap-after-relayout/resnap-on-reconstructing-frame.html
-css/css-scroll-snap/snap-after-relayout/resnap-on-reconstructing-frame.html#Stay at the last snap point even after reconstrucing the scroll container
 css/css-scroll-snap/snap-after-relayout/resnap-to-focused.html#Resnap to focused element after relayout
 css/css-scroll-snap/snap-after-relayout/snap-to-different-targets.html#Scroller should snap to at least one of the targets if unable to snap to both after a layout change.
 css/css-scroll-snap/snap-after-relayout/two-consecutive-resnaps-align-end.html
-css/css-scroll-snap/snap-after-relayout/two-consecutive-resnaps-align-end.html#Keep the same snap position while two consecutive re-snappings
 css/css-scroll-snap/snap-after-relayout/two-consecutive-resnaps.html
-css/css-scroll-snap/snap-after-relayout/two-consecutive-resnaps.html#Keep the same snap position while two consecutive re-snappings
 css/css-scroll-snap/snap-after-style-change-respects-scroll-behavior.html
 css/css-scroll-snap/snap-after-style-change-respects-scroll-behavior.html#Dynamically enabling scroll-snap should trigger a smooth scroll if scroll-behavior is smooth.
-css/css-scroll-snap/snap-area-capturing-add-scroll-container.html#Attaching a new element that is scrollable should assign the correct snap areas to it.
 css/css-scroll-snap/snap-area-capturing-add-scroll-container.html#Making an element scrollable should make it capture the correct descendant snap areas' snap points.
 css/css-scroll-snap/snap-area-capturing-remove-scroll-container.html#Making a snap container not scrollable should promote the next scrollable ancestor to become a snap container.
 css/css-scroll-snap/snap-at-user-scroll-end.html#Tests that window should snap at user scroll end.
@@ -58322,7 +57823,6 @@ css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-after-layout-c
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-after-layout-change.tentative.html#scrollsnapchange fires when container stops snapping
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-after-layout-change.tentative.html#scrollsnapchange fires when snap container no longer has snap areas
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-interrupted-scroll.tentative.html
-css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-interrupted-scroll.tentative.html#scrollsnapchange doesn't fire if interrupting scroll cancels snap
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-programmatic-root-scroll.tentative.html#Document.onscrollsnapchange event fires after snap target changes viascrollTo
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-programmatic-root-scroll.tentative.html#scrollsnapchange event fires after snap target changes via scrollTo
 css/css-scroll-snap/snap-events/scrollsnapchange/scrollsnapchange-on-programmatic-root-scroll.tentative.html#scrollsnapchange is not fired if snap target doesn't change on programmatic scroll
@@ -58377,13 +57877,11 @@ css/css-scroll-snap/snap-fling-in-large-area.html#fling within a large area is n
 css/css-scroll-snap/snap-fling-past-furthest-area.html#Touch fling past snap areas snaps to diagonal target
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for 'direction: rtl' with 'scroll-snap-align: end start' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for 'direction: rtl' with 'scroll-snap-align: start end' alignment
-css/css-scroll-snap/snap-inline-block.html#Snaps correctly for horizontal-tb writing mode with 'scroll-snap-align: end start' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for horizontal-tb writing mode with 'scroll-snap-align: start end' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for vertical-lr writing mode with 'scroll-snap-align: end start' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for vertical-lr writing mode with 'scroll-snap-align: start end' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for vertical-rl writing mode with 'scroll-snap-align: end start' alignment
 css/css-scroll-snap/snap-inline-block.html#Snaps correctly for vertical-rl writing mode with 'scroll-snap-align: start end' alignment
-css/css-scroll-snap/snap-intended-direction.html#`intended direction` scroll snaps only at points ahead of the scroll direction
 css/css-scroll-snap/snap-into-covering-area.html
 css/css-scroll-snap/snap-into-covering-area.html#snap-into-covering-area
 css/css-scroll-snap/snap-on-focus.html#scroll snap should happens on Element.focus()
@@ -58391,30 +57889,16 @@ css/css-scroll-snap/snap-to-column-scroll-origin.html#Snaps to ::column snap are
 css/css-scroll-snap/snap-to-column-scroll-origin.html#Snaps to ::column snap areas of a vertical-rl, direction: rtl multicol scroll snap container
 css/css-scroll-snap/snap-to-column-scroll-origin.html#Snaps to ::column snap areas of an LTR multicol scroll snap container
 css/css-scroll-snap/snap-to-column-scroll-origin.html#Snaps to ::column snap areas of an RTL multicol scroll snap container
-css/css-scroll-snap/snap-to-combination-of-two-elements-1.html#Snap to points of combinations of two different elements
 css/css-scroll-snap/snap-to-combination-of-two-elements-2.html#Snap to points of combinations of two different elements
 css/css-scroll-snap/snap-to-empty-sized-element.html#Resnap to empty sized element
 css/css-scroll-snap/snap-to-transformed-target.html#Snaps to the transformed snap end position
 css/css-scroll-snap/snap-to-transformed-target.html#Snaps to the transformed snap start position
 css/css-scroll-snap/snap-to-transformed-target.html#Snaps to visible top left position of the transformed box
 css/css-scroll-snap/snap-to-visible-areas-both-pseudo.html#Only snap to visible areas in the case where taking the closest snap point of   each axis does not snap to a visible area
-css/css-scroll-snap/snap-to-visible-areas-both.html#Only snap to visible areas in the case where taking the closest snap point of   each axis does not snap to a visible area
-css/css-scroll-snap/snap-to-visible-areas-margin-both.html#Snap to area such that only the scroll margin from both axes' areas are visible
-css/css-scroll-snap/snap-to-visible-areas-margin-x-axis.html#Scroll margin should be considered when calculating snap area visibilty while snapping on the x-axis
-css/css-scroll-snap/snap-to-visible-areas-margin-y-axis.html#Scroll margin should be considered when calculating snap area visibilty while snapping on the y-axis
-css/css-scroll-snap/snap-to-visible-areas-unreachable.html#Don't snap to an area clipped past the scrollable overflow that can't be scrolled into view, even when it is closer
-css/css-scroll-snap/snap-to-visible-areas-unreachable.html#Don't snap to an area in negative overflow that can't be scrolled into view, even when it is closer
-css/css-scroll-snap/snap-to-visible-areas-unreachable.html#Snap to a zero-width area at the end edge of the scrollable overflow
-css/css-scroll-snap/snap-to-visible-areas-unreachable.html#Snap to a zero-width area at the start edge of the scrollable overflow
-css/css-scroll-snap/snap-to-visible-areas-x-axis.html#Only snap to visible area on X axis, even when the non-visible ones are closer
-css/css-scroll-snap/snap-to-visible-areas-y-axis.html#Only snap to visible area on Y axis, even when the non-visible ones are closer
-css/css-scroll-snap/snap-to-zero-height-interior-area.html#scrollTop = 550 snaps to the zero-height area at 600
-css/css-scroll-snap/snap-to-zero-height-interior-area.html#scrollTop = 650 snaps to the zero-height area at 600
 css/css-scroll-snap/snapevent-constructor.html#Missing type argument
 css/css-scroll-snap/snapevent-constructor.html#default init dict
 css/css-scroll-snap/snapevent-constructor.html#event constructor type is honored
 css/css-scroll-snap/snapevent-constructor.html#the event is an instance of SnapEvent
-css/css-scroll-snap/unreachable-snap-positions-001.html#Snaps to the positions defined by the element as much as possible
 css/css-scroll-snap/unreachable-snap-positions-003.html#Snaps to the positions defined by the element as much as possible
 css/css-scroll-snap/unreachable-snap-positions-004.html#Snaps to the positions defined by the element as much as possible
 css/css-scroll-snap/unrelated-gesture-scroll-during-snap.html#gesture on separate scroll container works while another container snaps
@@ -68994,32 +68478,6 @@ css/css-tables/percent-width-ignored-003.tentative.html##outerTable 1
 css/css-tables/table-cell-writing-mode-computed.html#Computed value of orthogonal writing-mode on table cell
 css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html
 css/css-tables/table-min-max-width-intrinsic-contribution.html
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-cell and are considered inline -- img elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-cell and are considered inline -- input elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-column and are considered inline -- img elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-column and are considered inline -- input elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-row and are considered inline -- img elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements inside a table cannot be table-row and are considered inline -- input elements (top)
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-caption and are considered inline -- img elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-caption and are considered inline -- input=button elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-caption and are considered inline -- input=file elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-caption and are considered inline -- input=text elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-cell and are considered inline -- img elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-cell and are considered inline -- input=button elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-cell and are considered inline -- input=file elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-cell and are considered inline -- input=text elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-column and are considered inline -- img elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-column and are considered inline -- input=button elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-column and are considered inline -- input=file elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-column and are considered inline inline -- input=text elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row and are considered inline -- img elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row and are considered inline -- input=button elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row and are considered inline -- input=file elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row and are considered inline -- input=text elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row-group and are considered inline -- img elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row-group and are considered inline -- input=button elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row-group and are considered inline -- input=file elements
-css/css-tables/table-model-fixup-2.html#Replaced elements outside a table cannot be table-row-group and are considered inline -- input=text elements
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (1/3)
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (2/3)
 css/css-tables/table-stretch-in-flex-and-grid.html#Flex vertical: table with padding stretches correctly
@@ -87544,12 +87002,8 @@ css/cssom-view/elementsFromPoint.html#transformed element at x,y
 css/cssom-view/getBoundingClientRect-empty-inline-002.html#x
 css/cssom-view/getBoundingClientRect-empty-inline-002.html#y
 css/cssom-view/getBoundingClientRect-scroll.html#getBoundingClientRect for fixed element inside scroll container
-css/cssom-view/getBoundingClientRect-shy.html#Range 0-7 should include the hyphen.
-css/cssom-view/getBoundingClientRect-shy.html#Range 0-8 should include only the first hyphen.
-css/cssom-view/getBoundingClientRect-shy.html#Range 0-8 should include the hyphen.
-css/cssom-view/getBoundingClientRect-shy.html#Range 1-7 should include the hyphen.
-css/cssom-view/getBoundingClientRect-shy.html#Rendered soft-hyphen in a span should have a width.
-css/cssom-view/getBoundingClientRect-shy.html#Rendered soft-hyphen should have a width.
+css/cssom-view/getBoundingClientRect-shy.html#Collapsed soft-hyphen in a span should be 0 width.
+css/cssom-view/getBoundingClientRect-shy.html#Collapsed soft-hyphen should be 0 width.
 css/cssom-view/getBoundingClientRect-zoom.html#getBoundingClientRect for elements with css zoom 2
 css/cssom-view/getBoundingClientRect-zoom.html#getBoundingClientRect for elements with css zoom 3
 css/cssom-view/getBoundingClientRect-zoom.html#getBoundingClientRect for elements with css zoom 4
@@ -87566,14 +87020,10 @@ css/cssom-view/getClientRects-zoom.html#getBoundingClientRect for elements with 
 css/cssom-view/idlharness.html#idl_test setup
 css/cssom-view/image-x-y-zoom.html#x and y properties for image elements with css zoom
 css/cssom-view/image-x-y-zoom.html#x and y properties for image elements with css zoom 1
-css/cssom-view/inheritance.html#Property scroll-behavior does not inherit
-css/cssom-view/inheritance.html#Property scroll-behavior has initial value auto
 css/cssom-view/interrupt-hidden-smooth-scroll.html
-css/cssom-view/interrupt-hidden-smooth-scroll.html#scrollTop should be updated after a mid-scroll scrollTop change
 css/cssom-view/matchMedia-display-none-iframe.html#matchMedia should assume a 0x0 viewport in display: none iframes
 css/cssom-view/matchMedia.html#iframe.matchMedia("(max-width: 199px), all and (min-width: 200px)") is serialized w/o "all"
 css/cssom-view/matchMedia.html#iframe.matchMedia("(width: 200px)") matches
-css/cssom-view/matchMedia.html#media query with syntax error is serialized as "not all"
 css/cssom-view/mouseEvent-offsetXY-svg.html
 css/cssom-view/mouseEvent-offsetXY-svg.html#rect offsetX/Y is relative to the root svg
 css/cssom-view/mouseEvent-offsetXY-svg.html#tspan offsetX/Y is relative to the root svg
@@ -87619,10 +87069,6 @@ css/cssom-view/offsetTopLeftInScrollableParent.html#Margins on child and parent,
 css/cssom-view/offsetTopLeftInScrollableParent.html#Margins on child and parent, border on child and parent
 css/cssom-view/offsetTopLeftInScrollableParent.html#Margins on child and parent, border on child and parent, padding on child
 css/cssom-view/offsetTopLeftInScrollableParent.html#Margins on child and parent, border on child and parent, padding on child and parent
-css/cssom-view/parsing/scroll-behavior-computed.html#Property scroll-behavior value 'auto'
-css/cssom-view/parsing/scroll-behavior-computed.html#Property scroll-behavior value 'smooth'
-css/cssom-view/parsing/scroll-behavior-valid.html#e.style['scroll-behavior'] = "auto" should set the property value
-css/cssom-view/parsing/scroll-behavior-valid.html#e.style['scroll-behavior'] = "smooth" should set the property value
 css/cssom-view/range-bounding-client-rect-rtl-ligature-split.html#Caret positions in a RTL run that begins inside a ligature
 css/cssom-view/range-bounding-client-rect-with-display-contents.html#the space between elements using a range should be the same as using another method
 css/cssom-view/range-bounding-client-rect-with-nested-text.html#getClientRects should return non-empty rectangles for nested text nodes
@@ -87630,75 +87076,10 @@ css/cssom-view/range-bounding-client-rect-with-shadow-dom.html#getBoundingClient
 css/cssom-view/range-client-rects-surrogate-indexing.html#Range.getClientRects should correct indexing into trailing surrogates
 css/cssom-view/resizeTo-negative.html#resizeTo(-1, -1) might shrink window size, but it stays positive
 css/cssom-view/screen-detached-frame.html#Window.screen on detached frame
-css/cssom-view/scroll-behavior-default-css.html#Smooth scrolling of an element with default scroll-behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollIntoView() with auto behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollIntoView() with default behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollIntoView() with instant behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollIntoView() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with auto scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scroll() with auto behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scroll() with default behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollBy() with auto behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollBy() with default behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollIntoView() with auto behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollIntoView() with default behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollIntoView() with instant behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollIntoView() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollTo() with auto behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollTo() with default behavior
-css/cssom-view/scroll-behavior-element.html#Element with smooth scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-element.html#Set scrollLeft to element with smooth scroll-behavior
-css/cssom-view/scroll-behavior-element.html#Set scrollTop to element with smooth scroll-behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollIntoView() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollIntoView() with default behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollIntoView() with instant behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollIntoView() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with auto scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scroll() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scroll() with default behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollBy() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollBy() with default behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollIntoView() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollIntoView() with default behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollIntoView() with instant behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollIntoView() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollTo() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollTo() with default behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Main frame with smooth scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Set scrollLeft to frame with smooth scroll-behavior
-css/cssom-view/scroll-behavior-main-frame-root.html#Set scrollTop to frame with smooth scroll-behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with auto scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with auto scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with auto scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scroll() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scroll() with default behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scroll() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollBy() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollBy() with default behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollBy() with smooth behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollTo() with auto behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollTo() with default behavior
-css/cssom-view/scroll-behavior-main-frame-window.html#Main frame with smooth scroll-behavior ; scrollTo() with smooth behavior
-css/cssom-view/scroll-behavior-scrollintoview-nested.html#scrollIntoView with nested elements with different scroll-behavior
 css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html
-css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html#Smooth scroll finishes correctly after hiding a tab with an iframe
 css/cssom-view/scroll-behavior-smooth-navigation.html
 css/cssom-view/scroll-behavior-smooth-navigation.html#Instant scrolling while doing history navigation.
 css/cssom-view/scroll-behavior-smooth-navigation.html#Smooth scrolling while doing history navigation.
-css/cssom-view/scroll-behavior-smooth-positions.html#Scroll positions when performing smooth scrolling from (0, 0) to (500, 250) using scrollIntoView() 
-css/cssom-view/scroll-behavior-smooth-positions.html#Scroll positions when performing smooth scrolling from (0, 500) to (500, 250) using scrollIntoView() 
-css/cssom-view/scroll-behavior-smooth-positions.html#Scroll positions when performing smooth scrolling from (1000, 0) to (500, 250) using scrollIntoView() 
-css/cssom-view/scroll-behavior-smooth-positions.html#Scroll positions when performing smooth scrolling from (1000, 500) to (500, 250) using scrollIntoView() 
-css/cssom-view/scroll-behavior-smooth.html#HTML element scroll-behavior should propagate to viewport
-css/cssom-view/scroll-behavior-smooth.html#scroll-behavior: smooth on DIV element
 css/cssom-view/scroll-behavior-subframe-root.html#Aborting an ongoing smooth scrolling on a subframe with another smooth scrolling
 css/cssom-view/scroll-behavior-subframe-root.html#Subframe setting scrollLeft with auto scroll-behavior
 css/cssom-view/scroll-behavior-subframe-root.html#Subframe setting scrollLeft with smooth scroll-behavior
@@ -87768,16 +87149,13 @@ css/cssom-view/scroll-target-into-view-fragment-in-same-origin-subframe.html#Scr
 css/cssom-view/scroll-target-into-view-fragment-in-same-origin-subframe.html#Scrolling to the fragment of an HTML document in an <object> scrolls the parent document to the <object>
 css/cssom-view/scroll-width-with-over-constrained-block-in-inline.html#A block level box on a line still adds an end margin that is actually used
 css/cssom-view/scroll-zoom.html#scroll{Width, Height}
-css/cssom-view/scrollIntoView-align-scrollport-covering-child.html#scrollIntoView scrolls scrollport-covering child in both axes
 css/cssom-view/scrollIntoView-container.html#scrollIntoView({container: 'nearest'}) doesn't propagate to outer frames
 css/cssom-view/scrollIntoView-container.html#scrollIntoView({container: 'nearest'}) only scrolls nearest scroll container
 css/cssom-view/scrollIntoView-fixed-outside-of-viewport.html
-css/cssom-view/scrollIntoView-fixed-outside-of-viewport.html#Element.scrollIntoView doesn't scroll a position:fixed element outside of the layout viewport
 css/cssom-view/scrollIntoView-fixed.html#[Box A] scrollIntoView from unscrollable position:fixed
 css/cssom-view/scrollIntoView-fixed.html#[Box B] scrollIntoView from unscrollable position:fixed in iframe
 css/cssom-view/scrollIntoView-fixed.html#[Box C] scrollIntoView from scrollable position:fixed
 css/cssom-view/scrollIntoView-fixed.html#[Box D] scrollIntoView from scrollable position:fixed in iframe
-css/cssom-view/scrollIntoView-horizontal-partially-visible.html#scrollIntoView scrolls partially-visible child in both axes
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"center"})
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"end"})
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"start"})
@@ -87787,38 +87165,13 @@ css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"center"})
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"end"})
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"start"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"center","inline":"center"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"center","inline":"end"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"center","inline":"start"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"end","inline":"center"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"end","inline":"end"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"end","inline":"start"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"start","inline":"center"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"start","inline":"end"})
-css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html#scrollIntoView({"block":"start","inline":"start"})
 css/cssom-view/scrollIntoView-iframes.html#scrollIntoView in cross-origin iframe can scroll in inner window
 css/cssom-view/scrollIntoView-iframes.html#scrollIntoView in same-origin iframe can scroll in inner window
 css/cssom-view/scrollIntoView-iframes.html#scrollIntoView in same-origin iframe can scroll in parent window
 css/cssom-view/scrollIntoView-multiple-nested.html
-css/cssom-view/scrollIntoView-multiple-nested.html#Simultaneous instant scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple-nested.html#Simultaneous instant,smooth scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple-nested.html#Simultaneous smooth scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple-nested.html#Simultaneous smooth,instant scrollIntoViews run to completion
 css/cssom-view/scrollIntoView-multiple.html
-css/cssom-view/scrollIntoView-multiple.html#Simultaneous instant scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple.html#Simultaneous instant,smooth scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple.html#Simultaneous smooth scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-multiple.html#Simultaneous smooth,instant scrollIntoViews run to completion
-css/cssom-view/scrollIntoView-nearest-oversized-element.html#scrollIntoView nearest aligns an oversized target before the scrollport to its closest (right/bottom) edge
 css/cssom-view/scrollIntoView-root-overflow-clip.html#scrollIntoView scrolls the viewport when overflow-x: clip is applied to the root element
-css/cssom-view/scrollIntoView-scrollMargin.html#scrollIntoView({block: "center", inline: "center"})
-css/cssom-view/scrollIntoView-scrollMargin.html#scrollIntoView({block: "end", inline: "end"})
-css/cssom-view/scrollIntoView-scrollMargin.html#scrollIntoView({block: "start", inline: "start"})
-css/cssom-view/scrollIntoView-scrollPadding.html#scrollIntoView({block: "center", inline: "center"})
-css/cssom-view/scrollIntoView-scrollPadding.html#scrollIntoView({block: "end", inline: "end"})
-css/cssom-view/scrollIntoView-scrollPadding.html#scrollIntoView({block: "start", inline: "start"})
 css/cssom-view/scrollIntoView-scrolling-container.html#scrollIntoView on a scrolling container should scroll its outer scrollers into view but not scroll itself.
-css/cssom-view/scrollIntoView-shadow.html#scrollIntoView should behave correctly if applies to shadow dom elements
 css/cssom-view/scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"center"})
 css/cssom-view/scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"end"})
 css/cssom-view/scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"start"})
@@ -87856,10 +87209,6 @@ css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html#scrollIntoView({"blo
 css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html#scrollIntoView({"block":"start","inline":"end"})
 css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html#scrollIntoView({"block":"start","inline":"start"})
 css/cssom-view/scrollIntoView-smooth.html
-css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'center' position
-css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'end' position
-css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'nearest' position
-css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'start' position
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, group
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, nested
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, translated
@@ -87867,7 +87216,6 @@ css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG contai
 css/cssom-view/scrollIntoView-svg-shape.html#scrollIntoView on an SVG shape element, geometry
 css/cssom-view/scrollIntoView-svg-shape.html#scrollIntoView on an SVG shape element, rotated
 css/cssom-view/scrollIntoView-svg-shape.html#scrollIntoView on an SVG shape element, translated
-css/cssom-view/scrollIntoView-then-scrollBy.html#scrollIntoView() followed by a deferred scrollBy() preserves the scroll correction
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"center"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"end"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"center","inline":"start"})
@@ -87877,15 +87225,12 @@ css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#sc
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"center"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"end"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html#scrollIntoView({"block":"start","inline":"start"})
-css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"center","inline":"center"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"center","inline":"end"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"center","inline":"start"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"end","inline":"center"})
-css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"end","inline":"end"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"end","inline":"start"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"start","inline":"center"})
 css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"start","inline":"end"})
-css/cssom-view/scrollIntoView-vertical-lr-writing-mode.html#scrollIntoView({"block":"start","inline":"start"})
 css/cssom-view/scrollIntoView-vertical-rl-writing-mode.html#scrollIntoView({"block":"center","inline":"center"})
 css/cssom-view/scrollIntoView-vertical-rl-writing-mode.html#scrollIntoView({"block":"center","inline":"end"})
 css/cssom-view/scrollIntoView-vertical-rl-writing-mode.html#scrollIntoView({"block":"center","inline":"start"})
@@ -88153,47 +87498,6 @@ css/cssom-view/scrollingElement.html#scrollingElement in quirks mode (body table
 css/cssom-view/scrollingElement.html#scrollingElement in quirks mode (root table)
 css/cssom-view/scrollingElement.html#scrollingElement in quirks mode (root table, body table)
 css/cssom-view/scrollintoview-containingblock-chain.html#scrollIntoView should not scroll ancestor overflow:scroll elements that are not containing block ancestors
-css/cssom-view/scrollintoview.html#scrollIntoView() starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView() starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView() starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView() starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView(false) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(false) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView(false) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(false) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView(null) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(null) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView(null) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(null) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView(true) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(true) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView(true) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(true) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView(undefined) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(undefined) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView(undefined) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView(undefined) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "center", inline: "center"}) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "center", inline: "center"}) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "center", inline: "center"}) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "center", inline: "center"}) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "end", inline: "end"}) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "end", inline: "end"}) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "end", inline: "end"}) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "end", inline: "end"}) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "nearest", inline: "nearest"}) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "nearest", inline: "nearest"}) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "nearest", inline: "nearest"}) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "nearest", inline: "nearest"}) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "start", inline: "start"}) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "start", inline: "start"}) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "start", inline: "start"}) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({block: "start", inline: "start"}) starting at right,top
-css/cssom-view/scrollintoview.html#scrollIntoView({}) starting at left,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({}) starting at left,top
-css/cssom-view/scrollintoview.html#scrollIntoView({}) starting at right,bottom
-css/cssom-view/scrollintoview.html#scrollIntoView({}) starting at right,top
-css/cssom-view/smooth-scroll-in-load-event.html#Smooth scroll in load event handler
 css/cssom-view/smooth-scroll-nonstop.html
 css/cssom-view/smooth-scroll-nonstop.html#noop scrollIntoView doesn't interrupt ongoing smooth scroll.
 css/cssom-view/smooth-scrollIntoView-with-smooth-fragment-scroll.html

@@ -1220,14 +1220,52 @@ impl ViewHost for WptView {
         self.layout.scroll_offset()
     }
 
-    fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64) {
+    fn scroll_to(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        x: f64,
+        y: f64,
+        snap: rustomium_script::ScrollSnap,
+    ) {
         self.sync(dom, document);
-        self.layout.scroll_to(dom, document, x, y);
+        self.layout.scroll_to(dom, document, x, y, snap);
     }
 
-    fn scroll_element(&self, dom: &Dom, document: NodeId, node: NodeId, x: f64, y: f64) {
+    fn scroll_element(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        x: f64,
+        y: f64,
+        snap: rustomium_script::ScrollSnap,
+    ) {
         self.sync(dom, document);
-        self.layout.scroll_element(dom, document, node, x, y);
+        self.layout.scroll_element(dom, document, node, x, y, snap);
+    }
+
+    fn snap_position(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: Option<NodeId>,
+        x: f64,
+        y: f64,
+        snap: rustomium_script::ScrollSnap,
+    ) -> (f64, f64) {
+        self.sync(dom, document);
+        self.layout.snap_position(dom, document, node, x, y, snap)
+    }
+
+    fn scroll_style(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<rustomium_script::ScrollStyle> {
+        self.sync(dom, document);
+        self.layout.scroll_style(dom, document, node)
     }
 
     fn document_size(&self, dom: &Dom, document: NodeId) -> (f64, f64) {

@@ -1111,6 +1111,8 @@ css/CSS2/css21-errata/s-11-1-1b-005.html
 css/CSS2/css21-errata/s-11-1-1b-006.html
 css/CSS2/css21-errata/s-11-1-1b-007.html
 css/CSS2/css21-errata/s-11-1-1b-008.html
+css/CSS2/csswg-issues/submitted/css2.1/abspos-non-replaced-width-margin-000.xht
+css/CSS2/csswg-issues/submitted/css2.1/abspos-replaced-width-margin-000.xht
 css/CSS2/floats-clear/adjacent-floats-001.xht
 css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-002.html
 css/CSS2/floats-clear/adjoining-float-nested-forced-clearance-004.html
@@ -4341,6 +4343,7 @@ css/CSS2/tables/table-anonymous-objects-199.xht
 css/CSS2/tables/table-anonymous-objects-200.xht
 css/CSS2/tables/table-anonymous-objects-201.xht
 css/CSS2/tables/table-anonymous-objects-202.xht
+css/CSS2/tables/table-anonymous-objects-211.xht
 css/CSS2/tables/table-anonymous-objects-212.xht
 css/CSS2/tables/table-anonymous-objects-213.xht
 css/CSS2/tables/table-backgrounds-bc-cell-001.xht

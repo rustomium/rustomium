@@ -309,7 +309,7 @@ fn scroll_containers_and_fragmented_boxes_in_frames() {
         let outer = p.work();
         assert!(
             p.engine
-                .scroll_element_to(&p.dom, p.document, sc, 0.0, 70.0)
+                .scroll_element_to(&p.dom, p.document, sc, 0.0, 70.0, None)
         );
         let m = p.metrics(sc).expect("rendered");
         assert_eq!(m.scroll_offset, (0.0, 70.0));
@@ -543,12 +543,12 @@ fn single_queries_agree_with_the_whole_metrics() {
     p.engine.scroll = (0.0, 40.0);
     assert!(
         p.engine
-            .scroll_element_to(&p.dom, p.document, sc, 25.0, 35.0)
+            .scroll_element_to(&p.dom, p.document, sc, 25.0, 35.0, None)
     );
     let sc2 = p.id_in(doc, "sc2");
     assert!(
         p.engine
-            .scroll_element_to(&p.dom, p.document, sc2, 0.0, 15.0)
+            .scroll_element_to(&p.dom, p.document, sc2, 0.0, 15.0, None)
     );
     p.engine.engine_for(doc).expect("frame").0.scroll = (0.0, 6.0);
     assert_queries_agree(&mut p, "scrolled", &docs);
@@ -583,7 +583,7 @@ fn scroll_sizes_follow_layout_changes() {
     // Scrolling moves the contents, not their size.
     assert!(
         p.engine
-            .scroll_element_to(&p.dom, p.document, sc, 30.0, 50.0)
+            .scroll_element_to(&p.dom, p.document, sc, 30.0, 50.0, None)
     );
     assert_eq!(size(&mut p, sc), Some((404.0, 204.0)));
     let offset = p.engine.geometry(&p.dom, p.document, sc, ScrollOffset);
