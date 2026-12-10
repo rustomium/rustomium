@@ -247,6 +247,12 @@ const TREES: &[&str] = &[
     "fetch/api/basic",
     "fetch/api/response",
     "fetch/api/abort",
+    // Web Animations (the timeline, `element.animate()`, effects).
+    "web-animations",
+    // Focus, `inert`; UI events driven by `test_driver` input.
+    "html/interaction",
+    "inert",
+    "uievents",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

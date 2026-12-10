@@ -111,6 +111,13 @@ pub(crate) const WPT: Suite = Suite {
         // eventsource/`, `fetch/api/`).
         "/eventsource/",
         "/fetch/api/",
+        // Web Animations, and the support files (`createDiv`,
+        // `waitForNextFrame`, …) of the CSS animations and transitions tests.
+        "/web-animations/",
+        // Focus and `inert`; UI events (`test_driver` input).
+        "/html/interaction/",
+        "/inert/",
+        "/uievents/",
     ],
 };
 
