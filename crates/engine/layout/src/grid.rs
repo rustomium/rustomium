@@ -2084,10 +2084,11 @@ pub(crate) fn layout_grid(
             if let (None, Some(y), GridLine::Span { count, .. }) = (a0, a1, s) {
                 a0 = Some(y - *count as i32);
             }
-            if let (Some(x), Some(y)) = (a0, a1)
-                && x > y
-            {
-                (a0, a1) = (a1, a0);
+            match (a0, a1) {
+                (Some(x), Some(y)) if x > y => (a0, a1) = (a1, a0),
+                // The same line twice: the end line is dropped (§8.3.1).
+                (Some(x), Some(y)) if x == y => a1 = None,
+                _ => {}
             }
             let count = if axis == ROW { n_rows } else { n_cols } as i32;
             let inside = |v: Option<i32>| v.filter(|v| (0..=count).contains(v)).map(|v| v as usize);
@@ -2146,8 +2147,15 @@ pub(crate) fn layout_grid(
             let area_rect = area_of(&ast);
             let static_pos = Point::new(area_rect.x, area_rect.y);
             let align = static_align(&style, &ast, area_rect.width, area_rect.height);
-            let (mut child, mut more) =
-                positioned::layout_abspos_aligned(ctx, a, static_pos, Some(align), area_rect, rtl);
+            let (mut child, mut more) = positioned::layout_abspos_aligned(
+                ctx,
+                a,
+                static_pos,
+                false,
+                Some(align),
+                area_rect,
+                rtl,
+            );
             child.containing_block = Some(Box::new(area_rect));
             frag.children.push(Fragment::Box(child));
             pending.append(&mut more);
@@ -2159,6 +2167,7 @@ pub(crate) fn layout_grid(
                 box_id: a,
                 static_pos: Point::new(content_x, content_y),
                 fixed,
+                static_rtl: false,
                 static_align: Some(static_align(&style, &ast, content_w, content_h)),
                 slot,
                 in_slot: false,
@@ -2181,6 +2190,7 @@ pub(crate) fn layout_grid(
                 ctx,
                 p.box_id,
                 p.static_pos,
+                p.static_rtl,
                 p.static_align,
                 area_rect,
                 rtl,
@@ -2288,31 +2298,23 @@ fn restore_subgrid(ctx: &mut LayoutContext<'_>, id: BoxId, had: Option<SubgridEn
 }
 
 /// Where an absolutely positioned child aligns in its static-position
-/// rectangle: `justify-self` / `align-self` (`normal`, `stretch` and
-/// baselines act as `start`), CSS Align 3 §4.3.
+/// rectangle: `justify-self` / `align-self` (`auto` takes the container's
+/// `justify-items` / `align-items`; `normal`, `stretch` and `baseline` act
+/// as `start`, `last baseline` as `end`, `self-*` follow the child),
+/// CSS Align 3 §4.3; `safe` falls back to `start`.
 fn static_align(container: &ComputedValues, s: &ComputedValues, w: f32, h: f32) -> StaticAlign {
     let rtl = container.direction == Direction::Rtl;
-    let factor = |a: Alignment, justify: bool| -> f32 {
-        use AlignKeyword as K;
-        let (end, logical) = match a.keyword {
-            K::Center => return 0.5,
-            K::End | K::FlexEnd | K::SelfEnd | K::LastBaseline => (true, true),
-            K::Left if justify => (false, false),
-            K::Right if justify => (true, false),
-            _ => (false, true),
-        };
-        let end = if logical && justify && rtl { !end } else { end };
-        if end { 1.0 } else { 0.0 }
-    };
+    let child_rtl = s.direction == Direction::Rtl;
     let justify = self_alignment(s.justify_self, container.justify_items);
     let align = self_alignment(s.align_self, container.align_items);
+    let safe = |a: Alignment, start: f32| (a.overflow == OverflowPosition::Safe).then_some(start);
     StaticAlign {
         width: w,
         height: h,
-        x: factor(justify, true),
-        y: factor(align, false),
-        safe_x: None,
-        safe_y: None,
+        x: positioned::self_factor(justify, true, rtl, child_rtl),
+        y: positioned::self_factor(align, false, false, false),
+        safe_x: safe(justify, if rtl { 1.0 } else { 0.0 }),
+        safe_y: safe(align, 0.0),
     }
 }
 

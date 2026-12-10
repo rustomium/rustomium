@@ -1761,6 +1761,7 @@ fn pending_after_clamp(
                 box_id: b,
                 static_pos: at,
                 fixed: ctx.tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
+                static_rtl: false,
                 static_align: None,
                 slot: Some((id, slot)),
                 in_slot: false,
@@ -2044,6 +2045,7 @@ fn emit_line(
                 box_id: b,
                 static_pos,
                 fixed: tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
+                static_rtl: st.cb.rtl,
                 static_align,
                 // Before the line (approximately where it is in tree order).
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
@@ -3090,6 +3092,7 @@ fn build_fragments(
                 static_pos,
                 fixed: tree.get(*box_id).style.position
                     == rustomium_style::computed::Position::Fixed,
+                static_rtl: st.cb.rtl,
                 static_align,
                 // Before the line (approximately where it is in tree order).
                 slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),

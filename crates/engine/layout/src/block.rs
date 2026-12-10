@@ -146,6 +146,9 @@ pub(crate) struct PendingAbs {
     /// coordinates of whatever holds the list (see module docs).
     pub(crate) static_pos: Point,
     pub(crate) fixed: bool,
+    /// The static position is the right edge of the hypothetical box
+    /// (an `rtl` parent, CSS 2 §10.3.7), when there is no `static_align`.
+    pub(crate) static_rtl: bool,
     /// Alignment within the static-position rectangle (CSS Align 3 §4.3,
     /// grid and flex containers), for axes whose insets are both `auto`.
     pub(crate) static_align: Option<StaticAlign>,
@@ -817,17 +820,27 @@ fn layout_block_children(
         }
         if cbox.is_absolutely_positioned() {
             flow.note_unresolved_read();
+            let static_align = self_static_align(
+                Some(&tree.get(id).style),
+                &cbox.style,
+                cb.rtl,
+                cb.width,
+                0.0,
+            );
+            // In an `rtl` parent the static position is its content box's
+            // right edge (unless aligned in the content box).
+            let static_rtl = cb.rtl && static_align.is_none();
+            let x = if static_rtl {
+                content_x + cb.width
+            } else {
+                content_x
+            };
             pending.push(PendingAbs {
                 box_id: child,
-                static_pos: Point::new(content_x, flow.hypothetical_y()),
+                static_pos: Point::new(x, flow.hypothetical_y()),
                 fixed: cbox.style.position == Position::Fixed,
-                static_align: self_static_align(
-                    Some(&tree.get(id).style),
-                    &cbox.style,
-                    cb.rtl,
-                    cb.width,
-                    0.0,
-                ),
+                static_rtl,
+                static_align,
                 slot: Some((id, u32::try_from(out.len()).unwrap_or(u32::MAX))),
                 in_slot: false,
                 crossed_clip: false,

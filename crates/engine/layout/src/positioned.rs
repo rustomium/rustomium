@@ -65,8 +65,15 @@ pub(crate) fn resolve_pending(
             rest.push(pass_up(p));
             continue;
         }
-        let (mut child, mut more) =
-            layout_abspos_aligned(ctx, p.box_id, p.static_pos, p.static_align, cb, cb_rtl);
+        let (mut child, mut more) = layout_abspos_aligned(
+            ctx,
+            p.box_id,
+            p.static_pos,
+            p.static_rtl,
+            p.static_align,
+            cb,
+            cb_rtl,
+        );
         child.in_slot = p.in_slot && !p.crossed_clip;
         frag.children.push(Fragment::Box(child));
         // Fixed descendants of the abspos box: relative to frag now.
@@ -95,8 +102,15 @@ pub(crate) fn resolve_all(
         }
         let mut next = Vec::new();
         for p in pending {
-            let (mut child, mut more) =
-                layout_abspos_aligned(ctx, p.box_id, p.static_pos, p.static_align, cb, cb_rtl);
+            let (mut child, mut more) = layout_abspos_aligned(
+                ctx,
+                p.box_id,
+                p.static_pos,
+                p.static_rtl,
+                p.static_align,
+                cb,
+                cb_rtl,
+            );
             child.in_slot = p.in_slot && !p.crossed_clip;
             frag.children.push(Fragment::Box(child));
             next.append(&mut more);
@@ -121,6 +135,7 @@ pub(crate) fn layout_abspos_aligned(
     ctx: &mut LayoutContext<'_>,
     id: BoxId,
     static_pos: Point,
+    static_rtl: bool,
     static_align: Option<StaticAlign>,
     cb: Rect,
     cb_rtl: bool,
@@ -175,7 +190,7 @@ pub(crate) fn layout_abspos_aligned(
             // With both insets `auto` the box starts at its static position
             // (CSS 2 §10.3.7 rule 3: available width up to the far edge).
             let (from_left, from_right) = match (left, right, static_align) {
-                (None, None, None) if rtl => (0.0, cbw - (static_pos.x - cb.x)),
+                (None, None, None) if static_rtl => (0.0, cbw - (static_pos.x - cb.x)),
                 (None, None, None) => (static_pos.x - cb.x, 0.0),
                 _ => (left.unwrap_or(0.0), right.unwrap_or(0.0)),
             };
@@ -245,7 +260,7 @@ pub(crate) fn layout_abspos_aligned(
                 ml0,
                 mr0,
             ),
-            None if rtl => (static_x - width - bp_h - ml0 - mr0, ml0, mr0),
+            None if static_rtl => (static_x - width - bp_h - ml0 - mr0, ml0, mr0),
             None => (static_x, ml0, mr0),
         },
         (Some(l), None) => (l, ml0, mr0),
@@ -357,7 +372,7 @@ fn stretches(a: Alignment, replaced: bool) -> bool {
 /// containing block (`cb_rtl`), `self-start` the box (`rtl`); `normal` and
 /// `stretch` (on a box that cannot stretch) align as `start`, baselines as
 /// `start` / `end`.
-fn self_factor(a: Alignment, justify: bool, cb_rtl: bool, rtl: bool) -> f32 {
+pub(crate) fn self_factor(a: Alignment, justify: bool, cb_rtl: bool, rtl: bool) -> f32 {
     use AlignKeyword as K;
     let start = if justify && cb_rtl { 1.0 } else { 0.0 };
     let self_start = if justify && rtl { 1.0 } else { 0.0 };

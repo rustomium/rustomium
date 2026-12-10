@@ -573,6 +573,7 @@ pub(crate) fn layout_flex(
             box_id: a,
             static_pos: Point::new(content_x, content_y),
             fixed,
+            static_rtl: false,
             static_align: Some(static_align(&style, &ast, axes, rtl, content_w, content_h)),
             slot,
             in_slot: false,

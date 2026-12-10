@@ -191,3 +191,15 @@ fn an_empty_grid_has_no_implicit_tracks() {
     let r = doc.rect("a");
     assert_eq!((r.x, r.y, r.width, r.height), (0.0, 0.0, 110.0, 60.0));
 }
+
+#[test]
+fn static_position_follows_the_parent_direction() {
+    // CSS 2 §10.3.7: the static position is on the parent's start side,
+    // whatever the box's own direction.
+    let doc = run(
+        r#"<div style="position: relative; width: 100px; height: 100px; direction: rtl; padding: 0 5px"><div></div><div id=a style="position: absolute; width: 20px; height: 20px; direction: ltr"></div></div><div style="position: relative; width: 100px; height: 100px; padding: 0 5px"><div></div><div id=b style="position: absolute; width: 20px; height: 20px; direction: rtl"></div></div>"#,
+        "",
+    );
+    assert_approx!(doc.rect("a").x, 85.0);
+    assert_approx!(doc.rect("b").x, 5.0);
+}
