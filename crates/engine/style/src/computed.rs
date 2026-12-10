@@ -1392,6 +1392,9 @@ pub enum GradientItem {
     Stop {
         /// The colour (`currentcolor` resolved).
         color: Rgba,
+        /// The colour with its space when it is not a legacy sRGB colour
+        /// (CSS Color 4 computed value, for serialization).
+        exact: Option<crate::color::AbsoluteColor>,
         /// The position, `None` when omitted (fixed up at paint time).
         position: Option<LengthPercentage>,
     },
@@ -1412,8 +1415,10 @@ pub enum InterpolationSpace {
     Lab,
     /// `oklab`.
     Oklab,
-    /// `xyz`, `xyz-d50`, `xyz-d65`.
+    /// `xyz`, `xyz-d65`.
     Xyz,
+    /// `xyz-d50`.
+    XyzD50,
     /// `hsl`.
     Hsl,
     /// `hwb`.

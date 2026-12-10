@@ -1939,6 +1939,7 @@ impl Computer<'_, '_> {
                     ctx: &ctx,
                     scheme: self.inputs.device.color_scheme,
                     current_color: cv.color,
+                    current_exact: cv.color_exact(),
                 };
                 crate::background::apply(id, b, &cx, cv);
             }

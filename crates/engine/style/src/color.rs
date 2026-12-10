@@ -1732,6 +1732,7 @@ pub fn interpolate_rgba(
             S::Lab => conv(ColorSpace::Lab),
             S::Oklab => conv(ColorSpace::Oklab),
             S::Xyz => conv(ColorSpace::XyzD65),
+            S::XyzD50 => conv(ColorSpace::XyzD50),
             S::Lch => conv(ColorSpace::Lch),
             S::Oklch => conv(ColorSpace::Oklch),
             S::Hsl | S::Hwb => rgb_to_hsl(c.r, c.g, c.b),
@@ -1756,6 +1757,7 @@ pub fn interpolate_rgba(
             S::Lab => ColorSpace::Lab,
             S::Oklab => ColorSpace::Oklab,
             S::Xyz => ColorSpace::XyzD65,
+            S::XyzD50 => ColorSpace::XyzD50,
             S::Lch => ColorSpace::Lch,
             S::Oklch => ColorSpace::Oklch,
         };

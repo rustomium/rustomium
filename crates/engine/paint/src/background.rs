@@ -322,7 +322,9 @@ fn resolve_stops(g: &Gradient, length: f32) -> Vec<(f32, Rgba)> {
     let mut hints: Vec<(usize, f32)> = Vec::new();
     for item in &g.items {
         match *item {
-            GradientItem::Stop { color, position } => stops.push((position.map(off), color)),
+            GradientItem::Stop {
+                color, position, ..
+            } => stops.push((position.map(off), color)),
             GradientItem::Hint(p) => hints.push((stops.len(), off(p))),
         }
     }
