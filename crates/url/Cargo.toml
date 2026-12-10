@@ -13,3 +13,4 @@ workspace = true
 
 [dependencies]
 idna.workspace = true
+oxide-js-regexp.workspace = true

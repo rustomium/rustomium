@@ -409,8 +409,10 @@ pub(crate) fn basic_parse(
                             return Ok(());
                         }
                     }
+                    // An empty port with a state override (a setter
+                    // given e.g. "abc") is a failure.
                     if state_override.is_some() {
-                        return Ok(());
+                        return Err(Failure);
                     }
                     state = State::PathStart;
                     pointer -= 1;

@@ -1066,6 +1066,100 @@
   URL.createObjectURL = () => { throw domError('Blob URLs are not supported.', 'NotSupportedError'); };
   URL.revokeObjectURL = () => {};
 
+  // URLPattern (https://urlpattern.spec.whatwg.org/); the pattern is
+  // compiled and matched natively (urlpattern.rs).
+  const UP_COMPONENTS = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash'];
+  const usv = (v) => `${v}`;
+  const isDictLike = (v) => v === undefined || v === null || typeof v === 'object' || typeof v === 'function';
+  // WebIDL `(USVString or URLPatternInit)`: [string] or [native array, dictionary copy].
+  function patternInput(v) {
+    if (!isDictLike(v)) return [usv(v), null];
+    const native = new Array(9).fill(undefined);
+    const copy = {};
+    if (v !== undefined && v !== null) {
+      // Dictionary members in lexicographic order.
+      for (const k of ['baseURL', 'hash', 'hostname', 'password', 'pathname', 'port', 'protocol', 'search', 'username']) {
+        const m = v[k];
+        if (m === undefined) continue;
+        const s = usv(m);
+        copy[k] = s;
+        native[k === 'baseURL' ? 8 : UP_COMPONENTS.indexOf(k)] = s;
+      }
+    }
+    return [native, copy];
+  }
+  function patternOptions(o) {
+    if (o === undefined || o === null) return false;
+    if (typeof o !== 'object' && typeof o !== 'function') throw new TypeError("Failed to construct 'URLPattern': The provided value is not of type 'URLPatternOptions'.");
+    return !!o.ignoreCase;
+  }
+  class URLPattern {
+    constructor(input = {}, baseURL = undefined, options = undefined) {
+      if (arguments.length < 3 && isDictLike(baseURL)) {
+        options = baseURL;
+        baseURL = undefined;
+      } else if (baseURL !== undefined) {
+        baseURL = usv(baseURL);
+      }
+      const [native] = patternInput(input);
+      const ignoreCase = patternOptions(options);
+      const handle = N.upNew(native, baseURL, ignoreCase);
+      hidden.set(this, { handle, parts: N.upGet(handle) });
+    }
+    test(input = {}, baseURL = undefined) {
+      const st = hidden.get(this);
+      if (!st || !st.handle) throw new TypeError('Illegal invocation');
+      const [native] = patternInput(input);
+      return N.upExec(st.handle, native, baseURL === undefined ? undefined : usv(baseURL)) !== null;
+    }
+    exec(input = {}, baseURL = undefined) {
+      const st = hidden.get(this);
+      if (!st || !st.handle) throw new TypeError('Illegal invocation');
+      const [native, copy] = patternInput(input);
+      const base = baseURL === undefined ? undefined : usv(baseURL);
+      const r = N.upExec(st.handle, native, base);
+      if (r === null) return null;
+      const inputs = [copy === null ? native : copy];
+      if (copy === null && base !== undefined) inputs.push(base);
+      const result = { inputs };
+      UP_COMPONENTS.forEach((c, i) => {
+        const flat = r[i];
+        const groups = {};
+        for (let j = 1; j + 1 < flat.length; j += 2) groups[flat[j]] = flat[j + 1];
+        result[c] = { input: flat[0], groups };
+      });
+      return result;
+    }
+    get hasRegExpGroups() {
+      const st = hidden.get(this);
+      if (!st || !st.handle) throw new TypeError('Illegal invocation');
+      return st.parts[8];
+    }
+    generate(component, groups) {
+      const st = hidden.get(this);
+      if (!st || !st.handle) throw new TypeError('Illegal invocation');
+      const flat = [];
+      if (groups !== undefined && groups !== null) {
+        for (const k of Object.keys(groups)) flat.push(k, usv(groups[k]));
+      }
+      return N.upGenerate(st.handle, usv(component), flat);
+    }
+    static compareComponent(component, left, right) {
+      const l = hidden.get(left), r = hidden.get(right);
+      if (!l || !l.handle || !r || !r.handle) throw new TypeError("Failed to execute 'compareComponent' on 'URLPattern': parameter is not of type 'URLPattern'.");
+      return N.upCompare(usv(component), l.handle, r.handle);
+    }
+  }
+  UP_COMPONENTS.forEach((c, i) => {
+    getter(URLPattern.prototype, c, function () {
+      const st = hidden.get(this);
+      if (!st || !st.handle) throw new TypeError('Illegal invocation');
+      return st.parts[i];
+    });
+  });
+  Object.defineProperty(URLPattern.prototype, Symbol.toStringTag, { value: 'URLPattern', configurable: true });
+  global('URLPattern', URLPattern);
+
   // ------------------------------------------------------------ encoding
 
   class TextEncoder {

@@ -2383,7 +2383,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
 pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let natives = vm.new_object();
     vm.root(&Value::Object(natives));
-    for &(name, len, f) in NATIVES {
+    for &(name, len, f) in NATIVES.iter().chain(crate::urlpattern::NATIVES) {
         let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
         vm.define_value(
             natives,
