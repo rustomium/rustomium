@@ -161,8 +161,9 @@ pub(crate) struct PendingAbs {
 }
 
 /// The static-position rectangle of an absolutely positioned child of a
-/// grid container (its top-left is the static position) and where the box
-/// aligns in it: 0 = start, 0.5 = center, 1 = end, per axis.
+/// grid or flex container (its top-left is the static position) and where
+/// the box's margin box aligns in it, per physical axis: 0 = left / top,
+/// 0.5 = center, 1 = right / bottom.
 /// <https://www.w3.org/TR/css-align-3/#align-abspos-static>
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct StaticAlign {
@@ -170,6 +171,32 @@ pub(crate) struct StaticAlign {
     pub(crate) height: f32,
     pub(crate) x: f32,
     pub(crate) y: f32,
+    /// `safe` alignment: the factor used instead of `x` / `y` when the
+    /// margin box would overflow the containing block (the `start` side;
+    /// csswg-drafts#11934).
+    pub(crate) safe_x: Option<f32>,
+    pub(crate) safe_y: Option<f32>,
+}
+
+impl StaticAlign {
+    /// Position along one axis of a margin box of size `size` aligned in a
+    /// rectangle at `start` of size `room`, in a containing block of size
+    /// `cb` (all relative to the containing block's start edge).
+    pub(crate) fn place(
+        start: f32,
+        room: f32,
+        size: f32,
+        factor: f32,
+        safe: Option<f32>,
+        cb: f32,
+    ) -> f32 {
+        let free = room - size;
+        let pos = start + free * factor;
+        match safe {
+            Some(s) if pos < 0.0 || pos + size > cb => start + free * s,
+            _ => pos,
+        }
+    }
 }
 
 pub(crate) fn offset_pending(pending: &mut [PendingAbs], dx: f32, dy: f32) {

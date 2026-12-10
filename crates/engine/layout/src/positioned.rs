@@ -209,7 +209,14 @@ pub(crate) fn layout_abspos_aligned(
     let (l, mlu, mru) = match (left, right) {
         (None, None) => match static_align {
             Some(a) => (
-                static_x + (a.width - width - bp_h - ml0 - mr0) * a.x,
+                StaticAlign::place(
+                    static_x,
+                    a.width,
+                    width + bp_h + ml0 + mr0,
+                    a.x,
+                    a.safe_x,
+                    cbw,
+                ),
                 ml0,
                 mr0,
             ),
@@ -268,7 +275,11 @@ pub(crate) fn layout_abspos_aligned(
     let static_y = static_pos.y - cb.y;
     let (t, mtu, mbu) = match (top, bottom) {
         (None, None) => match static_align {
-            Some(a) => (static_y + (a.height - border_h - mt0 - mb0) * a.y, mt0, mb0),
+            Some(a) => (
+                StaticAlign::place(static_y, a.height, border_h + mt0 + mb0, a.y, a.safe_y, cbh),
+                mt0,
+                mb0,
+            ),
             None => (static_y, mt0, mb0),
         },
         (Some(t), None) => (t, mt0, mb0),

@@ -26,9 +26,12 @@
 //! Item fragments are emitted in `order`-modified document order, which is
 //! also their painting order (§5.4). Horizontal writing modes only.
 //!
-//! Gaps: the static position of absolutely positioned children is the
-//! content-box start corner (not the "sole flex item" position of §4.1);
-//! `visibility: collapse` items are laid out normally; `last baseline`
+//! The static position of absolutely positioned children is that of the
+//! sole flex item (§4.1, <https://www.w3.org/TR/css-flexbox-1/#abspos-items>):
+//! `justify-content` and `align-self` place their margin box in the content
+//! box (`align-content` does not apply).
+//!
+//! Gaps: `visibility: collapse` items are laid out normally; `last baseline`
 //! aligns like `flex-end`.
 
 use std::sync::Arc;
@@ -554,24 +557,28 @@ pub(crate) fn layout_flex(
         frag_children.push(Fragment::Box(frag));
         child_ids.push(it.id);
     }
-    let slots = block::container_abspos_slots(ctx, id, &child_ids, &abspos);
-    for (a, slot) in abspos.into_iter().zip(slots) {
-        let fixed = ctx.tree.get(a).style.position == Position::Fixed;
-        pending.push(PendingAbs {
-            box_id: a,
-            static_pos: Point::new(content_x, content_y),
-            fixed,
-            static_align: None,
-            slot,
-            in_slot: false,
-            crossed_clip: false,
-        });
-    }
     let content_h = if row { cross_size } else { main_size };
     let content_h = match forced_height {
         Some(f) => f,
         None => content_h.max(ratio_min.unwrap_or(0.0)),
     };
+    // The static position is that of the sole flex item of a container of
+    // the used size (§4.1): the content box, aligned per `justify-content`
+    // and `align-self`.
+    let slots = block::container_abspos_slots(ctx, id, &child_ids, &abspos);
+    for (a, slot) in abspos.into_iter().zip(slots) {
+        let ast = ctx.tree.get(a).style.clone();
+        let fixed = ast.position == Position::Fixed;
+        pending.push(PendingAbs {
+            box_id: a,
+            static_pos: Point::new(content_x, content_y),
+            fixed,
+            static_align: Some(static_align(&style, &ast, axes, rtl, content_w, content_h)),
+            slot,
+            in_slot: false,
+            crossed_clip: false,
+        });
+    }
     let rect = Rect::new(
         0.0,
         0.0,
@@ -642,6 +649,77 @@ fn new_item(
         ascent: 0.0,
         laid: None,
         pos: Point::ZERO,
+    }
+}
+
+/// Where an absolutely positioned child aligns in the content box of its
+/// flex container, as if it were the sole flex item (§4.1; CSS Align 3
+/// §4.3): `justify-content` in the main axis (distributions fall back to
+/// `flex-start` / `center`), `align-self` in the cross axis (`normal`,
+/// `stretch` act as `flex-start`, baselines as `start` / `end`). The
+/// default overflow alignment is `unsafe`; `safe` falls back to `start`.
+fn static_align(
+    container: &ComputedValues,
+    child: &ComputedValues,
+    axes: Axes,
+    rtl: bool,
+    w: f32,
+    h: f32,
+) -> block::StaticAlign {
+    use AlignKeyword as K;
+    let row = axes.row;
+    let flip = |f: f32| 1.0 - f;
+    // Main axis: factors of main-start and of the writing-mode start.
+    let main_start = if axes.main_reverse { 1.0 } else { 0.0 };
+    let main_ws = if row && rtl { 1.0 } else { 0.0 };
+    let jc = container.justify_content;
+    let main = match jc.keyword {
+        K::Center | K::SpaceAround | K::SpaceEvenly => 0.5,
+        K::FlexEnd => flip(main_start),
+        K::Start | K::SelfStart => main_ws,
+        K::End | K::SelfEnd => flip(main_ws),
+        K::Left if row => 0.0,
+        K::Right if row => 1.0,
+        K::Left | K::Right => main_ws,
+        _ => main_start,
+    };
+    // Cross axis.
+    let cross_start = if axes.cross_reverse { 1.0 } else { 0.0 };
+    let cross_ws = if !row && rtl { 1.0 } else { 0.0 };
+    let align = match (container.webkit_box_align, child.align_self.keyword) {
+        (Some(legacy), _) => legacy,
+        (None, K::Auto) => container.align_items,
+        (None, _) => child.align_self,
+    };
+    // `self-start` follows the child's own writing mode.
+    let self_ws = if !row && child.direction == Direction::Rtl {
+        1.0
+    } else {
+        0.0
+    };
+    let cross = match align.keyword {
+        K::Center => 0.5,
+        K::FlexEnd => flip(cross_start),
+        K::Start | K::Baseline => cross_ws,
+        K::End | K::LastBaseline => flip(cross_ws),
+        K::SelfStart => self_ws,
+        K::SelfEnd => flip(self_ws),
+        _ => cross_start,
+    };
+    let main_safe = (jc.overflow == OverflowPosition::Safe).then_some(main_ws);
+    let cross_safe = (align.overflow == OverflowPosition::Safe).then_some(cross_ws);
+    let (x, y, safe_x, safe_y) = if row {
+        (main, cross, main_safe, cross_safe)
+    } else {
+        (cross, main, cross_safe, main_safe)
+    };
+    block::StaticAlign {
+        width: w,
+        height: h,
+        x,
+        y,
+        safe_x,
+        safe_y,
     }
 }
 

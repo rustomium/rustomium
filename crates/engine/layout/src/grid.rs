@@ -2271,6 +2271,8 @@ fn static_align(container: &ComputedValues, s: &ComputedValues, w: f32, h: f32) 
         height: h,
         x: factor(justify, true),
         y: factor(align, false),
+        safe_x: None,
+        safe_y: None,
     }
 }
 
