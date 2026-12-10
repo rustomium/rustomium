@@ -2472,7 +2472,7 @@
         let p = ruleStyles.get(this);
         if (p) return p;
         const d = G.document.createElement('div');
-        d.setAttribute('style', inner(srcText(this)));
+        fillDecls(d, blockParts(inner(srcText(this))).decls);
         const decl = d.style;
         const sync = () => {
           const body = (d.getAttribute('style') || '').trim();
@@ -2485,7 +2485,13 @@
             if (STYLE_MUTATORS.has(k)) return (...a) => { const r = v.apply(o, a); sync(); return r; };
             return v.bind(o);
           },
-          set: (o, k, v) => { const r = Reflect.set(o, k, v, o); sync(); return r; },
+          set: (o, k, v) => {
+            // (Declarations are parsed as a rule's: invalid ones go.)
+            if (k === 'cssText') fillDecls(d, blockParts(String(v)).decls);
+            else Reflect.set(o, k, v, o);
+            sync();
+            return true;
+          },
         });
         ruleStyles.set(this, p);
         return p;
@@ -2653,8 +2659,8 @@
       if (parts.some((p) => p === '' || !PAGE_SELECTOR.test(p))) return null;
       return parts.map((p) => p.replace(PAGE_PSEUDO, (m) => m.toLowerCase())).join(', ');
     };
-    // A block's contents split into declarations and at-rules (the margin
-    // rules of `@page`), comments removed from declarations.
+    // A block's contents split into declarations and nested rules (the
+    // margin rules of `@page`), comments removed from declarations.
     const blockParts = (text) => {
       const decls = [], rules = [];
       let depth = 0, start = 0, q = null;
@@ -2677,7 +2683,8 @@
         if (c === '}') {
           depth--;
           const part = text.slice(start, i + 1).replace(/^(\s|\/\*[^]*?\*\/)*/, '');
-          if (depth <= 0 && part[0] === '@') {
+          // (A nested rule: an at-rule or a qualified rule with a block.)
+          if (depth <= 0 && (part[0] === '@' || !/^--/.test(part))) {
             rules.push(part.trim());
             start = i + 1;
             depth = 0;
@@ -2720,6 +2727,22 @@
       return [size, size !== null && orient === 'portrait' ? null : orient].filter((x) => x !== null).join(' ');
     };
     const IMPORTANT = /!\s*important\s*$/i;
+    // Fills the inline block of `d` from declaration texts as a rule's
+    // block is parsed: invalid declarations (an unknown property, a value
+    // the property does not take) are dropped, as setProperty() does.
+    const fillDecls = (d, list) => {
+      d.setAttribute('style', '');
+      const s = d.style;
+      for (const t of list) {
+        const c = t.indexOf(':');
+        if (c <= 0) continue;
+        let v = t.slice(c + 1);
+        const important = IMPORTANT.test(v);
+        if (important) v = v.replace(IMPORTANT, '');
+        v = v.trim();
+        if (v !== '') s.setProperty(t.slice(0, c).trim(), v, important ? 'important' : '');
+      }
+    };
     // A live declaration block for a page-context rule (`@page` and its
     // margin rules): properties through an element's declarations,
     // `@page`'s descriptors kept here; `write` gets its new text.
@@ -2749,7 +2772,7 @@
             plain.push(t);
           }
         }
-        d.setAttribute('style', plain.join('; '));
+        fillDecls(d, plain);
       };
       load(decls);
       const text = () => {

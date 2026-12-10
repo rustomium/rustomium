@@ -213,6 +213,21 @@ fn cssom_element_sheets() {
 }
 
 #[test]
+fn cssom_rule_style_drops_invalid_declarations() {
+    let out = run(&format!(
+        "{LOG}
+        const st = document.getElementById('st');
+        st.textContent = 'p {{ block-size: 1; page-orientation: upright; color: red; & .x {{ color: blue }} margin-top: 2px }}';
+        const r = st.sheet.cssRules[0];
+        log(r.style.cssText, r.style.length);
+        r.style = 'inline-size: 1; width: 3px';
+        log(r.style.cssText);
+        "
+    ));
+    assert_eq!(out, ["color: red; margin-top: 2px; 2", "width: 3px;"]);
+}
+
+#[test]
 fn cssom_page_rules() {
     let out = run(&format!(
         "{LOG}
