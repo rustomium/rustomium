@@ -193,6 +193,23 @@ fn blend_groups() {
     dl.pop();
     dl.pop();
     assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(255, 255, 0));
+    // So does a normal blend group, also when the blend is in a list it
+    // embeds (an embedded list draws in the group around it).
+    let mut inner = DisplayList::new();
+    inner.push_blend(BlendMode::Difference);
+    inner.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::rgb(255, 255, 0));
+    inner.pop();
+    let inner = std::sync::Arc::new(inner);
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+    dl.push_list(inner.clone());
+    assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(0, 0, 255));
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+    dl.push_blend(BlendMode::Normal);
+    dl.push_list(inner);
+    dl.pop();
+    assert_px(&render(&dl, 10, 10), 5, 5, Color::rgb(255, 255, 0));
 }
 
 #[test]
