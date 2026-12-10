@@ -27,8 +27,28 @@ libraries have their own changelogs and versions.
   style sheets report their real type, and grouping rules have
   `insertRule()`/`deleteRule()`. `::-webkit-` pseudo-elements no longer
   invalidate a selector list, as in Chrome.
+- **Relative colours and `color-mix()`:** `rgb(from …)`, `hsl()`, `hwb()`,
+  `lab()`, `lch()`, `oklab()`, `oklch()` and `color()` accept an origin
+  colour with channel keywords and `calc()` (`oklch(from var(--brand) l c h
+  / 50%)`), `alpha(from …)` is supported, and `color-mix()` follows the
+  current grammar: the colour space is optional (Oklab), more than two
+  colours can be mixed, and `none` channels carry over. Design-system
+  palettes built this way used to drop the whole declaration.
+  `getComputedStyle()` keeps the colour space of `color()`, `lab()` and
+  similar values instead of turning them into `rgb()`.
 
 ### Fixed
+
+- Absolutely positioned children of flex and grid containers without
+  explicit insets are placed where the container's alignment puts them
+  (`justify-content`, `align-items`, `align-self`, reversed directions)
+  instead of in the top-left corner, so badges, overlays and icons inside
+  centred flex rows stay centred. `justify-self` and `align-self` apply to
+  absolutely positioned boxes, a grid item's area is the containing block
+  of positioned elements placed with `grid-area`, and the static position
+  in a right-to-left parent starts at the right edge.
+- Numbers assigned to numeric style properties from scripts
+  (`el.style.gridColumn = 2`) are no longer ignored.
 
 - `getComputedStyle()` returns the used values of `top`, `right`, `bottom`
   and `left` for positioned elements, in pixels, as browsers do: percentages
