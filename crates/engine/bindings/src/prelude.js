@@ -2012,6 +2012,172 @@
 
   // Web Storage, IndexedDB and the Cache API: storage.js.
 
+  // ------------------------------------------------------------ view transitions
+
+  // document.startViewTransition() (CSS View Transitions 1 and 2), without
+  // capture or animation: the update callback runs as the standard
+  // schedules it, and since no old or new state is captured, a transition
+  // that is not skipped earlier is skipped when it would be activated
+  // (`ready` rejects with an InvalidStateError, marked as handled;
+  // `finished` follows `updateCallbackDone`).
+  class ViewTransitionTypeSet {
+    constructor(token, values) {
+      if (token !== TOKEN) illegal();
+      hidden.set(this, new Set(values));
+    }
+    get size() { return hidden.get(this).size; }
+    add(v) { hidden.get(this).add(`${v}`); return this; }
+    delete(v) { return hidden.get(this).delete(`${v}`); }
+    has(v) { return hidden.get(this).has(`${v}`); }
+    clear() { hidden.get(this).clear(); }
+    forEach(cb, thisArg) { for (const v of hidden.get(this)) cb.call(thisArg, v, v, this); }
+    entries() { return hidden.get(this).entries(); }
+    keys() { return hidden.get(this).values(); }
+    values() { return hidden.get(this).values(); }
+  }
+  Object.defineProperty(ViewTransitionTypeSet.prototype, Symbol.iterator, {
+    value: ViewTransitionTypeSet.prototype.values, writable: true, configurable: true,
+  });
+  Object.defineProperty(ViewTransitionTypeSet.prototype, Symbol.toStringTag, { value: 'ViewTransitionTypeSet', configurable: true });
+  const activeTransitions = new WeakMap();
+  const updateQueues = new WeakMap();
+  const vtSetTimeout = G.setTimeout, vtClearTimeout = G.clearTimeout;
+  const settle = () => {
+    let resolve, reject;
+    const promise = new Promise((a, b) => { resolve = a; reject = b; });
+    return { promise, resolve, reject };
+  };
+  class ViewTransition {
+    constructor(token, doc, update, types) {
+      if (token !== TOKEN) illegal();
+      const st = {
+        doc, update, phase: 'pending-capture',
+        types: new ViewTransitionTypeSet(TOKEN, types),
+        done: settle(), ready: settle(), finished: settle(),
+      };
+      hidden.set(this, st);
+    }
+    get updateCallbackDone() { return hidden.get(this).done.promise; }
+    get ready() { return hidden.get(this).ready.promise; }
+    get finished() { return hidden.get(this).finished.promise; }
+    get types() { return hidden.get(this).types; }
+    get transitionRoot() { return hidden.get(this).doc.documentElement; }
+    skipTransition() {
+      const st = hidden.get(this);
+      if (st.phase !== 'done') skipTransition(this, domError('Transition was skipped', 'AbortError'));
+    }
+  }
+  Object.defineProperty(ViewTransition.prototype, Symbol.toStringTag, { value: 'ViewTransition', configurable: true });
+  const phaseBefore = (phase, other) => {
+    const order = ['pending-capture', 'update-callback-called', 'animating', 'done'];
+    return order.indexOf(phase) < order.indexOf(other);
+  };
+  function scheduleUpdate(t) {
+    const st = hidden.get(t);
+    let q = updateQueues.get(st.doc);
+    if (!q) updateQueues.set(st.doc, (q = []));
+    q.push(t);
+    N.queueTask(() => {
+      const list = updateQueues.get(st.doc) || [];
+      updateQueues.set(st.doc, []);
+      for (const x of list) callUpdate(x);
+    });
+  }
+  function callUpdate(t) {
+    const st = hidden.get(t);
+    if (st.phase !== 'done') st.phase = 'update-callback-called';
+    let p;
+    if (st.update === null) p = Promise.resolve();
+    else {
+      try {
+        p = Promise.resolve(st.update.call(undefined));
+      } catch (e) {
+        p = Promise.reject(e);
+      }
+    }
+    // The implementation-defined update callback timeout (as in Chrome).
+    const timer = vtSetTimeout(() => {
+      if (st.phase === 'update-callback-called') skipTransition(t, domError('Transition update callback timed out', 'TimeoutError'));
+    }, 4000);
+    p.then(() => {
+      vtClearTimeout(timer);
+      st.done.resolve();
+      activate(t);
+    }, (reason) => {
+      vtClearTimeout(timer);
+      st.done.reject(reason);
+      if (st.phase === 'done') return;
+      skipTransition(t, reason);
+    });
+  }
+  // Activation would capture the new state and start the animations; there
+  // is nothing captured, so the transition is skipped.
+  function activate(t) {
+    const st = hidden.get(t);
+    if (st.phase === 'done') return;
+    st.ready.promise.catch(() => {});
+    skipTransition(t, domError('View transitions are not rendered', 'InvalidStateError'));
+  }
+  function skipTransition(t, reason) {
+    const st = hidden.get(t);
+    if (phaseBefore(st.phase, 'update-callback-called')) scheduleUpdate(t);
+    if (activeTransitions.get(st.doc) === t) activeTransitions.delete(st.doc);
+    st.phase = 'done';
+    st.ready.reject(reason);
+    st.finished.resolve(st.done.promise.then(() => undefined));
+  }
+  function startViewTransition(options = undefined) {
+    const doc = this;
+    let update = null;
+    let types = [];
+    if (typeof options === 'function') update = options;
+    else if (options !== undefined && options !== null) {
+      if (typeof options !== 'object') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The provided value is not of type 'StartViewTransitionOptions'.");
+      const u = options.update;
+      if (u !== undefined && u !== null) {
+        if (typeof u !== 'function') throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The 'update' member is not a function.");
+        update = u;
+      }
+      if (options.types !== undefined && options.types !== null) types = Array.from(options.types, (v) => `${v}`);
+      const roots = options.shadowRoots;
+      if (roots !== undefined) {
+        const bad = () => new TypeError("Failed to execute 'startViewTransition' on 'Document': The 'shadowRoots' member is not a sequence of ShadowRoot.");
+        if (roots === null || typeof roots !== 'object' || typeof roots[Symbol.iterator] !== 'function') throw bad();
+        for (const r of roots) if (!(G.ShadowRoot && r instanceof G.ShadowRoot)) throw bad();
+      }
+    }
+    const t = new ViewTransition(TOKEN, doc, update, types);
+    const st = hidden.get(t);
+    if (!doc.defaultView) {
+      // Not fully active: skipped (the callback still runs).
+      skipTransition(t, domError('The document is not fully active', 'InvalidStateError'));
+      return t;
+    }
+    if (doc.visibilityState === 'hidden') {
+      st.ready.promise.catch(() => {});
+      skipTransition(t, domError('The document is hidden', 'InvalidStateError'));
+      return t;
+    }
+    const active = activeTransitions.get(doc);
+    if (active) skipTransition(active, domError('Skipped by a new transition', 'AbortError'));
+    activeTransitions.set(doc, t);
+    // The old state would be captured at the next rendering opportunity,
+    // then the update callback is scheduled.
+    N.queueTask(() => {
+      if (st.phase === 'done') return;
+      scheduleUpdate(t);
+    });
+    return t;
+  }
+  if (G.Document) {
+    method(Document.prototype, 'startViewTransition', startViewTransition);
+    getter(Document.prototype, 'activeViewTransition', function () {
+      return activeTransitions.get(this) || null;
+    });
+  }
+  global('ViewTransition', ViewTransition);
+  global('ViewTransitionTypeSet', ViewTransitionTypeSet);
+
   // ------------------------------------------------------------ small APIs
 
   let idleId = 0;
