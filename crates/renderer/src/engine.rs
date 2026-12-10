@@ -3284,14 +3284,16 @@ fn resolved_insets(
         Position::Static => None,
         Position::Relative => {
             let cb = containing_block()?;
-            let pair = |start: Option<LengthPercentage>, end: Option<LengthPercentage>, basis| {
-                match (start.map(|l| l.resolve(basis)), end.map(|l| l.resolve(basis))) {
+            let pair =
+                |start: Option<LengthPercentage>, end: Option<LengthPercentage>, basis| match (
+                    start.map(|l| l.resolve(basis)),
+                    end.map(|l| l.resolve(basis)),
+                ) {
                     (None, None) => (0.0, 0.0),
                     (Some(s), None) => (s, -s),
                     (None, Some(e)) => (-e, e),
                     (Some(s), Some(e)) => (s, e),
-                }
-            };
+                };
             let (t, b) = pair(top, bottom, cb.height);
             let (l, r) = pair(left, right, cb.width);
             Some([Some(t), Some(r), Some(b), Some(l)])
@@ -3358,6 +3360,59 @@ fn resolved_insets(
     }
 }
 
+/// The scrolling properties (`scroll-snap-*`, `scroll-padding*`,
+/// `scroll-margin*`, `scroll-behavior`), logical ones by `direction`.
+fn serialize_scroll(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
+    use rustomium_style::scroll_snap::{ScrollBehavior, box_text};
+    let s = &cv.scroll;
+    p("scroll-snap-type", s.snap_type.to_css());
+    p("scroll-snap-align", s.snap_align.to_css());
+    p(
+        "scroll-snap-stop",
+        (if s.snap_stop_always {
+            "always"
+        } else {
+            "normal"
+        })
+        .into(),
+    );
+    p(
+        "scroll-behavior",
+        match s.behavior {
+            ScrollBehavior::Auto => "auto".into(),
+            ScrollBehavior::Smooth => "smooth".into(),
+        },
+    );
+    let rtl = cv.direction == rustomium_style::computed::Direction::Rtl;
+    let pad = [
+        s.padding.top,
+        s.padding.right,
+        s.padding.bottom,
+        s.padding.left,
+    ]
+    .map(length_percentage_auto);
+    let mar = [s.margin.top, s.margin.right, s.margin.bottom, s.margin.left].map(px);
+    for (name, v) in [("scroll-padding", &pad), ("scroll-margin", &mar)] {
+        for (i, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+            p(&format!("{name}-{side}"), v[i].clone());
+        }
+        let (start, end) = if rtl { (1, 3) } else { (3, 1) };
+        p(&format!("{name}-block-start"), v[0].clone());
+        p(&format!("{name}-block-end"), v[2].clone());
+        p(&format!("{name}-inline-start"), v[start].clone());
+        p(&format!("{name}-inline-end"), v[end].clone());
+        p(name, box_text(v));
+        p(
+            &format!("{name}-block"),
+            box_text(&[v[0].clone(), v[2].clone()]),
+        );
+        p(
+            &format!("{name}-inline"),
+            box_text(&[v[start].clone(), v[end].clone()]),
+        );
+    }
+}
+
 fn serialize_computed(
     cv: &ComputedValues,
     used: Option<(f32, f32)>,
@@ -3383,6 +3438,9 @@ fn serialize_computed(
             format!("{} {}", keyword(&ox), keyword(&oy))
         },
     );
+    p("overscroll-behavior-inline", keyword(&ox));
+    p("overscroll-behavior-block", keyword(&oy));
+    serialize_scroll(cv, &mut p);
     p(
         "overflow",
         if cv.overflow_x == cv.overflow_y {
@@ -3397,7 +3455,10 @@ fn serialize_computed(
         .into_iter()
         .zip([i.top, i.right, i.bottom, i.left].into_iter().zip(resolved))
     {
-        p(name, used.map_or_else(|| length_percentage_auto(computed), px));
+        p(
+            name,
+            used.map_or_else(|| length_percentage_auto(computed), px),
+        );
     }
     p(
         "z-index",

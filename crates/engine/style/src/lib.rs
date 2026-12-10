@@ -39,6 +39,7 @@ pub mod outline;
 pub mod properties;
 pub mod registry;
 mod rule_map;
+pub mod scroll_snap;
 pub mod selectors;
 pub mod shape;
 mod sheet_diff;

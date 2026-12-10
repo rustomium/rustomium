@@ -268,7 +268,7 @@ fn for_each_declaration<'a>(
 /// Words of a set of longhands.
 const LONGHAND_WORDS: usize = LonghandId::COUNT.div_ceil(64);
 /// No slot (see [`compute_with`]'s index).
-const NO_SLOT: u8 = u8::MAX;
+const NO_SLOT: u16 = u16::MAX;
 const _: () = assert!(LonghandId::COUNT < NO_SLOT as usize);
 
 /// Buffers [`compute_with`] reuses from one call to the next (a resolver
@@ -395,7 +395,7 @@ pub(crate) fn compute_with(
                     let i = phys as usize;
                     match index[i] {
                         NO_SLOT => {
-                            index[i] = slots.len() as u8;
+                            index[i] = slots.len() as u16;
                             filled[i / 64] |= 1u64 << (i % 64);
                             slots.push((phys, sweep_one(*id, v, key, b.block)));
                         }
@@ -469,7 +469,7 @@ pub(crate) fn compute_with(
                 let i = phys as usize;
                 match index[i] {
                     NO_SLOT => {
-                        index[i] = slots.len() as u8;
+                        index[i] = slots.len() as u16;
                         filled[i / 64] |= 1u64 << (i % 64);
                         slots.push((phys, sweep_one(*id, v, key, block)));
                     }
@@ -522,7 +522,7 @@ pub(crate) fn compute_with(
             let slot = slots[index[i] as usize].1;
             match resolve_slot(slot, &custom, memo.as_deref_mut()) {
                 Some(r) => {
-                    index[i] = resolved.len() as u8;
+                    index[i] = resolved.len() as u16;
                     resolved.push((id, r));
                 }
                 None => index[i] = NO_SLOT,
@@ -619,7 +619,7 @@ pub(crate) fn compute_with(
 /// `unset` (see [`compute_with`]).
 fn break_unit_cycles(
     slots: &[(LonghandId, Slot<'_>)],
-    index: &[u8; LonghandId::COUNT],
+    index: &[u16; LonghandId::COUNT],
     custom: &mut Arc<CustomProperties>,
     custom_slots: &FxHashMap<&str, CustomSlot<'_>>,
     inputs: &ComputeInputs<'_>,
@@ -1949,6 +1949,7 @@ impl Computer<'_, '_> {
             (_, V::Transform(t)) => crate::transform::apply(id, t, &ctx, cv),
             (_, V::Animation(a)) => crate::animation::apply(id, a, cv),
             (_, V::Outline(o)) => crate::outline::apply(id, o, &ctx, self.scheme, cv),
+            (_, V::Scroll(s)) => crate::scroll_snap::apply(id, s, &ctx, cv),
             (_, V::Container(c)) => crate::container::apply(c, cv),
             (_, V::Svg(v)) => crate::svg::apply(id, v, &ctx, self.scheme, cv),
             _ => {}
@@ -2120,6 +2121,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
                 || crate::transform::copy_field(id, src, dst)
                 || crate::animation::copy_field(id, src, dst)
                 || crate::outline::copy_field(id, src, dst)
+                || crate::scroll_snap::copy_field(id, src, dst)
                 || crate::truncation::copy_field(id, src, dst)
                 || crate::container::copy_field(id, src, dst)
                 || crate::svg::copy_field(id, src, dst);

@@ -251,8 +251,32 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
         // the text is kept as written, as serializing can lose precision
         // (the origin of a relative colour).
         let value = rustomium_style::color::specified_color_value(name, &d.value)
+            .or_else(|| rustomium_style::scroll_snap::specified_value(name, &d.value))
             .unwrap_or_else(|| d.value.clone());
         return Some((value, d.important));
+    }
+    // Sides of `scroll-padding` / `scroll-margin` (and their logical
+    // pairs), canonical.
+    for prefix in ["scroll-padding", "scroll-margin"] {
+        let Some(side) = name.strip_prefix(prefix).and_then(|s| s.strip_prefix('-')) else {
+            continue;
+        };
+        let (sh, i) = match side {
+            "top" => (prefix.to_owned(), 0),
+            "right" => (prefix.to_owned(), 1),
+            "bottom" => (prefix.to_owned(), 2),
+            "left" => (prefix.to_owned(), 3),
+            "block-start" => (format!("{prefix}-block"), 0),
+            "block-end" => (format!("{prefix}-block"), 1),
+            "inline-start" => (format!("{prefix}-inline"), 0),
+            "inline-end" => (format!("{prefix}-inline"), 1),
+            _ => continue,
+        };
+        if let Some(d) = decls.iter().find(|d| d.name == sh) {
+            let v = rustomium_style::scroll_snap::specified_side(&sh, &d.value, i)
+                .unwrap_or_else(|| box_side(&d.value, i));
+            return Some((v, d.important));
+        }
     }
     for (sh, longhands) in SHORTHANDS {
         if let Some(i) = longhands.iter().position(|l| *l == name)
@@ -262,6 +286,43 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
         }
     }
     None
+}
+
+/// Removing longhand `name` that a box shorthand declaration (`margin`,
+/// `scroll-padding`, …) sets: the shorthand's declaration becomes the
+/// declarations of its other longhands, in its place.
+fn split_shorthand(decls: &mut Vec<Decl>, name: &str) -> bool {
+    use rustomium_style::properties::{LonghandId, ShorthandId};
+    let Some(at) = decls.iter().position(|d| {
+        ShorthandId::from_name(&d.name)
+            .is_some_and(|s| s.longhands().iter().any(|l| l.name() == name))
+    }) else {
+        return false;
+    };
+    let d = decls[at].clone();
+    let Some(sh) = ShorthandId::from_name(&d.name) else {
+        return false;
+    };
+    let longhands: Vec<LonghandId> = sh.longhands();
+    let one = std::slice::from_ref(&d);
+    let Some(rest) = longhands
+        .iter()
+        .map(|l| get(one, l.name()).map(|(v, _)| (l.name(), v)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let rest: Vec<Decl> = rest
+        .into_iter()
+        .filter(|(n, _)| *n != name)
+        .map(|(n, v)| {
+            let mut x = Decl::new(n.to_owned(), v.clone(), d.important);
+            x.parsed = rustomium_style::stylesheet::parse_inline_declaration(n, &v, d.important);
+            x
+        })
+        .collect();
+    decls.splice(at..=at, rest);
+    true
 }
 
 fn element_arg(vm: &Vm, c: &CallCtx<'_>) -> Option<NodeId> {
@@ -363,14 +424,17 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let l = &mut style.decls;
     let i = l.iter().position(|d| d.name == name);
     let before = l.len();
+    let mut split = false;
     if value.is_empty() {
         if let Some(i) = i {
             l.remove(i);
+        } else if split_shorthand(l, &name) {
+            split = true;
         }
         if let Some((_, longhands)) = SHORTHANDS.iter().find(|(s, _)| *s == name) {
             l.retain(|d| !longhands.contains(&d.name.as_str()));
         }
-        if l.len() == before {
+        if l.len() == before && !split {
             with_dom_mut(vm, |dom| style.store(dom, el));
             return Ok(Value::Undefined);
         }

@@ -1218,6 +1218,99 @@ fn overscroll_behavior() {
 }
 
 #[test]
+fn overscroll_behavior_logical() {
+    use crate::computed::OverscrollBehavior as O;
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ overscroll-behavior-inline: none; overscroll-behavior-block: contain }}</style><div id=x></div>"
+        ),
+        "x",
+    );
+    assert_eq!(s.overscroll_behavior, (O::None, O::Contain));
+}
+
+#[test]
+fn scroll_snap_properties() {
+    use crate::computed::{LengthPercentage, LengthPercentageAuto as LPA};
+    use crate::scroll_snap::{ScrollBehavior, SnapAlign, SnapAxis};
+    let html = format!(
+        "{STD}<style>#x {{ scroll-snap-type: both mandatory; scroll-padding: 10px 5% auto; \
+         scroll-margin: 1px 2px; scroll-margin-inline-start: 7px; scroll-behavior: smooth }} \
+         #y {{ scroll-snap-align: start end; scroll-snap-stop: always; direction: rtl; \
+         scroll-padding-inline: 3px 4px; scroll-padding-block-end: calc(10px - 20px) }}</style>\
+         <div id=x><p id=y></p></div>"
+    );
+    let x = style_of(&html, "x");
+    let s = &x.scroll;
+    assert_eq!(s.snap_type.axis, Some(SnapAxis::Both));
+    assert!(s.snap_type.mandatory);
+    assert_eq!(s.snap_type.axes(), (true, true));
+    assert_eq!(
+        s.padding.top,
+        LPA::LengthPercentage(LengthPercentage::px(10.0))
+    );
+    assert_eq!(
+        s.padding.right,
+        LPA::LengthPercentage(LengthPercentage::percent(5.0))
+    );
+    assert_eq!(s.padding.bottom, LPA::Auto);
+    assert_eq!(s.padding_px(200.0, 100.0), [10.0, 10.0, 0.0, 10.0]);
+    assert_eq!(
+        (s.margin.top, s.margin.right, s.margin.left),
+        (1.0, 2.0, 7.0)
+    );
+    assert_eq!(s.behavior, ScrollBehavior::Smooth);
+    let y = style_of(&html, "y");
+    let s = &y.scroll;
+    // Not inherited.
+    assert_eq!(s.snap_type.axis, None);
+    assert_eq!(s.snap_align.block, SnapAlign::Start);
+    assert_eq!(s.snap_align.inline, SnapAlign::End);
+    assert!(s.snap_stop_always);
+    // Logical sides follow `direction`; negative `calc()` clamps.
+    assert_eq!(
+        s.padding.right,
+        LPA::LengthPercentage(LengthPercentage::px(3.0))
+    );
+    assert_eq!(
+        s.padding.left,
+        LPA::LengthPercentage(LengthPercentage::px(4.0))
+    );
+    assert_eq!(
+        s.padding.bottom,
+        LPA::LengthPercentage(LengthPercentage::ZERO)
+    );
+    // Elements setting none of them share the initial values.
+    let html = format!("{STD}<div id=a></div><div id=b></div>");
+    assert!(std::sync::Arc::ptr_eq(
+        &style_of(&html, "a").scroll,
+        &style_of(&html, "b").scroll
+    ));
+}
+
+#[test]
+fn scroll_snap_specified_values() {
+    use crate::scroll_snap::specified_value as v;
+    assert_eq!(v("scroll-snap-type", "X proximity").as_deref(), Some("x"));
+    assert_eq!(
+        v("scroll-snap-align", "start start").as_deref(),
+        Some("start")
+    );
+    assert_eq!(v("scroll-padding", "0 0 0 0").as_deref(), Some("0px"));
+    assert_eq!(
+        v("scroll-padding", "1px 2px 1px").as_deref(),
+        Some("1px 2px")
+    );
+    assert_eq!(v("scroll-margin-inline", "3px 3px").as_deref(), Some("3px"));
+    assert_eq!(v("scroll-padding-top", "-1px"), None);
+    assert_eq!(v("color", "red"), None);
+    assert_eq!(
+        crate::scroll_snap::specified_side("scroll-margin", "1px 0", 3).as_deref(),
+        Some("0px")
+    );
+}
+
+#[test]
 fn scrollbar_width_and_color() {
     use crate::computed::Rgba;
     use crate::ui::ScrollbarWidth as W;

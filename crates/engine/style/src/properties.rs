@@ -67,6 +67,28 @@ longhands! {
     OverflowY = "overflow-y", inherited: false;
     OverscrollBehaviorX = "overscroll-behavior-x", inherited: false;
     OverscrollBehaviorY = "overscroll-behavior-y", inherited: false;
+    OverscrollBehaviorInline = "overscroll-behavior-inline", inherited: false;
+    OverscrollBehaviorBlock = "overscroll-behavior-block", inherited: false;
+    ScrollBehavior = "scroll-behavior", inherited: false;
+    ScrollSnapType = "scroll-snap-type", inherited: false;
+    ScrollSnapAlign = "scroll-snap-align", inherited: false;
+    ScrollSnapStop = "scroll-snap-stop", inherited: false;
+    ScrollPaddingTop = "scroll-padding-top", inherited: false;
+    ScrollPaddingRight = "scroll-padding-right", inherited: false;
+    ScrollPaddingBottom = "scroll-padding-bottom", inherited: false;
+    ScrollPaddingLeft = "scroll-padding-left", inherited: false;
+    ScrollPaddingBlockStart = "scroll-padding-block-start", inherited: false;
+    ScrollPaddingBlockEnd = "scroll-padding-block-end", inherited: false;
+    ScrollPaddingInlineStart = "scroll-padding-inline-start", inherited: false;
+    ScrollPaddingInlineEnd = "scroll-padding-inline-end", inherited: false;
+    ScrollMarginTop = "scroll-margin-top", inherited: false;
+    ScrollMarginRight = "scroll-margin-right", inherited: false;
+    ScrollMarginBottom = "scroll-margin-bottom", inherited: false;
+    ScrollMarginLeft = "scroll-margin-left", inherited: false;
+    ScrollMarginBlockStart = "scroll-margin-block-start", inherited: false;
+    ScrollMarginBlockEnd = "scroll-margin-block-end", inherited: false;
+    ScrollMarginInlineStart = "scroll-margin-inline-start", inherited: false;
+    ScrollMarginInlineEnd = "scroll-margin-inline-end", inherited: false;
     Top = "top", inherited: false;
     Right = "right", inherited: false;
     Bottom = "bottom", inherited: false;
@@ -326,6 +348,18 @@ const BORDER_STYLE: Four = [
     L::BorderBottomStyle,
     L::BorderLeftStyle,
 ];
+const SCROLL_PADDING: Four = [
+    L::ScrollPaddingTop,
+    L::ScrollPaddingRight,
+    L::ScrollPaddingBottom,
+    L::ScrollPaddingLeft,
+];
+const SCROLL_MARGIN: Four = [
+    L::ScrollMarginTop,
+    L::ScrollMarginRight,
+    L::ScrollMarginBottom,
+    L::ScrollMarginLeft,
+];
 const BORDER_COLOR: Four = [
     L::BorderTopColor,
     L::BorderRightColor,
@@ -384,6 +418,16 @@ impl LonghandId {
             L::BorderBlockEndColor => side(BORDER_COLOR, 1),
             L::BorderInlineStartColor => side(BORDER_COLOR, 2),
             L::BorderInlineEndColor => side(BORDER_COLOR, 3),
+            L::ScrollPaddingBlockStart => side(SCROLL_PADDING, 0),
+            L::ScrollPaddingBlockEnd => side(SCROLL_PADDING, 1),
+            L::ScrollPaddingInlineStart => side(SCROLL_PADDING, 2),
+            L::ScrollPaddingInlineEnd => side(SCROLL_PADDING, 3),
+            L::ScrollMarginBlockStart => side(SCROLL_MARGIN, 0),
+            L::ScrollMarginBlockEnd => side(SCROLL_MARGIN, 1),
+            L::ScrollMarginInlineStart => side(SCROLL_MARGIN, 2),
+            L::ScrollMarginInlineEnd => side(SCROLL_MARGIN, 3),
+            L::OverscrollBehaviorInline => L::OverscrollBehaviorX,
+            L::OverscrollBehaviorBlock => L::OverscrollBehaviorY,
             L::InlineSize => L::Width,
             L::BlockSize => L::Height,
             L::MinInlineSize => L::MinWidth,
@@ -653,6 +697,9 @@ pub enum SpecifiedValue {
     Outline(Box<crate::outline::OutlineValue>),
     /// `container-type` / `container-name` (see [`crate::container`]).
     Container(Box<crate::container::ContainerValue>),
+    /// Scroll snapping, `scroll-padding`, `scroll-margin`, `scroll-behavior`
+    /// (see [`crate::scroll_snap`]).
+    Scroll(Box<crate::scroll_snap::ScrollValue>),
 }
 
 /// Specified `flex-basis`.
@@ -1051,6 +1098,12 @@ shorthands! {
     ListStyle = "list-style";
     Overflow = "overflow";
     OverscrollBehavior = "overscroll-behavior";
+    ScrollPadding = "scroll-padding";
+    ScrollPaddingBlock = "scroll-padding-block";
+    ScrollPaddingInline = "scroll-padding-inline";
+    ScrollMargin = "scroll-margin";
+    ScrollMarginBlock = "scroll-margin-block";
+    ScrollMarginInline = "scroll-margin-inline";
     TextWrap = "text-wrap";
     Flex = "flex";
     FlexFlow = "flex-flow";
@@ -1165,6 +1218,12 @@ impl ShorthandId {
             S::ListStyle => vec![L::ListStyleType, L::ListStylePosition, L::ListStyleImage],
             S::Overflow => vec![L::OverflowX, L::OverflowY],
             S::OverscrollBehavior => vec![L::OverscrollBehaviorX, L::OverscrollBehaviorY],
+            S::ScrollPadding => SCROLL_PADDING.to_vec(),
+            S::ScrollMargin => SCROLL_MARGIN.to_vec(),
+            S::ScrollPaddingBlock => vec![L::ScrollPaddingBlockStart, L::ScrollPaddingBlockEnd],
+            S::ScrollPaddingInline => vec![L::ScrollPaddingInlineStart, L::ScrollPaddingInlineEnd],
+            S::ScrollMarginBlock => vec![L::ScrollMarginBlockStart, L::ScrollMarginBlockEnd],
+            S::ScrollMarginInline => vec![L::ScrollMarginInlineStart, L::ScrollMarginInlineEnd],
             S::TextWrap => vec![L::TextWrapMode],
             S::Flex => vec![L::FlexGrow, L::FlexShrink, L::FlexBasis],
             S::FlexFlow => vec![L::FlexDirection, L::FlexWrap],
@@ -1394,6 +1453,10 @@ pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<
     }
     if crate::truncation::is_truncation_longhand(id) {
         return crate::truncation::parse_longhand(id, value).map(SpecifiedValue::Ui);
+    }
+    if crate::scroll_snap::is_scroll_longhand(id) {
+        return crate::scroll_snap::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Scroll(Box::new(v)));
     }
     if crate::outline::is_outline_longhand(id) {
         return crate::outline::parse_longhand(id, value)
@@ -2080,9 +2143,10 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             ],
         )?),
         L::OverflowX | L::OverflowY => V::Overflow(parse_overflow(input)?),
-        L::OverscrollBehaviorX | L::OverscrollBehaviorY => {
-            V::Overscroll(parse_overscroll_behavior(input)?)
-        }
+        L::OverscrollBehaviorX
+        | L::OverscrollBehaviorY
+        | L::OverscrollBehaviorInline
+        | L::OverscrollBehaviorBlock => V::Overscroll(parse_overscroll_behavior(input)?),
         L::Top
         | L::Right
         | L::Bottom
@@ -2452,6 +2516,30 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             let v = crate::animation::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
             V::Animation(Box::new(v))
+        }
+        L::ScrollBehavior
+        | L::ScrollSnapType
+        | L::ScrollSnapAlign
+        | L::ScrollSnapStop
+        | L::ScrollPaddingTop
+        | L::ScrollPaddingRight
+        | L::ScrollPaddingBottom
+        | L::ScrollPaddingLeft
+        | L::ScrollPaddingBlockStart
+        | L::ScrollPaddingBlockEnd
+        | L::ScrollPaddingInlineStart
+        | L::ScrollPaddingInlineEnd
+        | L::ScrollMarginTop
+        | L::ScrollMarginRight
+        | L::ScrollMarginBottom
+        | L::ScrollMarginLeft
+        | L::ScrollMarginBlockStart
+        | L::ScrollMarginBlockEnd
+        | L::ScrollMarginInlineStart
+        | L::ScrollMarginInlineEnd => {
+            let v = crate::scroll_snap::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Scroll(Box::new(v))
         }
         L::OutlineStyle | L::OutlineWidth | L::OutlineColor | L::OutlineOffset => {
             let v = crate::outline::parse_longhand(id, input.rest())?;
@@ -3279,6 +3367,14 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         S::Animation => return crate::animation::parse_animation_shorthand(value),
         S::Transition => return crate::animation::parse_transition_shorthand(value),
         S::Outline => return crate::outline::parse_shorthand(value),
+        S::ScrollPadding
+        | S::ScrollMargin
+        | S::ScrollPaddingBlock
+        | S::ScrollPaddingInline
+        | S::ScrollMarginBlock
+        | S::ScrollMarginInline => {
+            return crate::scroll_snap::parse_shorthand(&id.longhands(), value);
+        }
         S::Container => return crate::container::parse_shorthand(value),
         S::LineClamp => return crate::truncation::parse_line_clamp(value),
         S::WebkitLineClamp => return crate::truncation::parse_webkit_line_clamp(value),
