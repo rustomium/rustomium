@@ -54984,14 +54984,6 @@ css/css-page/parsing/page-computed.html#Property page value 'auto'
 css/css-page/parsing/page-computed.html#Property page value 'blablabla'
 css/css-page/parsing/page-computed.html#Property page value 'table'
 css/css-page/parsing/page-orientation-computed.tentative.html#page-orientation is not a property (only a descriptor)
-css/css-page/parsing/page-rules-001.html#@page , { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page ,a { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page a { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page a, { } should be an invalid rule
-css/css-page/parsing/page-rules-001.html#@page name1, name2 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page name1\{\}name2 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page page1 { } should be a valid rule
-css/css-page/parsing/page-rules-001.html#@page { } should be a valid rule
 css/css-page/parsing/page-valid.html#e.style['page'] = "auto" should set the property value
 css/css-page/parsing/page-valid.html#e.style['page'] = "table" should set the property value
 css/css-page/parsing/page-valid.html#e.style['page'] = "xyzabc" should set the property value
