@@ -220,3 +220,13 @@ fn monolithic_absolutely_positioned_boxes_are_not_broken() {
     assert_rect(d.rect("m"), 0.0, 0.0, 200.0, 200.0);
     assert_rect(d.rect("last"), 100.0, 0.0, 10.0, 100.0);
 }
+
+#[test]
+fn empty_floats_are_sliced() {
+    let d = run(
+        "<div id=m><div><div id=f></div></div><div id=c></div></div>",
+        "#m { columns: 3; column-gap: 0; column-fill: auto; width: 300px; height: 100px } #f { float: left; width: 15px; height: 250px } #c { clear: left; height: 1px }",
+    );
+    assert_eq!(d.rects("f").len(), 3, "{:?}", d.rects("f"));
+    assert_rect(d.rect("c"), 200.0, 50.0, 100.0, 1.0);
+}

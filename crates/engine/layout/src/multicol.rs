@@ -415,6 +415,10 @@ impl Breaks {
     }
 }
 
+fn is_float(f: &Fragment) -> bool {
+    matches!(f, Fragment::Box(b) if b.is_float)
+}
+
 /// Whether in-flow box fragment `b` may be broken across columns.
 fn breakable(b: &BoxFragment) -> bool {
     !b.is_float && !b.is_abspos && breakable_box(b)
@@ -498,14 +502,32 @@ fn collect(
         .count();
     let mut line_index = 0usize;
     let mut first = true;
+    // The top of the first float since the previous piece (a break before
+    // the next piece resumes there, not below it).
+    let mut float_top: Option<f32> = None;
     for c in children {
         let r = c.rect();
         let (top, bottom) = (oy + r.y, oy + r.y + r.height);
         if let Fragment::Box(b) = c
             && b.is_float
         {
-            out.forbid
-                .push((top - b.margin.top, bottom + b.margin.bottom));
+            let t = top - b.margin.top.max(0.0);
+            float_top = Some(float_top.map_or(t, |f| f.min(t)));
+            if breakable_box(b)
+                && !avoid
+                && !b.style.multicol.break_inside.avoids_column_break()
+                && !b.children.iter().any(in_flow)
+            {
+                // (An empty float breaks anywhere in its content box.)
+                let ct = top + b.border.top + b.padding.top;
+                let cbot = bottom - b.border.bottom - b.padding.bottom;
+                if cbot - ct > EPS {
+                    out.free.push((ct, cbot));
+                }
+            } else {
+                out.forbid
+                    .push((top - b.margin.top, bottom + b.margin.bottom));
+            }
             out.bottom = out.bottom.max(bottom + b.margin.bottom.max(0.0));
             continue;
         }
@@ -552,10 +574,19 @@ fn collect(
             }
             out.cands.push(Cand {
                 end,
-                resume: top.max(end),
+                resume: float_top.map_or(top, |f| f.min(top)).max(end),
                 forced,
                 avoid: avoided && !forced,
             });
+            // (And after the floats, before this piece.)
+            if float_top.is_some_and(|f| top > f.max(end) + EPS) {
+                out.cands.push(Cand {
+                    end: top,
+                    resume: top,
+                    forced: false,
+                    avoid: avoided,
+                });
+            }
         } else if first && top > content.0 + EPS {
             // Before the first piece, inside the parent's top padding.
             out.cands.push(Cand {
@@ -566,6 +597,7 @@ fn collect(
             });
         }
         first = false;
+        float_top = None;
         if matches!(c, Fragment::Line(_)) {
             line_index += 1;
             out.forbid.push((top, bottom));
@@ -574,7 +606,7 @@ fn collect(
                 let inner_avoid = avoid || b.style.multicol.break_inside.avoids_column_break();
                 let ct = top + b.border.top + b.padding.top;
                 let cbot = bottom - b.border.bottom - b.padding.bottom;
-                if b.children.iter().any(in_flow) {
+                if b.children.iter().any(|c| in_flow(c) || is_float(c)) {
                     collect(
                         &b.children,
                         top,
@@ -807,7 +839,8 @@ fn distribute(
         let bottom = top + r.height;
         // (Content overflowing the box continues in the next columns.)
         let k1 = col_of_end(cols, overflow_bottom(b, top)).max(k0);
-        let sliceable = ancestor || (breakable(b) || (b.is_abspos && breakable_box(b)));
+        let sliceable =
+            ancestor || (breakable(b) || ((b.is_abspos || b.is_float) && breakable_box(b)));
         if (k0 == k1 && !ancestor) || !sliceable {
             placed.push(whole(out));
             continue;
@@ -911,7 +944,11 @@ fn overflow_bottom(b: &BoxFragment, top: f32) -> f32 {
         // (Absolutely positioned descendants go to the columns they are
         // in as well.)
         let abspos = |c: &Fragment| matches!(c, Fragment::Box(cb) if cb.style.position == Position::Absolute);
-        for c in b.children.iter().filter(|c| in_flow(c) || abspos(c)) {
+        for c in b
+            .children
+            .iter()
+            .filter(|c| in_flow(c) || abspos(c) || is_float(c))
+        {
             let r = c.rect();
             bottom = bottom.max(match c {
                 Fragment::Box(cb) => overflow_bottom(cb, top + r.y),
