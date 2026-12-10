@@ -223,6 +223,8 @@ longhands! {
     WordBreak = "word-break", inherited: true;
     LineBreak = "line-break", inherited: true;
     WrapInside = "wrap-inside", inherited: false;
+    Contain = "contain", inherited: false;
+    ContentVisibility = "content-visibility", inherited: false;
     CounterReset = "counter-reset", inherited: false;
     CounterIncrement = "counter-increment", inherited: false;
     CounterSet = "counter-set", inherited: false;
@@ -2500,6 +2502,8 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         L::WordBreak => V::Ui(crate::ui::parse_word_break(input)?),
         L::LineBreak => V::Ui(crate::ui::parse_line_break(input)?),
         L::WrapInside => V::Ui(crate::ui::parse_wrap_inside(input)?),
+        L::Contain => V::Ui(crate::ui::parse_contain(input)?),
+        L::ContentVisibility => V::Ui(crate::ui::parse_content_visibility(input)?),
         L::CounterReset => V::Counters(crate::counters::parse_counters(
             input,
             crate::counters::CounterProperty::Reset,

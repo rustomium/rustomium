@@ -5135,6 +5135,36 @@ fn hyphens_and_webkit_hyphens() {
 }
 
 #[test]
+fn contain_and_content_visibility() {
+    use crate::ui::{Contain, ContentVisibility};
+    let css = |v: &str| {
+        style_of(&format!("{STD}<p id=x style='contain: {v}'></p>"), "x")
+            .contain
+            .to_css()
+    };
+    assert_eq!(css("none"), "none");
+    assert_eq!(css("style layout paint"), "content");
+    assert_eq!(css("paint style size layout"), "strict");
+    assert_eq!(css("layout inline-size"), "inline-size layout");
+    assert_eq!(css("size layout paint"), "size layout paint");
+    // Invalid: repeats, both sizes, keywords with others.
+    for bad in [
+        "style style",
+        "size inline-size",
+        "strict paint",
+        "none style",
+    ] {
+        assert_eq!(css(bad), "none", "{bad}");
+    }
+    assert!(Contain::from_bits(Contain::LAYOUT | Contain::STYLE).has(Contain::STYLE));
+    let s = style_of(
+        &format!("{STD}<p id=x style='content-visibility: hidden'></p>"),
+        "x",
+    );
+    assert_eq!(s.content_visibility, ContentVisibility::Hidden);
+}
+
+#[test]
 fn counter_properties_and_functions() {
     use crate::counters::{CounterProperty as C, to_css};
     let (dom, d) = doc(&format!(

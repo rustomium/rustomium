@@ -2022,6 +2022,10 @@ pub struct ComputedValues {
     pub line_break: crate::ui::LineBreak,
     /// `wrap-inside`.
     pub wrap_inside: crate::ui::WrapInside,
+    /// `contain`.
+    pub contain: crate::ui::Contain,
+    /// `content-visibility`.
+    pub content_visibility: crate::ui::ContentVisibility,
     /// `counter-reset`.
     pub counter_reset: crate::counters::Counters,
     /// `counter-increment`.
@@ -2187,6 +2191,8 @@ impl ComputedValues {
             word_break: crate::ui::WordBreak::Normal,
             line_break: crate::ui::LineBreak::Auto,
             wrap_inside: crate::ui::WrapInside::Auto,
+            contain: crate::ui::Contain::default(),
+            content_visibility: crate::ui::ContentVisibility::Visible,
             counter_reset: None,
             counter_increment: None,
             counter_set: None,

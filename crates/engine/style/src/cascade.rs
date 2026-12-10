@@ -1918,6 +1918,10 @@ impl Computer<'_, '_> {
             (L::WordBreak, V::Ui(crate::ui::UiValue::WordBreak(w))) => cv.word_break = *w,
             (L::LineBreak, V::Ui(crate::ui::UiValue::LineBreak(l))) => cv.line_break = *l,
             (L::WrapInside, V::Ui(crate::ui::UiValue::WrapInside(w))) => cv.wrap_inside = *w,
+            (L::Contain, V::Ui(crate::ui::UiValue::Contain(c))) => cv.contain = *c,
+            (L::ContentVisibility, V::Ui(crate::ui::UiValue::ContentVisibility(c))) => {
+                cv.content_visibility = *c;
+            }
             (L::CounterReset, V::Counters(c)) => cv.counter_reset = c.clone(),
             (L::CounterIncrement, V::Counters(c)) => cv.counter_increment = c.clone(),
             (L::CounterSet, V::Counters(c)) => cv.counter_set = c.clone(),
@@ -2107,6 +2111,8 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::WordBreak => dst.word_break = src.word_break,
         L::LineBreak => dst.line_break = src.line_break,
         L::WrapInside => dst.wrap_inside = src.wrap_inside,
+        L::Contain => dst.contain = src.contain,
+        L::ContentVisibility => dst.content_visibility = src.content_visibility,
         L::CounterReset => dst.counter_reset = src.counter_reset.clone(),
         L::CounterIncrement => dst.counter_increment = src.counter_increment.clone(),
         L::CounterSet => dst.counter_set = src.counter_set.clone(),
