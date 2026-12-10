@@ -71,22 +71,27 @@ fn lists_know_the_kinds_below_them() {
     assert!(has("a", FragmentKinds::STICKY));
     assert!(!has("a", FragmentKinds::SCROLLS));
     assert!(!has("a2", FragmentKinds::ALL));
-    // (The test styler knows no transforms, containers or images: the
-    // renderer's incremental tests cover those kinds.)
+    // (The test styler knows no transforms or images: the renderer's
+    // incremental tests cover those kinds.)
     assert_eq!(kinds("c"), FragmentKinds::NONE);
-    let both = FragmentKinds::STICKY.union(FragmentKinds::SCROLLS);
-    assert_eq!(tree.root.children.kinds(), both);
+    assert_eq!(kinds("d"), FragmentKinds::CONTAINER);
+    let all = FragmentKinds::STICKY
+        .union(FragmentKinds::SCROLLS)
+        .union(FragmentKinds::CONTAINER);
+    assert_eq!(tree.root.children.kinds(), all);
     assert_eq!(tree.stale_fragment_kinds(), None);
     // The passes find their boxes.
     assert_eq!(scroll_containers(&tree).len(), 1);
-    assert!(container_sizes(&tree).is_empty());
+    assert_eq!(container_sizes(&tree).len(), 1);
 }
 
 #[test]
 fn lists_forget_when_they_change() {
     let (dom, mut tree) = run(HTML, CSS);
-    let both = FragmentKinds::STICKY.union(FragmentKinds::SCROLLS);
-    assert_eq!(tree.root.children.kinds(), both);
+    let all = FragmentKinds::STICKY
+        .union(FragmentKinds::SCROLLS)
+        .union(FragmentKinds::CONTAINER);
+    assert_eq!(tree.root.children.kinds(), all);
     let (st, sc, long, fix) = (
         node(&dom, "st"),
         node(&dom, "sc"),
@@ -117,7 +122,7 @@ fn lists_forget_when_they_change() {
         // (It sticks within its parent, a line higher than the box.)
         assert_eq!(top(&tree, st) > unstuck, y > 0.0);
     }
-    assert_eq!(tree.root.children.kinds(), both);
+    assert_eq!(tree.root.children.kinds(), all);
     // A copy shares the lists and what they know; changing one leaves
     // the other alone.
     let copy = tree.clone();

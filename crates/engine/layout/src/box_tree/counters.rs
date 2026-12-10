@@ -133,6 +133,12 @@ struct Walk {
     /// previous sibling instantiated.
     origin: Option<NodeId>,
     parent: Option<NodeId>,
+    /// The innermost element with style containment (a size or
+    /// inline-size container) being walked, and the stack length when it
+    /// was entered: `counter-increment` and `counter-set` inside it do not
+    /// change counters from outside but a new counter that ends with its
+    /// subtree (CSS Containment 2 §3.3).
+    contained: Option<(usize, NodeId)>,
 }
 
 /// Clamps to the 32-bit range browsers use for counter values.
@@ -188,6 +194,24 @@ impl Walk {
             })
             .filter(|o| self.events.contains_key(&o.id))
             .map_or(c.id, |o| o.id)
+    }
+
+    /// The counter `name` that `counter-increment` or `counter-set`
+    /// changes: the innermost one, or a new one at 0 when there is none or
+    /// when it is outside the innermost style containment boundary.
+    fn changed(&mut self, name: &Arc<str>, scope: NodeId) -> usize {
+        match (self.innermost(name), self.contained) {
+            (Some(i), Some((boundary, _))) if i >= boundary => i,
+            (Some(i), None) => i,
+            (_, Some((_, container))) => {
+                self.instantiate(name, container, false, None);
+                self.stack.len() - 1
+            }
+            (None, None) => {
+                self.instantiate(name, scope, false, None);
+                self.stack.len() - 1
+            }
+        }
     }
 
     /// The innermost counter `name`, instantiated with 0 when there is
@@ -284,7 +308,7 @@ impl Walk {
             increments.push((list_item_name.clone(), if reversed { -1 } else { 1 }));
         }
         for (name, by) in increments {
-            let i = self.get_or_instantiate(&name, scope);
+            let i = self.changed(&name, scope);
             let c = &mut self.stack[i];
             c.value = clamp(c.value.saturating_add(by));
             let id = self.credit(i);
@@ -302,7 +326,7 @@ impl Walk {
             sets.push((list_item_name, v));
         }
         for (name, v) in sets {
-            let i = self.get_or_instantiate(&name, scope);
+            let i = self.changed(&name, scope);
             self.stack[i].value = clamp(v);
             let id = self.credit(i);
             note(&mut touched, id, 0, Some(v));
@@ -412,6 +436,10 @@ impl Walk {
         } else {
             None
         };
+        let outer_containment = self.contained;
+        if style.container.ty != rustomium_style::container::ContainerType::Normal {
+            self.contained = Some((self.stack.len(), node));
+        }
         self.origin = Some(node);
         self.parent = dom.parent(node);
         self.apply(style, scope, html_reset, html_set, list_item);
@@ -441,6 +469,7 @@ impl Walk {
         }
         // The counters of the children (and pseudo-elements) end here.
         self.stack.retain(|c| c.scope != node);
+        self.contained = outer_containment;
     }
 }
 

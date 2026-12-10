@@ -1169,6 +1169,14 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     _ => cv.counter_set = list,
                 }
             }
+            "container-type" => {
+                use rustomium_style::container::ContainerType;
+                cv.container.ty = match lv.trim() {
+                    "size" => ContainerType::Size,
+                    "inline-size" => ContainerType::InlineSize,
+                    _ => ContainerType::Normal,
+                };
+            }
             "content" => {
                 if let Some(c) = parse_content(v) {
                     cv.content = c;

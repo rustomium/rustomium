@@ -1120,6 +1120,26 @@ fn counter_set_and_sibling_scope() {
 }
 
 #[test]
+fn containers_scope_counter_changes() {
+    // Style containment (container-type): increments inside the container
+    // make a new counter there; the outer one is still read inside and
+    // unchanged after it.
+    let d = run(
+        r#"<div class=r><p class=a>a</p><section class=c>
+           <p class=a>b</p><p class=i>c</p><p class=a>d</p></section><p class=a>e</p></div>"#,
+        ".r { counter-reset: n 5 } .i { counter-increment: n 1000 } .c { container-type: inline-size }
+         .a::after { content: '=' counter(n) }",
+    );
+    let afters: Vec<String> = d
+        .texts()
+        .into_iter()
+        .map(|t| t.0)
+        .filter(|t| t.starts_with('='))
+        .collect();
+    assert_eq!(afters, ["=5", "=5", "=1000", "=5"]);
+}
+
+#[test]
 fn display_contents_does_not_scope_counters() {
     let d = run(
         r#"<div style="display: contents"><p class=c>a</p></div>
