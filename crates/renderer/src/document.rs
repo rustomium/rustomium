@@ -1968,6 +1968,8 @@ impl Document {
                 } => {
                     // (Loaded or not, it is no longer given up on.)
                     self.engine.borrow_mut().unloaded_images.remove(&node);
+                    // Nor does it wait for an earlier source.
+                    self.engine.borrow_mut().fetching_images.remove(&node);
                     let Ok(url) = self.base.join(&url) else {
                         self.engine.borrow_mut().unloaded_images.insert(node);
                         continue;
@@ -1998,6 +2000,9 @@ impl Document {
                         } else if self.failed_images.contains(&key) {
                             self.engine.borrow_mut().broken_images.insert(node);
                             image_events.push((node, "error"));
+                        } else {
+                            // Joins a fetch in flight.
+                            self.engine.borrow_mut().fetching_images.insert(node);
                         }
                         continue;
                     }
@@ -2020,6 +2025,7 @@ impl Document {
                         },
                     );
                     self.pending.insert(key);
+                    self.engine.borrow_mut().fetching_images.insert(node);
                     requests.push(ResourceRequest {
                         key,
                         request,
@@ -2275,6 +2281,8 @@ impl Document {
                         let size = Size::new(image.width() as f32 / d, image.height() as f32 / d);
                         engine.images.insert(node, (image.clone(), size));
                         engine.broken_images.remove(&node);
+                        // (Pinned while the events go out.)
+                        engine.fetching_images.remove(&node);
                         if clean {
                             engine.unclean_images.remove(&node);
                         } else {
@@ -2315,6 +2323,7 @@ impl Document {
                     let mut engine = self.engine.borrow_mut();
                     for &n in &targets {
                         engine.broken_images.insert(n);
+                        engine.fetching_images.remove(&n);
                     }
                     drop(engine);
                     self.fire_image_events(targets.into_iter().map(|n| (n, "error")).collect());
@@ -2460,6 +2469,7 @@ impl Document {
             engine.ratio_only.remove(n);
             engine.broken_images.remove(n);
             engine.unloaded_images.remove(n);
+            engine.fetching_images.remove(n);
             engine.unclean_images.remove(n);
         }
     }

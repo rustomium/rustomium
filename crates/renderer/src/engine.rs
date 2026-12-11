@@ -185,6 +185,11 @@ pub(crate) struct Engine {
     /// of images per document, or no request for its URL): no `load` or
     /// `error` will fire at them (see [`crate::view`]).
     pub(crate) unloaded_images: std::collections::HashSet<NodeId>,
+    /// `<img>` elements waiting for an image being fetched (a new source:
+    /// the state of an earlier image may still be in `images`). They are
+    /// still loading for the collector (see [`crate::view`]): `load` or
+    /// `error` will fire at them.
+    pub(crate) fetching_images: std::collections::HashSet<NodeId>,
     /// `<img>` elements whose image is not CORS-same-origin (they taint
     /// canvases; see [`crate::view`]).
     pub(crate) unclean_images: std::collections::HashSet<NodeId>,
@@ -519,6 +524,7 @@ impl Engine {
             ratio_only: HashMap::new(),
             broken_images: std::collections::HashSet::new(),
             unloaded_images: std::collections::HashSet::new(),
+            fetching_images: std::collections::HashSet::new(),
             unclean_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),

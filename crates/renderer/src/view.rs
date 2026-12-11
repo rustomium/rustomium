@@ -463,10 +463,13 @@ impl ViewHost for RendererView {
         let Ok(engine) = self.engine.try_borrow() else {
             return true;
         };
-        !(engine.images.contains_key(&node)
-            || engine.ratio_only.contains_key(&node)
-            || engine.broken_images.contains(&node)
-            || engine.unloaded_images.contains(&node))
+        // (One whose source changed waits for its new image even while
+        // the state of the earlier one is kept.)
+        engine.fetching_images.contains(&node)
+            || !(engine.images.contains_key(&node)
+                || engine.ratio_only.contains_key(&node)
+                || engine.broken_images.contains(&node)
+                || engine.unloaded_images.contains(&node))
     }
 
     fn image_data(&self, node: NodeId) -> Option<rustomium_gfx::Image> {
