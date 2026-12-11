@@ -18,14 +18,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxide_js_vm::object::Bytes;
-use oxide_js_vm::{ObjRef, Throw, Value, Vm};
+use oxide_js_vm::{Throw, Value, Vm};
 
-use crate::ir::{BinOp, LoadKind, Op, RETURN, StoreKind, UnOp};
+use crate::gc;
+use crate::ir::{BinOp, FuncCode, LoadKind, Op, RETURN, StoreKind, UnOp};
 use crate::runtime::{
     Exit, FUEL, FuncInst, FuncKind, InstanceRt, MemoryInst, Trap, call_func, func_from_ref,
-    memory_init, safepoint, table_copy, table_init,
+    memory_init, ref_object, safepoint, sig_matches, table_copy, table_init,
 };
-use crate::types::{PAGE_SIZE, ValType};
+use crate::types::{PAGE_SIZE, StorageType, ValType};
 
 /// Most frames of one activation.
 const MAX_FRAMES: usize = 30_000;
@@ -135,14 +136,13 @@ fn root_frames(vm: &mut Vm, stack: &[u64], frames: &[Frame]) {
             continue;
         }
         let refs = match code.ops[f.pc as usize - 1] {
-            Op::Call { refs, .. } => refs,
+            Op::Call { refs, .. } | Op::CallRef { refs, .. } => refs,
             Op::CallIndirect { site, .. } => code.indirect[site as usize].refs,
             _ => 0,
         };
         for &s in code.refmaps[refs as usize].iter() {
-            let bits = stack[f.base + s as usize];
-            if bits != 0 {
-                vm.root(&Value::Object(ObjRef::from_bits(bits - 1)));
+            if let Some(v) = ref_object(stack[f.base + s as usize]) {
+                vm.root(&v);
             }
         }
     }
@@ -887,7 +887,7 @@ fn run_frames(
                     let Some(fi) = func_from_ref(vm, bits) else {
                         return Err(Trap::UninitializedElement.into());
                     };
-                    if fi.sig != module.sigs[s.ty as usize] {
+                    if !sig_matches(fi.sig, module.sigs[s.ty as usize]) {
                         return Err(Trap::IndirectCallTypeMismatch.into());
                     }
                     frames.last_mut().expect("frame").pc = pc as u32;
@@ -1147,6 +1147,93 @@ fn run_frames(
                     stack[base + d as usize] =
                         bin(op, stack[base + a as usize], stack[base + bb as usize])?;
                 }
+                Op::CallRef { a, base: b, .. } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let Some(fi) = func_from_ref(vm, stack[base + a as usize]) else {
+                        return Err(Trap::NullFuncReference.into());
+                    };
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let at = base + b as usize;
+                    match callee_of_inst(&fi) {
+                        Callee::Frame(ci, d) => {
+                            enter(vm, stack, frames, mem, &inst, ci, d, at)?;
+                            continue 'frames;
+                        }
+                        Callee::Out(fi) => {
+                            call_out(vm, stack, frames, mem, mark, &inst, &fi, at)?;
+                        }
+                    }
+                }
+                Op::ReturnCallRef { a, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let Some(fi) = func_from_ref(vm, stack[base + a as usize]) else {
+                        return Err(Trap::NullFuncReference.into());
+                    };
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let callee = callee_of_inst(&fi);
+                    if tail_call(vm, stack, frames, mem, mark, &inst, callee, base, b)? {
+                        return Ok(());
+                    }
+                    continue 'frames;
+                }
+                Op::BrOnNull { a, to } | Op::BrOnNonNull { a, to } => {
+                    let null = stack[base + a as usize] == 0;
+                    if null == matches!(op, Op::BrOnNull { .. }) {
+                        if (to as usize) < pc {
+                            fuel -= 1;
+                            if fuel <= 0 {
+                                safepoint(vm, FUEL as u64)?;
+                                fuel = FUEL;
+                            }
+                        }
+                        pc = to as usize;
+                    }
+                }
+                Op::BrOnCast { a, cast, to, on } => {
+                    let t = module.canon_ref(code.casts[cast as usize]);
+                    if gc::ref_matches(vm, stack[base + a as usize], t) == on {
+                        if (to as usize) < pc {
+                            fuel -= 1;
+                            if fuel <= 0 {
+                                safepoint(vm, FUEL as u64)?;
+                                fuel = FUEL;
+                            }
+                        }
+                        pc = to as usize;
+                    }
+                }
+                Op::RefAsNonNull { .. }
+                | Op::RefTest { .. }
+                | Op::RefCast { .. }
+                | Op::RefEq { .. }
+                | Op::RefI31 { .. }
+                | Op::I31Get { .. }
+                | Op::StructNew { .. }
+                | Op::StructNewDefault { .. }
+                | Op::StructGet { .. }
+                | Op::StructSet { .. }
+                | Op::ArrayNew { .. }
+                | Op::ArrayNewDefault { .. }
+                | Op::ArrayNewFixed { .. }
+                | Op::ArrayNewData { .. }
+                | Op::ArrayNewElem { .. }
+                | Op::ArrayGet { .. }
+                | Op::ArraySet { .. }
+                | Op::ArrayLen { .. }
+                | Op::ArrayFill { .. }
+                | Op::ArrayCopy { .. }
+                | Op::ArrayInitData { .. }
+                | Op::ArrayInitElem { .. } => {
+                    gc_op(vm, op, stack, base, &inst, code, mark)?;
+                }
                 Op::Simd { op, d, a, imm } => {
                     let m = crate::simd::mem_index(code, imm, op);
                     if m == 0 {
@@ -1169,6 +1256,315 @@ fn run_frames(
             }
         }
     }
+}
+
+/// Allocates a struct or array. No collection runs while the
+/// interpreter runs (only while JS code it calls out to does, when the
+/// frames are rooted), so the temporary root of the new object can go.
+fn new_object(vm: &mut Vm, mark: usize, layout: Rc<crate::canon::Layout>, data: Vec<u64>) -> u64 {
+    let bits = gc::alloc(vm, layout, data);
+    vm.truncate_roots(mark);
+    bits
+}
+
+/// Bytes of an array element of storage type `st` (`array.new_data`).
+fn elem_bytes(st: StorageType) -> usize {
+    match st {
+        StorageType::I8 => 1,
+        StorageType::I16 => 2,
+        StorageType::Val(ValType::I32 | ValType::F32) => 4,
+        StorageType::Val(ValType::V128) => 16,
+        StorageType::Val(_) => 8,
+    }
+}
+
+/// Reads `n` elements of storage type `st` from `bytes` into slots.
+fn read_elems(bytes: &[u8], st: StorageType, n: usize) -> Vec<u64> {
+    let z = elem_bytes(st);
+    let mut out = Vec::with_capacity(n * if z == 16 { 2 } else { 1 });
+    for c in bytes[..n * z].chunks_exact(z) {
+        let mut w = [0u8; 16];
+        w[..z].copy_from_slice(c);
+        out.push(u64::from_le_bytes(w[..8].try_into().expect("8 bytes")));
+        if z == 16 {
+            out.push(u64::from_le_bytes(w[8..].try_into().expect("8 bytes")));
+        }
+    }
+    out
+}
+
+/// The array of reference bits `bits` (traps if null).
+fn array_of(vm: &Vm, bits: u64) -> Result<&gc::GcObject, Exit> {
+    gc::object(vm, bits).ok_or_else(|| Trap::NullArrayReference.into())
+}
+
+/// `[i, i + n)` within an array of `len` elements, in element units.
+fn array_span(i: u32, n: u32, len: usize) -> Result<usize, Exit> {
+    span(u64::from(i), u64::from(n), len).ok_or_else(|| Trap::ArrayOutOfBounds.into())
+}
+
+/// The GC instructions (and the reference instructions other than
+/// branches and calls).
+#[inline(never)]
+fn gc_op(
+    vm: &mut Vm,
+    op: Op,
+    stack: &mut [u64],
+    base: usize,
+    inst: &Rc<InstanceRt>,
+    code: &FuncCode,
+    mark: usize,
+) -> Result<(), Exit> {
+    let m = &inst.module;
+    let s = |x: u32| base + x as usize;
+    match op {
+        Op::RefAsNonNull { d, a } => {
+            let v = stack[s(a)];
+            if v == 0 {
+                return Err(Trap::NullRef.into());
+            }
+            stack[s(d)] = v;
+        }
+        Op::RefTest { d, a, cast } => {
+            let t = m.canon_ref(code.casts[cast as usize]);
+            stack[s(d)] = u64::from(gc::ref_matches(vm, stack[s(a)], t));
+        }
+        Op::RefCast { d, a, cast } => {
+            let t = m.canon_ref(code.casts[cast as usize]);
+            let v = stack[s(a)];
+            if !gc::ref_matches(vm, v, t) {
+                return Err(Trap::CastFailure.into());
+            }
+            stack[s(d)] = v;
+        }
+        Op::RefEq { d, a, b } => stack[s(d)] = u64::from(stack[s(a)] == stack[s(b)]),
+        Op::RefI31 { d, a } => stack[s(d)] = gc::i31_bits(stack[s(a)] as u32),
+        Op::I31Get { d, a, signed } => {
+            let v = stack[s(a)];
+            if v == 0 {
+                return Err(Trap::NullI31Reference.into());
+            }
+            stack[s(d)] = if signed {
+                u64::from(gc::i31_get_s(v) as u32)
+            } else {
+                u64::from(gc::i31_get_u(v))
+            };
+        }
+        Op::StructNew { d, ty, base: b } => {
+            let layout = m.layout(ty).clone();
+            let mut data = vec![0u64; layout.slots as usize];
+            for (i, f) in layout.fields.iter().enumerate() {
+                let off = layout.offsets[i] as usize;
+                gc::store(&mut data, off, f.storage, &stack[s(b) + off..]);
+            }
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::StructNewDefault { d, ty } => {
+            let layout = m.layout(ty).clone();
+            let data = vec![0u64; layout.slots as usize];
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::StructGet {
+            d,
+            a,
+            ty: _,
+            field,
+            ext,
+        } => {
+            let Some(o) = gc::object(vm, stack[s(a)]) else {
+                return Err(Trap::NullStructReference.into());
+            };
+            let f = o.layout.fields[field as usize];
+            let off = o.layout.offsets[field as usize] as usize;
+            let mut out = [0u64; 2];
+            gc::load(&o.data, off, f.storage, ext, &mut out);
+            let n = f.storage.unpacked().slots() as usize;
+            stack[s(d)..s(d) + n].copy_from_slice(&out[..n]);
+        }
+        Op::StructSet { a, v, ty: _, field } => {
+            let mut val = [0u64; 2];
+            let n = stack.len().min(s(v) + 2) - s(v);
+            val[..n].copy_from_slice(&stack[s(v)..s(v) + n]);
+            let Some(o) = gc::object_mut(vm, stack[s(a)]) else {
+                return Err(Trap::NullStructReference.into());
+            };
+            let f = o.layout.fields[field as usize];
+            let off = o.layout.offsets[field as usize] as usize;
+            gc::store(&mut o.data, off, f.storage, &val);
+        }
+        Op::ArrayNew { d, ty, base: b } => {
+            let layout = m.layout(ty).clone();
+            let st = layout.fields[0].storage;
+            let es = st.unpacked().slots() as usize;
+            let mut v = [0u64; 2];
+            v[..es].copy_from_slice(&stack[s(b)..s(b) + es]);
+            let n = stack[s(b) + es] as u32;
+            let data = gc::filled(&layout, v, u64::from(n))?;
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::ArrayNewDefault { d, ty, n } => {
+            let layout = m.layout(ty).clone();
+            let data = gc::filled(&layout, [0, 0], u64::from(stack[s(n)] as u32))?;
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::ArrayNewFixed { d, ty, base: b, n } => {
+            let layout = m.layout(ty).clone();
+            let st = layout.fields[0].storage;
+            let es = layout.slots as usize;
+            let mut data = vec![0u64; n as usize * es];
+            for i in 0..n as usize {
+                gc::store(&mut data, i * es, st, &stack[s(b) + i * es..]);
+            }
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::ArrayNewData { d, ty, seg, base: b } => {
+            let layout = m.layout(ty).clone();
+            let st = layout.fields[0].storage;
+            let (off, n) = (stack[s(b)] as u32, stack[s(b) + 1] as u32);
+            let bytes = inst.datas.borrow()[seg as usize].clone();
+            let z = elem_bytes(st) as u64;
+            let Some(len) = u64::from(n).checked_mul(z) else {
+                return Err(Trap::MemoryOutOfBounds.into());
+            };
+            let Some(start) = span(u64::from(off), len, bytes.len()) else {
+                return Err(Trap::MemoryOutOfBounds.into());
+            };
+            if u64::from(n) * u64::from(layout.slots) > crate::runtime::MAX_ARRAY_SLOTS {
+                return Err(Trap::ArrayTooLarge.into());
+            }
+            let mut data = read_elems(&bytes[start..], st, n as usize);
+            if st.is_packed() {
+                for x in &mut data {
+                    let mut t = [0u64; 1];
+                    gc::store(&mut t, 0, st, &[*x]);
+                    *x = t[0];
+                }
+            }
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::ArrayNewElem { d, ty, seg, base: b } => {
+            let layout = m.layout(ty).clone();
+            let (off, n) = (stack[s(b)] as u32, stack[s(b) + 1] as u32);
+            let items = inst.elems.borrow()[seg as usize].clone();
+            let Some(start) = span(u64::from(off), u64::from(n), items.len()) else {
+                return Err(Trap::TableOutOfBounds.into());
+            };
+            let data = items[start..start + n as usize].to_vec();
+            stack[s(d)] = new_object(vm, mark, layout, data);
+        }
+        Op::ArrayGet { d, a, i, ty: _, ext } => {
+            let o = array_of(vm, stack[s(a)])?;
+            let idx = stack[s(i)] as u32 as usize;
+            if idx >= o.len() {
+                return Err(Trap::ArrayOutOfBounds.into());
+            }
+            let st = o.layout.fields[0].storage;
+            let es = o.layout.slots as usize;
+            let mut out = [0u64; 2];
+            gc::load(&o.data, idx * es, st, ext, &mut out);
+            let n = st.unpacked().slots() as usize;
+            stack[s(d)..s(d) + n].copy_from_slice(&out[..n]);
+        }
+        Op::ArraySet { ty: _, base: b } => {
+            let idx = stack[s(b) + 1] as u32 as usize;
+            let mut val = [0u64; 2];
+            let n = stack.len().min(s(b) + 4) - (s(b) + 2);
+            val[..n].copy_from_slice(&stack[s(b) + 2..s(b) + 2 + n]);
+            let Some(o) = gc::object_mut(vm, stack[s(b)]) else {
+                return Err(Trap::NullArrayReference.into());
+            };
+            if idx >= o.len() {
+                return Err(Trap::ArrayOutOfBounds.into());
+            }
+            let st = o.layout.fields[0].storage;
+            let es = o.layout.slots as usize;
+            gc::store(&mut o.data, idx * es, st, &val);
+        }
+        Op::ArrayLen { d, a } => {
+            let o = array_of(vm, stack[s(a)])?;
+            stack[s(d)] = o.len() as u64;
+        }
+        Op::ArrayFill { ty: _, base: b } => {
+            let at = stack[s(b) + 1] as u32;
+            let mut val = [0u64; 2];
+            let es0 = {
+                let o = array_of(vm, stack[s(b)])?;
+                o.layout.slots as usize
+            };
+            val[..es0].copy_from_slice(&stack[s(b) + 2..s(b) + 2 + es0]);
+            let n = stack[s(b) + 2 + es0] as u32;
+            let Some(o) = gc::object_mut(vm, stack[s(b)]) else {
+                return Err(Trap::NullArrayReference.into());
+            };
+            let start = array_span(at, n, o.len())?;
+            let st = o.layout.fields[0].storage;
+            for k in start..start + n as usize {
+                gc::store(&mut o.data, k * es0, st, &val);
+            }
+        }
+        Op::ArrayCopy { dt: _, st: _, base: b } => {
+            let (dr, di, sr, si, n) = (
+                stack[s(b)],
+                stack[s(b) + 1] as u32,
+                stack[s(b) + 2],
+                stack[s(b) + 3] as u32,
+                stack[s(b) + 4] as u32,
+            );
+            let dlen = array_of(vm, dr)?.len();
+            let src = array_of(vm, sr)?;
+            let di = array_span(di, n, dlen)?;
+            let es = src.layout.slots as usize;
+            let si = array_span(si, n, src.len())?;
+            let vals = src.data[si * es..(si + n as usize) * es].to_vec();
+            let o = gc::object_mut(vm, dr).expect("array");
+            o.data[di * es..di * es + vals.len()].copy_from_slice(&vals);
+        }
+        Op::ArrayInitData { ty: _, seg, base: b } => {
+            let (r, di, si, n) = (
+                stack[s(b)],
+                stack[s(b) + 1] as u32,
+                stack[s(b) + 2] as u32,
+                stack[s(b) + 3] as u32,
+            );
+            let o = array_of(vm, r)?;
+            let st = o.layout.fields[0].storage;
+            let es = o.layout.slots as usize;
+            let di = array_span(di, n, o.len())?;
+            let bytes = inst.datas.borrow()[seg as usize].clone();
+            let z = elem_bytes(st) as u64;
+            let Some(start) = span(u64::from(si), u64::from(n) * z, bytes.len()) else {
+                return Err(Trap::MemoryOutOfBounds.into());
+            };
+            let mut vals = read_elems(&bytes[start..], st, n as usize);
+            if st.is_packed() {
+                for x in &mut vals {
+                    let mut t = [0u64; 1];
+                    gc::store(&mut t, 0, st, &[*x]);
+                    *x = t[0];
+                }
+            }
+            let o = gc::object_mut(vm, r).expect("array");
+            o.data[di * es..di * es + vals.len()].copy_from_slice(&vals);
+        }
+        Op::ArrayInitElem { ty: _, seg, base: b } => {
+            let (r, di, si, n) = (
+                stack[s(b)],
+                stack[s(b) + 1] as u32,
+                stack[s(b) + 2] as u32,
+                stack[s(b) + 3] as u32,
+            );
+            let o = array_of(vm, r)?;
+            let di = array_span(di, n, o.len())?;
+            let items = inst.elems.borrow()[seg as usize].clone();
+            let Some(si) = span(u64::from(si), u64::from(n), items.len()) else {
+                return Err(Trap::TableOutOfBounds.into());
+            };
+            let o = gc::object_mut(vm, r).expect("array");
+            o.data[di..di + n as usize].copy_from_slice(&items[si..si + n as usize]);
+        }
+        _ => unreachable!("not a GC op"),
+    }
+    Ok(())
 }
 
 /// Pushes a frame for defined function `d` of `ci` at slot `at`.
@@ -1225,7 +1621,7 @@ fn indirect_target(
     let Some(fi) = func_from_ref(vm, bits) else {
         return Err(Trap::UninitializedElement.into());
     };
-    if fi.sig != module.sigs[s.ty as usize] {
+    if !sig_matches(fi.sig, module.sigs[s.ty as usize]) {
         return Err(Trap::IndirectCallTypeMismatch.into());
     }
     Ok(fi)

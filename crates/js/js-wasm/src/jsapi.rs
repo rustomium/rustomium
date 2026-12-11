@@ -22,9 +22,11 @@ use crate::backend::Backend;
 use crate::decode::{CompileError, ExternKind, ImportDesc};
 use crate::runtime::{
     ExternVal, FuncInst, FuncKind, GlobalInst, InstanceRt, InstantiateError, MemoryInst, ModuleRt,
-    TableInst, TagInst, Traced, call_func, exit_to_throw, from_js, limits_match, sig_id, to_js,
+    TableInst, TagInst, Traced, call_func, exit_to_throw, from_js, limits_match, to_js,
 };
-use crate::types::{GlobalType, Limits, MAX_PAGES, MAX_PAGES64, MemType, TableType, ValType};
+use crate::types::{
+    GlobalType, HeapType, Limits, MAX_PAGES, MAX_PAGES64, MemType, TableType, ValType,
+};
 
 type R = JsResult<Value>;
 
@@ -592,11 +594,13 @@ pub(crate) fn js_tag(vm: &mut Vm) -> Rc<TagInst> {
     {
         return t;
     }
+    let ty = crate::types::FuncType {
+        params: Box::new([ValType::ExternRef]),
+        results: Box::new([]),
+    };
     let t = Rc::new(TagInst {
-        ty: crate::types::FuncType {
-            params: Box::new([ValType::ExternRef]),
-            results: Box::new([]),
-        },
+        sig: crate::runtime::sig_id(&ty),
+        ty,
         js: true,
         obj: std::cell::Cell::new(None),
     });
@@ -660,17 +664,17 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                 if !vm.is_callable(&v) {
                     return Err(link_error(vm, &format!("{what}: function expected")));
                 }
-                let ty = &module.types[*ti as usize];
+                let ty = &m.canon_types[*ti as usize];
                 let o = v.as_object().expect("callable object");
                 let fi = match func_of_exported(vm, o) {
                     Some(fi) => {
-                        if fi.ty != *ty {
+                        if !crate::runtime::sig_matches(fi.sig, m.sigs[*ti as usize]) {
                             return Err(link_error(vm, &format!("{what}: signature mismatch")));
                         }
                         fi
                     }
                     None => Rc::new(FuncInst {
-                        sig: sig_id(ty),
+                        sig: m.sigs[*ti as usize],
                         ty: ty.clone(),
                         kind: FuncKind::Host { callable: v },
                         js: std::cell::Cell::new(None),
@@ -680,19 +684,22 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
             }
             ImportDesc::Global(gt) => {
                 let g = if let Some(g) = global_of(vm, &v) {
-                    if g.ty != *gt {
+                    if !crate::runtime::global_matches(&g.ty, gt, &module.canon) {
                         return Err(link_error(vm, &format!("{what}: global type mismatch")));
                     }
                     g
                 } else {
+                    let gt = &GlobalType {
+                        ty: m.canon_val(gt.ty),
+                        mutable: gt.mutable,
+                    };
                     let ok = match gt.ty {
                         ValType::I64 => matches!(v, Value::BigInt(_)),
                         ValType::I32 | ValType::F32 | ValType::F64 => {
                             matches!(v, Value::Number(_))
                         }
                         ValType::V128 => false,
-                        ValType::FuncRef | ValType::ExternRef => true,
-                        ValType::ExnRef => false,
+                        ValType::Ref(r) => crate::canon::top(r.heap) != HeapType::Exn,
                     };
                     if !ok {
                         return Err(link_error(vm, &format!("{what}: global value expected")));
@@ -707,7 +714,7 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     }
                     let mut s = [0u64; 2];
                     if let Err(e) = from_js(vm, gt.ty, &v, &mut s) {
-                        if gt.ty == ValType::FuncRef {
+                        if gt.ty.as_ref().is_some_and(|r| crate::canon::top(r.heap) == HeapType::Func) {
                             return Err(link_error(vm, &format!("{what}: function expected")));
                         }
                         return Err(e);
@@ -739,7 +746,7 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     return Err(link_error(vm, &format!("{what}: table expected")));
                 };
                 let actual = t.ty();
-                if actual.elem != tt.elem
+                if actual.elem != m.canon_val(tt.elem)
                     || actual.limits.is64 != tt.limits.is64
                     || !limits_match(&actual.limits, &tt.limits)
                 {
@@ -751,7 +758,7 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                 let Some(t) = tag_of(vm, &v) else {
                     return Err(link_error(vm, &format!("{what}: tag expected")));
                 };
-                if t.ty != module.types[*ti as usize] {
+                if t.sig != m.sigs[*ti as usize] {
                     return Err(link_error(vm, &format!("{what}: tag type mismatch")));
                 }
                 out.push(ExternVal::Tag(t));
@@ -1119,12 +1126,29 @@ fn memory_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 
 // ---------------------------------------------------------------- Table
 
+/// The nullable abstract reference type a JS API type string names.
+fn named_ref_type(s: &str) -> Option<ValType> {
+    let h = match s {
+        "anyfunc" | "funcref" => HeapType::Func,
+        "externref" => HeapType::Extern,
+        "anyref" => HeapType::Any,
+        "eqref" => HeapType::Eq,
+        "i31ref" => HeapType::I31,
+        "structref" => HeapType::Struct,
+        "arrayref" => HeapType::Array,
+        "nullref" => HeapType::None,
+        "nullfuncref" => HeapType::NoFunc,
+        "nullexternref" => HeapType::NoExtern,
+        _ => return None,
+    };
+    Some(ValType::Ref(crate::types::RefType::null(h)))
+}
+
 fn ref_type_of(vm: &mut Vm, v: &Value, what: &str) -> JsResult<ValType> {
     let s = vm.to_string(v)?.to_rust_string();
-    match s.as_str() {
-        "anyfunc" | "funcref" => Ok(ValType::FuncRef),
-        "externref" => Ok(ValType::ExternRef),
-        _ => Err(vm.type_error(&format!("{what}: invalid element type {s:?}"))),
+    match named_ref_type(&s) {
+        Some(t) => Ok(t),
+        None => Err(vm.type_error(&format!("{what}: invalid element type {s:?}"))),
     }
 }
 
@@ -1136,9 +1160,12 @@ fn val_type_of(vm: &mut Vm, v: &Value) -> JsResult<ValType> {
         "f32" => ValType::F32,
         "f64" => ValType::F64,
         "v128" => ValType::V128,
-        "anyfunc" | "funcref" => ValType::FuncRef,
-        "externref" => ValType::ExternRef,
-        _ => return Err(vm.type_error(&format!("WebAssembly.Global: invalid value type {s:?}"))),
+        s => match named_ref_type(s) {
+            Some(t) => t,
+            None => {
+                return Err(vm.type_error(&format!("WebAssembly.Global: invalid value type {s:?}")));
+            }
+        },
     })
 }
 
@@ -1155,7 +1182,7 @@ fn value_or_default(
     match v {
         Some(v) if !(undefined_is_missing && v.is_undefined()) => from_js(vm, t, v, &mut s)?,
         _ => {
-            if t == ValType::ExternRef {
+            if t == ValType::ExternRef || t == ValType::AnyRef {
                 from_js(vm, t, &Value::Undefined, &mut s)?;
             }
         }

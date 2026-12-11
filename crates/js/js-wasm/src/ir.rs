@@ -13,7 +13,7 @@
 //! parameters in place and its results come back at the same position.
 //! A function returns its results in slots `0..` of its frame.
 
-use crate::types::ValType;
+use crate::types::{RefType, ValType};
 
 macro_rules! define_ops {
     ($enum:ident, $( $name:ident = $code:literal : $ty:ident -> $rty:ident ),* $(,)?) => {
@@ -321,7 +321,8 @@ impl StoreKind {
 }
 
 /// One instruction of the internal code. Slot operands are relative to the
-/// frame; `d` is the destination slot, `a`, `b`, `c` source slots.
+/// frame; `d` is the destination slot, `a`, `b`, `c` source slots. Type
+/// operands (`ty`, `dt`, `st`) are module type indices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(missing_docs)]
 pub enum Op {
@@ -454,6 +455,89 @@ pub enum Op {
     /// A SIMD instruction ([`crate::simd`]); `imm` indexes
     /// [`FuncCode::simd`].
     Simd { op: u16, d: u32, a: u32, imm: u32 },
+    /// `call_ref`: calls the function reference in slot `a` (traps if
+    /// null) with its frame at `base` (see [`Op::Call`]).
+    CallRef { a: u32, base: u32, refs: u32 },
+    /// `return_call_ref`: a tail call of the function reference in `a`.
+    ReturnCallRef { a: u32, base: u32 },
+    /// `ref.as_non_null`: copies `a` to `d`, trapping if it is null.
+    RefAsNonNull { d: u32, a: u32 },
+    /// Jumps if the reference in slot `a` is null.
+    BrOnNull { a: u32, to: u32 },
+    /// Jumps if the reference in slot `a` is not null.
+    BrOnNonNull { a: u32, to: u32 },
+    /// Jumps if whether the reference in slot `a` matches type `cast`
+    /// ([`FuncCode::casts`]) is `on` (`br_on_cast`, `br_on_cast_fail`).
+    BrOnCast { a: u32, cast: u32, to: u32, on: bool },
+    /// `ref.test`: whether `a` matches type `cast`.
+    RefTest { d: u32, a: u32, cast: u32 },
+    /// `ref.cast`: copies `a` to `d`, trapping if it does not match type
+    /// `cast`.
+    RefCast { d: u32, a: u32, cast: u32 },
+    /// `ref.eq`
+    RefEq { d: u32, a: u32, b: u32 },
+    /// `ref.i31`
+    RefI31 { d: u32, a: u32 },
+    /// `i31.get_s` / `i31.get_u`
+    I31Get { d: u32, a: u32, signed: bool },
+    /// `struct.new ty` with the field values at `base..`.
+    StructNew { d: u32, ty: u32, base: u32 },
+    /// `struct.new_default ty`
+    StructNewDefault { d: u32, ty: u32 },
+    /// `struct.get{_s,_u} ty field` of the struct in `a`.
+    StructGet {
+        d: u32,
+        a: u32,
+        ty: u32,
+        field: u32,
+        ext: Ext,
+    },
+    /// `struct.set ty field`: the struct in `a`, the value in `v`.
+    StructSet { a: u32, v: u32, ty: u32, field: u32 },
+    /// `array.new ty`: value and length at `base..`.
+    ArrayNew { d: u32, ty: u32, base: u32 },
+    /// `array.new_default ty`: length in `n`.
+    ArrayNewDefault { d: u32, ty: u32, n: u32 },
+    /// `array.new_fixed ty n`: the values at `base..`.
+    ArrayNewFixed { d: u32, ty: u32, base: u32, n: u32 },
+    /// `array.new_data ty seg`: offset and length at `base..`.
+    ArrayNewData { d: u32, ty: u32, seg: u32, base: u32 },
+    /// `array.new_elem ty seg`: offset and length at `base..`.
+    ArrayNewElem { d: u32, ty: u32, seg: u32, base: u32 },
+    /// `array.get{_s,_u} ty`: the array in `a`, the index in `i`.
+    ArrayGet {
+        d: u32,
+        a: u32,
+        i: u32,
+        ty: u32,
+        ext: Ext,
+    },
+    /// `array.set ty`: array, index and value at `base..`.
+    ArraySet { ty: u32, base: u32 },
+    /// `array.len`
+    ArrayLen { d: u32, a: u32 },
+    /// `array.fill ty`: array, offset, value and length at `base..`.
+    ArrayFill { ty: u32, base: u32 },
+    /// `array.copy dt st`: destination array and offset, source array and
+    /// offset, length at `base..`.
+    ArrayCopy { dt: u32, st: u32, base: u32 },
+    /// `array.init_data ty seg`: array, destination offset, source offset
+    /// and length at `base..`.
+    ArrayInitData { ty: u32, seg: u32, base: u32 },
+    /// `array.init_elem ty seg` (operands as [`Op::ArrayInitData`]).
+    ArrayInitElem { ty: u32, seg: u32, base: u32 },
+}
+
+/// How a packed field or element is read (`struct.get`, `array.get`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Ext {
+    /// Not packed.
+    No,
+    /// Sign-extended (`_s`).
+    S,
+    /// Zero-extended (`_u`).
+    U,
 }
 
 impl Op {
@@ -475,7 +559,23 @@ impl Op {
             | Op::RefIsNull { d, .. }
             | Op::RefFunc { d, .. }
             | Op::Un { d, .. }
-            | Op::Bin { d, .. } => Some(d),
+            | Op::Bin { d, .. }
+            | Op::RefAsNonNull { d, .. }
+            | Op::RefTest { d, .. }
+            | Op::RefCast { d, .. }
+            | Op::RefEq { d, .. }
+            | Op::RefI31 { d, .. }
+            | Op::I31Get { d, .. }
+            | Op::StructNew { d, .. }
+            | Op::StructNewDefault { d, .. }
+            | Op::StructGet { d, .. }
+            | Op::ArrayNew { d, .. }
+            | Op::ArrayNewDefault { d, .. }
+            | Op::ArrayNewFixed { d, .. }
+            | Op::ArrayNewData { d, .. }
+            | Op::ArrayNewElem { d, .. }
+            | Op::ArrayGet { d, .. }
+            | Op::ArrayLen { d, .. } => Some(d),
             _ => None,
         }
     }
@@ -512,6 +612,9 @@ pub struct FuncCode {
     /// Reference maps: slots holding references while a call is made
     /// (entry 0 is empty).
     pub refmaps: Vec<Box<[u32]>>,
+    /// Target types of casts (`ref.test`, `ref.cast`, `br_on_cast`), with
+    /// module type indices.
+    pub casts: Vec<RefType>,
     /// Types of the parameters and locals (in order).
     pub locals: Vec<ValType>,
     /// Slots of the parameters.

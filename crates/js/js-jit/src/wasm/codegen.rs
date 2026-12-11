@@ -166,6 +166,35 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         | Op::RefFunc { .. }
         | Op::Throw { .. }
         | Op::ThrowRef { .. } => false,
+        // Typed function references and GC: interpreted (these functions
+        // use references, which `uses_refs` already declines).
+        Op::CallRef { .. }
+        | Op::ReturnCallRef { .. }
+        | Op::RefAsNonNull { .. }
+        | Op::BrOnNull { .. }
+        | Op::BrOnNonNull { .. }
+        | Op::BrOnCast { .. }
+        | Op::RefTest { .. }
+        | Op::RefCast { .. }
+        | Op::RefEq { .. }
+        | Op::RefI31 { .. }
+        | Op::I31Get { .. }
+        | Op::StructNew { .. }
+        | Op::StructNewDefault { .. }
+        | Op::StructGet { .. }
+        | Op::StructSet { .. }
+        | Op::ArrayNew { .. }
+        | Op::ArrayNewDefault { .. }
+        | Op::ArrayNewFixed { .. }
+        | Op::ArrayNewData { .. }
+        | Op::ArrayNewElem { .. }
+        | Op::ArrayGet { .. }
+        | Op::ArraySet { .. }
+        | Op::ArrayLen { .. }
+        | Op::ArrayFill { .. }
+        | Op::ArrayCopy { .. }
+        | Op::ArrayInitData { .. }
+        | Op::ArrayInitElem { .. } => false,
         _ => true,
     })
 }

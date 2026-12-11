@@ -3,7 +3,10 @@
 //! here and decoded by the validator ([`crate::validate`]), which also
 //! compiles them.
 
-use crate::types::{FuncType, GlobalType, Limits, MemType, TableType, ValType};
+use crate::types::{
+    CompositeType, FieldType, FuncType, GlobalType, HeapType, Limits, MemType, RefType,
+    StorageType, SubType, TableType, ValType,
+};
 
 /// A decoding or validation error (`WebAssembly.CompileError`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,18 +200,66 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// A heap type: an abstract type's byte or a type index (`s33`).
+    pub(crate) fn heap_type(&mut self) -> Result<HeapType> {
+        let at = self.offset();
+        if let Some(&b) = self.data.get(self.pos)
+            && let Some(h) = HeapType::from_byte(b)
+        {
+            self.pos += 1;
+            return Ok(h);
+        }
+        let i = self.s33()?;
+        if i < 0 || i > i64::from(u32::MAX) {
+            return err(at, "malformed heap type");
+        }
+        Ok(HeapType::concrete(i as u32))
+    }
+
+    /// The rest of a reference type after its first byte `b` (`None`: `b`
+    /// starts no reference type).
+    fn ref_type_after(&mut self, b: u8) -> Result<Option<RefType>> {
+        Ok(Some(match b {
+            0x64 => RefType::non_null(self.heap_type()?),
+            0x63 => RefType::null(self.heap_type()?),
+            _ => match HeapType::from_byte(b) {
+                Some(h) => RefType::null(h),
+                None => return Ok(None),
+            },
+        }))
+    }
+
     pub(crate) fn val_type(&mut self) -> Result<ValType> {
         let b = self.u8()?;
-        ValType::from_byte(b).map_or_else(|| err(self.offset() - 1, "malformed value type"), Ok)
+        if let Some(t) = ValType::from_byte(b) {
+            return Ok(t);
+        }
+        match self.ref_type_after(b)? {
+            Some(r) => Ok(ValType::Ref(r)),
+            None => err(self.offset() - 1, "malformed value type"),
+        }
     }
 
     pub(crate) fn ref_type(&mut self) -> Result<ValType> {
         let b = self.u8()?;
-        match b {
-            0x70 => Ok(ValType::FuncRef),
-            0x6F => Ok(ValType::ExternRef),
-            0x69 => Ok(ValType::ExnRef),
-            _ => err(self.offset() - 1, "malformed reference type"),
+        match self.ref_type_after(b)? {
+            Some(r) => Ok(ValType::Ref(r)),
+            None => err(self.offset() - 1, "malformed reference type"),
+        }
+    }
+
+    /// A storage type (a value type or a packed type).
+    pub(crate) fn storage_type(&mut self) -> Result<StorageType> {
+        match self.data.get(self.pos) {
+            Some(0x78) => {
+                self.pos += 1;
+                Ok(StorageType::I8)
+            }
+            Some(0x77) => {
+                self.pos += 1;
+                Ok(StorageType::I16)
+            }
+            _ => Ok(StorageType::Val(self.val_type()?)),
         }
     }
 
@@ -301,8 +352,8 @@ pub enum ConstOp {
     F64(u64),
     /// `v128.const`
     V128(u128),
-    /// `ref.null t`
-    RefNull(ValType),
+    /// `ref.null ht`
+    RefNull(HeapType),
     /// `ref.func x`
     RefFunc(u32),
     /// `global.get x`
@@ -319,6 +370,22 @@ pub enum ConstOp {
     I64Sub,
     /// `i64.mul`
     I64Mul,
+    /// `struct.new x`
+    StructNew(u32),
+    /// `struct.new_default x`
+    StructNewDefault(u32),
+    /// `array.new x`
+    ArrayNew(u32),
+    /// `array.new_default x`
+    ArrayNewDefault(u32),
+    /// `array.new_fixed x n`
+    ArrayNewFixed(u32, u32),
+    /// `ref.i31`
+    RefI31,
+    /// `any.convert_extern`
+    AnyConvertExtern,
+    /// `extern.convert_any`
+    ExternConvertAny,
 }
 
 /// A constant expression.
@@ -380,8 +447,19 @@ pub struct Body {
 /// A decoded module.
 #[derive(Debug, Clone, Default)]
 pub struct Module {
-    /// Function types.
+    /// The function type of every type index (empty for struct and array
+    /// types; the validator checks that function types are used where one
+    /// is expected).
     pub types: Vec<FuncType>,
+    /// Every type definition (GC: subtypes, struct and array types).
+    pub sub_types: Vec<SubType>,
+    /// Recursion groups: (first type index, number of types).
+    pub rec_groups: Vec<(u32, u32)>,
+    /// Canonical type id of every type index ([`crate::canon`]; set by the
+    /// validator).
+    pub canon: Vec<u32>,
+    /// Initializers of the defined tables (`None`: null).
+    pub table_inits: Vec<Option<ConstExpr>>,
     /// Imports.
     pub imports: Vec<Import>,
     /// Type index of every function (imports first).
@@ -495,7 +573,7 @@ pub(crate) fn const_expr(r: &mut Reader<'_>) -> Result<ConstExpr> {
             0x42 => ConstOp::I64(r.s64()?),
             0x43 => ConstOp::F32(r.f32_bits()?),
             0x44 => ConstOp::F64(r.f64_bits()?),
-            0xD0 => ConstOp::RefNull(r.ref_type()?),
+            0xD0 => ConstOp::RefNull(r.heap_type()?),
             0xD2 => ConstOp::RefFunc(r.u32()?),
             0x23 => ConstOp::GlobalGet(r.u32()?),
             0x6A => ConstOp::I32Add,
@@ -504,6 +582,17 @@ pub(crate) fn const_expr(r: &mut Reader<'_>) -> Result<ConstExpr> {
             0x7C => ConstOp::I64Add,
             0x7D => ConstOp::I64Sub,
             0x7E => ConstOp::I64Mul,
+            0xFB => match r.u32()? {
+                0 => ConstOp::StructNew(r.u32()?),
+                1 => ConstOp::StructNewDefault(r.u32()?),
+                6 => ConstOp::ArrayNew(r.u32()?),
+                7 => ConstOp::ArrayNewDefault(r.u32()?),
+                8 => ConstOp::ArrayNewFixed(r.u32()?, r.u32()?),
+                26 => ConstOp::AnyConvertExtern,
+                27 => ConstOp::ExternConvertAny,
+                28 => ConstOp::RefI31,
+                _ => return err(r.offset(), "constant expression required"),
+            },
             0xFD => {
                 let sub = r.u32()?;
                 if sub != 12 {
@@ -569,21 +658,26 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                 m.customs.push((name, rest));
             }
             1 => {
-                let n = s.len(3)?;
+                let n = s.len(1)?;
                 for _ in 0..n {
-                    let form = s.u8()?;
-                    if form != 0x60 {
-                        return err(s.offset() - 1, "malformed function type");
+                    let start = m.sub_types.len() as u32;
+                    if s.data.get(s.pos) == Some(&0x4E) {
+                        s.pos += 1;
+                        let k = s.len(1)?;
+                        for _ in 0..k {
+                            m.sub_types.push(sub_type(&mut s)?);
+                        }
+                    } else {
+                        m.sub_types.push(sub_type(&mut s)?);
                     }
-                    let np = s.len(1)?;
-                    let params = (0..np).map(|_| s.val_type()).collect::<Result<Vec<_>>>()?;
-                    let nr = s.len(1)?;
-                    let results = (0..nr).map(|_| s.val_type()).collect::<Result<Vec<_>>>()?;
-                    m.types.push(FuncType {
-                        params: params.into(),
-                        results: results.into(),
-                    });
+                    let len = m.sub_types.len() as u32 - start;
+                    m.rec_groups.push((start, len));
                 }
+                m.types = m
+                    .sub_types
+                    .iter()
+                    .map(|t| t.func().cloned().unwrap_or_default())
+                    .collect();
             }
             2 => {
                 let n = s.len(3)?;
@@ -636,9 +730,17 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                 let n = s.len(3)?;
                 for _ in 0..n {
                     if s.data.get(s.pos) == Some(&0x40) {
-                        return s.fail("malformed reference type");
+                        // A table with an initializer expression.
+                        s.pos += 1;
+                        if s.u8()? != 0 {
+                            return s.fail("malformed table");
+                        }
+                        m.tables.push(table_type(&mut s)?);
+                        m.table_inits.push(Some(const_expr(&mut s)?));
+                    } else {
+                        m.tables.push(table_type(&mut s)?);
+                        m.table_inits.push(None);
                     }
-                    m.tables.push(table_type(&mut s)?);
                 }
             }
             5 => {
@@ -776,6 +878,61 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
     Ok(m)
 }
 
+/// A subtype definition (`sub`, `sub final` or a plain composite type).
+fn sub_type(s: &mut Reader<'_>) -> Result<SubType> {
+    let (is_final, supertype) = match s.data.get(s.pos) {
+        Some(&b @ (0x50 | 0x4F)) => {
+            s.pos += 1;
+            let n = s.len(1)?;
+            let mut sup = None;
+            for i in 0..n {
+                let x = s.u32()?;
+                if i > 0 {
+                    return s.fail("multiple supertypes");
+                }
+                sup = Some(x);
+            }
+            (b == 0x4F, sup)
+        }
+        _ => (true, None),
+    };
+    let form = s.u8()?;
+    let composite = match form {
+        0x60 => {
+            let np = s.len(1)?;
+            let params = (0..np).map(|_| s.val_type()).collect::<Result<Vec<_>>>()?;
+            let nr = s.len(1)?;
+            let results = (0..nr).map(|_| s.val_type()).collect::<Result<Vec<_>>>()?;
+            CompositeType::Func(FuncType {
+                params: params.into(),
+                results: results.into(),
+            })
+        }
+        0x5F => {
+            let n = s.len(2)?;
+            let fields = (0..n).map(|_| field_type(s)).collect::<Result<Vec<_>>>()?;
+            CompositeType::Struct(fields.into())
+        }
+        0x5E => CompositeType::Array(field_type(s)?),
+        _ => return err(s.offset() - 1, "malformed function type"),
+    };
+    Ok(SubType {
+        is_final,
+        supertype,
+        composite,
+    })
+}
+
+fn field_type(s: &mut Reader<'_>) -> Result<FieldType> {
+    let storage = s.storage_type()?;
+    let mutable = match s.u8()? {
+        0 => false,
+        1 => true,
+        _ => return err(s.offset() - 1, "malformed mutability"),
+    };
+    Ok(FieldType { storage, mutable })
+}
+
 /// A tag type: an attribute (0: exception) and a function type index.
 fn tag_type(s: &mut Reader<'_>) -> Result<u32> {
     if s.u8()? != 0 {
@@ -805,8 +962,10 @@ fn elem_segment(s: &mut Reader<'_>) -> Result<ElemSegment> {
     };
     // Flags 0 and 4 have no element kind / type (funcref).
     let has_kind = passive_or_decl || explicit_table;
+    // Function indices are references of type `(ref func)`.
+    let func = ValType::Ref(RefType::non_null(HeapType::Func));
     let ty = if !has_kind {
-        ValType::FuncRef
+        if exprs { ValType::FuncRef } else { func }
     } else if exprs {
         s.ref_type()?
     } else {
@@ -814,7 +973,7 @@ fn elem_segment(s: &mut Reader<'_>) -> Result<ElemSegment> {
         if k != 0 {
             return s.fail("malformed element kind");
         }
-        ValType::FuncRef
+        func
     };
     let n = s.len(1)?;
     let mut items = Vec::with_capacity(n as usize);
