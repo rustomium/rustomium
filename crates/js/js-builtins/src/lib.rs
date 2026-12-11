@@ -21,7 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod array;
-mod atomics;
+pub mod atomics;
 mod base64;
 mod bigint;
 mod boolean;

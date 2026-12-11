@@ -189,6 +189,10 @@ impl RuntimeBuilder {
             init_realm,
             print: Some(print_hook),
         });
+        #[cfg(feature = "jit")]
+        {
+            vm.shared_memory = Some(oxide_js_jit::shared_memory);
+        }
         let mark = vm.root_stack_mark();
         let realm = vm.create_realm();
         vm.realm = realm;
@@ -272,7 +276,7 @@ pub fn jit_available() -> bool {
 /// tripped limit ends execution with [`JsError::Halted`], which scripts
 /// cannot catch.
 pub struct Runtime {
-    vm: Vm,
+    pub(crate) vm: Vm,
     realm: RealmId,
     reg: Rc<Registry>,
 }
@@ -600,6 +604,21 @@ impl Runtime {
     /// runs out, execution fails with [`JsError::Halted`].
     pub fn set_step_limit(&mut self, steps: Option<u64>) {
         self.vm.steps_left = steps.unwrap_or(u64::MAX);
+    }
+
+    /// Whether `Atomics.wait` may suspend this agent (ECMA-262
+    /// [[CanBlock]]): with false it throws a TypeError, as on a browser's
+    /// main thread. By default a wait blocks for at most a second (a minute
+    /// with the test262 host); true lifts the bound.
+    pub fn set_agent_can_block(&mut self, on: bool) {
+        let v = if on {
+            RawValue::Number(f64::INFINITY)
+        } else {
+            RawValue::Bool(false)
+        };
+        self.vm
+            .host_data
+            .insert(oxide_js_builtins::atomics::CAN_BLOCK_KEY, v);
     }
 
     /// The remaining step budget (`None` = unlimited).

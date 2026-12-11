@@ -281,6 +281,9 @@ fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>, jit: Ji
     rt.set_stack_limit(40 * 1024 * 1024);
     rt.set_step_limit(Some(STEP_LIMIT));
     rt.set_heap_limit(Some(HEAP_LIMIT));
+    if test.meta.has_flag("CanBlockIsFalse") {
+        rt.set_agent_can_block(false);
+    }
     let file = test.path.to_string_lossy();
     let result = match job.mode {
         Mode::Sloppy => rt.eval_script(&format!("{prelude}{}", test.source), &file),

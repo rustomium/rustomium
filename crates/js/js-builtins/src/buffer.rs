@@ -129,7 +129,12 @@ pub(crate) fn new_buffer(
     vm.alloc(JsObject::new(
         Some(proto),
         ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
-            bytes: Some(vec![0; len]).into(),
+            // A fixed-length SharedArrayBuffer's memory can be shared with
+            // other agents (threads); a growable one stays in this agent.
+            bytes: match vm.shared_memory {
+                Some(alloc) if shared && max.is_none() => alloc(len).into(),
+                _ => Some(vec![0; len]).into(),
+            },
             max_len: max,
             shared,
             detach_key: Value::Undefined,
