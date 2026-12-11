@@ -43,7 +43,7 @@ use std::rc::Rc;
 
 use oxide_js_vm::Vm;
 use oxide_js_wasm::runtime::{
-    Exit, FUEL, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr,
+    Exit, FUEL, FuncKind, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr,
     run_interpreted, safepoint, table_init,
 };
 
@@ -127,6 +127,8 @@ pub(crate) struct Helpers {
     pub(crate) table_copy: i64,
     /// [`h_table_init`]: `(ctx, table, seg, d, s, n) -> status`.
     pub(crate) table_init: i64,
+    /// [`h_tail_target`]: `(ctx, table, type, index) -> entry, 0 or 1`.
+    pub(crate) tail_target: i64,
 }
 
 impl Helpers {
@@ -145,6 +147,7 @@ impl Helpers {
             table_size: h_table_size as *const () as i64,
             table_copy: h_table_copy as *const () as i64,
             table_init: h_table_init as *const () as i64,
+            tail_target: h_tail_target as *const () as i64,
         }
     }
 }
@@ -417,6 +420,50 @@ unsafe extern "C" fn h_call_indirect(
             call_func(vm, &fi, slots)
         })
     }
+}
+
+/// The target of a `return_call_indirect` through table `table` with
+/// expected type `ty`: the function table entry if it is a compiled
+/// function of this instance (the caller tail-calls it; the callee index is
+/// stored for the lazy thunk), 0 for any other function (the caller calls
+/// it with [`h_call_indirect`]), 1 after a trap.
+unsafe extern "C" fn h_tail_target(ctx: *mut WasmCtx, table: u32, ty: u32, index: u32) -> usize {
+    let mut entry = 0usize;
+    // SAFETY: compiled code passes its context.
+    let st = unsafe {
+        helper(ctx, |vm, inst| {
+            let bits = {
+                let e = inst.tables[table as usize].elems.borrow();
+                match e.get(index as usize) {
+                    Some(&b) => b,
+                    None => return Err(Exit::Trap(Trap::UndefinedElement)),
+                }
+            };
+            if bits == 0 {
+                return Err(Exit::Trap(Trap::UninitializedElement));
+            }
+            let Some(fi) = func_from_ref(vm, bits) else {
+                return Err(Exit::Trap(Trap::UninitializedElement));
+            };
+            if fi.sig != inst.module.sigs[ty as usize] {
+                return Err(Exit::Trap(Trap::IndirectCallTypeMismatch));
+            }
+            if let FuncKind::Wasm {
+                inst: fi_inst,
+                index,
+            } = &fi.kind
+                && Rc::ptr_eq(fi_inst, inst)
+            {
+                let d = (index - inst.num_imported_funcs()) as usize;
+                if inst.module.compiled_mask[d] {
+                    (*ctx).callee = *index;
+                    entry = *(*ctx).funcs.add(d) as usize;
+                }
+            }
+            Ok(())
+        })
+    };
+    if st != 0 { 1 } else { entry }
 }
 
 /// The fuel ran out: charges the step budget, checks for interrupts.

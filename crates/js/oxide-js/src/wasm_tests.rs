@@ -306,6 +306,53 @@ fn memory64_and_table64() {
 }
 
 #[test]
+fn tail_calls() {
+    check(
+        r#"(module
+          (import "env" "id" (func $id (param i64) (result i64)))
+          (type $t (func (param i64 i64) (result i64)))
+          (table 3 funcref)
+          (elem (i32.const 0) $sum_ind $even $odd)
+          (func $sum (export "sum") (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (local.get 1))
+              (else (return_call $sum (i64.sub (local.get 0) (i64.const 1))
+                                      (i64.add (local.get 1) (local.get 0))))))
+          (func $sum_ind (export "sum_ind") (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (local.get 1))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1))
+                      (i64.add (local.get 1) (local.get 0))
+                      (i32.const 0)))))
+          (func $even (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (i64.const 1))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1)) (local.get 1) (i32.const 2)))))
+          (func $odd (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (i64.const 0))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1)) (local.get 1) (i32.const 1)))))
+          (func (export "even") (param i64) (result i64)
+            (return_call $even (local.get 0) (i64.const 0)))
+          (func (export "via_import") (param i64) (result i64)
+            (return_call $id (local.get 0)))
+          (func (export "bad") (result i64)
+            (return_call_indirect (type $t) (i64.const 0) (i64.const 0) (i32.const 7)))
+        )"#,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+            { env: { id: x => x * 2n } }).exports;
+        ok(e.sum(1000000n, 0n) === 500000500000n, 'return_call loop');
+        ok(e.sum_ind(1000000n, 0n) === 500000500000n, 'return_call_indirect loop');
+        ok(e.even(1000001n) === 0n && e.even(1000000n) === 1n, 'mutual recursion');
+        ok(e.via_import(21n) === 42n, 'tail call of an import');
+        throws(() => e.bad(), WebAssembly.RuntimeError, 'undefined element');",
+    );
+}
+
+#[test]
 fn promises() {
     for (tier, mut rt) in tiers() {
         let src = format!(

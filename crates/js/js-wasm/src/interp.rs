@@ -698,6 +698,34 @@ fn execute(
                         }
                     }
                 }
+                Op::ReturnCall { f, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let callee = callee_of(vm, &inst, f);
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    if tail_call(vm, stack, frames, mem, mark, &inst, callee, base, b)? {
+                        return Ok(());
+                    }
+                    continue 'frames;
+                }
+                Op::ReturnCallIndirect { site, i, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let s = code.indirect[site as usize];
+                    let fi = indirect_target(vm, &inst, &module, s, stack[base + i as usize])?;
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let callee = callee_of_inst(&fi);
+                    if tail_call(vm, stack, frames, mem, mark, &inst, callee, base, b)? {
+                        return Ok(());
+                    }
+                    continue 'frames;
+                }
                 Op::CallIndirect { site, i, base: b } => {
                     fuel -= 1;
                     if fuel <= 0 {
@@ -1032,6 +1060,87 @@ fn enter(
         base: at,
     });
     Ok(())
+}
+
+/// The function a `call_indirect` of site `s` with index `idx` calls, or
+/// a trap.
+fn indirect_target(
+    vm: &mut Vm,
+    inst: &InstanceRt,
+    module: &crate::runtime::ModuleRt,
+    s: crate::ir::IndirectSite,
+    idx: u64,
+) -> Result<Rc<FuncInst>, Exit> {
+    let idx = ix(idx, s.wide);
+    let bits = {
+        let e = inst.tables[s.table as usize].elems.borrow();
+        match usize::try_from(idx).ok().and_then(|i| e.get(i)) {
+            Some(&bits) => bits,
+            None => return Err(Trap::UndefinedElement.into()),
+        }
+    };
+    if bits == 0 {
+        return Err(Trap::UninitializedElement.into());
+    }
+    let Some(fi) = func_from_ref(vm, bits) else {
+        return Err(Trap::UninitializedElement.into());
+    };
+    if fi.sig != module.sigs[s.ty as usize] {
+        return Err(Trap::IndirectCallTypeMismatch.into());
+    }
+    Ok(fi)
+}
+
+/// A tail call from the top frame (at `base`, arguments at `base + b`):
+/// an interpreted callee replaces the frame; other callees are called and
+/// their results returned. Whether the activation is done (the frame was
+/// the last one and has returned).
+#[allow(clippy::too_many_arguments)]
+fn tail_call(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    mark: usize,
+    inst: &Rc<InstanceRt>,
+    callee: Callee,
+    base: usize,
+    b: u32,
+) -> Result<bool, Exit> {
+    let at = base + b as usize;
+    match callee {
+        Callee::Frame(ci, d) => {
+            let c = &ci.module.code[d as usize];
+            let np = c.param_slots as usize;
+            reserve(stack, at, np)?;
+            stack.copy_within(at..at + np, base);
+            reserve(stack, base, c.frame_slots as usize)?;
+            stack[base + np..base + c.local_slots as usize].fill(0);
+            if !Rc::ptr_eq(inst, &ci) {
+                mem.switch(vm, &ci);
+            }
+            *frames.last_mut().expect("frame") = Frame {
+                inst: ci,
+                func: d,
+                pc: 0,
+                base,
+            };
+            Ok(false)
+        }
+        Callee::Out(fi) => {
+            call_out(vm, stack, frames, mem, mark, inst, &fi, at)?;
+            let nr = fi.ty.result_slots() as usize;
+            stack.copy_within(at..at + nr, base);
+            frames.pop();
+            let Some(caller) = frames.last() else {
+                return Ok(true);
+            };
+            if !Rc::ptr_eq(&caller.inst, inst) {
+                mem.switch(vm, &caller.inst.clone());
+            }
+            Ok(false)
+        }
+    }
 }
 
 /// Calls `fi` (JS or compiled code) with its arguments at slot `at`.

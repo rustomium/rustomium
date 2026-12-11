@@ -914,6 +914,15 @@ impl<'a> FuncCompiler<'a> {
         Ok((base, refs))
     }
 
+    /// Checks that a tail callee of type `ft` returns the function's
+    /// results.
+    fn tail_results(&mut self, ft: &FuncType) -> Result<()> {
+        if ft.results != self.ctrls[0].results {
+            return self.fail("type mismatch");
+        }
+        Ok(())
+    }
+
     fn call_results(&mut self, ft: &FuncType, base: u32) {
         for &t in ft.results.iter() {
             self.push(t);
@@ -1146,6 +1155,60 @@ impl<'a> FuncCompiler<'a> {
                         });
                     }
                     self.call_results(&ft, base);
+                }
+                0x12 => {
+                    let f = r.u32()?;
+                    let Some(ft) = self.m.func_type(f).cloned() else {
+                        return self.fail("unknown function");
+                    };
+                    self.tail_results(&ft)?;
+                    self.code.uses_refs |= ft
+                        .params
+                        .iter()
+                        .chain(ft.results.iter())
+                        .any(|t| t.is_ref());
+                    let (base, _) = self.do_call(&ft)?;
+                    if self.live() {
+                        self.code.tail_calls = true;
+                    }
+                    self.emit(Op::ReturnCall { f, base });
+                    self.set_unreachable();
+                }
+                0x13 => {
+                    let ty = r.u32()?;
+                    let table = r.u32()?;
+                    let et = self.table(table)?;
+                    let Some(ft) = self.m.types.get(ty as usize).cloned() else {
+                        return self.fail("unknown type");
+                    };
+                    if et != ValType::FuncRef {
+                        return self.fail("type mismatch");
+                    }
+                    self.tail_results(&ft)?;
+                    self.code.uses_refs |= ft
+                        .params
+                        .iter()
+                        .chain(ft.results.iter())
+                        .any(|t| t.is_ref());
+                    let at = self.table_addr(table)?;
+                    let i = self.pop_t(at)?;
+                    let (base, _) = self.do_call(&ft)?;
+                    if self.live() {
+                        self.code.tail_calls = true;
+                        let site = self.code.indirect.len() as u32;
+                        self.code.indirect.push(IndirectSite {
+                            table,
+                            ty,
+                            refs: 0,
+                            wide: at == ValType::I64,
+                        });
+                        self.emit(Op::ReturnCallIndirect {
+                            site,
+                            i: i.src,
+                            base,
+                        });
+                    }
+                    self.set_unreachable();
                 }
                 0x1A => {
                     self.pop()?;

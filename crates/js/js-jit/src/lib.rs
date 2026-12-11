@@ -810,7 +810,18 @@ fn host_isa() -> Option<OwnedTargetIsa> {
 /// The host ISA; `fast`: without optimization passes (see
 /// [`LARGE_FUNCTION`]).
 fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
-    host_isa_for(fast, regalloc_override())
+    host_isa_for(fast, regalloc_override(), false)
+}
+
+/// The host ISA for WebAssembly modules with tail calls: Cranelift's tail
+/// calls need frame pointers (`fast`: as for [`host_isa_baseline`]).
+#[cfg(feature = "wasm")]
+fn host_isa_tail(fast: bool) -> Option<OwnedTargetIsa> {
+    if fast {
+        host_isa_for(true, Some("single_pass"), true)
+    } else {
+        host_isa_for(false, regalloc_override(), true)
+    }
 }
 
 /// The host ISA for code compiled as fast as possible and replaced later
@@ -818,10 +829,14 @@ fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
 /// and regalloc2's single-pass allocator.
 #[cfg(feature = "wasm")]
 fn host_isa_baseline() -> Option<OwnedTargetIsa> {
-    host_isa_for(true, Some("single_pass"))
+    host_isa_for(true, Some("single_pass"), false)
 }
 
-fn host_isa_for(fast: bool, regalloc: Option<&str>) -> Option<OwnedTargetIsa> {
+fn host_isa_for(
+    fast: bool,
+    regalloc: Option<&str>,
+    frame_pointers: bool,
+) -> Option<OwnedTargetIsa> {
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         return None;
     }
@@ -831,6 +846,9 @@ fn host_isa_for(fast: bool, regalloc: Option<&str>) -> Option<OwnedTargetIsa> {
         .ok()?;
     flags.set("use_colocated_libcalls", "false").ok()?;
     flags.set("is_pic", "false").ok()?;
+    if frame_pointers {
+        flags.set("preserve_frame_pointers", "true").ok()?;
+    }
     // Stack probes: a frame larger than a page must touch its pages in
     // order, or the prologue moves the stack pointer past the guard page
     // (Windows grows the stack one guard page at a time) and the first

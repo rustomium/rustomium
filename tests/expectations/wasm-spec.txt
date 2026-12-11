@@ -2025,10 +2025,6 @@ return_call.wast:141
 return_call.wast:141 (jit)
 return_call.wast:142
 return_call.wast:142 (jit)
-return_call.wast:184
-return_call.wast:184 (jit)
-return_call.wast:189
-return_call.wast:189 (jit)
 return_call.wast:3
 return_call.wast:3 (jit)
 return_call_indirect.wast:247
@@ -2133,10 +2129,6 @@ return_call_indirect.wast:304
 return_call_indirect.wast:304 (jit)
 return_call_indirect.wast:305
 return_call_indirect.wast:305 (jit)
-return_call_indirect.wast:487
-return_call_indirect.wast:487 (jit)
-return_call_indirect.wast:493
-return_call_indirect.wast:493 (jit)
 return_call_ref.wast:168
 return_call_ref.wast:168 (jit)
 return_call_ref.wast:169

@@ -72,6 +72,17 @@ pub(crate) fn func_signature(cc: CallConv, ft: &FuncType) -> Signature {
     s
 }
 
+/// The calling convention of the wasm functions of a module whose code is
+/// `code`: `tail` if any function makes tail calls (a tail call needs a
+/// callee of the same convention), else `default`.
+pub(crate) fn wasm_cc(default: CallConv, code: &[FuncCode]) -> CallConv {
+    if code.iter().any(|c| c.tail_calls) {
+        CallConv::Tail
+    } else {
+        default
+    }
+}
+
 /// The signature of trampolines: `(ctx, slots)`.
 pub(crate) fn trampoline_signature(cc: CallConv) -> Signature {
     let mut s = Signature::new(cc);
@@ -132,9 +143,14 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         Op::Call { f, .. } => m
             .func_type(*f)
             .is_some_and(|t| t.params.iter().chain(t.results.iter()).all(num)),
-        Op::CallIndirect { site, .. } => {
-            let ty = &m.types[code.indirect[*site as usize].ty as usize];
+        Op::ReturnCall { f, .. } => m
+            .func_type(*f)
+            .is_some_and(|t| t.params.iter().chain(t.results.iter()).all(num)),
+        Op::CallIndirect { site, .. } | Op::ReturnCallIndirect { site, .. } => {
+            let s = code.indirect[*site as usize];
+            let ty = &m.types[s.ty as usize];
             ty.params.iter().chain(ty.results.iter()).all(num)
+                && !(matches!(op, Op::ReturnCallIndirect { .. }) && s.wide)
         }
         // The helpers take 32-bit table indices.
         Op::TableSize { tab, .. } => !table64(*tab),
@@ -189,6 +205,10 @@ pub(crate) struct ModuleInfo<'a> {
     pub(crate) lazy: bool,
     pub(crate) helpers: Helpers,
     pub(crate) cc: CallConv,
+    /// The calling convention of compiled wasm functions (and lazy
+    /// thunks): `tail` in modules with tail calls (see [`wasm_cc`]), the
+    /// default (`cc`) otherwise.
+    pub(crate) wasm_cc: CallConv,
     pub(crate) config: TargetFrontendConfig,
     /// Memory 0 is guarded (see `super::guard`): accesses whose offset
     /// the guard region covers are not bounds-checked, and its base never
@@ -217,7 +237,7 @@ pub(crate) fn translate(
 ) -> Function {
     let ft = &info.module.types[code.ty as usize];
     let mut func = Function::new();
-    func.signature = func_signature(info.cc, ft);
+    func.signature = func_signature(info.wasm_cc, ft);
     let mut b = FunctionBuilder::new(&mut func, fctx);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -305,7 +325,7 @@ pub(crate) fn trampoline(
     }
     let funcs = b.ins().load(PTR, flags(), ctx, rt::OFF_FUNCS);
     let callee = b.ins().load(PTR, flags(), funcs, (index * 8) as i32);
-    let s = b.import_signature(func_signature(info.cc, ft));
+    let s = b.import_signature(func_signature(info.wasm_cc, ft));
     let call = b.ins().call_indirect(s, callee, &args);
     let results = b.inst_results(call).to_vec();
     if ft.results.len() == 1 {
@@ -336,7 +356,7 @@ pub(crate) fn lazy_thunk(
     fctx: &mut FunctionBuilderContext,
 ) -> Function {
     let mut func = Function::new();
-    func.signature = func_signature(info.cc, ft);
+    func.signature = func_signature(info.wasm_cc, ft);
     let mut b = FunctionBuilder::new(&mut func, fctx);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -792,6 +812,14 @@ impl Tx<'_, '_> {
                 self.terminated = true;
             }
             Op::Call { f, base, .. } => self.call(f, base),
+            Op::ReturnCall { f, base } => {
+                self.return_call(f, base);
+                self.terminated = true;
+            }
+            Op::ReturnCallIndirect { site, i, base } => {
+                self.return_call_indirect(site, i, base);
+                self.terminated = true;
+            }
             Op::CallIndirect { site, i, base } => {
                 let s = self.code.indirect[site as usize];
                 let ft = self.info.module.types[s.ty as usize].clone();
@@ -1110,7 +1138,9 @@ impl Tx<'_, '_> {
         let s = match self.sigs.get(&f) {
             Some(s) => *s,
             None => {
-                let s = self.b.import_signature(func_signature(self.info.cc, &ft));
+                let s = self
+                    .b
+                    .import_signature(func_signature(self.info.wasm_cc, &ft));
                 self.sigs.insert(f, s);
                 s
             }
@@ -1144,6 +1174,133 @@ impl Tx<'_, '_> {
                 slot += t.slots();
             }
         }
+    }
+
+    /// The callee and arguments of a direct call of compiled function `f`
+    /// with its arguments at `base`.
+    fn direct_callee(&mut self, f: u32, base: u32, ft: &FuncType) -> (SigRef, V, Vec<V>) {
+        let d = f - self.info.imported();
+        let s = self.func_sig(f, ft);
+        let funcs = self.b.use_var(self.funcs);
+        let callee = self.b.ins().load(PTR, flags(), funcs, (d * 8) as i32);
+        if self.info.lazy {
+            // For the thunk the entry may still be (see `lazy_thunk`).
+            let fi = self.b.ins().iconst(types::I32, i64::from(f));
+            self.b.ins().store(flags(), fi, self.ctx, rt::OFF_CALLEE);
+        }
+        let args = self.call_args(base, ft);
+        (s, callee, args)
+    }
+
+    /// The signature of compiled functions of the type of function `f`.
+    fn func_sig(&mut self, key: u32, ft: &FuncType) -> SigRef {
+        match self.sigs.get(&key) {
+            Some(s) => *s,
+            None => {
+                let s = self
+                    .b
+                    .import_signature(func_signature(self.info.wasm_cc, ft));
+                self.sigs.insert(key, s);
+                s
+            }
+        }
+    }
+
+    /// The context and the arguments at `base..` of a call of type `ft`.
+    fn call_args(&mut self, base: u32, ft: &FuncType) -> Vec<V> {
+        let mut args = vec![self.ctx];
+        let mut slot = base;
+        for &t in ft.params.iter() {
+            args.push(self.get(slot, t));
+            slot += t.slots();
+        }
+        args
+    }
+
+    /// `return_call` of function `f` with its arguments at `base`: a
+    /// compiled callee replaces the frame; others are called through the
+    /// call helper and their results returned.
+    fn return_call(&mut self, f: u32, base: u32) {
+        let ft = self.info.module.func_type(f).expect("function").clone();
+        let imported = self.info.imported();
+        if f >= imported && self.info.compiled[(f - imported) as usize] {
+            let (s, callee, args) = self.direct_callee(f, base, &ft);
+            self.b.ins().return_call_indirect(s, callee, &args);
+        } else {
+            self.call_out(f, base, &ft);
+            self.return_from(base);
+        }
+    }
+
+    /// `return_call_indirect`: tail-calls a compiled function of this
+    /// instance, calls any other through the helper and returns its
+    /// results.
+    fn return_call_indirect(&mut self, site: u32, i: u32, base: u32) {
+        let s = self.code.indirect[site as usize];
+        let ft = self.info.module.types[s.ty as usize].clone();
+        let idx = self.get(i, ValType::I32);
+        let hs = self.helper_sig(
+            "tail_target",
+            &[PTR, types::I32, types::I32, types::I32],
+            Some(PTR),
+        );
+        let table = self.b.ins().iconst(types::I32, i64::from(s.table));
+        let ty = self.b.ins().iconst(types::I32, i64::from(s.ty));
+        let (addr, ctx) = (self.info.helpers.tail_target, self.ctx);
+        let entry = self
+            .call_helper(hs, addr, &[ctx, table, ty, idx])
+            .expect("entry");
+        let tail = self.b.create_block();
+        let other = self.b.create_block();
+        let generic = self.b.create_block();
+        let trapped = self.b.create_block();
+        self.b.set_cold_block(trapped);
+        let big = self
+            .b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedGreaterThan, entry, 1);
+        self.b.ins().brif(big, tail, &[], other, &[]);
+        self.b.switch_to_block(tail);
+        let sig = self.func_sig(u32::MAX - s.ty, &ft);
+        let args = self.call_args(base, &ft);
+        self.b.ins().return_call_indirect(sig, entry, &args);
+        self.b.switch_to_block(other);
+        self.b.ins().brif(entry, trapped, &[], generic, &[]);
+        self.b.switch_to_block(trapped);
+        self.return_zero();
+        self.b.switch_to_block(generic);
+        let buf = self.spill_args(&ft, base);
+        let hs = self.helper_sig(
+            "call_indirect",
+            &[PTR, types::I32, types::I32, types::I32, PTR],
+            Some(types::I32),
+        );
+        let addr = self.info.helpers.call_indirect;
+        let st = self
+            .call_helper(hs, addr, &[ctx, table, ty, idx, buf.1])
+            .expect("status");
+        self.check(st);
+        self.reload_mem();
+        self.unspill_results(&ft, base, buf.0);
+        self.return_from(base);
+    }
+
+    /// Returns the function's results from slots `base..`.
+    fn return_from(&mut self, base: u32) {
+        let ft = self.ft.clone();
+        if ft.results.len() == 1 {
+            let v = self.get(base, ft.results[0]);
+            self.b.ins().return_(&[v]);
+            return;
+        }
+        let mut slot = 0;
+        for &t in ft.results.iter() {
+            let v = self.get(base + slot, t);
+            let ctx = self.ctx;
+            store_slot(&mut self.b, v, t, ctx, rt::OFF_RET + 8 * slot as i32);
+            slot += t.slots();
+        }
+        self.b.ins().return_(&[]);
     }
 
     /// Calls function `f` through the call helper (an import, a function

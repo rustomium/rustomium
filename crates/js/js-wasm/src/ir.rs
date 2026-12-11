@@ -341,6 +341,12 @@ pub enum Op {
     /// Calls function `f` with its frame at `base`; `refs` is the
     /// reference map of the caller's live reference slots (0: none).
     Call { f: u32, base: u32, refs: u32 },
+    /// Tail call (`return_call`) of function `f` with its arguments at
+    /// `base`: the callee replaces the frame and its results are returned.
+    ReturnCall { f: u32, base: u32 },
+    /// Tail call through a table (`return_call_indirect`): call site
+    /// `site`, element index in slot `i`, arguments at `base`.
+    ReturnCallIndirect { site: u32, i: u32, base: u32 },
     /// Calls through a table: call site `site` (see
     /// [`FuncCode::indirect`]), element index in slot `i`.
     CallIndirect { site: u32, i: u32, base: u32 },
@@ -514,6 +520,8 @@ pub struct FuncCode {
     pub uses_refs: bool,
     /// Whether the code uses `v128` values.
     pub uses_simd: bool,
+    /// Whether the code makes tail calls (`return_call*`).
+    pub tail_calls: bool,
 }
 
 impl FuncCode {
