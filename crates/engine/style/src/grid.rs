@@ -930,9 +930,13 @@ fn num(v: f32) -> String {
 
 fn serialize_lp(l: LengthPercentage) -> String {
     match (l.px != 0.0, l.fraction != 0.0) {
-        (_, false) => format!("{}px", num(l.px)),
+        (_, false) => format!("{}px", num(crate::values::unzoom(l.px))),
         (false, true) => format!("{}%", num(l.fraction * 100.0)),
-        (true, true) => format!("calc({}% + {}px)", num(l.fraction * 100.0), num(l.px)),
+        (true, true) => format!(
+            "calc({}% + {}px)",
+            num(l.fraction * 100.0),
+            num(crate::values::unzoom(l.px))
+        ),
     }
 }
 

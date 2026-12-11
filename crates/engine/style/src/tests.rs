@@ -5381,3 +5381,39 @@ fn curly_blocks_are_valid_only_as_whole_values() {
     assert!(ok("--y", "A { var(--x) }"));
     assert!(ok("--y", "{ } var(--x)"));
 }
+
+#[test]
+fn zoom_scales_computed_lengths() {
+    use crate::computed::{LengthPercentageAuto, Size};
+    let html = "<!DOCTYPE html><style>#p { zoom: 2; font-size: 10px; letter-spacing: 1px }\
+                #c { zoom: 150%; width: 1em; margin-left: 3px; border: thin solid }\
+                #i { margin-left: inherit }</style>\
+                <div id=p><div id=c><div id=i></div></div></div>";
+    let p = style_of(html, "p");
+    assert_eq!((p.zoom, p.effective_zoom), (2.0, 2.0));
+    assert_eq!(p.font.size, 20.0);
+    let c = style_of(html, "c");
+    assert_eq!((c.zoom, c.effective_zoom), (1.5, 3.0));
+    // Inherited lengths follow the element's zoom.
+    assert_eq!(c.font.size, 30.0);
+    assert_eq!(c.letter_spacing, 3.0);
+    assert_eq!(
+        c.width,
+        Size::LengthPercentage(crate::computed::LengthPercentage::px(30.0))
+    );
+    assert_eq!(
+        c.margin.left,
+        LengthPercentageAuto::LengthPercentage(crate::computed::LengthPercentage::px(9.0))
+    );
+    assert_eq!(c.border.left.width, 3.0);
+    let i = style_of(html, "i");
+    assert_eq!(i.effective_zoom, 3.0);
+    assert_eq!(
+        i.margin.left,
+        LengthPercentageAuto::LengthPercentage(crate::computed::LengthPercentage::px(9.0))
+    );
+    // `normal` and 0 are 1.
+    assert_eq!(styled("zoom: 0").zoom, 1.0);
+    assert_eq!(styled("zoom: normal").zoom, 1.0);
+    assert_eq!(styled("zoom: -1").zoom, 1.0);
+}

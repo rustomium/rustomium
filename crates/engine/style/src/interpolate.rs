@@ -626,6 +626,7 @@ pub fn is_interpolable(id: LonghandId) -> bool {
             | L::FlexGrow
             | L::FlexShrink
             | L::FlexBasis
+            | L::Zoom
             | L::Order
             | L::RowGap
             | L::ColumnGap
@@ -1126,6 +1127,10 @@ fn interpolate_smooth(
         }
         L::FlexGrow => {
             out.flex_grow = lerp(a.flex_grow, b.flex_grow, p).max(0.0);
+            true
+        }
+        L::Zoom => {
+            out.zoom = lerp(a.zoom, b.zoom, p).max(0.0);
             true
         }
         L::FlexShrink => {

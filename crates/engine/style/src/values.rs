@@ -213,6 +213,33 @@ pub struct Context {
     pub container_width: Option<Px>,
     /// Content-box height of the nearest size container (`cqh`, `cqb`).
     pub container_height: Option<Px>,
+    /// The effective zoom: every length is multiplied by it (the other
+    /// fields are unzoomed; CSS Viewport §4).
+    pub zoom: f32,
+}
+
+thread_local! {
+    static UNZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Runs `f` with the effective zoom that serialized computed lengths are
+/// divided by (`getComputedStyle()` reports unzoomed values).
+pub fn with_unzoom<R>(zoom: f32, f: impl FnOnce() -> R) -> R {
+    let z = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let old = UNZOOM.with(|c| c.replace(z));
+    let r = f();
+    UNZOOM.with(|c| c.set(old));
+    r
+}
+
+/// A computed length in px as serialized (see [`with_unzoom`]).
+pub fn unzoom(px: f32) -> f32 {
+    let z = UNZOOM.with(|c| c.get());
+    if z == 1.0 { px } else { px / z }
 }
 
 impl Default for Context {
@@ -226,6 +253,7 @@ impl Default for Context {
             viewport_height: 600.0,
             container_width: None,
             container_height: None,
+            zoom: 1.0,
         }
     }
 }
@@ -270,6 +298,7 @@ impl Length {
                 } / 100.0
             }
         };
+        let px = px * ctx.zoom;
         if px.is_finite() {
             px
         } else if px.is_nan() {

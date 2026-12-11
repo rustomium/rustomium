@@ -87,6 +87,9 @@ pub struct ElementMetrics {
     pub fixed: bool,
     /// Whether the element generates inline boxes (no client area).
     pub inline: bool,
+    /// The element's effective zoom (CSS Viewport §4; 0 means 1): the
+    /// attributes other than the client rects are in its unzoomed CSS px.
+    pub zoom: f64,
 }
 
 /// How a script's scroll snaps (CSS Scroll Snap 1 §6.2).
@@ -187,6 +190,32 @@ pub struct Geometry {
     pub fixed: bool,
 }
 
+impl Geometry {
+    /// Makes the answer to `query`, measured in layout px, one in the
+    /// unzoomed CSS px of an element of effective `zoom`: the sizes and
+    /// offsets are divided by it, except the client rects (zoomed) and
+    /// the box origins `offsetTop` / `offsetLeft` subtract from each other
+    /// (for [`GeometryQuery::Offset`] the zoom goes in the third value).
+    pub fn apply_zoom(&mut self, query: GeometryQuery, zoom: f64) {
+        let zoom = if zoom > 0.0 && zoom.is_finite() {
+            zoom
+        } else {
+            1.0
+        };
+        match query {
+            GeometryQuery::ClientBounds | GeometryQuery::PaddingOrigin => {}
+            GeometryQuery::Offset => self.values[2] = zoom,
+            _ => {
+                if zoom != 1.0 {
+                    for v in &mut self.values {
+                        *v /= zoom;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `Math.min` of two numbers (NaN if either is; -0 is less than +0).
 fn js_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
@@ -235,6 +264,12 @@ impl ElementMetrics {
     /// [`ViewHost::element_geometry`] answers by default, and what a
     /// host's own implementation must agree with.
     pub fn geometry(&self, query: GeometryQuery) -> Option<Geometry> {
+        let mut g = self.geometry_unzoomed(query)?;
+        g.apply_zoom(query, self.zoom);
+        Some(g)
+    }
+
+    fn geometry_unzoomed(&self, query: GeometryQuery) -> Option<Geometry> {
         let values = match query {
             GeometryQuery::ClientBounds => {
                 if self.border_boxes.is_empty() {
@@ -1302,6 +1337,7 @@ fn n_geometry(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 Value::Number(v[1]),
                 Value::Bool(g.fixed),
                 parent,
+                Value::Number(if v[2] > 0.0 { v[2] } else { 1.0 }),
             ]))
         }
     })

@@ -515,6 +515,7 @@ pub(crate) fn compute_with(
             viewport_height: inputs.device.viewport_height,
             container_width: inputs.container.0,
             container_height: inputs.container.1,
+            zoom: inputs.parent.effective_zoom,
         },
         scheme: inputs.device.color_scheme,
     };
@@ -553,6 +554,38 @@ pub(crate) fn compute_with(
         j => Some(&resolved[j as usize].1),
     };
 
+    // `zoom` first: every length is multiplied by the effective zoom
+    // (CSS Viewport §4).
+    let own_zoom = match get(LonghandId::Zoom) {
+        Some(Resolved::Inherit) => inputs.parent.zoom,
+        Some(r @ (Resolved::Value(_) | Resolved::Shared(_))) => match r.value() {
+            Some(SpecifiedValue::Zoom(z)) => *z,
+            _ => 1.0,
+        },
+        _ => 1.0,
+    };
+    cv.zoom = own_zoom;
+    cv.effective_zoom = inputs.parent.effective_zoom * own_zoom;
+    if !(cv.effective_zoom.is_finite() && cv.effective_zoom > 0.0) {
+        cv.effective_zoom = inputs.parent.effective_zoom;
+    }
+    computer.ctx.zoom = cv.effective_zoom;
+    let rezoom = cv.effective_zoom / inputs.parent.effective_zoom;
+    if rezoom != 1.0 {
+        // Inherited lengths follow the element's own zoom.
+        cv.letter_spacing *= rezoom;
+        cv.word_spacing *= rezoom;
+        cv.text_indent.px *= rezoom;
+        cv.border_spacing = (cv.border_spacing.0 * rezoom, cv.border_spacing.1 * rezoom);
+        if let crate::computed::LineHeight::Length(l) = cv.line_height {
+            cv.line_height = crate::computed::LineHeight::Length(l * rezoom);
+        }
+        if get(LonghandId::FontSize).is_none() {
+            let mut font: Font = (*cv.font).clone();
+            font.size *= rezoom;
+            cv.font = Arc::new(font);
+        }
+    }
     // Fonts first (em units depend on font-size), then color, line-height, the rest.
     let font_ids = [
         LonghandId::FontFamily,
@@ -562,7 +595,7 @@ pub(crate) fn compute_with(
         LonghandId::FontSize,
     ];
     if font_ids.iter().any(|id| get(*id).is_some()) {
-        let mut font: Font = (*inputs.parent.font).clone();
+        let mut font: Font = (*cv.font).clone();
         for id in font_ids {
             if let Some(r) = get(id) {
                 computer.apply_font(id, r, &mut font);
@@ -570,7 +603,7 @@ pub(crate) fn compute_with(
         }
         cv.font = Arc::new(font);
     }
-    computer.ctx.font_size = cv.font.size;
+    computer.ctx.font_size = cv.font.size / cv.effective_zoom;
     if let Some(r) = get(LonghandId::ColorScheme) {
         computer.apply(LonghandId::ColorScheme, r, &mut cv);
     }
@@ -581,7 +614,7 @@ pub(crate) fn compute_with(
     if let Some(r) = get(LonghandId::LineHeight) {
         computer.apply(LonghandId::LineHeight, r, &mut cv);
     }
-    computer.ctx.line_height = cv.line_height_px(cv.font.size * 1.2);
+    computer.ctx.line_height = cv.line_height_px(cv.font.size * 1.2) / cv.effective_zoom;
     // `currentcolor` initial values follow the element's own colour.
     cv.text_decoration_color = cv.color;
     crate::background::fix_current_color_shadows(&mut cv);
@@ -605,12 +638,25 @@ pub(crate) fn compute_with(
         if font_ids.contains(id)
             || matches!(
                 id,
-                LonghandId::Color | LonghandId::LineHeight | LonghandId::ColorScheme
+                LonghandId::Color
+                    | LonghandId::LineHeight
+                    | LonghandId::ColorScheme
+                    | LonghandId::Zoom
             )
         {
             continue;
         }
         computer.apply(*id, r, &mut cv);
+    }
+    if cv.effective_zoom != 1.0 {
+        // Initial lengths that are not 0, at this element's zoom.
+        let z = cv.effective_zoom;
+        if get(LonghandId::OutlineWidth).is_none() {
+            cv.outline.width *= z;
+        }
+        if get(LonghandId::ColumnRuleWidth).is_none() {
+            cv.multicol.rule_width *= z;
+        }
     }
     return_resolved(&mut scratch.resolved, resolved);
     crate::svg::set_specified(svg_specified, &mut cv);
@@ -1632,24 +1678,23 @@ impl Computer<'_, '_> {
                         };
                     }
                     (LonghandId::FontSize, SpecifiedValue::FontSize(s)) => {
+                        // (Zoomed: the parent's size at this element's zoom.)
+                        let pz = self.inputs.parent.effective_zoom;
+                        let base = parent.size * self.ctx.zoom / pz;
                         let ctx = Context {
-                            font_size: parent.size,
+                            font_size: parent.size / pz,
                             ..self.ctx
                         };
                         let px = match s {
-                            FontSizeSpec::Keyword(f) => 16.0 * f,
-                            FontSizeSpec::Smaller => parent.size / 1.2,
-                            FontSizeSpec::Larger => parent.size * 1.2,
+                            FontSizeSpec::Keyword(f) => 16.0 * f * self.ctx.zoom,
+                            FontSizeSpec::Smaller => base / 1.2,
+                            FontSizeSpec::Larger => base * 1.2,
                             FontSizeSpec::LP(lp) => {
                                 // `rem` on the root refers to the initial font size.
-                                lp.compute(&ctx).resolve(parent.size)
+                                lp.compute(&ctx).resolve(base)
                             }
                         };
-                        font.size = if px.is_finite() {
-                            px.max(0.0)
-                        } else {
-                            parent.size
-                        };
+                        font.size = if px.is_finite() { px.max(0.0) } else { base };
                     }
                     _ => {}
                 }
@@ -1662,7 +1707,14 @@ impl Computer<'_, '_> {
             LonghandId::FontStyle => font.style = src.style,
             LonghandId::FontWeight => font.weight = src.weight,
             LonghandId::FontStretch => font.stretch = src.stretch,
-            LonghandId::FontSize => font.size = src.size,
+            LonghandId::FontSize => {
+                let z = if inherit {
+                    self.ctx.zoom / self.inputs.parent.effective_zoom
+                } else {
+                    self.ctx.zoom
+                };
+                font.size = src.size * z;
+            }
             _ => {}
         }
     }
@@ -1707,10 +1759,13 @@ impl Computer<'_, '_> {
             }
         };
         if inherit {
-            let parent = self.parent().clone();
+            // (At this element's zoom.)
+            let parent = self
+                .parent()
+                .rezoomed(self.ctx.zoom / self.inputs.parent.effective_zoom);
             copy_field(id, &parent, cv);
         } else {
-            let mut initial = ComputedValues::initial();
+            let mut initial = ComputedValues::initial().rezoomed(self.ctx.zoom);
             // `currentcolor` initial values.
             initial.text_decoration_color = cv.color;
             for s in [
@@ -1782,9 +1837,9 @@ impl Computer<'_, '_> {
                 V::LineWidth(w),
             ) => {
                 let px = match w {
-                    LineWidth::Thin => 1.0,
-                    LineWidth::Medium => 3.0,
-                    LineWidth::Thick => 5.0,
+                    LineWidth::Thin => ctx.zoom,
+                    LineWidth::Medium => 3.0 * ctx.zoom,
+                    LineWidth::Thick => 5.0 * ctx.zoom,
                     LineWidth::Length(l) => l.compute(&ctx).px,
                 };
                 let px = snap_line_width(px, self.inputs.device.device_pixel_ratio);
@@ -1829,6 +1884,7 @@ impl Computer<'_, '_> {
                 cv.background_color_exact = exact;
             }
             (L::Opacity, V::Opacity(o)) => cv.opacity = *o,
+            (L::Zoom, V::Zoom(z)) => cv.zoom = *z,
             (L::TextDecorationLine, V::TextDecorationLine(l)) => cv.text_decoration_line = *l,
             (L::TextDecorationStyle, V::TextDecorationStyle(s)) => cv.text_decoration_style = *s,
             (L::TextDecorationColor, V::Color(c)) => {
@@ -2086,6 +2142,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
             dst.background_color_exact = src.background_color_exact.clone();
         }
         L::Opacity => dst.opacity = src.opacity,
+        L::Zoom => dst.zoom = src.zoom,
         L::TextDecorationLine => dst.text_decoration_line = src.text_decoration_line,
         L::TextDecorationStyle => dst.text_decoration_style = src.text_decoration_style,
         L::TextDecorationColor => dst.text_decoration_color = src.text_decoration_color,
@@ -2340,14 +2397,15 @@ pub(crate) fn patch(
     let mut computer = Computer {
         inputs,
         ctx: Context {
-            font_size: cv.font.size,
+            font_size: cv.font.size / cv.effective_zoom,
             root_font_size: inputs.root_font_size,
-            line_height: cv.line_height_px(cv.font.size * 1.2),
+            line_height: cv.line_height_px(cv.font.size * 1.2) / cv.effective_zoom,
             root_line_height: inputs.root_line_height,
             viewport_width: inputs.device.viewport_width,
             viewport_height: inputs.device.viewport_height,
             container_width: inputs.container.0,
             container_height: inputs.container.1,
+            zoom: cv.effective_zoom,
         },
         scheme: cv.color_scheme.used(inputs.device.color_scheme),
     };

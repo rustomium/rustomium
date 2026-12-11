@@ -360,6 +360,7 @@ longhands! {
     OutlineOffset = "outline-offset", inherited: false;
     ContainerType = "container-type", inherited: false;
     ContainerName = "container-name", inherited: false;
+    Zoom = "zoom", inherited: false;
 }
 
 /// Sides in the order top, right, bottom, left (physical) or block-start,
@@ -680,6 +681,8 @@ pub enum SpecifiedValue {
     Radius(SpecifiedLP, SpecifiedLP),
     VerticalAlign(VerticalAlignSpec),
     Opacity(f32),
+    /// `zoom` (`normal` and `0` are 1).
+    Zoom(f32),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     Content(ContentSpec),
@@ -2398,6 +2401,17 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
                 .try_parse(parse_number)
                 .or_else(|| input.try_parse(parse_percentage).map(|p| p / 100.0))?;
             V::Opacity(v.clamp(0.0, 1.0))
+        }
+        L::Zoom => {
+            let v = if input.expect_ident("normal") {
+                1.0
+            } else {
+                input
+                    .try_parse(parse_number)
+                    .or_else(|| input.try_parse(parse_percentage).map(|p| p / 100.0))
+                    .filter(|v| *v >= 0.0)?
+            };
+            V::Zoom(if v == 0.0 || !v.is_finite() { 1.0 } else { v })
         }
         L::TextDecorationLine => V::TextDecorationLine(parse_text_decoration_line(input)?),
         L::TextDecorationStyle => V::TextDecorationStyle(parse_text_decoration_style(input)?),

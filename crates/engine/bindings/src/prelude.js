@@ -147,12 +147,12 @@
   getter(HP, 'offsetTop', function () {
     const g = N.geometry(this, G_OFFSET, 'offsetTop');
     if (!g) return 0;
-    return Math.round(g[1] - offsetOrigin(this, g)[1]);
+    return Math.round((g[1] - offsetOrigin(this, g)[1]) / (g[4] || 1));
   });
   getter(HP, 'offsetLeft', function () {
     const g = N.geometry(this, G_OFFSET, 'offsetLeft');
     if (!g) return 0;
-    return Math.round(g[0] - offsetOrigin(this, g)[0]);
+    return Math.round((g[0] - offsetOrigin(this, g)[0]) / (g[4] || 1));
   });
   getter(HP, 'offsetWidth', function () {
     const u = N.geometry(this, G_BORDER, 'offsetWidth');

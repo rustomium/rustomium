@@ -1768,6 +1768,9 @@ impl Engine {
         {
             return engine.scroll_element_to(dom, doc, node, x, y, snap);
         }
+        // (Scripts give the offset in the element's unzoomed CSS px.)
+        let zoom = self.effective_zoom(node) as f32;
+        let (x, y) = (x * zoom, y * zoom);
         let (x, y) = match snap {
             Some(intent) => self.snap_position(dom, document, Some(node), x, y, intent),
             None => (x, y),
@@ -2298,10 +2301,13 @@ impl Engine {
                 return engine.metrics(dom, doc, node);
             }
         }
-        self.with_fragments(dom, document, node, |engine, entry| {
-            engine.metrics_of(dom, node, entry)
-        })
-        .flatten()
+        let mut m = self
+            .with_fragments(dom, document, node, |engine, entry| {
+                engine.metrics_of(dom, node, entry)
+            })
+            .flatten()?;
+        m.zoom = self.effective_zoom(node);
+        Some(m)
     }
 
     /// Runs `f` with the fragments of `node` in the current layout (forces
@@ -2349,10 +2355,22 @@ impl Engine {
                 return engine.geometry(dom, doc, node, query);
             }
         }
-        self.with_fragments(dom, document, node, |engine, entry| {
-            engine.geometry_of(dom, node, entry, query)
-        })
-        .flatten()
+        let mut g = self
+            .with_fragments(dom, document, node, |engine, entry| {
+                engine.geometry_of(dom, node, entry, query)
+            })
+            .flatten()?;
+        // (See `Geometry::apply_zoom`.)
+        g.apply_zoom(query, self.effective_zoom(node));
+        Some(g)
+    }
+
+    /// The effective zoom of `node` (1 without a style).
+    fn effective_zoom(&self, node: NodeId) -> f64 {
+        self.styles
+            .as_ref()
+            .and_then(|s| s.element_styles(node))
+            .map_or(1.0, |s| f64::from(s.primary.effective_zoom))
     }
 
     fn geometry_of(
@@ -2702,7 +2720,30 @@ impl Engine {
         } else {
             None
         };
-        let mut out = serialize_computed(&cv, used, insets, margins);
+        let zoom = cv.effective_zoom;
+        rustomium_style::values::with_unzoom(zoom, || {
+            self.serialize_resolved(
+                dom, document, node, pseudo, laid_out, rendered, &cv, custom, used, insets, margins,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_resolved(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        laid_out: bool,
+        rendered: bool,
+        cv: &ComputedValues,
+        custom: Vec<(String, String)>,
+        used: Option<(f32, f32)>,
+        insets: Option<[Option<f32>; 4]>,
+        margins: Option<[Option<f32>; 4]>,
+    ) -> Vec<(String, String)> {
+        let mut out = serialize_computed(cv, used, insets, margins);
         // Resolved track lists of a grid container (CSS Grid 2 §7.2.6).
         let is_grid = matches!(
             cv.display,
@@ -3174,7 +3215,7 @@ fn num(v: f32) -> String {
 }
 
 fn px(v: f32) -> String {
-    format!("{}px", num(v))
+    format!("{}px", num(rustomium_style::values::unzoom(v)))
 }
 
 fn length_percentage(l: LengthPercentage) -> String {
@@ -3659,6 +3700,7 @@ fn serialize_computed(
     }
     p("background-color", cv.background_color_css());
     p("opacity", num(cv.opacity));
+    p("zoom", num(cv.zoom));
     p("color", cv.color_css());
     {
         use rustomium_style::svg::{ColorInterpolation, SvgColor};
