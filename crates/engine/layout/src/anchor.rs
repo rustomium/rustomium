@@ -221,14 +221,14 @@ struct Found {
 }
 
 impl AnchorEnv {
-    fn get(&self, name: Option<&Arc<str>>, pa: &PositionAnchor) -> Option<Found> {
-        match name {
-            Some(n) => self.rects.get(n).copied(),
-            None => match pa {
-                PositionAnchor::Name(n) => self.rects.get(n).copied(),
-                PositionAnchor::None => None,
-                _ => self.implicit,
-            },
+    /// The default anchor for `position-anchor: pa` (`normal`: the
+    /// implicit anchor with a `position-area`, else none).
+    fn default_anchor(&self, pa: &PositionAnchor, area: bool) -> Option<Found> {
+        match pa {
+            PositionAnchor::Name(n) => self.rects.get(n).copied(),
+            PositionAnchor::None => None,
+            PositionAnchor::Normal if !area => None,
+            _ => self.implicit,
         }
     }
 }
@@ -570,7 +570,7 @@ fn map_alignment(src: &ComputedValues, m: Mat, x: bool, cb_rtl: bool, rtl: bool)
 /// What the anchor functions of one property refer to.
 struct Eval<'e> {
     env: &'e AnchorEnv,
-    position_anchor: &'e PositionAnchor,
+    default: Option<Found>,
     /// Physical (source) to layout space (tactics, then the frame).
     m: Mat,
     cb: Rect,
@@ -582,7 +582,10 @@ impl Eval<'_> {
     /// The value of `a` in a property of physical inset side `inset` (for
     /// `anchor()`) or physical axis `x`, in the layout space.
     fn anchor(&self, a: &ComputedAnchor, inset: Option<usize>, x: bool) -> Option<f32> {
-        let f = self.env.get(a.name.as_ref(), self.position_anchor)?;
+        let f = match &a.name {
+            Some(n) => self.env.rects.get(n).copied(),
+            None => self.default,
+        }?;
         let r = f.rect;
         match a.query {
             AnchorQuery::Side(side) => {
@@ -739,6 +742,9 @@ struct Prepared {
     /// `position-try-order`).
     imcb: Rect,
     default_anchor: Option<Found>,
+    /// Axes centered on the anchor: the inset-modified containing block
+    /// and the containing block before (start, end, cb start, cb end).
+    recenter: [Option<(f32, f32, f32, f32)>; 2],
 }
 
 /// The geometry a position option is laid out in.
@@ -766,7 +772,8 @@ fn prepare(
     let cb = space.cb;
     let own_wm = Wm::of(src);
     let a = &src.anchor;
-    let default_anchor = env.get(None, &a.position_anchor);
+    let area = area_override.unwrap_or(a.area);
+    let default_anchor = env.default_anchor(&a.position_anchor, !area.is_none());
     // Physical source to layout space.
     let t = m.then(space.frame);
     let inv = t.inverse();
@@ -774,7 +781,7 @@ fn prepare(
     st.anchor = rustomium_style::anchor::initial();
     let ev = |cb: Rect| Eval {
         env,
-        position_anchor: &a.position_anchor,
+        default: default_anchor,
         m: t,
         cb,
         cb_wm: space.cb_wm,
@@ -787,7 +794,6 @@ fn prepare(
     st.justify_self = map_alignment(frame, fm, true, space.cb_rtl, rtl);
     st.align_self = map_alignment(frame, fm, false, space.cb_rtl, rtl);
     // `position-area`: the containing block becomes the area.
-    let area = area_override.unwrap_or(a.area);
     let mut cb_used = cb;
     let mut area_on = false;
     if let (Some(tiles), Some(d)) = (area_tiles(area, space.cb_wm, own_wm), default_anchor) {
@@ -939,8 +945,10 @@ fn prepare(
     );
     // `anchor-center` (§4.1): the inset-modified containing block shrinks
     // to be centered on the anchor.
+    let mut recenter = [None; 2];
     if let Some(d) = default_anchor {
         if st.justify_self.keyword == AlignKeyword::AnchorCenter {
+            recenter[0] = Some((imcb.x, imcb.right(), cb_used.x, cb_used.right()));
             let c = d.rect.x + d.rect.width / 2.0 - cb_used.x;
             let half = (c - l).min(cb_used.width - r - c).max(0.0);
             st.inset.left = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(c - half));
@@ -950,6 +958,7 @@ fn prepare(
             st.justify_self.keyword = AlignKeyword::Center;
         }
         if st.align_self.keyword == AlignKeyword::AnchorCenter {
+            recenter[1] = Some((imcb.y, imcb.bottom(), cb_used.y, cb_used.bottom()));
             let c = d.rect.y + d.rect.height / 2.0 - cb_used.y;
             let half = (c - t).min(cb_used.height - b - c).max(0.0);
             st.inset.top = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(c - half));
@@ -964,6 +973,7 @@ fn prepare(
         cb: cb_used,
         imcb,
         default_anchor,
+        recenter,
     }
 }
 
@@ -1078,6 +1088,7 @@ pub(crate) fn layout(
             cb_rtl,
             true,
         );
+        let (frag, pending) = recentered(frag, pending, p.recenter, cb_rtl);
         let ok = fits(&frag, p.imcb);
         if single || ok {
             chosen = Some((frag, pending, ok, p.default_anchor));
@@ -1097,6 +1108,48 @@ pub(crate) fn layout(
         hide_subtree(&mut frag);
     }
     (frag, pending)
+}
+
+/// Keeps a box centered on its anchor inside its inset-modified
+/// containing block where it fits; else inside the union of it and the
+/// containing block, at its start when too large even for that (CSS
+/// Align 3 §4.4, CSS Position 3 §4.1).
+fn recentered(
+    mut f: BoxFragment,
+    mut pending: Vec<PendingAbs>,
+    recenter: [Option<(f32, f32, f32, f32)>; 2],
+    cb_rtl: bool,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    let mut d = [0.0f32; 2];
+    for (i, r) in recenter.iter().enumerate() {
+        let Some((start, end, cb0, cb1)) = *r else { continue };
+        let (pos, size) = if i == 0 {
+            (f.rect.x - f.margin.left, f.rect.width + f.margin.horizontal())
+        } else {
+            (f.rect.y - f.margin.top, f.rect.height + f.margin.vertical())
+        };
+        if pos >= start && pos + size <= end {
+            continue;
+        }
+        let (lo, hi) = if size <= end - start {
+            (start, end)
+        } else {
+            (start.min(cb0), end.max(cb1))
+        };
+        let to = if size <= hi - lo {
+            pos.clamp(lo, hi - size)
+        } else if i == 0 && cb_rtl {
+            hi - size
+        } else {
+            lo
+        };
+        d[i] = to - pos;
+    }
+    if d != [0.0, 0.0] {
+        f.rect = f.rect.translate(d[0], d[1]);
+        crate::block::offset_pending(&mut pending, d[0], d[1]);
+    }
+    (f, pending)
 }
 
 /// Makes `f` and its contents invisible.
