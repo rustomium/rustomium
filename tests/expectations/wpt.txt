@@ -43855,9 +43855,13 @@ css/css-logical/animation-001.html#Animations with implicit from values update w
 css/css-logical/animation-001.html#Animations with overlapping physical and logical properties update when the writing-mode is changed
 css/css-logical/animation-001.html#Filling animations update when the writing-mode is changed
 css/css-logical/animation-001.html#Logical longhands win over physical shorthands
+css/css-logical/animation-001.html#Logical properties can be animated using array notation
+css/css-logical/animation-001.html#Logical properties can be animated using object notation
 css/css-logical/animation-001.html#Logical properties in animations respect the direction
 css/css-logical/animation-001.html#Logical properties in animations respect the writing-mode
 css/css-logical/animation-001.html#Logical shorthand with variable references animates correctly
+css/css-logical/animation-001.html#Physical properties and logical properties can be mixed
+css/css-logical/animation-001.html#Physical properties win over logical properties even when some keyframes only have logical properties
 css/css-logical/animation-001.html#Physical properties win over logical properties in array notation
 css/css-logical/animation-001.html#Physical properties win over logical properties in object notation
 css/css-logical/animation-001.html#Physical properties with variables win over logical properties
@@ -100415,6 +100419,7 @@ permissions/worker.https.html
 permissions/worker.https.html#Worker can query the 'geolocation' permission and detect a transition to 'granted'
 resize-observer/callback-cross-realm-report-exception.html#ResizeObserver reports the exception from its callback in the callback's global object
 resize-observer/fragments.html#Adding 2nd fragment
+resize-observer/fragments.html#Removing 2nd fragment
 resize-observer/fragments.html#Resizing 2nd fragment
 resize-observer/fragments.html#Resizing all fragments
 resize-observer/idlharness.window.html#idl_test setup
