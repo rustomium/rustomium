@@ -661,6 +661,9 @@ pub(crate) fn layout_boundary(
                     rtl,
                 );
                 child.in_slot = p.in_slot && !p.crossed_clip;
+                // (Not the anonymous inner box's padding box: for the
+                // resolved values of the insets.)
+                child.containing_block = Some(Box::new(cbr));
                 inner.children.push(Fragment::Box(child));
                 next.append(&mut more);
             }
