@@ -60,7 +60,9 @@
 //!
 //! All `unsafe` code of the engine's JIT is in one private module (`rt`):
 //! the entry trampoline, the helpers compiled code calls, and freeing the
-//! executable memory. The VM crate stays free of `unsafe`.
+//! executable memory. The VM crate stays free of `unsafe`; besides the JIT,
+//! this crate holds the engine's other `unsafe` code: WebAssembly guard
+//! memories (`wasm`) and shared memory ([`shared_memory`]).
 //!
 //! Supported targets: x86-64 and AArch64 (where Cranelift has native
 //! backends); elsewhere [`Jit::new`] returns `None` and the interpreter is
@@ -75,6 +77,7 @@ mod jitmap;
 // opt1 reads its analysis from JSIR's module (`ir::analysis`) until it is deleted.
 use ir::analysis as opt;
 mod rt;
+mod shared_mem;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 mod worker;
@@ -92,6 +95,7 @@ use cranelift_module::{FuncId, Module};
 use oxide_js_bytecode::code::CodeBlock;
 use oxide_js_vm::Vm;
 pub use oxide_js_vm::jit::{DEFAULT_THRESHOLD, JitBackend};
+pub use shared_mem::shared_memory;
 
 /// The code generator of a [`Jit`] and its calling convention.
 struct Module_ {

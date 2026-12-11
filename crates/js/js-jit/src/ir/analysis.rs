@@ -335,7 +335,8 @@ pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
         | Insn::JumpIfIntEq { reg: r, .. }
         | Insn::LdaNameRef { base: r, .. }
         | Insn::StaNameRef { base: r, .. }
-        | Insn::DynamicImport { options: r } => out.push(r),
+        | Insn::DynamicImport { options: r, .. }
+        | Insn::Dispose { stack: r, .. } => out.push(r),
         Insn::Mov { src, .. } => out.push(src),
         Insn::DefineOwn { obj, key }
         | Insn::DefineMethod { obj, key, .. }

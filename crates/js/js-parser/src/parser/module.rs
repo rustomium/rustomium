@@ -2,7 +2,7 @@
 
 use super::{BindKind, PResult, Parser};
 use crate::ast::{
-    ExportDecl, ExportSpecifier, Ident, ImportAttribute, ImportDecl, ImportSpecifier,
+    ExportDecl, ExportSpecifier, Ident, ImportAttribute, ImportDecl, ImportPhase, ImportSpecifier,
     ModuleExportName, StmtId, StmtKind,
 };
 use crate::atom::Atom;
@@ -121,11 +121,36 @@ impl Parser<'_> {
         self.next()?;
         let mut specifiers = Vec::new();
         let has_clause = self.tok.kind != T::String;
+        // `import source x from …` (not `import source from …`, which
+        // imports a default binding named `source`).
+        if self.at_contextual(Atom::SOURCE) {
+            let (a, b) = self.peek2();
+            if a.kind == T::Ident
+                && (a.atom != Atom::FROM
+                    || a.escaped
+                    || (b.kind == T::Ident && b.atom == Atom::FROM && !b.escaped))
+            {
+                self.next()?;
+                specifiers.push(ImportSpecifier::Default(self.import_binding()?));
+                return self.finish_import(start, ImportPhase::Source, specifiers, true);
+            }
+        }
+        // `import defer * as ns from …`.
+        if self.at_contextual(Atom::DEFER) && self.peek().kind == T::Star {
+            self.next()?;
+            self.next()?;
+            if !self.at_contextual(Atom::AS) {
+                return self.error("expected 'as' after '*'", self.tok.span());
+            }
+            self.next()?;
+            specifiers.push(ImportSpecifier::Namespace(self.import_binding()?));
+            return self.finish_import(start, ImportPhase::Defer, specifiers, true);
+        }
         if has_clause {
             if self.tok.kind == T::Ident {
                 specifiers.push(ImportSpecifier::Default(self.import_binding()?));
                 if !self.eat(T::Comma)? {
-                    return self.finish_import(start, specifiers, true);
+                    return self.finish_import(start, ImportPhase::Evaluation, specifiers, true);
                 }
             }
             match self.tok.kind {
@@ -167,12 +192,13 @@ impl Parser<'_> {
                 _ => return self.unexpected(),
             }
         }
-        self.finish_import(start, specifiers, has_clause)
+        self.finish_import(start, ImportPhase::Evaluation, specifiers, has_clause)
     }
 
     fn finish_import(
         &mut self,
         start: u32,
+        phase: ImportPhase,
         specifiers: Vec<ImportSpecifier>,
         has_clause: bool,
     ) -> PResult<StmtId> {
@@ -188,6 +214,7 @@ impl Parser<'_> {
         Ok(self.ast.stmt(
             self.span_from(start),
             StmtKind::Import(ImportDecl {
+                phase,
                 specifiers: specifiers.into_boxed_slice(),
                 source,
                 attributes,

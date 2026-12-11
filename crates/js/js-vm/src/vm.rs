@@ -498,6 +498,18 @@ pub struct Vm {
     pub(crate) kind_template: JsObject,
     /// Arbitrary host data keyed by name (e.g. the test262 `$262` agent).
     pub host_data: HashMap<&'static str, Value>,
+    /// Called by [`Vm::run_jobs`] once the job queue is empty (`true`)
+    /// and, without blocking, every 256 jobs (`false`): a host with work
+    /// that is not a promise job (timers, `Atomics.waitAsync` waiters woken
+    /// by other agents) runs or queues it there and answers whether it did;
+    /// with `true` it may block until such work is due. `None` (default):
+    /// `run_jobs` returns when the queue is empty.
+    pub idle_hook: Option<fn(&mut Vm, bool) -> JsResult<bool>>,
+    /// Allocates the zeroed memory of a fixed-length `SharedArrayBuffer`
+    /// of the given length so that other agents can map it (see
+    /// [`ExternalBytes::share`](crate::object::ExternalBytes::share)).
+    /// `None` (default): such buffers live in this agent only.
+    pub shared_memory: Option<fn(usize) -> Box<dyn crate::object::ExternalBytes>>,
     /// Path used as the referrer for `import()` in scripts.
     pub script_path: String,
     /// Scripts and modules whose path starts with this prefix implement
@@ -663,6 +675,8 @@ impl Vm {
             recv_epoch: 0,
             kind_template: JsObject::new(None, ObjectKind::Ordinary),
             host_data: HashMap::new(),
+            idle_hook: None,
+            shared_memory: None,
             script_path: String::new(),
             builtin_script_prefix: None,
             halt_location: None,
@@ -2488,14 +2502,22 @@ impl Vm {
     /// ([`Vm::clear_kept_objects`]; HTML does the same at the end of a
     /// microtask checkpoint).
     pub fn run_jobs(&mut self) -> JsResult<()> {
-        while let Some(job) = self.jobs.pop_front() {
-            let r = self.run_job(job);
-            match r {
-                Ok(()) => {}
-                Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
-                Err(e) => return Err(e),
+        let mut ran = 0u32;
+        loop {
+            while let Some(job) = self.jobs.pop_front() {
+                self.run_job(job)?;
+                self.maybe_gc();
+                if let Some(idle) = self.idle_hook {
+                    ran = ran.wrapping_add(1);
+                    if ran.is_multiple_of(256) {
+                        idle(self, false)?;
+                    }
+                }
             }
-            self.maybe_gc();
+            let Some(idle) = self.idle_hook else { break };
+            if !idle(self, true)? {
+                break;
+            }
         }
         self.clear_kept_objects();
         Ok(())

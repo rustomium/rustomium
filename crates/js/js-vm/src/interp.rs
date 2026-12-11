@@ -2045,16 +2045,22 @@ impl Vm {
                 }
             }
             Insn::Await => return Ok(Flow::Await(self.acc_val())),
-            Insn::DynamicImport { options } => {
+            Insn::DynamicImport { options, phase } => {
                 let spec = self.acc_val();
                 let opts = self.reg(rb, options);
                 let sm = self.frames[fi].script_or_module;
-                let p = self.dynamic_import(sm, spec, opts)?;
+                let p = self.dynamic_import(sm, spec, opts, phase)?;
                 self.set_acc(&p);
             }
             Insn::ImportMeta => {
                 let sm = self.frames[fi].script_or_module;
                 let v = self.import_meta(sm);
+                self.set_acc(&v);
+            }
+            Insn::Dispose { stack, op } => {
+                let st = self.reg(rb, stack);
+                let acc = self.acc_val();
+                let v = self.dispose_op(op, &st, acc)?;
                 self.set_acc(&v);
             }
             // Handled by the main loop.

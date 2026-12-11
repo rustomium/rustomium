@@ -1809,7 +1809,9 @@ impl Resolver<'_> {
                 self.special(BindName::This);
                 self.args(args);
             }
-            ExprKind::ImportCall { source, options } => {
+            ExprKind::ImportCall {
+                source, options, ..
+            } => {
                 self.expr(*source);
                 if let Some(o) = options {
                     self.expr(*o);

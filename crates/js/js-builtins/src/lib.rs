@@ -21,7 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod array;
-mod atomics;
+pub mod atomics;
 mod base64;
 mod bigint;
 mod boolean;
@@ -40,6 +40,7 @@ mod iterator;
 mod iterhelp;
 mod json;
 mod math;
+mod module_source;
 mod number;
 mod object;
 mod promise;
@@ -48,6 +49,7 @@ mod realm_gc_tests;
 #[cfg(test)]
 mod proto_shape_tests;
 mod reflect;
+mod shadow_realm;
 mod regexp;
 mod string;
 mod symbol;
@@ -89,6 +91,8 @@ pub fn init_realm(vm: &mut Vm, realm: RealmId) {
     collections::init(vm);
     iterhelp::init(vm);
     disposable::init(vm);
+    module_source::init(vm);
+    shadow_realm::init(vm);
     regexp::init(vm);
     date::init(vm);
     #[cfg(feature = "temporal")]

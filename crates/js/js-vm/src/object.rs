@@ -429,6 +429,12 @@ pub trait ExternalBytes: std::fmt::Debug {
     fn reserved(&self) -> usize;
     /// The concrete type (embedders recognise their own storage).
     fn as_any(&self) -> &dyn std::any::Any;
+    /// Another handle to the same memory, for an `ArrayBuffer` of another
+    /// agent (thread): `SharedArrayBuffer` memory answers one; default
+    /// none.
+    fn share(&self) -> Option<Box<dyn ExternalBytes + Send>> {
+        None
+    }
 }
 
 /// What holds the bytes of a [`Bytes`].
@@ -713,6 +719,9 @@ pub struct DataViewData {
 pub struct NamespaceData {
     /// Module index.
     pub module: u32,
+    /// A deferred namespace (`import defer`): accessing an export
+    /// evaluates the module.
+    pub deferred: bool,
     /// Sorted export names.
     pub exports: Vec<JsStr>,
 }

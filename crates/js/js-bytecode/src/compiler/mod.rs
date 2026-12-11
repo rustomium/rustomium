@@ -153,6 +153,9 @@ struct FuncState {
     /// Derived constructors: shared return-check block (label, env depth,
     /// scope), placed outside every exception handler.
     derived_ret: Option<(Label, u32, u32)>,
+    /// Register of the DisposeCapability of the innermost scope with
+    /// `using` declarations.
+    using_stack: Option<Reg>,
     /// Source positions recorded so far (`(pc, offset)`).
     positions: Vec<(u32, u32)>,
     /// Current source position.
@@ -187,6 +190,7 @@ impl FuncState {
             pending_labels: Vec::new(),
             opt_nullish: Vec::new(),
             derived_ret: None,
+            using_stack: None,
             positions: Vec::new(),
             cur_pos: u32::MAX,
         }

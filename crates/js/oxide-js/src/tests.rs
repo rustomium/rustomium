@@ -1725,3 +1725,52 @@ undefined
 undefined
 42"#);
 }
+
+#[test]
+fn using_declarations_dispose_in_reverse_order() {
+    // A hot function (compiled by the JIT tiers) with `using` in a loop
+    // body, an early exit and a throw.
+    assert_eq!(
+        run(
+            "let log = [];
+             function res(n) { return { [Symbol.dispose]() { log.push(n); } }; }
+             function f(i) {
+               using a = res('a' + i), b = res('b' + i);
+               if (i % 3 == 0) return i;
+               { using c = res('c'); if (i % 3 == 1) throw new Error('x'); }
+               return -i;
+             }
+             let s = 0;
+             for (let i = 0; i < 3000; i++) { try { s += f(i); } catch (e) { s += 1; } }
+             print(s, log.length, log.slice(0, 7).join());
+             try {
+               using x = { [Symbol.dispose]() { throw 1; } };
+               using y = { [Symbol.dispose]() { throw 2; } };
+               throw 3;
+             } catch (e) {
+               print(e instanceof SuppressedError, e.error, e.suppressed.error, e.suppressed.suppressed);
+             }
+             for (using r of [res('r1'), null, res('r2')]) { if (r) log.push('in'); }
+             print(log.slice(-4).join());"
+        ),
+        ["-1000 8000 b0,a0,c,b1,a1,c,b2", "true 1 2 3", "in,r1,in,r2"]
+    );
+}
+
+#[test]
+fn await_using_declarations() {
+    assert_eq!(
+        run("let log = [];
+             (async () => {
+               {
+                 using s = { [Symbol.dispose]() { log.push('sync'); } };
+                 await using a = { async [Symbol.asyncDispose]() { log.push('async'); } };
+                 await using n = null;
+                 await using w = { [Symbol.dispose]() { log.push('wrapped'); } };
+                 log.push('body');
+               }
+               log.push('after');
+             })().then(() => print(log.join()));"),
+        ["body,wrapped,async,sync,after"]
+    );
+}

@@ -96,6 +96,27 @@ pub enum MethodKind {
     Setter,
 }
 
+/// Operations of [`Insn::Dispose`] on a DisposeCapability object
+/// (explicit resource management: `using` / `await using`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisposeOp {
+    /// acc = a new, empty DisposeCapability (the register is not read).
+    Init,
+    /// AddDisposableResource(acc, sync-dispose); acc is unchanged.
+    AddSync,
+    /// AddDisposableResource(acc, async-dispose); acc is unchanged.
+    AddAsync,
+    /// One step of DisposeResources: acc = the empty marker when done,
+    /// the capability object itself when nothing must be awaited, or a
+    /// value to `Await`. Throws what a dispose method throws.
+    Step,
+    /// Records acc as an error of the disposal (wrapping the previous one
+    /// in a SuppressedError).
+    Error,
+    /// Throws the recorded error, if any.
+    Finish,
+}
+
 /// One bytecode instruction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(missing_docs)]
@@ -548,12 +569,20 @@ pub enum Insn {
     /// Awaits acc; resumes with the fulfilled value or throws.
     Await,
     // ---------------------------------------------------------- modules
-    /// `import(acc, options)`: acc = promise.
+    /// `import(acc, options)`: acc = promise. `phase`: 0 evaluation,
+    /// 1 source (`import.source`), 2 defer (`import.defer`).
     DynamicImport {
         options: Reg,
+        phase: u8,
     },
     /// `import.meta`.
     ImportMeta,
+    // --------------------------------------------- resource management
+    /// A [`DisposeOp`] on the DisposeCapability in `stack`.
+    Dispose {
+        stack: Reg,
+        op: DisposeOp,
+    },
 }
 
 /// An exception handler: a throw at `pc` with `start <= pc < end` jumps to

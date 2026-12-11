@@ -9,7 +9,7 @@ use super::{
     COMPLETION_JUMP, COMPLETION_NORMAL, COMPLETION_RETURN, COMPLETION_THROW, CResult, Compiler,
     Control, JumpTarget,
 };
-use crate::code::{ErrorKind, Insn, Reg};
+use crate::code::{BinOp, DisposeOp, ErrorKind, Insn, Reg};
 use crate::scope::{BindName, ScopeKey};
 
 impl Compiler<'_> {
@@ -308,11 +308,155 @@ impl Compiler<'_> {
             self.enter_scope(sc)?;
             self.hoist_block_functions(stmts)?;
         }
-        self.stmts(stmts)?;
+        self.scoped_stmts(stmts)?;
         if let Some(sc) = sc {
             self.leave_scope(sc, outer);
         }
         Ok(())
+    }
+
+    /// Whether `stmts` directly declare `using` bindings: `Some(true)` if
+    /// one of them is an `await using`.
+    pub(super) fn using_kind(&self, stmts: &[StmtId]) -> Option<bool> {
+        let mut found = None;
+        for &s in stmts {
+            if let StmtKind::Var(d) = &self.ast[s].kind {
+                match d.kind {
+                    VarKind::AwaitUsing => return Some(true),
+                    VarKind::Using => found = Some(false),
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+
+    /// The statements of a scope that may declare `using` bindings
+    /// (blocks, function bodies, modules, static blocks): disposes the
+    /// resources when the list completes.
+    pub(super) fn scoped_stmts(&mut self, stmts: &[StmtId]) -> CResult<()> {
+        match self.using_kind(stmts) {
+            Some(is_async) => self.with_using(is_async, false, |this| this.stmts(stmts)),
+            None => self.stmts(stmts),
+        }
+    }
+
+    /// Emits `body` with a fresh DisposeCapability for its `using`
+    /// declarations, disposing the resources however `body` completes
+    /// ([§9.1.1.1 DisposeResources](https://tc39.es/ecma262/#sec-disposeresources)).
+    /// `keep_acc`: acc is an input of `body`.
+    pub(super) fn with_using(
+        &mut self,
+        is_async: bool,
+        keep_acc: bool,
+        body: impl FnOnce(&mut Self) -> CResult<()>,
+    ) -> CResult<()> {
+        let stack = self.alloc_reg()?;
+        let saved_acc = if keep_acc {
+            let t = self.alloc_reg()?;
+            self.emit(Insn::Star(t));
+            Some(t)
+        } else {
+            None
+        };
+        self.emit(Insn::Dispose {
+            stack,
+            op: DisposeOp::Init,
+        });
+        self.emit(Insn::Star(stack));
+        if let Some(t) = saved_acc {
+            self.emit(Insn::Ldar(t));
+        }
+        let saved = self.fs.using_stack.replace(stack);
+        let r = self.try_finally(
+            |this| {
+                let r = body(this);
+                this.fs.using_stack = saved;
+                r
+            },
+            |this, kind, value| this.dispose_resources(stack, kind, value, is_async),
+        );
+        self.fs.using_stack = saved;
+        r
+    }
+
+    /// The finally part of a scope with `using` declarations.
+    fn dispose_resources(
+        &mut self,
+        stack: Reg,
+        kind: Reg,
+        value: Reg,
+        is_async: bool,
+    ) -> CResult<()> {
+        let top = self.new_label();
+        let record = self.new_label();
+        self.emit_jump(
+            Insn::JumpIfIntEq {
+                reg: kind,
+                value: COMPLETION_THROW,
+                target: 0,
+            },
+            record,
+        );
+        self.jump(top);
+        self.bind(record);
+        self.emit(Insn::Ldar(value));
+        self.emit(Insn::Dispose {
+            stack,
+            op: DisposeOp::Error,
+        });
+        self.bind(top);
+        let start = self.pc();
+        self.emit(Insn::Dispose {
+            stack,
+            op: DisposeOp::Step,
+        });
+        let cont = self.new_label();
+        let done = self.new_label();
+        self.emit_jump(Insn::JumpIfNotHole(0), cont);
+        self.jump(done);
+        self.bind(cont);
+        if is_async {
+            // acc is the capability itself when nothing must be awaited.
+            let t = self.alloc_reg()?;
+            self.emit(Insn::Star(t));
+            self.emit(Insn::Binary {
+                op: BinOp::StrictEq,
+                lhs: stack,
+            });
+            self.emit_jump(Insn::JumpIfTrue(0), top);
+            self.emit(Insn::Ldar(t));
+            self.emit(Insn::Await);
+            self.fs.next_reg -= 1;
+        }
+        self.jump(top);
+        let end = self.pc();
+        let handler = self.new_label();
+        self.add_handler(start, end, handler, self.fs.env_depth);
+        self.bind(handler);
+        self.emit(Insn::Dispose {
+            stack,
+            op: DisposeOp::Error,
+        });
+        self.jump(top);
+        self.bind(done);
+        self.emit(Insn::Dispose {
+            stack,
+            op: DisposeOp::Finish,
+        });
+        Ok(())
+    }
+
+    /// AddDisposableResource(acc) for a `using` binding of kind `kind`.
+    fn add_disposable(&mut self, kind: VarKind) {
+        let op = match kind {
+            VarKind::Using => DisposeOp::AddSync,
+            VarKind::AwaitUsing => DisposeOp::AddAsync,
+            _ => return,
+        };
+        if let Some(stack) = self.fs.using_stack {
+            self.emit(Insn::Dispose { stack, op });
+        }
     }
 
     /// Instantiates block-level function declarations at block entry
@@ -395,6 +539,7 @@ impl Compiler<'_> {
                     } else {
                         self.expr(init)?;
                     }
+                    self.add_disposable(d.kind);
                     self.bind_decl_pattern(decl.target, !is_var)?;
                 }
                 None => {
@@ -737,6 +882,33 @@ impl Compiler<'_> {
             per_iteration = self.scope_has_env(h)
                 && matches!(init, Some(ForInit::Var(d)) if d.kind == VarKind::Let);
         }
+        let using = match init {
+            Some(ForInit::Var(d)) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing) => {
+                Some(d.kind == VarKind::AwaitUsing)
+            }
+            _ => None,
+        };
+        let rest = |this: &mut Self| this.for_loop(labels, init, test, update, body, per_iteration);
+        match using {
+            Some(is_async) => self.with_using(is_async, false, rest)?,
+            None => rest(self)?,
+        }
+        if let Some(h) = head {
+            self.leave_scope(h, outer);
+        }
+        Ok(())
+    }
+
+    /// The part of a `for` statement after entering its head scope.
+    fn for_loop(
+        &mut self,
+        labels: Vec<Atom>,
+        init: Option<&ForInit>,
+        test: Option<oxide_js_parser::ast::ExprId>,
+        update: Option<oxide_js_parser::ast::ExprId>,
+        body: StmtId,
+        per_iteration: bool,
+    ) -> CResult<()> {
         match init {
             Some(ForInit::Var(d)) => self.var_decl(d)?,
             Some(ForInit::Expr(e)) => self.expr(*e)?,
@@ -765,9 +937,6 @@ impl Compiler<'_> {
         }
         self.jump(top);
         self.pop_breakable(idx);
-        if let Some(h) = head {
-            self.leave_scope(h, outer);
-        }
         Ok(())
     }
 
@@ -803,6 +972,7 @@ impl Compiler<'_> {
                     self.emit(Insn::Star(tmp));
                     self.enter_scope(h)?;
                     self.emit(Insn::Ldar(tmp));
+                    self.add_disposable(d.kind);
                     self.bind_pattern(target, true)?;
                     let _ = outer;
                     Ok(Some(h))
@@ -915,11 +1085,20 @@ impl Compiler<'_> {
         let mark = self.reg_mark();
         let outer = self.fs.scope;
         let depth = self.fs.env_depth;
-        let entered = self.for_bind(s, left)?;
-        self.sub_stmt(body)?;
-        if let Some(h) = entered {
-            self.leave_scope(h, outer);
-            self.fs.binding_regs.retain(|(sc, _), _| *sc != h);
+        let iteration = |this: &mut Self| -> CResult<()> {
+            let entered = this.for_bind(s, left)?;
+            this.sub_stmt(body)?;
+            if let Some(h) = entered {
+                this.leave_scope(h, outer);
+                this.fs.binding_regs.retain(|(sc, _), _| *sc != h);
+            }
+            Ok(())
+        };
+        match left {
+            ForHead::Var(d) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing) => {
+                self.with_using(d.kind == VarKind::AwaitUsing, true, iteration)?;
+            }
+            _ => iteration(self)?,
         }
         self.reg_reset(mark);
         let region_end = self.pc();
@@ -976,24 +1155,23 @@ impl Compiler<'_> {
         handler: Option<&oxide_js_parser::ast::CatchClause>,
         finalizer: Option<StmtId>,
     ) -> CResult<()> {
+        match finalizer {
+            Some(f) => self.try_finally(
+                |this| this.try_catch(s, block, handler),
+                |this, _, _| this.stmt(f),
+            ),
+            None => self.try_catch(s, block, handler),
+        }
+    }
+
+    /// The `try` block and `catch` clause of a try statement.
+    fn try_catch(
+        &mut self,
+        s: StmtId,
+        block: StmtId,
+        handler: Option<&oxide_js_parser::ast::CatchClause>,
+    ) -> CResult<()> {
         let depth = self.fs.env_depth;
-        let fin = if finalizer.is_some() {
-            let kind_reg = self.alloc_reg()?;
-            let value_reg = self.alloc_reg()?;
-            let label = self.new_label();
-            self.fs.control.push(Control::Finally {
-                kind_reg,
-                value_reg,
-                label,
-                env_depth: depth,
-                jumps: Vec::new(),
-                has_return: false,
-            });
-            Some((self.fs.control.len() - 1, kind_reg, value_reg, label))
-        } else {
-            None
-        };
-        let outer_start = self.pc();
         let after = self.new_label();
         let start = self.pc();
         self.stmt(block)?;
@@ -1020,100 +1198,124 @@ impl Compiler<'_> {
             self.reg_reset(mark);
         }
         self.bind(after);
-        if let (Some((idx, kind_reg, value_reg, label)), Some(f)) = (fin, finalizer) {
-            let outer_end = self.pc();
-            self.emit(Insn::LdaInt(COMPLETION_NORMAL));
-            self.emit(Insn::Star(kind_reg));
-            self.jump(label);
-            let throw_l = self.new_label();
-            self.add_handler(outer_start, outer_end, throw_l, depth);
-            self.bind(throw_l);
-            self.emit(Insn::Star(value_reg));
-            self.emit(Insn::LdaInt(COMPLETION_THROW));
-            self.emit(Insn::Star(kind_reg));
-            self.bind(label);
-            let Control::Finally {
-                jumps, has_return, ..
-            } = self.fs.control.remove(idx)
-            else {
-                unreachable!()
-            };
-            self.fs.control.truncate(idx);
-            // The finally block's own completion value is discarded.
-            let saved = match self.fs.completion {
-                Some(c) => {
-                    let r = self.alloc_reg()?;
-                    self.emit(Insn::Ldar(c));
-                    self.emit(Insn::Star(r));
-                    Some((c, r))
-                }
-                None => None,
-            };
-            self.stmt(f)?;
-            if let Some((c, r)) = saved {
-                self.emit(Insn::Ldar(r));
-                self.emit(Insn::Star(c));
+        Ok(())
+    }
+
+    /// Emits `body` protected by a finally part emitted by `fin` (given the
+    /// completion kind and value registers), then resumes the completion
+    /// of `body` (normal, throw, return or an outward jump).
+    pub(super) fn try_finally(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> CResult<()>,
+        fin: impl FnOnce(&mut Self, Reg, Reg) -> CResult<()>,
+    ) -> CResult<()> {
+        let depth = self.fs.env_depth;
+        let kind_reg = self.alloc_reg()?;
+        let value_reg = self.alloc_reg()?;
+        let label = self.new_label();
+        self.fs.control.push(Control::Finally {
+            kind_reg,
+            value_reg,
+            label,
+            env_depth: depth,
+            jumps: Vec::new(),
+            has_return: false,
+        });
+        let idx = self.fs.control.len() - 1;
+        let outer_start = self.pc();
+        body(self)?;
+        let outer_end = self.pc();
+        self.emit(Insn::LdaInt(COMPLETION_NORMAL));
+        self.emit(Insn::Star(kind_reg));
+        self.jump(label);
+        let throw_l = self.new_label();
+        self.add_handler(outer_start, outer_end, throw_l, depth);
+        self.bind(throw_l);
+        self.emit(Insn::Star(value_reg));
+        self.emit(Insn::LdaInt(COMPLETION_THROW));
+        self.emit(Insn::Star(kind_reg));
+        self.bind(label);
+        let Control::Finally {
+            jumps, has_return, ..
+        } = self.fs.control.remove(idx)
+        else {
+            unreachable!()
+        };
+        self.fs.control.truncate(idx);
+        // The finally block's own completion value is discarded.
+        let saved = match self.fs.completion {
+            Some(c) => {
+                let r = self.alloc_reg()?;
+                self.emit(Insn::Ldar(c));
+                self.emit(Insn::Star(r));
+                Some((c, r))
             }
-            let done = self.new_label();
-            self.emit_jump(
-                Insn::JumpIfIntEq {
-                    reg: kind_reg,
-                    value: COMPLETION_NORMAL,
-                    target: 0,
-                },
-                done,
-            );
-            let not_throw = self.new_label();
-            self.emit_jump(
-                Insn::JumpIfIntEq {
-                    reg: kind_reg,
-                    value: COMPLETION_THROW,
-                    target: 0,
-                },
-                not_throw,
-            );
-            // Fallthrough here means kind is RETURN or a jump; reorder:
-            let rest = self.new_label();
-            self.jump(rest);
-            self.bind(not_throw);
-            self.emit(Insn::Ldar(value_reg));
-            self.emit(Insn::Throw);
-            self.bind(rest);
-            if has_return {
-                let next = self.new_label();
-                self.emit_jump(
-                    Insn::JumpIfIntEq {
-                        reg: kind_reg,
-                        value: COMPLETION_RETURN,
-                        target: 0,
-                    },
-                    next,
-                );
-                let skip = self.new_label();
-                self.jump(skip);
-                self.bind(next);
-                self.emit(Insn::Ldar(value_reg));
-                self.emit_return()?;
-                self.bind(skip);
-            }
-            for (i, target) in jumps.into_iter().enumerate() {
-                let next = self.new_label();
-                let skip = self.new_label();
-                self.emit_jump(
-                    Insn::JumpIfIntEq {
-                        reg: kind_reg,
-                        value: COMPLETION_JUMP + i as i32,
-                        target: 0,
-                    },
-                    next,
-                );
-                self.jump(skip);
-                self.bind(next);
-                self.jump_out(target)?;
-                self.bind(skip);
-            }
-            self.bind(done);
+            None => None,
+        };
+        fin(self, kind_reg, value_reg)?;
+        if let Some((c, r)) = saved {
+            self.emit(Insn::Ldar(r));
+            self.emit(Insn::Star(c));
         }
+        let done = self.new_label();
+        self.emit_jump(
+            Insn::JumpIfIntEq {
+                reg: kind_reg,
+                value: COMPLETION_NORMAL,
+                target: 0,
+            },
+            done,
+        );
+        let not_throw = self.new_label();
+        self.emit_jump(
+            Insn::JumpIfIntEq {
+                reg: kind_reg,
+                value: COMPLETION_THROW,
+                target: 0,
+            },
+            not_throw,
+        );
+        // Fallthrough here means kind is RETURN or a jump; reorder:
+        let rest = self.new_label();
+        self.jump(rest);
+        self.bind(not_throw);
+        self.emit(Insn::Ldar(value_reg));
+        self.emit(Insn::Throw);
+        self.bind(rest);
+        if has_return {
+            let next = self.new_label();
+            self.emit_jump(
+                Insn::JumpIfIntEq {
+                    reg: kind_reg,
+                    value: COMPLETION_RETURN,
+                    target: 0,
+                },
+                next,
+            );
+            let skip = self.new_label();
+            self.jump(skip);
+            self.bind(next);
+            self.emit(Insn::Ldar(value_reg));
+            self.emit_return()?;
+            self.bind(skip);
+        }
+        for (i, target) in jumps.into_iter().enumerate() {
+            let next = self.new_label();
+            let skip = self.new_label();
+            self.emit_jump(
+                Insn::JumpIfIntEq {
+                    reg: kind_reg,
+                    value: COMPLETION_JUMP + i as i32,
+                    target: 0,
+                },
+                next,
+            );
+            self.jump(skip);
+            self.bind(next);
+            self.jump_out(target)?;
+            self.bind(skip);
+        }
+        self.bind(done);
         Ok(())
     }
 }

@@ -1100,9 +1100,12 @@ impl Vm {
                     self.type_error("Cannot initialize private field twice on the same object")
                 );
             }
-            if matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_)) || !self.is_extensible_raw(o) {
-                // Private fields can be added to non-extensible objects per
-                // the current spec only if not a proxy... keep permissive.
+            // PrivateFieldAdd: not to non-extensible objects (a proxy's
+            // own [[Extensible]] slot is not consulted).
+            if !matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_))
+                && !self.is_extensible_raw(o)
+            {
+                return Err(self.type_error("Cannot add a private field to a non-extensible object"));
             }
             self.obj_mut(o)
                 .privates
@@ -1130,6 +1133,13 @@ impl Vm {
             if self.obj(o).privates.iter().any(|(k, _)| *k == name) {
                 return Err(
                     self.type_error("Cannot initialize private methods twice on the same object")
+                );
+            }
+            if !matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_))
+                && !self.is_extensible_raw(o)
+            {
+                return Err(
+                    self.type_error("Cannot add a private method to a non-extensible object")
                 );
             }
             self.obj_mut(o).privates.push((name, el));

@@ -321,12 +321,14 @@ pub enum ExprKind {
     NewTarget,
     /// `import.meta`.
     ImportMeta,
-    /// `import(source, options)`.
+    /// `import(source, options)`, `import.source(…)`, `import.defer(…)`.
     ImportCall {
         /// Module specifier expression.
         source: ExprId,
         /// Options argument.
         options: Option<ExprId>,
+        /// Import phase.
+        phase: ImportPhase,
     },
     /// Comma expression.
     Sequence(Box<[ExprId]>),
@@ -820,12 +822,27 @@ pub struct ModuleExportName {
 /// `import … from "source" with { … }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportDecl {
+    /// Import phase (`import source x`, `import defer * as x`).
+    pub phase: ImportPhase,
     /// Imported bindings (empty for `import "x"`).
     pub specifiers: Box<[ImportSpecifier]>,
     /// Module specifier.
     pub source: Atom,
     /// Import attributes.
     pub attributes: Box<[ImportAttribute]>,
+}
+
+/// The phase of an import (source phase imports and `import defer`
+/// proposals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImportPhase {
+    /// An ordinary import (the module is evaluated).
+    #[default]
+    Evaluation,
+    /// `import source x from …` / `import.source(…)`.
+    Source,
+    /// `import defer * as x from …` / `import.defer(…)`.
+    Defer,
 }
 
 /// One imported binding.

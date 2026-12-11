@@ -575,10 +575,7 @@ impl Vm {
                         return Ok(self.typed_array_get(cur, idx).is_some());
                     }
                 }
-                ObjectKind::Namespace(_) => {
-                    return Ok(self.namespace_get_own_property(cur, key)?.is_some()
-                        || (key.is_symbol() && self.ordinary_get_own(cur, key).is_some()));
-                }
+                ObjectKind::Namespace(_) => return self.namespace_has(cur, key),
                 ObjectKind::Host(h) if h.class.exotic.is_some() => {
                     if let Some(e) = h.class.exotic
                         && (e.get_own)(self, cur, key, false)?.is_some()
@@ -636,7 +633,9 @@ impl Vm {
                         return Ok(self.typed_array_get(cur, idx).unwrap_or(Value::Undefined));
                     }
                 }
-                ObjectKind::Namespace(_) if !key.is_symbol() => {
+                ObjectKind::Namespace(ns)
+                    if !key.is_symbol() && !(ns.deferred && key.is_str("then")) =>
+                {
                     return self.namespace_get(cur, key);
                 }
                 ObjectKind::Host(h) if h.class.exotic.is_some() => {
@@ -1024,10 +1023,10 @@ impl Vm {
                 }
             }
             ObjectKind::Namespace(_) => {
-                if key.is_symbol() {
+                if self.namespace_symbol_like(o, key) {
                     return Ok(self.ordinary_delete(o, key));
                 }
-                return Ok(self.namespace_get_own_property(o, key)?.is_none());
+                return Ok(!self.namespace_exports(o)?.contains(&key.to_js_string()));
             }
             ObjectKind::Host(h) if h.class.exotic.is_some() => {
                 if let Some(e) = h.class.exotic
@@ -1090,11 +1089,11 @@ impl Vm {
                 keys.extend(self.obj(o).props.keys(&self.shapes));
                 return Ok(keys);
             }
-            ObjectKind::Namespace(ns) => {
-                let mut keys: Vec<PropertyKey> = ns
-                    .exports
-                    .iter()
-                    .map(|e| PropertyKey::from_str_value(e.clone()))
+            ObjectKind::Namespace(_) => {
+                let mut keys: Vec<PropertyKey> = self
+                    .namespace_exports(o)?
+                    .into_iter()
+                    .map(PropertyKey::from_str_value)
                     .collect();
                 keys.extend(
                     self.obj(o)

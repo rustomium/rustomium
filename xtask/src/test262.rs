@@ -214,15 +214,7 @@ fn harness_source(test: &Test, harness: &HashMap<String, String>) -> Result<Stri
 
 /// Syntax proposals (test262 `features`) that are not part of ECMA-262 yet
 /// and are not implemented by the parser; parse-only runs skip their tests.
-const UNSUPPORTED_SYNTAX_FEATURES: &[&str] = &[
-    "decorators",
-    "source-phase-imports",
-    "source-phase-imports-module-source",
-    "import-defer",
-    "export-defer",
-    "import-text",
-    "import-bytes",
-];
+const UNSUPPORTED_SYNTAX_FEATURES: &[&str] = &["decorators", "export-defer"];
 
 fn run_parse_job(job: &Job, tests: &[Test]) -> Outcome {
     let test = &tests[job.test];
@@ -289,6 +281,9 @@ fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>, jit: Ji
     rt.set_stack_limit(40 * 1024 * 1024);
     rt.set_step_limit(Some(STEP_LIMIT));
     rt.set_heap_limit(Some(HEAP_LIMIT));
+    if test.meta.has_flag("CanBlockIsFalse") {
+        rt.set_agent_can_block(false);
+    }
     let file = test.path.to_string_lossy();
     let result = match job.mode {
         Mode::Sloppy => rt.eval_script(&format!("{prelude}{}", test.source), &file),

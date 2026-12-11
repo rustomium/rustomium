@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use oxide_js_bytecode::code::CodeBlock;
 use oxide_js_bytecode::{ModuleExport, ModuleInfo};
+use oxide_js_parser::ast::ImportPhase;
 use oxide_js_gc::Tracer;
 
 use crate::heap::{EnvKind, trace_value};
@@ -73,6 +74,8 @@ pub struct ModuleRecord {
     pub requested: Vec<u32>,
     /// Namespace object.
     pub namespace: Option<ObjRef>,
+    /// Deferred namespace object (`import defer`).
+    pub deferred_namespace: Option<ObjRef>,
     /// Evaluation error.
     pub error: Option<Value>,
     /// `import.meta`.
@@ -90,6 +93,7 @@ impl ModuleRecord {
         self.code = None;
         self.env = None;
         self.namespace = None;
+        self.deferred_namespace = None;
         self.error = None;
         self.meta = None;
         self.promise = None;
@@ -101,6 +105,9 @@ impl ModuleRecord {
             t.mark(e.0);
         }
         if let Some(n) = self.namespace {
+            t.mark(n.0);
+        }
+        if let Some(n) = self.deferred_namespace {
             t.mark(n.0);
         }
         if let Some(m) = self.meta {
@@ -115,6 +122,21 @@ impl ModuleRecord {
         if let Some(s) = &self.synthetic {
             trace_value(s, t);
         }
+    }
+}
+
+/// Module types (the `type` import attribute).
+const MODULE_JS: u8 = 0;
+const MODULE_JSON: u8 = 1;
+const MODULE_TEXT: u8 = 2;
+
+fn module_kind(t: &JsStr) -> Option<u8> {
+    if t.eq_str("json") {
+        Some(MODULE_JSON)
+    } else if t.eq_str("text") {
+        Some(MODULE_TEXT)
+    } else {
+        None
     }
 }
 
@@ -146,7 +168,9 @@ impl Vm {
 
     /// Loads (or finds) the module at `specifier` relative to `referrer` and
     /// all of its dependencies.
-    fn load_module(&mut self, referrer: &str, specifier: &str, json: bool) -> JsResult<u32> {
+    /// `kind`: [`MODULE_JS`], [`MODULE_JSON`] or [`MODULE_TEXT`] (the
+    /// `type` import attribute).
+    fn load_module(&mut self, referrer: &str, specifier: &str, kind: u8) -> JsResult<u32> {
         let Some(loader) = self.module_loader.as_mut() else {
             return Err(self.type_error("no module loader"));
         };
@@ -155,6 +179,13 @@ impl Vm {
             Err(e) => {
                 return Err(self.type_error(&format!("Cannot load module '{specifier}': {e}")));
             }
+        };
+        // A text module is a different module than the JavaScript module
+        // of the same file.
+        let path = if kind == MODULE_TEXT {
+            format!("{path}\0text")
+        } else {
+            path
         };
         // The module map is per realm: another window (a frame's next
         // document) imports its own instance of the same URL.
@@ -176,8 +207,12 @@ impl Vm {
             }
             return Ok(i as u32);
         }
-        if json {
-            let v = self.parse_json_module(&source)?;
+        if kind != MODULE_JS {
+            let v = if kind == MODULE_TEXT {
+                Value::str(&source)
+            } else {
+                self.parse_json_module(&source)?
+            };
             let idx = self.modules.len() as u32;
             let info = ModuleInfo {
                 requests: Vec::new(),
@@ -204,6 +239,7 @@ impl Vm {
                 env: None,
                 requested: Vec::new(),
                 namespace: None,
+                deferred_namespace: None,
                 error: None,
                 meta: None,
                 promise: None,
@@ -261,6 +297,7 @@ impl Vm {
             env: None,
             requested: Vec::new(),
             namespace: None,
+            deferred_namespace: None,
             error: None,
             meta: None,
             promise: None,
@@ -268,16 +305,16 @@ impl Vm {
         });
         let mut requested = Vec::new();
         for r in &requests {
-            let json = r
-                .attributes
-                .iter()
-                .any(|(k, v)| k.eq_str("type") && v.eq_str("json"));
+            let mut kind = MODULE_JS;
             for (k, v) in &r.attributes {
-                if k.eq_str("type") && !v.eq_str("json") {
-                    return Err(self.type_error("unsupported import attribute"));
+                if k.eq_str("type") {
+                    kind = match module_kind(v) {
+                        Some(kind) => kind,
+                        None => return Err(self.type_error("unsupported import attribute")),
+                    };
                 }
             }
-            let m = match self.load_module(&path, &r.specifier.to_rust_string(), json) {
+            let m = match self.load_module(&path, &r.specifier.to_rust_string(), kind) {
                 Ok(m) => m,
                 Err(t) => {
                     // Keep the record (indices of later modules must not
@@ -433,9 +470,23 @@ impl Vm {
                         self.throw_error(ErrorType::Syntax, "A module dependency failed to load")
                     );
                 };
+                let phase = self.modules[i as usize]
+                    .info
+                    .requests
+                    .get(imp.request as usize)
+                    .map_or(ImportPhase::Evaluation, |r| r.phase);
+                if phase == ImportPhase::Source {
+                    // GetModuleSource of a Source Text Module Record.
+                    self.reset_linking(&order);
+                    return Err(self.throw_error(
+                        ErrorType::Syntax,
+                        "a source phase import is not available for this module",
+                    ));
+                }
                 match &imp.import_name {
                     None => {
-                        let ns = self.module_namespace(target);
+                        let ns =
+                            self.module_namespace_phase(target, phase == ImportPhase::Defer);
                         self.env_slot_set(env, imp.slot, Value::Object(ns));
                     }
                     Some(name) => {
@@ -504,7 +555,18 @@ impl Vm {
 
     /// GetModuleNamespace.
     pub fn module_namespace(&mut self, m: u32) -> ObjRef {
-        if let Some(ns) = self.modules[m as usize].namespace {
+        self.module_namespace_phase(m, false)
+    }
+
+    /// GetModuleNamespace(module, phase): the eager or the deferred
+    /// (`import defer`) namespace object.
+    pub fn module_namespace_phase(&mut self, m: u32, deferred: bool) -> ObjRef {
+        let cached = if deferred {
+            self.modules[m as usize].deferred_namespace
+        } else {
+            self.modules[m as usize].namespace
+        };
+        if let Some(ns) = cached {
             return ns;
         }
         let names = self.exported_names(m, &mut Vec::new());
@@ -521,16 +583,163 @@ impl Vm {
         exports.dedup();
         let o = self.alloc(JsObject::new(
             None,
-            ObjectKind::Namespace(Box::new(NamespaceData { module: m, exports })),
+            ObjectKind::Namespace(Box::new(NamespaceData {
+                module: m,
+                deferred,
+                exports,
+            })),
         ));
         let tag = PropertyKey::Symbol(self.symbols.to_string_tag.clone());
-        self.define_value(o, tag, Value::str("Module"), 0);
+        let tag_value = if deferred { "Deferred Module" } else { "Module" };
+        self.define_value(o, tag, Value::str(tag_value), 0);
         self.obj_mut(o).extensible = false;
-        self.modules[m as usize].namespace = Some(o);
+        if deferred {
+            self.modules[m as usize].deferred_namespace = Some(o);
+        } else {
+            self.modules[m as usize].namespace = Some(o);
+        }
         o
     }
 
+    /// IsSymbolLikeNamespaceKey: keys whose access never evaluates a
+    /// deferred namespace's module (symbols, and `then` of a deferred
+    /// namespace).
+    pub(crate) fn namespace_symbol_like(&self, o: ObjRef, key: &PropertyKey) -> bool {
+        key.is_symbol()
+            || (key.is_str("then")
+                && matches!(&self.obj_for_kind(o).kind, ObjectKind::Namespace(ns) if ns.deferred))
+    }
+
+    /// GetModuleExportsList: the export names, after evaluating the module
+    /// of a deferred namespace.
+    pub(crate) fn namespace_exports(&mut self, o: ObjRef) -> JsResult<Vec<JsStr>> {
+        let (m, deferred) = match &self.obj_for_kind(o).kind {
+            ObjectKind::Namespace(ns) => (ns.module, ns.deferred),
+            _ => return Ok(Vec::new()),
+        };
+        if deferred {
+            self.evaluate_sync(m)?;
+        }
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Namespace(ns) => Ok(ns.exports.clone()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// Namespace [[HasProperty]].
+    pub(crate) fn namespace_has(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<bool> {
+        if self.namespace_symbol_like(o, key) {
+            return Ok(self.ordinary_get_own(o, key).is_some());
+        }
+        Ok(self.namespace_exports(o)?.contains(&key.to_js_string()))
+    }
+
+    /// ReadyForSyncExecution(module, seen).
+    fn ready_for_sync_execution(&self, m: u32, seen: &mut Vec<u32>) -> bool {
+        if seen.contains(&m) {
+            return true;
+        }
+        seen.push(m);
+        let rec = &self.modules[m as usize];
+        match rec.status {
+            ModuleStatus::Evaluated => return true,
+            ModuleStatus::Evaluating => return false,
+            _ => {}
+        }
+        if rec.info.has_tla {
+            return false;
+        }
+        rec.requested
+            .iter()
+            .all(|&r| self.ready_for_sync_execution(r, seen))
+    }
+
+    /// EvaluateSync(module) of a deferred namespace's module.
+    fn evaluate_sync(&mut self, m: u32) -> JsResult<()> {
+        let rec = &self.modules[m as usize];
+        if rec.status == ModuleStatus::Evaluated {
+            return match rec.error.clone() {
+                Some(e) => Err(Throw::Value(e)),
+                None => Ok(()),
+            };
+        }
+        if !self.ready_for_sync_execution(m, &mut Vec::new()) {
+            return Err(self.type_error(
+                "a deferred module cannot be evaluated while it or a dependency is being evaluated or uses top-level await",
+            ));
+        }
+        let p = self.evaluate_modules(&[m], true)?;
+        let state = match p {
+            Value::Object(po) => match &self.obj_for_kind(po).kind {
+                ObjectKind::Promise(d) => Some(d.state.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(crate::object::PromiseState::Rejected(e)) = state {
+            let rec = &mut self.modules[m as usize];
+            rec.status = ModuleStatus::Evaluated;
+            if rec.error.is_none() {
+                rec.error = Some(e.clone());
+            }
+            return Err(Throw::Value(e));
+        }
+        Ok(())
+    }
+
+    /// The modules whose evaluation an `import defer` of `m` starts
+    /// eagerly: GatherAsynchronousTransitiveDependencies.
+    fn gather_async_dependencies(&self, m: u32, seen: &mut Vec<u32>, out: &mut Vec<u32>) {
+        if seen.contains(&m) {
+            return;
+        }
+        seen.push(m);
+        let rec = &self.modules[m as usize];
+        if rec.status == ModuleStatus::Evaluated {
+            return;
+        }
+        if rec.info.has_tla {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+            return;
+        }
+        for &r in &rec.requested {
+            self.gather_async_dependencies(r, seen, out);
+        }
+    }
+
+    /// Evaluation post-order: deferred imports are skipped (except for
+    /// their asynchronous dependencies), source phase imports too.
+    fn eval_order(&self, m: u32, visiting: &mut Vec<u32>, out: &mut Vec<u32>) {
+        if visiting.contains(&m) || out.contains(&m) {
+            return;
+        }
+        visiting.push(m);
+        let rec = &self.modules[m as usize];
+        for (i, &r) in rec.requested.iter().enumerate() {
+            match rec.info.requests.get(i).map(|q| q.phase) {
+                Some(ImportPhase::Source) => {}
+                Some(ImportPhase::Defer) => {
+                    let mut asyncs = Vec::new();
+                    self.gather_async_dependencies(r, &mut Vec::new(), &mut asyncs);
+                    for a in asyncs {
+                        self.eval_order(a, visiting, out);
+                    }
+                }
+                _ => self.eval_order(r, visiting, out),
+            }
+        }
+        out.push(m);
+    }
+
     fn namespace_lookup(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Option<Value>> {
+        if let ObjectKind::Namespace(ns) = &self.obj_for_kind(o).kind
+            && ns.deferred
+        {
+            let m = ns.module;
+            self.evaluate_sync(m)?;
+        }
         let (m, has) = match &self.obj_for_kind(o).kind {
             ObjectKind::Namespace(ns) => {
                 let k = key.to_js_string();
@@ -568,7 +777,7 @@ impl Vm {
         o: ObjRef,
         key: &PropertyKey,
     ) -> JsResult<Option<PropertyDescriptor>> {
-        if key.is_symbol() {
+        if self.namespace_symbol_like(o, key) {
             return Ok(self.ordinary_get_own(o, key));
         }
         Ok(self
@@ -582,7 +791,7 @@ impl Vm {
         key: PropertyKey,
         desc: PropertyDescriptor,
     ) -> JsResult<bool> {
-        if key.is_symbol() {
+        if self.namespace_symbol_like(o, &key) {
             return Ok(self.ordinary_define_own_property(o, key, desc));
         }
         let Some(cur) = self.namespace_get_own_property(o, &key)? else {
@@ -611,10 +820,26 @@ impl Vm {
     /// Evaluates the module graph rooted at `m`. Returns a promise that
     /// settles when evaluation finishes.
     pub fn evaluate_module(&mut self, m: u32) -> JsResult<Value> {
+        self.evaluate_modules(&[m], false)
+    }
+
+    /// Evaluates the module graphs rooted at `roots` in order. `quiet`:
+    /// the promise is marked handled (a synchronous evaluation reads its
+    /// state).
+    fn evaluate_modules(&mut self, roots: &[u32], quiet: bool) -> JsResult<Value> {
         let mut order = Vec::new();
-        self.post_order(m, &mut Vec::new(), &mut order);
+        let mut visiting = Vec::new();
+        for &m in roots {
+            self.eval_order(m, &mut visiting, &mut order);
+        }
         let cap = self.new_intrinsic_capability();
         let promise = cap.0.clone();
+        if quiet
+            && let Value::Object(p) = &promise
+            && let ObjectKind::Promise(d) = &mut self.obj_mut(*p).kind
+        {
+            d.handled = true;
+        }
         let list: Vec<Value> = order.iter().map(|&i| Value::Number(f64::from(i))).collect();
         let list = self.new_array(list);
         self.root(&promise);
@@ -746,12 +971,24 @@ impl Vm {
         self.evaluate_module(m)
     }
 
+    /// `import(specifier)` evaluated in `realm` (ShadowRealm.prototype.importValue),
+    /// relative to the innermost running script or module. Returns a
+    /// promise of `realm` for the module namespace.
+    pub fn import_in_realm(&mut self, spec: Value, realm: RealmId) -> JsResult<Value> {
+        let sm = self.frames.iter().rev().find_map(|f| f.script_or_module);
+        let saved = std::mem::replace(&mut self.realm, realm);
+        let r = self.dynamic_import(sm, spec, Value::Undefined, 0);
+        self.realm = saved;
+        r
+    }
+
     /// `import(specifier, options)`.
     pub(crate) fn dynamic_import(
         &mut self,
         sm: Option<u32>,
         spec: Value,
         options: Value,
+        phase: u8,
     ) -> JsResult<Value> {
         let cap = self.new_intrinsic_capability();
         let promise = cap.0.clone();
@@ -764,7 +1001,7 @@ impl Vm {
             Err(Throw::Value(e)) => return reject(self, e, &cap),
             Err(h) => return Err(h),
         };
-        let mut json = false;
+        let mut kind = MODULE_JS;
         if !options.is_undefined() {
             let Value::Object(oo) = options else {
                 let e = self.make_error(
@@ -811,8 +1048,8 @@ impl Vm {
                         return reject(self, e, &cap);
                     };
                     if k.is_str("type") {
-                        if vs.eq_str("json") {
-                            json = true;
+                        if let Some(t) = module_kind(&vs) {
+                            kind = t;
                         } else {
                             let e =
                                 self.make_error(ErrorType::Type, "Unsupported import attribute");
@@ -828,10 +1065,11 @@ impl Vm {
             vec![
                 Value::String(JsStr::from(referrer)),
                 Value::String(s),
-                Value::Bool(json),
+                Value::Number(f64::from(kind)),
                 cap.0,
                 cap.1,
                 cap.2,
+                Value::Number(f64::from(phase)),
             ],
             0,
         );
@@ -912,11 +1150,35 @@ fn dynamic_import_job(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
     let s = vm.native_slots(ctx.callee).to_vec();
     let referrer = s[0].as_str().map(JsStr::to_rust_string).unwrap_or_default();
     let spec = s[1].as_str().map(JsStr::to_rust_string).unwrap_or_default();
-    let json = matches!(s[2], Value::Bool(true));
+    let kind = match s[2] {
+        Value::Number(n) => n as u8,
+        _ => MODULE_JS,
+    };
     let cap = (s[3].clone(), s[4].clone(), s[5].clone());
+    let phase = match s.get(6) {
+        Some(Value::Number(n)) => *n as u8,
+        _ => 0,
+    };
     let r = (|| -> JsResult<(Value, ObjRef)> {
-        let m = vm.load_module(&referrer, &spec, json)?;
+        let m = vm.load_module(&referrer, &spec, kind)?;
+        if phase == 1 {
+            // import.source(): GetModuleSource of a Source Text Module
+            // Record (or a JSON module) always throws.
+            return Err(vm.throw_error(
+                ErrorType::Syntax,
+                "a source phase import is not available for this module",
+            ));
+        }
         vm.link_module(m)?;
+        if phase == 2 {
+            // import.defer(): only the asynchronous dependencies are
+            // evaluated now.
+            let mut asyncs = Vec::new();
+            vm.gather_async_dependencies(m, &mut Vec::new(), &mut asyncs);
+            let p = vm.evaluate_modules(&asyncs, false)?;
+            let ns = vm.module_namespace_phase(m, true);
+            return Ok((p, ns));
+        }
         let p = vm.evaluate_module(m)?;
         let ns = vm.module_namespace(m);
         Ok((p, ns))

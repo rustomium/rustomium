@@ -64,9 +64,10 @@ impl Parser<'_> {
             let (a, b) = self.peek2();
             if a.kind == T::Ident && !a.nl_before {
                 if a.atom == Atom::OF && !a.escaped && in_for {
-                    // `for (using of …)`: a declaration only for `using of of`, `using of =`, `using of ;`.
-                    let decl = (b.kind == T::Ident && b.atom == Atom::OF && !b.escaped)
-                        || matches!(b.kind, T::Eq | T::Semi);
+                    // `for (using of …)`: a declaration only for `using of =` and
+                    // `using of ;` (ForInOfStatement's `[lookahead ≠ using of]`
+                    // makes `for (using of of …)` an expression head).
+                    let decl = matches!(b.kind, T::Eq | T::Semi);
                     return decl.then_some(1);
                 }
                 return Some(1);
