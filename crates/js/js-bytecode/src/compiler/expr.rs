@@ -406,7 +406,11 @@ impl Compiler<'_> {
             ExprKind::SuperCall(args) => self.super_call(args)?,
             ExprKind::NewTarget => self.load_binding(BindName::NewTarget),
             ExprKind::ImportMeta => self.emit(Insn::ImportMeta),
-            ExprKind::ImportCall { source, options } => {
+            ExprKind::ImportCall {
+                source,
+                options,
+                phase,
+            } => {
                 let s = self.alloc_reg()?;
                 self.expr(*source)?;
                 self.emit(Insn::Star(s));
@@ -417,7 +421,12 @@ impl Compiler<'_> {
                 }
                 self.emit(Insn::Star(o));
                 self.emit(Insn::Ldar(s));
-                self.emit(Insn::DynamicImport { options: o });
+                let phase = match phase {
+                    oxide_js_parser::ast::ImportPhase::Evaluation => 0,
+                    oxide_js_parser::ast::ImportPhase::Source => 1,
+                    oxide_js_parser::ast::ImportPhase::Defer => 2,
+                };
+                self.emit(Insn::DynamicImport { options: o, phase });
             }
             ExprKind::Sequence(xs) => {
                 for &x in xs.iter() {

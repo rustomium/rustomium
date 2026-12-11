@@ -2045,11 +2045,11 @@ impl Vm {
                 }
             }
             Insn::Await => return Ok(Flow::Await(self.acc_val())),
-            Insn::DynamicImport { options } => {
+            Insn::DynamicImport { options, phase } => {
                 let spec = self.acc_val();
                 let opts = self.reg(rb, options);
                 let sm = self.frames[fi].script_or_module;
-                let p = self.dynamic_import(sm, spec, opts)?;
+                let p = self.dynamic_import(sm, spec, opts, phase)?;
                 self.set_acc(&p);
             }
             Insn::ImportMeta => {

@@ -40,6 +40,7 @@ mod iterator;
 mod iterhelp;
 mod json;
 mod math;
+mod module_source;
 mod number;
 mod object;
 mod promise;
@@ -89,6 +90,7 @@ pub fn init_realm(vm: &mut Vm, realm: RealmId) {
     collections::init(vm);
     iterhelp::init(vm);
     disposable::init(vm);
+    module_source::init(vm);
     regexp::init(vm);
     date::init(vm);
     #[cfg(feature = "temporal")]

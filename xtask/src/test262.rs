@@ -214,15 +214,7 @@ fn harness_source(test: &Test, harness: &HashMap<String, String>) -> Result<Stri
 
 /// Syntax proposals (test262 `features`) that are not part of ECMA-262 yet
 /// and are not implemented by the parser; parse-only runs skip their tests.
-const UNSUPPORTED_SYNTAX_FEATURES: &[&str] = &[
-    "decorators",
-    "source-phase-imports",
-    "source-phase-imports-module-source",
-    "import-defer",
-    "export-defer",
-    "import-text",
-    "import-bytes",
-];
+const UNSUPPORTED_SYNTAX_FEATURES: &[&str] = &["decorators", "export-defer"];
 
 fn run_parse_job(job: &Job, tests: &[Test]) -> Outcome {
     let test = &tests[job.test];

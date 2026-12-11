@@ -4,7 +4,8 @@ use oxide_js_regexp::Flags;
 
 use super::{Cover, PResult, Parser};
 use crate::ast::{
-    Argument, ArrayElement, AssignOp, BinaryOp, ExprId, ExprKind, FunctionKind, Ident, LogicalOp,
+    Argument, ArrayElement, AssignOp, BinaryOp, ExprId, ExprKind, FunctionKind, Ident, ImportPhase,
+    LogicalOp,
     MemberProp, ObjectMember, PatKind, PropKey, PropKind, Property, Template, TemplateElement,
     UnaryOp, UpdateOp,
 };
@@ -798,16 +799,29 @@ impl Parser<'_> {
     pub(crate) fn parse_import_expr(&mut self) -> PResult<ExprId> {
         let start = self.tok.start;
         self.next()?;
+        let mut phase = ImportPhase::Evaluation;
         if self.eat(T::Dot)? {
-            if !self.at_contextual(Atom::META) {
+            if self.at_contextual(Atom::SOURCE) || self.at_contextual(Atom::DEFER) {
+                // `import.source(…)` / `import.defer(…)`: always called.
+                phase = if self.tok.atom == Atom::SOURCE {
+                    ImportPhase::Source
+                } else {
+                    ImportPhase::Defer
+                };
+                self.next()?;
+                if self.tok.kind != T::LParen {
+                    return self.unexpected();
+                }
+            } else if !self.at_contextual(Atom::META) {
                 return self.error("expected 'meta' after 'import.'", self.tok.span());
+            } else {
+                self.next()?;
+                let span = self.span_from(start);
+                if self.goal != crate::Goal::Module {
+                    return self.error("import.meta is only valid in module code", span);
+                }
+                return Ok(self.ast.expr(span, ExprKind::ImportMeta));
             }
-            self.next()?;
-            let span = self.span_from(start);
-            if self.goal != crate::Goal::Module {
-                return self.error("import.meta is only valid in module code", span);
-            }
-            return Ok(self.ast.expr(span, ExprKind::ImportMeta));
         }
         if self.tok.kind != T::LParen {
             return self.unexpected();
@@ -824,9 +838,14 @@ impl Parser<'_> {
             Ok((source, options))
         })?;
         let span = self.span_from(start);
-        Ok(self
-            .ast
-            .expr(span, ExprKind::ImportCall { source, options }))
+        Ok(self.ast.expr(
+            span,
+            ExprKind::ImportCall {
+                source,
+                options,
+                phase,
+            },
+        ))
     }
 
     /// `async(…)` call or `async (…) =>` arrow.

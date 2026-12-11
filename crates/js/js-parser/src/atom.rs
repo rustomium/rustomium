@@ -73,7 +73,7 @@ known_atoms! {
     AWAIT => "await", ASYNC => "async", OF => "of", GET => "get", SET => "set",
     TARGET => "target", META => "meta", EVAL => "eval", ARGUMENTS => "arguments",
     CONSTRUCTOR => "constructor", PROTOTYPE => "prototype", PROTO => "__proto__",
-    AS => "as", FROM => "from", USING => "using", STAR_DEFAULT => "*default*",
+    AS => "as", FROM => "from", USING => "using", SOURCE => "source", DEFER => "defer", STAR_DEFAULT => "*default*",
     EMPTY => "", HASH_CONSTRUCTOR => "#constructor",
     // Property names the scope analysis recognizes (`arguments.length`,
     // `f.apply(x, arguments)`).

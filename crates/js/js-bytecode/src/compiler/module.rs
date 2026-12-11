@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use oxide_js_parser::ast::{ExportDecl, ImportSpecifier, StmtId, StmtKind};
+use oxide_js_parser::ast::{ExportDecl, ImportPhase, ImportSpecifier, StmtId, StmtKind};
 use oxide_js_parser::atom::Atom;
 
 use super::expr::FnName;
@@ -19,6 +19,8 @@ pub struct ModuleRequest {
     pub specifier: JsStr,
     /// Import attributes (`with { type: "json" }`).
     pub attributes: Vec<(JsStr, JsStr)>,
+    /// Import phase (`import source`, `import defer`).
+    pub phase: ImportPhase,
 }
 
 /// An import binding.
@@ -90,6 +92,7 @@ impl Compiler<'_> {
         requests: &mut Vec<ModuleRequest>,
         source: Atom,
         attrs: &[oxide_js_parser::ast::ImportAttribute],
+        phase: ImportPhase,
     ) -> u32 {
         let req = ModuleRequest {
             specifier: self.atom_str(source),
@@ -97,6 +100,7 @@ impl Compiler<'_> {
                 .iter()
                 .map(|a| (self.atom_str(a.key), self.atom_str(a.value)))
                 .collect(),
+            phase,
         };
         if let Some(i) = requests.iter().position(|r| *r == req) {
             return i as u32;
@@ -118,7 +122,7 @@ impl Compiler<'_> {
         for &s in body {
             match &ast[s].kind {
                 StmtKind::Import(imp) => {
-                    let r = self.request(&mut requests, imp.source, &imp.attributes);
+                    let r = self.request(&mut requests, imp.source, &imp.attributes, imp.phase);
                     for spec in imp.specifiers.iter() {
                         let (local, name) = match spec {
                             ImportSpecifier::Default(l) => (l.name, Some(JsStr::from("default"))),
@@ -143,7 +147,7 @@ impl Compiler<'_> {
                         attributes,
                     } => match source {
                         Some(src) => {
-                            let r = self.request(&mut requests, *src, attributes);
+                            let r = self.request(&mut requests, *src, attributes, ImportPhase::Evaluation);
                             for sp in specifiers.iter() {
                                 exports.push(ModuleExport::Indirect {
                                     name: self.atom_str(sp.exported.name),
@@ -159,13 +163,23 @@ impl Compiler<'_> {
                                 if let Some((_, r, imp)) =
                                     import_map.iter().find(|(l, _, _)| *l == local)
                                 {
+                                    let eager =
+                                        requests[*r as usize].phase == ImportPhase::Evaluation;
                                     match imp {
                                         Some(_) => exports.push(ModuleExport::Indirect {
                                             name,
                                             request: *r,
                                             import_name: imp.clone(),
                                         }),
-                                        // Re-exporting a namespace import is a local export.
+                                        // Re-exporting a namespace import resolves to
+                                        // the module's namespace (not ambiguous with
+                                        // other re-exports of it).
+                                        None if eager => exports.push(ModuleExport::Indirect {
+                                            name,
+                                            request: *r,
+                                            import_name: None,
+                                        }),
+                                        // A deferred namespace is a local export.
                                         None => exports.push(ModuleExport::Local {
                                             name,
                                             slot: self.module_slot(local).unwrap_or(u32::MAX),
@@ -185,7 +199,7 @@ impl Compiler<'_> {
                         source,
                         attributes,
                     } => {
-                        let r = self.request(&mut requests, *source, attributes);
+                        let r = self.request(&mut requests, *source, attributes, ImportPhase::Evaluation);
                         match exported {
                             Some(n) => exports.push(ModuleExport::Indirect {
                                 name: self.atom_str(n.name),
@@ -248,7 +262,11 @@ impl Compiler<'_> {
         for &s in body {
             if let StmtKind::Export(ExportDecl::DefaultFunction(f)) = &ast[s].kind {
                 let name = ast[*f].name.map(|n| n.name);
-                let code = self.compile_function(*f, Some(JsStr::from("default")))?;
+                let fname = match name {
+                    Some(n) => self.atom_str(n),
+                    None => JsStr::from("default"),
+                };
+                let code = self.compile_function(*f, Some(fname))?;
                 let slot = self
                     .module_slot(name.unwrap_or(Atom::STAR_DEFAULT))
                     .unwrap_or(u32::MAX);

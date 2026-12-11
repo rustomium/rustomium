@@ -569,9 +569,11 @@ pub enum Insn {
     /// Awaits acc; resumes with the fulfilled value or throws.
     Await,
     // ---------------------------------------------------------- modules
-    /// `import(acc, options)`: acc = promise.
+    /// `import(acc, options)`: acc = promise. `phase`: 0 evaluation,
+    /// 1 source (`import.source`), 2 defer (`import.defer`).
     DynamicImport {
         options: Reg,
+        phase: u8,
     },
     /// `import.meta`.
     ImportMeta,

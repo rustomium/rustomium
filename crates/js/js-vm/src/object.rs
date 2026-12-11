@@ -713,6 +713,9 @@ pub struct DataViewData {
 pub struct NamespaceData {
     /// Module index.
     pub module: u32,
+    /// A deferred namespace (`import defer`): accessing an export
+    /// evaluates the module.
+    pub deferred: bool,
     /// Sorted export names.
     pub exports: Vec<JsStr>,
 }
