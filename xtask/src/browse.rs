@@ -727,6 +727,7 @@ fn session(opts: &Opts, exe: &Path, out: &Path) -> Result<Report, String> {
         .join(exe.file_name().ok_or("bad --exe path")?);
     std::fs::create_dir_all(out.join("bin")).map_err(|e| e.to_string())?;
     std::fs::copy(exe, &frozen).map_err(|e| format!("cannot copy {}: {e}", exe.display()))?;
+    crate::bench::copy_shipped_dlls(exe, &out.join("bin")).map_err(|e| e.to_string())?;
     let profile = out.join("profile");
     let _ = std::fs::remove_dir_all(&profile);
     let log_path = out.join("browser.log");
