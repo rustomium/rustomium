@@ -470,9 +470,34 @@ pub(crate) fn widths(
             .is_some_and(|b| b.orthogonal());
     let cell = std::cell::RefCell::new(ctx);
     let f = intrinsic_fn(&cell, id);
-    if orthogonal && mode == AutoWidth::Fill && sizing::width_is_auto(&style) {
+    if orthogonal && sizing::width_is_auto(&style) {
         let mut h = sizing::block_widths(&style, cb_width, cb_rtl, AutoWidth::ShrinkToFit, &f);
         let bp = h.border.horizontal() + h.padding.horizontal();
+        let content = {
+            let mut c = cell.borrow_mut();
+            crate::intrinsic::content_sizes(&mut c, id).max
+        };
+        let min = sizing::specified_size(
+            style.min_width,
+            Some(cb_width),
+            style.box_sizing,
+            bp,
+            None,
+            0.0,
+        )
+        .unwrap_or(0.0);
+        let max = sizing::specified_max(
+            style.max_width,
+            Some(cb_width),
+            style.box_sizing,
+            bp,
+            None,
+            0.0,
+        );
+        h.content_width = sizing::clamp(content, min, max);
+        if mode != AutoWidth::Fill {
+            return h;
+        }
         let (l, r) = sizing::solve_margins(&style, cb_width, cb_rtl, h.content_width, bp);
         h.margin_left = l;
         h.margin_right = r;

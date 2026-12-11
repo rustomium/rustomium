@@ -1989,7 +1989,6 @@ impl<'o> Painter<'_, 'o> {
         } else {
             Affine([0.0, 1.0, -1.0, 0.0, r, y])
         };
-        let logical = Rect::new(0.0, 0.0, abs.height, abs.width);
         if !sideways && t.style.text_combine_upright == TextCombineUpright::All {
             // Combined horizontally in one em of the column, centred.
             let width = t
@@ -2024,6 +2023,18 @@ impl<'o> Painter<'_, 'o> {
             t.text.get(stop.0 as usize..)?.chars().next()
         };
         let upright = |gx: f32| upright_all || (mixed && char_at(gx).is_some_and(is_upright_char));
+        // Turned glyphs stand on their alphabetic baseline: below the
+        // central one by half the difference of ascent and descent.
+        let shift = if wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr {
+            if t.style.text_orientation == TextOrientation::Sideways {
+                0.0
+            } else {
+                (t.metrics.ascent - t.metrics.descent) / 2.0
+            }
+        } else {
+            0.0
+        };
+        let logical = Rect::new(0.0, shift, abs.height, abs.width);
         if !upright_all && !(mixed && t.text.chars().any(is_upright_char)) {
             self.list.push_transform(turn);
             self.text_in(t, logical);

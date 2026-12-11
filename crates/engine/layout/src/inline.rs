@@ -2058,7 +2058,7 @@ fn emit_line(
     let container = st.container.clone();
     let info = ctx.font_info(&container);
     let lh = ctx.line_height(&container);
-    let (a, d) = (info.metrics.ascent, info.metrics.descent);
+    let (a, d) = vmetrics(&info, &container);
     let hl = (lh - (a + d)) / 2.0;
     let mut ext = Ext {
         top: -(a + hl),
@@ -2068,7 +2068,11 @@ fn emit_line(
         baseline: 0.0,
         ascent: a,
         descent: d,
-        x_height: info.metrics.x_height,
+        x_height: if central(&container) {
+            0.0
+        } else {
+            info.metrics.x_height
+        },
         size: container.font.size,
     };
     let mut deferred: Vec<(Vec<usize>, Deferred)> = Vec::new();
@@ -2320,7 +2324,7 @@ fn align_node(
             let style = ctx.tree.get(*box_id).style.clone();
             let info = ctx.font_info(&style);
             let lh = ctx.line_height(&style);
-            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let (a, d) = vmetrics(&info, &style);
             let hl = (lh - (a + d)) / 2.0;
             (Some(style), a + hl, d + hl, lh, Some(info))
         }
@@ -2334,6 +2338,8 @@ fn align_node(
             let style = ctx.tree.get(b).style.clone();
             let mh = f.rect.height + f.margin.vertical();
             let above = match f.baseline {
+                // (On the central baseline of a vertical line, centred.)
+                _ if central(&st.container) => mh / 2.0,
                 Some(bl) => f.margin.top + bl,
                 None => mh,
             };
@@ -2381,11 +2387,16 @@ fn align_node(
         }
     }
     if let Some(info) = metrics {
+        let (ascent, descent) = vmetrics(&info, &style);
         let me = Parent {
             baseline: node.baseline,
-            ascent: info.metrics.ascent,
-            descent: info.metrics.descent,
-            x_height: info.metrics.x_height,
+            ascent,
+            descent,
+            x_height: if central(&style) {
+                0.0
+            } else {
+                info.metrics.x_height
+            },
             size: style.font.size,
         };
         for (i, c) in node.children.iter_mut().enumerate() {
@@ -2402,6 +2413,28 @@ fn align_node(
             );
             path.pop();
         }
+    }
+}
+
+/// Whether lines of `style` align on the central baseline: vertical
+/// typographic mode (CSS Inline 3 §4.1, `dominant-baseline: auto`).
+pub(crate) fn central(style: &ComputedValues) -> bool {
+    use rustomium_style::computed::{TextOrientation, WritingMode};
+    matches!(
+        style.writing_mode,
+        WritingMode::VerticalRl | WritingMode::VerticalLr
+    ) && style.text_orientation != TextOrientation::Sideways
+}
+
+/// The ascent and descent of the first available font of `style` from the
+/// dominant baseline: on the central baseline, half the height each.
+fn vmetrics(info: &crate::context::FontInfo, style: &ComputedValues) -> (f32, f32) {
+    let (a, d) = (info.metrics.ascent, info.metrics.descent);
+    if central(style) {
+        let h = (a + d) / 2.0;
+        (h, h)
+    } else {
+        (a, d)
     }
 }
 
@@ -2895,7 +2928,7 @@ fn build_fragments(
             let style = b.style.clone();
             let info = ctx.font_info(&style);
             let (m, bo, p) = inline_edges(&style, st.cb.width);
-            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let (a, d) = vmetrics(&info, &style);
             let ml = if *has_left { m.left } else { 0.0 };
             let mr = if *has_right { m.right } else { 0.0 };
             let left = node.x + ml;
@@ -2985,7 +3018,7 @@ fn build_fragments(
             let mut stops = Vec::new();
             let (runs, _w) = slice_glyphs(st, piece, range, spaces_extra, &mut stops);
             let offsets = text_offsets(&st.prep.src, range, stops, node.width);
-            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let (a, d) = vmetrics(&info, &t.style);
             let base = baseline_y + node.baseline;
             out.push(Fragment::Text(TextFragment {
                 node: tb.node,
@@ -3047,7 +3080,7 @@ fn build_fragments(
                 .collect();
             let w = shaped.width;
             let rtl = st.container.direction == Direction::Rtl;
-            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let (a, d) = vmetrics(&info, &style);
             // Outside markers sit just outside the line's start edge,
             // independent of `text-align`.
             let x = if rtl { st.line_right } else { st.line_left - w };
@@ -3068,7 +3101,7 @@ fn build_fragments(
         NodeKind::Ellipsis(m) => {
             let style = st.container.clone();
             let info = ctx.font_info(&style);
-            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let (a, d) = vmetrics(&info, &style);
             let base = baseline_y + node.baseline;
             out.push(Fragment::Text(TextFragment {
                 node: None,

@@ -246,7 +246,16 @@ impl Prep<'_> {
             return;
         }
         let t = self.transposed(&style, parent);
-        self.tree.get_mut(id).style = t;
+        let m = self.tree.get_mut(id);
+        m.style = t;
+        if parent.vertical()
+            && let BoxKind::Replaced(r) = &mut m.kind
+        {
+            // Natural sizes are physical.
+            r.intrinsic = r.intrinsic.map(|s| Size::new(s.height, s.width));
+            std::mem::swap(&mut r.attr_width, &mut r.attr_height);
+            r.natural_ratio = r.natural_ratio.map(|q| 1.0 / q);
+        }
         let children = self.tree.get(id).children.clone();
         for c in children {
             let wm = self.tree.get(c).style.writing_mode;
@@ -396,6 +405,9 @@ pub(crate) fn orthogonal_content_sizes(
     id: BoxId,
     bd: Boundary,
 ) -> IntrinsicSizes {
+    if let Some(s) = ctx.orthogonal_sizes.get(&id) {
+        return *s;
+    }
     let style = ctx.tree.get(id).style.clone();
     let border = sizing::border(&style);
     let padding = sizing::padding(&style, 0.0);
@@ -414,10 +426,12 @@ pub(crate) fn orthogonal_content_sizes(
         }
     };
     let block = inner_block_size(ctx, bd, inline, None);
-    IntrinsicSizes {
+    let r = IntrinsicSizes {
         min: block,
         max: block,
-    }
+    };
+    ctx.orthogonal_sizes.insert(id, r);
+    r
 }
 
 fn inner_rtl(ctx: &LayoutContext<'_>, inner: BoxId) -> bool {
@@ -458,7 +472,7 @@ pub(crate) fn layout_boundary(
     let style = ctx.tree.get(id).style.clone();
     let bp_v = h.border.vertical() + h.padding.vertical();
     let bp_h = h.border.horizontal() + h.padding.horizontal();
-    let cw = h.content_width;
+    let mut cw = h.content_width;
     let definite = forced_height.or_else(|| {
         sizing::definite_height_or_ratio(&style, cb.height, bp_v, cw, bp_h)
     });
@@ -477,6 +491,33 @@ pub(crate) fn layout_boundary(
                 sizing::used_height(&style, cb.height, bp_v, fit)
             }
         };
+        // An auto width sized from the contents (by the parent, without
+        // knowing this containing block) is their block size at this
+        // inline size.
+        if !is_root
+            && sizing::width_is_auto(&style)
+            && (crate::intrinsic::content_sizes(ctx, id).max - cw).abs() < 0.01
+        {
+            let content = inner_block_size(ctx, bd, inline, None);
+            let min = sizing::specified_size(
+                style.min_width,
+                Some(cb.width),
+                style.box_sizing,
+                bp_h,
+                None,
+                0.0,
+            )
+            .unwrap_or(0.0);
+            let max = sizing::specified_max(
+                style.max_width,
+                Some(cb.width),
+                style.box_sizing,
+                bp_h,
+                None,
+                0.0,
+            );
+            cw = sizing::clamp(content, min, max);
+        }
         (inline, Some(cw))
     } else {
         (cw, definite)

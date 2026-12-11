@@ -51,6 +51,8 @@ pub(crate) struct LayoutContext<'a> {
     pub(crate) incremental: Option<crate::incremental::PassState<'a>>,
     /// Writing modes of a document with vertical ones (see `writing_mode`).
     pub(crate) wm: Option<Rc<crate::writing_mode::WmInfo>>,
+    /// Content sizes of boxes with orthogonal contents (see `writing_mode`).
+    pub(crate) orthogonal_sizes: HashMap<BoxId, IntrinsicSizes>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -68,6 +70,7 @@ impl<'a> LayoutContext<'a> {
             legend_gaps: HashMap::new(),
             incremental: None,
             wm: None,
+            orthogonal_sizes: HashMap::new(),
         }
     }
 
