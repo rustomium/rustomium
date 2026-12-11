@@ -44,8 +44,11 @@ pub const MAX_FRAME_DEPTH: usize = 16;
 
 /// Installs the interfaces and the `Window` global object in `realm`.
 pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
-    // The new browsing context's time origin.
-    let origin = crate::dom::events::clock(vm);
+    // The new browsing context's time origin, coarsened like the times
+    // measured from it (a top-level document created at the event loop's
+    // time 0 would otherwise start a few µs of real time later, and its
+    // animation frame at 16 ms would see 15.9999).
+    let origin = (crate::dom::events::clock(vm) / 0.1).floor() * 0.1;
     env(vm)
         .state
         .borrow_mut()

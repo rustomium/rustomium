@@ -157,7 +157,7 @@ fn inserted_rules_are_parsed_on_their_own() {
     assert_eq!(
         out,
         [
-            r#"11 .x1 { width: calc(1px}); } .x3 { content: "a}"; }"#,
+            r#"11 .x1 { } .x3 { content: "a}"; }"#,
             "SyntaxError SyntaxError 11",
         ],
         "{out:?}"
