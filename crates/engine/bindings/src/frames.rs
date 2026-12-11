@@ -724,8 +724,25 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     // and rejects its pending traversals ("inform the navigation API about
     // child navigable destruction").
     // "Unload a document": `pagehide` and `unload` (the Navigation API
-    // refuses new navigations meanwhile).
-    {
+    // refuses new navigations meanwhile). A removed frame's document is
+    // unloaded in a task ("destroy a document and its descendants"): no
+    // script runs while the removal is still going on.
+    if detached {
+        let f = vm.new_native_with_slots(
+            "unloadRemovedFrame",
+            0,
+            |vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>| {
+                if let Some(Value::Object(g)) = vm.native_slots(c.callee).first().cloned() {
+                    crate::dom::events::fire_page_transition(vm, g, "pagehide")?;
+                    crate::dom::events::fire_event(vm, g, "unload", false, false)?;
+                }
+                Ok(Value::Undefined)
+            },
+            false,
+            vec![Value::Object(w.global)],
+        );
+        crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
+    } else {
         let saved = vm.realm;
         vm.realm = w.realm;
         if let Some(f) = realm_hook(vm, w.realm, "unloading") {

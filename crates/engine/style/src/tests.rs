@@ -5253,6 +5253,9 @@ fn curly_blocks_are_valid_only_as_whole_values() {
     assert!(!ok("width", "var(--x {--y})"));
     assert!(!ok("width", "var({}, 10px)"));
     assert!(ok("width", "var(--x ())"));
+    assert!(ok("background-color", "env(test, {})"));
+    assert!(!ok("background-color", "env(--x {--y})"));
+    assert!(!ok("background-color", "env({--x} --y)"));
     // Custom properties take blocks anywhere.
     assert!(ok("--y", "A { var(--x) }"));
     assert!(ok("--y", "{ } var(--x)"));

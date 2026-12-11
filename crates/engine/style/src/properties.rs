@@ -1457,8 +1457,13 @@ fn blocks_allowed(value: &[ComponentValue]) -> bool {
                     stack.push((&b.contents, false));
                 }
                 ComponentValue::Block(b) => stack.push((&b.contents, false)),
-                ComponentValue::Function(f) if f.name.eq_ignore_ascii_case("var") => {
-                    // `var( <custom-property-name> [, <declaration-value>? ]? )`:
+                ComponentValue::Function(f)
+                    if ["var", "env", "attr"]
+                        .iter()
+                        .any(|n| f.name.eq_ignore_ascii_case(n)) =>
+                {
+                    // `var( <custom-property-name> [, <declaration-value>? ]? )` (and
+                    // `env()`, `attr()`):
                     // the fallback follows the same rule as a whole value.
                     let comma = f
                         .arguments
