@@ -53,6 +53,10 @@ pub(crate) struct LayoutContext<'a> {
     pub(crate) wm: Option<Rc<crate::writing_mode::WmInfo>>,
     /// Content sizes of boxes with orthogonal contents (see `writing_mode`).
     pub(crate) orthogonal_sizes: HashMap<BoxId, IntrinsicSizes>,
+    /// While intrinsic sizes of the contents of a box with a definite
+    /// block size are measured: that size (the available inline size of
+    /// orthogonal flows inside).
+    pub(crate) orthogonal_avail: Option<f32>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -71,6 +75,7 @@ impl<'a> LayoutContext<'a> {
             incremental: None,
             wm: None,
             orthogonal_sizes: HashMap::new(),
+            orthogonal_avail: None,
         }
     }
 

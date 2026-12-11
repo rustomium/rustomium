@@ -1127,6 +1127,7 @@ pub(crate) fn paint_text_shadows(
     t: &rustomium_layout::TextFragment,
     x: f32,
     baseline: f32,
+    turned: Option<bool>,
 ) {
     if t.style.text_shadow.is_empty() {
         return;
@@ -1135,6 +1136,12 @@ pub(crate) fn paint_text_shadows(
         if s.color.is_transparent() {
             continue;
         }
+        // Offsets are physical: in the space of turned text, rotated back.
+        let (ox, oy) = match turned {
+            None => (s.offset_x, s.offset_y),
+            Some(false) => (s.offset_y, -s.offset_x),
+            Some(true) => (-s.offset_y, s.offset_x),
+        };
         let taps: Vec<(f32, f32, f32)> = if s.blur <= 0.5 {
             vec![(0.0, 0.0, 1.0)]
         } else {
@@ -1158,7 +1165,7 @@ pub(crate) fn paint_text_shadows(
                 list.glyph_run(GlyphRun {
                     font: run.font.clone(),
                     size: run.size,
-                    origin: GPoint::new(x + s.offset_x + dx, baseline + s.offset_y + dy),
+                    origin: GPoint::new(x + ox + dx, baseline + oy + dy),
                     glyphs: run
                         .glyphs
                         .iter()

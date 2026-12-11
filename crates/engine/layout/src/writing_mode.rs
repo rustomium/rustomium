@@ -92,6 +92,9 @@ pub(crate) struct Boundary {
     pub(crate) outer: Class,
     /// The box's writing mode (its contents').
     pub(crate) own: Class,
+    /// A fixed `max-height` of the parent (in the parent's space): limits
+    /// the available inline size of orthogonal contents (§7.3.1).
+    pub(crate) parent_max: Option<f32>,
 }
 
 impl Boundary {
@@ -211,7 +214,14 @@ impl Prep<'_> {
         t
     }
 
-    fn visit(&mut self, id: BoxId, parent: Class, own_wm: WritingMode, depth: usize) {
+    fn visit(
+        &mut self,
+        id: BoxId,
+        parent: Class,
+        own_wm: WritingMode,
+        parent_max: Option<f32>,
+        depth: usize,
+    ) {
         if depth > crate::box_tree::MAX_DEPTH * 2 {
             return;
         }
@@ -242,7 +252,7 @@ impl Prep<'_> {
             )
         );
         if own != parent && container && !table_part {
-            self.make_boundary(id, parent, own, depth);
+            self.make_boundary(id, parent, own, parent_max, depth);
             return;
         }
         let t = self.transposed(&style, parent);
@@ -256,14 +266,27 @@ impl Prep<'_> {
             std::mem::swap(&mut r.attr_width, &mut r.attr_height);
             r.natural_ratio = r.natural_ratio.map(|q| 1.0 / q);
         }
-        let children = self.tree.get(id).children.clone();
+        let b = self.tree.get(id);
+        let max = fixed_max_block(&b.style).or(if b.node.is_none() {
+            parent_max
+        } else {
+            None
+        });
+        let children = b.children.clone();
         for c in children {
             let wm = self.tree.get(c).style.writing_mode;
-            self.visit(c, own, wm, depth + 1);
+            self.visit(c, own, wm, max, depth + 1);
         }
     }
 
-    fn make_boundary(&mut self, id: BoxId, parent: Class, own: Class, depth: usize) {
+    fn make_boundary(
+        &mut self,
+        id: BoxId,
+        parent: Class,
+        own: Class,
+        parent_max: Option<f32>,
+        depth: usize,
+    ) {
         let b = self.tree.get(id).clone();
         let mut outer = (*b.style).clone();
         // An inline box with another writing mode is an inline-block;
@@ -319,12 +342,30 @@ impl Prep<'_> {
                 inner: inner_id,
                 outer: parent,
                 own,
+                parent_max,
             },
         );
+        let max = fixed_max_block(&transpose(&b.style, own));
         for c in b.children {
             let wm = self.tree.get(c).style.writing_mode;
-            self.visit(c, own, wm, depth + 1);
+            self.visit(c, own, wm, max, depth + 1);
         }
+    }
+}
+
+/// The fixed `max-height` of a box (content box), if any.
+fn fixed_max_block(s: &ComputedValues) -> Option<f32> {
+    match s.max_height {
+        rustomium_style::computed::MaxSize::LengthPercentage(l) if !l.has_percentage() => {
+            let bp = match s.box_sizing {
+                rustomium_style::computed::BoxSizing::ContentBox => 0.0,
+                rustomium_style::computed::BoxSizing::BorderBox => {
+                    sizing::border(s).vertical() + sizing::padding(s, 0.0).vertical()
+                }
+            };
+            Some((l.px - bp).max(0.0))
+        }
+        _ => None,
     }
 }
 
@@ -332,8 +373,11 @@ impl Prep<'_> {
 /// element with a body child (CSS Writing Modes 4 §8).
 fn root_writing_mode(tree: &BoxTree, dom: &Dom, root: BoxId) -> WritingMode {
     let r = tree.get(root);
+    // (Not with containment on the root or body: CSS Contain 2 §3.)
+    let contained = |s: &ComputedValues| s.contain != rustomium_style::ui::Contain::default();
     if let Some(n) = r.node
         && dom.is_html_element(n, "html")
+        && !contained(&r.style)
     {
         for &c in &r.children {
             let cb = tree.get(c);
@@ -341,6 +385,9 @@ fn root_writing_mode(tree: &BoxTree, dom: &Dom, root: BoxId) -> WritingMode {
                 && cb.pseudo.is_none()
                 && dom.is_html_element(cn, "body")
             {
+                if contained(&cb.style) {
+                    break;
+                }
                 return cb.style.writing_mode;
             }
         }
@@ -372,7 +419,7 @@ pub(crate) fn prepare(tree: &BoxTree, dom: &Dom) -> Option<(BoxTree, WmInfo)> {
         info: WmInfo::default(),
         memo: HashMap::new(),
     };
-    prep.visit(root, Class::H, root_wm, 0);
+    prep.visit(root, Class::H, root_wm, None, 0);
     let info = prep.info;
     Some((copy, info))
 }
@@ -388,10 +435,15 @@ fn orthogonal_available(
     bp_v: f32,
 ) -> f32 {
     let icb = ctx.wm.as_ref().map_or(Size::new(0.0, 0.0), |w| w.viewport);
-    let outer = match cb.height {
-        Some(h) => h,
-        None if bd.outer.vertical() => icb.width,
-        None => icb.height,
+    let icb = if bd.outer.vertical() {
+        icb.width
+    } else {
+        icb.height
+    };
+    let outer = match (cb.height, bd.parent_max) {
+        (Some(h), _) => h,
+        (None, Some(m)) => m.min(icb),
+        (None, None) => icb,
     };
     let m = sizing::margins_auto_zero(style, cb.width);
     (outer - m.vertical() - bp_v).max(0.0)
@@ -417,12 +469,18 @@ pub(crate) fn orthogonal_content_sizes(
         height: None,
         rtl: false,
     };
-    let inline = match sizing::definite_height(&style, None, bp_v) {
+    let cb = Cb {
+        height: ctx.orthogonal_avail,
+        ..cb
+    };
+    let inline = match sizing::definite_height(&style, cb.height, bp_v) {
         Some(h) => h,
         None => {
             let avail = orthogonal_available(ctx, &style, cb, &bd, bp_v);
+            let saved = ctx.orthogonal_avail.take();
             let c = crate::intrinsic::intrinsic_sizes(ctx, bd.inner);
-            sizing::used_height(&style, None, bp_v, c.max.min(avail.max(c.min)))
+            ctx.orthogonal_avail = saved;
+            sizing::used_height(&style, cb.height, bp_v, c.max.min(avail.max(c.min)))
         }
     };
     let block = inner_block_size(ctx, bd, inline, None);
@@ -485,7 +543,9 @@ pub(crate) fn layout_boundary(
                 let fit = if is_root {
                     avail
                 } else {
+                    let saved = ctx.orthogonal_avail.replace(cw);
                     let c = crate::intrinsic::intrinsic_sizes(ctx, bd.inner);
+                    ctx.orthogonal_avail = saved;
                     c.max.min(avail.max(c.min))
                 };
                 sizing::used_height(&style, cb.height, bp_v, fit)
@@ -566,6 +626,10 @@ pub(crate) fn layout_boundary(
             }
             pending = next;
         }
+    }
+    // A table is never narrower than its contents (CSS Tables 3 §3.9.3).
+    if bd.orthogonal() && ctx.tree.get(bd.inner).kind == BoxKind::Table {
+        cw = cw.max(inner.rect.height);
     }
     let content_h = if bd.orthogonal() {
         inline

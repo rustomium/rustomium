@@ -1966,7 +1966,7 @@ impl<'o> Painter<'_, 'o> {
             self.vertical_text(t, abs);
             return;
         }
-        self.text_in(t, abs);
+        self.text_in(t, abs, None);
     }
 
     /// Text on a vertical line (CSS Writing Modes 4 §5): laid out as a
@@ -1984,7 +1984,8 @@ impl<'o> Painter<'_, 'o> {
             f64::from(abs.right()),
             f64::from(abs.bottom()),
         );
-        let turn = if wm == WritingMode::SidewaysLr {
+        let ccw = wm == WritingMode::SidewaysLr;
+        let turn = if ccw {
             Affine([0.0, -1.0, 1.0, 0.0, x, b])
         } else {
             Affine([0.0, 1.0, -1.0, 0.0, r, y])
@@ -2037,7 +2038,7 @@ impl<'o> Painter<'_, 'o> {
         let logical = Rect::new(0.0, shift, abs.height, abs.width);
         if !upright_all && !(mixed && t.text.chars().any(is_upright_char)) {
             self.list.push_transform(turn);
-            self.text_in(t, logical);
+            self.text_in(t, logical, Some(ccw));
             self.list.pop();
             return;
         }
@@ -2052,7 +2053,7 @@ impl<'o> Painter<'_, 'o> {
         xs.sort_by(f32::total_cmp);
         if turned.runs.iter().any(|r| !r.glyphs.is_empty()) {
             self.list.push_transform(turn);
-            self.text_in(&turned, logical);
+            self.text_in(&turned, logical, Some(ccw));
             self.list.pop();
         }
         let brush = color(t.style.color);
@@ -2063,6 +2064,22 @@ impl<'o> Painter<'_, 'o> {
                 let adv = next.unwrap_or(abs.height) - g.x;
                 let gy = abs.y + g.x + (adv - (asc + desc)) / 2.0 + asc;
                 let gx = abs.x + (abs.width - adv) / 2.0;
+                for sh in t.style.text_shadow.iter().rev() {
+                    if sh.color.is_transparent() {
+                        continue;
+                    }
+                    self.list.glyph_run(GlyphRun {
+                        font: run.font.clone(),
+                        size: run.size,
+                        origin: GPoint::new(gx + sh.offset_x, gy + sh.offset_y),
+                        glyphs: vec![Glyph {
+                            id: g.id,
+                            x: 0.0,
+                            y: 0.0,
+                        }],
+                        brush: color(sh.color).into(),
+                    });
+                }
                 self.list.glyph_run(GlyphRun {
                     font: run.font.clone(),
                     size: run.size,
@@ -2078,9 +2095,11 @@ impl<'o> Painter<'_, 'o> {
         }
     }
 
-    fn text_in(&mut self, t: &TextFragment, abs: Rect) {
+    /// `turned`: painted turned clockwise (`Some(false)`) or
+    /// counter-clockwise: shadow offsets stay physical.
+    fn text_in(&mut self, t: &TextFragment, abs: Rect, turned: Option<bool>) {
         let baseline = abs.y + t.baseline;
-        background::paint_text_shadows(self.list, t, abs.x, baseline);
+        background::paint_text_shadows(self.list, t, abs.x, baseline, turned);
         // Underlines and overlines are painted below the text, line-through above.
         for d in t.decorations.iter() {
             if d.line.underline {
