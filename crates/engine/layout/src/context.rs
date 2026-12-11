@@ -49,6 +49,8 @@ pub(crate) struct LayoutContext<'a> {
     pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
     /// Kept layouts (incremental relayout; see `incremental`).
     pub(crate) incremental: Option<crate::incremental::PassState<'a>>,
+    /// Writing modes of a document with vertical ones (see `writing_mode`).
+    pub(crate) wm: Option<Rc<crate::writing_mode::WmInfo>>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -65,6 +67,7 @@ impl<'a> LayoutContext<'a> {
             subgrid: HashMap::new(),
             legend_gaps: HashMap::new(),
             incremental: None,
+            wm: None,
         }
     }
 

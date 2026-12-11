@@ -598,7 +598,7 @@ impl BoxTree {
         self.slots.get(id.index()).is_some_and(|s| s.legend)
     }
 
-    fn push(&mut self, b: LayoutBox) -> BoxId {
+    pub(crate) fn push(&mut self, b: LayoutBox) -> BoxId {
         let legend = b.rendered_legend.is_some() || b.children.iter().any(|&c| self.has_legend(c));
         let slot = Slot {
             live: true,

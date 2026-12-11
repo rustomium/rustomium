@@ -116,6 +116,14 @@ pub(crate) fn intrinsic_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> Intrins
 /// alone, ignoring its own `width`/`min-width`/`max-width` (the "content
 /// size suggestion" of CSS Flexbox 1 §4.5 and flex base sizes).
 pub(crate) fn content_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
+    if let Some(bd) = ctx
+        .wm
+        .as_ref()
+        .and_then(|w| w.boundaries.get(&id).copied())
+        .filter(|b| b.orthogonal())
+    {
+        return crate::writing_mode::orthogonal_content_sizes(ctx, id, bd);
+    }
     let b = ctx.tree.get(id);
     let style = b.style.clone();
     // Size and inline-size containment (`container-type`): the inline
