@@ -5463,6 +5463,7 @@ css/css-borders/border-width-small-values-001-c.html
 css/css-borders/border-width-small-values-001-d.html
 css/css-borders/border-width-small-values-001-e.html
 css/css-borders/borders-on-sub-unit-sized-elements.html
+css/css-borders/corner-shape/corner-shape-backdrop-filter-overflow.html
 css/css-borders/corner-shape/corner-shape-border-side-colors.html
 css/css-borders/corner-shape/corner-shape-noop-keyframe.html
 css/css-borders/corner-shape/corner-shape-outline-auto-001.html
@@ -5504,6 +5505,8 @@ css/css-break/border-image-000.html
 css/css-break/borders-000.html
 css/css-break/borders-001.html
 css/css-break/borders-002.html
+css/css-break/borders-006.html
+css/css-break/borders-007.html
 css/css-break/box-decoration-break-clone-003.html
 css/css-break/box-decoration-break-clone-007.html
 css/css-break/box-decoration-break-clone-009.html
@@ -5661,6 +5664,8 @@ css/css-break/tall-line-in-short-fragmentainer-001.html
 css/css-break/trailing-child-margin-001.html
 css/css-break/trailing-child-margin-003.html
 css/css-break/transform-000.html
+css/css-break/transform-001.html
+css/css-break/transform-002.html
 css/css-break/transform-006.html
 css/css-break/transform-007.html
 css/css-break/transform-017.html
@@ -5982,10 +5987,12 @@ css/css-color/xyz-d65-003.html
 css/css-color/xyz-d65-004.html
 css/css-color/xyz-d65-005.html
 css/css-conditional/at-media-001.html
+css/css-conditional/at-media-002.html
 css/css-conditional/at-media-003.html
 css/css-conditional/at-media-content-001.html
 css/css-conditional/at-media-content-002.html
 css/css-conditional/at-media-content-003.html
+css/css-conditional/at-media-content-004.html
 css/css-conditional/at-media-whitespace-optional-001.html
 css/css-conditional/at-media-whitespace-optional-002.html
 css/css-conditional/at-supports-001.html
@@ -6041,6 +6048,7 @@ css/css-conditional/at-supports-at-rule-006.html
 css/css-conditional/at-supports-content-001.html
 css/css-conditional/at-supports-content-002.html
 css/css-conditional/at-supports-content-003.html
+css/css-conditional/at-supports-content-004.html
 css/css-conditional/at-supports-font-format-001.html
 css/css-conditional/at-supports-selector-001.html
 css/css-conditional/at-supports-selector-002.html
@@ -6051,14 +6059,17 @@ css/css-conditional/at-supports-selector-file-selector-button.html
 css/css-conditional/at-supports-selector-picker-icon.html
 css/css-conditional/at-supports-selector-picker.html
 css/css-conditional/at-supports-selector-placeholder.html
+css/css-conditional/at-supports-selector-webkit-slider-thumb.tentative.html
 css/css-conditional/container-queries/chrome-legacy-skip-recalc.html
 css/css-conditional/container-queries/container-units-gradient.html
 css/css-conditional/container-queries/container-units-rule-cache.html
 css/css-conditional/container-queries/container-units-selection-pseudo.html
 css/css-conditional/container-queries/container-units-sharing-via-rule-node.html
+css/css-conditional/container-queries/counters-in-container.html
 css/css-conditional/container-queries/dialog-backdrop-remove.html
 css/css-conditional/container-queries/display-in-container.html
 css/css-conditional/container-queries/flex-basis-with-container-type.html
+css/css-conditional/container-queries/multicol-inside-container.html
 css/css-conditional/container-queries/no-layout-containment-abspos.html
 css/css-conditional/container-queries/no-layout-containment-baseline.html
 css/css-conditional/container-queries/scrollbar-container-units-block.html
@@ -6254,17 +6265,23 @@ css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
 css/css-content/quotes-035.html
 css/css-content/quotes-match-parent-001.html
+css/css-counter-styles/counter-name-case-sensitive.html
 css/css-counter-styles/counter-style-at-rule/descriptor-calc.html
 css/css-counter-styles/counter-style-at-rule/disclosure-line-height.html
+css/css-counter-styles/counter-style-at-rule/disclosure-styles.html
 css/css-counter-styles/counter-style-at-rule/empty-string-symbol.html
 css/css-counter-styles/counter-style-at-rule/redefine-builtin.html
 css/css-counter-styles/counter-style-at-rule/system-extends-fixed.html
 css/css-counter-styles/symbols-function/invalid.html
 css/css-display/display-contents-alignment-001.html
 css/css-display/display-contents-alignment-002.html
+css/css-display/display-contents-before-after-001.html
+css/css-display/display-contents-before-after-003.html
 css/css-display/display-contents-block-001.html
 css/css-display/display-contents-block-002.html
+css/css-display/display-contents-button.html
 css/css-display/display-contents-details-001.html
+css/css-display/display-contents-details.html
 css/css-display/display-contents-dynamic-flex-001-inline.html
 css/css-display/display-contents-dynamic-flex-001-none.html
 css/css-display/display-contents-dynamic-flex-002-inline.html
@@ -6281,6 +6298,7 @@ css/css-display/display-contents-dynamic-table-001-inline.html
 css/css-display/display-contents-dynamic-table-001-none.html
 css/css-display/display-contents-dynamic-table-002-inline.html
 css/css-display/display-contents-dynamic-table-002-none.html
+css/css-display/display-contents-fieldset.html
 css/css-display/display-contents-first-line-002.html
 css/css-display/display-contents-flex-001.html
 css/css-display/display-contents-flex-002.html
@@ -6301,6 +6319,7 @@ css/css-display/display-contents-svg-tspan-baseline-shift.html
 css/css-display/display-contents-svg-tspan-text-fill.html
 css/css-display/display-contents-table-001.html
 css/css-display/display-contents-table-002.html
+css/css-display/display-contents-td-001.html
 css/css-display/display-contents-text-inherit.html
 css/css-display/display-contents-text-only-001.html
 css/css-display/display-contents-text-only-content-properties.html
@@ -6308,7 +6327,10 @@ css/css-display/display-contents-tr-001.html
 css/css-display/display-contents-whitespace-inside-inline.html
 css/css-display/display-flow-root-001.html
 css/css-display/display-on-svg-text-content-element.html
+css/css-display/run-in/counter-increment-applies-to-011.xht
+css/css-display/run-in/counter-reset-applies-to-011.xht
 css/css-display/run-in/font-style-applies-to-004.xht
+css/css-display/run-in/font-variant-applies-to-004.xht
 css/css-display/run-in/font-weight-applies-to-004.xht
 css/css-display/run-in/height-applies-to-011.xht
 css/css-display/run-in/letter-spacing-applies-to-004.xht
@@ -7381,6 +7403,10 @@ css/css-gaps/grid/grid-gap-decorations-collapsed-middle-spanner.html
 css/css-gaps/grid/grid-gap-decorations-collapsed-trailing-auto-fit.html
 css/css-gaps/grid/grid-gap-decorations-collapsed-trailing-spanner.html
 css/css-gaps/grid/grid-gap-decorations-visited-alpha-clamp.html
+css/css-gaps/multicol/multicol-gap-decorations-003.html
+css/css-gaps/multicol/multicol-gap-decorations-015.html
+css/css-gaps/multicol/multicol-gap-decorations-016.html
+css/css-gaps/multicol/multicol-gap-decorations-040.html
 css/css-grid/abspos/descendant-static-position-001.html
 css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
@@ -8099,18 +8125,25 @@ css/css-images/gradient-button.html
 css/css-images/gradient-content-box.html
 css/css-images/gradient-move-stops.html
 css/css-images/gradient-refcrash.html
+css/css-images/gradient/css-color-4-colors-with-calc-default-to-oklab-gradient.html
 css/css-images/gradient/gradient-analogous-missing-components-001.html
 css/css-images/gradient/gradient-analogous-missing-components-002.html
 css/css-images/gradient/gradient-analogous-missing-components-003.html
+css/css-images/gradient/gradient-analogous-missing-components-004.html
 css/css-images/gradient/gradient-eval-001.html
 css/css-images/gradient/gradient-eval-002.html
 css/css-images/gradient/gradient-eval-003.html
+css/css-images/gradient/gradient-eval-004.html
 css/css-images/gradient/gradient-eval-005.html
 css/css-images/gradient/gradient-eval-007.html
 css/css-images/gradient/gradient-eval-009.html
 css/css-images/gradient/gradient-eval-predefined-color-spaces.html
 css/css-images/gradient/gradient-hue-direction.html
 css/css-images/gradient/gradient-infinity-001.html
+css/css-images/gradient/gradient-longer-hue-hsl-003.html
+css/css-images/gradient/gradient-longer-hue-hsl-004.html
+css/css-images/gradient/gradient-longer-hue-hsl-005.html
+css/css-images/gradient/gradient-longer-hue-hsl-007.html
 css/css-images/gradient/gradient-longer-hue-hsl-008.html
 css/css-images/gradient/gradient-longer-hue-hsl-009.html
 css/css-images/gradient/gradient-longer-hue-hsl-010.html
@@ -8144,6 +8177,8 @@ css/css-images/gradient/gradient-single-stop-longer-hue-oklch.html
 css/css-images/gradient/gradient-single-stop-none-interpolation.html
 css/css-images/gradient/gradient-to-transparent.html
 css/css-images/gradient/legacy-color-gradient.html
+css/css-images/gradient/linear-gradient-relative-currentcolor-stop.html
+css/css-images/gradient/relative-color-default-to-oklab-gradient.html
 css/css-images/gradient/repeating-gradient-hsl-and-oklch.html
 css/css-images/gradient/srgb-gradient.html
 css/css-images/gradients-with-border.html
@@ -8396,7 +8431,6 @@ css/css-lists/list-style-type-string-007.html
 css/css-lists/list-with-image-display-changed-001.html
 css/css-lists/marker-counter.html
 css/css-lists/marker-direction-does-not-move-box.html
-css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-container-moves-deeper.html
 css/css-lists/outside-marker-in-multicol-relpos-content.html
 css/css-lists/outside-marker-position-with-cached-line-content.html
@@ -8485,6 +8519,8 @@ css/css-masking/clip-path-svg-content/mask-objectboundingbox-content-clip-transf
 css/css-masking/clip-path-svg-content/mask-objectboundingbox-content-clip.svg
 css/css-masking/clip-path-svg-content/mask-userspaceonuse-content-clip-transform.svg
 css/css-masking/clip-path-svg-content/mask-userspaceonuse-content-clip.svg
+css/css-masking/clip-path/animations/clip-path-path-interpolation-with-zoom.html
+css/css-masking/clip-path/animations/clip-path-shape-interpolation-with-zoom.html
 css/css-masking/clip-path/clip-path-borderBox-1a.html
 css/css-masking/clip-path/clip-path-borderBox-1b.html
 css/css-masking/clip-path/clip-path-borderBox-1c.html
@@ -8499,6 +8535,7 @@ css/css-masking/clip-path/clip-path-circle-007.html
 css/css-masking/clip-path/clip-path-circle-008.html
 css/css-masking/clip-path/clip-path-circle-009.html
 css/css-masking/clip-path/clip-path-circle-010.html
+css/css-masking/clip-path/clip-path-columns-shape-001.html
 css/css-masking/clip-path/clip-path-contentBox-1a.html
 css/css-masking/clip-path/clip-path-contentBox-1b.html
 css/css-masking/clip-path/clip-path-contentBox-1c.html
@@ -8586,10 +8623,13 @@ css/css-masking/clip/clip-not-absolute-positioned-004.html
 css/css-masking/clip/clip-rect-auto-001.html
 css/css-masking/clip/clip-rect-auto-002.html
 css/css-masking/clip/clip-rect-auto-003.html
+css/css-masking/clip/clip-rect-auto-004.html
+css/css-masking/clip/clip-rect-auto-005.html
 css/css-masking/clip/clip-rect-auto-006.html
 css/css-masking/clip/clip-rect-comma-001.html
 css/css-masking/clip/clip-transform-order-2.html
 css/css-masking/clip/clip-transform-order.html
+css/css-masking/mask-image/backdrop-filter-good-and-bad-mask-image.html
 css/css-masking/mask-image/bad-mask-image-svg-2.html
 css/css-masking/mask-image/bad-mask-image-svg-3.html
 css/css-masking/mask-image/mask-clip-1.html
@@ -8937,6 +8977,7 @@ css/css-overflow/float-with-relpos-and-transform.html
 css/css-overflow/float-with-scrollable-descendant.html
 css/css-overflow/grid-container-with-scrollable-descendant.html
 css/css-overflow/grid-nested-container-with-scrollable-descendant.html
+css/css-overflow/grid-orthogonal-writing-mode-with-scrollable-descendant.html
 css/css-overflow/inline-block-with-scrollable-descendant.html
 css/css-overflow/line-clamp/block-ellipsis-002.html
 css/css-overflow/line-clamp/block-ellipsis-003.html
@@ -8954,6 +8995,7 @@ css/css-overflow/line-clamp/block-ellipsis-043.tentative.html
 css/css-overflow/line-clamp/block-ellipsis-044.tentative.html
 css/css-overflow/line-clamp/block-ellipsis-045.tentative.html
 css/css-overflow/line-clamp/block-ellipsis-bidi-001.html
+css/css-overflow/line-clamp/block-ellipsis-vertical-001.html
 css/css-overflow/line-clamp/line-clamp-001.html
 css/css-overflow/line-clamp/line-clamp-002.html
 css/css-overflow/line-clamp/line-clamp-003.html
@@ -9118,6 +9160,7 @@ css/css-overflow/max-width-container-with-scrollable-descendant.html
 css/css-overflow/min-content-textarea-with-scrollbar.html
 css/css-overflow/no-scrollable-overflow-vertical-rl-2.html
 css/css-overflow/no-scrollable-overflow-vertical-rl.html
+css/css-overflow/orthogonal-writing-mode-with-scrollable-descendant.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-001.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-002.html
 css/css-overflow/overflow-auto-scrollbar-gutter-intrinsic-003.html
@@ -9215,6 +9258,7 @@ css/css-position/overlay/overlay-transition-out-rendering.html
 css/css-position/position-absolute-center-003.html
 css/css-position/position-absolute-center-004.html
 css/css-position/position-absolute-center-006.html
+css/css-position/position-absolute-center-007.html
 css/css-position/position-absolute-dynamic-relayout-003.html
 css/css-position/position-absolute-fieldset.html
 css/css-position/position-absolute-in-inline-margin-top.html
@@ -9263,6 +9307,8 @@ css/css-position/sticky/position-sticky-table-td-top.html
 css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
+css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/active-selection-051.html
 css/css-pseudo/active-selection-052.html
 css/css-pseudo/active-selection-053.html
@@ -9278,6 +9324,7 @@ css/css-pseudo/first-letter-and-sibling-display-change.html
 css/css-pseudo/first-letter-background-image-dynamic.html
 css/css-pseudo/first-letter-background-image.html
 css/css-pseudo/first-letter-input-textarea.tentative.html
+css/css-pseudo/first-letter-opacity-float-001.html
 css/css-pseudo/first-letter-require-first-formatted-line.html
 css/css-pseudo/first-letter-width.html
 css/css-pseudo/first-letter-with-preceding-new-line.html
@@ -9324,6 +9371,7 @@ css/css-pseudo/marker-content-016.html
 css/css-pseudo/marker-content-018.html
 css/css-pseudo/marker-content-019.html
 css/css-pseudo/marker-content-023.html
+css/css-pseudo/marker-content-024.html
 css/css-pseudo/marker-display-dynamic-001.html
 css/css-pseudo/marker-hyphens.html
 css/css-pseudo/marker-inherit-line-height.html
@@ -9331,6 +9379,7 @@ css/css-pseudo/marker-line-height.html
 css/css-pseudo/marker-text-align-001.html
 css/css-pseudo/marker-text-align-002.html
 css/css-pseudo/marker-text-align-003.html
+css/css-pseudo/marker-text-transform-default.html
 css/css-pseudo/marker-variable.html
 css/css-pseudo/placeholder-excluded-properties.html
 css/css-pseudo/placeholder-vertical-align.html
@@ -9412,7 +9461,9 @@ css/css-shapes/shape-outside/shape-box/shape-outside-margin-box-001.html
 css/css-shapes/shape-outside/shape-box/shape-outside-margin-box-002.html
 css/css-shapes/shape-outside/shape-image/shape-image-001.html
 css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-041.html
+css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-047.html
 css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-044.html
+css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-045.html
 css/css-shapes/shape-outside/supported-shapes/ellipse/shape-outside-ellipse-053.html
 css/css-shapes/shape-outside/supported-shapes/inset/shape-outside-inset-refcrash.html
 css/css-shapes/shape-outside/supported-shapes/path/shape-outside-path-003.html
@@ -9722,6 +9773,7 @@ css/css-tables/absolute-tables-015.html
 css/css-tables/absolute-tables-016.html
 css/css-tables/anonymous-table-ws-001.html
 css/css-tables/background-clip-001.html
+css/css-tables/baseline-vertical.html
 css/css-tables/border-collapse-dynamic-oof.html
 css/css-tables/border-collapse-empty-cell.html
 css/css-tables/border-collapse-rowspan-cell.html
@@ -9749,6 +9801,7 @@ css/css-tables/height-distribution/percentage-sizing-of-table-cell-children-003.
 css/css-tables/height-distribution/percentage-sizing-of-table-cell-children-004.html
 css/css-tables/height-distribution/percentage-sizing-of-table-cell-children-005.html
 css/css-tables/height-distribution/percentage-sizing-of-table-cell-children-006.html
+css/css-tables/height-distribution/td-different-subpixel-padding-in-same-row-vertical-rl.html
 css/css-tables/height-distribution/td-different-subpixel-padding-in-same-row.html
 css/css-tables/html-display-table.html
 css/css-tables/internal-containing-block-001.html
@@ -9757,6 +9810,7 @@ css/css-tables/min-height-table-2.html
 css/css-tables/min-height-table.html
 css/css-tables/out-of-order-elements-collapsed-border.html
 css/css-tables/paint/col-paint-htb-rtl.html
+css/css-tables/paint/col-paint-vrl-rtl.html
 css/css-tables/percent-height-overflow-auto-in-unrestricted-block-size-cell.tentative.html
 css/css-tables/percent-height-table-cell-child.html
 css/css-tables/percentages-grandchildren-quirks-mode-001.html
@@ -12011,6 +12065,7 @@ css/css-variables/variable-declaration-19.html
 css/css-variables/variable-declaration-20.html
 css/css-variables/variable-declaration-21.html
 css/css-variables/variable-declaration-22.html
+css/css-variables/variable-declaration-23.html
 css/css-variables/variable-declaration-24.html
 css/css-variables/variable-declaration-25.html
 css/css-variables/variable-declaration-26.html
@@ -12042,6 +12097,7 @@ css/css-variables/variable-declaration-55.html
 css/css-variables/variable-declaration-56.html
 css/css-variables/variable-declaration-57.html
 css/css-variables/variable-declaration-58.html
+css/css-variables/variable-declaration-59.html
 css/css-variables/variable-declaration-60.html
 css/css-variables/variable-external-declaration-01.html
 css/css-variables/variable-external-font-face-01.html
@@ -12086,6 +12142,7 @@ css/css-variables/variable-reference-38.html
 css/css-variables/variable-reference-39.html
 css/css-variables/variable-reference-40.html
 css/css-variables/variable-reference-visited.html
+css/css-variables/variable-reference-without-whitespace.html
 css/css-variables/variable-supports-01.html
 css/css-variables/variable-supports-02.html
 css/css-variables/variable-supports-03.html
@@ -13367,13 +13424,22 @@ css/mediaqueries/device-aspect-ratio-003.html
 css/mediaqueries/device-aspect-ratio-004.html
 css/mediaqueries/device-aspect-ratio-006.html
 css/mediaqueries/min-width-001.xht
+css/mediaqueries/mq-calc-001.html
+css/mediaqueries/mq-calc-002.html
+css/mediaqueries/mq-calc-003.html
+css/mediaqueries/mq-calc-004.html
+css/mediaqueries/mq-calc-005.html
 css/mediaqueries/mq-calc-006.html
+css/mediaqueries/mq-calc-007.html
+css/mediaqueries/mq-calc-008.html
 css/mediaqueries/mq-calc-sign-function-006.html
 css/mediaqueries/mq-case-insensitive-001.html
 css/mediaqueries/mq-deprecated-001.html
 css/mediaqueries/mq-gamut-001.html
 css/mediaqueries/mq-gamut-002.html
+css/mediaqueries/mq-gamut-003.html
 css/mediaqueries/mq-gamut-004.html
+css/mediaqueries/mq-gamut-005.html
 css/mediaqueries/mq-invalid-media-type-001.html
 css/mediaqueries/mq-invalid-media-type-002.html
 css/mediaqueries/mq-invalid-media-type-003.html
@@ -13383,6 +13449,7 @@ css/mediaqueries/mq-invalid-media-type-layer-001.html
 css/mediaqueries/mq-negative-range-001.html
 css/mediaqueries/mq-negative-range-002.html
 css/mediaqueries/mq-range-001.html
+css/mediaqueries/negation-001.html
 css/mediaqueries/negation-002.html
 css/mediaqueries/prefers-color-scheme-svg-as-image.html
 css/mediaqueries/prefers-color-scheme-svg-image-normal-with-meta-light.html
@@ -13666,7 +13733,6 @@ svg/coordinate-systems/outer-svg-transform-attribute-001.html
 svg/coordinate-systems/outer-svg-transform-attribute-individual-transform-properties-001.html
 svg/coordinate-systems/outer-svg-transform-attribute-stacking-context-001.html
 svg/coordinate-systems/outer-svg-transform-attribute-zoom-001.html
-svg/coordinate-systems/outer-svg-transform-attribute-zoom-002.html
 svg/coordinate-systems/view-invalid-viewBox.html
 svg/coordinate-systems/viewBox-fractional-valid.html
 svg/coordinate-systems/viewBox-scaling-text-001.html
@@ -13704,6 +13770,7 @@ svg/extensibility/foreignObject/masked.html
 svg/extensibility/foreignObject/overlapped-positioned-and-will-change-transform-descendant.html
 svg/extensibility/foreignObject/position-svg-root-in-foreign-object.html
 svg/extensibility/foreignObject/scroll-transform-nested-stacked-children.html
+svg/extensibility/foreignObject/stacking-context.html
 svg/extensibility/foreignObject/will-change-in-foreign-object-paint-order.html
 svg/extensibility/foreignObject/will-change-in-transformed-foreign-object.html
 svg/geometry/reftests/circle-001.svg
@@ -13772,6 +13839,7 @@ svg/painting/negative-dashoffset-odd-dasharray.html
 svg/painting/reftests/fallback-001.svg
 svg/painting/reftests/fallback-002.svg
 svg/painting/reftests/large-transform-001.html
+svg/painting/reftests/marker-context-fill-transform.html
 svg/painting/reftests/marker-implicit-subpaths.html
 svg/painting/reftests/marker-orient-auto-closepath.svg
 svg/painting/reftests/marker-path-001.svg
@@ -13805,6 +13873,7 @@ svg/painting/reftests/paint-fill-attr-lch.svg
 svg/painting/reftests/paint-fill-attr-oklab.svg
 svg/painting/reftests/paint-fill-attr-oklch.svg
 svg/painting/reftests/paint-fill-attr-prophoto-rgb.svg
+svg/painting/reftests/paint-fill-attr-rec2020.svg
 svg/painting/reftests/paint-fill-attr-rgb-legacy-percent.svg
 svg/painting/reftests/paint-fill-attr-rgb-legacy.svg
 svg/painting/reftests/paint-fill-attr-rgb-modern.svg
@@ -13824,6 +13893,7 @@ svg/painting/reftests/paint-fill-lch.svg
 svg/painting/reftests/paint-fill-oklab.svg
 svg/painting/reftests/paint-fill-oklch.svg
 svg/painting/reftests/paint-fill-prophoto-rgb.svg
+svg/painting/reftests/paint-fill-rec2020.svg
 svg/painting/reftests/paint-fill-rgb-legacy-percent.svg
 svg/painting/reftests/paint-fill-rgb-legacy.svg
 svg/painting/reftests/paint-fill-rgb-modern.svg
@@ -13871,6 +13941,7 @@ svg/render/order/clip-path-filter-order.svg
 svg/render/reftests/blending-svg-root-contain-paint.html
 svg/render/reftests/blending-svg-root-flex-item-z-index.html
 svg/render/reftests/blending-svg-root-position-sticky.html
+svg/render/reftests/blending-svg-root.html
 svg/render/reftests/blending-svg-will-change-opacity.html
 svg/render/reftests/filter-effects-on-pattern.html
 svg/render/reftests/nested-svg-overflow-clip.html
@@ -13939,6 +14010,7 @@ svg/struct/reftests/use-symbol-display-none.svg
 svg/struct/reftests/use-symbol-inline-css-001.svg
 svg/struct/reftests/use-symbol-inline-css-002.svg
 svg/struct/reftests/use-symbol-inline-css-003.svg
+svg/styling/border-spacing-svg-zoom-table-display.html
 svg/styling/color-inherit-link-visited.svg
 svg/styling/css-linked-parameters/link-parameters-none.html
 svg/styling/css-var-on-length-attributes-01.svg

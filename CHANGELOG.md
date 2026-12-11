@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.12] - 2026-12-11
+
 ### Added
 
 - **Line breaking:** `word-break` (`break-all`, `keep-all`, `break-word`),
@@ -80,9 +82,37 @@ libraries have their own changelogs and versions.
 - **`document.startViewTransition()`:** runs the update callback and
   returns a `ViewTransition` (the transition itself is skipped, without
   animation).
+- **Vertical writing modes:** `writing-mode` (`vertical-rl`, `vertical-lr`,
+  `sideways-rl`, `sideways-lr`), `text-orientation` and
+  `text-combine-upright: all`. Block flow, lines, floats, flex containers,
+  form controls and orthogonal flows follow the writing mode, logical
+  properties (`margin-block`, `inset-inline`, `block-size` …) map by it,
+  and vertical text is drawn turned, with CJK and upright glyphs standing.
+- **Grid:** `subgrid` in rows and columns, with the subgrid's items taking
+  part in the parent's track sizing. `getComputedStyle()` returns the
+  resolved track list (`grid-template-columns` in pixels, `repeat()`
+  expanded), and grid values and shorthands are serialized as in other
+  browsers.
+- **`zoom`:** scales lengths of the element and its descendants;
+  `getComputedStyle()` and `offset*`/`client*`/`scroll*` report unzoomed
+  values, `getBoundingClientRect()` zoomed ones.
+- **WebAssembly 3.0:** 64-bit memories and tables (memory64), tail calls,
+  exception handling (`try_table`, `throw`, `exnref`, `WebAssembly.Tag`,
+  `WebAssembly.Exception`, `WebAssembly.JSTag`), typed function references
+  and garbage-collected structs, arrays and `i31ref` (WasmGC, used by
+  Flutter, Kotlin/Wasm and Dart on the web). The WebAssembly spec tests
+  pass completely. Functions that use references, GC or exceptions run in
+  the interpreter for now.
 
 ### Fixed
 
+- `justify-self` applies to block-level boxes in normal flow,
+  `width`/`height: stretch` fill the containing block, and `scrollWidth`
+  and `scrollHeight` are measured from the scroll origin of the box's
+  writing mode and direction (negative margins at the start no longer
+  count).
+- Removing an iframe no longer keeps its window alive until the next timer
+  when nothing listens for its `pagehide` or `unload`.
 - Absolutely positioned children of flex and grid containers without
   explicit insets are placed where the container's alignment puts them
   (`justify-content`, `align-items`, `align-self`, reversed directions)

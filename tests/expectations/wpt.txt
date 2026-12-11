@@ -2585,7 +2585,6 @@ css/css-anchor-position/anchor-center-htb-htb.html
 css/css-anchor-position/anchor-center-htb-htb.html#.target 2
 css/css-anchor-position/anchor-center-htb-htb.html#.target 6
 css/css-anchor-position/anchor-center-htb-vrl.html
-css/css-anchor-position/anchor-center-htb-vrl.html#.target 1
 css/css-anchor-position/anchor-center-htb-vrl.html#.target 10
 css/css-anchor-position/anchor-center-htb-vrl.html#.target 2
 css/css-anchor-position/anchor-center-htb-vrl.html#.target 3
@@ -2598,16 +2597,18 @@ css/css-anchor-position/anchor-center-htb-vrl.html#.target 9
 css/css-anchor-position/anchor-center-offset-change.html#Anchored initially have the same width as the anchor
 css/css-anchor-position/anchor-center-offset-change.html#Increase the height of the anchor to move the anchor-center offset
 css/css-anchor-position/anchor-center-vrl-htb.html
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 10
 css/css-anchor-position/anchor-center-vrl-htb.html#.target 2
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 3
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 4
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 5
 css/css-anchor-position/anchor-center-vrl-htb.html#.target 6
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 7
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 8
+css/css-anchor-position/anchor-center-vrl-htb.html#.target 9
 css/css-anchor-position/anchor-center-vrl-vrl.html
-css/css-anchor-position/anchor-center-vrl-vrl.html#.target 1
 css/css-anchor-position/anchor-center-vrl-vrl.html#.target 2
-css/css-anchor-position/anchor-center-vrl-vrl.html#.target 3
-css/css-anchor-position/anchor-center-vrl-vrl.html#.target 4
-css/css-anchor-position/anchor-center-vrl-vrl.html#.target 5
 css/css-anchor-position/anchor-center-vrl-vrl.html#.target 6
-css/css-anchor-position/anchor-center-vrl-vrl.html#.target 7
 css/css-anchor-position/anchor-fallback-invalidation.html#Correct invalidation when fallbacks match the old style
 css/css-anchor-position/anchor-fallback-scroll-axis.html#Horizontal overflow fallback
 css/css-anchor-position/anchor-function-chain.html
@@ -5273,7 +5274,6 @@ css/css-anchor-position/anchor-position-multicol-006.html#.target 4
 css/css-anchor-position/anchor-position-multicol-colspan-001.html
 css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 1
 css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 2
-css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 3
 css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 4
 css/css-anchor-position/anchor-position-multicol-colspan-001.html#.target 5
 css/css-anchor-position/anchor-position-multicol-colspan-002.html
@@ -14118,6 +14118,7 @@ css/css-anchor-position/transform-017.html#Animation being updated
 css/css-anchor-position/transform-019.html#Scrolled transformed scroller with anchor inside
 css/css-anchor-position/transform-021.html
 css/css-anchor-position/transform-021.html#Scrolled transformed scroller with anchor inside
+css/css-anchor-position/transform-023.html
 css/css-anchor-position/transform-023.html#Chained anchors
 css/css-anchor-position/try-tactic-anchor.html#CSS Anchor Positioning: try-tactic, anchor()
 css/css-anchor-position/try-tactic-anchor.html#Can transform a value post-var-substitution
@@ -15043,10 +15044,7 @@ css/css-animations/parsing/keyframes-name-invalid.html#invalid: @keyframes rever
 css/css-animations/parsing/keyframes-name-invalid.html#invalid: @keyframes unset { }
 css/css-animations/pending-style-changes-001.html#Animatable::getAnimations() should be able to see a style-created CSS animation immediately
 css/css-animations/pending-style-changes-001.html#Document::getAnimations() should be able to see a style-created CSS animation immediately
-css/css-animations/responsive/column-rule-color-001.html#column-rule-color responds to currentColor changes
 css/css-animations/responsive/column-rule-color-001.html#column-rule-color responds to inherited changes
-css/css-animations/responsive/column-width-001.html#column-width clamps to 0px
-css/css-animations/responsive/column-width-001.html#column-width responds to font-size changes
 css/css-animations/responsive/column-width-001.html#column-width responds to inherited changes
 css/css-animations/responsive/fill-forwards-viewport-units.html#fill: forwards with viewport units updates on viewport resize
 css/css-animations/revert-rule-keyframes-dynamic.html#revert-rule in keyframes, reverted-to value changing (custom property)
@@ -20669,31 +20667,31 @@ css/css-break/flexbox/auto-block-size-with-max-block-size.html#row wrap, max-blo
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: definite block-size
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: maximum not reached
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: maximum reached at a later fragment boundary
+css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: maximum reached in the first fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: maximum reached partway through a later fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: minimum overrides maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: no maximum
-css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, column nowrap: zero maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: definite block-size
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: maximum not reached
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: maximum reached at a later fragment boundary
+css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: maximum reached in the first fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: maximum reached partway through a later fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: minimum overrides maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: no maximum
-css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-lr, row wrap: zero maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: definite block-size
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: maximum not reached
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: maximum reached at a later fragment boundary
+css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: maximum reached in the first fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: maximum reached partway through a later fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: minimum overrides maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: no maximum
-css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, column nowrap: zero maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: definite block-size
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: maximum not reached
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: maximum reached at a later fragment boundary
+css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: maximum reached in the first fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: maximum reached partway through a later fragment
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: minimum overrides maximum
 css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: no maximum
-css/css-break/flexbox/auto-block-size-with-max-block-size.html#vertical-rl, row wrap: zero maximum
 css/css-break/grid/grid-lanes/column-forced-breaks-margins.html#1-lane item margin after break-after: column
 css/css-break/grid/grid-lanes/column-forced-breaks-margins.html#1-lane item margin after break-before: column
 css/css-break/grid/grid-lanes/column-forced-breaks-margins.html#2-lane item margin after break-after: column
@@ -20708,8 +20706,6 @@ css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical LR 
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical LR line 1, hit test outside top-right rounded corner
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical LR line 2, hit test outside bottom-left rounded corner
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical LR line 2, hit test outside bottom-right rounded corner
-css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical RL line 1, hit test inside bottom-left right-angled corner
-css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical RL line 1, hit test inside bottom-right right-angled corner
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical RL line 1, hit test outside top-left rounded corner
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical RL line 1, hit test outside top-right rounded corner
 css/css-break/hit-test-inline-fragmentation-with-border-radius.html#Vertical RL line 2, hit test outside bottom-left rounded corner
@@ -21885,7 +21881,6 @@ css/css-conditional/container-queries/backdrop-invalidation.html#Pseudo-element 
 css/css-conditional/container-queries/calc-evaluation.html#em relative inline-size
 css/css-conditional/container-queries/canvas-as-container-005.html#Initially display:none, not focusable
 css/css-conditional/container-queries/canvas-as-container-006.html#Initially display:none, not focusable
-css/css-conditional/container-queries/column-spanner-in-container.html#Reducing #multicol width means #spanner no longer gets column-span:all
 css/css-conditional/container-queries/comma-separated-invalidation.html#First @container rule matches after container-name change
 css/css-conditional/container-queries/comma-separated-invalidation.html#Second @container rule matches after container-type change
 css/css-conditional/container-queries/comma-separated-skip-invalid.html#Should allow <general-enclosed> but match the valid query
@@ -22078,7 +22073,6 @@ css/css-conditional/container-queries/font-relative-units.html#rem relative inli
 css/css-conditional/container-queries/font-relative-units.html#rex relative inline-size
 css/css-conditional/container-queries/font-relative-units.html#ric relative inline-size
 css/css-conditional/container-queries/font-relative-units.html#rlh relative inline-size
-css/css-conditional/container-queries/fragmented-container-001.html#Children of fragmented inline-size container should match inline-size of first fragment
 css/css-conditional/container-queries/get-animations.html#Calling getAnimations updates layout of parent frame if needed
 css/css-conditional/container-queries/idlharness.html#idl_test setup
 css/css-conditional/container-queries/ineligible-containment.html#Changing containment eligibility invalidates style
@@ -22122,10 +22116,8 @@ css/css-conditional/container-queries/nested-query-containers.html#test9 - conte
 css/css-conditional/container-queries/nested-size-style-container-invalidation.html
 css/css-conditional/container-queries/nested-style-size-container.html#Check that nested @container queries match with different candidates in different order
 css/css-conditional/container-queries/no-layout-containment-scroll.html
-css/css-conditional/container-queries/orthogonal-wm-container-query.html#Orthogonal width
-css/css-conditional/container-queries/percentage-padding-orthogonal.html##container height measured with 499px width. Both container children visible
 css/css-conditional/container-queries/percentage-padding-orthogonal.html##container height measured with 500px width. Both container children visible
-css/css-conditional/container-queries/percentage-padding-orthogonal.html##container width 399px after padding is applied. #second is removed from the rendering
+css/css-conditional/container-queries/percentage-padding-orthogonal.html##container width 399x after padding is applied. #second is removed from the rendering
 css/css-conditional/container-queries/percentage-padding-orthogonal.html##container width 400px after padding is applied.
 css/css-conditional/container-queries/pseudo-elements-001.html#Pseudo-element ::marker responds to container size changes
 css/css-conditional/container-queries/pseudo-elements-001.html#Pseudo-elements ::before and ::after respond to container size changes
@@ -22636,15 +22628,12 @@ css/css-contain/contain-size-grid-004.html#.grid 4
 css/css-contain/contain-size-grid-004.html#.grid 40
 css/css-contain/contain-size-grid-004.html#.grid 44
 css/css-contain/contain-size-grid-004.html#.grid 46
-css/css-contain/contain-size-grid-004.html#.grid 7
 css/css-contain/contain-size-grid-004.html#.grid 8
-css/css-contain/contain-size-grid-004.html#.grid 9
 css/css-contain/contain-size-grid-006.html
 css/css-contain/contain-size-grid-006.html#.grid 1
 css/css-contain/contain-size-grid-006.html#.grid 10
 css/css-contain/contain-size-grid-006.html#.grid 11
 css/css-contain/contain-size-grid-006.html#.grid 12
-css/css-contain/contain-size-grid-006.html#.grid 14
 css/css-contain/contain-size-grid-006.html#.grid 2
 css/css-contain/contain-size-grid-006.html#.grid 3
 css/css-contain/contain-size-grid-006.html#.grid 4
@@ -22906,16 +22895,12 @@ css/css-content/parsing/content-invalid.html#e.style['content'] = "url(\"https:/
 css/css-content/parsing/content-invalid.html#e.style['content'] = "url(\"https://www.example.com/picture.svg\") \"hello\" / no-close-quote" should not set the property value
 css/css-content/parsing/content-invalid.html#e.style['content'] = "url(\"https://www.example.com/picture.svg\") \"hello\" / no-open-quote" should not set the property value
 css/css-content/parsing/content-invalid.html#e.style['content'] = "url(\"https://www.example.com/picture.svg\") \"hello\" / url(\"https://www.example.com/picture.svg\")" should not set the property value
-css/css-content/parsing/content-valid.html#e.style['content'] = "counter(\\}) / \"alt text\"" should set the property value
-css/css-content/parsing/content-valid.html#e.style['content'] = "counter(\\})" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, DECIMAL) / \"alt text\"" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, DECIMAL)" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, dECiMaL) / \"alt text\"" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, dECiMaL)" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, symbols(symbolic \"a\")) / \"alt text\"" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counter(counter-name, symbols(symbolic \"a\"))" should set the property value
-css/css-content/parsing/content-valid.html#e.style['content'] = "counters(\\}, \".\") / \"alt text\"" should set the property value
-css/css-content/parsing/content-valid.html#e.style['content'] = "counters(\\}, \".\")" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counters(counter-name, \".\", DECIMAL) / \"alt text\"" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counters(counter-name, \".\", DECIMAL)" should set the property value
 css/css-content/parsing/content-valid.html#e.style['content'] = "counters(counter-name, \".\", dECiMaL) / \"alt text\"" should set the property value
@@ -23327,9 +23312,7 @@ css/css-easing/step-timing-functions-output.html#step-end easing with input prog
 css/css-easing/step-timing-functions-output.html#step-start easing with input progress greater than 1
 css/css-easing/step-timing-functions-output.html#step-start easing with input progress greater than 2
 css/css-easing/step-timing-functions-output.html#step-start easing with input progress less than -1
-css/css-easing/step-timing-functions-output.html#step-start easing with input progress less than 0
 css/css-easing/step-timing-functions-output.html#steps(1, jump-both) easing with input progress greater than 2
-css/css-easing/step-timing-functions-output.html#steps(1, jump-both) easing with input progress less than 0
 css/css-easing/step-timing-functions-output.html#steps(2, jump-none) easing with input progress greater than 1
 css/css-easing/step-timing-functions-output.html#steps(2, jump-none) easing with input progress greater than 2
 css/css-easing/step-timing-functions-output.html#steps(2, jump-none) easing with input progress less than 0
@@ -23382,12 +23365,7 @@ css/css-env/seralization-round-tripping.tentative.html#Test style seralization r
 css/css-env/supports-script.tentative.html#Test that CSS env vars work with CSS.supports
 css/css-env/syntax.tentative.html#background-color: env() rgb(0, 128, 0)
 css/css-env/syntax.tentative.html#background-color: env(, 10px) rgb(0, 128, 0)
-css/css-env/syntax.tentative.html#background-color: env(--x {--y}) rgb(0, 128, 0)
-css/css-env/syntax.tentative.html#background-color: env(--x {--y}, 10px) rgb(0, 128, 0)
 css/css-env/syntax.tentative.html#background-color: env(test, {) rgb(0, 128, 0)
-css/css-env/syntax.tentative.html#background-color: env({--x} --y) rgb(0, 128, 0)
-css/css-env/syntax.tentative.html#background-color: env({}) rgb(0, 128, 0)
-css/css-env/syntax.tentative.html#background-color: env({}, 10px) rgb(0, 128, 0)
 css/css-exclusions/inheritance.html#Property wrap-flow does not inherit
 css/css-exclusions/inheritance.html#Property wrap-flow has initial value auto
 css/css-exclusions/inheritance.html#Property wrap-through does not inherit
@@ -30332,7 +30310,6 @@ css/css-gaps/animation/rule-width-interpolation-repeaters.html#Web Animations: p
 css/css-gaps/animation/rule-width-interpolation-repeaters.html#Web Animations: property <row-rule-width> from neutral to [20px, repeat(2, 30px, 30px), 30px] at (0.6) should be [16px, 26px, 26px, 26px, 26px, 26px]
 css/css-gaps/animation/rule-width-interpolation-repeaters.html#Web Animations: property <row-rule-width> from neutral to [20px, repeat(2, 30px, 30px), 30px] at (1) should be [20px, 30px, 30px, 30px, 30px, 30px]
 css/css-gaps/animation/rule-width-interpolation-repeaters.html#Web Animations: property <row-rule-width> from neutral to [20px, repeat(2, 30px, 30px), 30px] at (1.5) should be [25px, 35px, 35px, 35px, 35px, 35px]
-css/css-gaps/grid/grid-gap-decorations-028.html#`column-rule-color` should be rgb(0, 255, 0)
 css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html#rule shorthand computed from longhand values
 css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html#rule-break shorthand computed from longhand values
 css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html#rule-color shorthand computed from longhand values
@@ -30342,11 +30319,8 @@ css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html#rule-visibili
 css/css-gaps/parsing/gap-decorations-bidirectional-shorthands.html#rule-width shorthand computed from longhand values
 css/css-gaps/parsing/gap-decorations-col-rule-width.html#`column-rule-width` should be as specified regardless of `column-rule-style` with multiple (repeat) values
 css/css-gaps/parsing/gap-decorations-col-rule-width.html#`column-rule-width` should be as specified regardless of `column-rule-style` with multiple values
-css/css-gaps/parsing/gap-decorations-col-rule-width.html#`column-rule-width` should be independent of column-rule-style, hence should be as specified.
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'color-mix(in srgb, lime 25%, yellow 75%)'
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'color-mix(in srgb, red 50%, blue 50%)'
-css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'currentcolor'
-css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'red'
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'red, green, blue'
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'repeat(4, yellow)'
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property column-rule-color value 'repeat(7, lime), repeat(3, red)'
@@ -30378,7 +30352,6 @@ css/css-gaps/parsing/gap-decorations-color-computed.html#Property rule-color val
 css/css-gaps/parsing/gap-decorations-color-computed.html#Property rule-color value 'rgb(from yellow calc(255 - r) calc(255 - g) calc(255 - b))'
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "blue, repeat(auto, red, green), repeat(4, blue, red, green)" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "green, blue" should set the property value
-css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "red" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "red, blue, green, yellow, pink" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "red, repeat(3, blue), blue, repeat(4, red, green, cyan)" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['column-rule-color'] = "repeat(1, red, green, blue, yellow)" should set the property value
@@ -30421,20 +30394,16 @@ css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['rule-color'] = "r
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['rule-color'] = "repeat(auto, red)" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['rule-color'] = "repeat(auto, red, green), red" should set the property value
 css/css-gaps/parsing/gap-decorations-color-valid.html#e.style['rule-color'] = "repeat(auto, red, green, blue)" should set the property value
-css/css-gaps/parsing/gap-decorations-important.html#CSS GapDecorations: !important flag parsing
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value '10px dotted rgb(0, 128, 128), repeat(4, 20px hidden rgb(0, 128, 128), 30px ridge rgb(255, 0, 255)), repeat(auto, 5px solid rgb(255, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value '15px dashed rgb(0, 255, 0), repeat(3, 3px double rgb(255, 0, 0), 10px dotted rgb(0, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value '5px double rgb(58, 58, 16), repeat(4, 5px ridge rgb(18, 18, 18))'
-css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value '5px solid currentcolor'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value '5px solid rgb(255, 0, 255), repeat(auto, 5px solid rgb(255, 0, 255)), 10px dotted rgb(0, 128, 128)'
-css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'dotted'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(1, 15px ridge rgb(255, 0, 0), 10px dotted rgb(0, 255, 0), 15px double rgb(0, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(4, 15px dotted rgb(0, 255, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(4, 5px solid rgb(255, 0, 255)), repeat(3, 5px solid rgb(0, 0, 255), 10px dotted rgb(0, 128, 128))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(auto, 5px solid rgb(0, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(auto, 5px solid rgb(255, 0, 255)), 13px dotted rgb(0, 0, 128), 10px dotted rgb(0, 128, 128), 15px double rgb(0, 0, 128)'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'repeat(auto, 5px solid rgb(255, 255, 0), 10px dotted rgb(0, 128, 0))'
-css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property column-rule value 'rgb(0, 0, 255) 10px solid'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property row-rule value '10px dotted rgb(0, 128, 128), repeat(4, 20px hidden rgb(0, 128, 128), 30px ridge rgb(255, 0, 255)), repeat(auto, 5px solid rgb(255, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property row-rule value '15px dashed rgb(0, 255, 0), repeat(3, 3px double rgb(255, 0, 0), 10px dotted rgb(0, 0, 255))'
 css/css-gaps/parsing/gap-decorations-rule-shorthand-computed.html#Property row-rule value '5px double rgb(58, 58, 16), repeat(4, 5px ridge rgb(18, 18, 18))'
@@ -30480,12 +30449,7 @@ css/css-gaps/parsing/gap-decorations-rule-shorthand-from-longhands.tentative.htm
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "10px dotted blue, repeat(4, blue, 5px yellow), repeat(auto, 5px solid red)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "15px dashed skyblue, repeat(3, 3px solid red, 10px dotted blue)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "5px double salmon, repeat(4, 5px ridge red)" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "5px solid red" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "5px solid red, repeat(auto, 5px solid red), 10px dotted blue" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "blue 6px" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "currentcolor hidden medium" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "currentcolor none medium" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "double" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(1, 15px ridge yellow, 10px dotted blue, 15px double green)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(1, 5px solid gray, 10px dotted blue, 15px double green), 5px solid red, repeat(4, 6px, 5px solid red)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(3, 16px lime, 5px solid red, 10px dotted), repeat(4, 5px solid red)" should set the property value
@@ -30500,7 +30464,6 @@ css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-r
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(auto, 5px solid red), thin dotted green, 10px dotted blue, 15px double green" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(auto, 5px solid yellow, 10px dotted blue)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "repeat(auto, 6px blue, 5px solid red)" should set the property value
-css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "solid 10px rgb(0, 0, 255)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['column-rule'] = "thick, dashed, hotpink" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['row-rule'] = "10px dotted blue, repeat(4, blue, 5px yellow), repeat(auto, 5px solid red)" should set the property value
 css/css-gaps/parsing/gap-decorations-rule-shorthand-valid.html#e.style['row-rule'] = "15px dashed skyblue, repeat(3, 3px solid red, 10px dotted blue)" should set the property value
@@ -30560,18 +30523,6 @@ css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] 
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px double salmon, repeat(4, 5px ridge red)" should set column-rule-color
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px double salmon, repeat(4, 5px ridge red)" should set column-rule-style
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px double salmon, repeat(4, 5px ridge red)" should set column-rule-width
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px solid red" should not set unrelated longhands
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px solid red" should set column-rule-color
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px solid red" should set column-rule-style
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "5px solid red" should set column-rule-width
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "blue 10px" should not set unrelated longhands
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "blue 10px" should set column-rule-color
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "blue 10px" should set column-rule-style
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "blue 10px" should set column-rule-width
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "double" should not set unrelated longhands
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "double" should set column-rule-color
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "double" should set column-rule-style
-css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "double" should set column-rule-width
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "repeat(1, 15px ridge yellow, 10px dotted blue, 15px double green)" should not set unrelated longhands
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "repeat(1, 15px ridge yellow, 10px dotted blue, 15px double green)" should set column-rule-color
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['column-rule'] = "repeat(1, 15px ridge yellow, 10px dotted blue, 15px double green)" should set column-rule-style
@@ -30792,15 +30743,8 @@ css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['rule'] = "thin
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['rule'] = "thin, dashed, hotpink" should set row-rule-color
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['rule'] = "thin, dashed, hotpink" should set row-rule-style
 css/css-gaps/parsing/gap-decorations-rule-shorthand.html#e.style['rule'] = "thin, dashed, hotpink" should set row-rule-width
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'dashed'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'dotted'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'dotted, dashed, solid'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'double'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'groove'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'hidden'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'inset'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'inset, repeat(auto, solid, ridge), repeat(4, none, groove, hidden)'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'none'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(10, double)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(3, groove), repeat(4, ridge)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(4, dotted, double, dashed), repeat(auto, solid), repeat(4, none, groove, hidden)'
@@ -30809,10 +30753,8 @@ css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-st
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(auto, dotted, solid, inset)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(auto, solid)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'repeat(calc(5 + 3), ridge)'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'ridge'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'ridge, repeat(auto, solid)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'ridge, repeat(auto, solid), ridge'
-css/css-gaps/parsing/gap-decorations-style-computed.html#Property column-rule-style value 'solid'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property row-rule-style value 'dashed'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property row-rule-style value 'dotted'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property row-rule-style value 'dotted, dashed, solid'
@@ -30855,7 +30797,6 @@ css/css-gaps/parsing/gap-decorations-style-computed.html#Property rule-style val
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property rule-style value 'ridge, repeat(auto, solid)'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property rule-style value 'ridge, repeat(auto, solid), ridge'
 css/css-gaps/parsing/gap-decorations-style-computed.html#Property rule-style value 'solid'
-css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['column-rule-style'] = "dashed" should set the property value
 css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['column-rule-style'] = "dotted, dashed, solid, groove, ridge" should set the property value
 css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['column-rule-style'] = "dotted, ridge" should set the property value
 css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['column-rule-style'] = "inset, repeat(3, ridge), none, repeat(4, groove, hidden, dashed)" should set the property value
@@ -30901,8 +30842,6 @@ css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['rule-style'] = "r
 css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['rule-style'] = "repeat(auto, dotted, solid, inset)" should set the property value
 css/css-gaps/parsing/gap-decorations-style-valid.html#e.style['rule-style'] = "repeat(auto, solid)" should set the property value
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value '2px, 4px, 6px'
-css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value 'calc(10px + 0.5em)'
-css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value 'calc(10px - 0.5em)'
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value 'repeat(4, 2px)'
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value 'repeat(5, 10px, calc(10px + 0.5em))'
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property column-rule-width value 'repeat(auto, 10px)'
@@ -30924,7 +30863,6 @@ css/css-gaps/parsing/gap-decorations-width-computed.html#Property rule-width val
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property rule-width value 'repeat(auto, 10px)'
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property rule-width value 'repeat(auto, min(5px, 10px)), repeat(5, 10px), calc(10px + 0.5em)'
 css/css-gaps/parsing/gap-decorations-width-computed.html#Property rule-width value 'repeat(calc(5 + 3), 10px)'
-css/css-gaps/parsing/gap-decorations-width-valid.html#e.style['column-rule-width'] = "10px" should set the property value
 css/css-gaps/parsing/gap-decorations-width-valid.html#e.style['column-rule-width'] = "10px, 15px" should set the property value
 css/css-gaps/parsing/gap-decorations-width-valid.html#e.style['column-rule-width'] = "10px, 15px, 20px, 25px, 30px" should set the property value
 css/css-gaps/parsing/gap-decorations-width-valid.html#e.style['column-rule-width'] = "10px, repeat(3, 20px), 30px, repeat(4, thin, medium, thick)" should set the property value
@@ -37430,8 +37368,6 @@ css/css-inline/animation/initial-letter-no-interpolation.html#Web Animations: pr
 css/css-inline/animation/initial-letter-no-interpolation.html#Web Animations: property <initial-letter> from [initial] to [123] at (1.5) should be [123]
 css/css-inline/atomic-inline-intrinsic-size-001.html#A replaced box with a percentage max-width (replacedWithPercentageMaxWidth, max-content)
 css/css-inline/atomic-inline-intrinsic-size-001.html#An inline-block with width: min-content (inlineBlockWithMinContentWidth, max-content)
-css/css-inline/atomic-inline-intrinsic-size-001.html#An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, max-content)
-css/css-inline/atomic-inline-intrinsic-size-001.html#An orthogonal inline-block contributes its block size and its left and right margins (orthogonalInlineBlock, min-content)
 css/css-inline/baseline-shift/baseline-shift-sub-super-svg.html#baseline-shift: sub is below baseline
 css/css-inline/baseline-shift/baseline-shift-sub-super-svg.html#baseline-shift: super is above baseline
 css/css-inline/baseline-shift/baseline-shift-sub-super.html#baseline-shift: sub is below baseline
@@ -37450,49 +37386,28 @@ css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 7
 css/css-inline/baseline-source/baseline-source-first-001.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-002.html
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 12
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 13
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 14
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 15
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 16
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 17
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 18
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 19
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 20
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 21
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 22
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-first-002.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-003.html
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 12
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 13
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 14
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 15
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 16
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 17
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 18
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 19
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 20
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 21
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 22
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-first-003.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html#.target > * 11
@@ -37500,29 +37415,17 @@ css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html
 css/css-inline/baseline-source/baseline-source-first-textarea-001.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 12
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-first-textarea-002.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 12
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-first-textarea-003.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-001.html
 css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 11
@@ -37538,49 +37441,29 @@ css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 7
 css/css-inline/baseline-source/baseline-source-last-001.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-002.html
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 12
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 13
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 14
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 15
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 16
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 17
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 18
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 19
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 20
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 21
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 22
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-last-002.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-003.html
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 10
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 12
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 13
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 14
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 15
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 16
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 17
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 18
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 19
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 2
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 20
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 21
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 22
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 4
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 6
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 8
 css/css-inline/baseline-source/baseline-source-last-003.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 1
@@ -37590,31 +37473,7 @@ css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 7
 css/css-inline/baseline-source/baseline-source-last-textarea-001.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 10
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 12
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 2
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 4
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 6
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 8
-css/css-inline/baseline-source/baseline-source-last-textarea-002.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 1
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 10
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 11
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 12
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 2
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 3
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 4
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 5
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 6
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 7
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 8
-css/css-inline/baseline-source/baseline-source-last-textarea-003.tentative.html#.target > * 9
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (-0.3) should be [initial]
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (0) should be [initial]
 css/css-inline/baseline-source/baseline-source-no-interpolation.html#CSS Animations: property <baseline-source> from [initial] to [last] at (0.3) should be [initial]
@@ -38123,21 +37982,11 @@ css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "symbols(sym
 css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "url(\"https://example.com/\") disc outside" should set the property value
 css/css-lists/parsing/list-style-valid.html#e.style['list-style'] = "url(\"https://example.com/\") disc" should set the property value
 css/css-logical/animation-001.html#Animations update when the direction is changed
-css/css-logical/animation-001.html#Animations update when the writing-mode is changed
-css/css-logical/animation-001.html#Animations update when the writing-mode is changed through a CSS variable
-css/css-logical/animation-001.html#Animations with implicit from values update when the writing-mode is changed
 css/css-logical/animation-001.html#Animations with overlapping physical and logical properties update when the writing-mode is changed
 css/css-logical/animation-001.html#Logical longhands win over physical shorthands
 css/css-logical/animation-001.html#Logical properties can be animated using array notation
-css/css-logical/animation-001.html#Logical properties can be animated using object notation
-css/css-logical/animation-001.html#Logical properties in animations respect the direction
-css/css-logical/animation-001.html#Logical properties in animations respect the writing-mode
-css/css-logical/animation-001.html#Logical shorthand with variable references animates correctly
-css/css-logical/animation-001.html#Physical properties and logical properties can be mixed
-css/css-logical/animation-001.html#Physical properties win over logical properties even when some keyframes only have logical properties
 css/css-logical/animation-001.html#Physical properties win over logical properties in array notation
 css/css-logical/animation-001.html#Physical properties win over logical properties in object notation
-css/css-logical/animation-001.html#Physical properties with variables win over logical properties
 css/css-logical/animation-001.html#Physical shorthands and logical shorthands can be mixed
 css/css-logical/animation-001.html#direction is not animatable
 css/css-logical/animation-001.html#writing-mode is not animatable
@@ -41505,10 +41354,8 @@ css/css-masking/parsing/mask-computed.html#Property mask value 'url("https://exa
 css/css-masking/parsing/mask-computed.html#Property mask value 'view-box'
 css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'conic-gradient(red 0%, gold 100%)'
 css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'conic-gradient(white -50%, black 150%)'
-css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'none, url("http://{{host}}/")'
 css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'radial-gradient(ellipse calc(-0.5em + 10px) calc(0.5em + 10px) at 20px 30px, red, blue)'
 css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'radial-gradient(ellipse calc(0.5em + 10px) calc(-0.5em + 10px) at 20px 30px, red, blue)'
-css/css-masking/parsing/mask-image-computed.html#Property mask-image value 'url("http://{{host}}/")'
 css/css-masking/parsing/mask-invalid.html#e.style['mask'] = "margin-box" should not set the property value
 css/css-masking/parsing/mask-mode-computed.html#Property mask-mode value 'alpha'
 css/css-masking/parsing/mask-mode-computed.html#Property mask-mode value 'luminance'
@@ -42720,7 +42567,6 @@ css/css-overflow/overflow-outside-padding.html##target did not trigger scroll ov
 css/css-overflow/overflow-padding.html
 css/css-overflow/overflow-padding.html#Container padding is applied approriately to block/inline children.
 css/css-overflow/overflow-replaced-element-001.html
-css/css-overflow/overflow-rtl-scroll-left.html#rtl scroll left should be 0 when overflow size is empty
 css/css-overflow/overflow-shorthand-001.html#overflow: auto auto works
 css/css-overflow/overflow-shorthand-001.html#overflow: auto hidden works
 css/css-overflow/overflow-shorthand-001.html#overflow: auto scroll works
@@ -43434,7 +43280,6 @@ css/css-overflow/scroller-covered-by-empty-svg.html
 css/css-overflow/single-axis-scroll-apis-dynamic.html#changing from overflow: hidden to a single-axis scroller clamps the disabled axis and its scroll dimensions
 css/css-overflow/single-axis-scroll-apis-programmatic.html#LTR clipped X
 css/css-overflow/single-axis-scroll-apis-programmatic.html#LTR clipped Y
-css/css-overflow/single-axis-scroll-apis-programmatic.html#RTL clipped X
 css/css-overflow/single-axis-scroll-apis-programmatic.html#RTL clipped Y
 css/css-overflow/single-axis-scroll-into-view-rtl.html#scrollIntoView() respects single-axis limits independently on each ancestor in RTL
 css/css-overflow/single-axis-scroll-into-view.html#scrollIntoView() respects single-axis limits independently on each ancestor
@@ -43452,7 +43297,6 @@ css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-x: none prevents scroll propagation on x axis
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-y: chain allows scroll propagation on y axis
 css/css-overscroll-behavior/overscroll-behavior-keyboard-scroll.html#overscroll-behavior-y: none prevents scroll propagation on y axis
-css/css-overscroll-behavior/overscroll-behavior-logical.html#Logical overscroll-behavior maps correctly when element has vertical-rl writing mode
 css/css-overscroll-behavior/overscroll-behavior-root.html#overscroll-behavior in root works
 css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html
 css/css-overscroll-behavior/overscroll-behavior-single-axis-keyboard.html#Keyboard: overscroll-behavior-x:contain on a y-only scroller does not block horizontal chaining
@@ -43829,26 +43673,6 @@ css/css-position/overlay/overlay-valid.html#e.style['overlay'] = "initial" shoul
 css/css-position/overlay/overlay-valid.html#e.style['overlay'] = "none" should set the property value
 css/css-position/overlay/overlay-valid.html#e.style['overlay'] = "revert" should set the property value
 css/css-position/overlay/overlay-valid.html#e.style['overlay'] = "unset" should set the property value
-css/css-position/parsing/inset-computed.html#Property inset-block-end value '-40%'
-css/css-position/parsing/inset-computed.html#Property inset-block-end value 'auto'
-css/css-position/parsing/inset-computed.html#Property inset-block-end value 'calc(10px + 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-block-end value 'calc(10px - 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-block-end value 'calc(50% + 60px)'
-css/css-position/parsing/inset-computed.html#Property inset-block-start value '-40%'
-css/css-position/parsing/inset-computed.html#Property inset-block-start value 'auto'
-css/css-position/parsing/inset-computed.html#Property inset-block-start value 'calc(10px + 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-block-start value 'calc(10px - 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-block-start value 'calc(50% + 60px)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-end value '-40%'
-css/css-position/parsing/inset-computed.html#Property inset-inline-end value 'auto'
-css/css-position/parsing/inset-computed.html#Property inset-inline-end value 'calc(10px + 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-end value 'calc(10px - 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-end value 'calc(50% + 60px)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-start value '-40%'
-css/css-position/parsing/inset-computed.html#Property inset-inline-start value 'auto'
-css/css-position/parsing/inset-computed.html#Property inset-inline-start value 'calc(10px + 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-start value 'calc(10px - 0.5em)'
-css/css-position/parsing/inset-computed.html#Property inset-inline-start value 'calc(50% + 60px)'
 css/css-position/parsing/inset-valid.html#e.style['inset-block'] = "0" should set the property value
 css/css-position/parsing/inset-valid.html#e.style['inset-block'] = "100px 100px" should set the property value
 css/css-position/parsing/inset-valid.html#e.style['inset-block'] = "auto auto" should set the property value
@@ -43861,31 +43685,6 @@ css/css-position/parsing/inset-valid.html#e.style['inset-inline-end'] = "0" shou
 css/css-position/parsing/inset-valid.html#e.style['inset-inline-start'] = "0" should set the property value
 css/css-position/position-absolute-crash-chrome-005.html
 css/css-position/position-absolute-crash-chrome-005.html#Test passes if it does not crash
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 12
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 15
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 18
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 21
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 24
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 27
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 28
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 29
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 3
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 30
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 31
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 32
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 34
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 35
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 36
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 37
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 38
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 39
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 40
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 41
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 43
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 44
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 45
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 6
-css/css-position/position-absolute-fit-content-auto-margin.html##tests .abspos 9
 css/css-position/position-absolute-in-inline-002.html#absolute inside inline container location should be correct.
 css/css-position/position-absolute-in-inline-dynamic.html#content inserted before the inline box; absolutely positioned box 'left: 0; top: 0'
 css/css-position/position-absolute-in-inline-dynamic.html#content inserted before the inline box; absolutely positioned box 'left: 0; width: 100%; top: 0; height: 100%'
@@ -45308,7 +45107,6 @@ css/css-scroll-anchoring/heuristic-with-offset-update.html#Positioned ancestors 
 css/css-scroll-anchoring/history-restore-anchors.html
 css/css-scroll-anchoring/history-restore-anchors.html#Verify scroll anchoring interaction with history restoration
 css/css-scroll-anchoring/ignore-adjustments-while-scrolling-to-anchor.tentative.html
-css/css-scroll-anchoring/ignore-adjustments-while-scrolling-to-anchor.tentative.html#Ignore scroll position adjustments during smooth scrolling to anchor
 css/css-scroll-anchoring/image-001.html#Anchor selection can select images
 css/css-scroll-anchoring/infinite-scroll-event.tentative.html
 css/css-scroll-anchoring/inheritance.html#Property overflow-anchor does not inherit
@@ -45381,13 +45179,11 @@ css/css-scroll-snap/input/snap-area-overflow-boundary-viewport-covering.html#Key
 css/css-scroll-snap/input/snap-area-overflow-boundary-viewport-covering.html#Mouse-wheel scrolling with vertical snap-area overflow
 css/css-scroll-snap/multicol-001.html#scroll-snap-align: center
 css/css-scroll-snap/multicol-001.html#scroll-snap-align: end
-css/css-scroll-snap/multicol-001.html#scroll-snap-align: start
 css/css-scroll-snap/multicol-002.html#center
 css/css-scroll-snap/multicol-002.html#end
 css/css-scroll-snap/multicol-002.html#start
 css/css-scroll-snap/multicol-003.html#scroll-snap-align: center
 css/css-scroll-snap/multicol-003.html#scroll-snap-align: end
-css/css-scroll-snap/multicol-003.html#scroll-snap-align: start
 css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area which covers snapport on x selects a valid snap position that avoids the overlapping areas at 800-1000 and 1400-1600.
 css/css-scroll-snap/overflowing-snap-areas-nested.html#Snap within a snap area which covers snapport on y selects a valid snap position that avoids the overlapping areas at 800-1000 and 1400-1600.
 css/css-scroll-snap/overflowing-snap-areas.html#Snaps to a snap area (400) that is closer than the position that reveals the space between snap areas (600) within the larger snap area on x.
@@ -45469,7 +45265,6 @@ css/css-scroll-snap/single-axis-008.html#Single-axis scroll container with overf
 css/css-scroll-snap/single-axis-008.html#Single-axis scroll container with overflow-y: clip propagates vertical snap area using inner writing mode
 css/css-scroll-snap/single-axis-009.html#Outer scroller re-snaps to its previous y-axis snap target through a single-axis scroller only while that snap area remains
 css/css-scroll-snap/smooth-anchor-scroll-in-snap-container.html
-css/css-scroll-snap/smooth-anchor-scroll-in-snap-container.html#smooth scroll to anchor link target in snap container works.
 css/css-scroll-snap/snap-after-initial-layout/initial-snap-matches-scroll.html
 css/css-scroll-snap/snap-after-initial-layout/initial-snap-matches-scroll.html#initial scroll snap matches scrolling scroll snap position.
 css/css-scroll-snap/snap-after-relayout/changing-scroll-snap-align-nested.html#Changing a large target's snap alignment shouldn't make the scroller resnap if the scroller is already in a valid snap position.
@@ -45675,13 +45470,11 @@ css/css-scrollbars/scrollbar-width-003.html
 css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, ltr, scrollbar-width auto
 css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, ltr, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width auto
-css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width none
 css/css-scrollbars/scrollbar-width-003.html#horizontal-tb, rtl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-004.html
 css/css-scrollbars/scrollbar-width-004.html#vertical-lr, scrollbar-width auto
 css/css-scrollbars/scrollbar-width-004.html#vertical-lr, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width auto
-css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width none
 css/css-scrollbars/scrollbar-width-004.html#vertical-rl, scrollbar-width thin
 css/css-scrollbars/scrollbar-width-005.html#viewport displays a scrollbar
 css/css-scrollbars/scrollbar-width-006.html#viewport displays a scrollbar
@@ -48436,7 +48229,6 @@ css/css-shapes/shape-outside-shape-function.html#shape-outside: path() with a tr
 css/css-shapes/shape-outside-shape-function.html#shape-outside: shape() with a quadratic curve
 css/css-shapes/shape-outside-shape-function.html#shape-outside: shape() with a triangle
 css/css-shapes/shape-outside/shape-box/shape-outside-border-box-oversized-float-direction.html#The zero-width line is placed after an oversized right float in RTL
-css/css-shapes/shape-outside/shape-image/gradients/shape-outside-linear-gradient-last-column.html#An opaque run starting in the last logical column is part of the shape in vertical writing mode
 css/css-shapes/shape-outside/shape-image/gradients/shape-outside-radial-gradient-001.html#CSS Test: Left float with radial gradient
 css/css-shapes/shape-outside/shape-image/gradients/shape-outside-radial-gradient-002.html#CSS Test: Left float with radial gradient and percentage shape margin
 css/css-shapes/shape-outside/shape-image/gradients/shape-outside-radial-gradient-003.html#CSS Test: Left float with radial gradient shape, shape margin, and shape-image-threshold
@@ -55875,21 +55667,20 @@ css/css-syntax/url-whitespace-consumption.html#whitespace is optional between ur
 css/css-tables/absolute-tables-002.html#.table 1
 css/css-tables/absolute-tables-002.html#.table 2
 css/css-tables/absolute-tables-002.html#.table 3
-css/css-tables/absolute-tables-002.html#.table 4
 css/css-tables/absolute-tables-003.html#.table 1
 css/css-tables/absolute-tables-003.html#.table 2
 css/css-tables/absolute-tables-003.html#.table 3
-css/css-tables/absolute-tables-003.html#.table 4
+css/css-tables/absolute-tables-004.html#.table 3
+css/css-tables/absolute-tables-004.html#.table 4
 css/css-tables/absolute-tables-005.html#.table 3
 css/css-tables/absolute-tables-005.html#.table 4
 css/css-tables/absolute-tables-height-001.html#.table 6
 css/css-tables/auto-layout-calc-width-001.html##theTable 1
+css/css-tables/border-writing-mode-dynamic-001.html#Table borders track writing mode changes
 css/css-tables/bounding-box-computation-3.html#First (empty) table-row-group is 0px wide
 css/css-tables/caption-orthogonal-margin-in-table-block-axis.html#A caption in an orthogonal writing mode adds its horizontal margins to the table's block size
 css/css-tables/caption-orthogonal-margin-in-table-block-axis.html#A caption in the table's writing mode adds its horizontal margins to the table's block size
 css/css-tables/caption-side-1.html#Multiple captions can be rendered
-css/css-tables/caption-writing-mode-001.html#Caption percent margins are resolved against table's height for vertical-lr tables
-css/css-tables/caption-writing-mode-001.html#Caption with auto top/bottom margins is centered vertically for vertical-lr tables
 css/css-tables/column-track-merging.html#main table 1
 css/css-tables/column-track-merging.html#main table 13
 css/css-tables/column-track-merging.html#main table 3
@@ -55959,7 +55750,6 @@ css/css-tables/parsing/table-layout-computed.html#Property table-layout value 'f
 css/css-tables/percent-height-overflow-auto-in-restricted-block-size-cell.html##container 1
 css/css-tables/percent-width-ignored-001.tentative.html##outerTable 1
 css/css-tables/percent-width-ignored-003.tentative.html##outerTable 1
-css/css-tables/table-cell-writing-mode-computed.html#Computed value of orthogonal writing-mode on table cell
 css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html
 css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 1
 css/css-tables/table-min-max-width-intrinsic-contribution-border-padding.html#.container 2
@@ -55971,7 +55761,6 @@ css/css-tables/table-min-max-width-intrinsic-contribution.html#.container 1
 css/css-tables/table-min-max-width-intrinsic-contribution.html#.container 4
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (1/3)
 css/css-tables/table-model-fixup.html#2.2. An anonymous table-row box must be generated around each sequence of consecutive children of a table-row-grouping box which are not table-row boxes. (2/3)
-css/css-tables/table-stretch-in-flex-and-grid.html#Flex vertical: table with padding stretches correctly
 css/css-tables/table-stretch-in-flex-and-grid.html#Flex: table with collapsing borders stretches correctly
 css/css-tables/tentative/baseline-table.html#.container 11
 css/css-tables/tentative/baseline-table.html#.container 12
@@ -56127,7 +55916,6 @@ css/css-tables/width-distribution/computing-column-measure-1.html#Checking inter
 css/css-tables/width-distribution/distribution-algo-min-content-specified-guess.html#The box should be 75px due to its min-content size.
 css/css-tables/width-distribution/td-max-width-auto-layout.html#Cell with max-width smaller than width is clamped
 css/css-tables/width-distribution/td-min-width-auto-layout.html#Cell with min-width larger than max-width uses min-width
-css/css-tables/width-distribution/td-with-subpixel-padding-vertical-rl.html#td-with-subpixel-padding-vertical-rl
 css/css-text-decor/animations/discrete-no-interpolation.html#CSS Animations: property <text-decoration-thickness> from [auto] to [123px] at (-0.3) should be [auto]
 css/css-text-decor/animations/discrete-no-interpolation.html#CSS Animations: property <text-decoration-thickness> from [auto] to [123px] at (0) should be [auto]
 css/css-text-decor/animations/discrete-no-interpolation.html#CSS Animations: property <text-decoration-thickness> from [auto] to [123px] at (0.3) should be [auto]
@@ -62569,7 +62357,6 @@ css/css-transitions/properties-value-003.html#border-top-right-radius border-rad
 css/css-transitions/properties-value-003.html#border-top-right-radius border-radius(px-px) / values
 css/css-transitions/properties-value-003.html#box-shadow box-shadow(shadow) / events
 css/css-transitions/properties-value-003.html#column-count integer(integer) / events
-css/css-transitions/properties-value-003.html#column-count integer(integer) / values
 css/css-transitions/properties-value-003.html#column-gap length(cm) / events
 css/css-transitions/properties-value-003.html#column-gap length(cm) / values
 css/css-transitions/properties-value-003.html#column-gap length(em) / events
@@ -62587,55 +62374,30 @@ css/css-transitions/properties-value-003.html#column-gap length(pt) / values
 css/css-transitions/properties-value-003.html#column-gap length(px) / events
 css/css-transitions/properties-value-003.html#column-gap length(px) / values
 css/css-transitions/properties-value-003.html#column-height length(cm) / events
-css/css-transitions/properties-value-003.html#column-height length(cm) / values
 css/css-transitions/properties-value-003.html#column-height length(em) / events
-css/css-transitions/properties-value-003.html#column-height length(em) / values
 css/css-transitions/properties-value-003.html#column-height length(ex) / events
-css/css-transitions/properties-value-003.html#column-height length(ex) / values
 css/css-transitions/properties-value-003.html#column-height length(in) / events
-css/css-transitions/properties-value-003.html#column-height length(in) / values
 css/css-transitions/properties-value-003.html#column-height length(mm) / events
-css/css-transitions/properties-value-003.html#column-height length(mm) / values
 css/css-transitions/properties-value-003.html#column-height length(pc) / events
-css/css-transitions/properties-value-003.html#column-height length(pc) / values
 css/css-transitions/properties-value-003.html#column-height length(pt) / events
-css/css-transitions/properties-value-003.html#column-height length(pt) / values
 css/css-transitions/properties-value-003.html#column-height length(px) / events
-css/css-transitions/properties-value-003.html#column-height length(px) / values
 css/css-transitions/properties-value-003.html#column-rule-color color(rgba) / events
-css/css-transitions/properties-value-003.html#column-rule-color color(rgba) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(cm) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(cm) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(em) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(em) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(ex) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(ex) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(in) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(in) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(mm) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(mm) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(pc) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(pc) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(pt) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(pt) / values
 css/css-transitions/properties-value-003.html#column-rule-width length(px) / events
-css/css-transitions/properties-value-003.html#column-rule-width length(px) / values
 css/css-transitions/properties-value-003.html#column-width length(cm) / events
-css/css-transitions/properties-value-003.html#column-width length(cm) / values
 css/css-transitions/properties-value-003.html#column-width length(em) / events
-css/css-transitions/properties-value-003.html#column-width length(em) / values
 css/css-transitions/properties-value-003.html#column-width length(ex) / events
-css/css-transitions/properties-value-003.html#column-width length(ex) / values
 css/css-transitions/properties-value-003.html#column-width length(in) / events
-css/css-transitions/properties-value-003.html#column-width length(in) / values
 css/css-transitions/properties-value-003.html#column-width length(mm) / events
-css/css-transitions/properties-value-003.html#column-width length(mm) / values
 css/css-transitions/properties-value-003.html#column-width length(pc) / events
-css/css-transitions/properties-value-003.html#column-width length(pc) / values
 css/css-transitions/properties-value-003.html#column-width length(pt) / events
-css/css-transitions/properties-value-003.html#column-width length(pt) / values
 css/css-transitions/properties-value-003.html#column-width length(px) / events
-css/css-transitions/properties-value-003.html#column-width length(px) / values
 css/css-transitions/properties-value-003.html#display display(block to inline-block) / events
 css/css-transitions/properties-value-003.html#display display(block to inline-block) / values
 css/css-transitions/properties-value-003.html#display display(static to absolute) / events
@@ -87301,6 +87063,8 @@ html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#c
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#createImageBitmap with EXIF rotation, imageOrientation from-image, and cropping
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#createImageBitmap with EXIF rotation, imageOrientation from-image, and no cropping
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#createImageBitmap with EXIF rotation, imageOrientation from-image, no cropping, and resize
+html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation_none.html
+html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation_none.html#createImageBitmap with Orientation 8
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html#createImageBitmap from a Blob imageOrientation: "flipY", and drawImage on the created ImageBitmap
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html#createImageBitmap from a Blob imageOrientation: "from-image", and drawImage on the created ImageBitmap
@@ -90389,7 +90153,6 @@ html/dom/self-origin.sub.html#about:blank subframe origins
 html/dom/self-origin.sub.html#srcdoc subframe origins
 html/dom/usvstring-reflection.https.html#Document URLs: unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#document.open : unpaired surrogate codepoint should be replaced with U+FFFD
-html/dom/usvstring-reflection.https.html#location.hash : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#location.href : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#storage event : unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#window.open : unpaired surrogate codepoint should be replaced with U+FFFD
@@ -90836,7 +90599,6 @@ html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/ta
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html#object.tabIndex should return 0 by default
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html#summary.tabIndex should return 0 by default
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html
-html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Backwards focus navigation should not be stuck when starting point is inside focused element but before any other focusable areas.
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should be maintained when ancestor of slotted focused element is removed.
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should be maintained when focused button is disabled.
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should be maintained when focused element is removed.
@@ -90853,8 +90615,6 @@ html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should not change when previous element is moved with moveBefore.
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should not change when previous element is removed.
 html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Focus navigation starting point should stay on element when it is blurred.
-html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#Should start from focused element if it was focused after the selection was set.
-html/interaction/focus/sequential-focus-navigation-starting-point.tentative.html#tabindex should be respected focus navigation starting point is inside focused element and after all other focusable content
 html/interaction/focus/setSequentialFocusStartingPoint.tentative.html#document.setSequentialFocusStartingPoint should set the sequential focus starting point on any element.
 html/interaction/focus/tabindex-focus-flag.html##summary-out should not be focusable by default.
 html/interaction/focus/tabindex-focus-flag.html##summary-second should not be focusable by default.
@@ -93084,7 +92844,6 @@ inert/inert-with-modal-dialog-002.html#If the modal dialog has the 'inert' attri
 inert/inert-with-modal-dialog-003.html#If an ancestor of the dialog has the 'inert' attribute, the dialog escapes inertness
 inert/inert-with-modal-dialog-003.html#If the modal dialog has the 'inert' attribute, everything becomes inert
 inert/inert-with-modal-dialog-003.html#Inner nodes with 'inert' attribute become inert anyways
-intersection-observer/bounding-box.html#target.style.zoom = 2
 intersection-observer/callback-cross-realm-report-exception.html#IntersectionObserver reports the exception from its callback in the callback's global object
 intersection-observer/clip-path-animation.html#clip-path-animation
 intersection-observer/clip-path.html#clip-path
@@ -93106,8 +92865,6 @@ intersection-observer/intersection-ratio-ib-split.html#IntersectionObserver on a
 intersection-observer/nested-cross-origin-iframe.sub.html#IntersectionObserver with `implicit root` in a nested cross-origin iframe works
 intersection-observer/root-is-table-with-overflow-scroll.html#First rAF.
 intersection-observer/root-is-table-with-overflow-scroll.html#Moving the target to the right bottom corner of the table.
-intersection-observer/root-vertical-rl.html#First rAF.
-intersection-observer/root-vertical-rl.html#Set transform=translateX(50px) on target.
 intersection-observer/same-origin-grand-child-iframe.sub.html#rootBounds in a same-origin iframe in the case where there is a cross-origin iframe in between the top document and the same origin iframe
 intersection-observer/scroll-and-root-margin.html#Test scroll margin intersection
 intersection-observer/scroll-margin-clip-path.html#Test scroll margin intersection
@@ -93243,7 +93000,6 @@ intersection-observer/v2/text-shadow.html#occluder.style.textShadow = ""
 intersection-observer/v2/text-shadow.html#occluder.style.textShadow = "none"
 intersection-observer/v2/z-index-changes.html
 intersection-observer/v2/z-index-changes.html#IntersectionObserver observes visibility changes from z-index
-intersection-observer/zoom-scaled-target.html#Validate intersection rect
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cloning cropped tracks preserves target and allows independent cropTo
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping MediaStreamTrack objects works as expected
 mediacapture-streams/BrowserCaptureMediaStreamTrack-cropTo.https.html#Tests that cropping cloned MediaStreamTrack objects works independently
@@ -93611,7 +93367,6 @@ notifications/cross-origin-nested.tentative.https.sub.html#nested first party wo
 notifications/cross-origin-nested.tentative.https.sub.html#third party iframe
 notifications/cross-origin-nested.tentative.https.sub.html#third party worker
 notifications/cross-origin-same-site-request.tentative.https.sub.html
-notifications/cross-origin-same-site-request.tentative.https.sub.html#same-site cross-origin iframe
 notifications/cross-origin-serviceworker.tentative.https.sub.html
 notifications/cross-origin-serviceworker.tentative.https.sub.html#third party serviceworker
 notifications/event-onclose.https.html
@@ -93640,19 +93395,7 @@ notifications/icon-url-encoding-euc-kr.https.html#icon-url-encoding-euc-kr
 notifications/idlharness.https.any.html#idl_test setup
 notifications/instance.https.window.html
 notifications/instance.https.window.html#Service worker test setup
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: actions
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: body
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: data
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: dir
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: icon
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: lang
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: requireInteraction
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: silent
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: tag
-notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: title
-notifications/instance.https.window.html#new Notification(): Setup
 notifications/lang.https.html
-notifications/lang.https.html#Roundtripping lang "". Expecting "".
 notifications/lang.https.html#Roundtripping lang "Latf-de". Expecting "".
 notifications/lang.https.html#Roundtripping lang "Latn-de". Expecting "".
 notifications/lang.https.html#Roundtripping lang "a". Expecting "".
@@ -93660,20 +93403,8 @@ notifications/lang.https.html#Roundtripping lang "a-fr-lang". Expecting "".
 notifications/lang.https.html#Roundtripping lang "b-fr-lang". Expecting "".
 notifications/lang.https.html#Roundtripping lang "cocoa-1-bar". Expecting "".
 notifications/lang.https.html#Roundtripping lang "cocoa-a-bar". Expecting "".
-notifications/lang.https.html#Roundtripping lang "de-CH". Expecting "de-CH".
-notifications/lang.https.html#Roundtripping lang "de-DE". Expecting "de-DE".
-notifications/lang.https.html#Roundtripping lang "de-DE-1996". Expecting "de-DE-1996".
-notifications/lang.https.html#Roundtripping lang "de-De". Expecting "de-De".
-notifications/lang.https.html#Roundtripping lang "de-Latf-DE". Expecting "de-Latf-DE".
-notifications/lang.https.html#Roundtripping lang "de-Latn-DE". Expecting "de-Latn-DE".
-notifications/lang.https.html#Roundtripping lang "de-Latn-DE-1996". Expecting "de-Latn-DE-1996".
-notifications/lang.https.html#Roundtripping lang "de-dE". Expecting "de-dE".
-notifications/lang.https.html#Roundtripping lang "de-de". Expecting "de-de".
-notifications/lang.https.html#Roundtripping lang "en". Expecting "en".
 notifications/lang.https.html#Roundtripping lang "en-". Expecting "".
 notifications/lang.https.html#Roundtripping lang "en--". Expecting "".
-notifications/lang.https.html#Roundtripping lang "en-US-x-hixie". Expecting "en-US-x-hixie".
-notifications/lang.https.html#Roundtripping lang "es-CH". Expecting "es-CH".
 notifications/lang.https.html#Roundtripping lang "es1-KK-aa-bb-cc-dd". Expecting "".
 notifications/lang.https.html#Roundtripping lang "es2-KL-aa-bb-cc-dd". Expecting "".
 notifications/lang.https.html#Roundtripping lang "es3-KM-aa-bb-cc-dd". Expecting "".
@@ -93681,13 +93412,10 @@ notifications/lang.https.html#Roundtripping lang "foo--bar". Expecting "".
 notifications/lang.https.html#Roundtripping lang "fooÉ". Expecting "".
 notifications/lang.https.html#Roundtripping lang "foöÉ-bÁr". Expecting "".
 notifications/lang.https.html#Roundtripping lang "foöÉbÁr". Expecting "".
-notifications/lang.https.html#Roundtripping lang "fr-CH". Expecting "fr-CH".
 notifications/lang.https.html#Roundtripping lang "fr-x". Expecting "".
 notifications/lang.https.html#Roundtripping lang "fr-x-xenomorph". Expecting "".
 notifications/lang.https.html#Roundtripping lang "fr-xenomorph". Expecting "".
 notifications/lang.https.html#Roundtripping lang "id---Java". Expecting "".
-notifications/lang.https.html#Roundtripping lang "it-CH". Expecting "it-CH".
-notifications/lang.https.html#Roundtripping lang "rm-CH". Expecting "rm-CH".
 notifications/lang.https.html#Roundtripping lang "tic-tac-tac-toe". Expecting "".
 notifications/permissions-non-secure.html
 notifications/permissions-non-secure.html#Notification.permission must be called from a secure worker
@@ -93697,7 +93425,6 @@ notifications/registration-association.https.window.html#An unregistered SW regi
 notifications/shownotification-window.https.html
 notifications/shownotification-window.https.html#Refreshing window does not clear persistent notifications
 notifications/shownotification-without-permission.https.window.html
-notifications/shownotification-without-permission.https.window.html#showNotificaiton should not be listed with permission=default
 notifications/shownotification.https.window.html
 notifications/shownotification.https.window.html#fetching a notification with custom data
 notifications/shownotification.https.window.html#fetching a notification with invalid navigate URL
@@ -93705,7 +93432,6 @@ notifications/shownotification.https.window.html#fetching a notification with na
 notifications/shownotification.https.window.html#fetching a notification with no navigate URL
 notifications/shownotification.https.window.html#fetching from another registration
 notifications/shownotification.https.window.html#fetching multiple notifications
-notifications/shownotification.https.window.html#fetching no notifications
 notifications/shownotification.https.window.html#fetching notification by tag filter
 notifications/shownotification.https.window.html#fetching notification with an empty title
 notifications/shownotification.https.window.html#fetching only persistent notifications
@@ -93758,10 +93484,10 @@ resize-observer/fragments.html#Removing 2nd fragment
 resize-observer/fragments.html#Resizing 2nd fragment
 resize-observer/fragments.html#Resizing all fragments
 resize-observer/idlharness.window.html#idl_test setup
-resize-observer/observe-012.html#simple observation with vertical writing mode
 resize-observer/observe-013.html#no observation is fired after the change of writing mode when box's specified size comes from logical size properties.
 resize-observer/observe-014.html#an observation is fired after the change of writing mode when box's specified size comes from physical size properties.
 resize-observer/observe-020.html
+resize-observer/observe-020.html#an observation is fired when device-pixel-content-box is being observed and zoom change
 resize-observer/scrollbars.html#ResizeObserver content-box size and scrollbars
 resize-observer/svg-with-css-box-001.html#test0: observe `foreignObject` SVG in HTML document
 resize-observer/svg-with-css-box-002.svg#test1: `foreignObject` SVG resize observed
@@ -93779,7 +93505,6 @@ resize-observer/svg.html#test7: observe svg:polyline
 resize-observer/svg.html#test8: observe svg:rect
 resize-observer/zoom-fractional.html#A change smaller than 1/64px is observed
 resize-observer/zoom-fractional.html#contentRect, contentBoxSize and borderBoxSize are not rounded
-resize-observer/zoom-fractional.html#devicePixelContentBoxSize is the content box in device pixels
 resize-observer/zoom.html#ResizeObserver sizes account for zoom
 scroll-animations/animation-trigger/animation-trigger-addAnimation.tentative.html
 scroll-animations/animation-trigger/animation-trigger-alternate.tentative.html#animation triggered via deferred (view) timeline.
@@ -97375,12 +97100,6 @@ shadow-dom/pointer-event-retargeting-leak.https.html#pointerrawupdate.getCoalesc
 shadow-dom/pointer-event-retargeting-leak.https.html#pointerrawupdate.getPredictedEvents() does not leak closed shadow-dom nodes to host during bubbling
 shadow-dom/pointer-event-retargeting-leak.https.html#pointerrawupdate.getPredictedEvents() does not leak closed shadow-dom nodes to host during capturing
 shadow-dom/scroll-restore-shadow.html#Scroll position restore on shadow tree
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent scroll to the fragment when there is an anchor element with a name attribute exactly equal to the decoded fragid
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent scroll to the fragment when there is an element with an ID exactly equal to the decoded fragid
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent should scroll to an anchor element with a name attribute exactly equal to the decoded fragid in the document tree even if there was another element with the same ID inside a closed shadow tree earlier in tree order
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent should scroll to an anchor element with a name attribute exactly equal to the decoded fragid in the document tree even if there was another element with the same ID inside an open shadow tree earlier in tree order
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent should scroll to an element with an ID exactly equal to the decoded fragid in the document tree even if there was another element with the same ID inside a closed shadow tree earlier in tree order
-shadow-dom/scroll-to-the-fragment-in-shadow-tree.html#The user agent should scroll to an element with an ID exactly equal to the decoded fragid in the document tree even if there was another element with the same ID inside an open shadow tree earlier in tree order
 shadow-dom/slotchange-customelements.html#slotchange must fire on initialization of custom elements with slotted children
 shadow-dom/slotchange-event.html#slotchange event must fire at the end of current microtask after mutation observers are invoked inside a closed shadow root  in a document when slots's contents change
 shadow-dom/slotchange-event.html#slotchange event must fire at the end of current microtask after mutation observers are invoked inside a closed shadow root  not in a document when slots's contents change
@@ -103811,7 +103530,6 @@ svg/struct/scripted/svg-getIntersectionList-006.svg#getIntersectionList() with <
 svg/struct/scripted/switch_reentrant_removal.html#SVG switch active child during reentrant removal
 svg/struct/scripted/use-composedpath-closed-shadow-tree.html#composedPath() in a listener on an ancestor of the use element
 svg/struct/scripted/use-composedpath-closed-shadow-tree.html#composedPath() in a listener on the use element
-svg/struct/scripted/use-external-reload-in-iframe.html#<use> with external resource in reloaded iframe
 svg/struct/scripted/use-inline-event-handlers.tentative.html#Inline onload handler of svg-image in a use element shadow tree doesn't run
 svg/struct/scripted/use-load-error-events.tentative.html
 svg/struct/scripted/use-load-error-events.tentative.html#'load' and 'error' events for SVG <use>, external data: URL reference, existing
@@ -103991,10 +103709,8 @@ svg/styling/required-properties.svg#Property "font-size-adjust" is supported
 svg/styling/required-properties.svg#Property "glyph-orientation-vertical" is supported
 svg/styling/required-properties.svg#Property "text-align-all" is supported
 svg/styling/required-properties.svg#Property "text-align-last" is supported
-svg/styling/required-properties.svg#Property "text-orientation" is supported
 svg/styling/required-properties.svg#Property "text-rendering" is supported
 svg/styling/required-properties.svg#Property "unicode-bidi" is supported
-svg/styling/required-properties.svg#Property "writing-mode" is supported
 svg/styling/style-sheet-interfaces.svg#StyleSheet_property_values
 svg/styling/svg-element-attributeStyleMap.html#attributeStyleMap set, get, has, delete, and clear sync correctly on <a>
 svg/styling/svg-element-attributeStyleMap.html#attributeStyleMap set, get, has, delete, and clear sync correctly on <animate>
@@ -104060,8 +103776,6 @@ svg/styling/svg-element-attributeStyleMap.html#attributeStyleMap set, get, has, 
 svg/styling/symbol-g-graphics-element.html#<g> element has transform presentation style from being an SVGGraphicsElement
 svg/styling/symbol-g-graphics-element.html#<symbol> element has transform presentation style from being an SVGGraphicsElement
 svg/text/dominant-baseline.historical.html#dominant-baseline removed values are not supported SVG presentation attributes
-svg/text/inheritance.svg#Property inline-size does not inherit
-svg/text/inheritance.svg#Property inline-size has initial value auto
 svg/text/inheritance.svg#Property shape-margin does not inherit
 svg/text/inheritance.svg#Property shape-margin has initial value 0px
 svg/text/inheritance.svg#Property text-anchor has initial value start
@@ -104932,7 +104646,6 @@ web-animations/animation-model/animation-types/clamping-001.tentative.html#opaci
 web-animations/animation-model/animation-types/clamping-001.tentative.html#opacity should not clamp percentage keyframe values
 web-animations/animation-model/animation-types/discrete.html#Test discrete animation is used only for pairs of values that cannot be interpolated
 web-animations/animation-model/animation-types/scrollbar-interpolation.html#Verify scrollbar-color-interpolation
-web-animations/animation-model/animation-types/visibility.html#Visibility clamping behavior
 web-animations/animation-model/combining-effects/applying-interpolated-transform.html# apply interpolated transform on multiple keyframes
 web-animations/animation-model/combining-effects/clamping-001.tentative.html#1. opacity keyframes should not clamp before compositing, replace -1 + add 1 = 0
 web-animations/animation-model/combining-effects/clamping-001.tentative.html#10. opacity keyframes should not clamp before compositing, replace 200% + add -200% = 0
@@ -104970,8 +104683,6 @@ web-animations/animation-model/keyframe-effects/effect-value-context-filling.htm
 web-animations/animation-model/keyframe-effects/effect-value-context-filling.html#Filling effect values reflect changes to underlying animations via a a parent element
 web-animations/animation-model/keyframe-effects/effect-value-context-filling.html#Filling effect values reflect changes to variables on element
 web-animations/animation-model/keyframe-effects/effect-value-context-filling.html#Filling effect values reflect changes to variables on parent element
-web-animations/animation-model/keyframe-effects/effect-value-context.html#Effect values reflect changes to font-size on element
-web-animations/animation-model/keyframe-effects/effect-value-context.html#Effect values reflect changes to font-size on parent element
 web-animations/animation-model/keyframe-effects/effect-value-context.html#Effect values reflect changes to target element
 web-animations/animation-model/keyframe-effects/effect-value-easing-on-keyframe-without-property.html#An easing on a keyframe with no value for the target property is not applied
 web-animations/animation-model/keyframe-effects/effect-value-iteration-composite-operation.html#duration changes with an iteration composition operation of accumulate
@@ -105016,8 +104727,7 @@ web-animations/animation-model/keyframe-effects/effect-value-replaced-animations
 web-animations/animation-model/keyframe-effects/effect-value-replaced-animations.html#Removed animations do not contribute to the effect stack
 web-animations/animation-model/keyframe-effects/effect-value-step-easing-reversed-direction.html#Reversed step-start easing on a keyframe uses the left limit in the after phase
 web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#A easing function which produces values greater than 1 on a keyframe affects the resulting style
-web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#A easing function which produces values less than 1 on a keyframe affects the resulting style
-web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#A step-start function on a keyframe affects the resulting style
+web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#A step-end function on a keyframe affects the resulting style
 web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#Linear-equivalent cubic-bezier keyframe easing applied to an effect with a ease function does not alter the result
 web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#Linear-equivalent cubic-bezier keyframe easing applied to an effect with a ease-in function does not alter the result
 web-animations/animation-model/keyframe-effects/effect-value-transformed-distance.html#Linear-equivalent cubic-bezier keyframe easing applied to an effect with a ease-in-out function does not alter the result
@@ -105525,7 +105235,6 @@ web-animations/interfaces/KeyframeEffect/target.html#Changing pseudoElement to a
 web-animations/interfaces/KeyframeEffect/target.html#Changing pseudoElement to a non-null invalid pseudo-selector '::abc' throws a SyntaxError
 web-animations/interfaces/KeyframeEffect/target.html#Changing pseudoElement to a non-null invalid pseudo-selector ':abc' throws a SyntaxError
 web-animations/interfaces/KeyframeEffect/target.html#Changing pseudoElement to a non-null invalid pseudo-selector 'before' throws a SyntaxError
-web-animations/interfaces/KeyframeEffect/target.html#Test setting target from null to a valid target
 web-animations/interfaces/TimelineTrigger/constructor.html#Active range supplied; entry copied from active
 web-animations/interfaces/TimelineTrigger/constructor.html#All values supplied (scroll timeline).
 web-animations/interfaces/TimelineTrigger/constructor.html#All values supplied (view timeline).
@@ -105728,7 +105437,6 @@ web-animations/timing-model/animations/finishing-an-animation.html#An exception 
 web-animations/timing-model/animations/finishing-an-animation.html#An exception should be thrown if the effective playback rate is zero
 web-animations/timing-model/animations/finishing-an-animation.html#Finishing a canceled animation sets the current and start times
 web-animations/timing-model/animations/finishing-an-animation.html#Finishing a pause-pending animation resolves the pending task immediately and update the start time
-web-animations/timing-model/animations/finishing-an-animation.html#Finishing a pause-pending animation with negative playback rate resolves the pending task immediately
 web-animations/timing-model/animations/finishing-an-animation.html#Finishing a paused animation resolves the start time
 web-animations/timing-model/animations/finishing-an-animation.html#Finishing a reversed animation jumps to zero time
 web-animations/timing-model/animations/finishing-an-animation.html#Finishing a reversed animation with a current time less than zero makes it jump back to zero
@@ -105764,7 +105472,6 @@ web-animations/timing-model/animations/reversing-an-animation.html#Reversing an 
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation does not cause it to resolve the ready promise
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation inverts the playback rate
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation maintains the same current time
-web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation when playbackRate < 0 and currentTime < 0 and the target effect end is positive infinity should make it play from the start
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation when playbackRate > 0 and currentTime < 0 and the target effect end is positive infinity should throw an exception
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation when playbackRate > 0 and currentTime < 0 should make it play from the end
 web-animations/timing-model/animations/reversing-an-animation.html#Reversing an animation when playbackRate > 0 and currentTime > effect end should make it play from the end
@@ -105778,7 +105485,6 @@ web-animations/timing-model/animations/seamlessly-updating-the-playback-rate-of-
 web-animations/timing-model/animations/seamlessly-updating-the-playback-rate-of-an-animation.html#Updating the playback rate on a play-pending animation maintains the current time
 web-animations/timing-model/animations/seamlessly-updating-the-playback-rate-of-an-animation.html#Updating the playback rate while running makes the animation pending
 web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html#Setting a negative current time with a negative playback rate
-web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html#Setting a negative current time with a positive playback rate
 web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html#Setting the current time after the end with a negative playback rate
 web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html#Setting the current time after the end with a positive playback rate
 web-animations/timing-model/animations/setting-the-current-time-of-an-animation.html#Setting the current time of a paused animation to unresolved throws a TypeError
@@ -105789,7 +105495,6 @@ web-animations/timing-model/animations/setting-the-current-time-of-an-animation.
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Reversing the playback rate while finished restarts the animation
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Setting a zero playback rate while running preserves the current time
 web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Setting the playback rate while finished preserves the current time
-web-animations/timing-model/animations/setting-the-playback-rate-of-an-animation.html#Setting the playback rate while play-pending preserves the current time
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time an animation without an active timeline does not clear the current time
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time on a play-pending animation makes it paused
 web-animations/timing-model/animations/setting-the-start-time-of-an-animation.html#Setting an unresolved start time sets the hold time
@@ -105836,7 +105541,6 @@ web-animations/timing-model/animations/updating-the-finished-state.html#Updating
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when playback rate is zero and the current time is less than zero
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when playing before end
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when playing in reverse past zero
-web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking a reversed animation before end
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking a reversed animation exactly to zero
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking a reversed animation past zero
 web-animations/timing-model/animations/updating-the-finished-state.html#Updating the finished state when seeking past end
@@ -106293,7 +105997,6 @@ webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects list
 webmessaging/event.origin.sub.htm
 webmessaging/global-postMessage.html
 webmessaging/global-postMessage.html#Using the global postMessage() to post a message to oneself
-webmessaging/postMessage-to-target-not-fully-active-on-reload.html#postMessage() to a target whose document is no longer fully active (after a reload) is not delivered
 webmessaging/postMessage_CryptoKey_insecure.sub.html
 webmessaging/postMessage_CryptoKey_insecure.sub.html#insecure context should not receive an object for secure contexts only
 webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm#sending 2D canvas ImageBitmap to http://not-web-platform.test:8000
@@ -106527,7 +106230,6 @@ webrtc/RTCPeerConnection-addTcpIceCandidate.html#TCP candidate aimed at Fetch ba
 webrtc/RTCPeerConnection-addTcpIceCandidate.html#TCP candidate aimed at Fetch bad port 995 ignored
 webrtc/RTCPeerConnection-addTcpIceCandidate.html#TCP candidate aimed at port 8001 accepted
 webrtc/RTCPeerConnection-addTrack.https.html#addTrack with existing sender that has been used to send should create new sender
-webrtc/RTCPeerConnection-addTrack.https.html#addTrack with existing sender with null track, same kind, and recvonly direction should reuse sender
 webrtc/RTCPeerConnection-addTransceiver.https.html#addTransceiver("audio") with duplicate rids should throw TypeError
 webrtc/RTCPeerConnection-addTransceiver.https.html#addTransceiver("audio") with rid containing invalid non-alphanumeric characters should throw TypeError
 webrtc/RTCPeerConnection-addTransceiver.https.html#addTransceiver("audio") with rid longer than 16 characters should throw TypeError
@@ -106537,7 +106239,6 @@ webrtc/RTCPeerConnection-addTransceiver.https.html#addTransceiver("video") with 
 webrtc/RTCPeerConnection-capture-video.https.html
 webrtc/RTCPeerConnection-capture-video.https.html#Capturing a video element and sending it via PeerConnection
 webrtc/RTCPeerConnection-certificateStats.https.html#RTCCertificateStats describes the local and remote certificates
-webrtc/RTCPeerConnection-connectionState.https.html#connectionState remains new when not adding remote ice candidates
 webrtc/RTCPeerConnection-connectionState.https.html#when adding a datachannel to an existing unbundled connected PC, it should go through a connecting state
 webrtc/RTCPeerConnection-constructor.html#RTCPeerConnection.length
 webrtc/RTCPeerConnection-createDataChannel.html#Channels created (after SCTP connected) should have id assigned
@@ -106577,7 +106278,6 @@ webrtc/RTCPeerConnection-iceConnectionState.https.html
 webrtc/RTCPeerConnection-iceConnectionState.https.html#Closing a PeerConnection should not fire iceconnectionstatechange event
 webrtc/RTCPeerConnection-iceConnectionState.https.html#ICE restart does not result in a transition back to checking
 webrtc/RTCPeerConnection-iceConnectionState.https.html#Responder ICE connection state behaves as expected
-webrtc/RTCPeerConnection-iceConnectionState.https.html#connection with one data channel should eventually have connected connection state
 webrtc/RTCPeerConnection-iceConnectionState.https.html#iceConnectionState can go to checking without explictly calling addIceCandidate
 webrtc/RTCPeerConnection-iceConnectionState.https.html#iceConnectionState changes at the right time, with bundle policy balanced
 webrtc/RTCPeerConnection-iceConnectionState.https.html#iceConnectionState changes at the right time, with bundle policy max-bundle
@@ -107036,7 +106736,6 @@ webrtc/legacy/RTCPeerConnection-createOffer-offerToReceive.optional.html#subsequ
 webrtc/legacy/RTCRtpTransceiver-with-OfferToReceive-options.optional.https.html#checkAddTransceiverWithOfferToReceiveAudio
 webrtc/legacy/RTCRtpTransceiver-with-OfferToReceive-options.optional.https.html#checkAddTransceiverWithOfferToReceiveBoth
 webrtc/legacy/RTCRtpTransceiver-with-OfferToReceive-options.optional.https.html#checkAddTransceiverWithOfferToReceiveVideo
-webrtc/legacy/RTCRtpTransceiver-with-OfferToReceive-options.optional.https.html#checkAddTransceiverWithStream
 webrtc/legacy/munge-dont.html#Rejects SDP munging between createAnswer and setLocalDescription
 webrtc/legacy/munge-dont.html#Rejects SDP munging between createOffer and setLocalDescription
 webrtc/legacy/onaddstream.https.html#Check onaddstream

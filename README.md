@@ -7,7 +7,7 @@
 rustOmium does not embed Blink, WebKit, Gecko, V8, SpiderMonkey or any other browser engine. Everything a browser does is implemented in this repository, in Rust: HTML parsing and the DOM, CSS styling and layout, painting and compositing, JavaScript and WebAssembly, networking, storage, media, the multi-process sandbox and the user interface. The interface looks like Chrome's.
 
 > [!WARNING]
-> **rustOmium is alpha software** (current release: `0.1.0-alpha.11`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
+> **rustOmium is alpha software** (current release: `0.1.0-alpha.12`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
 
 - **Engine:** WHATWG HTML parser and DOM; CSS cascade with Selectors 4 (`:has()`), cascade layers, nesting, custom properties and container queries; block, inline, float, flexbox, grid and table layout; transforms, animations and transitions; SVG; Canvas 2D (also `OffscreenCanvas`); WebGL 1 and 2; web fonts.
 - **JavaScript:** *oxide-js*, a from-scratch ES2025+ engine with `Intl`, `Temporal` and WebAssembly (with SIMD): a bytecode interpreter, a Cranelift baseline JIT and an optimizing tier for hot code. Also usable on its own as a library.
@@ -56,7 +56,7 @@ The next release line is **0.2**: `0.2.0-beta.1` will be tagged when P3 and P4 a
 
 ### Compatibility
 
-Measured against the standard test suites on 2026-12-11 (`main` after `0.1.0-alpha.11`; test262, mjsunit and the Wasm spec tests from 2026-12-09). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
+Measured against the standard test suites on 2026-12-11 (`0.1.0-alpha.12`; test262 and mjsunit from 2026-12-09). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
 
 | Suite | Result |
 |---|---|
@@ -65,9 +65,9 @@ Measured against the standard test suites on 2026-12-11 (`main` after `0.1.0-alp
 | [html5lib-tests](https://github.com/html5lib/html5lib-tests) (HTML parsing) | **100%**: 9,019 / 9,019 |
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
-| [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0, interpreter and compiled tier) | **94.8%**: 121,422 / 128,022 (the rest: unsupported proposals) |
-| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,277 files) | **78.9%**: 422,292 / 535,228 subtests |
-| WPT reftests (rendering, 26,655 files) | **50.1%**: 13,347 / 26,655 |
+| [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0, interpreter and compiled tier) | **100%**: 128,022 / 128,022 (including memory64, exception handling, tail calls and GC) |
+| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,277 files) | **80.2%**: 429,935 / 535,967 subtests |
+| WPT reftests (rendering, 26,655 files) | **52.8%**: 14,080 / 26,655 |
 
 Selected web-platform-tests areas (subtests passed):
 
@@ -79,17 +79,18 @@ Selected web-platform-tests areas (subtests passed):
 | `webaudio` | 92.8% | `html/semantics/popovers` | 89.9% |
 | `css/css-ui` · `css/selectors` | 84.5% · 91.5% | `html/canvas` | 80.3% |
 | `custom-elements` | 72.8% | `workers` | 72.7% |
-| `css/css-tables` · `css/css-flexbox` | 73.1% · 60.3% | `html/semantics/forms` | 74.0% |
-| `css/css-sizing` · `css/css-position` | 59.3% · 68.7% | `WebCryptoAPI` | 99.99% |
-| `webrtc` | 52.4% | `css/css-grid` | 51.6% |
+| `css/css-tables` · `css/css-flexbox` | 73.5% · 77.0% | `html/semantics/forms` | 74.0% |
+| `css/css-sizing` · `css/css-position` | 60.5% · 71.4% | `WebCryptoAPI` | 99.99% |
+| `webrtc` | 52.4% | `css/css-grid` | 77.1% |
 | `editing` | 97.9% | `css/filter-effects` | 77.9% |
 | `css/mediaqueries` | 94.1% | `css/css-properties-values-api` (`@property`) | 56.8% |
 | `css/css-color` | 97.0% | `css/compositing` | 93.4% |
-| `css/css-lists` · `css/cssom` | 91.1% · 86.4% | `css/css-fonts` · `css/css-text` | 64.1% · 58.6% |
+| `css/css-lists` · `css/cssom` | 91.1% · 87.1% | `css/css-fonts` · `css/css-text` | 64.1% · 58.6% |
 | `css/css-scroll-snap` | 72.1% | `uievents` | 80.6% |
-| `css/css-multicol` | 87.8% | `urlpattern` · `navigation-api` | 100% · 61.6% |
+| `css/css-multicol` | 88.3% | `urlpattern` · `navigation-api` | 100% · 61.6% |
+| `css/css-writing-modes` · `css/css-logical` | 80.6% · 79.9% | `css/css-viewport` (`zoom`) · `css/css-align` | 80.7% · 58.7% |
 
-The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM) and vertical writing modes, which are mostly not implemented yet, and fragmentation of flex, grid and table content.
+The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM), which are mostly not implemented yet, fragmentation of flex, grid and table content, and tables and bidi text in vertical writing modes.
 
 The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/suites.rs`) into `tests/third_party/`, which is git-ignored: they are not part of this repository and keep their own licences: test262 (BSD-3-Clause, Ecma International), html5lib-tests (MIT), web-platform-tests (BSD-3-Clause), css-parsing-tests (CC0), the WebAssembly spec tests (Apache-2.0) and V8's tests (BSD-3-Clause, `LICENSE` in the V8 checkout; `test/mjsunit/third_party` holds PCRE- and WebKit-derived tests under BSD-style licences).
 
@@ -227,7 +228,7 @@ Both are pre-releases (`0.1.0-alpha.1`) and not on crates.io yet. Maintainers re
 .\packaging\package-all.ps1
 ```
 
-The browser app has its own version (`0.1.0-alpha.11`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
+The browser app has its own version (`0.1.0-alpha.12`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
 
 ## Testbench
 
