@@ -6152,6 +6152,7 @@ css/css-contain/contain-layout-012.html
 css/css-contain/contain-layout-016.html
 css/css-contain/contain-layout-021.html
 css/css-contain/contain-layout-breaks-001.html
+css/css-contain/contain-layout-breaks-002.html
 css/css-contain/contain-layout-button-002.tentative.html
 css/css-contain/contain-layout-containing-block-absolute-002.html
 css/css-contain/contain-layout-ignored-cases-ib-split-001.html
@@ -6192,6 +6193,7 @@ css/css-contain/contain-paint-ignored-cases-ruby-containing-block-001.html
 css/css-contain/contain-paint-ignored-cases-ruby-stacking-and-clipping-001.html
 css/css-contain/contain-paint-independent-formatting-context-002.html
 css/css-contain/contain-paint-independent-formatting-context-003.html
+css/css-contain/contain-paint-stacking-context-001b.html
 css/css-contain/contain-size-001.html
 css/css-contain/contain-size-002.html
 css/css-contain/contain-size-003.html
@@ -6207,8 +6209,10 @@ css/css-contain/contain-size-012b.html
 css/css-contain/contain-size-051.html
 css/css-contain/contain-size-052.html
 css/css-contain/contain-size-baseline-001.html
+css/css-contain/contain-size-breaks-001.html
 css/css-contain/contain-size-grid-indefinite-height-min-height-flex-row.html
 css/css-contain/contain-size-grid-stretches-auto-rows.html
+css/css-contain/contain-size-monolithic-001.html
 css/css-contain/contain-size-monolithic-002.html
 css/css-contain/contain-size-removed.html
 css/css-contain/contain-size-replaced-007.html
@@ -6219,7 +6223,9 @@ css/css-contain/contain-style-breaks-002.html
 css/css-contain/contain-style-breaks-003.html
 css/css-contain/contain-style-breaks-004.html
 css/css-contain/contain-style-breaks-005.html
+css/css-contain/contain-style-counters-001.html
 css/css-contain/contain-style-counters-002.html
+css/css-contain/contain-style-counters-005.html
 css/css-contain/contain-style-dynamic-002.html
 css/css-contain/contain-style-ol-ordinal-li-container.html
 css/css-contain/contain-style-ol-ordinal-reversed.html
@@ -6237,6 +6243,7 @@ css/css-contain/content-visibility/content-visibility-on-g.html
 css/css-contain/content-visibility/content-visibility-on-ruby.html
 css/css-contain/content-visibility/content-visibility-paint-containment-001.html
 css/css-contain/content-visibility/content-visibility-resize-observer-no-error.html
+css/css-contain/counter-scoping-005.html
 css/css-contain/counter-scoping-006.html
 css/css-contain/quote-scoping-empty-style-boundaries.html
 css/css-content/attr-case-sensitivity-001.html
