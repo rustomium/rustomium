@@ -3531,7 +3531,8 @@ fn scroll_origin_end(s: &ComputedValues) -> (bool, bool) {
     use rustomium_style::computed::{FlexDirection, FlexWrap, WritingMode};
     let vertical = s.writing_mode != WritingMode::HorizontalTb;
     let rtl = s.direction == rustomium_style::computed::Direction::Rtl;
-    let mut bottom = vertical && rtl;
+    // (`sideways-lr` lines run bottom to top.)
+    let mut bottom = vertical && (rtl != (s.writing_mode == WritingMode::SidewaysLr));
     let mut right = (!vertical && rtl)
         || matches!(
             s.writing_mode,
