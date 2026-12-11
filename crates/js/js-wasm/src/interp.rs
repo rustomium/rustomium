@@ -18,9 +18,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxide_js_vm::object::Bytes;
-use oxide_js_vm::{ObjRef, Value, Vm};
+use oxide_js_vm::{ObjRef, Throw, Value, Vm};
 
-use crate::ir::{BinOp, LoadKind, Op, StoreKind, UnOp};
+use crate::ir::{BinOp, LoadKind, Op, RETURN, StoreKind, UnOp};
 use crate::runtime::{
     Exit, FUEL, FuncInst, FuncKind, InstanceRt, MemoryInst, Trap, call_func, func_from_ref,
     memory_init, safepoint, table_copy, table_init,
@@ -600,7 +600,124 @@ fn reserve(stack: &mut Vec<u64>, base: usize, slots: usize) -> Result<(), Trap> 
     Ok(())
 }
 
+/// Runs the frames; an exception thrown (by a `throw` or a callee) goes to
+/// the handlers of the frames, innermost first.
 fn execute(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    mark: usize,
+) -> Result<(), Exit> {
+    loop {
+        match run_frames(vm, stack, frames, mem, mark) {
+            Err(Exit::Throw(Throw::Value(v))) => match unwind(vm, stack, frames, mem, &v)? {
+                Unwound::Resume => {}
+                Unwound::Returned => return Ok(()),
+                Unwound::Uncaught => return Err(Exit::Throw(Throw::Value(v))),
+            },
+            r => return r,
+        }
+    }
+}
+
+/// How an exception left [`unwind`].
+enum Unwound {
+    /// A handler caught it: the frames continue.
+    Resume,
+    /// A handler caught it and returned from the last frame.
+    Returned,
+    /// No handler caught it (the frames are gone).
+    Uncaught,
+}
+
+/// Looks for a handler of exception `v` in the frames, innermost first,
+/// popping the frames it leaves. A frame's pc is after the op that threw
+/// (or made the call that threw).
+fn unwind(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    v: &Value,
+) -> Result<Unwound, Exit> {
+    // The exception's tag and payload, if it is a wasm exception.
+    let parts = crate::jsapi::exception_parts(vm, v);
+    while let Some(fr) = frames.last() {
+        let inst = fr.inst.clone();
+        let module = inst.module.clone();
+        let code = &module.code[fr.func as usize];
+        let at = fr.pc.wrapping_sub(1);
+        let base = fr.base;
+        let mut i = code.handlers.len();
+        let mut caught = None;
+        'search: while i > 0 {
+            i -= 1;
+            let h = &code.handlers[i];
+            if at < h.start || at >= h.end {
+                continue;
+            }
+            for c in &h.catches {
+                let payload: Option<std::borrow::Cow<'_, [u64]>> = match (c.tag, &parts) {
+                    (None, _) => Some(std::borrow::Cow::Borrowed(&[])),
+                    (Some(t), Some((tag, vals))) => {
+                        Rc::ptr_eq(&inst.tags[t as usize], tag).then_some(vals[..].into())
+                    }
+                    (Some(t), None) => {
+                        // Only JSTag catches JS values.
+                        if inst.tags[t as usize].js {
+                            let mut s = [0u64];
+                            crate::runtime::from_js(vm, ValType::ExternRef, v, &mut s)
+                                .map_err(Exit::Throw)?;
+                            Some(s.to_vec().into())
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(p) = payload {
+                    caught = Some((*c, p.into_owned()));
+                    break 'search;
+                }
+            }
+            if let Some(d) = h.delegate {
+                if d == u32::MAX {
+                    break;
+                }
+                i = d as usize + 1;
+            }
+        }
+        if let Some((c, p)) = caught {
+            let n = p.len() + 1;
+            reserve(stack, base + c.dst as usize, n)?;
+            if let Some(e) = c.exn {
+                reserve(stack, base + e as usize, 1)?;
+            }
+            stack[base + c.dst as usize..base + c.dst as usize + p.len()].copy_from_slice(&p);
+            if let Some(e) = c.exn {
+                stack[base + e as usize] = crate::jsapi::exn_bits(vm, v);
+            }
+            if c.to == RETURN {
+                if c.dst != 0 {
+                    unreachable!("returns go to slot 0");
+                }
+                frames.pop();
+                let Some(caller) = frames.last() else {
+                    return Ok(Unwound::Returned);
+                };
+                mem.switch(vm, &caller.inst.clone());
+                return Ok(Unwound::Resume);
+            }
+            frames.last_mut().expect("frame").pc = c.to;
+            mem.switch(vm, &inst);
+            return Ok(Unwound::Resume);
+        }
+        frames.pop();
+    }
+    Ok(Unwound::Uncaught)
+}
+
+fn run_frames(
     vm: &mut Vm,
     stack: &mut Vec<u64>,
     frames: &mut Vec<Frame>,
@@ -697,6 +814,29 @@ fn execute(
                             call_out(vm, stack, frames, mem, mark, &inst, &fi, at)?;
                         }
                     }
+                }
+                Op::Throw { tag, base: b } => {
+                    let t = inst.tags[tag as usize].clone();
+                    let n = t.ty.param_slots() as usize;
+                    let at = base + b as usize;
+                    let v = if t.js {
+                        crate::runtime::to_js(vm, ValType::ExternRef, &stack[at..at + 1])
+                            .map_err(Exit::Throw)?
+                    } else {
+                        let vals: Box<[u64]> = stack[at..at + n].into();
+                        Value::Object(crate::jsapi::new_exception(vm, &t, vals, None))
+                    };
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    return Err(Exit::Throw(Throw::Value(v)));
+                }
+                Op::ThrowRef { a } => {
+                    let bits = stack[base + a as usize];
+                    if bits == 0 {
+                        return Err(Trap::NullReference.into());
+                    }
+                    let v = crate::jsapi::exn_value(vm, bits);
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    return Err(Exit::Throw(Throw::Value(v)));
                 }
                 Op::ReturnCall { f, base: b } => {
                     fuel -= 1;
@@ -1128,7 +1268,11 @@ fn tail_call(
             Ok(false)
         }
         Callee::Out(fi) => {
-            call_out(vm, stack, frames, mem, mark, inst, &fi, at)?;
+            if let Err(e) = call_out(vm, stack, frames, mem, mark, inst, &fi, at) {
+                // The frame is gone: its handlers do not apply.
+                frames.pop();
+                return Err(e);
+            }
             let nr = fi.ty.result_slots() as usize;
             stack.copy_within(at..at + nr, base);
             frames.pop();

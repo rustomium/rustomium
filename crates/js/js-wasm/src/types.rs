@@ -20,6 +20,8 @@ pub enum ValType {
     FuncRef,
     /// `externref`
     ExternRef,
+    /// `exnref` (exception handling)
+    ExnRef,
 }
 
 impl ValType {
@@ -33,6 +35,7 @@ impl ValType {
             0x7B => ValType::V128,
             0x70 => ValType::FuncRef,
             0x6F => ValType::ExternRef,
+            0x69 => ValType::ExnRef,
             _ => return None,
         })
     }
@@ -44,7 +47,10 @@ impl ValType {
 
     /// Whether this is a reference type.
     pub fn is_ref(self) -> bool {
-        matches!(self, ValType::FuncRef | ValType::ExternRef)
+        matches!(
+            self,
+            ValType::FuncRef | ValType::ExternRef | ValType::ExnRef
+        )
     }
 
     /// Whether this is a number type.
@@ -65,6 +71,7 @@ impl ValType {
             ValType::V128 => "v128",
             ValType::FuncRef => "funcref",
             ValType::ExternRef => "externref",
+            ValType::ExnRef => "exnref",
         }
     }
 }

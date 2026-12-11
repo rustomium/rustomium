@@ -118,6 +118,7 @@ fn flags_for(t: Type) -> MemFlagsData {
 pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
     let ft = &m.types[code.ty as usize];
     if code.uses_refs
+        || !code.handlers.is_empty()
         || code.uses_simd && !simd_enabled()
         || ft.results.len() > 1 && ft.result_slots() as usize > rt::MAX_RET
         || code.locals.iter().any(|t| !handled(*t))
@@ -162,7 +163,9 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         | Op::TableFill { .. }
         | Op::RefNull { .. }
         | Op::RefIsNull { .. }
-        | Op::RefFunc { .. } => false,
+        | Op::RefFunc { .. }
+        | Op::Throw { .. }
+        | Op::ThrowRef { .. } => false,
         _ => true,
     })
 }

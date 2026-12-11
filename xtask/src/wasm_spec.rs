@@ -345,6 +345,7 @@ impl Script {
                 ExternKind::Table => ExternVal::Table(inst.tables[e.index as usize].clone()),
                 ExternKind::Memory => ExternVal::Memory(inst.mems[e.index as usize].clone()),
                 ExternKind::Global => ExternVal::Global(inst.globals[e.index as usize].clone()),
+                ExternKind::Tag => ExternVal::Tag(inst.tags[e.index as usize].clone()),
             };
             out.insert(e.name, v);
         }
@@ -502,8 +503,15 @@ impl Script {
             }
             WastDirective::AssertInvalidCustom { .. }
             | WastDirective::AssertMalformedCustom { .. } => Ok(false),
-            WastDirective::AssertException { .. }
-            | WastDirective::AssertSuspension { .. }
+            WastDirective::AssertException { exec, .. } => match exec {
+                WastExecute::Invoke(inv) => match self.invoke(inv) {
+                    Ok(_) => Err("expected an exception, got a result".into()),
+                    Err((Some(Exit::Throw(oxide_js::raw::vm::Throw::Value(_))), _)) => Ok(true),
+                    Err((_, e)) => Err(format!("expected an exception, got {e}")),
+                },
+                _ => Ok(false),
+            },
+            WastDirective::AssertSuspension { .. }
             | WastDirective::Thread(_)
             | WastDirective::Wait { .. } => Err("not supported".into()),
         }

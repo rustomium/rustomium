@@ -341,6 +341,10 @@ pub enum Op {
     /// Calls function `f` with its frame at `base`; `refs` is the
     /// reference map of the caller's live reference slots (0: none).
     Call { f: u32, base: u32, refs: u32 },
+    /// Throws an exception of tag `tag` with its payload at `base..`.
+    Throw { tag: u32, base: u32 },
+    /// Throws the exception of the `exnref` in slot `a` (traps if null).
+    ThrowRef { a: u32 },
     /// Tail call (`return_call`) of function `f` with its arguments at
     /// `base`: the callee replaces the frame and its results are returned.
     ReturnCall { f: u32, base: u32 },
@@ -522,7 +526,45 @@ pub struct FuncCode {
     pub uses_simd: bool,
     /// Whether the code makes tail calls (`return_call*`).
     pub tail_calls: bool,
+    /// Exception handlers (`try_table`, legacy `try`), in the order of
+    /// their start: a handler encloses the handlers after it whose range
+    /// lies within its own.
+    pub handlers: Vec<Handler>,
 }
+
+/// An exception handler: exceptions thrown by ops `start..end` (calls:
+/// by their callees) are matched against `catches` in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handler {
+    /// First op covered.
+    pub start: u32,
+    /// Op after the last one covered.
+    pub end: u32,
+    /// The `catch` clauses.
+    pub catches: Vec<Catch>,
+    /// Legacy `delegate`: an exception no clause catches goes on to
+    /// handler `d` and those enclosing it (`u32::MAX`: to the caller)
+    /// instead of the next enclosing handler.
+    pub delegate: Option<u32>,
+}
+
+/// A `catch` clause.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Catch {
+    /// Tag index (`None`: any exception).
+    pub tag: Option<u32>,
+    /// Slot of the payload (of the label's values).
+    pub dst: u32,
+    /// Slot receiving the `exnref` (`catch_ref`; legacy catches: a slot
+    /// of their own, for `rethrow`).
+    pub exn: Option<u32>,
+    /// Op to continue at ([`RETURN`]: return from the function, with the
+    /// results in slots `0..`).
+    pub to: u32,
+}
+
+/// [`Catch::to`] of a clause branching to the function's label.
+pub const RETURN: u32 = u32::MAX;
 
 impl FuncCode {
     /// The slot of each local (parameters first).

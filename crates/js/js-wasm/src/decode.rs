@@ -207,6 +207,7 @@ impl<'a> Reader<'a> {
         match b {
             0x70 => Ok(ValType::FuncRef),
             0x6F => Ok(ValType::ExternRef),
+            0x69 => Ok(ValType::ExnRef),
             _ => err(self.offset() - 1, "malformed reference type"),
         }
     }
@@ -233,6 +234,8 @@ pub enum ImportDesc {
     Memory(MemType),
     /// A global.
     Global(GlobalType),
+    /// A tag of the given type index.
+    Tag(u32),
 }
 
 /// An import.
@@ -257,6 +260,8 @@ pub enum ExternKind {
     Memory,
     /// Global.
     Global,
+    /// Tag (exception handling).
+    Tag,
 }
 
 impl ExternKind {
@@ -267,6 +272,7 @@ impl ExternKind {
             ExternKind::Table => "table",
             ExternKind::Memory => "memory",
             ExternKind::Global => "global",
+            ExternKind::Tag => "tag",
         }
     }
 }
@@ -410,6 +416,10 @@ pub struct Module {
     pub bodies: Vec<Body>,
     /// Custom sections (name, contents), in order.
     pub customs: Vec<(String, Vec<u8>)>,
+    /// Type index of each tag (imported first).
+    pub tags: Vec<u32>,
+    /// Number of imported tags.
+    pub imported_tags: u32,
 }
 
 impl Module {
@@ -606,6 +616,12 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                             m.globals.push(t);
                             ImportDesc::Global(t)
                         }
+                        4 => {
+                            m.imported_tags += 1;
+                            let t = tag_type(&mut s)?;
+                            m.tags.push(t);
+                            ImportDesc::Tag(t)
+                        }
                         _ => return err(s.offset() - 1, "malformed import kind"),
                     };
                     m.imports.push(Import { module, name, desc });
@@ -648,6 +664,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                         1 => ExternKind::Table,
                         2 => ExternKind::Memory,
                         3 => ExternKind::Global,
+                        4 => ExternKind::Tag,
                         _ => return err(s.offset() - 1, "malformed export kind"),
                     };
                     let index = s.u32()?;
@@ -728,7 +745,10 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                 }
             }
             13 => {
-                return err(start - 1, "exception handling is not supported");
+                let n = s.len(2)?;
+                for _ in 0..n {
+                    m.tags.push(tag_type(&mut s)?);
+                }
             }
             _ => return err(start - 1, "malformed section id"),
         }
@@ -754,6 +774,14 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
     }
     m.funcs.extend(decls);
     Ok(m)
+}
+
+/// A tag type: an attribute (0: exception) and a function type index.
+fn tag_type(s: &mut Reader<'_>) -> Result<u32> {
+    if s.u8()? != 0 {
+        return err(s.offset() - 1, "malformed tag attribute");
+    }
+    s.u32()
 }
 
 fn elem_segment(s: &mut Reader<'_>) -> Result<ElemSegment> {

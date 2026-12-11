@@ -1279,46 +1279,6 @@ i31.wast:98
 i31.wast:98 (jit)
 i31.wast:99
 i31.wast:99 (jit)
-imports.wast:128
-imports.wast:128 (jit)
-imports.wast:129
-imports.wast:129 (jit)
-imports.wast:130
-imports.wast:130 (jit)
-imports.wast:131
-imports.wast:131 (jit)
-imports.wast:132
-imports.wast:132 (jit)
-imports.wast:133
-imports.wast:133 (jit)
-imports.wast:134
-imports.wast:134 (jit)
-imports.wast:19
-imports.wast:19 (jit)
-imports.wast:239
-imports.wast:239 (jit)
-imports.wast:243
-imports.wast:243 (jit)
-imports.wast:247
-imports.wast:247 (jit)
-imports.wast:251
-imports.wast:251 (jit)
-imports.wast:255
-imports.wast:255 (jit)
-imports.wast:291
-imports.wast:291 (jit)
-imports.wast:292
-imports.wast:292 (jit)
-imports.wast:293
-imports.wast:293 (jit)
-imports.wast:3
-imports.wast:3 (jit)
-imports.wast:35
-imports.wast:35 (jit)
-imports.wast:97
-imports.wast:97 (jit)
-imports.wast:98
-imports.wast:98 (jit)
 instance.wast:10
 instance.wast:10 (jit)
 instance.wast:101
@@ -2291,160 +2251,12 @@ table_init64.wast:2457
 table_init64.wast:2457 (jit)
 table_init64.wast:2471
 table_init64.wast:2471 (jit)
-tag.wast:11
-tag.wast:11 (jit)
-tag.wast:13
-tag.wast:13 (jit)
-tag.wast:3
-tag.wast:3 (jit)
 tag.wast:30
 tag.wast:30 (jit)
-tag.wast:38
-tag.wast:38 (jit)
 tag.wast:40
 tag.wast:40 (jit)
 tag.wast:48
 tag.wast:48 (jit)
-tag.wast:59
-tag.wast:59 (jit)
-throw.wast:3
-throw.wast:3 (jit)
-throw.wast:38
-throw.wast:38 (jit)
-throw.wast:39
-throw.wast:39 (jit)
-throw.wast:40
-throw.wast:40 (jit)
-throw.wast:42
-throw.wast:42 (jit)
-throw.wast:43
-throw.wast:43 (jit)
-throw.wast:44
-throw.wast:44 (jit)
-throw.wast:46
-throw.wast:46 (jit)
-throw.wast:47
-throw.wast:47 (jit)
-throw.wast:49
-throw.wast:49 (jit)
-throw_ref.wast:101
-throw_ref.wast:101 (jit)
-throw_ref.wast:102
-throw_ref.wast:102 (jit)
-throw_ref.wast:104
-throw_ref.wast:104 (jit)
-throw_ref.wast:106
-throw_ref.wast:106 (jit)
-throw_ref.wast:107
-throw_ref.wast:107 (jit)
-throw_ref.wast:108
-throw_ref.wast:108 (jit)
-throw_ref.wast:109
-throw_ref.wast:109 (jit)
-throw_ref.wast:110
-throw_ref.wast:110 (jit)
-throw_ref.wast:112
-throw_ref.wast:112 (jit)
-throw_ref.wast:113
-throw_ref.wast:113 (jit)
-throw_ref.wast:115
-throw_ref.wast:115 (jit)
-throw_ref.wast:3
-throw_ref.wast:3 (jit)
-throw_ref.wast:99
-throw_ref.wast:99 (jit)
-try_table.wast:10
-try_table.wast:10 (jit)
-try_table.wast:282
-try_table.wast:282 (jit)
-try_table.wast:283
-try_table.wast:283 (jit)
-try_table.wast:285
-try_table.wast:285 (jit)
-try_table.wast:287
-try_table.wast:287 (jit)
-try_table.wast:288
-try_table.wast:288 (jit)
-try_table.wast:290
-try_table.wast:290 (jit)
-try_table.wast:291
-try_table.wast:291 (jit)
-try_table.wast:292
-try_table.wast:292 (jit)
-try_table.wast:294
-try_table.wast:294 (jit)
-try_table.wast:295
-try_table.wast:295 (jit)
-try_table.wast:296
-try_table.wast:296 (jit)
-try_table.wast:298
-try_table.wast:298 (jit)
-try_table.wast:299
-try_table.wast:299 (jit)
-try_table.wast:3
-try_table.wast:3 (jit)
-try_table.wast:300
-try_table.wast:300 (jit)
-try_table.wast:302
-try_table.wast:302 (jit)
-try_table.wast:303
-try_table.wast:303 (jit)
-try_table.wast:305
-try_table.wast:305 (jit)
-try_table.wast:306
-try_table.wast:306 (jit)
-try_table.wast:307
-try_table.wast:307 (jit)
-try_table.wast:309
-try_table.wast:309 (jit)
-try_table.wast:310
-try_table.wast:310 (jit)
-try_table.wast:312
-try_table.wast:312 (jit)
-try_table.wast:313
-try_table.wast:313 (jit)
-try_table.wast:314
-try_table.wast:314 (jit)
-try_table.wast:316
-try_table.wast:316 (jit)
-try_table.wast:317
-try_table.wast:317 (jit)
-try_table.wast:319
-try_table.wast:319 (jit)
-try_table.wast:320
-try_table.wast:320 (jit)
-try_table.wast:321
-try_table.wast:321 (jit)
-try_table.wast:323
-try_table.wast:323 (jit)
-try_table.wast:324
-try_table.wast:324 (jit)
-try_table.wast:326
-try_table.wast:326 (jit)
-try_table.wast:328
-try_table.wast:328 (jit)
-try_table.wast:329
-try_table.wast:329 (jit)
-try_table.wast:331
-try_table.wast:331 (jit)
-try_table.wast:332
-try_table.wast:332 (jit)
-try_table.wast:334
-try_table.wast:334 (jit)
-try_table.wast:335
-try_table.wast:335 (jit)
-try_table.wast:337
-try_table.wast:337 (jit)
-try_table.wast:339
-try_table.wast:339 (jit)
-try_table.wast:340
-try_table.wast:340 (jit)
-try_table.wast:342
-try_table.wast:342 (jit)
-try_table.wast:364
-try_table.wast:364 (jit)
-try_table.wast:376
-try_table.wast:376 (jit)
 try_table.wast:420
 try_table.wast:420 (jit)
 try_table.wast:464
@@ -2457,14 +2269,6 @@ try_table.wast:467
 try_table.wast:467 (jit)
 try_table.wast:468
 try_table.wast:468 (jit)
-try_table.wast:499
-try_table.wast:499 (jit)
-try_table.wast:522
-try_table.wast:522 (jit)
-try_table.wast:523
-try_table.wast:523 (jit)
-try_table.wast:8
-try_table.wast:8 (jit)
 type-canon.wast:1
 type-canon.wast:1 (jit)
 type-canon.wast:9

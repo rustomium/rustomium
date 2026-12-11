@@ -111564,10 +111564,6 @@ wasm/serialization/module/broadcastchannel-success-and-failure.html#WebAssembly.
 wasm/serialization/module/identity-not-preserved.html
 wasm/serialization/module/identity-not-preserved.html#postMessaging to an iframe and back does not give back the same WebAssembly.Module
 wasm/serialization/module/identity-not-preserved.html#postMessaging to this window does not give back the same WebAssembly.Module
-wasm/serialization/module/serialization-via-history.html#history.pushState(): is interleaved correctly
-wasm/serialization/module/serialization-via-history.html#history.pushState(): simple case
-wasm/serialization/module/serialization-via-history.html#history.replaceState(): is interleaved correctly
-wasm/serialization/module/serialization-via-history.html#history.replaceState(): simple case
 wasm/serialization/module/serialization-via-notifications-api.any.html#WebAssembly.Module cloning via the Notifications API's data member: basic case
 wasm/serialization/module/serialization-via-notifications-api.any.html#WebAssembly.Module cloning via the Notifications API's data member: is interleaved correctly
 wasm/serialization/module/serialization-via-notifications-api.any.worker.html#WebAssembly.Module cloning via the Notifications API's data member: basic case

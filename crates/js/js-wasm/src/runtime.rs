@@ -71,6 +71,8 @@ pub enum Trap {
     InvalidConversion,
     /// Call stack exhausted (a `RangeError` in JS).
     StackExhausted,
+    /// `throw_ref` of a null reference.
+    NullReference,
 }
 
 impl Trap {
@@ -87,6 +89,7 @@ impl Trap {
             Trap::IntegerOverflow => "integer overflow",
             Trap::InvalidConversion => "invalid conversion to integer",
             Trap::StackExhausted => "call stack exhausted",
+            Trap::NullReference => "null exception reference",
         }
     }
 
@@ -103,6 +106,7 @@ impl Trap {
             8 => Trap::IntegerOverflow,
             9 => Trap::InvalidConversion,
             10 => Trap::StackExhausted,
+            11 => Trap::NullReference,
             _ => return None,
         })
     }
@@ -120,6 +124,7 @@ impl Trap {
             Trap::IntegerOverflow => 8,
             Trap::InvalidConversion => 9,
             Trap::StackExhausted => 10,
+            Trap::NullReference => 11,
         }
     }
 }
@@ -577,6 +582,39 @@ pub enum ExternVal {
     Memory(Rc<MemoryInst>),
     /// A global.
     Global(Rc<GlobalInst>),
+    /// A tag.
+    Tag(Rc<TagInst>),
+}
+
+/// A tag instance (exception handling): exceptions match a `catch` clause
+/// by the identity of their tag.
+#[derive(Debug)]
+pub struct TagInst {
+    /// The type (parameters: the exception's payload).
+    pub ty: FuncType,
+    /// `WebAssembly.JSTag`: exceptions thrown with it are the JS value of
+    /// their `externref`, and it catches every JS value that is not a
+    /// `WebAssembly.Exception`.
+    pub js: bool,
+    /// The `WebAssembly.Tag` object.
+    pub obj: Cell<Option<ObjRef>>,
+}
+
+impl TagInst {
+    /// A new tag of type `ty`.
+    pub fn new(ty: FuncType) -> TagInst {
+        TagInst {
+            ty,
+            js: false,
+            obj: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        if let Some(o) = self.obj.get() {
+            mark(&Value::Object(o));
+        }
+    }
 }
 
 /// A module instance.
@@ -593,6 +631,8 @@ pub struct InstanceRt {
     pub mems: Vec<Rc<MemoryInst>>,
     /// Globals.
     pub globals: Vec<Rc<GlobalInst>>,
+    /// Tags.
+    pub tags: Vec<Rc<TagInst>>,
     /// Element segments (dropped: empty).
     pub elems: RefCell<Vec<Rc<[u64]>>>,
     /// Data segments (dropped: empty).
@@ -636,6 +676,9 @@ impl InstanceRt {
                 Some(o) => mark(&Value::Object(o)),
                 None => g.trace(mark),
             }
+        }
+        for t in &self.tags {
+            t.trace(mark);
         }
         for s in self.elems.borrow().iter() {
             for &bits in s.iter() {
@@ -738,6 +781,9 @@ pub fn to_js(vm: &mut Vm, t: ValType, slots: &[u64]) -> JsResult<Value> {
         ValType::F64 => Value::Number(f64::from_bits(x)),
         ValType::V128 => return Err(vm.type_error("v128 values cannot be passed to JavaScript")),
         ValType::FuncRef => ref_object(x).unwrap_or(Value::Null),
+        ValType::ExnRef => {
+            return Err(vm.type_error("exnref values cannot be passed to JavaScript"));
+        }
         ValType::ExternRef => match ref_object(x) {
             None => Value::Null,
             Some(Value::Object(o)) => match vm.host_data(o) {
@@ -767,6 +813,9 @@ pub fn from_js(vm: &mut Vm, t: ValType, v: &Value, out: &mut [u64]) -> JsResult<
             _ => return Err(vm.type_error("value is not an exported WebAssembly function")),
         },
         ValType::ExternRef => extern_bits(vm, v),
+        ValType::ExnRef => {
+            return Err(vm.type_error("exnref values cannot be passed from JavaScript"));
+        }
     };
     Ok(())
 }
@@ -876,13 +925,18 @@ pub fn instantiate(
     let mut tables = Vec::new();
     let mut mems = Vec::new();
     let mut globals = Vec::new();
+    let mut tags = Vec::new();
     for v in imports {
         match v {
             ExternVal::Func(f) => funcs.push(f),
             ExternVal::Table(t) => tables.push(t),
             ExternVal::Memory(x) => mems.push(x),
             ExternVal::Global(g) => globals.push(g),
+            ExternVal::Tag(t) => tags.push(t),
         }
+    }
+    for &t in &m.tags[m.imported_tags as usize..] {
+        tags.push(Rc::new(TagInst::new(m.types[t as usize].clone())));
     }
     for t in &m.tables[m.imported_tables as usize..] {
         let ti = TableInst::new(t, 0).ok_or(InstantiateError::Resource("table too large"))?;
@@ -916,6 +970,7 @@ pub fn instantiate(
         tables,
         mems,
         globals,
+        tags,
         elems: RefCell::new(Vec::new()),
         datas: RefCell::new(Vec::new()),
         anchor: Cell::new(None),
@@ -1248,6 +1303,13 @@ pub fn extern_matches(
                 Ok(())
             } else {
                 Err("global type mismatch")
+            }
+        }
+        (ImportDesc::Tag(t), ExternVal::Tag(x)) => {
+            if m.types[*t as usize] == x.ty {
+                Ok(())
+            } else {
+                Err("incompatible import type")
             }
         }
         _ => Err("incompatible import type"),

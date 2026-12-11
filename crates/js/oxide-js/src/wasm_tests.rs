@@ -353,6 +353,104 @@ fn tail_calls() {
 }
 
 #[test]
+fn exceptions() {
+    check(
+        r#"(module
+          (import "env" "f" (func $f (param i32)))
+          (import "env" "t" (tag $imp (param i32)))
+          (import "env" "jstag" (tag $js (param externref)))
+          (tag $e (export "e") (param i32 i64))
+          (tag $e0)
+          (func (export "throw") (param i32) (throw $e (local.get 0) (i64.const 7)))
+          (func (export "throw_imp") (param i32) (throw $imp (local.get 0)))
+          (func (export "throw_js") (param externref) (throw $js (local.get 0)))
+          (func (export "catch_imp") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (catch $imp $h) (call $f (local.get 0)))
+              (i32.const -1)))
+          (func (export "catch_js") (param i32) (result externref)
+            (block $h (result externref)
+              (try_table (catch $js $h) (call $f (local.get 0)))
+              (ref.null extern)))
+          (func (export "rethrow_all") (param i32) (result i32)
+            (block $h (result exnref)
+              (try_table (catch_all_ref $h) (call $f (local.get 0)))
+              (return (i32.const 1)))
+            (throw_ref))
+          (func (export "catch_all") (param i32) (result i32)
+            (block $h
+              (try_table (catch_all $h) (call $f (local.get 0)))
+              (return (i32.const 1)))
+            (i32.const 2))
+          (func (export "legacy") (param i32) (result i32)
+            try (result i32)
+              local.get 0 call $f i32.const 0
+            catch $imp
+              i32.const 100 i32.add
+            catch_all
+              i32.const 5
+            end)
+          (func (export "legacy_rethrow") (param i32)
+            try
+              local.get 0 call $f
+            catch_all
+              rethrow 0
+            end)
+          (func (export "legacy_delegate") (param i32) (result i32)
+            try (result i32)
+              try
+                local.get 0 call $f
+              delegate 0
+              i32.const 0
+            catch $imp
+            end)
+          (func $deep (param i32)
+            (if (local.get 0)
+              (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+              (else (throw $e0))))
+          (func (export "deep") (result i32)
+            (block $h (try_table (catch $e0 $h) (call $deep (i32.const 50))) (return (i32.const 0)))
+            (i32.const 1))
+        )"#,
+        "const t = new WebAssembly.Tag({ parameters: ['i32'] });
+        let thrown;
+        const env = { t, jstag: WebAssembly.JSTag, f: x => {
+          if (x === 1) throw new WebAssembly.Exception(t, [41]);
+          if (x === 2) throw thrown;
+          if (x === 3) throw 'str';
+        } };
+        const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), { env }).exports;
+        ok(e.e instanceof WebAssembly.Tag, 'tag export');
+        try { e.throw(5); fails.push('no exception'); } catch (x) {
+          ok(x instanceof WebAssembly.Exception, 'Exception thrown');
+          ok(x.is(e.e) && !x.is(t), 'is');
+          ok(x.getArg(e.e, 0) === 5 && x.getArg(e.e, 1) === 7n, 'getArg');
+        }
+        try { e.throw_imp(3); } catch (x) { ok(x.is(t) && x.getArg(t, 0) === 3, 'imported tag'); }
+        ok(e.catch_imp(1) === 41, 'catch an exception from JS');
+        ok(e.catch_imp(0) === -1, 'no exception');
+        thrown = new Error('x');
+        ok(e.catch_js(2) === thrown, 'JSTag catches JS values');
+        try { e.throw_js(thrown); } catch (x) { ok(x === thrown, 'throw with JSTag'); }
+        try { e.rethrow_all(2); } catch (x) { ok(x === thrown, 'throw_ref keeps the JS value'); }
+        try { e.rethrow_all(3); } catch (x) { ok(x === 'str', 'throw_ref of a primitive'); }
+        try { e.rethrow_all(1); } catch (x) { ok(x.is(t), 'throw_ref of an Exception'); }
+        ok(e.catch_all(3) === 2 && e.catch_all(0) === 1, 'catch_all');
+        ok(e.legacy(1) === 141 && e.legacy(3) === 5 && e.legacy(0) === 0, 'legacy try/catch');
+        try { e.legacy_rethrow(2); } catch (x) { ok(x === thrown, 'legacy rethrow'); }
+        ok(e.legacy_delegate(1) === 41, 'legacy delegate');
+        ok(e.deep() === 1, 'unwinding frames');
+        const x = new WebAssembly.Exception(t, [1]);
+        throws(() => x.getArg(t, 1), RangeError, 'getArg range');
+        throws(() => new WebAssembly.Exception(WebAssembly.JSTag, [1]), TypeError, 'JSTag');
+        throws(() => new WebAssembly.Exception(t, []), TypeError, 'payload length');
+        ok(t.type().parameters[0] === 'i32', 'Tag.type');
+        ok(WebAssembly.Module.exports(new WebAssembly.Module(BYTES))
+          .some(d => d.kind === 'tag'), 'export descriptor');",
+    );
+}
+
+#[test]
 fn promises() {
     for (tier, mut rt) in tiers() {
         let src = format!(

@@ -16,7 +16,9 @@ use std::collections::HashSet;
 use crate::decode::{
     CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, ImportDesc, Module, Reader, Result, err,
 };
-use crate::ir::{BinOp, FuncCode, IndirectSite, LoadKind, Op, StoreKind, UnOp};
+use crate::ir::{
+    BinOp, Catch, FuncCode, Handler, IndirectSite, LoadKind, Op, RETURN, StoreKind, UnOp,
+};
 use crate::types::{FuncType, Limits, MAX_PAGES, MAX_PAGES64, ValType};
 
 /// Validates `m` and compiles its function bodies.
@@ -27,8 +29,12 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             ImportDesc::Func(t) if *t >= ntypes => return err(0, "unknown type"),
             ImportDesc::Table(t) => table_limits(&t.limits)?,
             ImportDesc::Memory(t) => mem_limits(&t.limits)?,
+            ImportDesc::Tag(t) => tag_type(m, *t)?,
             _ => {}
         }
+    }
+    for &t in &m.tags[m.imported_tags as usize..] {
+        tag_type(m, t)?;
     }
     for &t in &m.funcs[m.imported_funcs as usize..] {
         if t >= ntypes {
@@ -77,6 +83,7 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             ExternKind::Table => (e.index as usize) < m.tables.len(),
             ExternKind::Memory => (e.index as usize) < m.mems.len(),
             ExternKind::Global => e.index < nglobals,
+            ExternKind::Tag => (e.index as usize) < m.tags.len(),
         };
         if !ok {
             return err(
@@ -86,6 +93,7 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
                     ExternKind::Table => "unknown table",
                     ExternKind::Memory => "unknown memory",
                     ExternKind::Global => "unknown global",
+                    ExternKind::Tag => "unknown tag",
                 },
             );
         }
@@ -134,6 +142,15 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
         out.push(c.finish());
     }
     Ok(out)
+}
+
+/// Checks a tag's type index: a function type without results.
+fn tag_type(m: &Module, t: u32) -> Result<()> {
+    match m.types.get(t as usize) {
+        None => err(0, "unknown type"),
+        Some(ft) if !ft.results.is_empty() => err(0, "non-empty tag result type"),
+        Some(_) => Ok(()),
+    }
 }
 
 fn table_limits(l: &Limits) -> Result<()> {
@@ -251,6 +268,13 @@ enum Kind {
     Loop,
     If,
     Else,
+    /// `try_table`.
+    TryTable,
+    /// Legacy `try`, in its body.
+    Try,
+    /// Legacy `try`, in a `catch` / `catch_all` body.
+    Catch,
+    CatchAll,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -259,7 +283,14 @@ enum Fixup {
     Op(usize),
     /// An entry of a jump table.
     Table(u32, u32),
+    /// The `to` of a `catch` clause (handler, clause).
+    Catch(u32, u32),
 }
+
+/// Marks a slot of its own of a legacy `catch` (holding the caught
+/// exception for `rethrow`), numbered from 0: these slots are placed after
+/// the operand stack once its size is known ([`FuncCompiler::finish`]).
+const HIDDEN: u32 = 0x4000_0000;
 
 #[derive(Debug)]
 struct Ctrl {
@@ -278,6 +309,12 @@ struct Ctrl {
     fixups: Vec<Fixup>,
     /// `if`: the jump to the `else` arm.
     else_fixup: Option<usize>,
+    /// `try_table`, legacy `try`: the handler (index in
+    /// [`FuncCode::handlers`]) if the code is live.
+    handler: Option<u32>,
+    /// Legacy `catch` bodies: the slot of the caught exception
+    /// ([`HIDDEN`]).
+    exn: Option<u32>,
 }
 
 impl Ctrl {
@@ -305,6 +342,8 @@ struct FuncCompiler<'a> {
     refmap_index: std::collections::HashMap<Box<[u32]>, u32>,
     ref_locals: Vec<u32>,
     offset: usize,
+    /// Slots of legacy `catch` bodies allocated (see [`HIDDEN`]).
+    hidden: u32,
 }
 
 type BlockTy = (Box<[ValType]>, Box<[ValType]>);
@@ -356,6 +395,7 @@ impl<'a> FuncCompiler<'a> {
             refmap_index: Default::default(),
             ref_locals,
             offset: 0,
+            hidden: 0,
         };
         c.ctrls.push(Ctrl {
             kind: Kind::Func,
@@ -368,11 +408,40 @@ impl<'a> FuncCompiler<'a> {
             start: 0,
             fixups: Vec::new(),
             else_fixup: None,
+            handler: None,
+            exn: None,
         });
         c
     }
 
-    fn finish(self) -> FuncCode {
+    fn finish(mut self) -> FuncCode {
+        if self.hidden > 0 {
+            // The slots of legacy catches go after the operand stack.
+            let first = self.code.frame_slots;
+            let fix = |s: &mut u32| {
+                if *s & HIDDEN != 0 {
+                    *s = first + (*s & !HIDDEN);
+                }
+            };
+            for h in &mut self.code.handlers {
+                for c in &mut h.catches {
+                    if let Some(e) = &mut c.exn {
+                        fix(e);
+                    }
+                }
+            }
+            for op in &mut self.code.ops {
+                if let Op::ThrowRef { a } = op {
+                    fix(a);
+                }
+            }
+            for m in &mut self.code.refmaps {
+                for s in m.iter_mut() {
+                    fix(s);
+                }
+            }
+            self.code.frame_slots += self.hidden;
+        }
         self.code
     }
 
@@ -570,6 +639,7 @@ impl<'a> FuncCompiler<'a> {
                 slots.push(o.slot);
             }
         }
+        slots.extend(self.ctrls.iter().filter_map(|c| c.exn));
         if slots.is_empty() {
             return 0;
         }
@@ -659,6 +729,7 @@ impl<'a> FuncCompiler<'a> {
                 _ => unreachable!("fixup of a non-jump"),
             },
             Fixup::Table(t, e) => self.code.tables[t as usize][e as usize] = to,
+            Fixup::Catch(h, c) => self.code.handlers[h as usize].catches[c as usize].to = to,
         }
     }
 
@@ -712,8 +783,168 @@ impl<'a> FuncCompiler<'a> {
             start,
             fixups: Vec::new(),
             else_fixup: None,
+            handler: None,
+            exn: None,
         });
         Ok(())
+    }
+
+    /// The type of tag `t`'s payload.
+    fn tag_params(&self, t: u32) -> Result<Box<[ValType]>> {
+        match self.m.tags.get(t as usize) {
+            Some(&ty) => Ok(self.m.types[ty as usize].params.clone()),
+            None => self.fail(&format!("unknown tag {t}")),
+        }
+    }
+
+    /// Opens a handler for the frame just pushed (if its code is live).
+    fn open_handler(&mut self, catches: Vec<Catch>) -> Option<u32> {
+        if !self.live() {
+            return None;
+        }
+        self.code.uses_refs = true;
+        let h = self.code.handlers.len() as u32;
+        self.code.handlers.push(Handler {
+            start: self.pc(),
+            end: u32::MAX,
+            catches,
+            delegate: None,
+        });
+        self.ctrls.last_mut().expect("frame").handler = Some(h);
+        Some(h)
+    }
+
+    /// `try_table bt catch*`.
+    fn try_table(&mut self, r: &mut Reader<'_>) -> Result<()> {
+        let bt = self.block_type(r)?;
+        let n = r.u32()?;
+        // Clauses: (tag, ref, label depth, payload types).
+        let mut clauses = Vec::with_capacity(n.min(64) as usize);
+        for _ in 0..n {
+            let kind = r.u8()?;
+            let (tag, is_ref) = match kind {
+                0 => (Some(r.u32()?), false),
+                1 => (Some(r.u32()?), true),
+                2 => (None, false),
+                3 => (None, true),
+                _ => return self.fail("malformed catch clause"),
+            };
+            let l = r.u32()?;
+            let mut types: Vec<ValType> = match tag {
+                Some(t) => self.tag_params(t)?.to_vec(),
+                None => Vec::new(),
+            };
+            if is_ref {
+                types.push(ValType::ExnRef);
+            }
+            let depth = self.label_depth(l)?;
+            if *self.label_types_at(depth) != *types {
+                return self.fail("type mismatch");
+            }
+            clauses.push((tag, is_ref, self.ctrls.len() - 1 - depth, types));
+        }
+        self.push_ctrl(Kind::TryTable, bt)?;
+        let mut catches = Vec::with_capacity(clauses.len());
+        for (tag, is_ref, idx, types) in &clauses {
+            let t = &self.ctrls[*idx];
+            let (dst, to) = match t.kind {
+                Kind::Func => (0, RETURN),
+                Kind::Loop => (t.base, t.start),
+                _ => (t.base, u32::MAX),
+            };
+            let exn = is_ref.then(|| {
+                dst + types[..types.len() - 1]
+                    .iter()
+                    .map(|t| t.slots())
+                    .sum::<u32>()
+            });
+            catches.push(Catch {
+                tag: *tag,
+                dst,
+                exn,
+                to,
+            });
+        }
+        if let Some(h) = self.open_handler(catches) {
+            for (i, (_, _, idx, _)) in clauses.iter().enumerate() {
+                if !matches!(self.ctrls[*idx].kind, Kind::Func | Kind::Loop) {
+                    self.ctrls[*idx].fixups.push(Fixup::Catch(h, i as u32));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Legacy `catch x` / `catch_all`: ends the `try` body (or the previous
+    /// catch body) and starts a catch body.
+    fn legacy_catch(&mut self, tag: Option<u32>) -> Result<()> {
+        let kind = self.ctrls.last().expect("frame").kind;
+        match kind {
+            Kind::Try | Kind::Catch => {}
+            Kind::CatchAll => return self.fail("catch after catch_all"),
+            _ => return self.fail("catch without try"),
+        }
+        let params = match tag {
+            Some(t) => self.tag_params(t)?,
+            None => Box::new([]),
+        };
+        self.end_results()?;
+        let live = self.live();
+        let at = if live {
+            self.code.ops.push(Op::Br { to: u32::MAX });
+            Some(self.code.ops.len() - 1)
+        } else {
+            None
+        };
+        self.label();
+        let here = self.pc();
+        let hidden = self.hidden;
+        let c = self.ctrls.last_mut().expect("frame");
+        if let Some(a) = at {
+            c.fixups.push(Fixup::Op(a));
+        }
+        let exn = *c.exn.get_or_insert(HIDDEN | hidden);
+        if exn == HIDDEN | hidden {
+            self.hidden += 1;
+        }
+        let c = self.ctrls.last_mut().expect("frame");
+        c.kind = if tag.is_some() {
+            Kind::Catch
+        } else {
+            Kind::CatchAll
+        };
+        c.unreachable = false;
+        let (height, base, handler) = (c.height, c.base, c.handler);
+        if let Some(h) = handler {
+            let h = &mut self.code.handlers[h as usize];
+            if h.end == u32::MAX {
+                h.end = here;
+            }
+            h.catches.push(Catch {
+                tag,
+                dst: base,
+                exn: Some(exn),
+                to: here,
+            });
+        }
+        self.vals.truncate(height);
+        for t in params.iter() {
+            self.push(*t);
+        }
+        self.last_def = None;
+        Ok(())
+    }
+
+    /// The handler an exception delegated to frame `idx` goes to: that of
+    /// the nearest `try` body or `try_table` at or outside it (`u32::MAX`:
+    /// the caller).
+    fn delegate_target(&self, idx: usize) -> u32 {
+        self.ctrls[..=idx]
+            .iter()
+            .rev()
+            .find(|c| matches!(c.kind, Kind::Try | Kind::TryTable) && c.handler.is_some())
+            .and_then(|c| c.handler)
+            .unwrap_or(u32::MAX)
     }
 
     /// Checks the frame's results at its end and puts them in their slots.
@@ -728,6 +959,15 @@ impl<'a> FuncCompiler<'a> {
     }
 
     fn op_end(&mut self) -> Result<bool> {
+        let here = self.pc();
+        if let Some(c) = self.ctrls.last()
+            && let (Kind::TryTable | Kind::Try, Some(h)) = (c.kind, c.handler)
+        {
+            let h = &mut self.code.handlers[h as usize];
+            if h.end == u32::MAX {
+                h.end = here;
+            }
+        }
         if self.ctrls.last().expect("frame").kind == Kind::If {
             // No `else`: the parameters pass through as the results.
             let c = self.ctrls.last().expect("frame");
@@ -1004,6 +1244,57 @@ impl<'a> FuncCompiler<'a> {
                     }
                     self.last_def = None;
                 }
+                0x06 => {
+                    let bt = self.block_type(r)?;
+                    self.push_ctrl(Kind::Try, bt)?;
+                    self.open_handler(Vec::new());
+                }
+                0x07 => {
+                    let t = r.u32()?;
+                    self.legacy_catch(Some(t))?;
+                }
+                0x19 => self.legacy_catch(None)?,
+                0x18 => {
+                    let l = r.u32()?;
+                    if self.ctrls.last().expect("frame").kind != Kind::Try {
+                        return self.fail("delegate without try");
+                    }
+                    let h = self.ctrls.last().expect("frame").handler;
+                    self.op_end()?;
+                    let depth = self.label_depth(l)?;
+                    let target = self.delegate_target(self.ctrls.len() - 1 - depth);
+                    if let Some(h) = h {
+                        self.code.handlers[h as usize].delegate = Some(target);
+                    }
+                }
+                0x09 => {
+                    let l = r.u32()?;
+                    let depth = self.label_depth(l)?;
+                    let c = &self.ctrls[self.ctrls.len() - 1 - depth];
+                    if !matches!(c.kind, Kind::Catch | Kind::CatchAll) {
+                        return self.fail("invalid rethrow label");
+                    }
+                    let a = c.exn.expect("catch slot");
+                    self.emit(Op::ThrowRef { a });
+                    self.set_unreachable();
+                }
+                0x08 => {
+                    let tag = r.u32()?;
+                    let params = self.tag_params(tag)?;
+                    let mut ops = self.pop_types(&params)?;
+                    self.materialize_ops(&mut ops);
+                    let base = ops.first().map_or(self.next_slot(), |o| o.slot);
+                    self.code.uses_refs = true;
+                    self.emit(Op::Throw { tag, base });
+                    self.set_unreachable();
+                }
+                0x0A => {
+                    let a = self.pop_t(ValType::ExnRef)?;
+                    self.code.uses_refs = true;
+                    self.emit(Op::ThrowRef { a: a.src });
+                    self.set_unreachable();
+                }
+                0x1F => self.try_table(r)?,
                 0x0B => {
                     if self.op_end()? {
                         if !r.eof() {
