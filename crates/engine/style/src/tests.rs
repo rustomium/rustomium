@@ -502,6 +502,26 @@ fn cascade_order_specificity_and_importance() {
 }
 
 #[test]
+fn integer_math_with_lengths_resolves_when_computed() {
+    // (`orphans: <integer [1,∞]>`: `sign(1em - 18px)` is 1 at 20px and
+    // -1 at 10px; out of the range, it is clamped.)
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ font-size: 20px; orphans: calc(pow(2, sign(1em - 18px) * 2));              widows: calc(sign(1em - 18px) * 3) }}</style><p id=x>t</p>"
+        ),
+        "x",
+    );
+    assert_eq!((s.multicol.orphans, s.multicol.widows), (4, 3));
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ font-size: 10px; widows: calc(sign(1em - 18px) * 3) }}</style>             <p id=x>t</p>"
+        ),
+        "x",
+    );
+    assert_eq!(s.multicol.widows, 1);
+}
+
+#[test]
 fn style_attribute_wins() {
     let s = style_of(
         &format!(

@@ -18,7 +18,9 @@ use crate::color::{SpecifiedColor, parse_color};
 use crate::computed::{BorderStyle, ComputedValues, Rgba};
 use crate::input::Input;
 use crate::properties::{LineWidth, LonghandId, SpecifiedValue};
-use crate::values::{Context, SpecifiedLP, parse_integer, parse_length};
+use crate::values::{
+    Context, SpecifiedInteger, SpecifiedLP, parse_integer, parse_length, parse_specified_integer,
+};
 
 use LonghandId as L;
 
@@ -262,8 +264,8 @@ pub enum MulticolValue {
     Between(BreakBetween),
     /// `break-inside`.
     Inside(BreakInside),
-    /// `orphans` / `widows`.
-    Lines(u32),
+    /// `orphans` / `widows` (`<integer [1,∞]>`).
+    Lines(SpecifiedInteger),
 }
 
 /// Whether `id` is parsed here.
@@ -371,7 +373,10 @@ pub(crate) fn parse_longhand(id: LonghandId, value: &[ComponentValue]) -> Option
         )?),
         L::BreakBefore | L::BreakAfter => MulticolValue::Between(keyword(i, BETWEEN)?),
         L::BreakInside => MulticolValue::Inside(keyword(i, INSIDE)?),
-        L::Orphans | L::Widows => MulticolValue::Lines(parse_count(i)?),
+        L::Orphans | L::Widows => MulticolValue::Lines(i.try_parse(|i| {
+            parse_specified_integer(i)
+                .filter(|v| !matches!(v, SpecifiedInteger::Value(n) if *n < 1))
+        })?),
         _ => return None,
     };
     input.is_exhausted().then_some(v)
@@ -521,8 +526,9 @@ pub(crate) fn apply(
         (L::BreakBefore, MulticolValue::Between(b)) => m.break_before = *b,
         (L::BreakAfter, MulticolValue::Between(b)) => m.break_after = *b,
         (L::BreakInside, MulticolValue::Inside(b)) => m.break_inside = *b,
-        (L::Orphans, MulticolValue::Lines(n)) => m.orphans = *n,
-        (L::Widows, MulticolValue::Lines(n)) => m.widows = *n,
+        // (A math function out of the range is clamped into it.)
+        (L::Orphans, MulticolValue::Lines(n)) => m.orphans = n.compute(ctx).max(1) as u32,
+        (L::Widows, MulticolValue::Lines(n)) => m.widows = n.compute(ctx).max(1) as u32,
         _ => {}
     }
 }
