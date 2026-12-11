@@ -862,6 +862,27 @@ fn setup(
     }
 }
 
+/// Whether a track size has a percentage.
+fn track_has_percent(t: &TrackSize) -> bool {
+    let b = |b: &TrackBreadth| matches!(b, TrackBreadth::Length(l) if l.has_percentage());
+    match t {
+        TrackSize::Breadth(x) => b(x),
+        TrackSize::MinMax(x, y) => b(x) || b(y),
+        TrackSize::FitContent(l) => l.has_percentage(),
+    }
+}
+
+/// Whether a track list has a percentage track size.
+fn template_has_percent(t: &GridTemplate) -> bool {
+    match t {
+        GridTemplate::Tracks(list) => list.components.iter().any(|c| match c {
+            TrackListComponent::Track(t) => track_has_percent(t),
+            TrackListComponent::Repeat(r) => r.tracks.iter().any(track_has_percent),
+        }),
+        _ => false,
+    }
+}
+
 /// The track sizing functions of every track of `axis` in the final grid.
 fn build_tracks(
     s: &GridSetup,
@@ -1811,11 +1832,22 @@ pub(crate) fn layout_grid(
         let (mt, _) = margin_px(it.style.margin.top, area_w);
         let (mb, _) = margin_px(it.style.margin.bottom, area_w);
         let outer = it.laid.as_ref().map_or(0.0, |l| l.frag.rect.height) + mt + mb;
-        let minimum = if is_scroll_container(&it.style) && matches!(it.style.min_height, Size::Auto)
-        {
-            hz.border.vertical() + hz.padding.vertical() + mt + mb
-        } else {
-            outer
+        let bp_iv = hz.border.vertical() + hz.padding.vertical();
+        // The minimum contribution: the automatic minimum size (content-
+        // based unless a scroll container) or the specified min-height.
+        let minimum = match it.style.min_height {
+            Size::Auto if is_scroll_container(&it.style) => bp_iv + mt + mb,
+            Size::Auto | Size::MinContent | Size::MaxContent => outer,
+            Size::LengthPercentage(l) if !l.has_percentage() => {
+                match it.style.box_sizing {
+                    BoxSizing::ContentBox => l.px.max(0.0) + bp_iv,
+                    BoxSizing::BorderBox => l.px.max(bp_iv),
+                }
+                .min(outer - mt - mb)
+                    + mt
+                    + mb
+            }
+            _ => bp_iv + mt + mb,
         };
         row_contribs.push(Contrib {
             start: it.span[ROW].0,
@@ -1856,7 +1888,28 @@ pub(crate) fn layout_grid(
     // An indefinite height that ended up larger (min-height, aspect-ratio):
     // size the rows again against it, so `fr` and stretched `auto` rows
     // fill it (CSS Grid 2 §12.7, §12.8).
-    if rows_avail.is_none() && content_h > rows_sum + EPS {
+    // Percentage rows (and row gaps) of an indefinite height act as
+    // `auto` for the intrinsic height, then resolve against it (§7.2.1).
+    let pct_rows = rows_avail.is_none()
+        && sub[ROW].is_none()
+        && (template_has_percent(&style.grid.template_rows)
+            || style.grid.auto_rows.iter().any(track_has_percent));
+    let row_gap = match style.row_gap {
+        Some(l) if rows_avail.is_none() && sub[ROW].is_none() && l.has_percentage() => {
+            sizing::lp(l, content_h).max(0.0)
+        }
+        _ => row_gap,
+    };
+    if pct_rows {
+        rows = build_tracks(&g, &style, ROW, Some(content_h));
+        size_tracks(
+            &mut rows,
+            &row_contribs,
+            row_gap,
+            Avail::Definite(content_h),
+            stretch_rows,
+        );
+    } else if rows_avail.is_none() && content_h > rows_sum + EPS {
         size_tracks(
             &mut rows,
             &row_contribs,
