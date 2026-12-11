@@ -45,6 +45,9 @@ pub(crate) struct LayoutContext<'a> {
     /// Tracks a parent grid passes to a subgrid (rows, columns) while the
     /// subgrid item is laid out (see `grid`).
     pub(crate) subgrid: HashMap<BoxId, [Option<Rc<crate::grid::SubgridAxis>>; 2]>,
+    /// Row contributions a row subgrid's measuring layout leaves for its
+    /// parent grid (see `grid`).
+    pub(crate) subgrid_rows: HashMap<BoxId, Vec<crate::grid::Contrib>>,
     /// Fieldset legend gaps (see `FragmentTree::legend_gaps`).
     pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
     /// Kept layouts (incremental relayout; see `incremental`).
@@ -72,6 +75,7 @@ impl<'a> LayoutContext<'a> {
             table_cache: HashMap::new(),
             height_dependency: HashMap::new(),
             subgrid: HashMap::new(),
+            subgrid_rows: HashMap::new(),
             legend_gaps: HashMap::new(),
             incremental: None,
             wm: None,

@@ -161,6 +161,10 @@ pub(crate) struct SubgridAxis {
     sizes: Vec<f32>,
     gap: f32,
     names: Vec<Vec<Arc<str>>>,
+    /// A measuring layout of a row subgrid: the subgrid leaves its items'
+    /// row contributions (in its own track indices, with its edges and gap
+    /// difference applied) in `LayoutContext::subgrid_rows`.
+    measure: bool,
 }
 
 /// The explicit tracks of one axis.
@@ -957,7 +961,7 @@ enum Avail {
 
 /// An item's outer size contributions along one axis.
 #[derive(Debug, Clone, Copy)]
-struct Contrib {
+pub(crate) struct Contrib {
     start: usize,
     end: usize,
     min_content: f32,
@@ -1505,6 +1509,7 @@ fn subgrid_column_contribs(
             sizes: vec![0.0; b - a],
             gap: gaps[axis],
             names: lines(axis, (a, b)),
+            measure: false,
         })
     };
     let rows_sub = ctx.tree.get(it.id).kind == BoxKind::Grid
@@ -2000,8 +2005,37 @@ pub(crate) fn layout_grid(
             height: None,
             rtl,
         };
+        // A row subgrid is measured with empty rows: its items' row
+        // contributions go to the parent's rows (§9.2).
+        let measure_rows = ctx.tree.get(it.id).kind == BoxKind::Grid
+            && matches!(it.style.grid.template_rows, GridTemplate::Subgrid(_))
+            && it.span[ROW].1 > it.span[ROW].0;
+        let row_measure = measure_rows.then(|| {
+            let (a, b) = it.span[ROW];
+            let mut axis = SubgridAxis {
+                sizes: vec![0.0; b - a],
+                gap: row_gap,
+                names: Vec::new(),
+                measure: true,
+            };
+            axis.names = (a..=b)
+                .map(|t| {
+                    let rel = t as i32 - g.offset[ROW];
+                    if rel >= 0 {
+                        g.explicit[ROW]
+                            .names
+                            .get(rel as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect();
+            std::rc::Rc::new(axis)
+        });
         let sg = [
-            None,
+            row_measure,
             subgrid_axis(
                 ctx,
                 it,
@@ -2017,6 +2051,19 @@ pub(crate) fn layout_grid(
         let had = set_subgrid(ctx, it.id, sg);
         lay_out_item(ctx, it, &hz, icb, None);
         restore_subgrid(ctx, it.id, had);
+        if measure_rows {
+            // (The measuring layout is not the item's final one.)
+            if let Some(list) = ctx.subgrid_rows.remove(&it.id) {
+                let a = it.span[ROW].0;
+                row_contribs.extend(list.into_iter().map(|mut c| {
+                    c.start += a;
+                    c.end += a;
+                    c
+                }));
+                it.laid = None;
+                continue;
+            }
+        }
         let (mt, _) = margin_px(it.style.margin.top, area_w);
         let (mb, _) = margin_px(it.style.margin.bottom, area_w);
         let outer = it.laid.as_ref().map_or(0.0, |l| l.frag.rect.height) + mt + mb;
@@ -2044,6 +2091,55 @@ pub(crate) fn layout_grid(
             max_content: outer,
             minimum,
         });
+    }
+    if let Some(s) = sub[ROW].as_ref().filter(|s| s.measure) {
+        // A measuring layout of a row subgrid: hand the row contributions
+        // to the parent, with the margin, border and padding at the edges
+        // and half the gap difference at inner lines.
+        let n = s.sizes.len();
+        let (mt, _) = margin_px(style.margin.top, cb.width);
+        let (mb, _) = margin_px(style.margin.bottom, cb.width);
+        let edge_t = mt + h.border.top + h.padding.top;
+        let edge_b = mb + h.border.bottom + h.padding.bottom;
+        let inner = (row_gap - s.gap) / 2.0;
+        let (mut at_start, mut at_end) = (false, false);
+        let mut list = Vec::with_capacity(row_contribs.len() + 2);
+        for mut c in row_contribs.iter().copied() {
+            if c.end > n || c.end <= c.start {
+                continue;
+            }
+            let mut extra = 0.0;
+            if c.start == 0 {
+                extra += edge_t;
+                at_start = true;
+            } else {
+                extra += inner;
+            }
+            if c.end == n {
+                extra += edge_b;
+                at_end = true;
+            } else {
+                extra += inner;
+            }
+            c.min_content = (c.min_content + extra).max(0.0);
+            c.max_content = (c.max_content + extra).max(0.0);
+            c.minimum = (c.minimum + extra).max(0.0);
+            list.push(c);
+        }
+        let empty = |start: usize, v: f32| Contrib {
+            start,
+            end: start + 1,
+            min_content: v,
+            max_content: v,
+            minimum: v,
+        };
+        if n > 0 && !at_start && edge_t > 0.0 {
+            list.push(empty(0, edge_t));
+        }
+        if n > 0 && !at_end && edge_b > 0.0 {
+            list.push(empty(n - 1, edge_b));
+        }
+        ctx.subgrid_rows.insert(id, list);
     }
     let stretch_rows = matches!(
         style.align_content.keyword,
@@ -2567,6 +2663,7 @@ fn subgrid_axis(
         sizes: out,
         gap,
         names,
+        measure: false,
     }))
 }
 
