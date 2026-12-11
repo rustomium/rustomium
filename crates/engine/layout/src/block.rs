@@ -203,6 +203,104 @@ impl StaticAlign {
     }
 }
 
+/// `justify-self` of an in-flow block-level box (CSS Align 3 §6.1): a
+/// value other than `normal`/`stretch` sizes an `auto` width as
+/// fit-content and places the box in its containing block's inline axis
+/// with the margins. Auto margins take precedence. `cb_rtl`: the
+/// containing block's direction.
+pub(crate) fn justify_block(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    style: &ComputedValues,
+    h: Horizontal,
+    cb_width: f32,
+    cb_rtl: bool,
+) -> Horizontal {
+    use AlignKeyword as K;
+    let j = style.justify_self.used();
+    // The box's own start side in the inline axis of its containing block:
+    // for an orthogonal box its block-start side (CSS Align 3 §4.1).
+    let orthogonal = ctx
+        .wm
+        .as_ref()
+        .and_then(|w| w.boundaries.get(&id))
+        .is_some_and(|b| b.orthogonal());
+    let self_rtl = if orthogonal {
+        matches!(
+            style.writing_mode,
+            rustomium_style::computed::WritingMode::VerticalRl
+                | rustomium_style::computed::WritingMode::SidewaysRl
+        )
+    } else {
+        style.direction == Direction::Rtl
+    };
+    let x = match j.keyword {
+        K::Center => 0.5,
+        K::End | K::FlexEnd => {
+            if cb_rtl {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        K::Start | K::FlexStart => {
+            if cb_rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        K::SelfStart => {
+            if self_rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        K::SelfEnd => {
+            if self_rtl {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        K::Left => 0.0,
+        K::Right => 1.0,
+        // An orthogonal box's `auto` width is its contents' block size
+        // unless stretched explicitly.
+        K::Stretch if orthogonal && sizing::width_is_auto(style) => {
+            let cell = std::cell::RefCell::new(ctx);
+            let f = intrinsic_fn(&cell, id);
+            return sizing::block_widths(style, cb_width, cb_rtl, AutoWidth::Fill, &f);
+        }
+        _ => return h,
+    };
+    let mut h = h;
+    if sizing::width_is_auto(style) && ctx.tree.get(id).kind != BoxKind::Table {
+        h = widths(ctx, id, cb_width, cb_rtl, AutoWidth::ShrinkToFit);
+    }
+    let bp = h.border.horizontal() + h.padding.horizontal();
+    if style.margin.left == LengthPercentageAuto::Auto
+        || style.margin.right == LengthPercentageAuto::Auto
+    {
+        let (l, r) = sizing::solve_margins(style, cb_width, cb_rtl, h.content_width, bp);
+        h.margin_left = l;
+        h.margin_right = r;
+        return h;
+    }
+    let ml = sizing::lpa(style.margin.left, cb_width).unwrap_or(0.0);
+    let mr = sizing::lpa(style.margin.right, cb_width).unwrap_or(0.0);
+    let free = cb_width - h.content_width - bp - ml - mr;
+    let x = if free < 0.0 && j.overflow == OverflowPosition::Safe {
+        if cb_rtl { 1.0 } else { 0.0 }
+    } else {
+        x
+    };
+    h.margin_left = ml + free * x;
+    h.margin_right = mr + free * (1.0 - x);
+    h
+}
+
 /// Alignment of an abspos box in a `width` x `height` static-position
 /// rectangle given by its parent (CSS Align 3 §5.1 / §6.1, CSS Position 3
 /// §4.3): for a block container parent its content box inline and the
@@ -1121,6 +1219,7 @@ pub(crate) fn layout_in_flow_block(
     let floats_before = bfc.floats.len();
 
     let h = widths(ctx, id, cb.width, cb.rtl, AutoWidth::Fill);
+    let h = justify_block(ctx, id, &style, h, cb.width, cb.rtl);
     let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
     let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
     let (border, padding) = (h.border, h.padding);
@@ -1428,7 +1527,10 @@ fn layout_in_flow_bfc_root(
                 );
                 replaced::block_level_horizontal(&style, width, w)
             }
-            None => widths(ctx, id, width, cb.rtl, AutoWidth::Fill),
+            None => {
+                let h = widths(ctx, id, width, cb.rtl, AutoWidth::Fill);
+                justify_block(ctx, id, &style, h, width, cb.rtl)
+            }
         }
     };
     let mut h = compute_h(ctx, cb.width);
