@@ -1834,7 +1834,10 @@ fn item_horizontal(
             .as_ref()
             .and_then(|w| w.boundaries.get(&it.id))
             .is_some_and(|b| b.orthogonal());
-        if stretch && orthogonal && !is_subgrid(s) {
+        // (`normal` does not stretch a box with an aspect ratio.)
+        let ratio_normal =
+            sizing::box_ratio(s).is_some() && justify.keyword != AlignKeyword::Stretch;
+        if stretch && orthogonal && !is_subgrid(s) && !ratio_normal {
             let cell = std::cell::RefCell::new(&mut *ctx);
             let f = || intrinsic_sizes(&mut cell.borrow_mut(), it.id);
             sizing::block_widths(s, area_w, rtl, mode, &f).content_width
