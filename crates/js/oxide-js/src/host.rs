@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use oxide_js_builtins::atomics::{CAN_BLOCK_KEY, has_async_waiters, poll_waiters};
+use oxide_js_builtins::atomics::{
+    CAN_BLOCK_KEY, has_async_waiters, next_waiter_deadline, poll_waiters,
+};
 use oxide_js_vm::eval::ScriptError;
 use oxide_js_vm::object::{
     ArrayBufferData, ExternalBytes, HostClass, HostData, HostPayload, JsObject, ObjectKind,
@@ -209,7 +211,10 @@ fn idle(vm: &mut Vm, block: bool) -> JsResult<bool> {
             return Ok(true);
         }
         let next = next_timer(vm);
-        let waiting = has_async_waiters(vm);
+        // A waiter without a timeout is only worth waiting for if another
+        // agent could notify it.
+        let waiting = has_async_waiters(vm)
+            && (vm.host_data.contains_key(HUB_KEY) || next_waiter_deadline(vm).is_some());
         // A runtime waits for at most a minute in all.
         let waited = match vm.host_data.get(IDLE_KEY) {
             Some(Value::Number(n)) => *n,

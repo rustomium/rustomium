@@ -404,6 +404,21 @@ pub fn has_async_waiters(vm: &Vm) -> bool {
     pending_count(vm) > 0.0
 }
 
+/// The earliest timeout of this agent's pending `waitAsync` waiters (None:
+/// none has a finite timeout).
+pub fn next_waiter_deadline(vm: &mut Vm) -> Option<Instant> {
+    if !has_async_waiters(vm) {
+        return None;
+    }
+    let me = agent_id(vm);
+    lock()
+        .waiters
+        .iter()
+        .filter(|w| w.agent == me && w.is_async)
+        .filter_map(|w| w.deadline)
+        .min()
+}
+
 /// Resolves this agent's `waitAsync` promises that were notified (with
 /// "ok") or whose timeout passed (with "timed-out"). With `until`, if none
 /// is ready, blocks until one is or until that instant. Returns whether it
