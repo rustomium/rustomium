@@ -318,6 +318,23 @@ impl rustomium_svg::ForeignObjects for Provider<'_> {
 /// Most filtered HTML elements whose result is kept (repaints of an
 /// unchanged element reuse it).
 const MAX_FILTER_CACHE: usize = 64;
+/// Most bytes of filter result pixels kept in all (results are images of
+/// up to twice the viewport each).
+const MAX_FILTER_CACHE_BYTES: usize = 64 << 20;
+
+/// Bytes of the images (pixels) `list` draws, nested lists included.
+fn image_bytes(list: &DisplayList) -> usize {
+    list.items()
+        .iter()
+        .map(|item| match item {
+            rustomium_gfx::DisplayItem::Image { image, .. } => {
+                image.width() as usize * image.height() as usize * 4
+            }
+            rustomium_gfx::DisplayItem::List(l) => image_bytes(l),
+            _ => 0,
+        })
+        .sum()
+}
 
 /// A filtered HTML element's result and what it was made from.
 struct FilterEntry {
@@ -331,6 +348,8 @@ struct FilterEntry {
     filters: Arc<[rustomium_style::svg::FilterFunction]>,
     content: DisplayList,
     output: DisplayList,
+    /// [`image_bytes`] of `output`.
+    bytes: usize,
 }
 
 fn filter_cache() -> std::sync::MutexGuard<'static, VecDeque<FilterEntry>> {
@@ -622,7 +641,18 @@ impl Provider<'_> {
         viewport: rustomium_gfx::Rect,
     ) -> Option<DisplayList> {
         let styles = self.styles?;
-        let version = self.dom.version();
+        // Only `url()` filters read the document (their `<filter>`
+        // elements); a result of filter functions depends on the content
+        // alone, which is compared, so DOM changes elsewhere on the page
+        // keep it.
+        let version = if filters
+            .iter()
+            .any(|f| matches!(f, rustomium_style::svg::FilterFunction::Url(_)))
+        {
+            self.dom.version()
+        } else {
+            0
+        };
         {
             let mut cache = filter_cache();
             if let Some(i) = cache.iter().position(|e| {
@@ -682,9 +712,18 @@ impl Provider<'_> {
             )?
         };
         let (out, limited) = out;
+        let bytes = image_bytes(&out);
         let mut cache = filter_cache();
-        if cache.len() >= MAX_FILTER_CACHE {
-            cache.pop_front();
+        // (The same element's older results first: a changing backdrop
+        // makes a new one every frame.)
+        cache.retain(|e| !(e.node == node && e.border_box == border_box && *e.filters == *filters));
+        let mut total: usize = cache.iter().map(|e| e.bytes).sum();
+        while !cache.is_empty()
+            && (cache.len() >= MAX_FILTER_CACHE || total + bytes > MAX_FILTER_CACHE_BYTES)
+        {
+            if let Some(e) = cache.pop_front() {
+                total -= e.bytes;
+            }
         }
         cache.push_back(FilterEntry {
             node,
@@ -696,6 +735,7 @@ impl Provider<'_> {
             filters,
             content: content.clone(),
             output: out.clone(),
+            bytes,
         });
         Some(out)
     }

@@ -191,6 +191,11 @@ pub(crate) struct Renderer<'a> {
     pub(crate) filter_limit: Option<Rect>,
     /// A filter region was limited by [`Renderer::filter_limit`].
     pub(crate) filter_limited: bool,
+    /// The part of the user space a filter's input can draw in, when its
+    /// content is clipped (a backdrop, clipped to the border box and its
+    /// mirror images): filter regions keep within it, since the content's
+    /// bounds leave clips out.
+    pub(crate) filter_clip: Option<Rect>,
 }
 
 impl<'a> Renderer<'a> {
@@ -213,6 +218,7 @@ impl<'a> Renderer<'a> {
             boxes: Vec::new(),
             filter_limit: None,
             filter_limited: false,
+            filter_clip: None,
         }
     }
 

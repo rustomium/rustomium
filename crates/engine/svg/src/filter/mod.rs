@@ -212,6 +212,12 @@ impl Renderer<'_> {
             Plan::Hide => return,
             Plan::Apply(steps, region) => (steps, region),
         };
+        if let Some(clip) = self.filter_clip.take() {
+            region = region.intersect(&clip);
+            if !(region.width() > 0.0 && region.height() > 0.0) {
+                return;
+            }
+        }
         let scale = if self.opts.raster_scale > 0.0 {
             self.opts.raster_scale
         } else {
@@ -279,11 +285,13 @@ impl Renderer<'_> {
         transform: Affine,
     ) -> Option<DisplayList> {
         let filters = self.style_for(node, None, false).svg.filter.clone()?;
-        self.filter_html_with(node, &filters, content, border_box, transform)
+        self.filter_html_with(node, &filters, content, border_box, transform, false)
     }
 
     /// [`Self::filter_html`] with the filter functions `filters` (a
-    /// `backdrop-filter`).
+    /// `backdrop-filter` when `backdrop`: `content` is then clipped to the
+    /// border box and its mirror images around it, and the filter region
+    /// keeps to that, see [`backdrop_clip`]).
     pub(crate) fn filter_html_with(
         &mut self,
         node: NodeId,
@@ -291,6 +299,7 @@ impl Renderer<'_> {
         content: &DisplayList,
         border_box: Rect,
         transform: Affine,
+        backdrop: bool,
     ) -> Option<DisplayList> {
         let style = self.style_for(node, None, false);
         let (w, h) = (border_box.width(), border_box.height());
@@ -305,9 +314,19 @@ impl Renderer<'_> {
         };
         let mut local = DisplayList::new();
         local.push_transform(Affine::translate(-border_box.x0, -border_box.y0));
-        local.append(content);
+        if backdrop {
+            // (Large: the whole page painted so far, shared, not copied.)
+            local.push_list(std::sync::Arc::new(content.clone()));
+        } else {
+            local.append(content);
+        }
         local.pop();
         let bbox = (w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h));
+        self.filter_clip = if backdrop {
+            Some(bbox.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |b| backdrop_clip(b, filters)))
+        } else {
+            None
+        };
         self.list
             .push_transform(Affine::translate(border_box.x0, border_box.y0));
         self.apply_filter(&style, &st, filters, local, bbox);
@@ -342,6 +361,11 @@ impl Renderer<'_> {
                     steps.push(Step::Element(def));
                 }
                 f => {
+                    // (A clipped input, a backdrop: the clip bounds it,
+                    // without walking the whole page it holds.)
+                    if visual.is_none() && region.is_none() {
+                        visual = self.filter_clip;
+                    }
                     let base = match region {
                         Some(r) => r,
                         None => match visual {
@@ -1312,6 +1336,28 @@ fn function_extent(f: &FilterFunction) -> (f32, (f32, f32)) {
         FilterFunction::DropShadow { dx, dy, blur, .. } => (3.0 * blur, (*dx, *dy)),
         _ => (0.0, (0.0, 0.0)),
     }
+}
+
+/// Where the backdrop of a box with border box `bbox` (in its user space)
+/// can matter to `filters`: the backdrop is drawn only inside the border
+/// box and its mirror images around it (Filter Effects 2 §3.2), and the
+/// result is clipped to the border box, so what lies farther from it than
+/// the filters reach changes nothing. (The content's own bounds leave the
+/// clips out: without this, a small blurred button would rasterize and
+/// blur the whole visible page behind it.)
+pub(crate) fn backdrop_clip(bbox: Rect, filters: &[FilterFunction]) -> Rect {
+    let mirrored = bbox.inflate(bbox.width(), bbox.height());
+    if filters.iter().any(|f| matches!(f, FilterFunction::Url(_))) {
+        return mirrored;
+    }
+    let reach: f32 = filters
+        .iter()
+        .map(|f| {
+            let (grow, (dx, dy)) = function_extent(f);
+            grow.abs() + dx.abs().max(dy.abs())
+        })
+        .sum();
+    bbox.inflate(reach, reach).intersect(&mirrored)
 }
 
 /// Applies a CSS filter function (in sRGB) to `src`.

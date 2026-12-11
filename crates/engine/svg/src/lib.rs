@@ -254,7 +254,7 @@ pub fn filter_html_with(
 ) -> Option<(DisplayList, bool)> {
     let mut r = render::Renderer::new(dom, styles, ids, options);
     r.filter_limit = visible;
-    let out = r.filter_html_with(node, filters, content, border_box, transform)?;
+    let out = r.filter_html_with(node, filters, content, border_box, transform, true)?;
     Some((out, r.filter_limited))
 }
 
