@@ -288,6 +288,8 @@ const SKIP_FLAGS: &[&str] = &[
     "harmony*",
     "js-*",
     "es-staging",
+    // Turn off shipped semantics oxide-js implements.
+    "no-js-nonextensible-applies-to-private",
     "experimental-*",
     "enable-experimental-regexp-engine*",
     "default-to-experimental-regexp-engine",
