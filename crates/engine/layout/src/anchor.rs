@@ -210,14 +210,20 @@ impl AnchorIndex {
 pub(crate) struct AnchorEnv {
     rects: HashMap<Arc<str>, Found>,
     implicit: Option<Found>,
+    /// The containing block is the viewport.
+    viewport: bool,
 }
 
-/// An anchor box: its border box and whether it is visible (not clipped
-/// away by an ancestor).
-#[derive(Debug, Clone, Copy)]
+/// An anchor box: its border box, whether it is visible (not clipped
+/// away by an ancestor), the scroll containers around it (below the
+/// containing block) and whether it is in a fixed box placed in the
+/// viewport.
+#[derive(Debug, Clone)]
 struct Found {
     rect: Rect,
     visible: bool,
+    scrollers: Arc<[NodeId]>,
+    in_fixed: bool,
 }
 
 impl AnchorEnv {
@@ -225,10 +231,10 @@ impl AnchorEnv {
     /// implicit anchor with a `position-area`, else none).
     fn default_anchor(&self, pa: &PositionAnchor, area: bool) -> Option<Found> {
         match pa {
-            PositionAnchor::Name(n) => self.rects.get(n).copied(),
+            PositionAnchor::Name(n) => self.rects.get(n).cloned(),
             PositionAnchor::None => None,
             PositionAnchor::Normal if !area => None,
-            _ => self.implicit,
+            _ => self.implicit.clone(),
         }
     }
 }
@@ -312,64 +318,105 @@ pub(crate) fn env(ctx: &LayoutContext<'_>, id: BoxId, cb_frag: &BoxFragment) -> 
         wanted.insert(k);
     }
     let mut found: HashMap<Key, Found> = HashMap::new();
+    let viewport = cb_frag.kind == crate::fragment::BoxFragmentKind::Viewport;
     if !wanted.is_empty() {
-        collect(&cb_frag.children, Point::ZERO, None, &wanted, &mut found, 0);
+        let mut walk = Walk {
+            wanted: &wanted,
+            out: &mut found,
+            scrollers: Vec::new(),
+            viewport,
+        };
+        walk.collect(&cb_frag.children, Point::ZERO, None, false, 0);
     }
-    let mut env = AnchorEnv::default();
+    let mut env = AnchorEnv {
+        viewport,
+        ..AnchorEnv::default()
+    };
     for (n, keys) in lists {
         // The last acceptable one in tree order.
         if let Some(f) = keys.iter().rev().find_map(|k| found.get(k)) {
-            env.rects.insert(n, *f);
+            env.rects.insert(n, f.clone());
         }
     }
-    env.implicit = implicit.and_then(|k| found.get(&k).copied());
+    env.implicit = implicit.and_then(|k| found.get(&k).cloned());
     Some(env)
 }
 
-/// Collects the border boxes of the `wanted` elements under `list` (at
-/// `offset`), with `clip` the clip of their clipping ancestors.
-fn collect(
-    list: &crate::FragmentList,
-    offset: Point,
-    clip: Option<Rect>,
-    wanted: &HashSet<Key>,
-    out: &mut HashMap<Key, Found>,
-    depth: usize,
-) {
-    if depth > 512 {
-        return;
-    }
-    for c in list.iter() {
-        match c {
-            Fragment::Box(b) => {
-                let r = b.rect.translate(offset.x, offset.y);
-                if let Some(n) = b.node {
-                    let key = (n, b.pseudo);
-                    if wanted.contains(&key) {
-                        let visible = clip.is_none_or(|c| {
-                            r.x <= c.right() && r.right() >= c.x && r.y <= c.bottom() && r.bottom() >= c.y
-                        });
-                        out.entry(key)
-                            .and_modify(|f| {
-                                f.rect = f.rect.union(&r);
-                                f.visible |= visible;
-                            })
-                            .or_insert(Found { rect: r, visible });
+/// A walk collecting the anchor boxes of a containing block.
+struct Walk<'w> {
+    wanted: &'w HashSet<Key>,
+    out: &'w mut HashMap<Key, Found>,
+    /// The scroll containers around the current box.
+    scrollers: Vec<NodeId>,
+    viewport: bool,
+}
+
+impl Walk<'_> {
+    /// Collects the border boxes of the wanted elements under `list` (at
+    /// `offset`), with `clip` the clip of their clipping ancestors and
+    /// `fixed` whether they are in a fixed box placed in the viewport.
+    fn collect(
+        &mut self,
+        list: &crate::FragmentList,
+        offset: Point,
+        clip: Option<Rect>,
+        fixed: bool,
+        depth: usize,
+    ) {
+        if depth > 512 {
+            return;
+        }
+        for c in list.iter() {
+            match c {
+                Fragment::Box(b) => {
+                    let r = b.rect.translate(offset.x, offset.y);
+                    let fixed = fixed
+                        || (depth == 0 && self.viewport && b.style.position == Position::Fixed);
+                    if let Some(n) = b.node {
+                        let key = (n, b.pseudo);
+                        if self.wanted.contains(&key) {
+                            let visible = clip.is_none_or(|c| {
+                                r.x <= c.right()
+                                    && r.right() >= c.x
+                                    && r.y <= c.bottom()
+                                    && r.bottom() >= c.y
+                            });
+                            let scrollers: Arc<[NodeId]> = Arc::from(self.scrollers.as_slice());
+                            self.out
+                                .entry(key)
+                                .and_modify(|f| {
+                                    f.rect = f.rect.union(&r);
+                                    f.visible |= visible;
+                                })
+                                .or_insert(Found {
+                                    rect: r,
+                                    visible,
+                                    scrollers,
+                                    in_fixed: fixed,
+                                });
+                        }
+                    }
+                    let clip = if b.clips_overflow() {
+                        let p = b.padding_rect().translate(offset.x, offset.y);
+                        Some(clip.map_or(p, |c| c.intersect(&p)))
+                    } else {
+                        clip
+                    };
+                    let scroller = crate::scroll::is_scroll_container(b);
+                    if scroller {
+                        self.scrollers.push(b.node.expect("scroll containers have a node"));
+                    }
+                    self.collect(&b.children, r.origin(), clip, fixed, depth + 1);
+                    if scroller {
+                        self.scrollers.pop();
                     }
                 }
-                let clip = if b.clips_overflow() {
-                    let p = b.padding_rect().translate(offset.x, offset.y);
-                    Some(clip.map_or(p, |c| c.intersect(&p)))
-                } else {
-                    clip
-                };
-                collect(&b.children, r.origin(), clip, wanted, out, depth + 1);
+                Fragment::Line(l) => {
+                    let r = l.rect.translate(offset.x, offset.y);
+                    self.collect(&l.children, r.origin(), clip, fixed, depth + 1);
+                }
+                Fragment::Text(_) => {}
             }
-            Fragment::Line(l) => {
-                let r = l.rect.translate(offset.x, offset.y);
-                collect(&l.children, r.origin(), clip, wanted, out, depth + 1);
-            }
-            Fragment::Text(_) => {}
         }
     }
 }
@@ -582,11 +629,10 @@ impl Eval<'_> {
     /// The value of `a` in a property of physical inset side `inset` (for
     /// `anchor()`) or physical axis `x`, in the layout space.
     fn anchor(&self, a: &ComputedAnchor, inset: Option<usize>, x: bool) -> Option<f32> {
-        let f = match &a.name {
-            Some(n) => self.env.rects.get(n).copied(),
-            None => self.default,
+        let r = match &a.name {
+            Some(n) => self.env.rects.get(n).map(|f| f.rect),
+            None => self.default.as_ref().map(|f| f.rect),
         }?;
-        let r = f.rect;
         match a.query {
             AnchorQuery::Side(side) => {
                 let s = inset?;
@@ -746,6 +792,28 @@ struct Prepared {
     /// the containing block (start, end, cb start, cb end) and the anchor's
     /// center.
     recenter: [Option<(f32, f32, f32, f32, f32)>; 2],
+    /// The physical axes (x, y) positioned against an anchor, which follow
+    /// its scrolling (CSS Anchor Positioning 1 §3.3).
+    axes: [bool; 2],
+}
+
+/// Whether `e` has an anchor function referring to the default anchor `d`.
+fn refers_to(e: &AnchorCalc, env: &AnchorEnv, d: &Found) -> bool {
+    match e {
+        AnchorCalc::Leaf(_) | AnchorCalc::Number(_) => false,
+        AnchorCalc::Sum(v) | AnchorCalc::Product(v) | AnchorCalc::Min(v) | AnchorCalc::Max(v) => {
+            v.iter().any(|x| refers_to(x, env, d))
+        }
+        AnchorCalc::Invert(x) => refers_to(x, env, d),
+        AnchorCalc::Clamp(v) => v.iter().any(|x| refers_to(x, env, d)),
+        AnchorCalc::Anchor(f) => match &f.name {
+            None => true,
+            Some(n) => env
+                .rects
+                .get(n)
+                .is_some_and(|o| o.rect == d.rect && Arc::ptr_eq(&o.scrollers, &d.scrollers)),
+        },
+    }
 }
 
 /// The geometry a position option is laid out in.
@@ -782,7 +850,7 @@ fn prepare(
     st.anchor = rustomium_style::anchor::initial();
     let ev = |cb: Rect| Eval {
         env,
-        default: default_anchor,
+        default: default_anchor.clone(),
         m: t,
         cb,
         cb_wm: space.cb_wm,
@@ -797,7 +865,7 @@ fn prepare(
     // `position-area`: the containing block becomes the area.
     let mut cb_used = cb;
     let mut area_on = false;
-    if let (Some(tiles), Some(d)) = (area_tiles(area, space.cb_wm, own_wm), default_anchor) {
+    if let (Some(tiles), Some(d)) = (area_tiles(area, space.cb_wm, own_wm), &default_anchor) {
         area_on = true;
         let r = d.rect;
         let mut out = [(0u8, 2u8); 2];
@@ -949,7 +1017,7 @@ fn prepare(
     // `anchor-center` (§4.1): `auto` insets are 0, and the box is
     // centered on the anchor (see `recentered`).
     let mut recenter = [None; 2];
-    if let Some(d) = default_anchor {
+    if let Some(d) = &default_anchor {
         let zero = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(0.0));
         let or_zero = |v: LengthPercentageAuto| match v {
             LengthPercentageAuto::Auto => zero,
@@ -970,7 +1038,51 @@ fn prepare(
             st.align_self.keyword = AlignKeyword::Center;
         }
     }
+    // The axes positioned against an anchor (physical, before tactics).
+    let used = |ps: &[AnchorProp]| {
+        default_anchor.as_ref().is_some_and(|d| {
+            ps.iter().any(|p| {
+                a.exprs[*p as usize]
+                    .as_ref()
+                    .is_some_and(|e| refers_to(e, env, d))
+            })
+        })
+    };
+    let mut axes = [
+        used(&[
+            AnchorProp::Left,
+            AnchorProp::Right,
+            AnchorProp::Width,
+            AnchorProp::MinWidth,
+            AnchorProp::MaxWidth,
+            AnchorProp::MarginLeft,
+            AnchorProp::MarginRight,
+        ]),
+        used(&[
+            AnchorProp::Top,
+            AnchorProp::Bottom,
+            AnchorProp::Height,
+            AnchorProp::MinHeight,
+            AnchorProp::MaxHeight,
+            AnchorProp::MarginTop,
+            AnchorProp::MarginBottom,
+        ]),
+    ];
+    if m.xy != 0 {
+        axes.swap(0, 1);
+    }
+    let centered = if space.frame.xy != 0 {
+        [recenter[1].is_some(), recenter[0].is_some()]
+    } else {
+        [recenter[0].is_some(), recenter[1].is_some()]
+    };
+    let any_area = !area.is_none() && default_anchor.is_some();
+    let axes = [
+        axes[0] || centered[0] || any_area,
+        axes[1] || centered[1] || any_area,
+    ];
     Prepared {
+        axes,
         style: Arc::new(st),
         cb: cb_used,
         imcb,
@@ -1076,7 +1188,7 @@ pub(crate) fn layout(
         options.sort_by(|x, y| key(y).total_cmp(&key(x)));
     }
     let single = options.len() == 1;
-    let mut first: Option<(BoxFragment, Vec<PendingAbs>, bool, Option<Found>)> = None;
+    let mut first: Option<(BoxFragment, Vec<PendingAbs>, bool, Option<Found>, [bool; 2])> = None;
     let mut chosen = None;
     for p in &options {
         let (frag, pending) = crate::positioned::place(
@@ -1093,21 +1205,51 @@ pub(crate) fn layout(
         let (frag, pending) = recentered(frag, pending, p.recenter, cb_rtl);
         let ok = fits(&frag, p.imcb);
         if single || ok {
-            chosen = Some((frag, pending, ok, p.default_anchor));
+            chosen = Some((frag, pending, ok, p.default_anchor.clone(), p.axes));
             break;
         }
         if first.is_none() {
-            first = Some((frag, pending, ok, p.default_anchor));
+            first = Some((frag, pending, ok, p.default_anchor.clone(), p.axes));
         }
     }
-    let (mut frag, pending, ok, anchor) = chosen.or(first).expect("one option at least");
+    let (mut frag, pending, ok, anchor, axes) = chosen.or(first).expect("one option at least");
     // `position-visibility` (§4.2).
     let v = a.visibility;
     let hide = (v & visibility::NO_OVERFLOW != 0 && !ok)
-        || (v & visibility::ANCHOR_VISIBLE != 0 && anchor.is_some_and(|d| !d.visible))
+        || (v & visibility::ANCHOR_VISIBLE != 0 && anchor.as_ref().is_some_and(|d| !d.visible))
         || (v & visibility::ANCHOR_VALID != 0 && anchor.is_none());
     if hide {
-        hide_subtree(&mut frag);
+        hide_subtree(&mut frag, wm.as_deref());
+    }
+    // Scroll compensation (§3.3): the box follows the scrolling of its
+    // default anchor's scroll containers; a fixed box placed in the
+    // viewport whose anchor scrolls with the document scrolls with it.
+    // (A fixed box follows the document's scrolling only when positioned
+    // against the anchor in both axes: the compositor scrolls the page
+    // under fixed boxes as a whole.)
+    if let Some(d) = &anchor
+        && axes != [false, false]
+    {
+        if !d.scrollers.is_empty() {
+            frag.anchor_scroll = Some(Box::new(crate::fragment::AnchorScroll {
+                scrollers: d.scrollers.to_vec(),
+                axes,
+                applied: Point::ZERO,
+            }));
+        }
+        if env.viewport
+            && !d.in_fixed
+            && axes == [true, true]
+            && frag.style.position == Position::Fixed
+        {
+            // (Physical values: `writing_mode::restore_styles` keeps them.)
+            let mut st = match wm.as_deref() {
+                Some(w) => (*w.physical(&frag.style).0).clone(),
+                None => (*frag.style).clone(),
+            };
+            st.position = Position::Absolute;
+            frag.style = Arc::new(st);
+        }
     }
     (frag, pending)
 }
@@ -1151,16 +1293,26 @@ fn recentered(
 }
 
 /// Makes `f` and its contents invisible.
-fn hide_subtree(f: &mut BoxFragment) {
-    fn hidden(s: &Arc<ComputedValues>) -> Arc<ComputedValues> {
+/// (Physical values in a document with vertical writing modes:
+/// `writing_mode::restore_styles` keeps them.)
+fn hide_subtree(f: &mut BoxFragment, wm: Option<&crate::writing_mode::WmInfo>) {
+    let hidden = |s: &Arc<ComputedValues>| -> Arc<ComputedValues> {
+        let s = match wm {
+            Some(w) => w.physical(s).0,
+            None => s.clone(),
+        };
         if s.visibility == Visibility::Hidden {
-            return s.clone();
+            return s;
         }
-        let mut c = (**s).clone();
+        let mut c = (*s).clone();
         c.visibility = Visibility::Hidden;
         Arc::new(c)
-    }
-    fn walk(list: &mut crate::FragmentList, depth: usize) {
+    };
+    fn walk(
+        list: &mut crate::FragmentList,
+        hidden: &dyn Fn(&Arc<ComputedValues>) -> Arc<ComputedValues>,
+        depth: usize,
+    ) {
         if depth > 512 {
             return;
         }
@@ -1168,13 +1320,13 @@ fn hide_subtree(f: &mut BoxFragment) {
             match c {
                 Fragment::Box(b) => {
                     b.style = hidden(&b.style);
-                    walk(&mut b.children, depth + 1);
+                    walk(&mut b.children, hidden, depth + 1);
                 }
-                Fragment::Line(l) => walk(&mut l.children, depth + 1),
+                Fragment::Line(l) => walk(&mut l.children, hidden, depth + 1),
                 Fragment::Text(t) => t.style = hidden(&t.style),
             }
         }
     }
     f.style = hidden(&f.style);
-    walk(&mut f.children, 0);
+    walk(&mut f.children, &hidden, 0);
 }
