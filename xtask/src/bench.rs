@@ -325,12 +325,16 @@ impl Bench {
             ));
         }
         // Run a frozen copy: a concurrent `cargo build --release` must not
-        // swap the binary in the middle of a run.
+        // swap the binary in the middle of a run. The DLLs shipped next to
+        // it go along: without `dxcompiler.dll` the browser compiles its
+        // D3D12 shaders with FXC, which adds ~1.7 s to every windowed
+        // start (the package ships the DLL).
         let frozen = dir.join("bin").join(exe("rustomium"));
         let rustomium = match std::fs::create_dir_all(dir.join("bin"))
             .and_then(|()| std::fs::copy(&rustomium, &frozen))
+            .and_then(|_| copy_shipped_dlls(&rustomium, &dir.join("bin")))
         {
-            Ok(_) => frozen,
+            Ok(()) => frozen,
             Err(_) => rustomium,
         };
         let oxjs = release_exe("oxjs");
@@ -1607,6 +1611,34 @@ pub(crate) fn cpu_load() -> Option<f64> {
 /// Today's date (UTC), `YYYY-MM-DD`.
 pub(crate) fn date_today() -> String {
     today()
+}
+
+/// DLLs the package ships next to `rustomium.exe` (see
+/// `packaging/windows`): copied from the directory of `exe` to `to` when
+/// present there (a build that did not fetch them runs without).
+pub(crate) fn copy_shipped_dlls(exe: &Path, to: &Path) -> std::io::Result<()> {
+    const SHIPPED: &[&str] = &["dxcompiler.dll"];
+    let Some(from) = exe.parent() else {
+        return Ok(());
+    };
+    for dll in SHIPPED {
+        let src = from.join(dll);
+        let dst = to.join(dll);
+        if !src.is_file() {
+            continue;
+        }
+        // (Unchanged DLLs are left alone: a running copy is locked.)
+        let same = |a: &Path, b: &Path| {
+            let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+                return false;
+            };
+            a.len() == b.len() && a.modified().ok() <= b.modified().ok()
+        };
+        if !same(&src, &dst) {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
 }
 
 /// The release build of `name` (with the platform's executable suffix).

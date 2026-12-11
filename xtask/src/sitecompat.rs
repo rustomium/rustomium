@@ -409,8 +409,10 @@ fn capture_all(opts: &Opts, selected: &[&Site]) -> Result<PathBuf, String> {
         return Err(format!("{} is missing", built.display()));
     }
     let exe = root.join("bin").join(built.file_name().expect("file name"));
-    let exe = match std::fs::copy(&built, &exe) {
-        Ok(_) => exe,
+    let exe = match std::fs::copy(&built, &exe)
+        .and_then(|_| crate::bench::copy_shipped_dlls(&built, &root.join("bin")))
+    {
+        Ok(()) => exe,
         Err(_) => built,
     };
     let version = crate::bench::browser_command(&exe)

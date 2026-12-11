@@ -142,6 +142,8 @@ pub(crate) fn backdrop(
         content.pop();
     }
     content.pop();
+    // (Shared by the tiles: the backdrop is everything painted so far.)
+    let content = std::sync::Arc::new(content);
     let mut out = DisplayList::new();
     let tiles: &[(i32, i32)] = if samples_around(filters) {
         &[
@@ -184,7 +186,7 @@ pub(crate) fn backdrop(
         if root.page {
             out.fill_rect(border_box, Color::WHITE);
         }
-        out.append(&content);
+        out.push_list(content.clone());
         out.pop();
         if mirrored {
             out.pop();

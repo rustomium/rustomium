@@ -330,8 +330,11 @@ pub(crate) fn new_vello_renderer(device: &wgpu::Device) -> Result<Renderer, GfxE
         RendererOptions {
             use_cpu: false,
             antialiasing_support: AaSupport::area_only(),
+            // With DXC on D3D12 (the default on Windows) compiling the
+            // shaders takes ~250 ms on 4 threads, ~205 ms on 8; more threads
+            // do not help (one shader dominates). Vulkan takes ~10 ms.
             num_init_threads: NonZeroUsize::new(
-                std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+                std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
             ),
             pipeline_cache: None,
         },
