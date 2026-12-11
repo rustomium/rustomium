@@ -67,6 +67,20 @@ libraries have their own changelogs and versions.
 - **`inert`:** inert content loses focus, is skipped by hit testing and
   `elementFromPoint()`, and is left out of `Selection.toString()`.
 
+- **Multi-column layout:** `columns`, `column-count`, `column-width`,
+  `column-rule`, `column-span: all` and `column-fill`; content is balanced
+  across columns and broken between lines and boxes, with `break-*`,
+  `orphans` and `widows`. Hit testing and `getClientRects()` follow the
+  columns.
+- **`URLPattern`**, in pages and workers.
+- **Navigation API:** `window.navigation` with its entries, `navigate()`,
+  traversal and the `navigate` event with `intercept()` for single-page
+  app routers; `pushState`, `location`, links, forms and `window.open()`
+  go through it.
+- **`document.startViewTransition()`:** runs the update callback and
+  returns a `ViewTransition` (the transition itself is skipped, without
+  animation).
+
 ### Fixed
 
 - Absolutely positioned children of flex and grid containers without
@@ -116,6 +130,11 @@ libraries have their own changelogs and versions.
 - `{}`-blocks are allowed in declaration values (`--x: { a }`,
   `color: {var(--x)}`) where CSS Syntax allows them.
 - SVG presentation attributes cover the full SVG 2 list.
+- A removed iframe's document is unloaded in a task: `pagehide` and
+  `unload` no longer run while the removal is still going on, and
+  `pageshow` fires after `load`.
+- `pushState()` in a frame changes the frame's URL, not the page's.
+- `requestAnimationFrame()` time stamps no longer come out a few µs early.
 
 ## [0.1.0-alpha.11] - 2026-12-09
 
