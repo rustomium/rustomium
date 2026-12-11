@@ -61,6 +61,9 @@ pub(crate) struct LayoutContext<'a> {
     /// block size are measured: that size (the available inline size of
     /// orthogonal flows inside).
     pub(crate) orthogonal_avail: Option<f32>,
+    /// The anchors of a document that uses anchor positioning (see
+    /// `anchor`).
+    pub(crate) anchors: Option<Rc<crate::anchor::AnchorIndex>>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -81,6 +84,7 @@ impl<'a> LayoutContext<'a> {
             wm: None,
             orthogonal_sizes: HashMap::new(),
             orthogonal_avail: None,
+            anchors: None,
         }
     }
 

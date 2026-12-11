@@ -68,7 +68,8 @@ pub(crate) fn resolve_pending(
             rest.push(pass_up(p));
             continue;
         }
-        let (mut child, mut more) = layout_abspos_aligned(
+        let env = crate::anchor::env(ctx, p.box_id, frag);
+        let (mut child, mut more) = layout_abspos_in(
             ctx,
             p.box_id,
             p.static_pos,
@@ -76,6 +77,7 @@ pub(crate) fn resolve_pending(
             p.static_align,
             cb,
             cb_rtl,
+            env.as_ref(),
         );
         child.in_slot = p.in_slot && !p.crossed_clip;
         frag.children.push(Fragment::Box(child));
@@ -105,7 +107,8 @@ pub(crate) fn resolve_all(
         }
         let mut next = Vec::new();
         for p in pending {
-            let (mut child, mut more) = layout_abspos_aligned(
+            let env = crate::anchor::env(ctx, p.box_id, frag);
+            let (mut child, mut more) = layout_abspos_in(
                 ctx,
                 p.box_id,
                 p.static_pos,
@@ -113,6 +116,7 @@ pub(crate) fn resolve_all(
                 p.static_align,
                 cb,
                 cb_rtl,
+                env.as_ref(),
             );
             child.in_slot = p.in_slot && !p.crossed_clip;
             frag.children.push(Fragment::Box(child));
@@ -133,8 +137,10 @@ pub(crate) fn resolve_all(
 /// in its inset-modified containing block (CSS Align 3 §5.1 / §6.1, CSS
 /// Position 3 §4): `normal` stretches non-replaced boxes of automatic
 /// size, other values size them to fit their content. `cb_rtl` is the
-/// containing block's direction (its `start` side).
-pub(crate) fn layout_abspos_aligned(
+/// containing block's direction (its `start` side). The anchors the box
+/// can use are `anchors` (see [`crate::anchor::env`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_abspos_in(
     ctx: &mut LayoutContext<'_>,
     id: BoxId,
     static_pos: Point,
@@ -142,9 +148,40 @@ pub(crate) fn layout_abspos_aligned(
     static_align: Option<StaticAlign>,
     cb: Rect,
     cb_rtl: bool,
+    anchors: Option<&crate::anchor::AnchorEnv>,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    if let Some(env) = anchors {
+        return crate::anchor::layout(
+            ctx,
+            id,
+            static_pos,
+            static_rtl,
+            static_align,
+            cb,
+            cb_rtl,
+            env,
+        );
+    }
+    let style = ctx.tree.get(id).style.clone();
+    place(ctx, id, style, static_pos, static_rtl, static_align, cb, cb_rtl, false)
+}
+
+/// Lays out box `id` with computed values `style` (its own, or those of a
+/// position option with no anchor functions left: `resolved`, whose
+/// height the box's own `height` must not override).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    style: std::sync::Arc<rustomium_style::computed::ComputedValues>,
+    static_pos: Point,
+    static_rtl: bool,
+    static_align: Option<StaticAlign>,
+    cb: Rect,
+    cb_rtl: bool,
+    resolved: bool,
 ) -> (BoxFragment, Vec<PendingAbs>) {
     let b = ctx.tree.get(id);
-    let style = b.style.clone();
     let replaced = match b.kind {
         BoxKind::Replaced(r) => Some(r),
         _ => None,
@@ -352,6 +389,34 @@ pub(crate) fn layout_abspos_aligned(
     } else {
         None
     };
+    // (A position option's own height: the box's computed one may differ.)
+    let forced = match forced {
+        None if resolved && replaced.is_none() && !height_auto => {
+            sizing::specified_size(style.height, Some(cbh), style.box_sizing, bp_v, None, 0.0).map(
+                |h| {
+                    let max = sizing::specified_max(
+                        style.max_height,
+                        Some(cbh),
+                        style.box_sizing,
+                        bp_v,
+                        None,
+                        0.0,
+                    );
+                    let min = sizing::specified_size(
+                        style.min_height,
+                        Some(cbh),
+                        style.box_sizing,
+                        bp_v,
+                        None,
+                        0.0,
+                    )
+                    .unwrap_or(0.0);
+                    sizing::clamp(h, min, max)
+                },
+            )
+        }
+        f => f,
+    };
     let (mut frag, mut pending) = match replaced_size {
         Some((w, hh)) => {
             let rect = Rect::new(0.0, 0.0, w + bp_h, hh + bp_v);
@@ -360,7 +425,24 @@ pub(crate) fn layout_abspos_aligned(
                 Vec::new(),
             )
         }
-        None => layout_bfc_root(ctx, id, &h, child_cb, forced, true),
+        None => {
+            // An orthogonal flow's available inline size (CSS Writing
+            // Modes 4 §7.3) is the inset-modified containing block's
+            // height when both insets are set.
+            let orthogonal = ctx
+                .wm
+                .as_ref()
+                .and_then(|w| w.boundaries.get(&id))
+                .is_some_and(|b| b.orthogonal());
+            let cb_for = match (top, bottom) {
+                (Some(t), Some(bm)) if orthogonal && height_auto && forced.is_none() => Cb {
+                    height: Some((cbh - t - bm - mt0 - mb0).max(0.0)),
+                    ..child_cb
+                },
+                _ => child_cb,
+            };
+            layout_bfc_root(ctx, id, &h, cb_for, forced, true)
+        }
     };
     let border_h = frag.rect.height;
     let static_y = static_pos.y - cb.y;

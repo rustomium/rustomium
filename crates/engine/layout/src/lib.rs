@@ -53,6 +53,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anchor;
 mod block;
 mod box_tree;
 mod compare;
@@ -95,7 +96,7 @@ pub use compare::first_difference;
 pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
-    AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
+    AbsposSlot, AnchorScroll, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
     FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult, LegendGap, LineFragment,
     PositionedGlyph, TextFragment, TextOffsets, TextRun,
 };
@@ -323,6 +324,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         w.viewport = viewport;
     }
     let tree = ctx.tree;
+    ctx.anchors = anchor::build_index(tree, dom).map(std::rc::Rc::new);
     let mut vp = BoxFragment {
         node: None,
         pseudo: None,
@@ -348,6 +350,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         abspos_slots: None,
         containing_block: None,
         grid_tracks: None,
+        anchor_scroll: None,
         in_slot: false,
     };
     let mut canvas_background = Rgba::TRANSPARENT;

@@ -73,7 +73,7 @@ impl Class {
     /// Physical sides (0 top, 1 right, 2 bottom, 3 left) of the
     /// flow-relative top (block-start), right (line-right), bottom
     /// (block-end) and left (line-left).
-    fn sides(self) -> [usize; 4] {
+    pub(crate) fn sides(self) -> [usize; 4] {
         match self {
             Class::H => [0, 1, 2, 3],
             Class::Vrl => [1, 2, 3, 0],
@@ -113,6 +113,8 @@ pub(crate) struct WmInfo {
     nodes: HashSet<(NodeId, Option<PseudoElement>)>,
     /// Transposed computed values (by address) and their physical originals.
     restore: HashMap<usize, Arc<ComputedValues>>,
+    /// The space each transposed computed values (by address) is in.
+    class_of: HashMap<usize, Class>,
     /// The viewport (the initial containing block).
     pub(crate) viewport: Size,
 }
@@ -137,7 +139,7 @@ fn logical_sides<T: Copy>(s: &Sides<T>, class: Class) -> Sides<T> {
 }
 
 /// `s` expressed in the flow-relative space of `class`.
-fn transpose(s: &ComputedValues, class: Class) -> ComputedValues {
+pub(crate) fn transpose(s: &ComputedValues, class: Class) -> ComputedValues {
     let mut t = s.clone();
     t.margin = logical_sides(&s.margin, class);
     t.padding = logical_sides(&s.padding, class);
@@ -233,6 +235,7 @@ impl Prep<'_> {
         self.info
             .restore
             .insert(Arc::as_ptr(&t) as usize, s.clone());
+        self.info.class_of.insert(Arc::as_ptr(&t) as usize, class);
         self.memo.insert(key, t.clone());
         t
     }
@@ -334,6 +337,7 @@ impl Prep<'_> {
         self.info
             .restore
             .insert(Arc::as_ptr(&t) as usize, b.style.clone());
+        self.info.class_of.insert(Arc::as_ptr(&t) as usize, parent);
         let kind = match &b.kind {
             BoxKind::Inline => BoxKind::InlineFlow,
             k => k.clone(),
@@ -671,7 +675,8 @@ pub(crate) fn layout_boundary(
             }
             let mut next = Vec::new();
             for p in std::mem::take(&mut pending) {
-                let (mut child, mut more) = crate::positioned::layout_abspos_aligned(
+                let env = crate::anchor::env(ctx, p.box_id, &inner);
+                let (mut child, mut more) = crate::positioned::layout_abspos_in(
                     ctx,
                     p.box_id,
                     p.static_pos,
@@ -679,6 +684,7 @@ pub(crate) fn layout_boundary(
                     p.static_align,
                     cbr,
                     rtl,
+                    env.as_ref(),
                 );
                 child.in_slot = p.in_slot && !p.crossed_clip;
                 // (Not the anonymous inner box's padding box: for the
@@ -903,6 +909,18 @@ fn convert(f: &mut Fragment, parent: Size, from: Class, to: Class, depth: usize)
     };
     for c in children.iter_mut() {
         convert(c, own, from, to, depth + 1);
+    }
+}
+
+impl WmInfo {
+    /// The physical computed values of the (transposed) values `s` of a
+    /// box, and the space `s` is in.
+    pub(crate) fn physical(&self, s: &Arc<ComputedValues>) -> (Arc<ComputedValues>, Class) {
+        let key = Arc::as_ptr(s) as usize;
+        match (self.restore.get(&key), self.class_of.get(&key)) {
+            (Some(p), Some(c)) => (p.clone(), *c),
+            _ => (s.clone(), Class::H),
+        }
     }
 }
 

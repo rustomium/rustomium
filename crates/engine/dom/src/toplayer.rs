@@ -9,7 +9,7 @@
 //! boxes) and hit testing (inertness) need. Every change bumps the DOM
 //! version so the next layout restyles.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::node::{Dom, NodeId};
 
@@ -20,6 +20,9 @@ pub(crate) struct TopLayerState {
     stack: Vec<NodeId>,
     /// Popovers in the showing state.
     popovers: HashSet<NodeId>,
+    /// The invokers of showing popovers (their implicit anchors, CSS
+    /// Anchor Positioning 1 §2.1).
+    invokers: HashMap<NodeId, NodeId>,
     /// Dialogs whose "is modal" flag is set.
     modal: HashSet<NodeId>,
     /// The fullscreen element (<https://fullscreen.spec.whatwg.org/>; one
@@ -76,11 +79,28 @@ impl Dom {
         let changed = if showing {
             self.top_layer.popovers.insert(el)
         } else {
+            self.top_layer.invokers.remove(&el);
             self.top_layer.popovers.remove(&el)
         };
         if changed {
             self.bump_version();
         }
+    }
+
+    /// Sets the invoker of the showing popover `el`.
+    pub fn set_popover_invoker(&mut self, el: NodeId, invoker: Option<NodeId>) {
+        let old = match invoker {
+            Some(i) => self.top_layer.invokers.insert(el, i),
+            None => self.top_layer.invokers.remove(&el),
+        };
+        if old != invoker {
+            self.bump_version();
+        }
+    }
+
+    /// The invoker of the showing popover `el`.
+    pub fn popover_invoker(&self, el: NodeId) -> Option<NodeId> {
+        self.top_layer.invokers.get(&el).copied()
     }
 
     /// Whether `el` is a showing popover.

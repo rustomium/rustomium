@@ -158,6 +158,7 @@ pub fn apply_scroll_offsets(
     if paths.is_empty() {
         return false;
     }
+    let anchored = tree.root.children.has(crate::FragmentKinds::ANCHORED);
     for (path, to) in &paths {
         let mut list = &mut tree.root.children;
         let (last, init) = path.split_last().expect("non-empty path");
@@ -176,7 +177,64 @@ pub fn apply_scroll_offsets(
             b.scroll_offset = *to;
         }
     }
+    if anchored {
+        follow_anchors(tree);
+    }
     true
+}
+
+/// Moves the anchor-positioned boxes that follow scrolling
+/// ([`crate::AnchorScroll`]) by the scroll offsets of their scroll
+/// containers.
+fn follow_anchors(tree: &mut FragmentTree) {
+    fn offsets(list: &crate::FragmentList, out: &mut HashMap<NodeId, Point>, depth: usize) {
+        if depth > MAX_DEPTH || !list.has(crate::FragmentKinds::SCROLLS) {
+            return;
+        }
+        for c in list.iter() {
+            if let Fragment::Box(b) = c
+                && let Some(n) = b.node
+                && b.scroll_offset != Point::ZERO
+            {
+                out.insert(n, b.scroll_offset);
+            }
+            if let Some(l) = c.child_list() {
+                offsets(l, out, depth + 1);
+            }
+        }
+    }
+    fn walk(list: &mut crate::FragmentList, by: &HashMap<NodeId, Point>, depth: usize) {
+        if depth > MAX_DEPTH || !list.has(crate::FragmentKinds::ANCHORED) {
+            return;
+        }
+        for c in list.iter_mut() {
+            let children = match c {
+                Fragment::Box(b) => {
+                    if let Some(a) = &mut b.anchor_scroll {
+                        let mut to = Point::ZERO;
+                        for s in &a.scrollers {
+                            if let Some(o) = by.get(s) {
+                                to = Point::new(
+                                    to.x - if a.axes[0] { o.x } else { 0.0 },
+                                    to.y - if a.axes[1] { o.y } else { 0.0 },
+                                );
+                            }
+                        }
+                        let (dx, dy) = (to.x - a.applied.x, to.y - a.applied.y);
+                        a.applied = to;
+                        b.rect = b.rect.translate(dx, dy);
+                    }
+                    &mut b.children
+                }
+                Fragment::Line(l) => &mut l.children,
+                Fragment::Text(_) => continue,
+            };
+            walk(children, by, depth + 1);
+        }
+    }
+    let mut by = HashMap::new();
+    offsets(&tree.root.children, &mut by, 0);
+    walk(&mut tree.root.children, &by, 0);
 }
 
 fn find(

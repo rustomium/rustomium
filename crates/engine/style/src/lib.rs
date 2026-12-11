@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anchor;
 pub mod animation;
 pub mod background;
 mod cascade;

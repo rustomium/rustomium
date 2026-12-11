@@ -2234,6 +2234,9 @@ pub struct ComputedValues {
     pub multicol: crate::multicol::Multicol,
     /// `container-type` / `container-name` (see [`crate::container`]).
     pub container: crate::container::ContainerValues,
+    /// Anchor positioning properties and the anchor functions of insets,
+    /// sizes and margins (see [`crate::anchor`]).
+    pub anchor: Arc<crate::anchor::AnchorValues>,
 }
 
 /// `exact` when it is still the colour of `rgba` (an animation, for
@@ -2389,6 +2392,7 @@ impl ComputedValues {
             svg: crate::svg::initial_svg(),
             animations: crate::animation::initial_animations(),
             container: crate::container::ContainerValues::default(),
+            anchor: crate::anchor::initial(),
             outline: crate::outline::Outline {
                 style: crate::outline::OutlineStyle::None,
                 width: 3.0,

@@ -1938,6 +1938,8 @@
     // invalid `@property` rules are dropped by the parser: they are not in
     // the CSSOM, and insertRule() rejects them. (`@charset` is never in
     // the CSSOM.)
+    // `@position-try <dashed-ident> { … }` (CSS Anchor Positioning 1 §5.1).
+    const POSITION_TRY_RULE = /^@position-try\s+--(?:[-\w]|[^\0-\x7f]|\\[^\n\r\f])+\s*\{/i;
     const KNOWN_AT_RULES = new Set(['import', 'namespace', 'media', 'supports', 'font-face', 'keyframes', 'page',
       'layer', 'container', 'property', 'counter-style', 'font-feature-values', 'font-palette-values', 'scope',
       'starting-style', 'view-transition', 'position-try', 'custom-media', 'function', 'navigation', 'location',
@@ -2142,6 +2144,7 @@
       if (name === 'import') return /^@import\s*(url\(|["'])/i.test(r);
       if (name === 'font-feature-values') return parseFontFeatureValues(r) !== null;
       if (name === 'page') return pageSelectorsValid(r.slice(m[0].length, blockStart(r)));
+      if (name === 'position-try') return POSITION_TRY_RULE.test(r);
       return name !== 'property' || N.cssPropertyRule(r) !== null;
     };
     // `<page-selector-list>?` (css-page §3): each selector a page name
@@ -2940,6 +2943,80 @@
       set media(v) { this.media.mediaText = v; }
     }
     class CSSFontFaceRule extends BaseRule { get type() { return 5; } }
+    // `@position-try`: its declarations of the properties it accepts.
+    const POSITION_TRY_PROPS = new Set(['top', 'right', 'bottom', 'left', 'inset', 'inset-block', 'inset-inline',
+      'inset-block-start', 'inset-block-end', 'inset-inline-start', 'inset-inline-end', 'margin', 'margin-top',
+      'margin-right', 'margin-bottom', 'margin-left', 'margin-block', 'margin-inline', 'margin-block-start',
+      'margin-block-end', 'margin-inline-start', 'margin-inline-end', 'width', 'height', 'min-width', 'min-height',
+      'max-width', 'max-height', 'block-size', 'inline-size', 'min-block-size', 'min-inline-size', 'max-block-size',
+      'max-inline-size', 'align-self', 'justify-self', 'place-self', 'position-anchor', 'position-area']);
+    const tryName = (n) => {
+      n = String(n);
+      return (n.includes('-') ? n : n.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())).toLowerCase();
+    };
+    const tryDecls = (list) => list.filter((t) => {
+      const c = t.indexOf(':');
+      return c > 0 && POSITION_TRY_PROPS.has(t.slice(0, c).trim().toLowerCase()) && !IMPORTANT.test(t);
+    });
+    const tryStyles = new WeakMap();
+    class CSSPositionTryDescriptors extends (G.CSSStyleDeclaration || Object) {}
+    const tryStyleFor = (rule, decls, write) => {
+      let p = tryStyles.get(rule);
+      if (p) return p;
+      const d = G.document.createElement('div');
+      const decl = d.style;
+      fillDecls(d, tryDecls(decls));
+      const sync = () => write(decl.cssText);
+      const methods = {
+        setProperty: (n, v, prio = '') => {
+          n = String(n).toLowerCase();
+          if (!POSITION_TRY_PROPS.has(n) || String(prio).toLowerCase() === 'important') return;
+          decl.setProperty(n, v);
+          sync();
+        },
+        removeProperty: (n) => {
+          const old = decl.removeProperty(n);
+          sync();
+          return old;
+        },
+      };
+      p = new Proxy(decl, {
+        get: (o, k) => {
+          if (Object.prototype.hasOwnProperty.call(methods, k)) return methods[k];
+          const v = Reflect.get(o, k, o);
+          // (Only the accepted properties are attributes.)
+          if (typeof v === 'string' && typeof k === 'string' && k !== 'cssText' && !POSITION_TRY_PROPS.has(tryName(k))) return undefined;
+          return typeof v === 'function' && k !== 'constructor' ? v.bind(o) : v;
+        },
+        set: (o, k, v) => {
+          if (k === 'cssText') fillDecls(d, tryDecls(blockParts(String(v)).decls));
+          else if (typeof k === 'string' && POSITION_TRY_PROPS.has(tryName(k))) Reflect.set(o, k, v, o);
+          else return true;
+          sync();
+          return true;
+        },
+        getPrototypeOf: () => CSSPositionTryDescriptors.prototype,
+      });
+      tryStyles.set(rule, p);
+      return p;
+    };
+    class CSSPositionTryRule extends BaseRule {
+      get type() { return 0; }
+      get name() {
+        const t = srcText(this);
+        return t.slice(13, blockStart(t)).trim();
+      }
+      get style() {
+        return tryStyleFor(this, blockParts(inner(srcText(this))).decls, (body) => {
+          ruleChanged(this, `@position-try ${this.name} { ${body}${body ? ' ' : ''}}`);
+        });
+      }
+      set style(v) { this.style.cssText = v; }
+      get cssText() {
+        const b = this.style.cssText;
+        return `@position-try ${this.name} { ${b}${b ? ' ' : ''}}`;
+      }
+    }
     class CSSKeyframesRule extends BaseRule {
       get type() { return 7; }
       get name() {
@@ -3045,6 +3122,7 @@
     }
     makeRule = (t) => {
       if (/^@property\b/i.test(t)) return new CSSPropertyRule(t);
+      if (/^@position-try\b/i.test(t)) return new CSSPositionTryRule(t);
       if (/^@(-(webkit|moz|o|ms)-)?font-feature-values\b/i.test(t)) return new CSSFontFeatureValuesRule(t);
       switch (ruleKind(t)) {
         case 1: return new CSSStyleRule(t);
@@ -3063,7 +3141,8 @@
       ['CSSKeyframesRule', CSSKeyframesRule], ['CSSPropertyRule', CSSPropertyRule],
       ['CSSFontFeatureValuesRule', CSSFontFeatureValuesRule], ['CSSFontFeatureValuesMap', CSSFontFeatureValuesMap],
       ['CSSConditionRule', CSSConditionRule], ['MediaList', MediaList], ['CSSRuleList', CSSRuleList],
-      ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule]]) {
+      ['CSSNamespaceRule', CSSNamespaceRule], ['CSSPageRule', CSSPageRule], ['CSSMarginRule', CSSMarginRule],
+      ['CSSPositionTryRule', CSSPositionTryRule], ['CSSPositionTryDescriptors', CSSPositionTryDescriptors]]) {
       if (missing(n)) global(n, c);
     }
     for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],

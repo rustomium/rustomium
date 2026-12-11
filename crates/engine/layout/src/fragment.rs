@@ -109,6 +109,10 @@ pub struct BoxFragment {
     /// the containing block and the parent clips overflow (painting the box
     /// inside such a box's stacking context would clip it).
     pub in_slot: bool,
+    /// An anchor-positioned box that moves with the scroll containers of
+    /// its default anchor (CSS Anchor Positioning 1 §3.3, see
+    /// [`crate::apply_scroll_offsets`]).
+    pub anchor_scroll: Option<Box<AnchorScroll>>,
     /// The containing block of an absolutely positioned box, relative to
     /// the parent's origin, when it is not the parent's padding box (a
     /// grid area, CSS Grid 2 §9.1); `None` otherwise. Read by the resolved
@@ -427,8 +431,10 @@ impl FragmentKinds {
     pub const IMAGES: FragmentKinds = FragmentKinds(16);
     /// Snap areas (`scroll-snap-align` other than `none`).
     pub const SNAP_AREAS: FragmentKinds = FragmentKinds(32);
+    /// Anchor-positioned boxes that follow scrolling ([`AnchorScroll`]).
+    pub const ANCHORED: FragmentKinds = FragmentKinds(64);
     /// Everything (what is assumed of subtrees too deep to look into).
-    pub const ALL: FragmentKinds = FragmentKinds(63);
+    pub const ALL: FragmentKinds = FragmentKinds(127);
 
     /// Whether the sets have a kind in common.
     pub fn intersects(self, other: FragmentKinds) -> bool {
@@ -466,6 +472,9 @@ impl BoxFragment {
         }
         if !self.style.scroll.snap_align.is_none() {
             k = k.union(FragmentKinds::SNAP_AREAS);
+        }
+        if self.anchor_scroll.is_some() {
+            k = k.union(FragmentKinds::ANCHORED);
         }
         k
     }
@@ -740,6 +749,18 @@ impl Fragment {
             Fragment::Text(t) => t.rect = t.rect.translate(dx, dy),
         }
     }
+}
+
+/// The scroll containers whose scrolling moves an anchor-positioned box
+/// (those between its containing block and its default anchor).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AnchorScroll {
+    /// The scroll containers.
+    pub scrollers: Vec<NodeId>,
+    /// The axes (x, y) that follow them.
+    pub axes: [bool; 2],
+    /// The offset applied for their scroll offsets.
+    pub applied: Point,
 }
 
 /// Result of [`FragmentTree::hit_test`].

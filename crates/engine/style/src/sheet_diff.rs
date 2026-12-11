@@ -138,6 +138,8 @@ fn selectors_of(
         }
         // A registration changes the values of every element.
         CssRule::Property(_) => return Err("an @property rule changed"),
+        // (Position options are looked up at computed-value time.)
+        CssRule::PositionTry(_) => return Err("a @position-try rule changed"),
     }
     if out.selectors.len() > MAX_CHANGED_SELECTORS {
         return Err("too many changed rules");

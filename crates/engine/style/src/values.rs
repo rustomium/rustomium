@@ -347,6 +347,48 @@ pub enum CalcNode {
     Max(Vec<CalcNode>),
     /// `clamp(min, val, max)`.
     Clamp(Box<[CalcNode; 3]>),
+    /// `anchor()` or `anchor-size()` (CSS Anchor Positioning 1 §3), a
+    /// length resolved by layout.
+    Anchor(Box<crate::anchor::AnchorFunction>),
+}
+
+/// Which anchor functions a `<length-percentage>` may contain: `anchor()`
+/// in insets, `anchor-size()` in insets, sizes and margins (CSS Anchor
+/// Positioning 1 §3.2 / §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AnchorMode {
+    /// `anchor()` is allowed.
+    pub anchor: bool,
+    /// `anchor-size()` is allowed.
+    pub size: bool,
+}
+
+impl AnchorMode {
+    /// Neither.
+    pub const NONE: AnchorMode = AnchorMode {
+        anchor: false,
+        size: false,
+    };
+    /// Insets: both.
+    pub const INSET: AnchorMode = AnchorMode {
+        anchor: true,
+        size: true,
+    };
+    /// Sizes and margins: `anchor-size()`.
+    pub const SIZE: AnchorMode = AnchorMode {
+        anchor: false,
+        size: true,
+    };
+
+    pub(crate) fn allows(self, name: &str) -> bool {
+        if name.eq_ignore_ascii_case("anchor") {
+            self.anchor
+        } else if name.eq_ignore_ascii_case("anchor-size") {
+            self.size
+        } else {
+            false
+        }
+    }
 }
 
 /// A linear combination: `number + px + fraction × basis` (only one of
@@ -368,7 +410,7 @@ impl CalcNode {
         Some(match self {
             CalcNode::Number(_) => K::Number,
             CalcNode::Percentage(_) => K::Percentage,
-            CalcNode::Length(_) => K::Length,
+            CalcNode::Length(_) | CalcNode::Anchor(_) => K::Length,
             CalcNode::Angle(_) => K::Angle,
             CalcNode::Invert(n) => {
                 if n.kind()? != K::Number {
@@ -414,6 +456,18 @@ impl CalcNode {
             CalcNode::Length(l) => CalcValue {
                 px: f64::from(l.to_px(ctx)),
                 ..Default::default()
+            },
+            // (Resolved by layout; style-time evaluation takes the fallback.)
+            CalcNode::Anchor(a) => match &a.fallback {
+                Some(f) => {
+                    let v = f.compute(ctx);
+                    CalcValue {
+                        px: f64::from(v.px),
+                        fraction: f64::from(v.fraction),
+                        ..Default::default()
+                    }
+                }
+                None => CalcValue::default(),
             },
             CalcNode::Sum(items) => items.iter().fold(CalcValue::default(), |acc, n| {
                 let v = n.eval(ctx, basis_hint);
@@ -488,11 +542,28 @@ impl CalcNode {
         match self {
             CalcNode::Length(l) => l.unit == LengthUnit::Px,
             CalcNode::Number(_) | CalcNode::Percentage(_) | CalcNode::Angle(_) => true,
+            CalcNode::Anchor(_) => false,
             CalcNode::Invert(n) => n.is_context_free(),
             CalcNode::Sum(v) | CalcNode::Product(v) | CalcNode::Min(v) | CalcNode::Max(v) => {
                 v.iter().all(CalcNode::is_context_free)
             }
             CalcNode::Clamp(v) => v.iter().all(CalcNode::is_context_free),
+        }
+    }
+
+    /// Whether the expression contains `anchor()` or `anchor-size()`.
+    pub fn has_anchor(&self) -> bool {
+        match self {
+            CalcNode::Anchor(_) => true,
+            CalcNode::Number(_)
+            | CalcNode::Percentage(_)
+            | CalcNode::Length(_)
+            | CalcNode::Angle(_) => false,
+            CalcNode::Invert(n) => n.has_anchor(),
+            CalcNode::Sum(v) | CalcNode::Product(v) | CalcNode::Min(v) | CalcNode::Max(v) => {
+                v.iter().any(CalcNode::has_anchor)
+            }
+            CalcNode::Clamp(v) => v.iter().any(CalcNode::has_anchor),
         }
     }
 }
@@ -522,10 +593,20 @@ pub fn is_math_function(name: &str) -> bool {
 
 /// Parses a math function into a tree.
 pub fn parse_math_function(f: &Function) -> Option<CalcNode> {
-    parse_math(f, 0)
+    parse_math(f, 0, AnchorMode::NONE)
 }
 
-fn parse_math(f: &Function, depth: u32) -> Option<CalcNode> {
+/// Parses a math function, or an anchor function `mode` allows, into a
+/// tree.
+pub fn parse_math_function_in(f: &Function, mode: AnchorMode) -> Option<CalcNode> {
+    if mode.allows(&f.name) {
+        return crate::anchor::parse_anchor_function(f, mode, 0)
+            .map(|a| CalcNode::Anchor(Box::new(a)));
+    }
+    parse_math(f, 0, mode)
+}
+
+pub(crate) fn parse_math(f: &Function, depth: u32, mode: AnchorMode) -> Option<CalcNode> {
     if depth > MAX_CALC_DEPTH {
         return None;
     }
@@ -533,7 +614,7 @@ fn parse_math(f: &Function, depth: u32) -> Option<CalcNode> {
     let node = match name.as_str() {
         "calc" | "-webkit-calc" | "-moz-calc" => {
             let mut input = Input::new(&f.arguments);
-            let n = parse_sum(&mut input, depth)?;
+            let n = parse_sum(&mut input, depth, mode)?;
             if !input.is_exhausted() {
                 return None;
             }
@@ -543,7 +624,7 @@ fn parse_math(f: &Function, depth: u32) -> Option<CalcNode> {
             let mut args = Vec::new();
             for part in crate::input::split_commas(&f.arguments) {
                 let mut input = Input::new(part);
-                args.push(parse_sum(&mut input, depth)?);
+                args.push(parse_sum(&mut input, depth, mode)?);
                 if !input.is_exhausted() {
                     return None;
                 }
@@ -565,8 +646,8 @@ fn parse_math(f: &Function, depth: u32) -> Option<CalcNode> {
     Some(node)
 }
 
-fn parse_sum(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
-    let mut items = vec![parse_product(input, depth)?];
+fn parse_sum(input: &mut Input<'_>, depth: u32, mode: AnchorMode) -> Option<CalcNode> {
+    let mut items = vec![parse_product(input, depth, mode)?];
     loop {
         // `+`/`-` must be surrounded by whitespace.
         let pos = input.position();
@@ -586,7 +667,7 @@ fn parse_sum(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
         if !input.peek_raw().is_some_and(ComponentValue::is_whitespace) {
             return None;
         }
-        let rhs = parse_product(input, depth)?;
+        let rhs = parse_product(input, depth, mode)?;
         items.push(if op == '-' {
             CalcNode::Product(vec![CalcNode::Number(-1.0), rhs])
         } else {
@@ -600,8 +681,8 @@ fn parse_sum(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
     })
 }
 
-fn parse_product(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
-    let mut items = vec![parse_value(input, depth)?];
+fn parse_product(input: &mut Input<'_>, depth: u32, mode: AnchorMode) -> Option<CalcNode> {
+    let mut items = vec![parse_value(input, depth, mode)?];
     loop {
         let pos = input.position();
         let op = match input.next() {
@@ -612,7 +693,7 @@ fn parse_product(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
                 break;
             }
         };
-        let rhs = parse_value(input, depth)?;
+        let rhs = parse_value(input, depth, mode)?;
         items.push(if op == '/' {
             CalcNode::Invert(Box::new(rhs))
         } else {
@@ -626,7 +707,7 @@ fn parse_product(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
     })
 }
 
-fn parse_value(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
+fn parse_value(input: &mut Input<'_>, depth: u32, mode: AnchorMode) -> Option<CalcNode> {
     let v = input.next()?;
     Some(match v {
         ComponentValue::Token(t, _) => match t {
@@ -654,13 +735,23 @@ fn parse_value(input: &mut Input<'_>, depth: u32) -> Option<CalcNode> {
         },
         ComponentValue::Block(b) if b.kind == rustomium_css_parser::BlockKind::Paren => {
             let mut inner = Input::new(&b.contents);
-            let n = parse_sum(&mut inner, depth + 1)?;
+            let n = parse_sum(&mut inner, depth + 1, mode)?;
             if !inner.is_exhausted() {
                 return None;
             }
             n
         }
-        ComponentValue::Function(f) => parse_math(f, depth + 1)?,
+        ComponentValue::Function(f) if mode.allows(&f.name) => {
+            if depth > MAX_CALC_DEPTH {
+                return None;
+            }
+            CalcNode::Anchor(Box::new(crate::anchor::parse_anchor_function(
+                f,
+                mode,
+                depth + 1,
+            )?))
+        }
+        ComponentValue::Function(f) => parse_math(f, depth + 1, mode)?,
         ComponentValue::Block(_) => return None,
     })
 }
@@ -797,6 +888,9 @@ fn calc_terms(n: &CalcNode, k: f64, terms: &mut Vec<(&'static str, f64)>) -> boo
 
 /// Serializes a math expression of `<length-percentage>` kind.
 fn calc_to_css(n: &CalcNode) -> String {
+    if n.has_anchor() {
+        return crate::anchor::calc_to_css(n);
+    }
     let mut terms = Vec::new();
     if calc_terms(n, 1.0, &mut terms) {
         // Numbers, then percentages, then dimensions by unit name.
@@ -847,6 +941,7 @@ fn calc_to_css(n: &CalcNode) -> String {
                 "clamp({})",
                 items.iter().map(tree).collect::<Vec<_>>().join(", ")
             ),
+            CalcNode::Anchor(a) => a.to_css(),
         }
     }
     match n {
@@ -881,6 +976,11 @@ pub fn parse_length(input: &mut Input<'_>) -> Option<SpecifiedLP> {
 
 /// Parses `<length-percentage>`.
 pub fn parse_length_percentage(input: &mut Input<'_>) -> Option<SpecifiedLP> {
+    parse_length_percentage_in(input, AnchorMode::NONE)
+}
+
+/// Parses `<length-percentage>`, with the anchor functions `mode` allows.
+pub fn parse_length_percentage_in(input: &mut Input<'_>, mode: AnchorMode) -> Option<SpecifiedLP> {
     input.try_parse(|i| match i.next()? {
         ComponentValue::Token(Token::Dimension(n, unit), _) => Some(SpecifiedLP::Length(Length {
             value: n.f32(),
@@ -888,8 +988,8 @@ pub fn parse_length_percentage(input: &mut Input<'_>) -> Option<SpecifiedLP> {
         })),
         ComponentValue::Token(Token::Percentage(n), _) => Some(SpecifiedLP::Percentage(n.f32())),
         ComponentValue::Token(Token::Number(n), _) => zero_length(n.f32()).map(SpecifiedLP::Length),
-        ComponentValue::Function(f) if is_math_function(&f.name) => {
-            let c = parse_math_function(f)?;
+        ComponentValue::Function(f) if is_math_function(&f.name) || mode.allows(&f.name) => {
+            let c = parse_math_function_in(f, mode)?;
             matches!(
                 c.kind()?,
                 CalcKind::Length | CalcKind::Percentage | CalcKind::LengthPercentage
@@ -903,6 +1003,11 @@ pub fn parse_length_percentage(input: &mut Input<'_>) -> Option<SpecifiedLP> {
 /// Parses a non-negative `<length-percentage>`.
 pub fn parse_non_negative_lp(input: &mut Input<'_>) -> Option<SpecifiedLP> {
     input.try_parse(|i| parse_length_percentage(i).filter(|v| !v.is_negative()))
+}
+
+/// [`parse_non_negative_lp`] with the anchor functions `mode` allows.
+pub fn parse_non_negative_lp_in(input: &mut Input<'_>, mode: AnchorMode) -> Option<SpecifiedLP> {
+    input.try_parse(|i| parse_length_percentage_in(i, mode).filter(|v| !v.is_negative()))
 }
 
 /// Parses `<number>` (including math functions that resolve to a number).

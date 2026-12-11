@@ -2993,6 +2993,7 @@ fn build_fragments(
                 abspos_slots: None,
                 containing_block: None,
                 grid_tracks: None,
+                anchor_scroll: None,
                 in_slot: false,
             }));
         }

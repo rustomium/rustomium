@@ -158,6 +158,99 @@ pub enum CssRule {
     Keyframes(Arc<KeyframesRule>),
     /// `@property` (a valid one: invalid rules are dropped).
     Property(Arc<crate::registry::PropertyRegistration>),
+    /// `@position-try` (CSS Anchor Positioning 1 §5.1).
+    PositionTry(Arc<PositionTryRule>),
+}
+
+/// A `@position-try` rule: the declarations of a position option.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionTryRule {
+    /// The `<dashed-ident>` name.
+    pub name: Arc<str>,
+    /// The accepted declarations (insets, margins, sizes, self-alignment,
+    /// `position-anchor`, `position-area`; no `!important`).
+    pub block: Arc<DeclarationBlock>,
+}
+
+/// Whether `@position-try` accepts the property `name` (CSS Anchor
+/// Positioning 1 §5.1).
+pub fn position_try_accepts(name: &str) -> bool {
+    use crate::properties::{LonghandId as L, ShorthandId as S};
+    let n = name.to_ascii_lowercase();
+    if let Some(l) = L::from_name(&n) {
+        return matches!(
+            l,
+            L::Top
+                | L::Right
+                | L::Bottom
+                | L::Left
+                | L::InsetBlockStart
+                | L::InsetBlockEnd
+                | L::InsetInlineStart
+                | L::InsetInlineEnd
+                | L::MarginTop
+                | L::MarginRight
+                | L::MarginBottom
+                | L::MarginLeft
+                | L::MarginBlockStart
+                | L::MarginBlockEnd
+                | L::MarginInlineStart
+                | L::MarginInlineEnd
+                | L::Width
+                | L::Height
+                | L::MinWidth
+                | L::MinHeight
+                | L::MaxWidth
+                | L::MaxHeight
+                | L::InlineSize
+                | L::BlockSize
+                | L::MinInlineSize
+                | L::MinBlockSize
+                | L::MaxInlineSize
+                | L::MaxBlockSize
+                | L::AlignSelf
+                | L::JustifySelf
+                | L::PositionAnchor
+                | L::PositionArea
+        );
+    }
+    matches!(
+        S::from_name(&n),
+        Some(
+            S::Inset
+                | S::InsetBlock
+                | S::InsetInline
+                | S::Margin
+                | S::MarginBlock
+                | S::MarginInline
+                | S::PlaceSelf
+        )
+    )
+}
+
+/// Parses `@position-try <dashed-ident> { … }`.
+pub fn parse_position_try_rule(
+    prelude: &[ComponentValue],
+    block: Vec<ComponentValue>,
+) -> Option<PositionTryRule> {
+    let mut input = Input::new(prelude);
+    let name = input.next()?.ident()?;
+    if !name.starts_with("--") || name.len() < 3 || !input.is_exhausted() {
+        return None;
+    }
+    let mut decls = DeclarationBlock::default();
+    for item in parse_block_contents_from(block) {
+        if let BlockItem::Declaration(d) = item
+            && !d.important
+            && position_try_accepts(&d.name)
+        {
+            decls.push_parsed(&d.name, &d.value, false);
+        }
+    }
+    Some(PositionTryRule {
+        name: Arc::from(name),
+        block: Arc::new(decls),
+    })
 }
 
 /// A parsed stylesheet.
@@ -982,6 +1075,16 @@ fn convert_at_rule(
             let Some(block) = at.block else { return };
             match parse_keyframes(&at.prelude, block) {
                 Some(k) => out.push(CssRule::Keyframes(Arc::new(k))),
+                None => state.errors += 1,
+            }
+        }
+        "position-try" if parent.is_none() => {
+            let Some(block) = at.block else {
+                state.errors += 1;
+                return;
+            };
+            match parse_position_try_rule(&at.prelude, block) {
+                Some(r) => out.push(CssRule::PositionTry(Arc::new(r))),
                 None => state.errors += 1,
             }
         }

@@ -660,6 +660,8 @@ struct CascadeData {
     /// `@keyframes` rules by name (the last one defined wins; author
     /// sheets are collected after user and UA sheets).
     keyframes: HashMap<Arc<str>, Arc<KeyframesRule>>,
+    /// `@position-try` rules by name (the last one defined wins).
+    position_try: HashMap<Arc<str>, Arc<crate::stylesheet::PositionTryRule>>,
     /// `@property` rules in order.
     property_rules: Vec<Arc<crate::registry::PropertyRegistration>>,
     /// The registered custom properties (`@property` rules and
@@ -1421,6 +1423,9 @@ impl CascadeData {
         for k in &c.keyframes {
             self.keyframes.insert(k.name.clone(), k.clone());
         }
+        for r in &c.position_try {
+            self.position_try.insert(r.name.clone(), r.clone());
+        }
         self.has_container_rules |= c.has_container_rules;
         *order = order.saturating_add(c.rules);
     }
@@ -1567,6 +1572,8 @@ struct CompiledSheet {
     font_faces: Vec<FontFaceRule>,
     /// `@keyframes` rules in order.
     keyframes: Vec<Arc<KeyframesRule>>,
+    /// `@position-try` rules in order.
+    position_try: Vec<Arc<crate::stylesheet::PositionTryRule>>,
     /// `@property` rules in order.
     properties: Vec<Arc<crate::registry::PropertyRegistration>>,
     has_container_rules: bool,
@@ -1716,6 +1723,9 @@ impl Collector<'_> {
                 }
                 CssRule::Property(p) => {
                     self.out.properties.push(p.clone());
+                }
+                CssRule::PositionTry(r) => {
+                    self.out.position_try.push(r.clone());
                 }
             }
         }
@@ -2678,7 +2688,10 @@ fn declares_layers(rules: &[CssRule]) -> bool {
             declares_layers(inner)
         }
         CssRule::Style(r) => declares_layers(&r.children),
-        CssRule::FontFace(_) | CssRule::Keyframes(_) | CssRule::Property(_) => false,
+        CssRule::FontFace(_)
+        | CssRule::Keyframes(_)
+        | CssRule::Property(_)
+        | CssRule::PositionTry(_) => false,
     })
 }
 
@@ -5627,6 +5640,17 @@ fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
 }
 
 /// The cascade key of the `style` attribute's normal declarations.
+/// The declarations of a `@position-try` rule: above every normal author
+/// declaration, below `!important` ones (CSS Anchor Positioning 1 §5.1).
+const POSITION_TRY_KEY: CascadeKey = CascadeKey {
+    level: 2,
+    context: 255,
+    attached: true,
+    layer: u32::MAX,
+    specificity: u32::MAX,
+    order: u32::MAX,
+};
+
 const STYLE_ATTRIBUTE: CascadeKey = CascadeKey {
     level: 2,
     context: 255,
@@ -7078,6 +7102,23 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
+    /// The `@position-try` rule `name` as seen from `element` (its shadow
+    /// tree's rules first).
+    fn position_try_rule(
+        &self,
+        element: NodeId,
+        name: &str,
+    ) -> Option<Arc<crate::stylesheet::PositionTryRule>> {
+        let data: &CascadeData = self.data;
+        self.mctx
+            .dom
+            .containing_shadow_root(element)
+            .and_then(|r| self.shadow.get(&r))
+            .and_then(|d| d.position_try.get(name))
+            .or_else(|| data.position_try.get(name))
+            .cloned()
+    }
+
     /// The `@keyframes` rule `name` as seen from `element` (its shadow
     /// tree's rules first).
     fn keyframes_rule(&self, element: NodeId, name: &str) -> Option<Arc<KeyframesRule>> {
@@ -7785,6 +7826,35 @@ impl<'a> Resolver<'a, '_> {
             }
             v
         };
+        // The styles of the element's `@position-try` options.
+        if crate::anchor::wants_try_styles(&primary) {
+            let rules: Vec<Option<Arc<crate::stylesheet::PositionTryRule>>> = primary
+                .anchor
+                .try_fallbacks
+                .iter()
+                .map(|f| match f {
+                    crate::anchor::TryFallback::Rule(Some(name), _) => {
+                        self.position_try_rule(element, name)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut styles = Vec::with_capacity(rules.len());
+            for r in &rules {
+                styles.push(r.as_ref().map(|r| {
+                    let mut b = blocks.clone();
+                    b.push(ApplicableBlock {
+                        key: POSITION_TRY_KEY,
+                        block: &r.block,
+                        important: false,
+                    });
+                    b.sort_by_key(|b| b.key);
+                    let (cv, _) = self.compute(&b, &inputs);
+                    Arc::new(cv)
+                }));
+            }
+            Arc::make_mut(&mut Arc::make_mut(&mut primary).anchor).try_styles = styles.into();
+        }
         // (Kept for a later change of the `style` attribute alone.)
         let base =
             (self.inline_patch && blocks.iter().any(|b| b.key == STYLE_ATTRIBUTE)).then(|| {

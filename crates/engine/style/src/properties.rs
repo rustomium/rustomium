@@ -22,8 +22,9 @@ use crate::computed::{
 };
 use crate::input::{Input, contains_var, split_commas};
 use crate::values::{
-    SpecifiedLP, parse_angle, parse_integer, parse_length, parse_length_percentage,
-    parse_non_negative_lp, parse_number, parse_percentage,
+    AnchorMode, SpecifiedLP, parse_angle, parse_integer, parse_length, parse_length_percentage,
+    parse_length_percentage_in, parse_non_negative_lp, parse_non_negative_lp_in, parse_number,
+    parse_percentage,
 };
 
 macro_rules! longhands {
@@ -361,6 +362,13 @@ longhands! {
     ContainerType = "container-type", inherited: false;
     ContainerName = "container-name", inherited: false;
     Zoom = "zoom", inherited: false;
+    AnchorName = "anchor-name", inherited: false;
+    AnchorScope = "anchor-scope", inherited: false;
+    PositionAnchor = "position-anchor", inherited: false;
+    PositionArea = "position-area", inherited: false;
+    PositionTryFallbacks = "position-try-fallbacks", inherited: false;
+    PositionTryOrder = "position-try-order", inherited: false;
+    PositionVisibility = "position-visibility", inherited: false;
 }
 
 /// Sides in the order top, right, bottom, left (physical) or block-start,
@@ -750,6 +758,8 @@ pub enum SpecifiedValue {
     Multicol(Box<crate::multicol::MulticolValue>),
     /// `container-type` / `container-name` (see [`crate::container`]).
     Container(Box<crate::container::ContainerValue>),
+    /// Anchor positioning longhands (see [`crate::anchor`]).
+    Anchor(Box<crate::anchor::AnchorValue>),
     /// Scroll snapping, `scroll-padding`, `scroll-margin`, `scroll-behavior`
     /// (see [`crate::scroll_snap`]).
     Scroll(Box<crate::scroll_snap::ScrollValue>),
@@ -1184,6 +1194,7 @@ shorthands! {
     PageBreakAfter = "page-break-after";
     PageBreakInside = "page-break-inside";
     Container = "container";
+    PositionTry = "position-try";
     LineClamp = "line-clamp";
     WebkitLineClamp = "-webkit-line-clamp";
     All = "all";
@@ -1330,6 +1341,7 @@ impl ShorthandId {
             S::PageBreakAfter => vec![L::BreakAfter],
             S::PageBreakInside => vec![L::BreakInside],
             S::Container => crate::container::CONTAINER_LONGHANDS.to_vec(),
+            S::PositionTry => crate::anchor::POSITION_TRY_LONGHANDS.to_vec(),
             S::LineClamp | S::WebkitLineClamp => crate::truncation::LINE_CLAMP_LONGHANDS.to_vec(),
             S::All => LonghandId::ALL
                 .iter()
@@ -1577,6 +1589,10 @@ pub fn parse_property_declaration(
 
 /// Parses a complete longhand value.
 pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<SpecifiedValue> {
+    if crate::anchor::is_anchor_longhand(id) {
+        return crate::anchor::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Anchor(Box::new(v)));
+    }
     if crate::container::is_container_longhand(id) {
         return crate::container::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Container(Box::new(v)));
@@ -1681,14 +1697,18 @@ fn keyword<T: Copy>(input: &mut Input<'_>, table: &[(&str, T)]) -> Option<T> {
     })
 }
 
-fn parse_lp_auto(input: &mut Input<'_>) -> Option<LPAuto> {
+fn parse_lp_auto_in(input: &mut Input<'_>, mode: AnchorMode) -> Option<LPAuto> {
     if input.expect_ident("auto") {
         return Some(LPAuto::Auto);
     }
-    parse_length_percentage(input).map(LPAuto::LP)
+    parse_length_percentage_in(input, mode).map(LPAuto::LP)
 }
 
 fn parse_size(input: &mut Input<'_>) -> Option<SizeSpec> {
+    parse_size_in(input, AnchorMode::NONE)
+}
+
+fn parse_size_in(input: &mut Input<'_>, mode: AnchorMode) -> Option<SizeSpec> {
     let kw = input.try_parse(|i| {
         Some(match i.ident()?.to_ascii_lowercase().as_str() {
             "auto" => SizeSpec::Auto,
@@ -1712,14 +1732,14 @@ fn parse_size(input: &mut Input<'_>) -> Option<SizeSpec> {
         // `fit-content(<lp>)` is approximated as `fit-content`.
         return Some(SizeSpec::FitContent);
     }
-    parse_non_negative_lp(input).map(SizeSpec::LP)
+    parse_non_negative_lp_in(input, mode).map(SizeSpec::LP)
 }
 
-fn parse_max_size(input: &mut Input<'_>) -> Option<MaxSizeSpec> {
+fn parse_max_size_in(input: &mut Input<'_>, mode: AnchorMode) -> Option<MaxSizeSpec> {
     if input.expect_ident("none") {
         return Some(MaxSizeSpec::None);
     }
-    match parse_size(input)? {
+    match parse_size_in(input, mode)? {
         // `auto` is not valid for max-* (nor, here, `stretch`).
         SizeSpec::Auto | SizeSpec::Stretch => None,
         SizeSpec::LP(lp) => Some(MaxSizeSpec::LP(lp)),
@@ -2331,15 +2351,15 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::InsetBlockStart
         | L::InsetBlockEnd
         | L::InsetInlineStart
-        | L::InsetInlineEnd
-        | L::MarginTop
+        | L::InsetInlineEnd => V::LPAuto(parse_lp_auto_in(input, AnchorMode::INSET)?),
+        L::MarginTop
         | L::MarginRight
         | L::MarginBottom
         | L::MarginLeft
         | L::MarginBlockStart
         | L::MarginBlockEnd
         | L::MarginInlineStart
-        | L::MarginInlineEnd => V::LPAuto(parse_lp_auto(input)?),
+        | L::MarginInlineEnd => V::LPAuto(parse_lp_auto_in(input, AnchorMode::SIZE)?),
         L::ZIndex => {
             if input.expect_ident("auto") {
                 V::ZIndex(None)
@@ -2354,9 +2374,9 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::InlineSize
         | L::BlockSize
         | L::MinInlineSize
-        | L::MinBlockSize => V::Size(parse_size(input)?),
+        | L::MinBlockSize => V::Size(parse_size_in(input, AnchorMode::SIZE)?),
         L::MaxWidth | L::MaxHeight | L::MaxInlineSize | L::MaxBlockSize => {
-            V::MaxSize(parse_max_size(input)?)
+            V::MaxSize(parse_max_size_in(input, AnchorMode::SIZE)?)
         }
         L::PaddingTop
         | L::PaddingRight
@@ -2824,6 +2844,17 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             while input.next_raw().is_some() {}
             V::Container(Box::new(v))
         }
+        L::AnchorName
+        | L::AnchorScope
+        | L::PositionAnchor
+        | L::PositionArea
+        | L::PositionTryFallbacks
+        | L::PositionTryOrder
+        | L::PositionVisibility => {
+            let v = crate::anchor::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Anchor(Box::new(v))
+        }
         L::TextOverflow | L::MaxLines | L::BlockEllipsis | L::Continue | L::WebkitBoxOrient => {
             let v = crate::truncation::parse_longhand(id, input.rest())?;
             while input.next_raw().is_some() {}
@@ -3232,24 +3263,24 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         ids.into_iter().zip(vals).collect()
     };
     Some(match id {
-        S::Margin => zip4(MARGIN, four(i, |i| parse_lp_auto(i).map(V::LPAuto))?),
-        S::Inset => zip4(INSET, four(i, |i| parse_lp_auto(i).map(V::LPAuto))?),
+        S::Margin => zip4(MARGIN, four(i, |i| parse_lp_auto_in(i, AnchorMode::SIZE).map(V::LPAuto))?),
+        S::Inset => zip4(INSET, four(i, |i| parse_lp_auto_in(i, AnchorMode::INSET).map(V::LPAuto))?),
         S::Padding => zip4(PADDING, four(i, |i| parse_non_negative_lp(i).map(V::LP))?),
         S::InsetBlock => zip2(
             [L::InsetBlockStart, L::InsetBlockEnd],
-            two(i, |i| parse_lp_auto(i).map(V::LPAuto))?,
+            two(i, |i| parse_lp_auto_in(i, AnchorMode::INSET).map(V::LPAuto))?,
         ),
         S::InsetInline => zip2(
             [L::InsetInlineStart, L::InsetInlineEnd],
-            two(i, |i| parse_lp_auto(i).map(V::LPAuto))?,
+            two(i, |i| parse_lp_auto_in(i, AnchorMode::INSET).map(V::LPAuto))?,
         ),
         S::MarginBlock => zip2(
             [L::MarginBlockStart, L::MarginBlockEnd],
-            two(i, |i| parse_lp_auto(i).map(V::LPAuto))?,
+            two(i, |i| parse_lp_auto_in(i, AnchorMode::SIZE).map(V::LPAuto))?,
         ),
         S::MarginInline => zip2(
             [L::MarginInlineStart, L::MarginInlineEnd],
-            two(i, |i| parse_lp_auto(i).map(V::LPAuto))?,
+            two(i, |i| parse_lp_auto_in(i, AnchorMode::SIZE).map(V::LPAuto))?,
         ),
         S::PaddingBlock => zip2(
             [L::PaddingBlockStart, L::PaddingBlockEnd],
@@ -3666,6 +3697,7 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
             return crate::scroll_snap::parse_shorthand(&id.longhands(), value);
         }
         S::Container => return crate::container::parse_shorthand(value),
+        S::PositionTry => return crate::anchor::parse_position_try(value),
         S::LineClamp => return crate::truncation::parse_line_clamp(value),
         S::WebkitLineClamp => return crate::truncation::parse_webkit_line_clamp(value),
         S::All => return None,

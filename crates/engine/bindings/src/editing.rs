@@ -1618,7 +1618,13 @@ fn n_popover_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     if c.args.len() > 1 {
         let on = c.arg(1).to_boolean();
-        with_dom_mut(vm, |d| d.set_popover_showing(el, on));
+        let invoker = if on { node_arg(vm, &c.arg(2)) } else { None };
+        with_dom_mut(vm, |d| {
+            d.set_popover_showing(el, on);
+            if on {
+                d.set_popover_invoker(el, invoker);
+            }
+        });
     }
     Ok(Value::Bool(with_dom(vm, |d| d.is_popover_showing(el))))
 }
