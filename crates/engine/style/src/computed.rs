@@ -2009,6 +2009,11 @@ pub struct ComputedValues {
     pub width: Size,
     /// `height`.
     pub height: Size,
+    /// `width: stretch` (`width` is then `auto`): fills the containing
+    /// block where `auto` would not (CSS Sizing 4 §6.1).
+    pub width_stretch: bool,
+    /// `height: stretch`, as `width_stretch`.
+    pub height_stretch: bool,
     /// `min-width`.
     pub min_width: Size,
     /// `min-height`.
@@ -2274,6 +2279,8 @@ impl ComputedValues {
             z_index: None,
             width: Size::Auto,
             height: Size::Auto,
+            width_stretch: false,
+            height_stretch: false,
             min_width: Size::Auto,
             min_height: Size::Auto,
             max_width: MaxSize::None,

@@ -1593,7 +1593,7 @@ fn lpa(v: &LPAuto, ctx: &Context) -> LengthPercentageAuto {
 
 fn size(v: &SizeSpec, ctx: &Context) -> Size {
     match v {
-        SizeSpec::Auto => Size::Auto,
+        SizeSpec::Auto | SizeSpec::Stretch => Size::Auto,
         SizeSpec::LP(lp) => Size::LengthPercentage(lp.compute(ctx)),
         SizeSpec::MinContent => Size::MinContent,
         SizeSpec::MaxContent => Size::MaxContent,
@@ -1826,8 +1826,14 @@ impl Computer<'_, '_> {
             (L::PaddingBottom, V::LP(v)) => cv.padding.bottom = v.compute(&ctx),
             (L::PaddingLeft, V::LP(v)) => cv.padding.left = v.compute(&ctx),
             (L::ZIndex, V::ZIndex(z)) => cv.z_index = *z,
-            (L::Width, V::Size(s)) => cv.width = size(s, &ctx),
-            (L::Height, V::Size(s)) => cv.height = size(s, &ctx),
+            (L::Width, V::Size(s)) => {
+                cv.width = size(s, &ctx);
+                cv.width_stretch = *s == SizeSpec::Stretch;
+            }
+            (L::Height, V::Size(s)) => {
+                cv.height = size(s, &ctx);
+                cv.height_stretch = *s == SizeSpec::Stretch;
+            }
             (L::MinWidth, V::Size(s)) => cv.min_width = size(s, &ctx),
             (L::MinHeight, V::Size(s)) => cv.min_height = size(s, &ctx),
             (L::MaxWidth, V::MaxSize(s)) => cv.max_width = max_size(s, &ctx),
@@ -2104,8 +2110,14 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::Bottom => dst.inset.bottom = src.inset.bottom,
         L::Left => dst.inset.left = src.inset.left,
         L::ZIndex => dst.z_index = src.z_index,
-        L::Width => dst.width = src.width,
-        L::Height => dst.height = src.height,
+        L::Width => {
+            dst.width = src.width;
+            dst.width_stretch = src.width_stretch;
+        }
+        L::Height => {
+            dst.height = src.height;
+            dst.height_stretch = src.height_stretch;
+        }
         L::MinWidth => dst.min_width = src.min_width,
         L::MinHeight => dst.min_height = src.min_height,
         L::MaxWidth => dst.max_width = src.max_width,

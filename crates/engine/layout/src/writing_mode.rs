@@ -144,6 +144,8 @@ fn transpose(s: &ComputedValues, class: Class) -> ComputedValues {
     if class.vertical() {
         t.width = s.height;
         t.height = s.width;
+        t.width_stretch = s.height_stretch;
+        t.height_stretch = s.width_stretch;
         t.min_width = s.min_height;
         t.min_height = s.min_width;
         t.max_width = s.max_height;
@@ -597,6 +599,7 @@ pub(crate) fn layout_boundary(
         // inline size.
         if !is_root
             && sizing::width_is_auto(&style)
+            && !style.width_stretch
             && (crate::intrinsic::content_sizes(ctx, id).max - cw).abs() < 0.01
         {
             let content = inner_block_size(ctx, bd, inline, None);

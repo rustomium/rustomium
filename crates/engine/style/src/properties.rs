@@ -551,6 +551,9 @@ pub enum LPAuto {
 #[allow(missing_docs)]
 pub enum SizeSpec {
     Auto,
+    /// `stretch` (and its prefixed aliases): computes to `auto` with the
+    /// [`ComputedValues::width_stretch`] / `height_stretch` flag.
+    Stretch,
     LP(SpecifiedLP),
     MinContent,
     MaxContent,
@@ -1688,7 +1691,8 @@ fn parse_lp_auto(input: &mut Input<'_>) -> Option<LPAuto> {
 fn parse_size(input: &mut Input<'_>) -> Option<SizeSpec> {
     let kw = input.try_parse(|i| {
         Some(match i.ident()?.to_ascii_lowercase().as_str() {
-            "auto" | "stretch" | "-webkit-fill-available" | "-moz-available" => SizeSpec::Auto,
+            "auto" => SizeSpec::Auto,
+            "stretch" | "-webkit-fill-available" | "-moz-available" => SizeSpec::Stretch,
             "min-content" | "-webkit-min-content" => SizeSpec::MinContent,
             "max-content" | "-webkit-max-content" => SizeSpec::MaxContent,
             "fit-content" | "-moz-fit-content" | "-webkit-fit-content" => SizeSpec::FitContent,
@@ -1716,10 +1720,8 @@ fn parse_max_size(input: &mut Input<'_>) -> Option<MaxSizeSpec> {
         return Some(MaxSizeSpec::None);
     }
     match parse_size(input)? {
-        SizeSpec::Auto => {
-            // `auto` is not valid for max-*, but `stretch` aliases are; treat as none.
-            None
-        }
+        // `auto` is not valid for max-* (nor, here, `stretch`).
+        SizeSpec::Auto | SizeSpec::Stretch => None,
         SizeSpec::LP(lp) => Some(MaxSizeSpec::LP(lp)),
         SizeSpec::MinContent => Some(MaxSizeSpec::MinContent),
         SizeSpec::MaxContent => Some(MaxSizeSpec::MaxContent),
