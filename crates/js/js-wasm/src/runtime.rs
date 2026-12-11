@@ -6,10 +6,17 @@
 //! # Values
 //!
 //! Values are 64-bit slots (`v128`: two). A reference is `0` for null,
-//! otherwise [`ObjRef::to_bits`] + 1 of a JS object: a function reference
-//! is the function's *Exported Function* object (created on demand and
-//! cached, so identity is preserved), an `externref` is the JS object
-//! itself, or an internal box object for non-object JS values.
+//! an `i31` ([`crate::gc::I31_TAG`] plus the value), otherwise
+//! [`ObjRef::to_bits`] + 1 of a JS object: a function reference is the
+//! function's *Exported Function* object (created on demand and cached, so
+//! identity is preserved), a struct or array its GC object
+//! ([`crate::gc`]), an `externref` (or a host reference in `anyref`) the
+//! JS object itself, an `i31` for numbers in its range, or an internal box
+//! object for other non-object JS values. `any.convert_extern` and
+//! `extern.convert_any` keep the bits.
+//!
+//! The types of runtime objects (function, table, global and tag
+//! instances) are canonical ([`crate::canon`]).
 //!
 //! # Garbage collection
 //!
@@ -32,7 +39,6 @@
 //! it back before anything else runs ([`crate::interp`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,8 +50,8 @@ use crate::backend::{CompiledInstance, CompiledModule};
 use crate::decode::{self, CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, Module};
 use crate::ir::FuncCode;
 use crate::types::{
-    FuncType, GlobalType, MemType, PAGE_SIZE, RUNTIME_MAX_PAGES, RUNTIME_MAX_TABLE, TableType,
-    ValType,
+    FuncType, GlobalType, HeapType, MemType, PAGE_SIZE, RUNTIME_MAX_PAGES, RUNTIME_MAX_TABLE,
+    TableType, ValType,
 };
 
 /// A trap.
@@ -73,6 +79,22 @@ pub enum Trap {
     StackExhausted,
     /// `throw_ref` of a null reference.
     NullReference,
+    /// `call_ref` of a null reference.
+    NullFuncReference,
+    /// Struct access through a null reference.
+    NullStructReference,
+    /// Array access through a null reference.
+    NullArrayReference,
+    /// `i31.get` of a null reference.
+    NullI31Reference,
+    /// `ref.as_non_null` of a null reference.
+    NullRef,
+    /// `ref.cast` failure.
+    CastFailure,
+    /// Out-of-bounds array access.
+    ArrayOutOfBounds,
+    /// An array too large to allocate.
+    ArrayTooLarge,
 }
 
 impl Trap {
@@ -90,6 +112,14 @@ impl Trap {
             Trap::InvalidConversion => "invalid conversion to integer",
             Trap::StackExhausted => "call stack exhausted",
             Trap::NullReference => "null exception reference",
+            Trap::NullFuncReference => "null function reference",
+            Trap::NullStructReference => "null structure reference",
+            Trap::NullArrayReference => "null array reference",
+            Trap::NullI31Reference => "null i31 reference",
+            Trap::NullRef => "null reference",
+            Trap::CastFailure => "cast failure",
+            Trap::ArrayOutOfBounds => "out of bounds array access",
+            Trap::ArrayTooLarge => "array too large",
         }
     }
 
@@ -107,6 +137,14 @@ impl Trap {
             9 => Trap::InvalidConversion,
             10 => Trap::StackExhausted,
             11 => Trap::NullReference,
+            12 => Trap::NullFuncReference,
+            13 => Trap::NullStructReference,
+            14 => Trap::NullArrayReference,
+            15 => Trap::NullI31Reference,
+            16 => Trap::NullRef,
+            17 => Trap::CastFailure,
+            18 => Trap::ArrayOutOfBounds,
+            19 => Trap::ArrayTooLarge,
             _ => return None,
         })
     }
@@ -125,6 +163,14 @@ impl Trap {
             Trap::InvalidConversion => 9,
             Trap::StackExhausted => 10,
             Trap::NullReference => 11,
+            Trap::NullFuncReference => 12,
+            Trap::NullStructReference => 13,
+            Trap::NullArrayReference => 14,
+            Trap::NullI31Reference => 15,
+            Trap::NullRef => 16,
+            Trap::CastFailure => 17,
+            Trap::ArrayOutOfBounds => 18,
+            Trap::ArrayTooLarge => 19,
         }
     }
 }
@@ -164,17 +210,24 @@ pub fn exit_to_throw(vm: &mut Vm, e: Exit) -> Throw {
 
 // ----------------------------------------------------------- signatures
 
-thread_local! {
-    static SIGS: RefCell<HashMap<FuncType, u32>> = RefCell::new(HashMap::new());
+/// The canonical id ([`crate::canon`]) of a function type of no module
+/// (canonical types, e.g. built by the JS API): a final type in a
+/// recursion group of its own.
+pub fn sig_id(t: &FuncType) -> u32 {
+    let sub = crate::types::SubType {
+        is_final: true,
+        supertype: None,
+        composite: crate::types::CompositeType::Func(t.clone()),
+    };
+    crate::canon::register_group(&[sub], u32::MAX, &[])
 }
 
-/// A thread-wide id of a function type: equal types get equal ids.
-pub fn sig_id(t: &FuncType) -> u32 {
-    SIGS.with(|s| {
-        let mut s = s.borrow_mut();
-        let n = s.len() as u32;
-        *s.entry(t.clone()).or_insert(n)
-    })
+/// Whether a function of canonical type `actual` may be called as one of
+/// canonical type `expected` (`call_indirect`): equal types or a declared
+/// subtype.
+#[inline]
+pub fn sig_matches(actual: u32, expected: u32) -> bool {
+    actual == expected || crate::canon::type_sub(actual, expected)
 }
 
 // --------------------------------------------------------------- module
@@ -187,8 +240,13 @@ pub struct ModuleRt {
     pub module: Arc<Module>,
     /// Compiled function bodies (defined functions).
     pub code: Arc<[FuncCode]>,
-    /// Signature id of each type index.
+    /// Canonical type id ([`crate::canon`]) of each type index (the
+    /// signature of function types).
     pub sigs: Vec<u32>,
+    /// Canonical function type of each type index (empty for others).
+    pub canon_types: Vec<FuncType>,
+    /// Object layout of each struct and array type index.
+    pub layouts: Vec<Option<Rc<crate::canon::Layout>>>,
     /// Compiled code, if a backend compiled the module.
     pub compiled: Option<Rc<dyn CompiledModule>>,
     /// Whether each defined function is compiled.
@@ -210,16 +268,24 @@ impl ModuleRt {
     /// Decodes and validates `bytes` (no compiled code yet).
     pub fn new(bytes: &[u8]) -> Result<ModuleRt, CompileError> {
         let mut module = decode::decode(bytes)?;
-        let code = crate::validate::validate(&module)?;
+        let code = crate::validate::validate(&mut module)?;
         for b in &mut module.bodies {
             b.code = Vec::new();
         }
-        let sigs = module.types.iter().map(sig_id).collect();
+        let sigs = module.canon.clone();
+        let canon_types = module
+            .types
+            .iter()
+            .map(|t| crate::canon::canon_func(t, &module.canon))
+            .collect();
+        let layouts = sigs.iter().map(|&id| crate::canon::layout(id)).collect();
         let n = code.len();
         Ok(ModuleRt {
             module: Arc::new(module),
             code: code.into(),
             sigs,
+            canon_types,
+            layouts,
             compiled: None,
             compiled_mask: vec![false; n],
             bytes: bytes.into(),
@@ -240,6 +306,26 @@ impl ModuleRt {
     /// The type of function `f` (any index space position).
     pub fn func_type(&self, f: u32) -> &FuncType {
         &self.module.types[self.module.funcs[f as usize] as usize]
+    }
+
+    /// A value type of the module with its type indices made canonical.
+    pub fn canon_val(&self, t: ValType) -> ValType {
+        crate::canon::canon_val(t, &self.sigs)
+    }
+
+    /// A reference type of the module made canonical.
+    pub fn canon_ref(&self, t: crate::types::RefType) -> crate::types::RefType {
+        crate::types::RefType {
+            nullable: t.nullable,
+            heap: crate::canon::canon_heap(t.heap, &self.sigs),
+        }
+    }
+
+    /// The layout of struct or array type index `ty`.
+    pub fn layout(&self, ty: u32) -> &Rc<crate::canon::Layout> {
+        self.layouts[ty as usize]
+            .as_ref()
+            .expect("struct or array type")
     }
 }
 
@@ -592,6 +678,8 @@ pub enum ExternVal {
 pub struct TagInst {
     /// The type (parameters: the exception's payload).
     pub ty: FuncType,
+    /// Canonical id of the type.
+    pub sig: u32,
     /// `WebAssembly.JSTag`: exceptions thrown with it are the JS value of
     /// their `externref`, and it catches every JS value that is not a
     /// `WebAssembly.Exception`.
@@ -601,10 +689,17 @@ pub struct TagInst {
 }
 
 impl TagInst {
-    /// A new tag of type `ty`.
+    /// A new tag of type `ty` (a type of its own recursion group).
     pub fn new(ty: FuncType) -> TagInst {
+        let sig = sig_id(&ty);
+        TagInst::with_sig(ty, sig)
+    }
+
+    /// A new tag of type `ty` with canonical id `sig`.
+    pub fn with_sig(ty: FuncType, sig: u32) -> TagInst {
         TagInst {
             ty,
+            sig,
             js: false,
             obj: Cell::new(None),
         }
@@ -718,10 +813,10 @@ impl InstanceRt {
     /// A function instance for function `f` (a new one for defined
     /// functions: use [`InstanceRt::func_ref`] for identity).
     pub fn func_inst(self: &Rc<Self>, f: u32) -> FuncInst {
-        let ty = self.module.func_type(f).clone();
+        let ti = self.module.module.funcs[f as usize] as usize;
         FuncInst {
-            sig: sig_id(&ty),
-            ty,
+            sig: self.module.sigs[ti],
+            ty: self.module.canon_types[ti].clone(),
             kind: FuncKind::Wasm {
                 inst: self.clone(),
                 index: f,
@@ -741,9 +836,10 @@ impl InstanceRt {
     }
 }
 
-/// The JS object of reference `bits` (`None` for null).
+/// The JS object of reference `bits` (`None` for null and `i31`).
+#[inline]
 pub fn ref_object(bits: u64) -> Option<Value> {
-    if bits == 0 {
+    if bits == 0 || crate::gc::is_i31(bits) {
         None
     } else {
         Some(Value::Object(ObjRef::from_bits(bits - 1)))
@@ -771,7 +867,8 @@ static EXTERN_BOX: HostClass = HostClass {
     exotic: None,
 };
 
-/// `ToJSValue` of the value in `slots` (one or two slots) of type `t`.
+/// `ToJSValue` of the value in `slots` (one or two slots) of type `t`
+/// (canonical).
 pub fn to_js(vm: &mut Vm, t: ValType, slots: &[u64]) -> JsResult<Value> {
     let x = slots[0];
     Ok(match t {
@@ -780,24 +877,34 @@ pub fn to_js(vm: &mut Vm, t: ValType, slots: &[u64]) -> JsResult<Value> {
         ValType::F32 => Value::Number(f64::from(f32::from_bits(x as u32))),
         ValType::F64 => Value::Number(f64::from_bits(x)),
         ValType::V128 => return Err(vm.type_error("v128 values cannot be passed to JavaScript")),
-        ValType::FuncRef => ref_object(x).unwrap_or(Value::Null),
-        ValType::ExnRef => {
-            return Err(vm.type_error("exnref values cannot be passed to JavaScript"));
+        ValType::Ref(r) => {
+            if crate::canon::top(r.heap) == HeapType::Exn {
+                return Err(vm.type_error("exnref values cannot be passed to JavaScript"));
+            }
+            ref_to_js(vm, x)
         }
-        ValType::ExternRef => match ref_object(x) {
-            None => Value::Null,
-            Some(Value::Object(o)) => match vm.host_data(o) {
-                Some(h) if std::ptr::eq(h.class, &EXTERN_BOX) => {
-                    h.slots.first().cloned().unwrap_or(Value::Undefined)
-                }
-                _ => Value::Object(o),
-            },
-            Some(v) => v,
-        },
     })
 }
 
-/// `ToWebAssemblyValue` of `v` as type `t`, into `out` (one or two slots).
+/// The JS value of a reference (not an `exnref`).
+pub fn ref_to_js(vm: &Vm, bits: u64) -> Value {
+    if crate::gc::is_i31(bits) {
+        return Value::Number(f64::from(crate::gc::i31_get_s(bits)));
+    }
+    match ref_object(bits) {
+        None => Value::Null,
+        Some(Value::Object(o)) => match vm.host_data(o) {
+            Some(h) if std::ptr::eq(h.class, &EXTERN_BOX) => {
+                h.slots.first().cloned().unwrap_or(Value::Undefined)
+            }
+            _ => Value::Object(o),
+        },
+        Some(v) => v,
+    }
+}
+
+/// `ToWebAssemblyValue` of `v` as type `t` (canonical), into `out` (one or
+/// two slots).
 pub fn from_js(vm: &mut Vm, t: ValType, v: &Value, out: &mut [u64]) -> JsResult<()> {
     out[0] = match t {
         ValType::I32 => u64::from(vm.to_int32(v)? as u32),
@@ -805,26 +912,46 @@ pub fn from_js(vm: &mut Vm, t: ValType, v: &Value, out: &mut [u64]) -> JsResult<
         ValType::F32 => u64::from((vm.to_number(v)? as f32).to_bits()),
         ValType::F64 => vm.to_number(v)?.to_bits(),
         ValType::V128 => return Err(vm.type_error("v128 values cannot be passed from JavaScript")),
-        ValType::FuncRef => match v {
-            Value::Null => 0,
+        ValType::Ref(r) => ref_from_js(vm, r, v)?,
+    };
+    Ok(())
+}
+
+/// `ToWebAssemblyValue` of `v` as reference type `r` (canonical).
+pub fn ref_from_js(vm: &mut Vm, r: crate::types::RefType, v: &Value) -> JsResult<u64> {
+    if matches!(v, Value::Null) {
+        if r.nullable {
+            return Ok(0);
+        }
+        return Err(vm.type_error("null is not a valid value of a non-nullable reference type"));
+    }
+    let bits = match crate::canon::top(r.heap) {
+        HeapType::Exn => {
+            return Err(vm.type_error("exnref values cannot be passed from JavaScript"));
+        }
+        HeapType::Func => match v {
             Value::Object(o) if crate::jsapi::func_of_exported(vm, *o).is_some() => {
                 ref_bits(Some(*o))
             }
             _ => return Err(vm.type_error("value is not an exported WebAssembly function")),
         },
-        ValType::ExternRef => extern_bits(vm, v),
-        ValType::ExnRef => {
-            return Err(vm.type_error("exnref values cannot be passed from JavaScript"));
-        }
+        _ => extern_bits(vm, v),
     };
-    Ok(())
+    if !crate::gc::ref_matches(vm, bits, r) {
+        return Err(vm.type_error("value does not match the WebAssembly reference type"));
+    }
+    Ok(bits)
 }
 
-/// The `externref` of a JS value.
+/// The `externref` (or `anyref`) of a JS value: numbers in the `i31`
+/// range are `i31` references, objects themselves, other values boxed.
 pub fn extern_bits(vm: &mut Vm, v: &Value) -> u64 {
     match v {
         Value::Null => 0,
         Value::Object(o) => ref_bits(Some(*o)),
+        Value::Number(n) if crate::gc::i31_of_number(*n).is_some() => {
+            crate::gc::i31_of_number(*n).unwrap_or(0)
+        }
         _ => {
             let mut h = HostData::new(&EXTERN_BOX);
             h.slots.push(v.clone());
@@ -843,17 +970,19 @@ pub fn default_value(t: ValType) -> [u64; 2] {
 
 // ------------------------------------------------------- instantiation
 
-/// Marks a function reference not created yet (see [`instantiate`]).
-const PENDING_FUNC: u64 = u64::MAX;
+/// Most slots of an array this implementation allocates (1 GiB).
+pub const MAX_ARRAY_SLOTS: u64 = 1 << 27;
 
-/// Evaluates a constant expression.
+/// Evaluates a constant expression of a module of `inst` (whose globals
+/// before those the expression may read are initialized).
 pub(crate) fn eval_const(
     vm: &mut Vm,
-    inst: Option<&Rc<InstanceRt>>,
-    globals: &[Rc<GlobalInst>],
+    inst: &Rc<InstanceRt>,
     e: &ConstExpr,
-) -> [u64; 2] {
+) -> Result<[u64; 2], Trap> {
+    let m = &inst.module;
     let mut stack: Vec<[u64; 2]> = Vec::new();
+    let pop = |stack: &mut Vec<[u64; 2]>| stack.pop().unwrap_or_default();
     for op in &e.ops {
         let v = match *op {
             ConstOp::I32(x) => [u64::from(x as u32), 0],
@@ -862,17 +991,14 @@ pub(crate) fn eval_const(
             ConstOp::F64(x) => [x, 0],
             ConstOp::V128(x) => [x as u64, (x >> 64) as u64],
             ConstOp::RefNull(_) => [0, 0],
-            ConstOp::RefFunc(f) => match inst {
-                Some(i) => [i.func_ref(vm, f), 0],
-                None => [u64::from(f), PENDING_FUNC],
-            },
+            ConstOp::RefFunc(f) => [inst.func_ref(vm, f), 0],
             ConstOp::GlobalGet(g) => {
-                let g = &globals[g as usize];
+                let g = &inst.globals[g as usize];
                 [g.lo.get(), g.hi.get()]
             }
             ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
-                let b = stack.pop().unwrap_or_default()[0] as u32;
-                let a = stack.pop().unwrap_or_default()[0] as u32;
+                let b = pop(&mut stack)[0] as u32;
+                let a = pop(&mut stack)[0] as u32;
                 let r = match *op {
                     ConstOp::I32Add => a.wrapping_add(b),
                     ConstOp::I32Sub => a.wrapping_sub(b),
@@ -881,8 +1007,8 @@ pub(crate) fn eval_const(
                 [u64::from(r), 0]
             }
             ConstOp::I64Add | ConstOp::I64Sub | ConstOp::I64Mul => {
-                let b = stack.pop().unwrap_or_default()[0];
-                let a = stack.pop().unwrap_or_default()[0];
+                let b = pop(&mut stack)[0];
+                let a = pop(&mut stack)[0];
                 let r = match *op {
                     ConstOp::I64Add => a.wrapping_add(b),
                     ConstOp::I64Sub => a.wrapping_sub(b),
@@ -890,10 +1016,45 @@ pub(crate) fn eval_const(
                 };
                 [r, 0]
             }
+            ConstOp::StructNew(x) | ConstOp::StructNewDefault(x) => {
+                let layout = m.layout(x).clone();
+                let mut data = vec![0u64; layout.slots as usize];
+                if matches!(op, ConstOp::StructNew(_)) {
+                    let n = layout.fields.len();
+                    let vals = stack.split_off(stack.len().saturating_sub(n));
+                    for (i, v) in vals.iter().enumerate() {
+                        crate::gc::store(&mut data, layout.offsets[i] as usize, layout.fields[i].storage, v);
+                    }
+                }
+                [crate::gc::alloc(vm, layout, data), 0]
+            }
+            ConstOp::ArrayNew(x) | ConstOp::ArrayNewDefault(x) => {
+                let layout = m.layout(x).clone();
+                let n = u64::from(pop(&mut stack)[0] as u32);
+                let v = if matches!(op, ConstOp::ArrayNew(_)) {
+                    pop(&mut stack)
+                } else {
+                    [0, 0]
+                };
+                let data = crate::gc::filled(&layout, v, n)?;
+                [crate::gc::alloc(vm, layout, data), 0]
+            }
+            ConstOp::ArrayNewFixed(x, n) => {
+                let layout = m.layout(x).clone();
+                let vals = stack.split_off(stack.len().saturating_sub(n as usize));
+                let es = layout.slots as usize;
+                let mut data = vec![0u64; vals.len() * es];
+                for (i, v) in vals.iter().enumerate() {
+                    crate::gc::store(&mut data, i * es, layout.fields[0].storage, v);
+                }
+                [crate::gc::alloc(vm, layout, data), 0]
+            }
+            ConstOp::RefI31 => [crate::gc::i31_bits(pop(&mut stack)[0] as u32), 0],
+            ConstOp::AnyConvertExtern | ConstOp::ExternConvertAny => pop(&mut stack),
         };
         stack.push(v);
     }
-    stack.pop().unwrap_or_default()
+    Ok(stack.pop().unwrap_or_default())
 }
 
 /// A failure of instantiation.
@@ -936,13 +1097,22 @@ pub fn instantiate(
         }
     }
     for &t in &m.tags[m.imported_tags as usize..] {
-        tags.push(Rc::new(TagInst::new(m.types[t as usize].clone())));
+        tags.push(Rc::new(TagInst::with_sig(
+            module.canon_types[t as usize].clone(),
+            module.sigs[t as usize],
+        )));
     }
-    for t in &m.tables[m.imported_tables as usize..] {
-        let ti = TableInst::new(t, 0).ok_or(InstantiateError::Resource("table too large"))?;
+    let mut defined_tables = Vec::new();
+    for (i, t) in m.tables[m.imported_tables as usize..].iter().enumerate() {
+        let ty = TableType {
+            elem: module.canon_val(t.elem),
+            limits: t.limits,
+        };
+        let ti = TableInst::new(&ty, 0).ok_or(InstantiateError::Resource("table too large"))?;
         let ti = Rc::new(ti);
         crate::jsapi::table_object(vm, &ti, None);
-        tables.push(ti);
+        tables.push(ti.clone());
+        defined_tables.push((ti, m.table_inits.get(i).cloned().flatten()));
     }
     for t in &m.mems[m.imported_mems as usize..] {
         let mi = MemoryInst::new(vm, t)
@@ -951,14 +1121,16 @@ pub fn instantiate(
         crate::jsapi::memory_object(vm, &mi, None);
         mems.push(mi);
     }
-    // Globals. Initializers may read earlier globals and create function
-    // references, which need the instance: those are recorded as pending
-    // function indices (`hi == PENDING_FUNC`) and resolved below.
+    // Globals: created here, initialized (in order) once the instance
+    // exists (their initializers may create function references).
     let ndefined_globals = m.globals.len() - m.imported_globals as usize;
     let mut defined_globals = Vec::with_capacity(ndefined_globals);
-    for (i, gt) in m.globals[m.imported_globals as usize..].iter().enumerate() {
-        let v = eval_const(vm, None, &globals, &m.global_inits[i]);
-        let g = Rc::new(GlobalInst::new(*gt, v));
+    for gt in &m.globals[m.imported_globals as usize..] {
+        let ty = GlobalType {
+            ty: module.canon_val(gt.ty),
+            mutable: gt.mutable,
+        };
+        let g = Rc::new(GlobalInst::new(ty, [0, 0]));
         globals.push(g.clone());
         defined_globals.push(g);
     }
@@ -978,20 +1150,24 @@ pub fn instantiate(
         compiled: RefCell::new(None),
     });
     crate::jsapi::instance_anchor(vm, &inst);
-    for g in &defined_globals {
-        if g.ty.ty == ValType::FuncRef && g.hi.get() == PENDING_FUNC {
-            let f = g.lo.get() as u32;
-            g.lo.set(inst.func_ref(vm, f));
-            g.hi.set(0);
-        }
+    for (i, g) in defined_globals.iter().enumerate() {
+        let v = eval_const(vm, &inst, &m.global_inits[i])?;
+        g.lo.set(v[0]);
+        g.hi.set(v[1]);
         crate::jsapi::global_object(vm, g, None);
+    }
+    for (t, init) in &defined_tables {
+        if let Some(e) = init {
+            let v = eval_const(vm, &inst, e)?[0];
+            t.elems.borrow_mut().fill(v);
+        }
     }
     // Evaluate element segments.
     let mut elems = Vec::with_capacity(m.elems.len());
     for s in &m.elems {
         let mut items = Vec::with_capacity(s.items.len());
         for e in &s.items {
-            items.push(eval_const(vm, Some(&inst), &inst.globals, e)[0]);
+            items.push(eval_const(vm, &inst, e)?[0]);
         }
         elems.push(Rc::<[u64]>::from(items));
     }
@@ -1009,7 +1185,7 @@ pub fn instantiate(
     for (i, s) in m.elems.iter().enumerate() {
         match &s.mode {
             ElemMode::Active { table, offset } => {
-                let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0];
+                let off = eval_const(vm, &inst, offset)?[0];
                 let off = if m.tables[*table as usize].limits.is64 {
                     off
                 } else {
@@ -1027,7 +1203,7 @@ pub fn instantiate(
     }
     for (i, d) in m.datas.iter().enumerate() {
         if let Some((mem, offset)) = &d.active {
-            let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0];
+            let off = eval_const(vm, &inst, offset)?[0];
             let off = if m.mems[*mem as usize].limits.is64 {
                 off
             } else {
@@ -1263,6 +1439,18 @@ pub fn limits_match(actual: &crate::types::Limits, expected: &crate::types::Limi
     }
 }
 
+/// Import subtyping of global types: `actual` (canonical) matches
+/// `expected` (of a module with canonical ids `canon`).
+pub fn global_matches(actual: &GlobalType, expected: &GlobalType, canon: &[u32]) -> bool {
+    let e = crate::canon::canon_val(expected.ty, canon);
+    actual.mutable == expected.mutable
+        && if actual.mutable {
+            actual.ty == e
+        } else {
+            crate::canon::val_sub(actual.ty, e)
+        }
+}
+
 /// Whether external value `v` matches import `desc` of `m` (`Err` with the
 /// reason if not).
 pub fn extern_matches(
@@ -1274,7 +1462,7 @@ pub fn extern_matches(
     use crate::decode::ImportDesc;
     match (desc, v) {
         (ImportDesc::Func(t), ExternVal::Func(f)) => {
-            if m.types[*t as usize] == f.ty {
+            if sig_matches(f.sig, m.canon[*t as usize]) {
                 Ok(())
             } else {
                 Err("function signature mismatch")
@@ -1282,7 +1470,7 @@ pub fn extern_matches(
         }
         (ImportDesc::Table(tt), ExternVal::Table(t)) => {
             let a = t.ty();
-            if a.elem == tt.elem
+            if a.elem == crate::canon::canon_val(tt.elem, &m.canon)
                 && a.limits.is64 == tt.limits.is64
                 && limits_match(&a.limits, &tt.limits)
             {
@@ -1299,14 +1487,14 @@ pub fn extern_matches(
             }
         }
         (ImportDesc::Global(gt), ExternVal::Global(g)) => {
-            if g.ty == *gt {
+            if global_matches(&g.ty, gt, &m.canon) {
                 Ok(())
             } else {
                 Err("global type mismatch")
             }
         }
         (ImportDesc::Tag(t), ExternVal::Tag(x)) => {
-            if m.types[*t as usize] == x.ty {
+            if x.sig == m.canon[*t as usize] {
                 Ok(())
             } else {
                 Err("incompatible import type")

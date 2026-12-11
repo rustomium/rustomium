@@ -21,9 +21,9 @@ fn main() {
     };
     for run in 0..runs {
         let t0 = Instant::now();
-        let module = oxide_js_wasm::decode::decode(&bytes).expect("decode");
+        let mut module = oxide_js_wasm::decode::decode(&bytes).expect("decode");
         let t1 = Instant::now();
-        let code = oxide_js_wasm::validate::validate(&module).expect("validate");
+        let code = oxide_js_wasm::validate::validate(&mut module).expect("validate");
         let t2 = Instant::now();
         drop((module, code));
         let mut m = oxide_js_wasm::ModuleRt::new(&bytes).expect("valid");

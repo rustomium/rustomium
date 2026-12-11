@@ -192,6 +192,8 @@ struct Script {
     definitions: HashMap<String, Rc<ModuleRt>>,
     /// The most recent instance.
     current: Option<Rc<InstanceRt>>,
+    /// The JS objects standing for `ref.host N` / `ref.extern N`.
+    hosts: HashMap<u32, oxide_js::raw::vm::ObjRef>,
 }
 
 fn run_file(path: &Path, tier: Tier, opts: &Options) -> Vec<(String, Outcome)> {
@@ -227,6 +229,7 @@ fn run_file(path: &Path, tier: Tier, opts: &Options) -> Vec<(String, Outcome)> {
         instances: HashMap::new(),
         definitions: HashMap::new(),
         current: None,
+        hosts: HashMap::new(),
     };
     if let Err(e) = s.register_spectest() {
         return vec![(file_id(path, 0, tier), Outcome::Fail(e))];
@@ -569,12 +572,25 @@ impl Script {
                 [b as u64, (b >> 64) as u64]
             }
             WastArgCore::RefNull(_) => [0, 0],
-            WastArgCore::RefExtern(n) => [
-                wrt::extern_bits(self.vm(), &Value::Number(f64::from(*n))),
-                0,
-            ],
-            WastArgCore::RefHost(_) => return Err("ref.host".into()),
+            WastArgCore::RefExtern(n) | WastArgCore::RefHost(n) => [self.host(*n), 0],
         })
+    }
+
+    /// The reference of host object `n` (created on first use, rooted by
+    /// the VM's host data).
+    fn host(&mut self, n: u32) -> u64 {
+        let o = match self.hosts.get(&n) {
+            Some(&o) => o,
+            None => {
+                let o = self.vm().new_object();
+                self.hosts.insert(n, o);
+                let all: Vec<Value> = self.hosts.values().map(|&o| Value::Object(o)).collect();
+                let a = self.vm().new_array(all);
+                self.vm().host_data.insert("wasm-spec hosts", Value::Object(a));
+                o
+            }
+        };
+        wrt::ref_bits(Some(o))
     }
 
     fn check_results(
@@ -610,7 +626,14 @@ impl Script {
         v: [u64; 2],
         e: &WastRetCore<'_>,
     ) -> bool {
-        use oxide_js::raw::wasm::types::ValType as T;
+        use oxide_js::raw::wasm::canon;
+        use oxide_js::raw::wasm::gc;
+        use oxide_js::raw::wasm::types::{HeapType as H, ValType as T};
+        let top = match t {
+            T::Ref(r) => Some(canon::top(r.heap)),
+            _ => None,
+        };
+        let gc_kind = |vm: &Vm, bits: u64| gc::object(vm, bits).map(|o| o.layout.kind);
         match e {
             WastRetCore::I32(x) => t == T::I32 && v[0] as u32 == *x as u32,
             WastRetCore::I64(x) => t == T::I64 && v[0] == *x as u64,
@@ -620,18 +643,27 @@ impl Script {
                 t == T::V128 && v128_matches(u128::from(v[0]) | (u128::from(v[1]) << 64), p)
             }
             WastRetCore::RefNull(_) => t.is_ref() && v[0] == 0,
-            WastRetCore::RefFunc(_) => t == T::FuncRef && v[0] != 0,
+            WastRetCore::RefFunc(_) => top == Some(H::Func) && v[0] != 0,
             WastRetCore::RefExtern(n) => {
-                if t != T::ExternRef || v[0] == 0 {
+                if top != Some(H::Extern) || v[0] == 0 {
                     return false;
                 }
                 match n {
                     None => true,
-                    Some(n) => {
-                        let js = wrt::to_js(self.vm(), T::ExternRef, &v[..1]);
-                        matches!(js, Ok(Value::Number(x)) if x == f64::from(*n))
-                    }
+                    Some(n) => v[0] == self.host(*n),
                 }
+            }
+            WastRetCore::RefHost(n) => top == Some(H::Any) && v[0] == self.host(*n),
+            WastRetCore::RefAny => top == Some(H::Any) && v[0] != 0,
+            WastRetCore::RefEq => {
+                top == Some(H::Any) && (gc::is_i31(v[0]) || gc::object(self.vm(), v[0]).is_some())
+            }
+            WastRetCore::RefI31 => top == Some(H::Any) && gc::is_i31(v[0]),
+            WastRetCore::RefStruct => {
+                top == Some(H::Any) && gc_kind(self.vm(), v[0]) == Some(canon::Kind::Struct)
+            }
+            WastRetCore::RefArray => {
+                top == Some(H::Any) && gc_kind(self.vm(), v[0]) == Some(canon::Kind::Array)
             }
             WastRetCore::Either(alts) => alts.iter().any(|a| self.matches(t, v, a)),
             _ => false,

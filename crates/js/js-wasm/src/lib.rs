@@ -10,7 +10,9 @@
 //!   `oxide-js-jit`, the only engine crate with `unsafe` code);
 //! * [`runtime`]: instances, instantiation, calls between JS, the
 //!   interpreter and compiled code, value conversions;
-//! * [`jsapi`]: the `WebAssembly` namespace object ([`install`]).
+//! * [`jsapi`]: the `WebAssembly` namespace object ([`install`]);
+//! * [`canon`]: canonical types (iso-recursive equivalence) and subtyping;
+//! * [`gc`]: structs, arrays and `i31` references.
 //!
 //! Supported: the MVP plus multi-value, sign-extension operators,
 //! non-trapping float-to-int conversions, bulk memory operations,
@@ -20,13 +22,19 @@
 //! (`return_call`, `return_call_indirect`) and exception handling
 //! (`try_table`, `throw`, `throw_ref`, `exnref`, the legacy
 //! `try`/`catch`/`rethrow`/`delegate`; `WebAssembly.Tag`, `Exception` and
-//! `JSTag`). Not supported: threads and shared memories, typed function
-//! references (`call_ref`, `return_call_ref`) and GC.
+//! `JSTag`), typed function references (`call_ref`, `return_call_ref`,
+//! `br_on_null`, non-nullable locals, table initializers) and GC
+//! (recursion groups, subtyping, structs, arrays, `i31ref`, casts; GC
+//! objects are opaque JS objects managed by the VM's collector). Functions
+//! that use references run in the interpreter. Not supported: threads and
+//! shared memories.
 
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod canon;
 pub mod decode;
+pub mod gc;
 pub mod interp;
 pub mod ir;
 pub mod jsapi;

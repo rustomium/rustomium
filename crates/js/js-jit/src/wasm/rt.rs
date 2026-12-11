@@ -411,7 +411,7 @@ unsafe extern "C" fn h_call_indirect(
             let Some(fi) = func_from_ref(vm, bits) else {
                 return Err(Exit::Trap(Trap::UninitializedElement));
             };
-            if fi.sig != inst.module.sigs[ty as usize] {
+            if !oxide_js_wasm::runtime::sig_matches(fi.sig, inst.module.sigs[ty as usize]) {
                 return Err(Exit::Trap(Trap::IndirectCallTypeMismatch));
             }
             let n = fi.ty.param_slots().max(fi.ty.result_slots()) as usize;
@@ -445,7 +445,7 @@ unsafe extern "C" fn h_tail_target(ctx: *mut WasmCtx, table: u32, ty: u32, index
             let Some(fi) = func_from_ref(vm, bits) else {
                 return Err(Exit::Trap(Trap::UninitializedElement));
             };
-            if fi.sig != inst.module.sigs[ty as usize] {
+            if !oxide_js_wasm::runtime::sig_matches(fi.sig, inst.module.sigs[ty as usize]) {
                 return Err(Exit::Trap(Trap::IndirectCallTypeMismatch));
             }
             if let FuncKind::Wasm {
