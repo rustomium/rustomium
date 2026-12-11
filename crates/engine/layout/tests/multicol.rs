@@ -230,3 +230,31 @@ fn empty_floats_are_sliced() {
     assert_eq!(d.rects("f").len(), 3, "{:?}", d.rects("f"));
     assert_rect(d.rect("c"), 200.0, 50.0, 100.0, 1.0);
 }
+
+#[test]
+fn layout_containment_is_not_monolithic() {
+    // (CSS Containment 2 §3.2: forced breaks are allowed inside a box with
+    // layout containment, which is sliced like any block container.)
+    let d = run(
+        "<div id=m><div id=c><div id=a></div><div id=b></div></div></div>",
+        "#m { width: 210px; columns: 2; column-gap: 10px; column-fill: auto; height: 100px } \
+         #c { contain: layout } #c > div { height: 30px } #b { break-before: column }",
+    );
+    assert_rect(d.rect("a"), 0.0, 0.0, 100.0, 30.0);
+    assert_rect(d.rect("b"), 110.0, 0.0, 100.0, 30.0);
+    assert_eq!(d.rects("c").len(), 2);
+}
+
+#[test]
+fn breaks_inside_layout_containment_do_not_propagate() {
+    // (A forced break before the first child of a box with layout
+    // containment is not a break before the box.)
+    let d = run(
+        "<div id=m><div id=y></div><div id=c><div id=o></div></div></div>",
+        "#m { width: 210px; columns: 2; column-gap: 10px; column-fill: auto; height: 100px } \
+         #y, #o { height: 30px } #c { contain: layout; padding-top: 10px } \
+         #o { break-before: column }",
+    );
+    assert_rect(d.rect("y"), 0.0, 0.0, 100.0, 30.0);
+    assert_rect(d.rect("o"), 0.0, 40.0, 100.0, 30.0);
+}
