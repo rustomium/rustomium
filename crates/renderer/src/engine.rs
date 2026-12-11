@@ -3821,6 +3821,7 @@ fn serialize_computed(
     p("font-stretch", format!("{}%", num(cv.font.stretch)));
     rustomium_style::font_features::serialize_computed(&cv.font.features, &mut p);
     rustomium_style::multicol::serialize_computed(cv, &mut p);
+    rustomium_style::anchor::serialize_computed(cv, &mut p);
     p(
         "line-height",
         match cv.line_height {

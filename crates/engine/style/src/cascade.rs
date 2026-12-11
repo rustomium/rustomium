@@ -1813,31 +1813,92 @@ impl Computer<'_, '_> {
             (L::OverflowY, V::Overflow(o)) => cv.overflow_y = *o,
             (L::OverscrollBehaviorX, V::Overscroll(o)) => cv.overscroll_behavior.0 = *o,
             (L::OverscrollBehaviorY, V::Overscroll(o)) => cv.overscroll_behavior.1 = *o,
-            (L::Top, V::LPAuto(v)) => cv.inset.top = lpa(v, &ctx),
-            (L::Right, V::LPAuto(v)) => cv.inset.right = lpa(v, &ctx),
-            (L::Bottom, V::LPAuto(v)) => cv.inset.bottom = lpa(v, &ctx),
-            (L::Left, V::LPAuto(v)) => cv.inset.left = lpa(v, &ctx),
-            (L::MarginTop, V::LPAuto(v)) => cv.margin.top = lpa(v, &ctx),
-            (L::MarginRight, V::LPAuto(v)) => cv.margin.right = lpa(v, &ctx),
-            (L::MarginBottom, V::LPAuto(v)) => cv.margin.bottom = lpa(v, &ctx),
-            (L::MarginLeft, V::LPAuto(v)) => cv.margin.left = lpa(v, &ctx),
+            (
+                L::Top
+                | L::Right
+                | L::Bottom
+                | L::Left
+                | L::MarginTop
+                | L::MarginRight
+                | L::MarginBottom
+                | L::MarginLeft,
+                V::LPAuto(v),
+            ) => {
+                let p = crate::anchor::AnchorProp::of(id).expect("an anchor property");
+                let e = match v {
+                    LPAuto::LP(l) => crate::anchor::expr_of(l, &ctx),
+                    LPAuto::Auto => None,
+                };
+                let margin = matches!(
+                    id,
+                    L::MarginTop | L::MarginRight | L::MarginBottom | L::MarginLeft
+                );
+                // (With an anchor function: the initial value, until layout.)
+                let value = match (&e, margin) {
+                    (None, _) => lpa(v, &ctx),
+                    (Some(_), true) => LengthPercentageAuto::ZERO,
+                    (Some(_), false) => LengthPercentageAuto::Auto,
+                };
+                match id {
+                    L::Top => cv.inset.top = value,
+                    L::Right => cv.inset.right = value,
+                    L::Bottom => cv.inset.bottom = value,
+                    L::Left => cv.inset.left = value,
+                    L::MarginTop => cv.margin.top = value,
+                    L::MarginRight => cv.margin.right = value,
+                    L::MarginBottom => cv.margin.bottom = value,
+                    _ => cv.margin.left = value,
+                }
+                crate::anchor::set_expr(cv, p, e);
+            }
             (L::PaddingTop, V::LP(v)) => cv.padding.top = v.compute(&ctx),
             (L::PaddingRight, V::LP(v)) => cv.padding.right = v.compute(&ctx),
             (L::PaddingBottom, V::LP(v)) => cv.padding.bottom = v.compute(&ctx),
             (L::PaddingLeft, V::LP(v)) => cv.padding.left = v.compute(&ctx),
             (L::ZIndex, V::ZIndex(z)) => cv.z_index = *z,
-            (L::Width, V::Size(s)) => {
-                cv.width = size(s, &ctx);
-                cv.width_stretch = *s == SizeSpec::Stretch;
+            (L::Width | L::Height | L::MinWidth | L::MinHeight, V::Size(s)) => {
+                let e = match s {
+                    SizeSpec::LP(l) => crate::anchor::expr_of(l, &ctx),
+                    _ => None,
+                };
+                let value = if e.is_some() {
+                    Size::Auto
+                } else {
+                    size(s, &ctx)
+                };
+                match id {
+                    L::Width => {
+                        cv.width = value;
+                        cv.width_stretch = *s == SizeSpec::Stretch;
+                    }
+                    L::Height => {
+                        cv.height = value;
+                        cv.height_stretch = *s == SizeSpec::Stretch;
+                    }
+                    L::MinWidth => cv.min_width = value,
+                    _ => cv.min_height = value,
+                }
+                let p = crate::anchor::AnchorProp::of(id).expect("an anchor property");
+                crate::anchor::set_expr(cv, p, e);
             }
-            (L::Height, V::Size(s)) => {
-                cv.height = size(s, &ctx);
-                cv.height_stretch = *s == SizeSpec::Stretch;
+            (L::MaxWidth | L::MaxHeight, V::MaxSize(s)) => {
+                let e = match s {
+                    MaxSizeSpec::LP(l) => crate::anchor::expr_of(l, &ctx),
+                    _ => None,
+                };
+                let value = if e.is_some() {
+                    MaxSize::None
+                } else {
+                    max_size(s, &ctx)
+                };
+                if id == L::MaxWidth {
+                    cv.max_width = value;
+                } else {
+                    cv.max_height = value;
+                }
+                let p = crate::anchor::AnchorProp::of(id).expect("an anchor property");
+                crate::anchor::set_expr(cv, p, e);
             }
-            (L::MinWidth, V::Size(s)) => cv.min_width = size(s, &ctx),
-            (L::MinHeight, V::Size(s)) => cv.min_height = size(s, &ctx),
-            (L::MaxWidth, V::MaxSize(s)) => cv.max_width = max_size(s, &ctx),
-            (L::MaxHeight, V::MaxSize(s)) => cv.max_height = max_size(s, &ctx),
             (
                 L::BorderTopWidth | L::BorderRightWidth | L::BorderBottomWidth | L::BorderLeftWidth,
                 V::LineWidth(w),
@@ -2042,6 +2103,7 @@ impl Computer<'_, '_> {
             (_, V::Compositing(c)) => crate::compositing::apply(id, c, &ctx, self.scheme, cv),
             (_, V::FontFeature(f)) => crate::font_features::apply(id, f, cv),
             (_, V::Container(c)) => crate::container::apply(c, cv),
+            (_, V::Anchor(a)) => crate::anchor::apply(a, cv),
             (_, V::Svg(v)) => crate::svg::apply(id, v, &ctx, self.scheme, cv),
             _ => {}
         }
@@ -2095,6 +2157,9 @@ impl Computer<'_, '_> {
 /// Copies one longhand's computed value from `src` to `dst`.
 pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut ComputedValues) {
     use LonghandId as L;
+    if crate::anchor::copy_field(id, src, dst) {
+        return;
+    }
     match id {
         L::Display => dst.display = src.display,
         L::Position => dst.position = src.position,

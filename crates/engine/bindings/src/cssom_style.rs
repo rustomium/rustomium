@@ -263,6 +263,7 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
             .or_else(|| rustomium_style::scroll_snap::specified_value(name, &d.value))
             .or_else(|| rustomium_style::font_features::specified_value(name, &d.value))
             .or_else(|| rustomium_style::multicol::specified_value(name, &d.value))
+            .or_else(|| rustomium_style::anchor::specified_value(name, &d.value))
             .unwrap_or_else(|| d.value.clone());
         return Some((value, d.important));
     }
@@ -276,6 +277,14 @@ fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
         return Some((v.to_owned(), important));
     }
     if let Some(v) = rustomium_style::multicol::cssom_value(name, |n| {
+        decls
+            .iter()
+            .find(|d| d.name == n)
+            .map(|d| (d.value.clone(), d.important))
+    }) {
+        return Some(v);
+    }
+    if let Some(v) = rustomium_style::anchor::cssom_value(name, |n| {
         decls
             .iter()
             .find(|d| d.name == n)
