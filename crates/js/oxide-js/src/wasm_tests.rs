@@ -256,6 +256,56 @@ fn tables_and_globals() {
 }
 
 #[test]
+fn memory64_and_table64() {
+    check(
+        r#"(module
+          (memory (export "mem") i64 1 4)
+          (table (export "tab") i64 2 funcref)
+          (func $f (export "f") (result i32) i32.const 42)
+          (elem (table 0) (i64.const 1) func $f)
+          (func (export "store") (param i64 i32) local.get 0 local.get 1 i32.store)
+          (func (export "load") (param i64) (result i32) local.get 0 i32.load offset=4)
+          (func (export "size") (result i64) memory.size)
+          (func (export "grow") (param i64) (result i64) local.get 0 memory.grow)
+          (func (export "fill") (param i64 i32 i64)
+            local.get 0 local.get 1 local.get 2 memory.fill)
+          (func (export "call") (param i64) (result i32)
+            local.get 0 call_indirect (result i32))
+        )"#,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES)).exports;
+        e.store(8n, 0x01020304);
+        ok(e.load(4n) === 0x01020304, 'i64 addresses');
+        throws(() => e.load(65532n), WebAssembly.RuntimeError, 'bounds');
+        throws(() => e.load(-1n), WebAssembly.RuntimeError, 'huge address');
+        ok(e.size() === 1n, 'memory.size');
+        ok(e.grow(1n) === 1n && e.size() === 2n, 'memory.grow');
+        ok(e.grow(10n) === -1n, 'memory.grow failure');
+        ok(e.mem.grow(1n) === 2n, 'Memory.prototype.grow with a BigInt');
+        throws(() => e.mem.grow(1), TypeError, 'Number delta');
+        e.fill(100n, 7, 4n);
+        ok(new Uint8Array(e.mem.buffer)[103] === 7, 'memory.fill');
+        throws(() => e.fill(-2n, 7, 4n), WebAssembly.RuntimeError, 'memory.fill bounds');
+        ok(e.call(1n) === 42, 'call_indirect');
+        throws(() => e.call(1n << 40n), WebAssembly.RuntimeError, 'index past the table');
+        ok(e.tab.length === 2n && e.tab.get(1n) === e.f, 'Table with i64 indices');
+        ok(e.tab.grow(1n) === 2n && e.tab.length === 3n, 'Table.prototype.grow');
+        const m = new WebAssembly.Memory({ address: 'i64', initial: 1n, maximum: 2n });
+        ok(m.buffer.byteLength === 65536 && m.grow(1n) === 1n, 'Memory constructor');
+        throws(() => new WebAssembly.Memory({ address: 'i64', initial: 1 }), TypeError,
+          'Number initial');
+        throws(() => new WebAssembly.Memory({ address: 'i65', initial: 1 }), TypeError,
+          'bad address type');
+        const t = new WebAssembly.Table({ address: 'i64', element: 'anyfunc', initial: 1n });
+        ok(t.length === 1n, 'Table constructor');
+        const imp = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+          2, 8, 1, 1, 109, 1, 109, 2, 4, 1]));
+        throws(() => new WebAssembly.Instance(imp, { m: { m: new WebAssembly.Memory({ initial: 1 }) } }),
+          WebAssembly.LinkError, 'address types must match');
+        new WebAssembly.Instance(imp, { m: { m } });",
+    );
+}
+
+#[test]
 fn promises() {
     for (tier, mut rt) in tiers() {
         let src = format!(

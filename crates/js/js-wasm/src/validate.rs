@@ -17,7 +17,7 @@ use crate::decode::{
     CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, ImportDesc, Module, Reader, Result, err,
 };
 use crate::ir::{BinOp, FuncCode, IndirectSite, LoadKind, Op, StoreKind, UnOp};
-use crate::types::{FuncType, Limits, MAX_PAGES, ValType};
+use crate::types::{FuncType, Limits, MAX_PAGES, MAX_PAGES64, ValType};
 
 /// Validates `m` and compiles its function bodies.
 pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
@@ -113,15 +113,15 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             if t.elem != s.ty {
                 return err(offset.offset, "type mismatch");
             }
-            const_expr(m, offset, ValType::I32, nglobals)?;
+            const_expr(m, offset, t.limits.addr_type(), nglobals)?;
         }
     }
     for d in &m.datas {
         if let Some((mem, offset)) = &d.active {
-            if *mem as usize >= m.mems.len() {
+            let Some(mt) = m.mems.get(*mem as usize) else {
                 return err(offset.offset, "unknown memory");
-            }
-            const_expr(m, offset, ValType::I32, nglobals)?;
+            };
+            const_expr(m, offset, mt.limits.addr_type(), nglobals)?;
         }
     }
     let mut out = Vec::with_capacity(m.bodies.len());
@@ -137,6 +137,9 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
 }
 
 fn table_limits(l: &Limits) -> Result<()> {
+    if l.shared {
+        return err(0, "tables cannot be shared");
+    }
     if let Some(max) = l.max
         && l.min > max
     {
@@ -146,8 +149,16 @@ fn table_limits(l: &Limits) -> Result<()> {
 }
 
 fn mem_limits(l: &Limits) -> Result<()> {
-    if l.min > MAX_PAGES || l.max.is_some_and(|m| m > MAX_PAGES) {
-        return err(0, "memory size must be at most 65536 pages (4GiB)");
+    let most = if l.is64 { MAX_PAGES64 } else { MAX_PAGES };
+    if l.min > most || l.max.is_some_and(|m| m > most) {
+        return err(
+            0,
+            if l.is64 {
+                "memory size must be at most 2^48 pages"
+            } else {
+                "memory size must be at most 65536 pages (4GiB)"
+            },
+        );
     }
     if let Some(max) = l.max
         && l.min > max
@@ -813,16 +824,13 @@ impl<'a> FuncCompiler<'a> {
         Ok(())
     }
 
-    fn need_memory(&self, idx: u32) -> Result<()> {
-        if (idx as usize) >= self.m.mems.len() {
-            return self.fail("unknown memory");
-        }
-        Ok(())
-    }
-
     /// Reads a memarg; checks the alignment against `natural` bytes.
-    /// Returns the offset and the memory index.
-    fn memarg(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+    /// Returns the offset, the memory index and whether the memory is
+    /// 64-bit. Offsets of 64-bit memories past `u32::MAX` become
+    /// `u32::MAX`: accesses with them trap either way (no memory this
+    /// implementation allocates reaches 4 GiB, see
+    /// [`crate::types::RUNTIME_MAX_PAGES`]).
+    fn memarg(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)> {
         let mut align = r.u32()?;
         let mut mem = 0;
         if align >= 128 {
@@ -832,12 +840,40 @@ impl<'a> FuncCompiler<'a> {
             align -= 64;
             mem = r.u32()?;
         }
-        let offset = r.u32()?;
-        self.need_memory(mem)?;
+        let offset = r.u64()?;
+        let is64 = self.mem64(mem)?;
         if 1u64 << align.min(63) > u64::from(natural) || align >= 32 {
             return self.fail("alignment must not be larger than natural");
         }
-        Ok((offset, mem))
+        if !is64 && offset > u64::from(u32::MAX) {
+            return self.fail("offset out of range");
+        }
+        Ok((offset.min(u64::from(u32::MAX)) as u32, mem, is64))
+    }
+
+    /// Whether memory `idx` (which must exist) is 64-bit.
+    fn mem64(&self, idx: u32) -> Result<bool> {
+        match self.m.mems.get(idx as usize) {
+            Some(t) => Ok(t.limits.is64),
+            None => self.fail("unknown memory"),
+        }
+    }
+
+    /// The address type of memory `idx`.
+    fn mem_addr(&self, idx: u32) -> Result<ValType> {
+        Ok(if self.mem64(idx)? {
+            ValType::I64
+        } else {
+            ValType::I32
+        })
+    }
+
+    /// The index type of table `idx`.
+    fn table_addr(&self, idx: u32) -> Result<ValType> {
+        match self.m.tables.get(idx as usize) {
+            Some(t) => Ok(t.limits.addr_type()),
+            None => self.fail("unknown table"),
+        }
     }
 
     fn table(&self, idx: u32) -> Result<ValType> {
@@ -1092,11 +1128,17 @@ impl<'a> FuncCompiler<'a> {
                         .iter()
                         .chain(ft.results.iter())
                         .any(|t| t.is_ref());
-                    let i = self.pop_t(ValType::I32)?;
+                    let at = self.table_addr(table)?;
+                    let i = self.pop_t(at)?;
                     let (base, refs) = self.do_call(&ft)?;
                     if self.live() {
                         let site = self.code.indirect.len() as u32;
-                        self.code.indirect.push(IndirectSite { table, ty, refs });
+                        self.code.indirect.push(IndirectSite {
+                            table,
+                            ty,
+                            refs,
+                            wide: at == ValType::I64,
+                        });
                         self.emit(Op::CallIndirect {
                             site,
                             i: i.src,
@@ -1261,7 +1303,7 @@ impl<'a> FuncCompiler<'a> {
                     let tab = r.u32()?;
                     let t = self.table(tab)?;
                     self.code.uses_refs = true;
-                    let i = self.pop_t(ValType::I32)?;
+                    let i = self.pop_t(self.table_addr(tab)?)?;
                     let res = self.push(t);
                     self.emit_def(
                         Op::TableGet {
@@ -1277,7 +1319,7 @@ impl<'a> FuncCompiler<'a> {
                     let t = self.table(tab)?;
                     self.code.uses_refs = true;
                     let v = self.pop_t(t)?;
-                    let i = self.pop_t(ValType::I32)?;
+                    let i = self.pop_t(self.table_addr(tab)?)?;
                     self.emit(Op::TableSet {
                         tab,
                         i: i.src,
@@ -1286,37 +1328,33 @@ impl<'a> FuncCompiler<'a> {
                 }
                 0x28..=0x35 => {
                     let k = LoadKind::from_code(op).expect("load opcode");
-                    let (off, m) = self.memarg(r, k.size())?;
-                    let a = self.pop_t(ValType::I32)?;
+                    let (off, m, is64) = self.memarg(r, k.size())?;
+                    let a = self.pop_t(if is64 { ValType::I64 } else { ValType::I32 })?;
                     let res = self.push(k.ty());
-                    self.emit_def(
-                        Op::Load {
-                            k,
-                            d: res.slot,
-                            a: a.src,
-                            off,
-                            m,
-                        },
-                        res.slot,
-                    );
+                    let (d, a) = (res.slot, a.src);
+                    let op = if is64 {
+                        Op::Load64 { k, d, a, off, m }
+                    } else {
+                        Op::Load { k, d, a, off, m }
+                    };
+                    self.emit_def(op, res.slot);
                 }
                 0x36..=0x3E => {
                     let k = StoreKind::from_code(op).expect("store opcode");
-                    let (off, m) = self.memarg(r, k.size())?;
+                    let (off, m, is64) = self.memarg(r, k.size())?;
                     let v = self.pop_t(k.ty())?;
-                    let a = self.pop_t(ValType::I32)?;
-                    self.emit(Op::Store {
-                        k,
-                        a: a.src,
-                        v: v.src,
-                        off,
-                        m,
+                    let a = self.pop_t(if is64 { ValType::I64 } else { ValType::I32 })?;
+                    let (a, v) = (a.src, v.src);
+                    self.emit(if is64 {
+                        Op::Store64 { k, a, v, off, m }
+                    } else {
+                        Op::Store { k, a, v, off, m }
                     });
                 }
                 0x3F => {
                     let mem = r.u32()?;
-                    self.need_memory(mem)?;
-                    let res = self.push(ValType::I32);
+                    let at = self.mem_addr(mem)?;
+                    let res = self.push(at);
                     self.emit_def(
                         Op::MemorySize {
                             d: res.slot,
@@ -1327,9 +1365,9 @@ impl<'a> FuncCompiler<'a> {
                 }
                 0x40 => {
                     let mem = r.u32()?;
-                    self.need_memory(mem)?;
-                    let n = self.pop_t(ValType::I32)?;
-                    let res = self.push(ValType::I32);
+                    let at = self.mem_addr(mem)?;
+                    let n = self.pop_t(at)?;
+                    let res = self.push(at);
                     self.emit_def(
                         Op::MemoryGrow {
                             d: res.slot,
@@ -1459,9 +1497,9 @@ impl<'a> FuncCompiler<'a> {
             8 => {
                 let seg = r.u32()?;
                 let mem = r.u32()?;
-                self.need_memory(mem)?;
+                let at = self.mem_addr(mem)?;
                 self.need_data(seg)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let base = self.pop_contiguous(&[at, I32, I32])?;
                 self.emit(Op::MemoryInit { seg, base, m: mem });
             }
             9 => {
@@ -1472,15 +1510,15 @@ impl<'a> FuncCompiler<'a> {
             10 => {
                 let d = r.u32()?;
                 let s = r.u32()?;
-                self.need_memory(d)?;
-                self.need_memory(s)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let (dt, st) = (self.mem_addr(d)?, self.mem_addr(s)?);
+                let nt = if dt == I32 || st == I32 { I32 } else { dt };
+                let base = self.pop_contiguous(&[dt, st, nt])?;
                 self.emit(Op::MemoryCopy { base, dm: d, sm: s });
             }
             11 => {
                 let mem = r.u32()?;
-                self.need_memory(mem)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let at = self.mem_addr(mem)?;
+                let base = self.pop_contiguous(&[at, I32, at])?;
                 self.emit(Op::MemoryFill { base, m: mem });
             }
             12 => {
@@ -1491,7 +1529,8 @@ impl<'a> FuncCompiler<'a> {
                 if tt != et {
                     return self.fail("type mismatch");
                 }
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let at = self.table_addr(tab)?;
+                let base = self.pop_contiguous(&[at, I32, I32])?;
                 self.emit(Op::TableInit { tab, seg, base });
             }
             13 => {
@@ -1507,16 +1546,19 @@ impl<'a> FuncCompiler<'a> {
                 if t1 != t2 {
                     return self.fail("type mismatch");
                 }
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let (da, sa) = (self.table_addr(dt)?, self.table_addr(st)?);
+                let na = if da == I32 || sa == I32 { I32 } else { da };
+                let base = self.pop_contiguous(&[da, sa, na])?;
                 self.emit(Op::TableCopy { dt, st, base });
             }
             15 => {
                 let tab = r.u32()?;
                 let t = self.table(tab)?;
+                let at = self.table_addr(tab)?;
                 self.code.uses_refs = true;
-                let n = self.pop_t(I32)?;
+                let n = self.pop_t(at)?;
                 let v = self.pop_t(t)?;
-                let res = self.push(I32);
+                let res = self.push(at);
                 self.emit_def(
                     Op::TableGrow {
                         d: res.slot,
@@ -1529,15 +1571,16 @@ impl<'a> FuncCompiler<'a> {
             }
             16 => {
                 let tab = r.u32()?;
-                self.table(tab)?;
-                let res = self.push(I32);
+                let at = self.table_addr(tab)?;
+                let res = self.push(at);
                 self.emit_def(Op::TableSize { d: res.slot, tab }, res.slot);
             }
             17 => {
                 let tab = r.u32()?;
                 let t = self.table(tab)?;
+                let at = self.table_addr(tab)?;
                 self.code.uses_refs = true;
-                let base = self.pop_contiguous(&[I32, t, I32])?;
+                let base = self.pop_contiguous(&[at, t, at])?;
                 self.emit(Op::TableFill { tab, base });
             }
             _ => return self.fail("illegal opcode"),
@@ -1551,7 +1594,7 @@ pub(crate) trait SimdCx {
     fn fail_at<T>(&self, msg: &str) -> Result<T>;
     fn push_ty(&mut self, ty: ValType) -> u32;
     fn emit_op(&mut self, op: Op);
-    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)>;
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)>;
     fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32;
     fn add_v128(&mut self, v: u128) -> u32;
     fn pop_contig(&mut self, types: &[ValType]) -> Result<u32>;
@@ -1569,7 +1612,7 @@ impl SimdCx for FuncCompiler<'_> {
     fn emit_op(&mut self, op: Op) {
         self.emit(op);
     }
-    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)> {
         self.memarg(r, natural)
     }
     fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32 {

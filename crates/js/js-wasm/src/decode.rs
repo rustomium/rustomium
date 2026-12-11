@@ -152,6 +152,10 @@ impl<'a> Reader<'a> {
         self.leb_unsigned(32).map(|v| v as u32)
     }
 
+    pub(crate) fn u64(&mut self) -> Result<u64> {
+        self.leb_unsigned(64)
+    }
+
     pub(crate) fn s32(&mut self) -> Result<i32> {
         self.leb_signed(32).map(|v| v as i32)
     }
@@ -417,24 +421,34 @@ impl Module {
 
 fn limits(r: &mut Reader<'_>, memory: bool) -> Result<Limits> {
     let flag = r.u8()?;
-    let (has_max, shared) = match flag {
-        0x00 => (false, false),
-        0x01 => (true, false),
-        0x02 | 0x03 if memory => (flag == 0x03, true),
-        _ => {
-            return err(
-                r.offset() - 1,
-                if memory {
-                    "malformed memory limits flags"
-                } else {
-                    "malformed table limits flags"
-                },
-            );
+    // Bit 0: a maximum; bit 1: shared (memories); bit 2: 64-bit addresses.
+    let ok = if memory { flag < 8 } else { flag & !5 == 0 };
+    if !ok {
+        return err(
+            r.offset() - 1,
+            if memory {
+                "malformed memory limits flags"
+            } else {
+                "malformed table limits flags"
+            },
+        );
+    }
+    let (has_max, shared, is64) = (flag & 1 != 0, flag & 2 != 0, flag & 4 != 0);
+    let read = |r: &mut Reader<'_>| {
+        if is64 {
+            r.u64()
+        } else {
+            r.u32().map(u64::from)
         }
     };
-    let min = r.u32()?;
-    let max = if has_max { Some(r.u32()?) } else { None };
-    Ok(Limits { min, max, shared })
+    let min = read(r)?;
+    let max = if has_max { Some(read(r)?) } else { None };
+    Ok(Limits {
+        min,
+        max,
+        shared,
+        is64,
+    })
 }
 
 fn table_type(r: &mut Reader<'_>) -> Result<TableType> {

@@ -298,7 +298,9 @@ pub struct TableInst {
     /// Element type.
     pub elem: ValType,
     /// Maximum size.
-    pub max: Option<u32>,
+    pub max: Option<u64>,
+    /// 64-bit (indexed with `i64` values).
+    pub is64: bool,
     /// Elements (references).
     pub elems: RefCell<Vec<u64>>,
     /// The `WebAssembly.Table` object.
@@ -314,6 +316,7 @@ impl TableInst {
         Some(TableInst {
             elem: ty.elem,
             max: ty.limits.max,
+            is64: ty.limits.is64,
             elems: RefCell::new(vec![init; ty.limits.min as usize]),
             obj: Cell::new(None),
         })
@@ -329,18 +332,19 @@ impl TableInst {
         TableType {
             elem: self.elem,
             limits: crate::types::Limits {
-                min: self.size(),
+                min: u64::from(self.size()),
                 max: self.max,
                 shared: false,
+                is64: self.is64,
             },
         }
     }
 
     /// `table.grow`: the old size, or `None` (-1).
-    pub fn grow(&self, delta: u32, init: u64) -> Option<u32> {
-        let old = self.size();
-        let new = u64::from(old) + u64::from(delta);
-        let limit = u64::from(self.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_TABLE));
+    pub fn grow(&self, delta: u64, init: u64) -> Option<u64> {
+        let old = u64::from(self.size());
+        let new = old.checked_add(delta)?;
+        let limit = self.max.unwrap_or(u64::MAX).min(RUNTIME_MAX_TABLE);
         if new > limit {
             return None;
         }
@@ -367,7 +371,9 @@ pub struct MemoryInst {
     /// The current `ArrayBuffer`.
     pub buffer: Cell<ObjRef>,
     /// Maximum size (pages).
-    pub max: Option<u32>,
+    pub max: Option<u64>,
+    /// 64-bit (addressed with `i64` values).
+    pub is64: bool,
     /// The `WebAssembly.Memory` object.
     pub obj: Cell<Option<ObjRef>>,
     /// The bytes are the compiled tier's storage with guard pages
@@ -389,7 +395,7 @@ impl MemoryInst {
             return None;
         }
         let len = ty.limits.min as usize * PAGE_SIZE;
-        let max = ty.limits.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_PAGES) as usize * PAGE_SIZE;
+        let max = ty.limits.max.unwrap_or(u64::MAX).min(RUNTIME_MAX_PAGES) as usize * PAGE_SIZE;
         let ext = crate::jsapi::backend(vm).and_then(|b| b.new_memory(len, max));
         let guarded = ext.is_some();
         let bytes = match ext {
@@ -405,6 +411,7 @@ impl MemoryInst {
         Some(MemoryInst {
             buffer: Cell::new(buffer),
             max: ty.limits.max,
+            is64: ty.limits.is64,
             obj: Cell::new(None),
             guarded,
         })
@@ -420,8 +427,8 @@ impl MemoryInst {
     }
 
     /// The current size in pages.
-    pub fn pages(&self, vm: &Vm) -> u32 {
-        (self.byte_len(vm) / PAGE_SIZE) as u32
+    pub fn pages(&self, vm: &Vm) -> u64 {
+        (self.byte_len(vm) / PAGE_SIZE) as u64
     }
 
     /// The current type (for import matching).
@@ -431,6 +438,7 @@ impl MemoryInst {
                 min: self.pages(vm),
                 max: self.max,
                 shared: false,
+                is64: self.is64,
             },
         }
     }
@@ -452,10 +460,10 @@ impl MemoryInst {
 
     /// Grows `bytes` (this memory's contents, taken out of its buffer or
     /// not) by `delta` pages; returns the old size in pages, or `None`.
-    pub fn grow_bytes(&self, bytes: &mut Bytes, delta: u32) -> Option<u32> {
-        let old = (bytes.len() / PAGE_SIZE) as u32;
-        let new = u64::from(old) + u64::from(delta);
-        let limit = u64::from(self.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_PAGES));
+    pub fn grow_bytes(&self, bytes: &mut Bytes, delta: u64) -> Option<u64> {
+        let old = (bytes.len() / PAGE_SIZE) as u64;
+        let new = old.checked_add(delta)?;
+        let limit = self.max.unwrap_or(u64::MAX).min(RUNTIME_MAX_PAGES);
         if new > limit {
             return None;
         }
@@ -480,7 +488,7 @@ impl MemoryInst {
     /// `Memory.prototype.grow`, compiled code). Returns the old size in
     /// pages. With `always_refresh`, the buffer is replaced even when
     /// growing by 0 (the JS API's behaviour).
-    pub fn grow(&self, vm: &mut Vm, delta: u32, always_refresh: bool) -> Option<u32> {
+    pub fn grow(&self, vm: &mut Vm, delta: u64, always_refresh: bool) -> Option<u64> {
         let mut bytes = self.take_bytes(vm);
         match self.grow_bytes(&mut bytes, delta) {
             Some(old) => {
@@ -946,7 +954,12 @@ pub fn instantiate(
     for (i, s) in m.elems.iter().enumerate() {
         match &s.mode {
             ElemMode::Active { table, offset } => {
-                let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0] as u32;
+                let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0];
+                let off = if m.tables[*table as usize].limits.is64 {
+                    off
+                } else {
+                    off & 0xFFFF_FFFF
+                };
                 let n = inst.elems.borrow()[i].len() as u32;
                 table_init(&inst, *table, i as u32, off, 0, n)?;
                 inst.elems.borrow_mut()[i] = Rc::from([]);
@@ -959,7 +972,12 @@ pub fn instantiate(
     }
     for (i, d) in m.datas.iter().enumerate() {
         if let Some((mem, offset)) = &d.active {
-            let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0] as u32;
+            let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0];
+            let off = if m.mems[*mem as usize].limits.is64 {
+                off
+            } else {
+                off & 0xFFFF_FFFF
+            };
             let mem = inst.mems[*mem as usize].clone();
             let mut bytes = mem.take_bytes(vm);
             let r = memory_init(
@@ -991,27 +1009,62 @@ pub fn table_init(
     inst: &InstanceRt,
     tab: u32,
     seg: u32,
-    dst: u32,
+    dst: u64,
     src: u32,
     n: u32,
 ) -> Result<(), Trap> {
     let seg = inst.elems.borrow()[seg as usize].clone();
     let t = &inst.tables[tab as usize];
     let mut e = t.elems.borrow_mut();
-    let (dst, src, n) = (dst as usize, src as usize, n as usize);
-    if src + n > seg.len() || dst + n > e.len() {
+    let (Some(src), Some(dst)) = (
+        crate::interp::span(u64::from(src), u64::from(n), seg.len()),
+        crate::interp::span(dst, u64::from(n), e.len()),
+    ) else {
         return Err(Trap::TableOutOfBounds);
-    }
+    };
+    let n = n as usize;
     e[dst..dst + n].copy_from_slice(&seg[src..src + n]);
     Ok(())
 }
 
-/// `memory.init` into `mem` (the memory's bytes).
-pub fn memory_init(seg: &[u8], mem: &mut [u8], dst: u32, src: u32, n: u32) -> Result<(), Trap> {
-    let (dst, src, n) = (dst as usize, src as usize, n as usize);
-    if src + n > seg.len() || dst + n > mem.len() {
-        return Err(Trap::MemoryOutOfBounds);
+/// `table.copy`: copies `n` elements of table `st` from `src` to table `dt`
+/// at `dst`.
+pub fn table_copy(
+    inst: &InstanceRt,
+    dt: u32,
+    st: u32,
+    dst: u64,
+    src: u64,
+    n: u64,
+) -> Result<(), Trap> {
+    let (td, ts) = (&inst.tables[dt as usize], &inst.tables[st as usize]);
+    let span = crate::interp::span;
+    if Rc::ptr_eq(td, ts) {
+        let mut e = td.elems.borrow_mut();
+        let (Some(d), Some(s)) = (span(dst, n, e.len()), span(src, n, e.len())) else {
+            return Err(Trap::TableOutOfBounds);
+        };
+        e.copy_within(s..s + n as usize, d);
+    } else {
+        let mut e = td.elems.borrow_mut();
+        let f = ts.elems.borrow();
+        let (Some(d), Some(s)) = (span(dst, n, e.len()), span(src, n, f.len())) else {
+            return Err(Trap::TableOutOfBounds);
+        };
+        e[d..d + n as usize].copy_from_slice(&f[s..s + n as usize]);
     }
+    Ok(())
+}
+
+/// `memory.init` into `mem` (the memory's bytes).
+pub fn memory_init(seg: &[u8], mem: &mut [u8], dst: u64, src: u32, n: u32) -> Result<(), Trap> {
+    let (Some(src), Some(dst)) = (
+        crate::interp::span(u64::from(src), u64::from(n), seg.len()),
+        crate::interp::span(dst, u64::from(n), mem.len()),
+    ) else {
+        return Err(Trap::MemoryOutOfBounds);
+    };
+    let n = n as usize;
     mem[dst..dst + n].copy_from_slice(&seg[src..src + n]);
     Ok(())
 }
@@ -1174,14 +1227,17 @@ pub fn extern_matches(
         }
         (ImportDesc::Table(tt), ExternVal::Table(t)) => {
             let a = t.ty();
-            if a.elem == tt.elem && limits_match(&a.limits, &tt.limits) {
+            if a.elem == tt.elem
+                && a.limits.is64 == tt.limits.is64
+                && limits_match(&a.limits, &tt.limits)
+            {
                 Ok(())
             } else {
                 Err("table type mismatch")
             }
         }
         (ImportDesc::Memory(mt), ExternVal::Memory(x)) => {
-            if limits_match(&x.ty(vm).limits, &mt.limits) {
+            if x.is64 == mt.limits.is64 && limits_match(&x.ty(vm).limits, &mt.limits) {
                 Ok(())
             } else {
                 Err("memory size mismatch")

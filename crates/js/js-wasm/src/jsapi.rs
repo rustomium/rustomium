@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 
+use oxide_js_vm::bigint::BigInt;
 use oxide_js_vm::object::{HostClass, HostData, HostPayload, JsObject};
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{CallCtx, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm};
@@ -19,7 +20,7 @@ use crate::runtime::{
     ExternVal, FuncInst, FuncKind, GlobalInst, InstanceRt, InstantiateError, MemoryInst, ModuleRt,
     TableInst, Traced, call_func, exit_to_throw, from_js, limits_match, sig_id, to_js,
 };
-use crate::types::{GlobalType, Limits, MAX_PAGES, MemType, TableType, ValType};
+use crate::types::{GlobalType, Limits, MAX_PAGES, MAX_PAGES64, MemType, TableType, ValType};
 
 type R = JsResult<Value>;
 
@@ -230,6 +231,44 @@ fn enforce_u32(vm: &mut Vm, v: &Value, what: &str) -> JsResult<u32> {
         return Err(vm.type_error(&format!("{what} is out of range")));
     }
     Ok(n as u32)
+}
+
+/// `AddressValueToU64`: an address value of a memory or table of the given
+/// address type (memory64): `[EnforceRange] unsigned long` for `i32`, a
+/// `BigInt` in `0..2^64` for `i64`.
+fn address_value(vm: &mut Vm, v: &Value, is64: bool, what: &str) -> JsResult<u64> {
+    if !is64 {
+        return enforce_u32(vm, v, what).map(u64::from);
+    }
+    let b = vm.to_bigint(v)?;
+    if b.is_negative() || b.cmp(&BigInt::from_u64(u64::MAX)) == std::cmp::Ordering::Greater {
+        return Err(vm.type_error(&format!("{what} is out of range")));
+    }
+    Ok(b.to_u64_wrapping())
+}
+
+/// `U64ToAddressValue`: a number for `i32`, a `BigInt` for `i64`.
+fn to_address_value(v: u64, is64: bool) -> Value {
+    if is64 {
+        Value::BigInt(Rc::new(BigInt::from_u64(v)))
+    } else {
+        Value::Number(v as f64)
+    }
+}
+
+/// The `address` member of a memory or table descriptor: whether it is
+/// `"i64"` (`"i32"` or missing: not).
+fn address_type(vm: &mut Vm, d: ObjRef, what: &str) -> JsResult<bool> {
+    let a = get_member(vm, d, "address")?;
+    if a.is_undefined() {
+        return Ok(false);
+    }
+    let s = vm.to_string(&a)?.to_rust_string();
+    match s.as_str() {
+        "i32" => Ok(false),
+        "i64" => Ok(true),
+        _ => Err(vm.type_error(&format!("{what}: invalid address type {s:?}"))),
+    }
 }
 
 /// The bytes of a `BufferSource` (copied).
@@ -549,6 +588,12 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     return Err(link_error(vm, &format!("{what}: memory expected")));
                 };
                 let actual = mem.ty(vm);
+                if actual.limits.is64 != mt.limits.is64 {
+                    return Err(link_error(
+                        vm,
+                        &format!("{what}: memory address type mismatch"),
+                    ));
+                }
                 if !limits_match(&actual.limits, &mt.limits) {
                     return Err(link_error(vm, &format!("{what}: memory size mismatch")));
                 }
@@ -559,7 +604,10 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     return Err(link_error(vm, &format!("{what}: table expected")));
                 };
                 let actual = t.ty();
-                if actual.elem != tt.elem || !limits_match(&actual.limits, &tt.limits) {
+                if actual.elem != tt.elem
+                    || actual.limits.is64 != tt.limits.is64
+                    || !limits_match(&actual.limits, &tt.limits)
+                {
                     return Err(link_error(vm, &format!("{what}: table type mismatch")));
                 }
                 out.push(ExternVal::Table(t));
@@ -849,36 +897,38 @@ fn memory_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     };
     require_args(vm, c, 1, "WebAssembly.Memory")?;
     let d = descriptor(vm, &c.arg(0), "WebAssembly.Memory")?;
-    let (initial, maximum) = match d {
+    let (initial, maximum, is64) = match d {
         Some(d) => {
+            let is64 = address_type(vm, d, "WebAssembly.Memory")?;
             let i = get_member(vm, d, "initial")?;
             let initial = if i.is_undefined() {
                 None
             } else {
-                Some(enforce_u32(vm, &i, "initial")?)
+                Some(address_value(vm, &i, is64, "initial")?)
             };
             let m = get_member(vm, d, "maximum")?;
             let maximum = if m.is_undefined() {
                 None
             } else {
-                Some(enforce_u32(vm, &m, "maximum")?)
+                Some(address_value(vm, &m, is64, "maximum")?)
             };
             let s = get_member(vm, d, "shared")?;
             if s.to_boolean() {
                 return Err(vm.type_error("shared memories are not supported"));
             }
-            (initial, maximum)
+            (initial, maximum, is64)
         }
-        None => (None, None),
+        None => (None, None, false),
     };
     let Some(initial) = initial else {
         return Err(vm.type_error("WebAssembly.Memory: 'initial' is required"));
     };
-    if initial > MAX_PAGES {
+    let most = if is64 { MAX_PAGES64 } else { MAX_PAGES };
+    if initial > most {
         return Err(vm.range_error("WebAssembly.Memory: initial is above the maximum size"));
     }
     if let Some(m) = maximum {
-        if m > MAX_PAGES {
+        if m > most {
             return Err(vm.range_error("WebAssembly.Memory: maximum is above the maximum size"));
         }
         if initial > m {
@@ -891,6 +941,7 @@ fn memory_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             min: initial,
             max: maximum,
             shared: false,
+            is64,
         },
     };
     let Some(mem) = MemoryInst::new(vm, &ty) else {
@@ -911,9 +962,9 @@ fn memory_buffer(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn memory_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let m = this_memory(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Memory.grow")?;
-    let delta = enforce_u32(vm, &c.arg(0), "delta")?;
+    let delta = address_value(vm, &c.arg(0), m.is64, "delta")?;
     match m.grow(vm, delta, true) {
-        Some(old) => Ok(Value::Number(f64::from(old))),
+        Some(old) => Ok(to_address_value(old, m.is64)),
         None => Err(vm.range_error("WebAssembly.Memory.grow: could not grow memory")),
     }
 }
@@ -973,6 +1024,7 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let Some(d) = d else {
         return Err(vm.type_error("WebAssembly.Table: 'element' is required"));
     };
+    let is64 = address_type(vm, d, "WebAssembly.Table")?;
     let e = get_member(vm, d, "element")?;
     if e.is_undefined() {
         return Err(vm.type_error("WebAssembly.Table: 'element' is required"));
@@ -982,12 +1034,12 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     if i.is_undefined() {
         return Err(vm.type_error("WebAssembly.Table: 'initial' is required"));
     }
-    let initial = enforce_u32(vm, &i, "initial")?;
+    let initial = address_value(vm, &i, is64, "initial")?;
     let m = get_member(vm, d, "maximum")?;
     let maximum = if m.is_undefined() {
         None
     } else {
-        Some(enforce_u32(vm, &m, "maximum")?)
+        Some(address_value(vm, &m, is64, "maximum")?)
     };
     if let Some(m) = maximum
         && initial > m
@@ -1002,6 +1054,7 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             min: initial,
             max: maximum,
             shared: false,
+            is64,
         },
     };
     let Some(t) = TableInst::new(&ty, init[0]) else {
@@ -1016,16 +1069,16 @@ fn this_table(vm: &mut Vm, v: &Value) -> JsResult<Rc<TableInst>> {
 
 fn table_length(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
-    Ok(Value::Number(f64::from(t.size())))
+    Ok(to_address_value(u64::from(t.size()), t.is64))
 }
 
 fn table_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.grow")?;
-    let delta = enforce_u32(vm, &c.arg(0), "delta")?;
+    let delta = address_value(vm, &c.arg(0), t.is64, "delta")?;
     let init = value_or_default(vm, t.elem, c.args.get(1), false)?;
     match t.grow(delta, init[0]) {
-        Some(old) => Ok(Value::Number(f64::from(old))),
+        Some(old) => Ok(to_address_value(old, t.is64)),
         None => Err(vm.range_error("WebAssembly.Table.grow: could not grow table")),
     }
 }
@@ -1033,8 +1086,10 @@ fn table_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn table_get(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.get")?;
-    let i = enforce_u32(vm, &c.arg(0), "index")?;
-    let bits = t.elems.borrow().get(i as usize).copied();
+    let i = address_value(vm, &c.arg(0), t.is64, "index")?;
+    let bits = usize::try_from(i)
+        .ok()
+        .and_then(|i| t.elems.borrow().get(i).copied());
     match bits {
         Some(b) => to_js(vm, t.elem, &[b]),
         None => Err(vm.range_error("WebAssembly.Table.get: index out of bounds")),
@@ -1044,8 +1099,8 @@ fn table_get(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn table_set(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.set")?;
-    let i = enforce_u32(vm, &c.arg(0), "index")?;
-    if i >= t.size() {
+    let i = address_value(vm, &c.arg(0), t.is64, "index")?;
+    if i >= u64::from(t.size()) {
         return Err(vm.range_error("WebAssembly.Table.set: index out of bounds"));
     }
     let v = value_or_default(vm, t.elem, c.args.get(1), false)?;

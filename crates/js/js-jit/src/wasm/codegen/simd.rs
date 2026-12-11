@@ -36,7 +36,11 @@ pub(super) fn compilable(code: &FuncCode, op: u16, imm: u32) -> bool {
     if is_mem(op) {
         return matches!(
             code.simd.get(imm as usize),
-            Some(SimdImm::Mem { mem: 0, .. })
+            Some(SimdImm::Mem {
+                mem: 0,
+                wide: false,
+                ..
+            })
         );
     }
     supported(op)

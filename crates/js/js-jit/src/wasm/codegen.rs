@@ -115,6 +115,7 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         return false;
     }
     let num = |t: &ValType| handled(*t);
+    let table64 = |t: u32| m.tables[t as usize].limits.is64;
     code.ops.iter().all(|op| match op {
         Op::Copy { t, .. }
         | Op::Const { t, .. }
@@ -122,6 +123,7 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
         | Op::GlobalGet { t, .. }
         | Op::GlobalSet { t, .. } => num(t),
         Op::Load { m, .. } | Op::Store { m, .. } => *m == 0,
+        Op::Load64 { m, .. } | Op::Store64 { m, .. } => *m == 0,
         Op::ConstV128 { .. } => simd_enabled(),
         Op::Simd { op, imm, .. } => simd_enabled() && simd::compilable(code, *op, *imm),
         Op::MemorySize { m, .. } | Op::MemoryGrow { m, .. } | Op::MemoryFill { m, .. } => *m == 0,
@@ -134,6 +136,10 @@ pub(crate) fn compilable(m: &Module, code: &FuncCode) -> bool {
             let ty = &m.types[code.indirect[*site as usize].ty as usize];
             ty.params.iter().chain(ty.results.iter()).all(num)
         }
+        // The helpers take 32-bit table indices.
+        Op::TableSize { tab, .. } => !table64(*tab),
+        Op::TableCopy { dt, st, .. } => !table64(*dt) && !table64(*st),
+        Op::TableInit { tab, .. } => !table64(*tab),
         Op::TableGet { .. }
         | Op::TableSet { .. }
         | Op::TableGrow { .. }
@@ -645,6 +651,85 @@ impl Tx<'_, '_> {
         }
     }
 
+    /// Like [`Tx::mem_addr`] for a 64-bit memory 0: the index in slot `a`
+    /// is an `i64`, and the access is always bounds-checked (the guard
+    /// region only covers 32-bit indices).
+    fn mem_addr64(&mut self, a: u32, off: u32, size: u32) -> (V, i32) {
+        let ea = self.get(a, ValType::I64);
+        let end = self
+            .b
+            .ins()
+            .iadd_imm_s(ea, i64::from(off) + i64::from(size));
+        let wrapped = self.b.ins().icmp(IntCC::UnsignedLessThan, end, ea);
+        let len = if self.info.guarded {
+            let ctx = self.ctx;
+            self.b.ins().load(types::I64, flags(), ctx, rt::OFF_MEM_LEN)
+        } else {
+            self.b.use_var(self.mem_len)
+        };
+        let beyond = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, len);
+        let oob = self.b.ins().bor(wrapped, beyond);
+        self.trap_if(oob, Trap::MemoryOutOfBounds);
+        let base = self.b.use_var(self.mem_base);
+        let p = self.b.ins().iadd(base, ea);
+        match i32::try_from(off) {
+            Ok(o) => (p, o),
+            Err(_) => (self.b.ins().iadd_imm_s(p, i64::from(off)), 0),
+        }
+    }
+
+    /// Whether memory 0 is 64-bit.
+    fn mem0_64(&self) -> bool {
+        self.info.module.mems.first().is_some_and(|m| m.limits.is64)
+    }
+
+    /// Loads a value of kind `k` at `p + o` with flags `mf` (`vf` for
+    /// `v128`).
+    fn load_kind(&mut self, k: LoadKind, p: V, o: i32, mf: MemFlagsData, vf: MemFlagsData) -> V {
+        let i = self.b.ins();
+        match k {
+            LoadKind::I32 => i.load(types::I32, mf, p, o),
+            LoadKind::I64 => i.load(types::I64, mf, p, o),
+            LoadKind::F32 => i.load(types::F32, mf, p, o),
+            LoadKind::F64 => i.load(types::F64, mf, p, o),
+            LoadKind::I32S8 => i.sload8(types::I32, mf, p, o),
+            LoadKind::I32U8 => i.uload8(types::I32, mf, p, o),
+            LoadKind::I32S16 => i.sload16(types::I32, mf, p, o),
+            LoadKind::I32U16 => i.uload16(types::I32, mf, p, o),
+            LoadKind::I64S8 => i.sload8(types::I64, mf, p, o),
+            LoadKind::I64U8 => i.uload8(types::I64, mf, p, o),
+            LoadKind::I64S16 => i.sload16(types::I64, mf, p, o),
+            LoadKind::I64U16 => i.uload16(types::I64, mf, p, o),
+            LoadKind::I64S32 => i.sload32(mf, p, o),
+            LoadKind::I64U32 => i.uload32(mf, p, o),
+            LoadKind::V128 => i.load(types::I8X16, vf, p, o),
+        }
+    }
+
+    /// Stores `val` as kind `k` at `p + o` (flags as for
+    /// [`Tx::load_kind`]).
+    #[allow(clippy::too_many_arguments)]
+    fn store_kind(
+        &mut self,
+        k: StoreKind,
+        val: V,
+        p: V,
+        o: i32,
+        mf: MemFlagsData,
+        vf: MemFlagsData,
+    ) {
+        let i = self.b.ins();
+        match k {
+            StoreKind::I32 | StoreKind::I64 | StoreKind::F32 | StoreKind::F64 => {
+                i.store(mf, val, p, o)
+            }
+            StoreKind::I32As8 | StoreKind::I64As8 => i.istore8(mf, val, p, o),
+            StoreKind::I32As16 | StoreKind::I64As16 => i.istore16(mf, val, p, o),
+            StoreKind::I64As32 => i.istore32(mf, val, p, o),
+            StoreKind::V128 => i.store(vf, val, p, o),
+        };
+    }
+
     /// Flags of a heap access of type `t`: one that may fault (recorded
     /// as a trap site) for a guarded memory, otherwise `flags_for(t)`.
     fn hflags(&self, t: Type) -> MemFlagsData {
@@ -710,7 +795,7 @@ impl Tx<'_, '_> {
             Op::CallIndirect { site, i, base } => {
                 let s = self.code.indirect[site as usize];
                 let ft = self.info.module.types[s.ty as usize].clone();
-                let idx = self.get(i, ValType::I32);
+                let idx = self.table_index(i, s.wide);
                 let buf = self.spill_args(&ft, base);
                 let hs = self.helper_sig(
                     "call_indirect",
@@ -784,40 +869,24 @@ impl Tx<'_, '_> {
             Op::Load { k, d, a, off, .. } => {
                 let (p, o) = self.mem_addr(a, off, k.size());
                 let (mf, vf) = (self.hflags(types::I64), self.hflags(types::I8X16));
-                let i = self.b.ins();
-                let v = match k {
-                    LoadKind::I32 => i.load(types::I32, mf, p, o),
-                    LoadKind::I64 => i.load(types::I64, mf, p, o),
-                    LoadKind::F32 => i.load(types::F32, mf, p, o),
-                    LoadKind::F64 => i.load(types::F64, mf, p, o),
-                    LoadKind::I32S8 => i.sload8(types::I32, mf, p, o),
-                    LoadKind::I32U8 => i.uload8(types::I32, mf, p, o),
-                    LoadKind::I32S16 => i.sload16(types::I32, mf, p, o),
-                    LoadKind::I32U16 => i.uload16(types::I32, mf, p, o),
-                    LoadKind::I64S8 => i.sload8(types::I64, mf, p, o),
-                    LoadKind::I64U8 => i.uload8(types::I64, mf, p, o),
-                    LoadKind::I64S16 => i.sload16(types::I64, mf, p, o),
-                    LoadKind::I64U16 => i.uload16(types::I64, mf, p, o),
-                    LoadKind::I64S32 => i.sload32(mf, p, o),
-                    LoadKind::I64U32 => i.uload32(mf, p, o),
-                    LoadKind::V128 => i.load(types::I8X16, vf, p, o),
-                };
+                let v = self.load_kind(k, p, o, mf, vf);
                 self.set(d, k.ty(), v);
             }
             Op::Store { k, a, v, off, .. } => {
                 let (p, o) = self.mem_addr(a, off, k.size());
                 let val = self.get(v, k.ty());
                 let (mf, vf) = (self.hflags(types::I64), self.hflags(types::I8X16));
-                let i = self.b.ins();
-                match k {
-                    StoreKind::I32 | StoreKind::I64 | StoreKind::F32 | StoreKind::F64 => {
-                        i.store(mf, val, p, o)
-                    }
-                    StoreKind::I32As8 | StoreKind::I64As8 => i.istore8(mf, val, p, o),
-                    StoreKind::I32As16 | StoreKind::I64As16 => i.istore16(mf, val, p, o),
-                    StoreKind::I64As32 => i.istore32(mf, val, p, o),
-                    StoreKind::V128 => i.store(vf, val, p, o),
-                };
+                self.store_kind(k, val, p, o, mf, vf);
+            }
+            Op::Load64 { k, d, a, off, .. } => {
+                let (p, o) = self.mem_addr64(a, off, k.size());
+                let v = self.load_kind(k, p, o, flags(), vflags());
+                self.set(d, k.ty(), v);
+            }
+            Op::Store64 { k, a, v, off, .. } => {
+                let (p, o) = self.mem_addr64(a, off, k.size());
+                let val = self.get(v, k.ty());
+                self.store_kind(k, val, p, o, flags(), vflags());
             }
             Op::MemorySize { d, .. } => {
                 let len = if self.info.guarded {
@@ -827,26 +896,72 @@ impl Tx<'_, '_> {
                     self.b.use_var(self.mem_len)
                 };
                 let pages = self.b.ins().ushr_imm_u(len, 16);
-                let r = self.b.ins().ireduce(types::I32, pages);
-                self.set(d, ValType::I32, r);
+                if self.mem0_64() {
+                    self.set(d, ValType::I64, pages);
+                } else {
+                    let r = self.b.ins().ireduce(types::I32, pages);
+                    self.set(d, ValType::I32, r);
+                }
             }
             Op::MemoryGrow { d, n, .. } => {
-                let nv = self.get(n, ValType::I32);
-                let hs = self.helper_sig("grow", &[PTR, types::I32], Some(types::I32));
+                let wide = self.mem0_64();
+                let nv = self.addr_arg(n, wide);
+                let hs = self.helper_sig("grow", &[PTR, types::I64], Some(types::I64));
                 let addr = self.info.helpers.memory_grow;
                 let ctx = self.ctx;
                 let r = self.call_helper(hs, addr, &[ctx, nv]).expect("result");
                 self.reload_mem();
-                self.set(d, ValType::I32, r);
+                if wide {
+                    self.set(d, ValType::I64, r);
+                } else {
+                    let r = self.b.ins().ireduce(types::I32, r);
+                    self.set(d, ValType::I32, r);
+                }
             }
             Op::MemoryFill { base, .. } => {
-                self.bulk3("memory_fill", self.info.helpers.memory_fill, &[], base)
+                let wide = self.mem0_64();
+                let d = self.addr_arg(base, wide);
+                let v = self.get(base + 1, ValType::I32);
+                let n = self.addr_arg(base + 2, wide);
+                let hs = self.helper_sig(
+                    "memory_fill",
+                    &[PTR, types::I64, types::I32, types::I64],
+                    Some(types::I32),
+                );
+                let (addr, ctx) = (self.info.helpers.memory_fill, self.ctx);
+                let st = self.call_helper(hs, addr, &[ctx, d, v, n]).expect("status");
+                self.check(st);
             }
             Op::MemoryCopy { base, .. } => {
-                self.bulk3("memory_copy", self.info.helpers.memory_copy, &[], base)
+                let wide = self.mem0_64();
+                let d = self.addr_arg(base, wide);
+                let s = self.addr_arg(base + 1, wide);
+                let n = self.addr_arg(base + 2, wide);
+                let hs = self.helper_sig(
+                    "memory_copy",
+                    &[PTR, types::I64, types::I64, types::I64],
+                    Some(types::I32),
+                );
+                let (addr, ctx) = (self.info.helpers.memory_copy, self.ctx);
+                let st = self.call_helper(hs, addr, &[ctx, d, s, n]).expect("status");
+                self.check(st);
             }
             Op::MemoryInit { seg, base, .. } => {
-                self.bulk3("memory_init", self.info.helpers.memory_init, &[seg], base)
+                let wide = self.mem0_64();
+                let seg = self.b.ins().iconst(types::I32, i64::from(seg));
+                let d = self.addr_arg(base, wide);
+                let s = self.get(base + 1, ValType::I32);
+                let n = self.get(base + 2, ValType::I32);
+                let hs = self.helper_sig(
+                    "memory_init",
+                    &[PTR, types::I32, types::I64, types::I32, types::I32],
+                    Some(types::I32),
+                );
+                let (addr, ctx) = (self.info.helpers.memory_init, self.ctx);
+                let st = self
+                    .call_helper(hs, addr, &[ctx, seg, d, s, n])
+                    .expect("status");
+                self.check(st);
             }
             Op::DataDrop { seg } | Op::ElemDrop { seg } => {
                 let hs = self.helper_sig("drop", &[PTR, types::I32], None);
@@ -890,6 +1005,30 @@ impl Tx<'_, '_> {
                 self.set(d, rt_, r);
             }
             _ => unreachable!("op not compiled: {op:?}"),
+        }
+    }
+
+    /// A table index operand as an `i32` for the helpers: an `i64` index of
+    /// a 64-bit table past `u32::MAX` becomes `u32::MAX` (out of bounds of
+    /// any table this implementation allocates).
+    fn table_index(&mut self, slot: u32, wide: bool) -> V {
+        if !wide {
+            return self.get(slot, ValType::I32);
+        }
+        let v = self.get(slot, ValType::I64);
+        let max = self.b.ins().iconst(types::I64, i64::from(u32::MAX));
+        let big = self.b.ins().icmp(IntCC::UnsignedGreaterThan, v, max);
+        let c = self.b.ins().select(big, max, v);
+        self.b.ins().ireduce(types::I32, c)
+    }
+
+    /// An address operand as an `i64` (zero-extended for 32-bit memories).
+    fn addr_arg(&mut self, slot: u32, wide: bool) -> V {
+        if wide {
+            self.get(slot, ValType::I64)
+        } else {
+            let v = self.get(slot, ValType::I32);
+            self.b.ins().uextend(types::I64, v)
         }
     }
 

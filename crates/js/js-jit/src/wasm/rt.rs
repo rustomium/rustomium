@@ -110,12 +110,13 @@ pub(crate) struct Helpers {
     pub(crate) fuel: i64,
     /// [`h_poll`]: `(ctx) -> status`.
     pub(crate) poll: i64,
-    /// [`h_memory_grow`]: `(ctx, delta) -> old pages or -1`.
+    /// [`h_memory_grow`]: `(ctx, delta: i64) -> old pages or -1 (i64)`.
     pub(crate) memory_grow: i64,
-    /// [`h_memory_fill`], [`h_memory_copy`]: `(ctx, a, b, n) -> status`.
+    /// [`h_memory_fill`]: `(ctx, d: i64, v: i32, n: i64) -> status`.
     pub(crate) memory_fill: i64,
+    /// [`h_memory_copy`]: `(ctx, d: i64, s: i64, n: i64) -> status`.
     pub(crate) memory_copy: i64,
-    /// [`h_memory_init`]: `(ctx, seg, d, s, n) -> status`.
+    /// [`h_memory_init`]: `(ctx, seg, d: i64, s, n) -> status`.
     pub(crate) memory_init: i64,
     /// [`h_data_drop`], [`h_elem_drop`]: `(ctx, seg)`.
     pub(crate) data_drop: i64,
@@ -452,14 +453,15 @@ unsafe extern "C" fn h_poll(ctx: *mut WasmCtx) -> u32 {
     }
 }
 
-/// `memory.grow` of memory 0.
-unsafe extern "C" fn h_memory_grow(ctx: *mut WasmCtx, delta: u32) -> u32 {
-    let mut r = u32::MAX;
+/// `memory.grow` of memory 0 (the delta and the result are zero-extended
+/// for a 32-bit memory: the caller truncates the result).
+unsafe extern "C" fn h_memory_grow(ctx: *mut WasmCtx, delta: u64) -> u64 {
+    let mut r = u64::MAX;
     // SAFETY: compiled code passes its context.
     unsafe {
         helper(ctx, |vm, inst| {
             if let Some(m) = inst.mems.first() {
-                r = m.grow(vm, delta, false).unwrap_or(u32::MAX);
+                r = m.grow(vm, delta, false).unwrap_or(u64::MAX);
             }
             Ok(())
         });
@@ -486,29 +488,35 @@ unsafe fn mem_slice<'a>(ctx: *mut WasmCtx) -> &'a mut [u8] {
     }
 }
 
-unsafe extern "C" fn h_memory_fill(ctx: *mut WasmCtx, d: u32, v: u32, n: u32) -> u32 {
+/// `start` as an index if `start + n <= len`.
+fn span(start: u64, n: u64, len: usize) -> Option<usize> {
+    match start.checked_add(n) {
+        Some(end) if end <= len as u64 => Some(start as usize),
+        _ => None,
+    }
+}
+
+unsafe extern "C" fn h_memory_fill(ctx: *mut WasmCtx, d: u64, v: u32, n: u64) -> u32 {
     // SAFETY: compiled code passes its context.
     let m = unsafe { mem_slice(ctx) };
-    let (d, n) = (d as usize, n as usize);
-    if d + n > m.len() {
+    let Some(d) = span(d, n, m.len()) else {
         return trap_now(ctx, Trap::MemoryOutOfBounds);
-    }
-    m[d..d + n].fill(v as u8);
+    };
+    m[d..d + n as usize].fill(v as u8);
     0
 }
 
-unsafe extern "C" fn h_memory_copy(ctx: *mut WasmCtx, d: u32, s: u32, n: u32) -> u32 {
+unsafe extern "C" fn h_memory_copy(ctx: *mut WasmCtx, d: u64, s: u64, n: u64) -> u32 {
     // SAFETY: compiled code passes its context.
     let m = unsafe { mem_slice(ctx) };
-    let (d, s, n) = (d as usize, s as usize, n as usize);
-    if d + n > m.len() || s + n > m.len() {
+    let (Some(d), Some(s)) = (span(d, n, m.len()), span(s, n, m.len())) else {
         return trap_now(ctx, Trap::MemoryOutOfBounds);
-    }
-    m.copy_within(s..s + n, d);
+    };
+    m.copy_within(s..s + n as usize, d);
     0
 }
 
-unsafe extern "C" fn h_memory_init(ctx: *mut WasmCtx, seg: u32, d: u32, s: u32, n: u32) -> u32 {
+unsafe extern "C" fn h_memory_init(ctx: *mut WasmCtx, seg: u32, d: u64, s: u32, n: u32) -> u32 {
     // SAFETY: compiled code passes its context.
     let (inst, m) = unsafe { (&*(*ctx).inst, mem_slice(ctx)) };
     let data = inst.datas.borrow()[seg as usize].clone();
@@ -575,7 +583,7 @@ unsafe extern "C" fn h_table_init(
 ) -> u32 {
     // SAFETY: compiled code passes its context.
     let inst = unsafe { &*(*ctx).inst };
-    match table_init(inst, t, seg, d, s, n) {
+    match table_init(inst, t, seg, u64::from(d), s, n) {
         Ok(()) => 0,
         Err(tr) => trap_now(ctx, tr),
     }

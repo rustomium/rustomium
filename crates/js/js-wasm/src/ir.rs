@@ -383,7 +383,27 @@ pub enum Op {
         off: u32,
         m: u32,
     },
-    /// `memory.size`
+    /// A load from a 64-bit memory: the address in slot `a` is an `i64`
+    /// (`off` is the static offset, at most `u32::MAX`, see
+    /// [`crate::validate`]).
+    Load64 {
+        k: LoadKind,
+        d: u32,
+        a: u32,
+        off: u32,
+        m: u32,
+    },
+    /// A store to a 64-bit memory (see [`Op::Load64`]).
+    Store64 {
+        k: StoreKind,
+        a: u32,
+        v: u32,
+        off: u32,
+        m: u32,
+    },
+    /// `memory.size` (an `i64` for 64-bit memories: the address type of a
+    /// memory is in its type, [`crate::decode::Module::mems`]; this holds
+    /// for the other memory and table instructions too).
     MemorySize { d: u32, m: u32 },
     /// `memory.grow` (delta in slot `n`).
     MemoryGrow { d: u32, n: u32, m: u32 },
@@ -435,6 +455,7 @@ impl Op {
             | Op::Select { d, .. }
             | Op::GlobalGet { d, .. }
             | Op::Load { d, .. }
+            | Op::Load64 { d, .. }
             | Op::MemorySize { d, .. }
             | Op::MemoryGrow { d, .. }
             | Op::TableGet { d, .. }
@@ -459,6 +480,8 @@ pub struct IndirectSite {
     pub ty: u32,
     /// Reference map of the caller (see [`Op::Call`]).
     pub refs: u32,
+    /// The table is 64-bit (the index is an `i64`).
+    pub wide: bool,
 }
 
 /// The validated, compiled code of one function.
