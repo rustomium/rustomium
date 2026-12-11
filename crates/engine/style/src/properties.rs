@@ -187,6 +187,9 @@ longhands! {
     TextAlign = "text-align", inherited: true;
     TextIndent = "text-indent", inherited: true;
     Direction = "direction", inherited: true;
+    WritingMode = "writing-mode", inherited: true;
+    TextOrientation = "text-orientation", inherited: true;
+    TextCombineUpright = "text-combine-upright", inherited: true;
     WhiteSpaceCollapse = "white-space-collapse", inherited: true;
     TextWrapMode = "text-wrap-mode", inherited: true;
     TextTransform = "text-transform", inherited: true;
@@ -406,29 +409,22 @@ const BORDER_COLOR: Four = [
 
 impl LonghandId {
     /// For a flow-relative property, its physical equivalent given the
-    /// direction (horizontal writing mode is assumed: `writing-mode` is not
-    /// supported). Physical properties map to themselves.
+    /// direction in a horizontal writing mode. Physical properties map to
+    /// themselves.
     pub fn to_physical(self, dir: Direction) -> LonghandId {
-        let rtl = dir == Direction::Rtl;
-        let side = |phys: Four, which: u8| -> LonghandId {
-            match which {
-                0 => phys[0],
-                1 => phys[2],
-                2 => {
-                    if rtl {
-                        phys[1]
-                    } else {
-                        phys[3]
-                    }
-                }
-                _ => {
-                    if rtl {
-                        phys[3]
-                    } else {
-                        phys[1]
-                    }
-                }
-            }
+        self.to_physical_wm(crate::computed::WritingMode::HorizontalTb, dir)
+    }
+
+    /// For a flow-relative property, its physical equivalent given the
+    /// writing mode and direction (CSS Logical 1 §4). Physical properties
+    /// map to themselves.
+    pub fn to_physical_wm(self, wm: crate::computed::WritingMode, dir: Direction) -> LonghandId {
+        let side = |phys: Four, which: u8| -> LonghandId { phys[wm.physical_side(dir, which)] };
+        let vertical = wm.is_vertical();
+        let (w, h) = if vertical {
+            (L::Height, L::Width)
+        } else {
+            (L::Width, L::Height)
         };
         match self {
             L::InsetBlockStart => side(INSET, 0),
@@ -463,10 +459,16 @@ impl LonghandId {
             L::ScrollMarginBlockEnd => side(SCROLL_MARGIN, 1),
             L::ScrollMarginInlineStart => side(SCROLL_MARGIN, 2),
             L::ScrollMarginInlineEnd => side(SCROLL_MARGIN, 3),
+            L::OverscrollBehaviorInline if vertical => L::OverscrollBehaviorY,
+            L::OverscrollBehaviorBlock if vertical => L::OverscrollBehaviorX,
             L::OverscrollBehaviorInline => L::OverscrollBehaviorX,
             L::OverscrollBehaviorBlock => L::OverscrollBehaviorY,
-            L::InlineSize => L::Width,
-            L::BlockSize => L::Height,
+            L::InlineSize => w,
+            L::BlockSize => h,
+            L::MinInlineSize if vertical => L::MinHeight,
+            L::MinBlockSize if vertical => L::MinWidth,
+            L::MaxInlineSize if vertical => L::MaxHeight,
+            L::MaxBlockSize if vertical => L::MaxWidth,
             L::MinInlineSize => L::MinWidth,
             L::MinBlockSize => L::MinHeight,
             L::MaxInlineSize => L::MaxWidth,
@@ -689,6 +691,9 @@ pub enum SpecifiedValue {
     LineHeight(LineHeightSpec),
     TextAlign(TextAlignSpec),
     Direction(Direction),
+    WritingMode(crate::computed::WritingMode),
+    TextOrientation(crate::computed::TextOrientation),
+    TextCombineUpright(crate::computed::TextCombineUpright),
     WhiteSpaceCollapse(WhiteSpaceCollapse),
     TextWrapMode(TextWrapMode),
     TextTransform(TextTransform),
@@ -2432,6 +2437,42 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
             input,
             &[("ltr", Direction::Ltr), ("rtl", Direction::Rtl)],
         )?),
+        L::WritingMode => {
+            use crate::computed::WritingMode as W;
+            V::WritingMode(keyword(
+                input,
+                &[
+                    ("horizontal-tb", W::HorizontalTb),
+                    ("vertical-rl", W::VerticalRl),
+                    ("vertical-lr", W::VerticalLr),
+                    ("sideways-rl", W::SidewaysRl),
+                    ("sideways-lr", W::SidewaysLr),
+                    // SVG 1.1 values (CSS Writing Modes 4 §3.2).
+                    ("lr", W::HorizontalTb),
+                    ("lr-tb", W::HorizontalTb),
+                    ("rl", W::HorizontalTb),
+                    ("rl-tb", W::HorizontalTb),
+                    ("tb", W::VerticalRl),
+                    ("tb-rl", W::VerticalRl),
+                ],
+            )?)
+        }
+        L::TextOrientation => {
+            use crate::computed::TextOrientation as T;
+            V::TextOrientation(keyword(
+                input,
+                &[
+                    ("mixed", T::Mixed),
+                    ("upright", T::Upright),
+                    ("sideways", T::Sideways),
+                    ("sideways-right", T::Sideways),
+                ],
+            )?)
+        }
+        L::TextCombineUpright => {
+            use crate::computed::TextCombineUpright as T;
+            V::TextCombineUpright(keyword(input, &[("none", T::None), ("all", T::All)])?)
+        }
         L::WhiteSpaceCollapse => V::WhiteSpaceCollapse(keyword(
             input,
             &[
