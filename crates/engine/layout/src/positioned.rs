@@ -173,8 +173,16 @@ pub(crate) fn layout_abspos_aligned(
     // `auto` behaves as `normal` for the position of an abspos box.
     let jself = style.justify_self.used();
     let aself = style.align_self.used();
-    let stretch_w = stretches(jself, replaced.is_some());
-    let stretch_h = stretches(aself, replaced.is_some());
+    // (A table's `normal` is `start`, as for a replaced box.)
+    // (Of a writing-mode boundary, its contents are the table.)
+    let is_table = ctx.tree.get(id).kind == BoxKind::Table
+        || ctx
+            .wm
+            .as_ref()
+            .and_then(|w| w.boundaries.get(&id))
+            .is_some_and(|b| ctx.tree.get(b.inner).kind == BoxKind::Table);
+    let stretch_w = stretches(jself, replaced.is_some() || is_table);
+    let stretch_h = stretches(aself, replaced.is_some() || is_table);
     let child_cb = Cb {
         width: cbw,
         height: Some(cbh),
@@ -229,7 +237,6 @@ pub(crate) fn layout_abspos_aligned(
             // even from a static position before the near edge (as in
             // other engines: WPT css-tables/absolute-tables-010; other
             // boxes do, css-grid/abspos/descendant-static-position-001).
-            let is_table = ctx.tree.get(id).kind == BoxKind::Table;
             let avail = if is_table {
                 avail.min((cbw - ml0 - mr0 - bp_h).max(0.0))
             } else {
@@ -251,13 +258,12 @@ pub(crate) fn layout_abspos_aligned(
                     avail,
                 )
             };
-            // An auto-width table is always shrink-to-fit (CSS Tables 3 §3.9.3).
+            // An auto-width table is shrink-to-fit (CSS Tables 3 §3.9.3)
+            // unless stretched explicitly.
             let w = match spec {
                 Some(w) => w,
                 None => match (left, right) {
-                    (Some(l), Some(r)) if !is_table && stretch_w => {
-                        (cbw - l - r - ml0 - mr0 - bp_h).max(0.0)
-                    }
+                    (Some(l), Some(r)) if stretch_w => (cbw - l - r - ml0 - mr0 - bp_h).max(0.0),
                     _ => {
                         let (min, max) = content_intr(ctx);
                         max.min(avail.max(min))

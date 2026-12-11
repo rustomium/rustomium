@@ -673,11 +673,15 @@ pub(crate) fn layout_boundary(
             pending = next;
         }
     }
-    // A table is never narrower than its contents (CSS Tables 3 §3.9.3).
-    if bd.orthogonal() && ctx.tree.get(bd.inner).kind == BoxKind::Table {
+    // A table is never narrower than its contents (CSS Tables 3 §3.9.3),
+    // in either axis.
+    let table = bd.orthogonal() && ctx.tree.get(bd.inner).kind == BoxKind::Table;
+    if table {
         cw = cw.max(inner.rect.height);
     }
-    let content_h = if bd.orthogonal() {
+    let content_h = if table {
+        inline.max(inner.rect.width)
+    } else if bd.orthogonal() {
         inline
     } else {
         match definite {
