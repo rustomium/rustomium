@@ -2489,11 +2489,22 @@ impl Engine {
         }
         let padding = padding_box(b, abs);
         let (mut w, mut h) = (padding.width, padding.height);
+        // The scroll origin is at the block-start / inline-start corner:
+        // overflow past it is unreachable (CSS Overflow 3 §2.2).
+        let (from_right, from_bottom) = scroll_origin_end(&b.style);
         // Measured unscrolled.
         let shifted = abs.translate(b.scroll_offset.x, b.scroll_offset.y);
         walk_children(b, shifted, &mut |_, r| {
-            w = w.max(r.x + r.width - padding.x);
-            h = h.max(r.y + r.height - padding.y);
+            w = w.max(if from_right {
+                padding.x + padding.width - r.x
+            } else {
+                r.x + r.width - padding.x
+            });
+            h = h.max(if from_bottom {
+                padding.y + padding.height - r.y
+            } else {
+                r.y + r.height - padding.y
+            });
         });
         self.scroll_sizes.borrow_mut().insert(node, (w, h));
         (w, h)
@@ -3511,6 +3522,53 @@ fn resolved_insets(
             Some([Some(t), Some(r), Some(b), Some(l)])
         }
     }
+}
+
+/// Whether the scroll origin of a box with style `s` is at its right and
+/// at its bottom edge: the start sides of its writing mode and direction,
+/// for a flex container those of its main and cross axes.
+fn scroll_origin_end(s: &ComputedValues) -> (bool, bool) {
+    use rustomium_style::computed::{FlexDirection, FlexWrap, WritingMode};
+    let vertical = s.writing_mode != WritingMode::HorizontalTb;
+    let rtl = s.direction == rustomium_style::computed::Direction::Rtl;
+    let mut bottom = vertical && rtl;
+    let mut right = (!vertical && rtl)
+        || matches!(
+            s.writing_mode,
+            WritingMode::VerticalRl | WritingMode::SidewaysRl
+        );
+    let flex = matches!(
+        s.display,
+        Display::Normal {
+            inside: DisplayInside::Flex,
+            ..
+        }
+    );
+    if flex {
+        let row = matches!(
+            s.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let main_vertical = row == vertical;
+        if matches!(
+            s.flex_direction,
+            FlexDirection::RowReverse | FlexDirection::ColumnReverse
+        ) {
+            if main_vertical {
+                bottom = !bottom;
+            } else {
+                right = !right;
+            }
+        }
+        if s.flex_wrap == FlexWrap::WrapReverse {
+            if main_vertical {
+                right = !right;
+            } else {
+                bottom = !bottom;
+            }
+        }
+    }
+    (right, bottom)
 }
 
 /// The scrolling properties (`scroll-snap-*`, `scroll-padding*`,
