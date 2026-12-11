@@ -575,9 +575,23 @@ pub(crate) fn layout_boundary(
     let bp_v = h.border.vertical() + h.padding.vertical();
     let bp_h = h.border.horizontal() + h.padding.horizontal();
     let mut cw = h.content_width;
-    let definite = forced_height
+    let mut definite = forced_height
         .or_else(|| sizing::definite_height_or_ratio(&style, cb.height, bp_v, cw, bp_h));
     let is_root = ctx.tree.root() == Some(id);
+    // A height from the aspect ratio is not below the contents' min-content
+    // inline size with `min-height: auto` (CSS Sizing 4 §5.2).
+    if bd.orthogonal()
+        && forced_height.is_none()
+        && sizing::definite_height(&style, cb.height, bp_v).is_none()
+        && matches!(style.min_height, rustomium_style::computed::Size::Auto)
+        && style.overflow_y == rustomium_style::computed::Overflow::Visible
+        && let Some(v) = definite
+    {
+        let saved = ctx.orthogonal_avail.replace(cw);
+        let c = crate::intrinsic::intrinsic_sizes(ctx, bd.inner);
+        ctx.orthogonal_avail = saved;
+        definite = Some(v.max(c.min));
+    }
     let (inline, block) = if bd.orthogonal() {
         let inline = match definite {
             Some(v) => v,
