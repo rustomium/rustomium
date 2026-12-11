@@ -21,7 +21,7 @@ use crate::computed::FlexBasis;
 use crate::computed::{
     BorderStyle, Clear, ComputedValues, Content, ContentItem, Corners, Device, Direction, Display,
     DisplayInside, DisplayOutside, Float, Font, LengthPercentage, LengthPercentageAuto, LineHeight,
-    MaxSize, Overflow, Position, Px, Size, TextAlign, VerticalAlign,
+    MaxSize, Overflow, Position, Px, Size, TextAlign, VerticalAlign, WritingMode,
 };
 use crate::input::{Input, split_commas};
 use crate::properties::FlexBasisSpec;
@@ -347,12 +347,14 @@ pub(crate) fn compute_with(
     // unless it declares another: then the longhands are swept again).
     let mut custom_slots: FxHashMap<&str, CustomSlot<'_>> = FxHashMap::default();
     let mut dir_slot = Slot::Empty;
+    let mut wm_slot = Slot::Empty;
     // Per longhand: its position in `slots` (later in `resolved`).
     let mut index = [NO_SLOT; LonghandId::COUNT];
     let mut filled = [0u64; LONGHAND_WORDS];
     let mut slots = take_slots(&mut scratch.slots);
     let mut logical = false;
     let assumed = inputs.parent.direction;
+    let assumed_wm = inputs.parent.writing_mode;
     scratch.custom_blocks.clear();
     for (bi, b) in blocks.iter().enumerate().rev() {
         let key = b.key;
@@ -389,9 +391,14 @@ pub(crate) fn compute_with(
                         dir_slot = sweep_one(LonghandId::Direction, v, key, b.block);
                     }
                 }
+                PropertyDeclaration::Longhand(LonghandId::WritingMode, v) => {
+                    if !skip(wm_slot, key) {
+                        wm_slot = sweep_one(LonghandId::WritingMode, v, key, b.block);
+                    }
+                }
                 PropertyDeclaration::Longhand(id, v) => {
                     logical |= id.is_logical();
-                    let phys = id.to_physical(assumed);
+                    let phys = id.to_physical_wm(assumed_wm, assumed);
                     let i = phys as usize;
                     match index[i] {
                         NO_SLOT => {
@@ -454,7 +461,16 @@ pub(crate) fn compute_with(
         Some(Resolved::Initial) => Direction::Ltr,
         _ => inputs.parent.direction,
     };
-    if direction != assumed && logical {
+    let writing_mode = match resolve_slot(wm_slot, &custom, memo.as_deref_mut()) {
+        Some(Resolved::Value(SpecifiedValue::WritingMode(w))) => *w,
+        Some(Resolved::Shared(v)) => match *v {
+            SpecifiedValue::WritingMode(w) => w,
+            _ => inputs.parent.writing_mode,
+        },
+        Some(Resolved::Initial) => WritingMode::HorizontalTb,
+        _ => inputs.parent.writing_mode,
+    };
+    if (direction != assumed || writing_mode != assumed_wm) && logical {
         // Flow-relative longhands map to other physical ones: swept again.
         for &(id, _) in &slots {
             index[id as usize] = NO_SLOT;
@@ -464,8 +480,9 @@ pub(crate) fn compute_with(
         for_each_declaration(blocks, |key, decl, block| {
             if let PropertyDeclaration::Longhand(id, v) = decl
                 && *id != LonghandId::Direction
+                && *id != LonghandId::WritingMode
             {
-                let phys = id.to_physical(direction);
+                let phys = id.to_physical_wm(writing_mode, direction);
                 let i = phys as usize;
                 match index[i] {
                     NO_SLOT => {
@@ -486,6 +503,7 @@ pub(crate) fn compute_with(
 
     let mut cv = ComputedValues::inherited_from(inputs.parent);
     cv.direction = direction;
+    cv.writing_mode = writing_mode;
     let mut computer = Computer {
         inputs,
         ctx: Context {
@@ -1857,6 +1875,9 @@ impl Computer<'_, '_> {
                 };
             }
             (L::TextIndent, V::LP(lp)) => cv.text_indent = lp.compute(&ctx),
+            (L::WritingMode, V::WritingMode(w)) => cv.writing_mode = *w,
+            (L::TextOrientation, V::TextOrientation(t)) => cv.text_orientation = *t,
+            (L::TextCombineUpright, V::TextCombineUpright(t)) => cv.text_combine_upright = *t,
             (L::WhiteSpaceCollapse, V::WhiteSpaceCollapse(w)) => cv.white_space_collapse = *w,
             (L::TextWrapMode, V::TextWrapMode(w)) => cv.text_wrap_mode = *w,
             (L::TextTransform, V::TextTransform(t)) => cv.text_transform = *t,
@@ -2077,6 +2098,9 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::TextAlign => dst.text_align = src.text_align,
         L::TextIndent => dst.text_indent = src.text_indent,
         L::Direction => dst.direction = src.direction,
+        L::WritingMode => dst.writing_mode = src.writing_mode,
+        L::TextOrientation => dst.text_orientation = src.text_orientation,
+        L::TextCombineUpright => dst.text_combine_upright = src.text_combine_upright,
         L::WhiteSpaceCollapse => dst.white_space_collapse = src.white_space_collapse,
         L::TextWrapMode => dst.text_wrap_mode = src.text_wrap_mode,
         L::TextTransform => dst.text_transform = src.text_transform,
@@ -2312,6 +2336,7 @@ pub(crate) fn patch(
     changed: &[LonghandId],
 ) {
     let direction = cv.direction;
+    let writing_mode = cv.writing_mode;
     let mut computer = Computer {
         inputs,
         ctx: Context {
@@ -2331,7 +2356,7 @@ pub(crate) fn patch(
         let mut slot = Slot::Empty;
         for_each_declaration(blocks, |key, decl, block| {
             if let PropertyDeclaration::Longhand(d, v) = decl
-                && d.to_physical(direction) == id
+                && d.to_physical_wm(writing_mode, direction) == id
                 && !skip(slot, key)
             {
                 slot = sweep_one(*d, v, key, block);

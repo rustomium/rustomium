@@ -79,6 +79,7 @@ mod sticky;
 mod table;
 pub mod testing;
 mod transform;
+mod writing_mode;
 
 use std::sync::Arc;
 
@@ -271,7 +272,15 @@ pub fn layout_incremental(
     pass.stats.match_us = matching.as_micros() as u64;
     let t2 = std::time::Instant::now();
     let (hits0, shaped0) = fonts.shape_counts();
-    let (fragments, rec, mut stats) = {
+    let vertical = writing_mode::prepare(&tree, dom);
+    let (fragments, rec, mut stats) = if let Some((wtree, info)) = vertical {
+        // (Vertical writing modes: laid out from a transposed copy of the
+        // tree, nothing kept for the next pass.)
+        let mut ctx = LayoutContext::new(&wtree, fonts);
+        ctx.wm = Some(std::rc::Rc::new(info));
+        let fragments = layout_with_context(&mut ctx, dom, options.viewport);
+        (fragments, incremental::Recorded::default(), pass.stats)
+    } else {
         let mut ctx = LayoutContext::new(&tree, fonts);
         ctx.incremental = Some(pass);
         let fragments = layout_with_context(&mut ctx, dom, options.viewport);
@@ -297,12 +306,22 @@ pub fn layout_box_tree(
     fonts: &mut FontContext,
     viewport: Size,
 ) -> FragmentTree {
+    if let Some((tree, info)) = writing_mode::prepare(tree, dom) {
+        let mut ctx = LayoutContext::new(&tree, fonts);
+        ctx.wm = Some(std::rc::Rc::new(info));
+        return layout_with_context(&mut ctx, dom, viewport);
+    }
     let mut ctx = LayoutContext::new(tree, fonts);
     layout_with_context(&mut ctx, dom, viewport)
 }
 
 fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -> FragmentTree {
     let viewport = Size::new(sanitize(viewport.width), sanitize(viewport.height));
+    if let Some(wm) = &mut ctx.wm
+        && let Some(w) = std::rc::Rc::get_mut(wm)
+    {
+        w.viewport = viewport;
+    }
     let tree = ctx.tree;
     let mut vp = BoxFragment {
         node: None,
@@ -381,6 +400,9 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
             pending,
             Rect::new(0.0, 0.0, viewport.width, viewport.height),
         );
+    }
+    if let Some(wm) = &ctx.wm {
+        writing_mode::restore_styles(&mut vp, wm);
     }
     transform::assign(&mut vp);
     let mut extent = (viewport.width, viewport.height);

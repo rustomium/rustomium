@@ -930,7 +930,14 @@ fn base_and_hypothetical(
             return IntrinsicSizes { min: v, max: v };
         }
         if row {
-            crate::intrinsic::content_sizes(ctx, id)
+            // (Orthogonal contents wrap in the container's definite height.)
+            let saved = std::mem::replace(&mut ctx.orthogonal_avail, cb.height);
+            let r = crate::intrinsic::content_sizes(ctx, id);
+            ctx.orthogonal_avail = saved;
+            r
+        } else if let Some(i) = crate::writing_mode::orthogonal_inline_sizes(ctx, id) {
+            // Orthogonal contents: the height is their inline size.
+            i
         } else {
             let w = column_width.unwrap_or(0.0);
             lay_out_item(ctx, it, w, None, false, cb);

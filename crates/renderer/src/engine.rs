@@ -3864,7 +3864,39 @@ fn serialize_computed(
             rustomium_style::transform::serialize_aspect_ratio(cv.aspect_ratio),
         );
     }
+    p("writing-mode", keyword(&cv.writing_mode));
+    p("text-orientation", keyword(&cv.text_orientation));
+    p("text-combine-upright", keyword(&cv.text_combine_upright));
+    logical_aliases(cv, &mut out);
     out
+}
+
+/// Gives the flow-relative longhands (`margin-block-start`, `inline-size`,
+/// ...) the values of the physical longhands they map to for the writing
+/// mode and direction of `cv` (CSS Logical 1 §4).
+fn logical_aliases(cv: &ComputedValues, out: &mut Vec<(String, String)>) {
+    use rustomium_style::properties::LonghandId;
+    let at: HashMap<String, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(i, (k, _))| (k.clone(), i))
+        .collect();
+    let mut add = Vec::new();
+    for &id in LonghandId::ALL {
+        if !id.is_logical() {
+            continue;
+        }
+        let phys = id.to_physical_wm(cv.writing_mode, cv.direction);
+        let Some(&i) = at.get(phys.name()) else {
+            continue;
+        };
+        let value = out[i].1.clone();
+        match at.get(id.name()) {
+            Some(&j) => out[j].1 = value,
+            None => add.push((id.name().to_owned(), value)),
+        }
+    }
+    out.extend(add);
 }
 
 struct ImageSizes<'a>(&'a HashMap<NodeId, (Image, Size)>, &'a HashMap<NodeId, f32>);
@@ -4387,6 +4419,16 @@ mod tests {
                                         k.as_str(),
                                         "width"
                                             | "height"
+                                            | "inline-size"
+                                            | "block-size"
+                                            | "inset-block-start"
+                                            | "inset-block-end"
+                                            | "inset-inline-start"
+                                            | "inset-inline-end"
+                                            | "margin-block-start"
+                                            | "margin-block-end"
+                                            | "margin-inline-start"
+                                            | "margin-inline-end"
                                             | "top"
                                             | "right"
                                             | "bottom"

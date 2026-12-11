@@ -858,7 +858,8 @@ input:not([type=checkbox i], [type=radio i], [type=range i], [type=color i],
 input:not([type=checkbox i], [type=radio i], [type=range i], [type=color i],
 [type=file i], [type=submit i], [type=reset i], [type=button i], [type=image i],
 [type=hidden i]) {
-  padding: 2px 3px;
+  padding-block: 2px;
+  padding-inline: 3px;
 }
 
 textarea { padding: 2px; }
@@ -868,7 +869,8 @@ select { padding: 2px 2px 1px 4px; }
 select:is([multiple], [size]) { padding: 0; }
 
 button, input:is([type=submit i], [type=reset i], [type=button i], [type=color i]) {
-  padding: 2px 7px;
+  padding-block: 2px;
+  padding-inline: 7px;
   border: 1px solid light-dark(#767676, #858585);
   background-color: light-dark(#efefef, #6b6b6b);
 }

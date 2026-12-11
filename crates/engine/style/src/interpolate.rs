@@ -685,13 +685,16 @@ pub fn is_animatable(id: LonghandId) -> bool {
             | L::TransitionDelay
             | L::TransitionBehavior
             | L::Direction
+            | L::WritingMode
+            | L::TextOrientation
+            | L::TextCombineUpright
     )
 }
 
 /// The physical longhand computed values store for `id`.
 pub fn physical(id: LonghandId, cv: &ComputedValues) -> LonghandId {
     if id.is_logical() {
-        id.to_physical(cv.direction)
+        id.to_physical_wm(cv.writing_mode, cv.direction)
     } else {
         id
     }

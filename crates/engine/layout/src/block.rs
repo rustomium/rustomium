@@ -460,8 +460,49 @@ pub(crate) fn widths(
             style = Arc::new(s);
         }
     }
+    // A box with orthogonal contents is sized like a table: its auto
+    // width is its contents' block size (CSS Writing Modes 4 §7.3).
+    let orthogonal = ctx.tree.root() != Some(id)
+        && ctx
+            .wm
+            .as_ref()
+            .and_then(|w| w.boundaries.get(&id))
+            .is_some_and(|b| b.orthogonal());
     let cell = std::cell::RefCell::new(ctx);
     let f = intrinsic_fn(&cell, id);
+    if orthogonal && sizing::width_is_auto(&style) {
+        let mut h = sizing::block_widths(&style, cb_width, cb_rtl, AutoWidth::ShrinkToFit, &f);
+        let bp = h.border.horizontal() + h.padding.horizontal();
+        let content = {
+            let mut c = cell.borrow_mut();
+            crate::intrinsic::content_sizes(&mut c, id).max
+        };
+        let min = sizing::specified_size(
+            style.min_width,
+            Some(cb_width),
+            style.box_sizing,
+            bp,
+            None,
+            0.0,
+        )
+        .unwrap_or(0.0);
+        let max = sizing::specified_max(
+            style.max_width,
+            Some(cb_width),
+            style.box_sizing,
+            bp,
+            None,
+            0.0,
+        );
+        h.content_width = sizing::clamp(content, min, max);
+        if mode != AutoWidth::Fill {
+            return h;
+        }
+        let (l, r) = sizing::solve_margins(&style, cb_width, cb_rtl, h.content_width, bp);
+        h.margin_left = l;
+        h.margin_right = r;
+        return h;
+    }
     if !is_table {
         return sizing::block_widths(&style, cb_width, cb_rtl, mode, &f);
     }
@@ -508,6 +549,9 @@ pub(crate) fn layout_bfc_root(
 ) -> (BoxFragment, Vec<PendingAbs>) {
     // An independent formatting context's layout depends only on its
     // subtree and these inputs: keep it if neither changed.
+    if let Some(bd) = ctx.wm.as_ref().and_then(|w| w.boundaries.get(&id).copied()) {
+        return crate::writing_mode::layout_boundary(ctx, id, bd, h, cb, forced_height);
+    }
     let inputs = crate::incremental::FcInputs {
         h: *h,
         cb,

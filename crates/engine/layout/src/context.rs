@@ -49,6 +49,15 @@ pub(crate) struct LayoutContext<'a> {
     pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
     /// Kept layouts (incremental relayout; see `incremental`).
     pub(crate) incremental: Option<crate::incremental::PassState<'a>>,
+    /// Writing modes of a document with vertical ones (see `writing_mode`).
+    pub(crate) wm: Option<Rc<crate::writing_mode::WmInfo>>,
+    /// Content sizes of boxes with orthogonal contents (see `writing_mode`).
+    /// (Keyed by the available inline size, `orthogonal_avail`.)
+    pub(crate) orthogonal_sizes: HashMap<(BoxId, Option<u32>), IntrinsicSizes>,
+    /// While intrinsic sizes of the contents of a box with a definite
+    /// block size are measured: that size (the available inline size of
+    /// orthogonal flows inside).
+    pub(crate) orthogonal_avail: Option<f32>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -65,6 +74,9 @@ impl<'a> LayoutContext<'a> {
             subgrid: HashMap::new(),
             legend_gaps: HashMap::new(),
             incremental: None,
+            wm: None,
+            orthogonal_sizes: HashMap::new(),
+            orthogonal_avail: None,
         }
     }
 

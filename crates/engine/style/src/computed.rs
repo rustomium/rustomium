@@ -524,6 +524,111 @@ pub enum Direction {
     Rtl,
 }
 
+/// `writing-mode` (CSS Writing Modes 4 §3.1). The SVG 1.1 values compute
+/// to these (`lr`, `lr-tb`, `rl`, `rl-tb`: `horizontal-tb`; `tb`,
+/// `tb-rl`: `vertical-rl`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum WritingMode {
+    /// `horizontal-tb` (the initial value).
+    #[default]
+    HorizontalTb,
+    /// `vertical-rl`.
+    VerticalRl,
+    /// `vertical-lr`.
+    VerticalLr,
+    /// `sideways-rl`.
+    SidewaysRl,
+    /// `sideways-lr`.
+    SidewaysLr,
+}
+
+impl WritingMode {
+    /// Whether the inline axis is vertical.
+    pub fn is_vertical(self) -> bool {
+        self != WritingMode::HorizontalTb
+    }
+
+    /// Whether blocks progress right to left (`vertical-rl`, `sideways-rl`).
+    pub fn is_block_rl(self) -> bool {
+        matches!(self, WritingMode::VerticalRl | WritingMode::SidewaysRl)
+    }
+
+    /// The physical side (0 top, 1 right, 2 bottom, 3 left) of the
+    /// flow-relative side `which` (0 block-start, 1 block-end, 2
+    /// inline-start, 3 inline-end) for direction `dir`.
+    pub fn physical_side(self, dir: Direction, which: u8) -> usize {
+        let rtl = dir == Direction::Rtl;
+        match self {
+            WritingMode::HorizontalTb => match which {
+                0 => 0,
+                1 => 2,
+                2 => {
+                    if rtl {
+                        1
+                    } else {
+                        3
+                    }
+                }
+                _ => {
+                    if rtl {
+                        3
+                    } else {
+                        1
+                    }
+                }
+            },
+            _ => {
+                let (bs, be) = if self.is_block_rl() { (1, 3) } else { (3, 1) };
+                // Inline-start is the top, except for `sideways-lr` (bottom);
+                // `rtl` swaps.
+                let top_first = (self != WritingMode::SidewaysLr) != rtl;
+                match which {
+                    0 => bs,
+                    1 => be,
+                    2 => {
+                        if top_first {
+                            0
+                        } else {
+                            2
+                        }
+                    }
+                    _ => {
+                        if top_first {
+                            2
+                        } else {
+                            0
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `text-orientation` (CSS Writing Modes 4 §5.1; `sideways-right` parses
+/// as `sideways`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum TextOrientation {
+    /// `mixed` (the initial value).
+    #[default]
+    Mixed,
+    /// `upright`.
+    Upright,
+    /// `sideways`.
+    Sideways,
+}
+
+/// `text-combine-upright` (CSS Writing Modes 4 §9.1; `digits` is not
+/// supported).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum TextCombineUpright {
+    /// `none` (the initial value).
+    #[default]
+    None,
+    /// `all`.
+    All,
+}
+
 /// `white-space-collapse` (longhand of `white-space`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhiteSpaceCollapse {
@@ -1918,6 +2023,12 @@ pub struct ComputedValues {
     pub text_indent: LengthPercentage,
     /// `direction` *(inherited)*.
     pub direction: Direction,
+    /// `writing-mode` *(inherited)*.
+    pub writing_mode: WritingMode,
+    /// `text-orientation` *(inherited)*.
+    pub text_orientation: TextOrientation,
+    /// `text-combine-upright` *(inherited)*.
+    pub text_combine_upright: TextCombineUpright,
     /// `white-space-collapse` *(inherited)*.
     pub white_space_collapse: WhiteSpaceCollapse,
     /// `text-wrap-mode` *(inherited)*.
@@ -2142,6 +2253,9 @@ impl ComputedValues {
             text_align: TextAlign::Start,
             text_indent: LengthPercentage::ZERO,
             direction: Direction::Ltr,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
+            text_combine_upright: TextCombineUpright::None,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             overflow_wrap: OverflowWrap::Normal,
@@ -2232,6 +2346,9 @@ impl ComputedValues {
             text_align: parent.text_align,
             text_indent: parent.text_indent,
             direction: parent.direction,
+            writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
+            text_combine_upright: parent.text_combine_upright,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             overflow_wrap: parent.overflow_wrap,

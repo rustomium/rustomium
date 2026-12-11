@@ -1962,8 +1962,149 @@ impl<'o> Painter<'_, 'o> {
             return;
         }
         let abs = t.rect.translate(origin.x, origin.y);
+        if t.style.writing_mode.is_vertical() {
+            self.vertical_text(t, abs);
+            return;
+        }
+        self.text_in(t, abs, None);
+    }
+
+    /// Text on a vertical line (CSS Writing Modes 4 §5): laid out as a
+    /// horizontal run along the line, painted turned 90° clockwise
+    /// (counter-clockwise for `sideways-lr`), with typographic-upright
+    /// characters (`text-orientation: upright`, or CJK and the like with
+    /// `mixed`) standing upright in the column.
+    fn vertical_text(&mut self, t: &TextFragment, abs: Rect) {
+        use rustomium_style::computed::{TextCombineUpright, TextOrientation, WritingMode};
+        let wm = t.style.writing_mode;
+        let sideways = matches!(wm, WritingMode::SidewaysRl | WritingMode::SidewaysLr);
+        let (x, y, r, b) = (
+            f64::from(abs.x),
+            f64::from(abs.y),
+            f64::from(abs.right()),
+            f64::from(abs.bottom()),
+        );
+        let ccw = wm == WritingMode::SidewaysLr;
+        let turn = if ccw {
+            Affine([0.0, -1.0, 1.0, 0.0, x, b])
+        } else {
+            Affine([0.0, 1.0, -1.0, 0.0, r, y])
+        };
+        if !sideways && t.style.text_combine_upright == TextCombineUpright::All {
+            // Combined horizontally in one em of the column, centred.
+            let width = t
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.last().map(|g| g.x))
+                .fold(0.0f32, f32::max)
+                + t.style.font.size * 0.5;
+            let natural = t.offsets.stops.last().map_or(width, |s| s.1).max(1.0);
+            let room = abs.width.max(1.0);
+            let sx = (room / natural).min(1.0);
+            let w = natural * sx;
+            let m = Affine::translate(abs.x + (abs.width - w) / 2.0, abs.y)
+                * Affine::scale_non_uniform(sx, 1.0);
+            self.list.push_transform(m);
+            let base =
+                (abs.height - (t.metrics.ascent + t.metrics.descent)) / 2.0 + t.metrics.ascent;
+            self.glyphs(
+                t,
+                Rect::new(0.0, 0.0, natural, abs.height),
+                base,
+                color(t.style.color),
+            );
+            self.list.pop();
+            return;
+        }
+        let upright_all = !sideways && t.style.text_orientation == TextOrientation::Upright;
+        let mixed = !sideways && t.style.text_orientation == TextOrientation::Mixed;
+        // Which glyphs stand upright (by the character they start).
+        let char_at = |gx: f32| -> Option<char> {
+            let stop = t
+                .offsets
+                .stops
+                .iter()
+                .filter(|s| s.1 <= gx + 0.01)
+                .max_by(|a, b| a.1.total_cmp(&b.1))?;
+            t.text.get(stop.0 as usize..)?.chars().next()
+        };
+        let upright = |gx: f32| upright_all || (mixed && char_at(gx).is_some_and(is_upright_char));
+        // Turned glyphs stand on their alphabetic baseline: below the
+        // central one by half the difference of ascent and descent.
+        let shift = if wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr {
+            if t.style.text_orientation == TextOrientation::Sideways {
+                0.0
+            } else {
+                (t.metrics.ascent - t.metrics.descent) / 2.0
+            }
+        } else {
+            0.0
+        };
+        let logical = Rect::new(0.0, shift, abs.height, abs.width);
+        if !upright_all && !(mixed && t.text.chars().any(is_upright_char)) {
+            self.list.push_transform(turn);
+            self.text_in(t, logical, Some(ccw));
+            self.list.pop();
+            return;
+        }
+        let mut turned = t.clone();
+        let mut xs: Vec<f32> = Vec::new();
+        for run in &mut turned.runs {
+            run.glyphs.retain(|g| {
+                xs.push(g.x);
+                !upright(g.x)
+            });
+        }
+        xs.sort_by(f32::total_cmp);
+        if turned.runs.iter().any(|r| !r.glyphs.is_empty()) {
+            self.list.push_transform(turn);
+            self.text_in(&turned, logical, Some(ccw));
+            self.list.pop();
+        }
+        let brush = color(t.style.color);
+        let (asc, desc) = (t.metrics.ascent, t.metrics.descent);
+        for run in &t.runs {
+            for g in run.glyphs.iter().filter(|g| upright(g.x)) {
+                let next = xs.iter().copied().find(|&x| x > g.x + 0.01);
+                let adv = next.unwrap_or(abs.height) - g.x;
+                let gy = abs.y + g.x + (adv - (asc + desc)) / 2.0 + asc;
+                let gx = abs.x + (abs.width - adv) / 2.0;
+                for sh in t.style.text_shadow.iter().rev() {
+                    if sh.color.is_transparent() {
+                        continue;
+                    }
+                    self.list.glyph_run(GlyphRun {
+                        font: run.font.clone(),
+                        size: run.size,
+                        origin: GPoint::new(gx + sh.offset_x, gy + sh.offset_y),
+                        glyphs: vec![Glyph {
+                            id: g.id,
+                            x: 0.0,
+                            y: 0.0,
+                        }],
+                        brush: color(sh.color).into(),
+                    });
+                }
+                self.list.glyph_run(GlyphRun {
+                    font: run.font.clone(),
+                    size: run.size,
+                    origin: GPoint::new(gx, gy),
+                    glyphs: vec![Glyph {
+                        id: g.id,
+                        x: 0.0,
+                        y: 0.0,
+                    }],
+                    brush: brush.into(),
+                });
+            }
+        }
+    }
+
+    /// `turned`: painted turned clockwise (`Some(false)`) or
+    /// counter-clockwise: shadow offsets stay physical.
+    fn text_in(&mut self, t: &TextFragment, abs: Rect, turned: Option<bool>) {
         let baseline = abs.y + t.baseline;
-        background::paint_text_shadows(self.list, t, abs.x, baseline);
+        background::paint_text_shadows(self.list, t, abs.x, baseline, turned);
         // Underlines and overlines are painted below the text, line-through above.
         for d in t.decorations.iter() {
             if d.line.underline {
@@ -2115,6 +2256,38 @@ impl<'o> Painter<'_, 'o> {
             }
         }
     }
+}
+
+/// Whether `c` is typographically upright in vertical text with
+/// `text-orientation: mixed` (Unicode UTR #50 `U` / `Tu`, simplified to
+/// the main blocks).
+fn is_upright_char(c: char) -> bool {
+    matches!(c as u32,
+        0x00A7 | 0x00A9 | 0x00AE | 0x00B1 | 0x00BC..=0x00BE | 0x00D7 | 0x00F7
+        | 0x02EA..=0x02EB
+        | 0x1100..=0x11FF
+        | 0x1401..=0x167F
+        | 0x18B0..=0x18FF
+        | 0x2016 | 0x2020..=0x2021 | 0x2030..=0x2031 | 0x203B..=0x203C | 0x2042
+        | 0x2047..=0x2049 | 0x2051
+        | 0x20DD..=0x20E0 | 0x20E2..=0x20E4
+        | 0x2100..=0x2101 | 0x2103..=0x2109 | 0x210F | 0x2113..=0x2114 | 0x2116..=0x2117
+        | 0x211E..=0x2123 | 0x2125 | 0x2127 | 0x2129 | 0x212E | 0x2135..=0x213F
+        | 0x2145..=0x214A | 0x214C..=0x214D | 0x214F..=0x2189
+        | 0x2300..=0x2307 | 0x230C..=0x231F | 0x2324..=0x2328 | 0x232B
+        | 0x237D..=0x239A | 0x23BE..=0x23CD | 0x23CF | 0x23D1..=0x23DB | 0x23E2..=0x2422
+        | 0x2424..=0x24FF
+        | 0x25A0..=0x2619 | 0x2620..=0x2767 | 0x2776..=0x2793
+        | 0x2B12..=0x2B2F | 0x2B50..=0x2B59 | 0x2BB8..=0x2BFF
+        | 0x2E80..=0x3007 | 0x3012..=0x3013 | 0x3020..=0x302F | 0x3031..=0x309F
+        | 0x30A1..=0x30FB | 0x30FD..=0xA4CF
+        | 0xA960..=0xA97F | 0xAC00..=0xD7FF
+        | 0xE000..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE48 | 0xFE50..=0xFE57
+        | 0xFE5F..=0xFE62 | 0xFE67..=0xFE6F
+        | 0xFF01..=0xFF07 | 0xFF0A..=0xFF0C | 0xFF0E..=0xFF19 | 0xFF1F..=0xFF3A
+        | 0xFF3C | 0xFF3E | 0xFF40..=0xFF5A | 0xFFE0..=0xFFE2 | 0xFFE4..=0xFFE7
+        | 0x1F000..=0x1FAFF | 0x20000..=0x3FFFD
+    )
 }
 
 #[cfg(test)]
