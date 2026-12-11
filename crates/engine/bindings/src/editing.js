@@ -649,7 +649,7 @@
     const f = d.activeElement;
     prevFocus.set(el, f && f !== d.body ? f : null);
     N.topLayer(el, 'add');
-    N.popoverState(el, true);
+    N.popoverState(el, true, invoker || null);
     const af = el.querySelector('[autofocus]');
     if (af && typeof af.focus === 'function') af.focus();
     queueToggle(el, 'closed', 'open', invoker);
