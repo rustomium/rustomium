@@ -2012,17 +2012,47 @@
   const newEntry = (url, extra) => Object.assign({
     url, key: navId(), id: navId(), doc: DOC_ID, origin: originOf(url), state: null, navState: undefined,
   }, extra);
+  // Like other browsers, a navigable keeps at most MAX_SESSION_ENTRIES
+  // entries: a push past the limit drops the oldest. (Unbounded, every
+  // same-document navigation, which saves and walks the whole list, got
+  // slower as a page kept changing location.hash.)
+  const MAX_SESSION_ENTRIES = 50;
+  function trimSession() {
+    const extra = S.list.length - MAX_SESSION_ENTRIES;
+    if (extra > 0) {
+      S.list.splice(0, extra);
+      S.active -= extra;
+    }
+  }
+  // The JSON of each entry as navSave last wrote it (entries are saved on
+  // every same-document navigation; an entry whose state changes in place
+  // is dropped from here).
+  const savedEntryJson = new WeakMap();
+  const navPlain = (v) => {
+    try { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); } catch (e) { return undefined; }
+  };
+  function entryJson(e) {
+    let j = savedEntryJson.get(e);
+    if (j === undefined) {
+      j = JSON.stringify({
+        url: e.url, key: e.key, id: e.id, doc: e.doc, origin: e.origin, state: navPlain(e.state), navState: navPlain(e.navState),
+      });
+      savedEntryJson.set(e, j);
+    }
+    return j;
+  }
+  function setEntryNavState(she, navState) {
+    she.navState = navState;
+    savedEntryJson.delete(she);
+  }
   function navSave() {
     if (!S) return;
-    const plain = (v) => {
-      try { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); } catch (e) { return undefined; }
-    };
-    const list = S.list.map((e) => ({
-      url: e.url, key: e.key, id: e.id, doc: e.doc, origin: e.origin, state: plain(e.state), navState: plain(e.navState),
-    }));
     let pending = S.pending || null;
-    if (pending) pending = Object.assign({}, pending, { navState: plain(pending.navState) });
-    try { N.navSetSession(JSON.stringify({ list, active: S.active, pending })); } catch (e) { /* unserializable */ }
+    if (pending) pending = Object.assign({}, pending, { navState: navPlain(pending.navState) });
+    try {
+      const list = S.list.map(entryJson).join(',');
+      N.navSetSession(`{"list":[${list}],"active":${S.active},"pending":${JSON.stringify(pending)}}`);
+    } catch (e) { /* unserializable */ }
   }
   function ensureNav() {
     if (S) return;
@@ -2063,6 +2093,7 @@
         S.list.splice(S.active + 1);
         S.list.push(newEntry(url, { navState: pending && pending.type === 'push' ? pending.navState : undefined }));
         S.active++;
+        trimSession();
       }
       if (prev.url !== 'about:blank' && prev.origin === originOf(url) && (prev !== S.list[S.active] || type === 'reload')) from = prev;
       if (type === 'traverse' || type === 'reload') historyState = navDeserialize(S.list[S.active].state);
@@ -2338,7 +2369,7 @@
   const earlyError = (err) => ({ committed: Promise.reject(err), finished: Promise.reject(err) });
   function notifyCommitted(t, nhe, type) {
     t.entry = nhe;
-    if (t.state !== undefined && type !== 'traverse') hidden.get(nhe).she.navState = t.state;
+    if (t.state !== undefined && type !== 'traverse') setEntryNavState(hidden.get(nhe).she, t.state);
     t.committed.resolve(nhe);
   }
 
@@ -2507,14 +2538,15 @@
     const current = currentNHE();
     if (NAV.ongoingTracker && current) notifyCommitted(NAV.ongoingTracker, current, type);
     if (oldCurrent) navFire(navigationObject, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: type, from: oldCurrent }));
-    const now = apiEntries();
-    for (const n of oldList) if (!now.includes(n)) navFire(n, new Event('dispose'));
+    const now = new Set(apiEntries());
+    for (const n of oldList) if (!now.has(n)) navFire(n, new Event('dispose'));
   }
   function commitEntry(she, handling) {
     if (handling === 'push') {
       S.list.splice(S.active + 1);
       S.list.push(she);
       S.active++;
+      trimSession();
     } else {
       S.list[S.active] = she;
     }
@@ -2698,7 +2730,7 @@
       const current = currentNHE();
       if (current === null) throw domError("Failed to execute 'updateCurrentEntry' on 'Navigation': updateCurrentEntry() cannot be called when navigation.currentEntry is null.", 'InvalidStateError');
       const serialized = navSerialize(options.state);
-      hidden.get(current).she.navState = serialized;
+      setEntryNavState(hidden.get(current).she, serialized);
       navSave();
       navFire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { navigationType: null, from: current }));
     }
