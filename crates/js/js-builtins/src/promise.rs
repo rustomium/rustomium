@@ -48,22 +48,28 @@ pub(crate) fn init(vm: &mut Vm) {
         if !c.this.is_object() {
             return Err(vm.type_error("Promise.try called on non-object"));
         }
-        let cap = vm.new_promise_capability(&c.this)?;
         let rest = c.args.get(1..).unwrap_or_default().to_vec();
         match vm.call(&c.arg(0), Value::Undefined, &rest) {
-            Ok(v) => {
-                vm.call(&cap.1, Value::Undefined, &[v])?;
-            }
+            // A promise of this constructor is returned as is
+            // (PromiseResolve).
+            Ok(v) => vm.promise_resolve(&c.this, v),
             Err(Throw::Value(e)) => {
+                let cap = vm.new_promise_capability(&c.this)?;
                 vm.call(&cap.2, Value::Undefined, &[e])?;
+                Ok(cap.0)
             }
-            Err(h) => return Err(h),
+            Err(h) => Err(h),
         }
-        Ok(cap.0)
     });
     vm.define_method(ctor, "all", 1, |vm, c| combinator(vm, c, Kind::All));
     vm.define_method(ctor, "allSettled", 1, |vm, c| {
         combinator(vm, c, Kind::AllSettled)
+    });
+    vm.define_method(ctor, "allKeyed", 1, |vm, c| {
+        keyed_combinator(vm, c, Kind::AllKeyed)
+    });
+    vm.define_method(ctor, "allSettledKeyed", 1, |vm, c| {
+        keyed_combinator(vm, c, Kind::AllSettledKeyed)
     });
     vm.define_method(ctor, "any", 1, |vm, c| combinator(vm, c, Kind::Any));
     vm.define_method(ctor, "race", 1, |vm, c| combinator(vm, c, Kind::Race));
@@ -149,6 +155,27 @@ enum Kind {
     AllSettled,
     Any,
     Race,
+    /// `Promise.allKeyed` (await dictionary proposal).
+    AllKeyed,
+    /// `Promise.allSettledKeyed`.
+    AllSettledKeyed,
+}
+
+impl Kind {
+    fn number(self) -> f64 {
+        match self {
+            Kind::All => 0.0,
+            Kind::AllSettled => 1.0,
+            Kind::Any => 2.0,
+            Kind::Race => 5.0,
+            Kind::AllKeyed => 3.0,
+            Kind::AllSettledKeyed => 4.0,
+        }
+    }
+
+    fn settled(self) -> bool {
+        matches!(self, Kind::AllSettled | Kind::AllSettledKeyed)
+    }
 }
 
 fn rec_slots(vm: &Vm, rec: ObjRef) -> Vec<Value> {
@@ -177,6 +204,17 @@ fn rec_dec(vm: &mut Vm, rec: ObjRef) -> bool {
 fn finish(vm: &mut Vm, rec: ObjRef, kind: Kind) -> JsResult<()> {
     let s = rec_slots(vm, rec);
     let values = vm.array_values_of(&s[0]);
+    if matches!(kind, Kind::AllKeyed | Kind::AllSettledKeyed) {
+        // CreateKeyedPromiseCombinatorResultObject.
+        let keys = vm.array_values_of(&s[4]);
+        let o = vm.new_object_with(None, ObjectKind::Ordinary);
+        for (k, v) in keys.iter().zip(values) {
+            let k = vm.to_property_key(k)?;
+            vm.create_data_property_or_throw(o, k, v)?;
+        }
+        vm.call(&s[2], Value::Undefined, &[Value::Object(o)])?;
+        return Ok(());
+    }
     let arr = vm.new_array(values);
     if kind == Kind::Any {
         let e = vm.make_error(oxide_js_vm::ErrorType::Error, "All promises were rejected");
@@ -212,10 +250,12 @@ fn element_fn(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let kind = match *kind as u8 {
         0 => Kind::All,
         1 => Kind::AllSettled,
+        3 => Kind::AllKeyed,
+        4 => Kind::AllSettledKeyed,
         _ => Kind::Any,
     };
     let v = match kind {
-        Kind::AllSettled => {
+        _ if kind.settled() => {
             let o = vm.new_object();
             if *ful {
                 vm.define_value(o, "status", Value::str("fulfilled"), attrs::WEC);
@@ -300,11 +340,7 @@ fn combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
             vm.create_data_property_or_throw(values, PropertyKey::Index(index), Value::Undefined)?;
             let slots = vm.slot_values([Value::Bool(false)]);
             let flag = vm.new_object_with(Some(op), ObjectKind::Slots(FLAG, slots));
-            let kn = Value::Number(match kind {
-                Kind::All => 0.0,
-                Kind::AllSettled => 1.0,
-                _ => 2.0,
-            });
+            let kn = Value::Number(kind.number());
             let mk = |vm: &mut Vm, ful: bool| {
                 let f = vm.new_native_closure(
                     element_fn,
@@ -341,6 +377,102 @@ fn combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
             }
             reject(vm, &cap, e)
         }
+        Err(h) => Err(h),
+    }
+}
+
+/// `Promise.allKeyed` / `Promise.allSettledKeyed` ( promises ):
+/// PerformPromiseAllKeyed over the own enumerable properties.
+fn keyed_combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
+    let ctor = c.this.clone();
+    let cap: Cap = vm.new_promise_capability(&ctor)?;
+    let reject = |vm: &mut Vm, cap: &Cap, e: Value| -> JsResult<Value> {
+        vm.call(&cap.2, Value::Undefined, &[e])?;
+        Ok(cap.0.clone())
+    };
+    let resolve_fn = match vm.get_v(&ctor, &PropertyKey::from_static("resolve")) {
+        Ok(r) if vm.is_callable(&r) => r,
+        Ok(_) => {
+            let e = vm.make_error(
+                oxide_js_vm::ErrorType::Type,
+                "Promise resolve is not a function",
+            );
+            return reject(vm, &cap, e);
+        }
+        Err(Throw::Value(e)) => return reject(vm, &cap, e),
+        Err(h) => return Err(h),
+    };
+    let Value::Object(promises) = c.arg(0) else {
+        let e = vm.make_error(
+            oxide_js_vm::ErrorType::Type,
+            "Promise keyed combinator argument is not an object",
+        );
+        return reject(vm, &cap, e);
+    };
+    let values = vm.new_array(Vec::new());
+    let keys = vm.new_array(Vec::new());
+    let op = vm.intrinsics().object_prototype;
+    let slots = vm.slot_values_from(vec![
+        Value::Object(values),
+        Value::Number(1.0),
+        cap.1.clone(),
+        cap.2.clone(),
+        Value::Object(keys),
+    ]);
+    let rec = vm.new_object_with(Some(op), ObjectKind::Slots(REC, slots));
+    let r = (|| -> JsResult<()> {
+        let all_keys = vm.own_property_keys(promises)?;
+        let mut index = 0u32;
+        for key in all_keys {
+            let Some(desc) = vm.get_own_property(promises, &key)? else {
+                continue;
+            };
+            if desc.enumerable != Some(true) {
+                continue;
+            }
+            let value = vm.get(promises, &key, &Value::Object(promises))?;
+            let kv = key.to_value();
+            vm.create_data_property_or_throw(keys, PropertyKey::Index(index), kv)?;
+            vm.create_data_property_or_throw(values, PropertyKey::Index(index), Value::Undefined)?;
+            let p = vm.call(&resolve_fn, ctor.clone(), &[value])?;
+            vm.root(&p);
+            let slots = vm.slot_values([Value::Bool(false)]);
+            let flag = vm.new_object_with(Some(op), ObjectKind::Slots(FLAG, slots));
+            let mk = |vm: &mut Vm, ful: bool| {
+                let f = vm.new_native_closure(
+                    element_fn,
+                    vec![
+                        Value::Object(rec),
+                        Value::Number(f64::from(index)),
+                        Value::Object(flag),
+                        Value::Number(kind.number()),
+                        Value::Bool(ful),
+                    ],
+                    1,
+                );
+                Value::Object(f)
+            };
+            let (on_f, on_r) = if kind.settled() {
+                (mk(vm, true), mk(vm, false))
+            } else {
+                (mk(vm, true), cap.2.clone())
+            };
+            let n = match rec_slots(vm, rec)[1] {
+                Value::Number(n) => n,
+                _ => 0.0,
+            };
+            rec_set(vm, rec, 1, Value::Number(n + 1.0));
+            invoke(vm, &p, "then", &[on_f, on_r])?;
+            index += 1;
+        }
+        if rec_dec(vm, rec) {
+            finish(vm, rec, kind)?;
+        }
+        Ok(())
+    })();
+    match r {
+        Ok(()) => Ok(cap.0),
+        Err(Throw::Value(e)) => reject(vm, &cap, e),
         Err(h) => Err(h),
     }
 }
