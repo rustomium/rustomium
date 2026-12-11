@@ -4978,7 +4978,6 @@ css/css-align/baseline-rules/inline-table-inline-block-baseline-vert-rl.html
 css/css-align/baseline-rules/inline-table-inline-block-baseline.html
 css/css-align/blocks/align-content-block-break-content-010.html
 css/css-align/blocks/align-content-block-break-content-020.html
-css/css-align/blocks/align-content-block-overflow-000.html
 css/css-align/blocks/align-content-table-cell-002.html
 css/css-align/blocks/align-content-table-cell-003.html
 css/css-align/blocks/align-content-table-cell-005.html
@@ -5475,7 +5474,6 @@ css/css-borders/subpixel-borders-with-child.html
 css/css-borders/ttwf-reftest-borderRadius.html
 css/css-box/margin-trim/block-container-block-end-start-margin.html
 css/css-box/margin-trim/block-container-block-in-inline-009.html
-css/css-box/margin-trim/multicol-spanner-003.html
 css/css-break/abspos-in-offset-relpos.html
 css/css-break/abspos-in-opacity-000.html
 css/css-break/abspos-inside-relpos-inside-monolithic.html
@@ -8312,8 +8310,6 @@ css/css-lists/marker-direction-does-not-move-box.html
 css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-container-moves-deeper.html
 css/css-lists/outside-marker-in-multicol-relpos-content.html
-css/css-lists/outside-marker-list-item-becomes-multicol.html
-css/css-lists/outside-marker-multicol-destroyed.html
 css/css-lists/outside-marker-position-with-cached-line-content.html
 css/css-lists/outside-marker-rtl.html
 css/css-lists/outside-marker-with-block-in-nested-inline.html
