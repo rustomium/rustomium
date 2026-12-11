@@ -222,3 +222,31 @@ fn detach_in_navigate_and_pageshow() {
         ["load|pageshow false true|committed AbortError true|finished AbortError"]
     );
 }
+
+/// A navigable keeps at most 50 session history entries: pushes past the
+/// limit drop the oldest (which are disposed), so a page that keeps
+/// changing `location.hash` (perf.webkit.org's router) does not make
+/// every same-document navigation walk and save an ever longer list.
+#[test]
+fn session_history_is_bounded() {
+    let out = run(
+        &[],
+        "<script>
+          onload = () => setTimeout(() => {
+            const first = navigation.currentEntry;
+            let disposed = 0;
+            first.ondispose = () => disposed++;
+            for (let i = 0; i < 300; i++) {
+              if (i % 2) location.hash = 'h' + i;
+              else history.pushState({ i }, '', '?p' + i);
+            }
+            const e = navigation.entries();
+            console.log(history.length, e.length, navigation.currentEntry.index, disposed,
+              history.state, e[0].url.slice(e[0].url.indexOf('?')));
+            history.back();
+            setTimeout(() => console.log(location.search + location.hash, history.state && history.state.i), 0);
+          }, 0);
+        </script>",
+    );
+    assert_eq!(out, ["50 50 49 1 null ?p250", "?p298 298"]);
+}

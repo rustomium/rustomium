@@ -122,7 +122,12 @@ pub(crate) const SUITES: &[Suite] = &[
                 try { orig.call(this); } catch (e) { window.__mmErr = String(e); } };
             benchmarkController.startBenchmark(); return 'started'; })()"#,
         poll: r#"(() => { if (window.__mmDone) { const r = benchmarkRunnerClient.results;
-                return {state: 'done', score: r ? r.score : null, message: window.__mmErr || ''}; }
+                // Per-test scores of the first iteration.
+                const subtests = {};
+                try { const suites = r.results[0][Strings.json.results.tests];
+                    for (const s in suites) for (const t in suites[s]) subtests[t] = suites[s][t][Strings.json.score];
+                } catch (e) {}
+                return {state: 'done', score: r ? r.score : null, subtests, message: window.__mmErr || ''}; }
             return {state: 'running', progress: document.body.className}; })()"#,
         unit: "score",
         subtest_unit: "score",
