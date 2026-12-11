@@ -425,7 +425,24 @@ pub(crate) fn place(
                 Vec::new(),
             )
         }
-        None => layout_bfc_root(ctx, id, &h, child_cb, forced, true),
+        None => {
+            // An orthogonal flow's available inline size (CSS Writing
+            // Modes 4 §7.3) is the inset-modified containing block's
+            // height when both insets are set.
+            let orthogonal = ctx
+                .wm
+                .as_ref()
+                .and_then(|w| w.boundaries.get(&id))
+                .is_some_and(|b| b.orthogonal());
+            let cb_for = match (top, bottom) {
+                (Some(t), Some(bm)) if orthogonal && height_auto && forced.is_none() => Cb {
+                    height: Some((cbh - t - bm - mt0 - mb0).max(0.0)),
+                    ..child_cb
+                },
+                _ => child_cb,
+            };
+            layout_bfc_root(ctx, id, &h, cb_for, forced, true)
+        }
     };
     let border_h = frag.rect.height;
     let static_y = static_pos.y - cb.y;

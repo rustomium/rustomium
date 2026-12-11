@@ -742,9 +742,10 @@ struct Prepared {
     /// `position-try-order`).
     imcb: Rect,
     default_anchor: Option<Found>,
-    /// Axes centered on the anchor: the inset-modified containing block
-    /// and the containing block before (start, end, cb start, cb end).
-    recenter: [Option<(f32, f32, f32, f32)>; 2],
+    /// Axes centered on the anchor: the inset-modified containing block,
+    /// the containing block (start, end, cb start, cb end) and the anchor's
+    /// center.
+    recenter: [Option<(f32, f32, f32, f32, f32)>; 2],
 }
 
 /// The geometry a position option is laid out in.
@@ -945,26 +946,27 @@ fn prepare(
     );
     // `anchor-center` (§4.1): the inset-modified containing block shrinks
     // to be centered on the anchor.
+    // `anchor-center` (§4.1): `auto` insets are 0, and the box is
+    // centered on the anchor (see `recentered`).
     let mut recenter = [None; 2];
     if let Some(d) = default_anchor {
+        let zero = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(0.0));
+        let or_zero = |v: LengthPercentageAuto| match v {
+            LengthPercentageAuto::Auto => zero,
+            v => v,
+        };
         if st.justify_self.keyword == AlignKeyword::AnchorCenter {
-            recenter[0] = Some((imcb.x, imcb.right(), cb_used.x, cb_used.right()));
-            let c = d.rect.x + d.rect.width / 2.0 - cb_used.x;
-            let half = (c - l).min(cb_used.width - r - c).max(0.0);
-            st.inset.left = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(c - half));
-            st.inset.right = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(
-                cb_used.width - c - half,
-            ));
+            let c = d.rect.x + d.rect.width / 2.0;
+            recenter[0] = Some((imcb.x, imcb.right(), cb_used.x, cb_used.right(), c));
+            st.inset.left = or_zero(st.inset.left);
+            st.inset.right = or_zero(st.inset.right);
             st.justify_self.keyword = AlignKeyword::Center;
         }
         if st.align_self.keyword == AlignKeyword::AnchorCenter {
-            recenter[1] = Some((imcb.y, imcb.bottom(), cb_used.y, cb_used.bottom()));
-            let c = d.rect.y + d.rect.height / 2.0 - cb_used.y;
-            let half = (c - t).min(cb_used.height - b - c).max(0.0);
-            st.inset.top = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(c - half));
-            st.inset.bottom = LengthPercentageAuto::LengthPercentage(LengthPercentage::px(
-                cb_used.height - c - half,
-            ));
+            let c = d.rect.y + d.rect.height / 2.0;
+            recenter[1] = Some((imcb.y, imcb.bottom(), cb_used.y, cb_used.bottom(), c));
+            st.inset.top = or_zero(st.inset.top);
+            st.inset.bottom = or_zero(st.inset.bottom);
             st.align_self.keyword = AlignKeyword::Center;
         }
     }
@@ -1110,34 +1112,30 @@ pub(crate) fn layout(
     (frag, pending)
 }
 
-/// Keeps a box centered on its anchor inside its inset-modified
-/// containing block where it fits; else inside the union of it and the
-/// containing block, at its start when too large even for that (CSS
-/// Align 3 §4.4, CSS Position 3 §4.1).
+/// Centers a box on its anchor, kept inside its inset-modified containing
+/// block where it fits; else inside the union of it and the containing
+/// block, at its start when too large even for that (CSS Align 3 §4.4,
+/// CSS Position 3 §4.1).
 fn recentered(
     mut f: BoxFragment,
     mut pending: Vec<PendingAbs>,
-    recenter: [Option<(f32, f32, f32, f32)>; 2],
+    recenter: [Option<(f32, f32, f32, f32, f32)>; 2],
     cb_rtl: bool,
 ) -> (BoxFragment, Vec<PendingAbs>) {
     let mut d = [0.0f32; 2];
     for (i, r) in recenter.iter().enumerate() {
-        let Some((start, end, cb0, cb1)) = *r else { continue };
+        let Some((start, end, cb0, cb1, c)) = *r else { continue };
         let (pos, size) = if i == 0 {
             (f.rect.x - f.margin.left, f.rect.width + f.margin.horizontal())
         } else {
             (f.rect.y - f.margin.top, f.rect.height + f.margin.vertical())
         };
-        if pos >= start && pos + size <= end {
-            continue;
-        }
-        let (lo, hi) = if size <= end - start {
-            (start, end)
-        } else {
-            (start.min(cb0), end.max(cb1))
-        };
-        let to = if size <= hi - lo {
-            pos.clamp(lo, hi - size)
+        let centered = c - size / 2.0;
+        let (lo, hi) = (start.min(cb0), end.max(cb1));
+        let to = if size <= end - start {
+            centered.clamp(start, end - size)
+        } else if size <= hi - lo {
+            centered.clamp(lo, hi - size)
         } else if i == 0 && cb_rtl {
             hi - size
         } else {
