@@ -1768,6 +1768,9 @@ impl Engine {
         {
             return engine.scroll_element_to(dom, doc, node, x, y, snap);
         }
+        // (Scripts give the offset in the element's unzoomed CSS px.)
+        let zoom = self.effective_zoom(node) as f32;
+        let (x, y) = (x * zoom, y * zoom);
         let (x, y) = match snap {
             Some(intent) => self.snap_position(dom, document, Some(node), x, y, intent),
             None => (x, y),
@@ -2298,10 +2301,13 @@ impl Engine {
                 return engine.metrics(dom, doc, node);
             }
         }
-        self.with_fragments(dom, document, node, |engine, entry| {
-            engine.metrics_of(dom, node, entry)
-        })
-        .flatten()
+        let mut m = self
+            .with_fragments(dom, document, node, |engine, entry| {
+                engine.metrics_of(dom, node, entry)
+            })
+            .flatten()?;
+        m.zoom = self.effective_zoom(node);
+        Some(m)
     }
 
     /// Runs `f` with the fragments of `node` in the current layout (forces
@@ -2349,10 +2355,22 @@ impl Engine {
                 return engine.geometry(dom, doc, node, query);
             }
         }
-        self.with_fragments(dom, document, node, |engine, entry| {
-            engine.geometry_of(dom, node, entry, query)
-        })
-        .flatten()
+        let mut g = self
+            .with_fragments(dom, document, node, |engine, entry| {
+                engine.geometry_of(dom, node, entry, query)
+            })
+            .flatten()?;
+        // (See `Geometry::apply_zoom`.)
+        g.apply_zoom(query, self.effective_zoom(node));
+        Some(g)
+    }
+
+    /// The effective zoom of `node` (1 without a style).
+    fn effective_zoom(&self, node: NodeId) -> f64 {
+        self.styles
+            .as_ref()
+            .and_then(|s| s.element_styles(node))
+            .map_or(1.0, |s| f64::from(s.primary.effective_zoom))
     }
 
     fn geometry_of(
@@ -2471,11 +2489,22 @@ impl Engine {
         }
         let padding = padding_box(b, abs);
         let (mut w, mut h) = (padding.width, padding.height);
+        // The scroll origin is at the block-start / inline-start corner:
+        // overflow past it is unreachable (CSS Overflow 3 §2.2).
+        let (from_right, from_bottom) = scroll_origin_end(&b.style);
         // Measured unscrolled.
         let shifted = abs.translate(b.scroll_offset.x, b.scroll_offset.y);
         walk_children(b, shifted, &mut |_, r| {
-            w = w.max(r.x + r.width - padding.x);
-            h = h.max(r.y + r.height - padding.y);
+            w = w.max(if from_right {
+                padding.x + padding.width - r.x
+            } else {
+                r.x + r.width - padding.x
+            });
+            h = h.max(if from_bottom {
+                padding.y + padding.height - r.y
+            } else {
+                r.y + r.height - padding.y
+            });
         });
         self.scroll_sizes.borrow_mut().insert(node, (w, h));
         (w, h)
@@ -2702,7 +2731,60 @@ impl Engine {
         } else {
             None
         };
-        let mut out = serialize_computed(&cv, used, insets, margins);
+        let zoom = cv.effective_zoom;
+        rustomium_style::values::with_unzoom(zoom, || {
+            self.serialize_resolved(
+                dom, document, node, pseudo, laid_out, rendered, &cv, custom, used, insets, margins,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_resolved(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        laid_out: bool,
+        rendered: bool,
+        cv: &ComputedValues,
+        custom: Vec<(String, String)>,
+        used: Option<(f32, f32)>,
+        insets: Option<[Option<f32>; 4]>,
+        margins: Option<[Option<f32>; 4]>,
+    ) -> Vec<(String, String)> {
+        let mut out = serialize_computed(cv, used, insets, margins);
+        // Resolved track lists of a grid container (CSS Grid 2 §7.2.6).
+        let is_grid = matches!(
+            cv.display,
+            Display::Normal {
+                inside: DisplayInside::Grid,
+                ..
+            }
+        );
+        if pseudo.is_none()
+            && laid_out
+            && rendered
+            && is_grid
+            && let Some(tracks) = self
+                .with_fragments(dom, document, node, |engine, entry| {
+                    let tree = engine.layout.as_ref()?;
+                    [entry.first.as_ref(), entry.first_block()]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|(path, _)| MetricsIndex::box_at(tree, path)?.grid_tracks.clone())
+                })
+                .flatten()
+        {
+            for (k, v) in &mut out {
+                match k.as_str() {
+                    "grid-template-rows" => *v = resolved_tracks(&tracks.rows),
+                    "grid-template-columns" => *v = resolved_tracks(&tracks.columns),
+                    _ => {}
+                }
+            }
+        }
         out.extend(custom);
         out
     }
@@ -3144,7 +3226,7 @@ fn num(v: f32) -> String {
 }
 
 fn px(v: f32) -> String {
-    format!("{}px", num(v))
+    format!("{}px", num(rustomium_style::values::unzoom(v)))
 }
 
 fn length_percentage(l: LengthPercentage) -> String {
@@ -3442,6 +3524,54 @@ fn resolved_insets(
     }
 }
 
+/// Whether the scroll origin of a box with style `s` is at its right and
+/// at its bottom edge: the start sides of its writing mode and direction,
+/// for a flex container those of its main and cross axes.
+fn scroll_origin_end(s: &ComputedValues) -> (bool, bool) {
+    use rustomium_style::computed::{FlexDirection, FlexWrap, WritingMode};
+    let vertical = s.writing_mode != WritingMode::HorizontalTb;
+    let rtl = s.direction == rustomium_style::computed::Direction::Rtl;
+    // (`sideways-lr` lines run bottom to top.)
+    let mut bottom = vertical && (rtl != (s.writing_mode == WritingMode::SidewaysLr));
+    let mut right = (!vertical && rtl)
+        || matches!(
+            s.writing_mode,
+            WritingMode::VerticalRl | WritingMode::SidewaysRl
+        );
+    let flex = matches!(
+        s.display,
+        Display::Normal {
+            inside: DisplayInside::Flex,
+            ..
+        }
+    );
+    if flex {
+        let row = matches!(
+            s.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let main_vertical = row == vertical;
+        if matches!(
+            s.flex_direction,
+            FlexDirection::RowReverse | FlexDirection::ColumnReverse
+        ) {
+            if main_vertical {
+                bottom = !bottom;
+            } else {
+                right = !right;
+            }
+        }
+        if s.flex_wrap == FlexWrap::WrapReverse {
+            if main_vertical {
+                right = !right;
+            } else {
+                bottom = !bottom;
+            }
+        }
+    }
+    (right, bottom)
+}
+
 /// The scrolling properties (`scroll-snap-*`, `scroll-padding*`,
 /// `scroll-margin*`, `scroll-behavior`), logical ones by `direction`.
 fn serialize_scroll(cv: &ComputedValues, p: &mut impl FnMut(&str, String)) {
@@ -3629,6 +3759,7 @@ fn serialize_computed(
     }
     p("background-color", cv.background_color_css());
     p("opacity", num(cv.opacity));
+    p("zoom", num(cv.zoom));
     p("color", cv.color_css());
     {
         use rustomium_style::svg::{ColorInterpolation, SvgColor};
@@ -3851,6 +3982,18 @@ fn serialize_computed(
         );
         p("grid-auto-rows", tracks(&gv.auto_rows));
         p("grid-auto-columns", tracks(&gv.auto_columns));
+        p("grid-auto-flow", g::serialize_auto_flow(gv.auto_flow));
+        for sh in [
+            "grid-row",
+            "grid-column",
+            "grid-area",
+            "grid-template",
+            "grid",
+        ] {
+            if let Some(v) = g::serialize_computed_shorthand(sh, gv) {
+                p(sh, v);
+            }
+        }
         p("grid-row-start", g::serialize_line(&gv.row_start));
         p("grid-row-end", g::serialize_line(&gv.row_end));
         p("grid-column-start", g::serialize_line(&gv.column_start));
@@ -3869,6 +4012,43 @@ fn serialize_computed(
     p("text-combine-upright", keyword(&cv.text_combine_upright));
     logical_aliases(cv, &mut out);
     out
+}
+
+/// The resolved value of a grid container's `grid-template-rows` /
+/// `grid-template-columns` (CSS Grid 2 §7.2.6): every track's used size in
+/// px, `repeat()` expanded, with the explicit lines' names; a subgridded
+/// axis is `subgrid` with the names of each line.
+fn resolved_tracks(a: &rustomium_layout::GridAxisTracks) -> String {
+    let names = |n: &[std::sync::Arc<str>]| {
+        let v: Vec<String> = n
+            .iter()
+            .map(|n| {
+                let mut s = String::new();
+                rustomium_css_parser::serialize_identifier(n, &mut s);
+                s
+            })
+            .collect();
+        format!("[{}]", v.join(" "))
+    };
+    if let Some(sg) = &a.subgrid {
+        let mut out = vec!["subgrid".to_owned()];
+        out.extend(sg.iter().map(|n| names(n)));
+        return out.join(" ");
+    }
+    if a.sizes.is_empty() {
+        return "none".into();
+    }
+    let mut out = Vec::with_capacity(a.sizes.len() * 2 + 1);
+    for (i, s) in a.sizes.iter().enumerate() {
+        if let Some(n) = a.names.get(i).filter(|n| !n.is_empty()) {
+            out.push(names(n));
+        }
+        out.push(px(*s));
+    }
+    if let Some(n) = a.names.get(a.sizes.len()).filter(|n| !n.is_empty()) {
+        out.push(names(n));
+    }
+    out.join(" ")
 }
 
 /// Gives the flow-relative longhands (`margin-block-start`, `inline-size`,

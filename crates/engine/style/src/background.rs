@@ -1830,14 +1830,14 @@ fn num(v: f32) -> String {
 /// Serializes a computed length-percentage (`10px`, `50%`, `calc(50% + 10px)`).
 pub fn serialize_lp(lp: LengthPercentage) -> String {
     match (lp.px != 0.0, lp.fraction != 0.0) {
-        (_, false) => format!("{}px", num(lp.px)),
+        (_, false) => format!("{}px", num(crate::values::unzoom(lp.px))),
         (false, true) => format!("{}%", num(lp.fraction * 100.0)),
         (true, true) => {
             let sign = if lp.px < 0.0 { '-' } else { '+' };
             format!(
                 "calc({}% {sign} {}px)",
                 num(lp.fraction * 100.0),
-                num(lp.px.abs())
+                num(crate::values::unzoom(lp.px.abs()))
             )
         }
     }
@@ -2121,10 +2121,10 @@ pub fn serialize_shadows(shadows: &[Shadow]) -> String {
             let mut out = format!(
                 "{} {}px {}px {}px {}px",
                 serialize_rgba(s.color),
-                num(s.offset_x),
-                num(s.offset_y),
-                num(s.blur),
-                num(s.spread)
+                num(crate::values::unzoom(s.offset_x)),
+                num(crate::values::unzoom(s.offset_y)),
+                num(crate::values::unzoom(s.blur)),
+                num(crate::values::unzoom(s.spread))
             );
             if s.inset {
                 out.push_str(" inset");

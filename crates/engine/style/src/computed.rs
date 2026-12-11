@@ -1081,9 +1081,59 @@ pub enum GridTemplate<L = LengthPercentage> {
     None,
     /// An explicit track list.
     Tracks(TrackList<L>),
-    /// `subgrid [<line-names>]*` (CSS Grid 2 §9); `repeat()` of line
-    /// names is expanded (once for `auto-fill`).
-    Subgrid(Vec<Vec<Arc<str>>>),
+    /// `subgrid <line-name-list>?` (CSS Grid 2 §9), `repeat()` kept.
+    Subgrid(Vec<SubgridNames>),
+}
+
+/// One component of a subgrid's `<line-name-list>`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubgridNames {
+    /// One `<line-names>` (possibly empty `[]`).
+    Names(Vec<Arc<str>>),
+    /// `repeat( [ <integer> | auto-fill ], <line-names>+ )` (the count is
+    /// `RepeatCount::Count` or `RepeatCount::AutoFill`).
+    Repeat(RepeatCount, Vec<Vec<Arc<str>>>),
+}
+
+/// The line name lists of a subgrid's `<line-name-list>` for `lines`
+/// lines: fixed repetitions expanded, the `auto-fill` one repeated as many
+/// times as fit in the lines the others leave (CSS Grid 2 §9.4); extra
+/// lists beyond `lines` are dropped.
+pub fn expand_subgrid_names(list: &[SubgridNames], lines: usize) -> Vec<Vec<Arc<str>>> {
+    let fixed: usize = list
+        .iter()
+        .map(|c| match c {
+            SubgridNames::Names(_) => 1,
+            SubgridNames::Repeat(RepeatCount::Count(n), g) => *n as usize * g.len(),
+            SubgridNames::Repeat(_, _) => 0,
+        })
+        .sum();
+    let mut out = Vec::new();
+    for c in list {
+        match c {
+            SubgridNames::Names(n) => out.push(n.clone()),
+            SubgridNames::Repeat(RepeatCount::Count(n), g) => {
+                for _ in 0..*n {
+                    out.extend(g.iter().cloned());
+                    if out.len() >= lines {
+                        break;
+                    }
+                }
+            }
+            SubgridNames::Repeat(_, g) => {
+                let room = lines.saturating_sub(fixed);
+                let times = room.checked_div(g.len()).unwrap_or(0);
+                for _ in 0..times {
+                    out.extend(g.iter().cloned());
+                }
+            }
+        }
+        if out.len() >= lines {
+            break;
+        }
+    }
+    out.truncate(lines);
+    out
 }
 
 /// A named area of `grid-template-areas` (0-based line indices into the
@@ -1959,6 +2009,11 @@ pub struct ComputedValues {
     pub width: Size,
     /// `height`.
     pub height: Size,
+    /// `width: stretch` (`width` is then `auto`): fills the containing
+    /// block where `auto` would not (CSS Sizing 4 §6.1).
+    pub width_stretch: bool,
+    /// `height: stretch`, as `width_stretch`.
+    pub height_stretch: bool,
     /// `min-width`.
     pub min_width: Size,
     /// `min-height`.
@@ -1985,6 +2040,12 @@ pub struct ComputedValues {
     pub background_color_exact: Option<Arc<crate::color::AbsoluteColor>>,
     /// `opacity`.
     pub opacity: f32,
+    /// `zoom` (the element's own factor).
+    pub zoom: f32,
+    /// The effective zoom: the product of the `zoom` of the element and
+    /// its ancestors *(inherited)*. Computed lengths are multiplied by it
+    /// (CSS Viewport §4).
+    pub effective_zoom: f32,
     /// `text-decoration-line` (applies to the box; propagation to descendants is layout's job).
     pub text_decoration_line: TextDecorationLine,
     /// `text-decoration-style`.
@@ -2218,6 +2279,8 @@ impl ComputedValues {
             z_index: None,
             width: Size::Auto,
             height: Size::Auto,
+            width_stretch: false,
+            height_stretch: false,
             min_width: Size::Auto,
             min_height: Size::Auto,
             max_width: MaxSize::None,
@@ -2230,6 +2293,8 @@ impl ComputedValues {
             background_color: Rgba::TRANSPARENT,
             background_color_exact: None,
             opacity: 1.0,
+            zoom: 1.0,
+            effective_zoom: 1.0,
             text_decoration_line: TextDecorationLine::default(),
             text_decoration_style: TextDecorationStyle::Solid,
             text_decoration_color: Rgba::BLACK,
@@ -2371,6 +2436,7 @@ impl ComputedValues {
             line_break: parent.line_break,
             block_ellipsis: parent.block_ellipsis.clone(),
             pointer_events: parent.pointer_events,
+            effective_zoom: parent.effective_zoom,
             multicol: crate::multicol::Multicol::inherit(&parent.multicol),
             svg: crate::svg::SvgValues::inherit(&parent.svg),
             cursor: parent.cursor,
@@ -2385,6 +2451,225 @@ impl ComputedValues {
             }),
             ..ComputedValues::initial()
         }
+    }
+
+    /// A copy with the computed lengths multiplied by `f` (for an element
+    /// whose effective zoom differs from the one these values were
+    /// computed at: explicit inheritance, initial values).
+    pub fn rezoomed(&self, f: f32) -> ComputedValues {
+        let mut c = self.clone();
+        if f == 1.0 {
+            return c;
+        }
+        let lp = |l: &mut LengthPercentage| l.px *= f;
+        let lpa = |l: &mut LengthPercentageAuto| {
+            if let LengthPercentageAuto::LengthPercentage(l) = l {
+                l.px *= f;
+            }
+        };
+        let size = |s: &mut Size| {
+            if let Size::LengthPercentage(l) = s {
+                l.px *= f;
+            }
+        };
+        let max = |s: &mut MaxSize| {
+            if let MaxSize::LengthPercentage(l) = s {
+                l.px *= f;
+            }
+        };
+        for s in [
+            &mut c.inset.top,
+            &mut c.inset.right,
+            &mut c.inset.bottom,
+            &mut c.inset.left,
+        ] {
+            lpa(s);
+        }
+        for s in [
+            &mut c.margin.top,
+            &mut c.margin.right,
+            &mut c.margin.bottom,
+            &mut c.margin.left,
+        ] {
+            lpa(s);
+        }
+        for s in [
+            &mut c.padding.top,
+            &mut c.padding.right,
+            &mut c.padding.bottom,
+            &mut c.padding.left,
+        ] {
+            lp(s);
+        }
+        for s in [
+            &mut c.border.top,
+            &mut c.border.right,
+            &mut c.border.bottom,
+            &mut c.border.left,
+        ] {
+            s.width *= f;
+        }
+        for (x, y) in [
+            &mut c.border_radius.top_left,
+            &mut c.border_radius.top_right,
+            &mut c.border_radius.bottom_right,
+            &mut c.border_radius.bottom_left,
+        ] {
+            lp(x);
+            lp(y);
+        }
+        size(&mut c.width);
+        size(&mut c.height);
+        size(&mut c.min_width);
+        size(&mut c.min_height);
+        max(&mut c.max_width);
+        max(&mut c.max_height);
+        if let FlexBasis::Size(s) = &mut c.flex_basis {
+            size(s);
+        }
+        if let Some(g) = &mut c.row_gap {
+            lp(g);
+        }
+        if let Some(g) = &mut c.column_gap {
+            lp(g);
+        }
+        lp(&mut c.text_indent);
+        lp(&mut c.object_position.0);
+        lp(&mut c.object_position.1);
+        c.letter_spacing *= f;
+        c.word_spacing *= f;
+        c.border_spacing = (c.border_spacing.0 * f, c.border_spacing.1 * f);
+        if let LineHeight::Length(l) = &mut c.line_height {
+            *l *= f;
+        }
+        c.outline.width *= f;
+        c.outline.offset *= f;
+        {
+            let sc = Arc::make_mut(&mut c.scroll);
+            for s in [
+                &mut sc.padding.top,
+                &mut sc.padding.right,
+                &mut sc.padding.bottom,
+                &mut sc.padding.left,
+            ] {
+                lpa(s);
+            }
+            for s in [
+                &mut sc.margin.top,
+                &mut sc.margin.right,
+                &mut sc.margin.bottom,
+                &mut sc.margin.left,
+            ] {
+                *s *= f;
+            }
+        }
+        {
+            let t = Arc::make_mut(&mut c.transforms);
+            for tf in &mut t.transform {
+                match tf {
+                    TransformFunction::Translate(x, y, z) => {
+                        lp(x);
+                        lp(y);
+                        lp(z);
+                    }
+                    TransformFunction::Matrix(m) => {
+                        m[4] *= f;
+                        m[5] *= f;
+                    }
+                    TransformFunction::Perspective(Some(l)) => lp(l),
+                    _ => {}
+                }
+            }
+            if let Some((x, y, z)) = &mut t.translate {
+                lp(x);
+                lp(y);
+                *z *= f;
+            }
+            lp(&mut t.origin.0);
+            lp(&mut t.origin.1);
+            t.origin.2 *= f;
+        }
+        let shadows = |list: &mut [Shadow]| {
+            for s in list {
+                s.offset_x *= f;
+                s.offset_y *= f;
+                s.blur *= f;
+                s.spread *= f;
+            }
+        };
+        if !c.backgrounds.box_shadow.is_empty() {
+            shadows(&mut Arc::make_mut(&mut c.backgrounds).box_shadow);
+        }
+        if !c.text_shadow.is_empty() {
+            let mut t = c.text_shadow.to_vec();
+            shadows(&mut t);
+            c.text_shadow = Arc::from(t);
+        }
+        let filters =
+            |list: &Arc<[crate::svg::FilterFunction]>| -> Arc<[crate::svg::FilterFunction]> {
+                use crate::svg::FilterFunction as F;
+                list.iter()
+                    .map(|x| match *x {
+                        F::Blur(b) => F::Blur(b * f),
+                        F::DropShadow {
+                            color,
+                            dx,
+                            dy,
+                            blur,
+                        } => F::DropShadow {
+                            color,
+                            dx: dx * f,
+                            dy: dy * f,
+                            blur: blur * f,
+                        },
+                        ref other => other.clone(),
+                    })
+                    .collect()
+            };
+        if let Some(l) = c.svg.filter.as_ref().map(filters) {
+            Arc::make_mut(&mut c.svg).filter = Some(l);
+        }
+        if let Some(l) = c.compositing.backdrop_filter.as_ref().map(filters) {
+            Arc::make_mut(&mut c.compositing).backdrop_filter = Some(l);
+        }
+        {
+            let track = |t: &mut TrackSize| {
+                let b = |b: &mut TrackBreadth| {
+                    if let TrackBreadth::Length(l) = b {
+                        l.px *= f;
+                    }
+                };
+                match t {
+                    TrackSize::Breadth(x) => b(x),
+                    TrackSize::MinMax(x, y) => {
+                        b(x);
+                        b(y);
+                    }
+                    TrackSize::FitContent(l) => l.px *= f,
+                }
+            };
+            let g = Arc::make_mut(&mut c.grid);
+            for t in [&mut g.template_rows, &mut g.template_columns] {
+                if let GridTemplate::Tracks(list) = t {
+                    for comp in &mut list.components {
+                        match comp {
+                            TrackListComponent::Track(t) => track(t),
+                            TrackListComponent::Repeat(r) => r.tracks.iter_mut().for_each(track),
+                        }
+                    }
+                }
+            }
+            g.auto_rows.iter_mut().for_each(track);
+            g.auto_columns.iter_mut().for_each(track);
+        }
+        c.multicol.rule_width *= f;
+        if let Some(w) = &mut c.multicol.width {
+            *w *= f;
+        }
+        if let Some(h) = &mut c.multicol.height {
+            *h *= f;
+        }
+        c
     }
 
     /// The computed `color` with its colour space (CSS Color 4 §4.4),

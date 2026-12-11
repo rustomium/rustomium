@@ -360,6 +360,7 @@ longhands! {
     OutlineOffset = "outline-offset", inherited: false;
     ContainerType = "container-type", inherited: false;
     ContainerName = "container-name", inherited: false;
+    Zoom = "zoom", inherited: false;
 }
 
 /// Sides in the order top, right, bottom, left (physical) or block-start,
@@ -550,6 +551,9 @@ pub enum LPAuto {
 #[allow(missing_docs)]
 pub enum SizeSpec {
     Auto,
+    /// `stretch` (and its prefixed aliases): computes to `auto` with the
+    /// [`ComputedValues::width_stretch`] / `height_stretch` flag.
+    Stretch,
     LP(SpecifiedLP),
     MinContent,
     MaxContent,
@@ -680,6 +684,8 @@ pub enum SpecifiedValue {
     Radius(SpecifiedLP, SpecifiedLP),
     VerticalAlign(VerticalAlignSpec),
     Opacity(f32),
+    /// `zoom` (`normal` and `0` are 1).
+    Zoom(f32),
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     Content(ContentSpec),
@@ -1685,7 +1691,8 @@ fn parse_lp_auto(input: &mut Input<'_>) -> Option<LPAuto> {
 fn parse_size(input: &mut Input<'_>) -> Option<SizeSpec> {
     let kw = input.try_parse(|i| {
         Some(match i.ident()?.to_ascii_lowercase().as_str() {
-            "auto" | "stretch" | "-webkit-fill-available" | "-moz-available" => SizeSpec::Auto,
+            "auto" => SizeSpec::Auto,
+            "stretch" | "-webkit-fill-available" | "-moz-available" => SizeSpec::Stretch,
             "min-content" | "-webkit-min-content" => SizeSpec::MinContent,
             "max-content" | "-webkit-max-content" => SizeSpec::MaxContent,
             "fit-content" | "-moz-fit-content" | "-webkit-fit-content" => SizeSpec::FitContent,
@@ -1713,10 +1720,8 @@ fn parse_max_size(input: &mut Input<'_>) -> Option<MaxSizeSpec> {
         return Some(MaxSizeSpec::None);
     }
     match parse_size(input)? {
-        SizeSpec::Auto => {
-            // `auto` is not valid for max-*, but `stretch` aliases are; treat as none.
-            None
-        }
+        // `auto` is not valid for max-* (nor, here, `stretch`).
+        SizeSpec::Auto | SizeSpec::Stretch => None,
         SizeSpec::LP(lp) => Some(MaxSizeSpec::LP(lp)),
         SizeSpec::MinContent => Some(MaxSizeSpec::MinContent),
         SizeSpec::MaxContent => Some(MaxSizeSpec::MaxContent),
@@ -2398,6 +2403,17 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
                 .try_parse(parse_number)
                 .or_else(|| input.try_parse(parse_percentage).map(|p| p / 100.0))?;
             V::Opacity(v.clamp(0.0, 1.0))
+        }
+        L::Zoom => {
+            let v = if input.expect_ident("normal") {
+                1.0
+            } else {
+                input
+                    .try_parse(parse_number)
+                    .or_else(|| input.try_parse(parse_percentage).map(|p| p / 100.0))
+                    .filter(|v| *v >= 0.0)?
+            };
+            V::Zoom(if v == 0.0 || !v.is_finite() { 1.0 } else { v })
         }
         L::TextDecorationLine => V::TextDecorationLine(parse_text_decoration_line(input)?),
         L::TextDecorationStyle => V::TextDecorationStyle(parse_text_decoration_style(input)?),

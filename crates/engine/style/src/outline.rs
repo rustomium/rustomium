@@ -214,9 +214,9 @@ pub(crate) fn apply(
         (LonghandId::OutlineStyle, OutlineValue::Style(s)) => cv.outline.style = *s,
         (LonghandId::OutlineWidth, OutlineValue::Width(w)) => {
             cv.outline.width = match w {
-                LineWidth::Thin => 1.0,
-                LineWidth::Medium => 3.0,
-                LineWidth::Thick => 5.0,
+                LineWidth::Thin => ctx.zoom,
+                LineWidth::Medium => 3.0 * ctx.zoom,
+                LineWidth::Thick => 5.0 * ctx.zoom,
                 LineWidth::Length(l) => l.compute(ctx).px.max(0.0),
             };
         }

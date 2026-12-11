@@ -246,6 +246,15 @@ fn with_decls<R>(vm: &Vm, el: NodeId, f: impl FnOnce(&[Decl]) -> R) -> R {
 /// The declaration of `name` (normalized), or of the shorthand it is a
 /// side of.
 fn get(decls: &[Decl], name: &str) -> Option<(String, bool)> {
+    // Grid longhands and shorthands, from every grid declaration.
+    if let Some(v) = rustomium_style::grid::cssom_value(
+        name,
+        decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.value.as_str(), d.important)),
+    ) {
+        return v.filter(|(v, _)| !v.is_empty());
+    }
     if let Some(d) = decls.iter().find(|d| d.name == name) {
         // Colours serialize canonically (`#FFF` → `rgb(255, 255, 255)`);
         // the text is kept as written, as serializing can lose precision
@@ -473,6 +482,10 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if !name.starts_with("--") {
         value = canon_numbers(value);
     }
+    if rustomium_style::grid::is_grid_property(&name) && set_grid(vm, el, &name, &value, important)?
+    {
+        return Ok(Value::Undefined);
+    }
     // A shorthand sets its longhands: their declarations go.
     let longhands: Vec<&'static str> = rustomium_style::properties::ShorthandId::from_name(&name)
         .filter(|s| *s != rustomium_style::properties::ShorthandId::All)
@@ -539,6 +552,62 @@ pub(crate) fn n_style_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     write(vm, el, InlineStyle::new(style.decls))?;
     Ok(Value::Undefined)
+}
+
+/// Sets grid property `name` (`value` empty: removes it): the grid
+/// declarations become longhand declarations, in the place of the first
+/// one (CSSOM; `cssText` puts shorthands back where it can). `false` when
+/// the generic path applies (`var()`).
+fn set_grid(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<bool> {
+    use rustomium_style::grid::{GridSet, cssom_set, is_grid_property};
+    let mut style = with_dom_mut(vm, |dom| current(dom, el));
+    let l = &mut style.decls;
+    let result = cssom_set(
+        l.iter()
+            .filter(|d| is_grid_property(&d.name))
+            .map(|d| (d.name.as_str(), d.value.as_str(), d.important)),
+        name,
+        value,
+        important,
+    );
+    let new = match result {
+        GridSet::Generic => {
+            with_dom_mut(vm, |dom| style.store(dom, el));
+            return Ok(false);
+        }
+        GridSet::Ignore => {
+            with_dom_mut(vm, |dom| style.store(dom, el));
+            return Ok(true);
+        }
+        GridSet::Decls(d) => d,
+    };
+    let at = l
+        .iter()
+        .position(|d| is_grid_property(&d.name))
+        .unwrap_or(l.len());
+    let old: Vec<(String, String, bool)> = l
+        .iter()
+        .filter(|d| is_grid_property(&d.name))
+        .map(|d| (d.name.clone(), d.value.clone(), d.important))
+        .collect();
+    if old == new {
+        with_dom_mut(vm, |dom| style.store(dom, el));
+        return Ok(true);
+    }
+    l.retain(|d| !is_grid_property(&d.name));
+    let at = at.min(l.len());
+    let decls: Vec<Decl> = new
+        .into_iter()
+        .map(|(n, v, important)| {
+            let mut d = Decl::new(n, v, important);
+            d.parsed =
+                rustomium_style::stylesheet::parse_inline_declaration(&d.name, &d.value, important);
+            d
+        })
+        .collect();
+    l.splice(at..at, decls);
+    write(vm, el, InlineStyle::new(style.decls))?;
+    Ok(true)
 }
 
 /// `N.styleText(el)`: `cssText` of the inline block of `el`.

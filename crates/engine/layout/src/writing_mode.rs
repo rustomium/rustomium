@@ -107,6 +107,8 @@ impl Boundary {
 #[derive(Debug, Default)]
 pub(crate) struct WmInfo {
     pub(crate) boundaries: HashMap<BoxId, Boundary>,
+    /// The boundary of each inner box.
+    pub(crate) outer_of: HashMap<BoxId, BoxId>,
     /// Elements whose boxes are boundaries.
     nodes: HashSet<(NodeId, Option<PseudoElement>)>,
     /// Transposed computed values (by address) and their physical originals.
@@ -144,6 +146,8 @@ fn transpose(s: &ComputedValues, class: Class) -> ComputedValues {
     if class.vertical() {
         t.width = s.height;
         t.height = s.width;
+        t.width_stretch = s.height_stretch;
+        t.height_stretch = s.width_stretch;
         t.min_width = s.min_height;
         t.min_height = s.min_width;
         t.max_width = s.max_height;
@@ -364,6 +368,7 @@ impl Prep<'_> {
         if let Some(n) = b.node {
             self.info.nodes.insert((n, b.pseudo));
         }
+        self.info.outer_of.insert(inner_id, id);
         self.info.boundaries.insert(
             id,
             Boundary {
@@ -573,9 +578,23 @@ pub(crate) fn layout_boundary(
     let bp_v = h.border.vertical() + h.padding.vertical();
     let bp_h = h.border.horizontal() + h.padding.horizontal();
     let mut cw = h.content_width;
-    let definite = forced_height
+    let mut definite = forced_height
         .or_else(|| sizing::definite_height_or_ratio(&style, cb.height, bp_v, cw, bp_h));
     let is_root = ctx.tree.root() == Some(id);
+    // A height from the aspect ratio is not below the contents' min-content
+    // inline size with `min-height: auto` (CSS Sizing 4 §5.2).
+    if bd.orthogonal()
+        && forced_height.is_none()
+        && sizing::definite_height(&style, cb.height, bp_v).is_none()
+        && matches!(style.min_height, rustomium_style::computed::Size::Auto)
+        && style.overflow_y == rustomium_style::computed::Overflow::Visible
+        && let Some(v) = definite
+    {
+        let saved = ctx.orthogonal_avail.replace(cw);
+        let c = crate::intrinsic::intrinsic_sizes(ctx, bd.inner);
+        ctx.orthogonal_avail = saved;
+        definite = Some(v.max(c.min));
+    }
     let (inline, block) = if bd.orthogonal() {
         let inline = match definite {
             Some(v) => v,
@@ -597,6 +616,7 @@ pub(crate) fn layout_boundary(
         // inline size.
         if !is_root
             && sizing::width_is_auto(&style)
+            && !style.width_stretch
             && (crate::intrinsic::content_sizes(ctx, id).max - cw).abs() < 0.01
         {
             let content = inner_block_size(ctx, bd, inline, None);
@@ -661,17 +681,24 @@ pub(crate) fn layout_boundary(
                     rtl,
                 );
                 child.in_slot = p.in_slot && !p.crossed_clip;
+                // (Not the anonymous inner box's padding box: for the
+                // resolved values of the insets.)
+                child.containing_block = Some(Box::new(cbr));
                 inner.children.push(Fragment::Box(child));
                 next.append(&mut more);
             }
             pending = next;
         }
     }
-    // A table is never narrower than its contents (CSS Tables 3 §3.9.3).
-    if bd.orthogonal() && ctx.tree.get(bd.inner).kind == BoxKind::Table {
+    // A table is never narrower than its contents (CSS Tables 3 §3.9.3),
+    // in either axis.
+    let table = bd.orthogonal() && ctx.tree.get(bd.inner).kind == BoxKind::Table;
+    if table {
         cw = cw.max(inner.rect.height);
     }
-    let content_h = if bd.orthogonal() {
+    let content_h = if table {
+        inline.max(inner.rect.width)
+    } else if bd.orthogonal() {
         inline
     } else {
         match definite {

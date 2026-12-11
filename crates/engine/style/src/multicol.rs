@@ -509,9 +509,9 @@ pub(crate) fn apply(
         (L::ColumnRuleStyle, MulticolValue::RuleStyle(s)) => m.rule_style = *s,
         (L::ColumnRuleWidth, MulticolValue::RuleWidth(w)) => {
             m.rule_width = match w {
-                LineWidth::Thin => 1.0,
-                LineWidth::Medium => 3.0,
-                LineWidth::Thick => 5.0,
+                LineWidth::Thin => ctx.zoom,
+                LineWidth::Medium => 3.0 * ctx.zoom,
+                LineWidth::Thick => 5.0 * ctx.zoom,
                 LineWidth::Length(l) => l.compute(ctx).px.max(0.0),
             };
         }
@@ -556,7 +556,7 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
 }
 
 fn px(v: f32) -> String {
-    let r = (v * 100.0).round() / 100.0;
+    let r = (crate::values::unzoom(v) * 100.0).round() / 100.0;
     if r == r.trunc() && r.abs() < 1e9 {
         format!("{}px", r as i64)
     } else {

@@ -5041,8 +5041,13 @@ impl Stylist {
         out.has_matches = has_matches;
         out.shadow = shadow.clone();
         let root_style = out.element_styles(root)?.primary.clone();
+        // (Unzoomed: lengths are multiplied by each element's zoom.)
+        let rz = root_style.effective_zoom;
         let root_font = root_style.font.size;
-        let ctx_root = (root_font, root_style.line_height_px(root_font * 1.2));
+        let ctx_root = (
+            root_font / rz,
+            root_style.line_height_px(root_font * 1.2) / rz,
+        );
         let mut resolver = Resolver {
             stylist: self,
             shadow: &shadow,
@@ -6263,9 +6268,11 @@ impl<'a> Resolver<'a, '_> {
             false,
         );
         let root_matched = self.last_matched.take();
+        // (Unzoomed: lengths are multiplied by each element's zoom.)
+        let rz = root_styles.0.primary.effective_zoom;
         let root_font = root_styles.0.primary.font.size;
         let root_lh = root_styles.0.primary.line_height_px(root_font * 1.2);
-        let ctx_root = (root_font, root_lh);
+        let ctx_root = (root_font / rz, root_lh / rz);
         // Iterative DFS over the flat tree: (frame, children to visit).
         let mut stack: Vec<(Frame, Kids)> = Vec::new();
         let style_hidden = self.style_hidden;
@@ -6709,7 +6716,8 @@ impl<'a> Resolver<'a, '_> {
                 if is_root {
                     // `rem` and `rlh` units are relative to the root.
                     let font = styles.primary.font.size;
-                    let now = (font, styles.primary.line_height_px(font * 1.2));
+                    let rz = styles.primary.effective_zoom;
+                    let now = (font / rz, styles.primary.line_height_px(font * 1.2) / rz);
                     if now != ctx_root {
                         ctx_root = now;
                         if kids != Visit::Whole {
@@ -6821,7 +6829,12 @@ impl<'a> Resolver<'a, '_> {
         if !style.container.ty.is_container() {
             return;
         }
-        let size = self.container_sizes.and_then(|m| m.get(&element).copied());
+        // (Unzoomed: queries and `cq*` units are in CSS px of the element.)
+        let z = style.effective_zoom;
+        let size = self
+            .container_sizes
+            .and_then(|m| m.get(&element).copied())
+            .map(|(w, h)| (w / z, h / z));
         self.containers.push(crate::container::ContainerInfo {
             element,
             names: style.container.names.clone(),
