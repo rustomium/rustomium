@@ -652,3 +652,167 @@ fn table_and_global_stores_survive_minor_collections() {
         assert!(rt.vm().heap_stats().minor_collections >= 4, "tier {tier}");
     }
 }
+
+const GC_MODULE: &str = r#"(module
+  (rec
+    (type $node (sub (struct (field $v (mut i32)) (field $next (mut (ref null $node))))))
+    (type $node2 (sub final $node (struct (field $v (mut i32)) (field $next (mut (ref null $node))) (field i8)))))
+  (type $bytes (array (mut i8)))
+  (type $refs (array (mut anyref)))
+  (type $fn (func (param i32) (result i32)))
+  (import "env" "cb" (func $cb (param anyref) (result anyref)))
+  (global $list (mut (ref null $node)) (ref.null $node))
+  (func $inc (type $fn) (i32.add (local.get 0) (i32.const 1)))
+  (elem declare func $inc)
+  (func (export "push") (param i32)
+    (global.set $list (struct.new $node (local.get 0) (global.get $list))))
+  (func (export "sum") (result i32) (local $n (ref null $node)) (local $s i32)
+    (local.set $n (global.get $list))
+    (block $done (loop $l
+      (local.set $s (i32.add (local.get $s)
+        (struct.get $node $v (br_on_null $done (local.get $n)))))
+      (local.set $n (struct.get $node $next (local.get $n)))
+      (br $l)))
+    (local.get $s))
+  (func (export "mk") (param i32) (result anyref) (struct.new $node2 (local.get 0) (ref.null $node) (i32.const -1)))
+  (func (export "packed") (param anyref) (result i32 i32)
+    (struct.get_s $node2 2 (ref.cast (ref $node2) (local.get 0)))
+    (struct.get_u $node2 2 (ref.cast (ref $node2) (local.get 0))))
+  (func (export "is_node") (param anyref) (result i32) (ref.test (ref $node) (local.get 0)))
+  (func (export "cast_node") (param anyref) (result i32) (struct.get $node $v (ref.cast (ref $node) (local.get 0))))
+  (func (export "i31") (param i32) (result anyref) (ref.i31 (local.get 0)))
+  (func (export "i31_get") (param anyref) (result i32) (i31.get_s (ref.cast i31ref (local.get 0))))
+  (func (export "bytes") (param i32) (result i32) (local $a (ref $bytes))
+    (local.set $a (array.new $bytes (i32.const 200) (local.get 0)))
+    (array.set $bytes (local.get $a) (i32.const 0) (i32.const 7))
+    (array.fill $bytes (local.get $a) (i32.const 1) (i32.const 300) (i32.const 2))
+    (i32.add (i32.add (array.get_u $bytes (local.get $a) (i32.const 0))
+                      (array.get_u $bytes (local.get $a) (i32.const 1)))
+             (i32.add (array.get_s $bytes (local.get $a) (i32.const 3)) (array.len (local.get $a)))))
+  (func (export "keep") (param anyref) (result anyref) (local $a (ref $refs))
+    (local.set $a (array.new_fixed $refs 2 (local.get 0) (struct.new $node (i32.const 5) (ref.null $node))))
+    (drop (call $cb (ref.null any)))
+    (array.get $refs (local.get $a) (i32.const 0)))
+  (func (export "call") (param i32) (result i32) (call_ref $fn (local.get 0) (ref.func $inc)))
+  (func (export "oob") (array.get_u $bytes (array.new_default $bytes (i32.const 1)) (i32.const 1)) drop)
+)"#;
+
+#[test]
+fn gc_objects_through_js() {
+    check(
+        GC_MODULE,
+        "let collect = null;
+         const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+           { env: { cb: x => { if (collect) collect(); return x; } } }).exports;
+         for (let i = 1; i <= 100; i++) e.push(i);
+         ok(e.sum() === 5050, 'sum');
+         const s = e.mk(42);
+         ok(typeof s === 'object' && Object.getPrototypeOf(s) === null, 'opaque object');
+         ok(s.foo === undefined && Object.keys(s).length === 0, 'no properties');
+         ok(!Object.isExtensible(s), 'not extensible');
+         throws(() => { s.foo = 1; }, TypeError, 'set');
+         throws(() => Object.defineProperty(s, 'x', { value: 1 }), TypeError, 'define');
+         throws(() => Object.setPrototypeOf(s, {}), TypeError, 'setPrototypeOf');
+         const p = e.packed(s);
+         ok(p[0] === -1 && p[1] === 255, 'packed ' + p);
+         ok(e.is_node(s) === 1 && e.is_node({}) === 0 && e.is_node(5) === 0, 'ref.test');
+         ok(e.cast_node(s) === 42, 'ref.cast');
+         throws(() => e.cast_node({}), WebAssembly.RuntimeError, 'cast failure');
+         ok(e.i31(-5) === -5 && e.i31(0x40000000) === -0x40000000, 'i31 to JS');
+         ok(e.i31_get(1234) === 1234, 'number to i31');
+         throws(() => e.i31_get(2 ** 30), WebAssembly.RuntimeError, 'non-i31 number');
+         ok(e.bytes(10) === 7 + 44 - 56 + 10, 'arrays ' + e.bytes(10));
+         const m = new Map([[s, 1]]);
+         ok(m.get(s) === 1, 'map key');
+         const o = { a: 1 };
+         ok(e.keep(o) === o && e.keep('str') === 'str' && e.keep(7) === 7, 'anyref round trip');
+         ok(e.call(41) === 42, 'call_ref');
+         throws(() => e.oob(), WebAssembly.RuntimeError, 'array bounds');
+         const g = new WebAssembly.Global({ value: 'anyref', mutable: true }, 12);
+         ok(g.value === 12, 'anyref global');
+         throws(() => new WebAssembly.Global({ value: 'i31ref', mutable: true }, 2 ** 31), TypeError, 'i31ref range');
+         throws(() => new WebAssembly.Global({ value: 'eqref' }, {}), TypeError, 'eqref of object');",
+    );
+}
+
+#[test]
+fn gc_objects_survive_collections() {
+    // Structs reachable from a wasm global, from interpreter frames across
+    // calls out to JS (which collect), and stored into old structs (the
+    // write barrier).
+    use crate::vm::vm::CollectionKind;
+    for (tier, mut rt) in tiers() {
+        rt.vm_mut().set_gc_verify(true);
+        rt.eval(&format!(
+            "var e = new WebAssembly.Instance(new WebAssembly.Module({}),
+               {{ env: {{ cb: x => x }} }}).exports; 0",
+            bytes(GC_MODULE)
+        ))
+        .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+        let mut expect = 0;
+        for i in 1..=6 {
+            rt.eval(&format!("for (let k = 0; k < 50; k++) e.push({i}); 0"))
+                .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+            expect += 50 * i;
+            if i % 2 == 0 {
+                rt.vm_mut().collect_garbage();
+            } else {
+                rt.vm_mut().collect_garbage_of(CollectionKind::Minor);
+            }
+            let sum = rt
+                .eval("e.sum()")
+                .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+            assert_eq!(sum.as_number(), Some(f64::from(expect)), "tier {tier}, round {i}");
+        }
+        let kept = rt
+            .eval("var o = { v: 3 }; e.keep(o) === o")
+            .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+        assert_eq!(kept.as_bool(), Some(true), "tier {tier}");
+    }
+}
+
+#[test]
+fn gc_objects_survive_gc_during_calls() {
+    // Structs and arrays held only by interpreter frames while JS code
+    // (which allocates, under GC stress) runs.
+    let wat = r#"(module
+      (type $pair (struct (field i32) (field (mut anyref))))
+      (type $arr (array (mut (ref null $pair))))
+      (import "env" "touch" (func $touch (param anyref) (result anyref)))
+      (func (export "run") (param anyref) (result i32) (local $p (ref $pair)) (local $a (ref $arr)) (local $i i32)
+        (local.set $a (array.new_default $arr (i32.const 20)))
+        (loop $l
+          (local.set $p (struct.new $pair (local.get $i) (local.get 0)))
+          (array.set $arr (local.get $a) (local.get $i) (local.get $p))
+          (drop (call $touch (local.get $p)))
+          (struct.set $pair 1 (local.get $p) (call $touch (local.get 0)))
+          (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 20))))
+        (local.set $i (i32.const 0))
+        (block $bad
+          (loop $c
+            (br_if $bad (i32.ne (struct.get $pair 0 (array.get $arr (local.get $a) (local.get $i))) (local.get $i)))
+            (br_if $bad (ref.is_null (struct.get $pair 1 (array.get $arr (local.get $a) (local.get $i)))))
+            (br_if $c (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 20))))
+          (return (i32.const 1)))
+        (i32.const 0)))"#;
+    for (tier, mut rt) in tiers() {
+        rt.set_gc_stress(true);
+        let r = rt.eval(&format!(
+            "(function () {{
+               const touch = x => {{ for (let i = 0; i < 200; i++) new Array(8); return x; }};
+               const e = new WebAssembly.Instance(new WebAssembly.Module({}),
+                 {{ env: {{ touch }} }}).exports;
+               return e.run({{ tag: 1 }}) === 1 ? 'ok' : 'lost';
+             }})()",
+            bytes(wat)
+        ));
+        match r {
+            Ok(v) => assert_eq!(
+                v.as_string().map(|s| s.to_string()).as_deref(),
+                Some("ok"),
+                "tier {tier}"
+            ),
+            Err(e) => panic!("tier {tier}: {e}"),
+        }
+    }
+}
