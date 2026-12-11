@@ -75663,7 +75663,6 @@ html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#c
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#createImageBitmap with EXIF rotation, imageOrientation from-image, and no cropping
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation.html#createImageBitmap with EXIF rotation, imageOrientation from-image, no cropping, and resize
 html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation_none.html
-html/canvas/element/manual/imagebitmap/createImageBitmap-exif-orientation_none.html#createImageBitmap with Orientation 8
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html#createImageBitmap from a Blob imageOrientation: "flipY", and drawImage on the created ImageBitmap
 html/canvas/element/manual/imagebitmap/createImageBitmap-flipY.html#createImageBitmap from a Blob imageOrientation: "from-image", and drawImage on the created ImageBitmap
