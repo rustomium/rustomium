@@ -168,6 +168,36 @@ pub(crate) fn parse_chunk(chunk: &str) -> Arc<[Declaration]> {
 /// declaration block", without shorthand recombination):
 /// `name: value [!important];`, separated by spaces.
 pub fn serialize(decls: &[InlineDeclaration]) -> String {
+    // Grid declarations serialize as a group (shorthands where possible),
+    // in the place of the first one.
+    if decls.iter().any(|d| crate::grid::is_grid_property(&d.name)) {
+        let grid = crate::grid::serialize_declarations(
+            decls
+                .iter()
+                .filter(|d| crate::grid::is_grid_property(&d.name))
+                .map(|d| (d.name.as_str(), d.value.as_str(), d.important)),
+        );
+        let mut grid = Some(grid);
+        let mut list: Vec<InlineDeclaration> = Vec::with_capacity(decls.len());
+        for d in decls {
+            if crate::grid::is_grid_property(&d.name) {
+                for (n, v, i) in grid.take().into_iter().flatten() {
+                    list.push(InlineDeclaration::new(n, v, i));
+                }
+            } else {
+                list.push(InlineDeclaration::new(
+                    d.name.clone(),
+                    d.value.clone(),
+                    d.important,
+                ));
+            }
+        }
+        return serialize_plain(&list);
+    }
+    serialize_plain(decls)
+}
+
+fn serialize_plain(decls: &[InlineDeclaration]) -> String {
     let len: usize = decls
         .iter()
         .map(|d| d.name.len() + d.value.len() + 15)

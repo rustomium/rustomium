@@ -137,6 +137,44 @@ impl LengthUnit {
         })
     }
 
+    /// The canonical (lowercase) unit name (viewport variants as `v*`).
+    pub fn name(self) -> &'static str {
+        use LengthUnit as U;
+        match self {
+            U::Px => "px",
+            U::Cm => "cm",
+            U::Mm => "mm",
+            U::Q => "q",
+            U::In => "in",
+            U::Pt => "pt",
+            U::Pc => "pc",
+            U::Em => "em",
+            U::Rem => "rem",
+            U::Ex => "ex",
+            U::Rex => "rex",
+            U::Ch => "ch",
+            U::Rch => "rch",
+            U::Cap => "cap",
+            U::Rcap => "rcap",
+            U::Ic => "ic",
+            U::Ric => "ric",
+            U::Lh => "lh",
+            U::Rlh => "rlh",
+            U::Vw => "vw",
+            U::Vh => "vh",
+            U::Vmin => "vmin",
+            U::Vmax => "vmax",
+            U::Vi => "vi",
+            U::Vb => "vb",
+            U::Cqw => "cqw",
+            U::Cqh => "cqh",
+            U::Cqi => "cqi",
+            U::Cqb => "cqb",
+            U::Cqmin => "cqmin",
+            U::Cqmax => "cqmax",
+        }
+    }
+
     /// Whether the unit depends on the element's font size.
     pub fn is_font_relative(self) -> bool {
         matches!(
@@ -651,6 +689,16 @@ impl SpecifiedLP {
         }
     }
 
+    /// The specified value serialized (CSSOM; math functions as a sum of
+    /// terms sorted by unit when they reduce to one, CSS Values 4 §10.12).
+    pub fn to_css(&self) -> String {
+        match self {
+            SpecifiedLP::Length(l) => format!("{}{}", css_number(l.value), l.unit.name()),
+            SpecifiedLP::Percentage(p) => format!("{}%", css_number(*p)),
+            SpecifiedLP::Calc(c) => calc_to_css(c),
+        }
+    }
+
     /// Whether the value is negative (best effort for calc).
     pub fn is_negative(&self) -> bool {
         match self {
@@ -663,6 +711,119 @@ impl SpecifiedLP {
 
 fn finite(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
+}
+
+/// A number as CSSOM serializes it (at most six decimals, no trailing
+/// zeros, no `-0`).
+pub fn css_number(v: f32) -> String {
+    let v = f64::from(v);
+    if !v.is_finite() {
+        return "0".into();
+    }
+    let r = (v * 1e6).round() / 1e6;
+    if r == 0.0 {
+        return "0".into();
+    }
+    if r.fract() == 0.0 && r.abs() < 1e15 {
+        return format!("{}", r as i64);
+    }
+    let s = format!("{r:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Adds the terms of a math expression to `terms` (unit → factor),
+/// multiplied by `k`; `false` when it is not a sum of plain terms.
+fn calc_terms(n: &CalcNode, k: f64, terms: &mut Vec<(&'static str, f64)>) -> bool {
+    let mut add = |unit: &'static str, v: f64| match terms.iter_mut().find(|t| t.0 == unit) {
+        Some(t) => t.1 += v,
+        None => terms.push((unit, v)),
+    };
+    match n {
+        CalcNode::Number(v) => add("", k * f64::from(*v)),
+        CalcNode::Percentage(v) => add("%", k * f64::from(*v)),
+        CalcNode::Length(l) => add(l.unit.name(), k * f64::from(l.value)),
+        CalcNode::Sum(items) => return items.iter().all(|i| calc_terms(i, k, terms)),
+        CalcNode::Product(items) => {
+            let mut factor = k;
+            let mut dim = None;
+            for i in items {
+                match i {
+                    CalcNode::Number(v) => factor *= f64::from(*v),
+                    other if dim.is_none() => dim = Some(other),
+                    _ => return false,
+                }
+            }
+            return match dim {
+                Some(d) => calc_terms(d, factor, terms),
+                None => {
+                    add("", factor);
+                    true
+                }
+            };
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Serializes a math expression of `<length-percentage>` kind.
+fn calc_to_css(n: &CalcNode) -> String {
+    let mut terms = Vec::new();
+    if calc_terms(n, 1.0, &mut terms) {
+        // Numbers, then percentages, then dimensions by unit name.
+        let order = |u: &str| match u {
+            "" => (0, String::new()),
+            "%" => (1, String::new()),
+            u => (2, u.to_owned()),
+        };
+        terms.sort_by_key(|t| order(t.0));
+        let mut out = String::from("calc(");
+        for (i, (unit, v)) in terms.iter().enumerate() {
+            let v = *v as f32;
+            if i == 0 {
+                out.push_str(&css_number(v));
+            } else if v < 0.0 {
+                out.push_str(" - ");
+                out.push_str(&css_number(-v));
+            } else {
+                out.push_str(" + ");
+                out.push_str(&css_number(v));
+            }
+            out.push_str(unit);
+        }
+        out.push(')');
+        return out;
+    }
+    fn tree(n: &CalcNode) -> String {
+        match n {
+            CalcNode::Number(v) => css_number(*v),
+            CalcNode::Percentage(v) => format!("{}%", css_number(*v)),
+            CalcNode::Length(l) => format!("{}{}", css_number(l.value), l.unit.name()),
+            CalcNode::Angle(v) => format!("{}deg", css_number(*v)),
+            CalcNode::Sum(items) => format!(
+                "({})",
+                items.iter().map(tree).collect::<Vec<_>>().join(" + ")
+            ),
+            CalcNode::Product(items) => items.iter().map(tree).collect::<Vec<_>>().join(" * "),
+            CalcNode::Invert(i) => format!("1 / {}", tree(i)),
+            CalcNode::Min(items) => format!(
+                "min({})",
+                items.iter().map(tree).collect::<Vec<_>>().join(", ")
+            ),
+            CalcNode::Max(items) => format!(
+                "max({})",
+                items.iter().map(tree).collect::<Vec<_>>().join(", ")
+            ),
+            CalcNode::Clamp(items) => format!(
+                "clamp({})",
+                items.iter().map(tree).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    }
+    match n {
+        CalcNode::Min(_) | CalcNode::Max(_) | CalcNode::Clamp(_) => tree(n),
+        _ => format!("calc({})", tree(n)),
+    }
 }
 
 /// Whether a `0`/unitless number may stand for a length (quirks aside, only zero).

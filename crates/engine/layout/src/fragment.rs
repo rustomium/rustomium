@@ -114,6 +114,30 @@ pub struct BoxFragment {
     /// grid area, CSS Grid 2 §9.1); `None` otherwise. Read by the resolved
     /// values of the insets.
     pub containing_block: Option<Box<Rect>>,
+    /// On a grid container's fragment: its tracks, for the resolved values
+    /// of `grid-template-rows/columns` (CSS Grid 2 §7.2.6).
+    pub grid_tracks: Option<Arc<GridTracks>>,
+}
+
+/// The used tracks of one axis of a grid container.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GridAxisTracks {
+    /// The used size of every track, implicit ones included.
+    pub sizes: Vec<f32>,
+    /// The line names of each line (`sizes.len() + 1` entries; those of
+    /// implicit lines are empty), as declared.
+    pub names: Vec<Vec<Arc<str>>>,
+    /// A subgridded axis: the subgrid's own line names of each line.
+    pub subgrid: Option<Vec<Vec<Arc<str>>>>,
+}
+
+/// The used tracks of a grid container ([`BoxFragment::grid_tracks`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GridTracks {
+    /// Rows.
+    pub rows: GridAxisTracks,
+    /// Columns.
+    pub columns: GridAxisTracks,
 }
 
 /// Where an absolutely positioned child sits among its parent's child

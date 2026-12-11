@@ -96,8 +96,8 @@ pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
     AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
-    FragmentList, FragmentTree, HitTestResult, LegendGap, LineFragment, PositionedGlyph,
-    TextFragment, TextOffsets, TextRun,
+    FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult, LegendGap, LineFragment,
+    PositionedGlyph, TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
@@ -347,6 +347,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         sticky: None,
         abspos_slots: None,
         containing_block: None,
+        grid_tracks: None,
         in_slot: false,
     };
     let mut canvas_background = Rgba::TRANSPARENT;

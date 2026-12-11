@@ -170,6 +170,9 @@ struct Explicit {
     names: Vec<Vec<Arc<str>>>,
     /// Range of tracks from an `auto-fit` repetition.
     auto_fit: Option<(usize, usize)>,
+    /// The declared line names when `names` has more (the implicit
+    /// `*-start` / `*-end` names of areas; for resolved values).
+    declared: Option<Vec<Vec<Arc<str>>>>,
 }
 
 /// A fixed size for auto-repeat counting (§7.2.3.2): the max function if
@@ -199,6 +202,7 @@ fn expand_template(
             tracks: Vec::new(),
             names: vec![Vec::new()],
             auto_fit: None,
+            declared: None,
         };
     };
     let basis = avail;
@@ -316,6 +320,7 @@ fn expand_template(
         tracks,
         names,
         auto_fit,
+        declared: None,
     }
 }
 
@@ -578,13 +583,15 @@ fn explicit_axis(
             .collect::<Vec<_>>();
         let mut names = sub.names.clone();
         names.resize(tracks.len() + 1, Vec::new());
-        for (i, l) in own.iter().enumerate().take(tracks.len() + 1) {
+        let own = rustomium_style::computed::expand_subgrid_names(own, tracks.len() + 1);
+        for (i, l) in own.iter().enumerate() {
             names[i].extend(l.iter().cloned());
         }
         return Explicit {
             tracks,
             names,
             auto_fit: None,
+            declared: None,
         };
     }
     let mut e = expand_template(template, avail, max_avail, min_avail, gap);
@@ -603,6 +610,9 @@ fn explicit_axis(
         &g.auto_columns
     };
     let template_len = e.tracks.len();
+    if !areas.areas.is_empty() || area_tracks > template_len {
+        e.declared = Some(e.names.clone());
+    }
     while e.tracks.len() < area_tracks {
         let k = e.tracks.len() - template_len;
         e.tracks.push(if autos.is_empty() {
@@ -2038,6 +2048,10 @@ pub(crate) fn layout_grid(
     );
     frag.children = frag_children.into();
     frag.baseline = container_baseline;
+    frag.grid_tracks = Some(Arc::new(crate::fragment::GridTracks {
+        rows: resolved_axis(&g, &style, ROW, &row_sizes, sub[ROW].is_some()),
+        columns: resolved_axis(&g, &style, COL, &col_sizes, sub[COL].is_some()),
+    }));
 
     // ----- absolutely positioned children (§9) -----
     // Whether the grid container is the containing block of an abspos
@@ -2208,6 +2222,47 @@ pub(crate) fn layout_grid(
     (frag, pending)
 }
 
+/// The used tracks of `axis` for the resolved values (CSS Grid 2 §7.2.6).
+fn resolved_axis(
+    g: &GridSetup,
+    style: &ComputedValues,
+    axis: usize,
+    sizes: &[f32],
+    subgridded: bool,
+) -> crate::fragment::GridAxisTracks {
+    let e = &g.explicit[axis];
+    let declared = e.declared.as_ref().unwrap_or(&e.names);
+    let off = g.offset[axis];
+    let names = (0..=sizes.len())
+        .map(|t| {
+            let rel = t as i32 - off;
+            if rel >= 0 && rel as usize <= e.tracks.len() {
+                declared.get(rel as usize).cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let template = if axis == ROW {
+        &style.grid.template_rows
+    } else {
+        &style.grid.template_columns
+    };
+    let subgrid = match template {
+        GridTemplate::Subgrid(own) if subgridded => {
+            let mut v = rustomium_style::computed::expand_subgrid_names(own, sizes.len() + 1);
+            v.resize(sizes.len() + 1, Vec::new());
+            Some(v)
+        }
+        _ => None,
+    };
+    crate::fragment::GridAxisTracks {
+        sizes: sizes.to_vec(),
+        names,
+        subgrid,
+    }
+}
+
 /// Inline-start and inline-end edges (margin + border + padding) of an item.
 fn aw_edges(h: &Horizontal) -> (f32, f32) {
     (
@@ -2346,12 +2401,27 @@ pub(crate) fn intrinsic_grid_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> In
         }
         _ => None,
     };
+    // Without a definite max size, a definite min size sets the number of
+    // automatic repetitions (CSS Grid 2 §7.2.3.2).
+    let min_w = match style.min_width {
+        Size::LengthPercentage(l) if !l.has_percentage() => {
+            let bp = if style.box_sizing == BoxSizing::BorderBox {
+                // (Percentage padding resolves against an unknown width: 0.)
+                let p = sizing::padding(&style, 0.0);
+                sizing::border(&style).horizontal() + p.horizontal()
+            } else {
+                0.0
+            };
+            Some((l.px - bp).max(0.0)).filter(|v| *v > 0.0)
+        }
+        _ => None,
+    };
     let g = setup(
         ctx,
         id,
         [None, None],
         [None, max_w],
-        [None, None],
+        [None, min_w],
         [0.0, gap],
     );
     let mut result = [0.0f32; 2];

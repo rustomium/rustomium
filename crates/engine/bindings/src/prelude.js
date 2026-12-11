@@ -538,7 +538,7 @@
   // styles (no layout): scripts that alternate style writes and reads
   // (animation libraries converting units) would otherwise lay out the
   // whole document on every read.
-  const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size']);
+  const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size', 'grid-template-rows', 'grid-template-columns']);
   function computedBackend(el, pseudo) {
     // [version, entries, by name] with and without layout-dependent values.
     let full = [-1, [], null], styleOnly = [-1, [], null];

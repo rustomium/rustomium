@@ -1081,9 +1081,59 @@ pub enum GridTemplate<L = LengthPercentage> {
     None,
     /// An explicit track list.
     Tracks(TrackList<L>),
-    /// `subgrid [<line-names>]*` (CSS Grid 2 §9); `repeat()` of line
-    /// names is expanded (once for `auto-fill`).
-    Subgrid(Vec<Vec<Arc<str>>>),
+    /// `subgrid <line-name-list>?` (CSS Grid 2 §9), `repeat()` kept.
+    Subgrid(Vec<SubgridNames>),
+}
+
+/// One component of a subgrid's `<line-name-list>`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SubgridNames {
+    /// One `<line-names>` (possibly empty `[]`).
+    Names(Vec<Arc<str>>),
+    /// `repeat( [ <integer> | auto-fill ], <line-names>+ )` (the count is
+    /// `RepeatCount::Count` or `RepeatCount::AutoFill`).
+    Repeat(RepeatCount, Vec<Vec<Arc<str>>>),
+}
+
+/// The line name lists of a subgrid's `<line-name-list>` for `lines`
+/// lines: fixed repetitions expanded, the `auto-fill` one repeated as many
+/// times as fit in the lines the others leave (CSS Grid 2 §9.4); extra
+/// lists beyond `lines` are dropped.
+pub fn expand_subgrid_names(list: &[SubgridNames], lines: usize) -> Vec<Vec<Arc<str>>> {
+    let fixed: usize = list
+        .iter()
+        .map(|c| match c {
+            SubgridNames::Names(_) => 1,
+            SubgridNames::Repeat(RepeatCount::Count(n), g) => *n as usize * g.len(),
+            SubgridNames::Repeat(_, _) => 0,
+        })
+        .sum();
+    let mut out = Vec::new();
+    for c in list {
+        match c {
+            SubgridNames::Names(n) => out.push(n.clone()),
+            SubgridNames::Repeat(RepeatCount::Count(n), g) => {
+                for _ in 0..*n {
+                    out.extend(g.iter().cloned());
+                    if out.len() >= lines {
+                        break;
+                    }
+                }
+            }
+            SubgridNames::Repeat(_, g) => {
+                let room = lines.saturating_sub(fixed);
+                let times = room.checked_div(g.len()).unwrap_or(0);
+                for _ in 0..times {
+                    out.extend(g.iter().cloned());
+                }
+            }
+        }
+        if out.len() >= lines {
+            break;
+        }
+    }
+    out.truncate(lines);
+    out
 }
 
 /// A named area of `grid-template-areas` (0-based line indices into the

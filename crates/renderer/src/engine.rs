@@ -2703,6 +2703,36 @@ impl Engine {
             None
         };
         let mut out = serialize_computed(&cv, used, insets, margins);
+        // Resolved track lists of a grid container (CSS Grid 2 §7.2.6).
+        let is_grid = matches!(
+            cv.display,
+            Display::Normal {
+                inside: DisplayInside::Grid,
+                ..
+            }
+        );
+        if pseudo.is_none()
+            && laid_out
+            && rendered
+            && is_grid
+            && let Some(tracks) = self
+                .with_fragments(dom, document, node, |engine, entry| {
+                    let tree = engine.layout.as_ref()?;
+                    [entry.first.as_ref(), entry.first_block()]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|(path, _)| MetricsIndex::box_at(tree, path)?.grid_tracks.clone())
+                })
+                .flatten()
+        {
+            for (k, v) in &mut out {
+                match k.as_str() {
+                    "grid-template-rows" => *v = resolved_tracks(&tracks.rows),
+                    "grid-template-columns" => *v = resolved_tracks(&tracks.columns),
+                    _ => {}
+                }
+            }
+        }
         out.extend(custom);
         out
     }
@@ -3851,6 +3881,18 @@ fn serialize_computed(
         );
         p("grid-auto-rows", tracks(&gv.auto_rows));
         p("grid-auto-columns", tracks(&gv.auto_columns));
+        p("grid-auto-flow", g::serialize_auto_flow(gv.auto_flow));
+        for sh in [
+            "grid-row",
+            "grid-column",
+            "grid-area",
+            "grid-template",
+            "grid",
+        ] {
+            if let Some(v) = g::serialize_computed_shorthand(sh, gv) {
+                p(sh, v);
+            }
+        }
         p("grid-row-start", g::serialize_line(&gv.row_start));
         p("grid-row-end", g::serialize_line(&gv.row_end));
         p("grid-column-start", g::serialize_line(&gv.column_start));
@@ -3869,6 +3911,43 @@ fn serialize_computed(
     p("text-combine-upright", keyword(&cv.text_combine_upright));
     logical_aliases(cv, &mut out);
     out
+}
+
+/// The resolved value of a grid container's `grid-template-rows` /
+/// `grid-template-columns` (CSS Grid 2 §7.2.6): every track's used size in
+/// px, `repeat()` expanded, with the explicit lines' names; a subgridded
+/// axis is `subgrid` with the names of each line.
+fn resolved_tracks(a: &rustomium_layout::GridAxisTracks) -> String {
+    let names = |n: &[std::sync::Arc<str>]| {
+        let v: Vec<String> = n
+            .iter()
+            .map(|n| {
+                let mut s = String::new();
+                rustomium_css_parser::serialize_identifier(n, &mut s);
+                s
+            })
+            .collect();
+        format!("[{}]", v.join(" "))
+    };
+    if let Some(sg) = &a.subgrid {
+        let mut out = vec!["subgrid".to_owned()];
+        out.extend(sg.iter().map(|n| names(n)));
+        return out.join(" ");
+    }
+    if a.sizes.is_empty() {
+        return "none".into();
+    }
+    let mut out = Vec::with_capacity(a.sizes.len() * 2 + 1);
+    for (i, s) in a.sizes.iter().enumerate() {
+        if let Some(n) = a.names.get(i).filter(|n| !n.is_empty()) {
+            out.push(names(n));
+        }
+        out.push(px(*s));
+    }
+    if let Some(n) = a.names.get(a.sizes.len()).filter(|n| !n.is_empty()) {
+        out.push(names(n));
+    }
+    out.join(" ")
 }
 
 /// Gives the flow-relative longhands (`margin-block-start`, `inline-size`,

@@ -2991,6 +2991,7 @@ fn build_fragments(
                 sticky: None,
                 abspos_slots: None,
                 containing_block: None,
+                grid_tracks: None,
                 in_slot: false,
             }));
         }

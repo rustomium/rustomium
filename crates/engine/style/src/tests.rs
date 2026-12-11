@@ -1695,6 +1695,107 @@ fn grid_shorthands() {
 }
 
 #[test]
+fn grid_cssom_serialization() {
+    use crate::grid::{cssom_value, serialize_declarations};
+    let get = |name: &str, decls: &[(&str, &str, bool)]| {
+        cssom_value(name, decls.iter().copied())
+            .flatten()
+            .map(|v| v.0)
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        get("grid-area", &[("grid-area", "i 2 SpAn", false)]),
+        "span 2 i"
+    );
+    assert_eq!(get("grid-row-end", &[("grid-row", "a", false)]), "a");
+    assert_eq!(
+        get("grid-area", &[("grid-area", "auto / i / auto / i", false)]),
+        "auto / i"
+    );
+    assert_eq!(
+        get("grid-auto-flow", &[("grid-auto-flow", "row dense", false)]),
+        "dense"
+    );
+    assert_eq!(
+        get(
+            "grid-template-areas",
+            &[("grid-template-areas", "\"first ...\"", false)]
+        ),
+        "\"first .\""
+    );
+    assert_eq!(
+        get(
+            "grid-template-columns",
+            &[("grid-template-columns", "calc(-.5em + 10px)", false)]
+        ),
+        "calc(-0.5em + 10px)"
+    );
+    assert_eq!(
+        get(
+            "grid-template",
+            &[("grid-template", "\"a\" [a] [b] \"b\" / 0", false)]
+        ),
+        "\"a\" [a b] \"b\" / 0px"
+    );
+    assert_eq!(
+        get(
+            "grid",
+            &[
+                ("grid", "auto-flow / 10px", false),
+                ("grid-template-rows", "20px", false)
+            ]
+        ),
+        "20px / 10px"
+    );
+    assert_eq!(
+        get("grid", &[("grid", "100px / dense auto-flow 100px", false)]),
+        "100px / auto-flow dense 100px"
+    );
+    assert_eq!(
+        get(
+            "grid-template-columns",
+            &[(
+                "grid-template-columns",
+                "subgrid repeat(auto-fill, [a] [])",
+                false
+            )]
+        ),
+        "subgrid repeat(auto-fill, [a] [])"
+    );
+    // Invalid: two line name lists in a row, an auto repetition of
+    // intrinsic sizes.
+    assert_eq!(
+        get(
+            "grid-template-rows",
+            &[("grid-template-rows", "[a] 10px [b] [c]", false)]
+        ),
+        ""
+    );
+    assert_eq!(
+        get(
+            "grid-template-rows",
+            &[("grid-template-rows", "auto repeat(auto-fill, auto)", false)]
+        ),
+        ""
+    );
+    let text = serialize_declarations([
+        ("grid", "30px 40px / 50px 60px", false),
+        ("grid-auto-flow", "column", false),
+    ]);
+    let names: Vec<&str> = text.iter().map(|d| d.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "grid-template",
+            "grid-auto-rows",
+            "grid-auto-columns",
+            "grid-auto-flow"
+        ]
+    );
+    assert_eq!(text[0].1, "30px 40px / 50px 60px");
+}
+
+#[test]
 fn justify_items_and_self() {
     let s = styled("place-items: center end; justify-self: right");
     assert_eq!(s.align_items.keyword, AlignKeyword::Center);
