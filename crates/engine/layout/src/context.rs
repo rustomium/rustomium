@@ -52,7 +52,8 @@ pub(crate) struct LayoutContext<'a> {
     /// Writing modes of a document with vertical ones (see `writing_mode`).
     pub(crate) wm: Option<Rc<crate::writing_mode::WmInfo>>,
     /// Content sizes of boxes with orthogonal contents (see `writing_mode`).
-    pub(crate) orthogonal_sizes: HashMap<BoxId, IntrinsicSizes>,
+    /// (Keyed by the available inline size, `orthogonal_avail`.)
+    pub(crate) orthogonal_sizes: HashMap<(BoxId, Option<u32>), IntrinsicSizes>,
     /// While intrinsic sizes of the contents of a box with a definite
     /// block size are measured: that size (the available inline size of
     /// orthogonal flows inside).

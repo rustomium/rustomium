@@ -19,9 +19,9 @@ use rustomium_dom::{Dom, NodeId};
 use crate::color::SpecifiedColor;
 use crate::computed::FlexBasis;
 use crate::computed::{
-    BorderStyle, Clear, ComputedValues, WritingMode, Content, ContentItem, Corners, Device, Direction, Display,
+    BorderStyle, Clear, ComputedValues, Content, ContentItem, Corners, Device, Direction, Display,
     DisplayInside, DisplayOutside, Float, Font, LengthPercentage, LengthPercentageAuto, LineHeight,
-    MaxSize, Overflow, Position, Px, Size, TextAlign, VerticalAlign,
+    MaxSize, Overflow, Position, Px, Size, TextAlign, VerticalAlign, WritingMode,
 };
 use crate::input::{Input, split_commas};
 use crate::properties::FlexBasisSpec;

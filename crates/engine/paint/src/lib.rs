@@ -2005,9 +2005,14 @@ impl<'o> Painter<'_, 'o> {
             let m = Affine::translate(abs.x + (abs.width - w) / 2.0, abs.y)
                 * Affine::scale_non_uniform(sx, 1.0);
             self.list.push_transform(m);
-            let base = (abs.height - (t.metrics.ascent + t.metrics.descent)) / 2.0
-                + t.metrics.ascent;
-            self.glyphs(t, Rect::new(0.0, 0.0, natural, abs.height), base, color(t.style.color));
+            let base =
+                (abs.height - (t.metrics.ascent + t.metrics.descent)) / 2.0 + t.metrics.ascent;
+            self.glyphs(
+                t,
+                Rect::new(0.0, 0.0, natural, abs.height),
+                base,
+                color(t.style.color),
+            );
             self.list.pop();
             return;
         }

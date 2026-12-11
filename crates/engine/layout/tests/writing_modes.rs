@@ -55,22 +55,56 @@ fn assert_rect(r: Rect, x: f32, y: f32, w: f32, h: f32) {
 }
 
 #[test]
-fn debug_dump() {
+fn vertical_rl_blocks_stack_right_to_left() {
     let d = run(
-        "<div id=w>A <div id=f>R</div></div>",
-        "#w { font: 50px/1 sans-serif; height: 100px; width: 100px; writing-mode: vertical-rl } #f { float: right }",
+        "<div id=w><div id=a></div><div id=b></div></div>",
+        "#w { width: 300px; height: 100px; writing-mode: vertical-rl } #a, #b { width: 50px }",
     );
-    println!("{}", d.tree.dump(&d.dom));
-    assert_rect(d.rect("w"), 0.0, 0.0, 100.0, 100.0);
-    assert_rect(d.rect("f"), 50.0, 50.0, 50.0, 50.0);
+    assert_rect(d.rect("w"), 0.0, 0.0, 300.0, 100.0);
+    assert_rect(d.rect("a"), 250.0, 0.0, 50.0, 100.0);
+    assert_rect(d.rect("b"), 200.0, 0.0, 50.0, 100.0);
 }
 
 #[test]
-fn debug_dump2() {
+fn vertical_lr_blocks_stack_left_to_right() {
+    let d = run(
+        "<div id=w><div id=a></div><div id=b></div></div>",
+        "#w { width: 300px; height: 100px; writing-mode: vertical-lr } #a, #b { width: 50px; margin-left: 10px }",
+    );
+    assert_rect(d.rect("a"), 10.0, 0.0, 50.0, 100.0);
+    assert_rect(d.rect("b"), 70.0, 0.0, 50.0, 100.0);
+}
+
+#[test]
+fn orthogonal_percentage_padding() {
     let d = run(
         "<div id=o><div id=w><img width=50 height=50></div></div>",
         "#o { width: 200px; border: 3px solid } #w { height: 50px; writing-mode: vertical-rl; padding: 10% 25% 2.5% 50% }",
     );
-    println!("{}", d.tree.dump(&d.dom));
     assert_rect(d.rect("w"), 3.0, 3.0, 200.0, 75.0);
+}
+
+#[test]
+fn orthogonal_auto_width_wraps_in_available_height() {
+    // Two 50px squares in a 75px tall column: they wrap into two columns.
+    let d = run(
+        "<div id=o><div id=w><div class=s></div><div class=s></div></div></div>",
+        "#o { display: flex; width: 75px; height: 75px } \
+         #w { flex-basis: max-content; flex-shrink: 0; min-width: 0; width: 300px; writing-mode: vertical-rl } \
+         .s { float: left; width: 50px; height: 50px }",
+    );
+    assert_rect(d.rect("w"), 0.0, 0.0, 100.0, 75.0);
+}
+
+#[test]
+fn orthogonal_column_flex_item_min_height() {
+    let d = run(
+        "<div id=o><div id=w><div id=c></div></div></div>",
+        "#o { display: flex; flex-direction: column; width: 100px } \
+         #w { flex-basis: 100px; height: 200px; width: 100px; writing-mode: vertical-rl } \
+         #c { height: 100% }",
+    );
+    assert_rect(d.rect("w"), 0.0, 0.0, 100.0, 100.0);
+    // (No contents: its block size, the width, is 0.)
+    assert_rect(d.rect("c"), 100.0, 0.0, 0.0, 100.0);
 }

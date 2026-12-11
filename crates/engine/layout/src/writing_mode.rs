@@ -151,8 +151,27 @@ fn transpose(s: &ComputedValues, class: Class) -> ComputedValues {
         t.overflow_x = s.overflow_y;
         t.overflow_y = s.overflow_x;
         t.aspect_ratio.ratio = s.aspect_ratio.ratio.map(|r| 1.0 / r);
+        physical_justify(&mut t, class);
     }
     t
+}
+
+/// `justify-content: left | right` of a column flex container in vertical
+/// writing mode: physical sides of its (horizontal) block axis.
+fn physical_justify(t: &mut ComputedValues, class: Class) {
+    use rustomium_style::computed::{AlignKeyword as K, FlexDirection as F};
+    if !class.vertical()
+        || !matches!(t.flex_direction, F::Column | F::ColumnReverse)
+        || !matches!(t.justify_content.keyword, K::Left | K::Right)
+    {
+        return;
+    }
+    let left_is_start = class != Class::Vrl;
+    t.justify_content.keyword = if (t.justify_content.keyword == K::Left) == left_is_start {
+        K::Start
+    } else {
+        K::End
+    };
 }
 
 /// The values of the inner box of a boundary with values `s`: inherited
@@ -181,7 +200,7 @@ fn inner_values(s: &ComputedValues) -> ComputedValues {
     t.webkit_box_align = s.webkit_box_align;
     t.webkit_box_orient = s.webkit_box_orient;
     t.grid = s.grid.clone();
-    t.multicol = s.multicol.clone();
+    t.multicol = s.multicol;
     t.table_layout = s.table_layout;
     t.text_overflow = s.text_overflow.clone();
     t.max_lines = s.max_lines;
@@ -258,6 +277,15 @@ impl Prep<'_> {
         let t = self.transposed(&style, parent);
         let m = self.tree.get_mut(id);
         m.style = t;
+        if own.vertical()
+            && let BoxKind::Replaced(r) = &mut m.kind
+            && r.kind == crate::box_tree::ReplacedKind::Widget
+        {
+            // A form control in vertical writing mode: its natural size
+            // (in its own writing mode) turned; no baseline.
+            r.intrinsic = r.intrinsic.map(|s| Size::new(s.height, s.width));
+            r.baseline = None;
+        }
         if parent.vertical()
             && let BoxKind::Replaced(r) = &mut m.kind
         {
@@ -267,11 +295,7 @@ impl Prep<'_> {
             r.natural_ratio = r.natural_ratio.map(|q| 1.0 / q);
         }
         let b = self.tree.get(id);
-        let max = fixed_max_block(&b.style).or(if b.node.is_none() {
-            parent_max
-        } else {
-            None
-        });
+        let max = fixed_max_block(&b.style).or(if b.node.is_none() { parent_max } else { None });
         let children = b.children.clone();
         for c in children {
             let wm = self.tree.get(c).style.writing_mode;
@@ -314,7 +338,11 @@ impl Prep<'_> {
             kind,
             node: None,
             pseudo: None,
-            style: Arc::new(inner_values(&b.style)),
+            style: Arc::new({
+                let mut v = inner_values(&b.style);
+                physical_justify(&mut v, own);
+                v
+            }),
             children: b.children.clone(),
             decorations: b.decorations.clone(),
             first_part: true,
@@ -457,7 +485,8 @@ pub(crate) fn orthogonal_content_sizes(
     id: BoxId,
     bd: Boundary,
 ) -> IntrinsicSizes {
-    if let Some(s) = ctx.orthogonal_sizes.get(&id) {
+    let key = (id, ctx.orthogonal_avail.map(f32::to_bits));
+    if let Some(s) = ctx.orthogonal_sizes.get(&key) {
         return *s;
     }
     let style = ctx.tree.get(id).style.clone();
@@ -488,12 +517,25 @@ pub(crate) fn orthogonal_content_sizes(
         min: block,
         max: block,
     };
-    ctx.orthogonal_sizes.insert(id, r);
+    ctx.orthogonal_sizes.insert(key, r);
     r
 }
 
 fn inner_rtl(ctx: &LayoutContext<'_>, inner: BoxId) -> bool {
     ctx.tree.get(inner).style.direction == Direction::Rtl
+}
+
+/// The content-box intrinsic inline sizes of the contents of box `id` if
+/// it is an orthogonal boundary (a physical height in the parent's space).
+pub(crate) fn orthogonal_inline_sizes(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+) -> Option<IntrinsicSizes> {
+    let bd = *ctx.wm.as_ref()?.boundaries.get(&id)?;
+    if !bd.orthogonal() {
+        return None;
+    }
+    Some(crate::intrinsic::intrinsic_sizes(ctx, bd.inner))
 }
 
 /// The block size of the contents of boundary `bd` laid out at inline
@@ -531,9 +573,8 @@ pub(crate) fn layout_boundary(
     let bp_v = h.border.vertical() + h.padding.vertical();
     let bp_h = h.border.horizontal() + h.padding.horizontal();
     let mut cw = h.content_width;
-    let definite = forced_height.or_else(|| {
-        sizing::definite_height_or_ratio(&style, cb.height, bp_v, cw, bp_h)
-    });
+    let definite = forced_height
+        .or_else(|| sizing::definite_height_or_ratio(&style, cb.height, bp_v, cw, bp_h));
     let is_root = ctx.tree.root() == Some(id);
     let (inline, block) = if bd.orthogonal() {
         let inline = match definite {
@@ -591,8 +632,7 @@ pub(crate) fn layout_boundary(
         height: block,
         rtl: inner_rtl(ctx, bd.inner),
     };
-    let (mut inner, mut pending) =
-        layout_bfc_root(ctx, bd.inner, &ih, icb, block, block.is_some());
+    let (mut inner, mut pending) = layout_bfc_root(ctx, bd.inner, &ih, icb, block, block.is_some());
     // Absolutely positioned descendants left: their containing block is
     // taken to be this box's padding box.
     if !pending.is_empty() {

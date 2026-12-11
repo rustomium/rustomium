@@ -549,11 +549,7 @@ pub(crate) fn layout_bfc_root(
 ) -> (BoxFragment, Vec<PendingAbs>) {
     // An independent formatting context's layout depends only on its
     // subtree and these inputs: keep it if neither changed.
-    if let Some(bd) = ctx
-        .wm
-        .as_ref()
-        .and_then(|w| w.boundaries.get(&id).copied())
-    {
+    if let Some(bd) = ctx.wm.as_ref().and_then(|w| w.boundaries.get(&id).copied()) {
         return crate::writing_mode::layout_boundary(ctx, id, bd, h, cb, forced_height);
     }
     let inputs = crate::incremental::FcInputs {
