@@ -53,6 +53,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anchor;
 mod block;
 mod box_tree;
 mod compare;
@@ -323,6 +324,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         w.viewport = viewport;
     }
     let tree = ctx.tree;
+    ctx.anchors = anchor::build_index(tree, dom).map(std::rc::Rc::new);
     let mut vp = BoxFragment {
         node: None,
         pseudo: None,

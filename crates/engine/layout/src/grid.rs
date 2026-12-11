@@ -2712,7 +2712,8 @@ pub(crate) fn layout_grid(
             let area_rect = area_of(&ast);
             let static_pos = Point::new(area_rect.x, area_rect.y);
             let align = static_align(&style, &ast, area_rect.width, area_rect.height);
-            let (mut child, mut more) = positioned::layout_abspos_aligned(
+            let env = crate::anchor::env(ctx, a, &frag);
+            let (mut child, mut more) = positioned::layout_abspos_in(
                 ctx,
                 a,
                 static_pos,
@@ -2720,6 +2721,7 @@ pub(crate) fn layout_grid(
                 Some(align),
                 area_rect,
                 rtl,
+                env.as_ref(),
             );
             child.containing_block = Some(Box::new(area_rect));
             frag.children.push(Fragment::Box(child));
@@ -2751,7 +2753,8 @@ pub(crate) fn layout_grid(
             }
             let ast = ctx.tree.get(p.box_id).style.clone();
             let area_rect = area_of(&ast);
-            let (mut child, mut more) = positioned::layout_abspos_aligned(
+            let env = crate::anchor::env(ctx, p.box_id, &frag);
+            let (mut child, mut more) = positioned::layout_abspos_in(
                 ctx,
                 p.box_id,
                 p.static_pos,
@@ -2759,6 +2762,7 @@ pub(crate) fn layout_grid(
                 p.static_align,
                 area_rect,
                 rtl,
+                env.as_ref(),
             );
             child.in_slot = p.in_slot && !p.crossed_clip;
             child.containing_block = Some(Box::new(area_rect));
