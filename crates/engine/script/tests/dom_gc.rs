@@ -934,6 +934,56 @@ fn elements_awaiting_host_events_keep_their_listeners() {
 }
 
 #[test]
+fn dropped_images_with_only_handlers_get_their_load_events() {
+    // As WPT's drawimage_crossorigin: `new Image()`, its source, then only
+    // `onload` / `onerror` handlers (no listener), and nothing else refers
+    // to it. Minor and full collections run before the load (in a script
+    // and at quiescent points), then the host records every image as
+    // loaded before it fires their events, and the handler of the first
+    // one collects (full collections included) while the others wait.
+    let host = std::rc::Rc::new(LoadingHost::default());
+    let mut p = page_with_host(&host);
+    p.load("<p>images</p>", 0.0);
+    p.eval(
+        "var junk;
+         function churn() {
+           for (var k = 0; k < 40; k++) junk = { k: k, list: [k] };
+         }
+         for (var i = 0; i < 4; i++) (function (i) {
+           var image = new Image();
+           image.src = 'green_' + i + '.png';
+           image.onload = function () { console.log('loaded', i); churn(); };
+           image.onerror = function () { console.log('error', i); };
+         })(i);",
+    )
+    .unwrap();
+    let full = p.gc_counts().full;
+    eval_stressed(&mut p, "churn();");
+    assert!(p.gc_counts().full > full, "full collections inside the script");
+    p.collect_dom_garbage();
+    p.collect_garbage();
+    p.collect_dom_garbage();
+    let images: Vec<_> = p.with_dom(|d, _| {
+        d.all_nodes()
+            .filter(|&n| d.is_html_element(n, "img"))
+            .collect()
+    });
+    assert_eq!(images.len(), 4);
+    host.loaded.borrow_mut().extend(images.iter().copied());
+    p.with_vm(|vm| vm.set_gc_stress(true));
+    let events: Vec<_> = images.iter().map(|&n| (n, "load")).collect();
+    p.dispatch_simple_events(&events, false);
+    p.with_vm(|vm| vm.set_gc_stress(false));
+    let mut lines = log(&mut p);
+    lines.sort();
+    assert_eq!(lines, ["loaded 0", "loaded 1", "loaded 2", "loaded 3"]);
+    // Loaded and unreferenced: reclaimed (not immortal).
+    let before = live(&p);
+    p.collect_garbage();
+    assert_eq!(live(&p), before - 4);
+}
+
+#[test]
 fn focus_and_selection_survive_collections() {
     check(
         "<input id=in value=abc><p id=p>select me</p>",

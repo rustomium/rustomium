@@ -750,11 +750,18 @@ impl WptView {
         }
         let events = self.load_images(page);
         any |= !events.is_empty();
-        for (node, ty) in events {
-            if page.with_dom(|dom, _| dom.contains(node)) {
-                page.dispatch_simple_event(node, ty, false);
-            }
-        }
+        let events: Vec<(NodeId, &str)> = page.with_dom(|dom, _| {
+            events
+                .into_iter()
+                .filter(|&(node, _)| dom.contains(node))
+                .collect()
+        });
+        // The images are no longer loading for the collector
+        // (`image_loading`) once `load_images` recorded their state: the
+        // later ones stay pinned while the listeners of the earlier ones
+        // run (a collection there would drop the wrapper, and with it the
+        // listeners, of a `new Image()` nothing else refers to).
+        page.dispatch_simple_events(&events, false);
         any
     }
 

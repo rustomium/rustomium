@@ -1,7 +1,9 @@
 //! An element whose load is still pending stays alive through garbage
 //! collections while its events can still fire: a `new Image()` that
 //! nothing refers to but its own `onload` gets its `load` event even when
-//! full collections run while the image downloads.
+//! full collections run while the image downloads, and so does one that
+//! loaded an image before and was given a new source (the state of the
+//! earlier image stays while the new one downloads).
 //!
 //! The collections are forced: every task that leaves a node behind is
 //! followed by a verified DOM collection (a minor and a full one).
@@ -18,14 +20,26 @@ use rustomium_renderer::{
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#;
 
-/// Makes an image only its `onload` refers to, then leaves nodes behind
-/// in later tasks (each followed by collections) while it downloads.
+/// Makes an image only its `onload` refers to, and one that loads a first
+/// image and then a second one, then leaves nodes behind in later tasks
+/// (each followed by collections) while they download.
 const PAGE: &str = "<!doctype html><title>start</title><body><script>
+const done = [];
+function report(s) { done.push(s); document.title = done.sort().join(' '); }
 (function () {
   const img = new Image();
-  img.onload = () => { document.title = 'loaded ' + img.naturalWidth; };
-  img.onerror = () => { document.title = 'error'; };
+  img.onload = () => { report('loaded ' + img.naturalWidth); };
+  img.onerror = () => { report('error'); };
   img.src = '/slow.svg';
+})();
+(function () {
+  const img = new Image();
+  img.onload = () => {
+    img.onload = () => { report('reloaded ' + img.naturalWidth); };
+    img.src = '/slow2.svg';
+  };
+  img.onerror = () => { report('error'); };
+  img.src = '/fast.svg';
 })();
 let n = 0;
 const t = setInterval(() => {
@@ -55,9 +69,11 @@ fn handle(mut stream: TcpStream) {
             break;
         }
     }
-    if path == "/slow.svg" {
+    if path == "/slow.svg" || path == "/slow2.svg" {
         // Long enough for several collections to run meanwhile.
         std::thread::sleep(Duration::from_millis(400));
+        respond(&mut stream, "image/svg+xml", SVG);
+    } else if path == "/fast.svg" {
         respond(&mut stream, "image/svg+xml", SVG);
     } else {
         respond(&mut stream, "text/html", PAGE);
@@ -104,7 +120,7 @@ fn an_unreferenced_loading_image_gets_its_load_event() {
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut title = String::new();
-    while !title.starts_with("loaded") && title != "error" && Instant::now() < deadline {
+    while title != "loaded 4 reloaded 4" && !title.contains("error") && Instant::now() < deadline {
         match r.recv_timeout(Duration::from_millis(20)) {
             Ok(Some(FromRenderer::Title(t))) => title = t,
             Ok(Some(FromRenderer::FrameReady { .. })) => {
@@ -114,6 +130,9 @@ fn an_unreferenced_loading_image_gets_its_load_event() {
             Err(e) => panic!("the renderer is gone: {e:?}"),
         }
     }
-    assert_eq!(title, "loaded 4", "the image's load event was lost");
+    assert_eq!(
+        title, "loaded 4 reloaded 4",
+        "an image's load event was lost"
+    );
     r.send(ToRenderer::Shutdown);
 }
