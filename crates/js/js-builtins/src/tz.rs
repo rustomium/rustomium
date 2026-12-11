@@ -177,8 +177,59 @@ fn named_offset_ms(_tz: &str, _t: f64) -> f64 {
     0.0
 }
 
+/// The offsets [`named_offset_ms`] computed last, per thread: a zone lookup
+/// in the time zone database takes a few hundred nanoseconds, and `Date`'s
+/// local getters ask for the offset of the same few instants again and
+/// again (every getter of a date, and up to five lookups per local time).
+#[cfg(any(feature = "intl", feature = "temporal"))]
+struct OffsetCache {
+    tz: String,
+    /// Direct-mapped: (time value bits, offset ms).
+    slots: [(u64, f64); OFFSET_CACHE_SLOTS],
+}
+
+#[cfg(any(feature = "intl", feature = "temporal"))]
+const OFFSET_CACHE_SLOTS: usize = 64;
+
+#[cfg(any(feature = "intl", feature = "temporal"))]
+thread_local! {
+    static OFFSET_CACHE: std::cell::RefCell<OffsetCache> = const {
+        std::cell::RefCell::new(OffsetCache {
+            tz: String::new(),
+            // NaN bits never match a key (offsets are only asked for finite times).
+            slots: [(f64::NAN.to_bits(), 0.0); OFFSET_CACHE_SLOTS],
+        })
+    };
+}
+
 #[cfg(any(feature = "intl", feature = "temporal"))]
 fn named_offset_ms(tz: &str, t: f64) -> f64 {
+    let key = t.to_bits();
+    let slot = {
+        let h = key ^ (key >> 29) ^ (key >> 41);
+        (h as usize) % OFFSET_CACHE_SLOTS
+    };
+    let cached = OFFSET_CACHE.with(|c| {
+        let c = c.borrow();
+        (c.tz == tz && c.slots[slot].0 == key).then_some(c.slots[slot].1)
+    });
+    if let Some(v) = cached {
+        return v;
+    }
+    let v = named_offset_ms_uncached(tz, t);
+    OFFSET_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.tz != tz {
+            c.tz = tz.to_owned();
+            c.slots = [(f64::NAN.to_bits(), 0.0); OFFSET_CACHE_SLOTS];
+        }
+        c.slots[slot] = (key, v);
+    });
+    v
+}
+
+#[cfg(any(feature = "intl", feature = "temporal"))]
+fn named_offset_ms_uncached(tz: &str, t: f64) -> f64 {
     let Ok(zone) = TimeZone::try_from_identifier_str(tz) else {
         return 0.0;
     };
@@ -270,6 +321,13 @@ mod tests {
             -14_400_000.0
         );
         assert_eq!(offset_ms("UTC", 0.0), 0.0);
+        // The per-thread cache answers for the zone it was filled for only.
+        let t = 1_593_561_600_000.0;
+        for _ in 0..2 {
+            assert_eq!(offset_ms("America/New_York", t), -14_400_000.0);
+            assert_eq!(offset_ms("Europe/Paris", t), 7_200_000.0);
+            assert_eq!(offset_ms("Europe/Paris", t - 86_400_000.0 * 182.0), 3_600_000.0);
+        }
         assert!(!available_time_zones().is_empty());
         assert!(time_zones_for_region("US").contains(&"America/New_York".to_string()));
     }
