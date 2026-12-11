@@ -5,6 +5,33 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.13] - 2026-12-11
+
+### Added
+
+- **CSS anchor positioning:** `anchor-name`, `position-anchor`, `anchor()`
+  and `anchor-size()` in insets, sizes and margins, `position-area`,
+  `anchor-center`, `@position-try` with `position-try-fallbacks` (also
+  `flip-block`, `flip-inline`, `flip-start`) and `position-try-order`,
+  `position-visibility` and `anchor-scope`. Popovers anchor to the button
+  that opened them, elements with an `anchor` attribute to that element,
+  and anchored boxes follow their anchor when it scrolls. Tooltips,
+  dropdowns and menus placed this way used to end up in a corner.
+  `CSSPositionTryRule` is in the CSSOM.
+- **JavaScript:** `using` and `await using` declarations with
+  `DisposableStack`, `AsyncDisposableStack` and `SuppressedError`;
+  `import defer` and `import.defer()`, source phase imports
+  (`import source`), `Promise.allKeyed()` and `Promise.allSettledKeyed()`,
+  and `ShadowRealm`. `Atomics.wait()` blocks until it is notified or times
+  out, and `Atomics.waitAsync()` and `Atomics.notify()` work across
+  threads.
+
+### Fixed
+
+- Private fields and methods can no longer be added to non-extensible
+  objects, and `Promise.try()` returns a promise of its own constructor
+  as is.
+
 ## [0.1.0-alpha.12] - 2026-12-11
 
 ### Added

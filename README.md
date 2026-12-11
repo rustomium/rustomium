@@ -7,7 +7,7 @@
 rustOmium does not embed Blink, WebKit, Gecko, V8, SpiderMonkey or any other browser engine. Everything a browser does is implemented in this repository, in Rust: HTML parsing and the DOM, CSS styling and layout, painting and compositing, JavaScript and WebAssembly, networking, storage, media, the multi-process sandbox and the user interface. The interface looks like Chrome's.
 
 > [!WARNING]
-> **rustOmium is alpha software** (current release: `0.1.0-alpha.12`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
+> **rustOmium is alpha software** (current release: `0.1.0-alpha.13`). It renders and runs real websites such as Wikipedia, GitHub, Hacker News, MDN and YouTube, but it is not ready for everyday browsing. Expect missing features, slow JavaScript-heavy pages, crashes and unstable APIs. Don't use it for anything where security or privacy matters yet: the sandbox and the TLS stack have not been audited, and the packages are unsigned.
 
 - **Engine:** WHATWG HTML parser and DOM; CSS cascade with Selectors 4 (`:has()`), cascade layers, nesting, custom properties and container queries; block, inline, float, flexbox, grid and table layout; transforms, animations and transitions; SVG; Canvas 2D (also `OffscreenCanvas`); WebGL 1 and 2; web fonts.
 - **JavaScript:** *oxide-js*, a from-scratch ES2025+ engine with `Intl`, `Temporal` and WebAssembly (with SIMD): a bytecode interpreter, a Cranelift baseline JIT and an optimizing tier for hot code. Also usable on its own as a library.
@@ -56,18 +56,18 @@ The next release line is **0.2**: `0.2.0-beta.1` will be tagged when P3 and P4 a
 
 ### Compatibility
 
-Measured against the standard test suites on 2026-12-11 (`0.1.0-alpha.12`; test262 and mjsunit from 2026-12-09). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
+Measured against the standard test suites on 2026-12-11 (`0.1.0-alpha.13`). The test runners are part of this repository (`cargo xtask …`); the expected results are committed in `tests/expectations/`, so regressions fail CI.
 
 | Suite | Result |
 |---|---|
-| [test262](https://github.com/tc39/test262) (JavaScript) | **98.7%**: 99,253 / 100,569 (parse-only: 100%) |
-| [V8 mjsunit](https://github.com/v8/v8/tree/main/test/mjsunit) (V8's JavaScript tests) | **89.5%** of the tests that run: 6,090 / 6,803 (another 3,457 are skipped: V8 internals, d8-only APIs, unshipped proposals) |
+| [test262](https://github.com/tc39/test262) (JavaScript) | **99.7%**: 100,313 / 100,569 (parse-only: 100%) |
+| [V8 mjsunit](https://github.com/v8/v8/tree/main/test/mjsunit) (V8's JavaScript tests) | **91.9%** of the tests that run: 6,235 / 6,785 (another 3,475 are skipped: V8 internals, d8-only APIs, unshipped proposals) |
 | [html5lib-tests](https://github.com/html5lib/html5lib-tests) (HTML parsing) | **100%**: 9,019 / 9,019 |
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
 | [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0, interpreter and compiled tier) | **100%**: 128,022 / 128,022 (including memory64, exception handling, tail calls and GC) |
-| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,277 files) | **80.2%**: 429,935 / 535,967 subtests |
-| WPT reftests (rendering, 26,655 files) | **52.8%**: 14,080 / 26,655 |
+| [web-platform-tests](https://github.com/web-platform-tests/wpt), testharness tests (18,277 files) | **82.3%**: 441,359 / 535,967 subtests |
+| WPT reftests (rendering, 26,655 files) | **53.1%**: 14,143 / 26,655 |
 
 Selected web-platform-tests areas (subtests passed):
 
@@ -89,8 +89,9 @@ Selected web-platform-tests areas (subtests passed):
 | `css/css-scroll-snap` | 72.1% | `uievents` | 80.6% |
 | `css/css-multicol` | 88.3% | `urlpattern` · `navigation-api` | 100% · 61.6% |
 | `css/css-writing-modes` · `css/css-logical` | 80.6% · 79.9% | `css/css-viewport` (`zoom`) · `css/css-align` | 80.7% · 58.7% |
+| `css/css-anchor-position` | 97.8% | | |
 
-The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, typed OM), which are mostly not implemented yet, fragmentation of flex, grid and table content, and tables and bidi text in vertical writing modes.
+The WPT runner drives `test_driver.click()`, `send_keys()` and `action_sequence()` with trusted input events (2026-12-10), so tests of focus, keyboard and pointer input, `inert` and `uievents` now run instead of rejecting at once. The weakest areas are the newer CSS modules (shapes, motion paths, view transitions, scroll-driven animations, typed OM), which are mostly not implemented yet, fragmentation of flex, grid and table content, and tables and bidi text in vertical writing modes.
 
 The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/suites.rs`) into `tests/third_party/`, which is git-ignored: they are not part of this repository and keep their own licences: test262 (BSD-3-Clause, Ecma International), html5lib-tests (MIT), web-platform-tests (BSD-3-Clause), css-parsing-tests (CC0), the WebAssembly spec tests (Apache-2.0) and V8's tests (BSD-3-Clause, `LICENSE` in the V8 checkout; `test/mjsunit/third_party` holds PCRE- and WebKit-derived tests under BSD-style licences).
 
@@ -120,7 +121,7 @@ Each suite runs from a local server, in Chrome (headless, new profile) and in ru
 - **JavaScript speed**: see Performance. Very script-heavy pages are slow: after 5 s the browser shows a "page is slow" notice, and scripts are stopped after 30 s (15 s in headless mode; `--script-timeout` changes it). A renderer that stops answering for 5 s for any other reason gets a "page is not responding" notice; the browser window itself never waits for a renderer.
 - **Some sites still break**, mostly sites that check the browser before showing their content (bot checks) and sites using CSS or APIs that are not implemented yet.
 - **Drawing cost**: every frame redraws the whole window, so a small endless animation (for example the pulsing dot Wikipedia shows to visitors who are not logged in) keeps the GPU busy; redrawing only the changed area is in progress.
-- **Rendering**: AVIF images are not decoded; no `backdrop-filter` or `mix-blend-mode`, and `filter` on inline boxes (spans) is ignored; CSS anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, `animation-composition` and style container queries are missing. Canvas 2D and filters (CSS and SVG) are drawn on the CPU.
+- **Rendering**: AVIF images are not decoded, and `filter` on inline boxes (spans) is ignored; CSS shapes, motion paths, view transition animations, scroll-driven animations, `animation-composition` and style container queries are missing. Canvas 2D and filters (CSS and SVG) are drawn on the CPU.
 - **Media**: H.264, HEVC and AAC use the operating system's decoders (Media Foundation on Windows, the system's FFmpeg libraries on Linux) and are reported as unsupported without them. Web Audio has no `AudioWorklet`; WebRTC has no echo cancellation of its own.
 - **WebAssembly**: no threads or shared memories, exception handling, tail calls, typed function references or GC types, or 64-bit memories.
 - **Permissions**: notifications, camera and microphone can be allowed; geolocation and the other permissions are denied.
@@ -228,7 +229,7 @@ Both are pre-releases (`0.1.0-alpha.1`) and not on crates.io yet. Maintainers re
 .\packaging\package-all.ps1
 ```
 
-The browser app has its own version (`0.1.0-alpha.12`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
+The browser app has its own version (`0.1.0-alpha.13`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU). If a start crashes while drawing on the GPU, the next starts draw on the CPU; Settings → Graphics offers to try the GPU again.
 
 ## Testbench
 
