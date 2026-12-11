@@ -326,7 +326,8 @@ pub(crate) fn env(ctx: &LayoutContext<'_>, id: BoxId, cb_frag: &BoxFragment) -> 
             scrollers: Vec::new(),
             viewport,
         };
-        walk.collect(&cb_frag.children, Point::ZERO, None, false, 0);
+        let multicol = cb_frag.style.multicol.is_multicol();
+        walk.collect(&cb_frag.children, Point::ZERO, None, false, multicol, 0);
     }
     let mut env = AnchorEnv {
         viewport,
@@ -355,12 +356,17 @@ impl Walk<'_> {
     /// Collects the border boxes of the wanted elements under `list` (at
     /// `offset`), with `clip` the clip of their clipping ancestors and
     /// `fixed` whether they are in a fixed box placed in the viewport.
+    /// `multicol`: whether a multi-column container is around them in the
+    /// walk (a column spanner's containing block is its multi-column
+    /// container, so the spanners of one around the containing block are
+    /// not in its subtree).
     fn collect(
         &mut self,
         list: &crate::FragmentList,
         offset: Point,
         clip: Option<Rect>,
         fixed: bool,
+        multicol: bool,
         depth: usize,
     ) {
         if depth > 512 {
@@ -369,6 +375,12 @@ impl Walk<'_> {
         for c in list.iter() {
             match c {
                 Fragment::Box(b) => {
+                    if !multicol
+                        && b.style.multicol.span == rustomium_style::multicol::ColumnSpan::All
+                    {
+                        continue;
+                    }
+                    let multicol = multicol || b.style.multicol.is_multicol();
                     let r = b.rect.translate(offset.x, offset.y);
                     let fixed = fixed
                         || (depth == 0 && self.viewport && b.style.position == Position::Fixed);
@@ -406,14 +418,14 @@ impl Walk<'_> {
                     if scroller {
                         self.scrollers.push(b.node.expect("scroll containers have a node"));
                     }
-                    self.collect(&b.children, r.origin(), clip, fixed, depth + 1);
+                    self.collect(&b.children, r.origin(), clip, fixed, multicol, depth + 1);
                     if scroller {
                         self.scrollers.pop();
                     }
                 }
                 Fragment::Line(l) => {
                     let r = l.rect.translate(offset.x, offset.y);
-                    self.collect(&l.children, r.origin(), clip, fixed, depth + 1);
+                    self.collect(&l.children, r.origin(), clip, fixed, multicol, depth + 1);
                 }
                 Fragment::Text(_) => {}
             }
