@@ -149,6 +149,7 @@ const DIRS: &[&str] = &[
     "wasm/jsapi/exception",
     "wasm/jsapi/function",
     "wasm/jsapi/functions",
+    "wasm/jsapi/gc",
     "wasm/jsapi/global",
     "wasm/jsapi/instance",
     "wasm/jsapi/memory",
