@@ -71,7 +71,7 @@ options:
   --no-window         skip windowed startup (no windows open)
   --rerecord          re-record the page corpus from the network
   --suite <id>        js: only this suite (speedometer3, jetstream2, motionmark); repeatable
-  --js-timeout <s>    js: time limit per suite and browser (default 900)
+  --js-timeout <s>    js: time limit per suite and browser (default 1500)
   --js-query <q>      js: append this query to every suite URL (e.g. `test=richards`, `iterationCount=2`);
                       repeatable; both browsers get the same URL
   --verify-style      js: check every incremental restyle of the rustOmium child against a full
@@ -124,7 +124,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         no_build: false,
         rerecord: false,
         suites: Vec::new(),
-        js_timeout: 900,
+        js_timeout: 1500,
         js_query: Vec::new(),
         verify_style: false,
         skip_reftest: false,
