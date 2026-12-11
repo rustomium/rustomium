@@ -791,7 +791,7 @@ struct Prepared {
     /// Axes centered on the anchor: the inset-modified containing block,
     /// the containing block (start, end, cb start, cb end) and the anchor's
     /// center.
-    recenter: [Option<(f32, f32, f32, f32, f32)>; 2],
+    recenter: [Option<Recenter>; 2],
     /// The physical axes (x, y) positioned against an anchor, which follow
     /// its scrolling (CSS Anchor Positioning 1 §3.3).
     axes: [bool; 2],
@@ -815,6 +815,15 @@ fn refers_to(e: &AnchorCalc, env: &AnchorEnv, d: &Found) -> bool {
         },
     }
 }
+
+/// An axis centered on the anchor: the inset-modified containing block's
+/// start and end, the containing block's start and end, and the anchor's
+/// center.
+type Recenter = (f32, f32, f32, f32, f32);
+
+/// A placed option: its fragment and pending boxes, whether it fits, its
+/// default anchor and the axes positioned against it.
+type Placed = (BoxFragment, Vec<PendingAbs>, bool, Option<Found>, [bool; 2]);
 
 /// The geometry a position option is laid out in.
 #[derive(Clone, Copy)]
@@ -1173,7 +1182,8 @@ pub(crate) fn layout(
     }
     if options.len() > 1 && a.try_order != TryOrder::Normal {
         // (Physical sizes from the layout space.)
-        let (w, h): (fn(&Rect) -> f32, fn(&Rect) -> f32) = if space.frame.swaps() {
+        type Side = fn(&Rect) -> f32;
+        let (w, h): (Side, Side) = if space.frame.swaps() {
             (|r| r.height, |r| r.width)
         } else {
             (|r| r.width, |r| r.height)
@@ -1188,7 +1198,7 @@ pub(crate) fn layout(
         options.sort_by(|x, y| key(y).total_cmp(&key(x)));
     }
     let single = options.len() == 1;
-    let mut first: Option<(BoxFragment, Vec<PendingAbs>, bool, Option<Found>, [bool; 2])> = None;
+    let mut first: Option<Placed> = None;
     let mut chosen = None;
     for p in &options {
         let (frag, pending) = crate::positioned::place(
@@ -1261,7 +1271,7 @@ pub(crate) fn layout(
 fn recentered(
     mut f: BoxFragment,
     mut pending: Vec<PendingAbs>,
-    recenter: [Option<(f32, f32, f32, f32, f32)>; 2],
+    recenter: [Option<Recenter>; 2],
     cb_rtl: bool,
 ) -> (BoxFragment, Vec<PendingAbs>) {
     let mut d = [0.0f32; 2];

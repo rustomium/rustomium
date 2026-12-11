@@ -924,14 +924,19 @@ pub fn parse_position_area(input: &mut Input<'_>) -> Option<PositionArea> {
     let b = input.try_parse(|i| AreaKeyword::parse(i.ident()?));
     if let Some(b) = b {
         use AreaAxis::*;
-        let ok = match (a.axis(), b.axis()) {
-            (Neutral, _) | (_, Neutral) => true,
-            (X, Y) | (Y, X) => true,
-            (Block, Inline) | (Inline, Block) => true,
-            (SelfBlock, SelfInline) | (SelfInline, SelfBlock) => true,
-            (Either, Either) | (SelfEither, SelfEither) => true,
-            _ => false,
-        };
+        let ok = matches!(
+            (a.axis(), b.axis()),
+            (Neutral, _)
+                | (_, Neutral)
+                | (X, Y)
+                | (Y, X)
+                | (Block, Inline)
+                | (Inline, Block)
+                | (SelfBlock, SelfInline)
+                | (SelfInline, SelfBlock)
+                | (Either, Either)
+                | (SelfEither, SelfEither)
+        );
         if !ok {
             return None;
         }
