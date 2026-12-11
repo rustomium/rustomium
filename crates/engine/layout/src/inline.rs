@@ -2338,8 +2338,9 @@ fn align_node(
             let style = ctx.tree.get(b).style.clone();
             let mh = f.rect.height + f.margin.vertical();
             let above = match f.baseline {
-                // (On the central baseline of a vertical line, centred.)
-                _ if central(&st.container) => mh / 2.0,
+                // (On the central baseline of a vertical line, its border
+                // box centred: CSS Align 3 §9.1.)
+                _ if central(&st.container) => f.margin.top + f.rect.height / 2.0,
                 Some(bl) => f.margin.top + bl,
                 None => mh,
             };
