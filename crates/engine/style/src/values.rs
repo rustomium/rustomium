@@ -743,6 +743,51 @@ pub fn parse_integer(input: &mut Input<'_>) -> Option<i32> {
     })
 }
 
+/// A specified `<integer>`: a value, or a math function that resolves
+/// only at computed-value time (lengths inside `sign()` and the like),
+/// kept as written (CSS Values 4 §10.9: rounded to the nearest integer,
+/// then clamped to the property's range, when computed).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedInteger {
+    /// An integer (or a math function that resolved at parse time).
+    Value(i32),
+    /// A math function of type number with lengths.
+    Calc(Box<crate::color::calc::Node>),
+}
+
+impl SpecifiedInteger {
+    /// The computed integer.
+    pub fn compute(&self, ctx: &Context) -> i32 {
+        match self {
+            SpecifiedInteger::Value(v) => *v,
+            SpecifiedInteger::Calc(c) => {
+                let v = c.eval_in(&[], ctx);
+                if v.is_nan() {
+                    return 0;
+                }
+                v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+            }
+        }
+    }
+}
+
+/// Parses `<integer>`, keeping math functions with lengths
+/// (`pow(2, sign(1em - 18px))`) for computed-value time. Range checks
+/// are for [`SpecifiedInteger::Value`] only.
+pub fn parse_specified_integer(input: &mut Input<'_>) -> Option<SpecifiedInteger> {
+    if let Some(v) = parse_integer(input) {
+        return Some(SpecifiedInteger::Value(v));
+    }
+    input.try_parse(|i| match i.next()? {
+        ComponentValue::Function(f) if crate::color::calc::is_math_function(&f.name) => {
+            let (node, ty) = crate::color::calc::parse(f, &[])?;
+            (ty == crate::color::calc::CalcType::Number && node.has_lengths())
+                .then(|| SpecifiedInteger::Calc(Box::new(node)))
+        }
+        _ => None,
+    })
+}
+
 /// Parses `<percentage>` and returns the percentage (`50%` → 50.0).
 pub fn parse_percentage(input: &mut Input<'_>) -> Option<f32> {
     input.try_parse(|i| match i.next()? {

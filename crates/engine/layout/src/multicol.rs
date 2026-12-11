@@ -433,9 +433,10 @@ fn breakable_box(b: &BoxFragment) -> bool {
         && b.style.overflow_x == Overflow::Visible
         && b.style.overflow_y == Overflow::Visible
         && !b.style.multicol.is_multicol()
-        // (Size, layout and paint containment make boxes monolithic.)
+        // (Size containment makes boxes monolithic, as does paint
+        // containment's clip, like `overflow: clip`; layout containment
+        // does not: CSS Containment 2 §3.2.)
         && !b.style.contain.has(Contain::SIZE)
-        && !b.style.contain.has(Contain::LAYOUT)
         && !b.style.contain.has(Contain::PAINT)
         && match b.style.display {
             rustomium_style::computed::Display::Normal { inside, .. } => {
@@ -459,7 +460,9 @@ fn break_value(f: &Fragment, before: bool) -> (bool, bool) {
         b.style.multicol.break_after
     };
     let (mut forced, mut avoid) = (v.forces_column_break(), v.avoids_column_break());
-    if breakable(b) {
+    // (Breaks inside a box with layout containment do not propagate to
+    // its parent: CSS Containment 2 §3.2.)
+    if breakable(b) && !b.style.contain.has(Contain::LAYOUT) {
         let child = if before {
             b.children.iter().find(|c| in_flow(c))
         } else {
