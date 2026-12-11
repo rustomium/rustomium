@@ -107,6 +107,8 @@ impl Boundary {
 #[derive(Debug, Default)]
 pub(crate) struct WmInfo {
     pub(crate) boundaries: HashMap<BoxId, Boundary>,
+    /// The boundary of each inner box.
+    pub(crate) outer_of: HashMap<BoxId, BoxId>,
     /// Elements whose boxes are boundaries.
     nodes: HashSet<(NodeId, Option<PseudoElement>)>,
     /// Transposed computed values (by address) and their physical originals.
@@ -366,6 +368,7 @@ impl Prep<'_> {
         if let Some(n) = b.node {
             self.info.nodes.insert((n, b.pseudo));
         }
+        self.info.outer_of.insert(inner_id, id);
         self.info.boundaries.insert(
             id,
             Boundary {
