@@ -16,8 +16,10 @@ use std::collections::HashSet;
 use crate::decode::{
     CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, ImportDesc, Module, Reader, Result, err,
 };
-use crate::ir::{BinOp, FuncCode, IndirectSite, LoadKind, Op, StoreKind, UnOp};
-use crate::types::{FuncType, Limits, MAX_PAGES, ValType};
+use crate::ir::{
+    BinOp, Catch, FuncCode, Handler, IndirectSite, LoadKind, Op, RETURN, StoreKind, UnOp,
+};
+use crate::types::{FuncType, Limits, MAX_PAGES, MAX_PAGES64, ValType};
 
 /// Validates `m` and compiles its function bodies.
 pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
@@ -27,8 +29,12 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             ImportDesc::Func(t) if *t >= ntypes => return err(0, "unknown type"),
             ImportDesc::Table(t) => table_limits(&t.limits)?,
             ImportDesc::Memory(t) => mem_limits(&t.limits)?,
+            ImportDesc::Tag(t) => tag_type(m, *t)?,
             _ => {}
         }
+    }
+    for &t in &m.tags[m.imported_tags as usize..] {
+        tag_type(m, t)?;
     }
     for &t in &m.funcs[m.imported_funcs as usize..] {
         if t >= ntypes {
@@ -77,6 +83,7 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             ExternKind::Table => (e.index as usize) < m.tables.len(),
             ExternKind::Memory => (e.index as usize) < m.mems.len(),
             ExternKind::Global => e.index < nglobals,
+            ExternKind::Tag => (e.index as usize) < m.tags.len(),
         };
         if !ok {
             return err(
@@ -86,6 +93,7 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
                     ExternKind::Table => "unknown table",
                     ExternKind::Memory => "unknown memory",
                     ExternKind::Global => "unknown global",
+                    ExternKind::Tag => "unknown tag",
                 },
             );
         }
@@ -113,15 +121,15 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
             if t.elem != s.ty {
                 return err(offset.offset, "type mismatch");
             }
-            const_expr(m, offset, ValType::I32, nglobals)?;
+            const_expr(m, offset, t.limits.addr_type(), nglobals)?;
         }
     }
     for d in &m.datas {
         if let Some((mem, offset)) = &d.active {
-            if *mem as usize >= m.mems.len() {
+            let Some(mt) = m.mems.get(*mem as usize) else {
                 return err(offset.offset, "unknown memory");
-            }
-            const_expr(m, offset, ValType::I32, nglobals)?;
+            };
+            const_expr(m, offset, mt.limits.addr_type(), nglobals)?;
         }
     }
     let mut out = Vec::with_capacity(m.bodies.len());
@@ -136,7 +144,19 @@ pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
     Ok(out)
 }
 
+/// Checks a tag's type index: a function type without results.
+fn tag_type(m: &Module, t: u32) -> Result<()> {
+    match m.types.get(t as usize) {
+        None => err(0, "unknown type"),
+        Some(ft) if !ft.results.is_empty() => err(0, "non-empty tag result type"),
+        Some(_) => Ok(()),
+    }
+}
+
 fn table_limits(l: &Limits) -> Result<()> {
+    if l.shared {
+        return err(0, "tables cannot be shared");
+    }
     if let Some(max) = l.max
         && l.min > max
     {
@@ -146,8 +166,16 @@ fn table_limits(l: &Limits) -> Result<()> {
 }
 
 fn mem_limits(l: &Limits) -> Result<()> {
-    if l.min > MAX_PAGES || l.max.is_some_and(|m| m > MAX_PAGES) {
-        return err(0, "memory size must be at most 65536 pages (4GiB)");
+    let most = if l.is64 { MAX_PAGES64 } else { MAX_PAGES };
+    if l.min > most || l.max.is_some_and(|m| m > most) {
+        return err(
+            0,
+            if l.is64 {
+                "memory size must be at most 2^48 pages"
+            } else {
+                "memory size must be at most 65536 pages (4GiB)"
+            },
+        );
     }
     if let Some(max) = l.max
         && l.min > max
@@ -240,6 +268,13 @@ enum Kind {
     Loop,
     If,
     Else,
+    /// `try_table`.
+    TryTable,
+    /// Legacy `try`, in its body.
+    Try,
+    /// Legacy `try`, in a `catch` / `catch_all` body.
+    Catch,
+    CatchAll,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -248,7 +283,14 @@ enum Fixup {
     Op(usize),
     /// An entry of a jump table.
     Table(u32, u32),
+    /// The `to` of a `catch` clause (handler, clause).
+    Catch(u32, u32),
 }
+
+/// Marks a slot of its own of a legacy `catch` (holding the caught
+/// exception for `rethrow`), numbered from 0: these slots are placed after
+/// the operand stack once its size is known ([`FuncCompiler::finish`]).
+const HIDDEN: u32 = 0x4000_0000;
 
 #[derive(Debug)]
 struct Ctrl {
@@ -267,6 +309,12 @@ struct Ctrl {
     fixups: Vec<Fixup>,
     /// `if`: the jump to the `else` arm.
     else_fixup: Option<usize>,
+    /// `try_table`, legacy `try`: the handler (index in
+    /// [`FuncCode::handlers`]) if the code is live.
+    handler: Option<u32>,
+    /// Legacy `catch` bodies: the slot of the caught exception
+    /// ([`HIDDEN`]).
+    exn: Option<u32>,
 }
 
 impl Ctrl {
@@ -294,6 +342,8 @@ struct FuncCompiler<'a> {
     refmap_index: std::collections::HashMap<Box<[u32]>, u32>,
     ref_locals: Vec<u32>,
     offset: usize,
+    /// Slots of legacy `catch` bodies allocated (see [`HIDDEN`]).
+    hidden: u32,
 }
 
 type BlockTy = (Box<[ValType]>, Box<[ValType]>);
@@ -345,6 +395,7 @@ impl<'a> FuncCompiler<'a> {
             refmap_index: Default::default(),
             ref_locals,
             offset: 0,
+            hidden: 0,
         };
         c.ctrls.push(Ctrl {
             kind: Kind::Func,
@@ -357,11 +408,40 @@ impl<'a> FuncCompiler<'a> {
             start: 0,
             fixups: Vec::new(),
             else_fixup: None,
+            handler: None,
+            exn: None,
         });
         c
     }
 
-    fn finish(self) -> FuncCode {
+    fn finish(mut self) -> FuncCode {
+        if self.hidden > 0 {
+            // The slots of legacy catches go after the operand stack.
+            let first = self.code.frame_slots;
+            let fix = |s: &mut u32| {
+                if *s & HIDDEN != 0 {
+                    *s = first + (*s & !HIDDEN);
+                }
+            };
+            for h in &mut self.code.handlers {
+                for c in &mut h.catches {
+                    if let Some(e) = &mut c.exn {
+                        fix(e);
+                    }
+                }
+            }
+            for op in &mut self.code.ops {
+                if let Op::ThrowRef { a } = op {
+                    fix(a);
+                }
+            }
+            for m in &mut self.code.refmaps {
+                for s in m.iter_mut() {
+                    fix(s);
+                }
+            }
+            self.code.frame_slots += self.hidden;
+        }
         self.code
     }
 
@@ -559,6 +639,7 @@ impl<'a> FuncCompiler<'a> {
                 slots.push(o.slot);
             }
         }
+        slots.extend(self.ctrls.iter().filter_map(|c| c.exn));
         if slots.is_empty() {
             return 0;
         }
@@ -648,6 +729,7 @@ impl<'a> FuncCompiler<'a> {
                 _ => unreachable!("fixup of a non-jump"),
             },
             Fixup::Table(t, e) => self.code.tables[t as usize][e as usize] = to,
+            Fixup::Catch(h, c) => self.code.handlers[h as usize].catches[c as usize].to = to,
         }
     }
 
@@ -701,8 +783,168 @@ impl<'a> FuncCompiler<'a> {
             start,
             fixups: Vec::new(),
             else_fixup: None,
+            handler: None,
+            exn: None,
         });
         Ok(())
+    }
+
+    /// The type of tag `t`'s payload.
+    fn tag_params(&self, t: u32) -> Result<Box<[ValType]>> {
+        match self.m.tags.get(t as usize) {
+            Some(&ty) => Ok(self.m.types[ty as usize].params.clone()),
+            None => self.fail(&format!("unknown tag {t}")),
+        }
+    }
+
+    /// Opens a handler for the frame just pushed (if its code is live).
+    fn open_handler(&mut self, catches: Vec<Catch>) -> Option<u32> {
+        if !self.live() {
+            return None;
+        }
+        self.code.uses_refs = true;
+        let h = self.code.handlers.len() as u32;
+        self.code.handlers.push(Handler {
+            start: self.pc(),
+            end: u32::MAX,
+            catches,
+            delegate: None,
+        });
+        self.ctrls.last_mut().expect("frame").handler = Some(h);
+        Some(h)
+    }
+
+    /// `try_table bt catch*`.
+    fn try_table(&mut self, r: &mut Reader<'_>) -> Result<()> {
+        let bt = self.block_type(r)?;
+        let n = r.u32()?;
+        // Clauses: (tag, ref, label depth, payload types).
+        let mut clauses = Vec::with_capacity(n.min(64) as usize);
+        for _ in 0..n {
+            let kind = r.u8()?;
+            let (tag, is_ref) = match kind {
+                0 => (Some(r.u32()?), false),
+                1 => (Some(r.u32()?), true),
+                2 => (None, false),
+                3 => (None, true),
+                _ => return self.fail("malformed catch clause"),
+            };
+            let l = r.u32()?;
+            let mut types: Vec<ValType> = match tag {
+                Some(t) => self.tag_params(t)?.to_vec(),
+                None => Vec::new(),
+            };
+            if is_ref {
+                types.push(ValType::ExnRef);
+            }
+            let depth = self.label_depth(l)?;
+            if *self.label_types_at(depth) != *types {
+                return self.fail("type mismatch");
+            }
+            clauses.push((tag, is_ref, self.ctrls.len() - 1 - depth, types));
+        }
+        self.push_ctrl(Kind::TryTable, bt)?;
+        let mut catches = Vec::with_capacity(clauses.len());
+        for (tag, is_ref, idx, types) in &clauses {
+            let t = &self.ctrls[*idx];
+            let (dst, to) = match t.kind {
+                Kind::Func => (0, RETURN),
+                Kind::Loop => (t.base, t.start),
+                _ => (t.base, u32::MAX),
+            };
+            let exn = is_ref.then(|| {
+                dst + types[..types.len() - 1]
+                    .iter()
+                    .map(|t| t.slots())
+                    .sum::<u32>()
+            });
+            catches.push(Catch {
+                tag: *tag,
+                dst,
+                exn,
+                to,
+            });
+        }
+        if let Some(h) = self.open_handler(catches) {
+            for (i, (_, _, idx, _)) in clauses.iter().enumerate() {
+                if !matches!(self.ctrls[*idx].kind, Kind::Func | Kind::Loop) {
+                    self.ctrls[*idx].fixups.push(Fixup::Catch(h, i as u32));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Legacy `catch x` / `catch_all`: ends the `try` body (or the previous
+    /// catch body) and starts a catch body.
+    fn legacy_catch(&mut self, tag: Option<u32>) -> Result<()> {
+        let kind = self.ctrls.last().expect("frame").kind;
+        match kind {
+            Kind::Try | Kind::Catch => {}
+            Kind::CatchAll => return self.fail("catch after catch_all"),
+            _ => return self.fail("catch without try"),
+        }
+        let params = match tag {
+            Some(t) => self.tag_params(t)?,
+            None => Box::new([]),
+        };
+        self.end_results()?;
+        let live = self.live();
+        let at = if live {
+            self.code.ops.push(Op::Br { to: u32::MAX });
+            Some(self.code.ops.len() - 1)
+        } else {
+            None
+        };
+        self.label();
+        let here = self.pc();
+        let hidden = self.hidden;
+        let c = self.ctrls.last_mut().expect("frame");
+        if let Some(a) = at {
+            c.fixups.push(Fixup::Op(a));
+        }
+        let exn = *c.exn.get_or_insert(HIDDEN | hidden);
+        if exn == HIDDEN | hidden {
+            self.hidden += 1;
+        }
+        let c = self.ctrls.last_mut().expect("frame");
+        c.kind = if tag.is_some() {
+            Kind::Catch
+        } else {
+            Kind::CatchAll
+        };
+        c.unreachable = false;
+        let (height, base, handler) = (c.height, c.base, c.handler);
+        if let Some(h) = handler {
+            let h = &mut self.code.handlers[h as usize];
+            if h.end == u32::MAX {
+                h.end = here;
+            }
+            h.catches.push(Catch {
+                tag,
+                dst: base,
+                exn: Some(exn),
+                to: here,
+            });
+        }
+        self.vals.truncate(height);
+        for t in params.iter() {
+            self.push(*t);
+        }
+        self.last_def = None;
+        Ok(())
+    }
+
+    /// The handler an exception delegated to frame `idx` goes to: that of
+    /// the nearest `try` body or `try_table` at or outside it (`u32::MAX`:
+    /// the caller).
+    fn delegate_target(&self, idx: usize) -> u32 {
+        self.ctrls[..=idx]
+            .iter()
+            .rev()
+            .find(|c| matches!(c.kind, Kind::Try | Kind::TryTable) && c.handler.is_some())
+            .and_then(|c| c.handler)
+            .unwrap_or(u32::MAX)
     }
 
     /// Checks the frame's results at its end and puts them in their slots.
@@ -717,6 +959,15 @@ impl<'a> FuncCompiler<'a> {
     }
 
     fn op_end(&mut self) -> Result<bool> {
+        let here = self.pc();
+        if let Some(c) = self.ctrls.last()
+            && let (Kind::TryTable | Kind::Try, Some(h)) = (c.kind, c.handler)
+        {
+            let h = &mut self.code.handlers[h as usize];
+            if h.end == u32::MAX {
+                h.end = here;
+            }
+        }
         if self.ctrls.last().expect("frame").kind == Kind::If {
             // No `else`: the parameters pass through as the results.
             let c = self.ctrls.last().expect("frame");
@@ -813,16 +1064,13 @@ impl<'a> FuncCompiler<'a> {
         Ok(())
     }
 
-    fn need_memory(&self, idx: u32) -> Result<()> {
-        if (idx as usize) >= self.m.mems.len() {
-            return self.fail("unknown memory");
-        }
-        Ok(())
-    }
-
     /// Reads a memarg; checks the alignment against `natural` bytes.
-    /// Returns the offset and the memory index.
-    fn memarg(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+    /// Returns the offset, the memory index and whether the memory is
+    /// 64-bit. Offsets of 64-bit memories past `u32::MAX` become
+    /// `u32::MAX`: accesses with them trap either way (no memory this
+    /// implementation allocates reaches 4 GiB, see
+    /// [`crate::types::RUNTIME_MAX_PAGES`]).
+    fn memarg(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)> {
         let mut align = r.u32()?;
         let mut mem = 0;
         if align >= 128 {
@@ -832,12 +1080,40 @@ impl<'a> FuncCompiler<'a> {
             align -= 64;
             mem = r.u32()?;
         }
-        let offset = r.u32()?;
-        self.need_memory(mem)?;
+        let offset = r.u64()?;
+        let is64 = self.mem64(mem)?;
         if 1u64 << align.min(63) > u64::from(natural) || align >= 32 {
             return self.fail("alignment must not be larger than natural");
         }
-        Ok((offset, mem))
+        if !is64 && offset > u64::from(u32::MAX) {
+            return self.fail("offset out of range");
+        }
+        Ok((offset.min(u64::from(u32::MAX)) as u32, mem, is64))
+    }
+
+    /// Whether memory `idx` (which must exist) is 64-bit.
+    fn mem64(&self, idx: u32) -> Result<bool> {
+        match self.m.mems.get(idx as usize) {
+            Some(t) => Ok(t.limits.is64),
+            None => self.fail("unknown memory"),
+        }
+    }
+
+    /// The address type of memory `idx`.
+    fn mem_addr(&self, idx: u32) -> Result<ValType> {
+        Ok(if self.mem64(idx)? {
+            ValType::I64
+        } else {
+            ValType::I32
+        })
+    }
+
+    /// The index type of table `idx`.
+    fn table_addr(&self, idx: u32) -> Result<ValType> {
+        match self.m.tables.get(idx as usize) {
+            Some(t) => Ok(t.limits.addr_type()),
+            None => self.fail("unknown table"),
+        }
     }
 
     fn table(&self, idx: u32) -> Result<ValType> {
@@ -876,6 +1152,15 @@ impl<'a> FuncCompiler<'a> {
         let base = ops.first().map_or(self.next_slot(), |o| o.slot);
         let refs = self.refmap(base);
         Ok((base, refs))
+    }
+
+    /// Checks that a tail callee of type `ft` returns the function's
+    /// results.
+    fn tail_results(&mut self, ft: &FuncType) -> Result<()> {
+        if ft.results != self.ctrls[0].results {
+            return self.fail("type mismatch");
+        }
+        Ok(())
     }
 
     fn call_results(&mut self, ft: &FuncType, base: u32) {
@@ -959,6 +1244,57 @@ impl<'a> FuncCompiler<'a> {
                     }
                     self.last_def = None;
                 }
+                0x06 => {
+                    let bt = self.block_type(r)?;
+                    self.push_ctrl(Kind::Try, bt)?;
+                    self.open_handler(Vec::new());
+                }
+                0x07 => {
+                    let t = r.u32()?;
+                    self.legacy_catch(Some(t))?;
+                }
+                0x19 => self.legacy_catch(None)?,
+                0x18 => {
+                    let l = r.u32()?;
+                    if self.ctrls.last().expect("frame").kind != Kind::Try {
+                        return self.fail("delegate without try");
+                    }
+                    let h = self.ctrls.last().expect("frame").handler;
+                    self.op_end()?;
+                    let depth = self.label_depth(l)?;
+                    let target = self.delegate_target(self.ctrls.len() - 1 - depth);
+                    if let Some(h) = h {
+                        self.code.handlers[h as usize].delegate = Some(target);
+                    }
+                }
+                0x09 => {
+                    let l = r.u32()?;
+                    let depth = self.label_depth(l)?;
+                    let c = &self.ctrls[self.ctrls.len() - 1 - depth];
+                    if !matches!(c.kind, Kind::Catch | Kind::CatchAll) {
+                        return self.fail("invalid rethrow label");
+                    }
+                    let a = c.exn.expect("catch slot");
+                    self.emit(Op::ThrowRef { a });
+                    self.set_unreachable();
+                }
+                0x08 => {
+                    let tag = r.u32()?;
+                    let params = self.tag_params(tag)?;
+                    let mut ops = self.pop_types(&params)?;
+                    self.materialize_ops(&mut ops);
+                    let base = ops.first().map_or(self.next_slot(), |o| o.slot);
+                    self.code.uses_refs = true;
+                    self.emit(Op::Throw { tag, base });
+                    self.set_unreachable();
+                }
+                0x0A => {
+                    let a = self.pop_t(ValType::ExnRef)?;
+                    self.code.uses_refs = true;
+                    self.emit(Op::ThrowRef { a: a.src });
+                    self.set_unreachable();
+                }
+                0x1F => self.try_table(r)?,
                 0x0B => {
                     if self.op_end()? {
                         if !r.eof() {
@@ -1092,11 +1428,17 @@ impl<'a> FuncCompiler<'a> {
                         .iter()
                         .chain(ft.results.iter())
                         .any(|t| t.is_ref());
-                    let i = self.pop_t(ValType::I32)?;
+                    let at = self.table_addr(table)?;
+                    let i = self.pop_t(at)?;
                     let (base, refs) = self.do_call(&ft)?;
                     if self.live() {
                         let site = self.code.indirect.len() as u32;
-                        self.code.indirect.push(IndirectSite { table, ty, refs });
+                        self.code.indirect.push(IndirectSite {
+                            table,
+                            ty,
+                            refs,
+                            wide: at == ValType::I64,
+                        });
                         self.emit(Op::CallIndirect {
                             site,
                             i: i.src,
@@ -1104,6 +1446,60 @@ impl<'a> FuncCompiler<'a> {
                         });
                     }
                     self.call_results(&ft, base);
+                }
+                0x12 => {
+                    let f = r.u32()?;
+                    let Some(ft) = self.m.func_type(f).cloned() else {
+                        return self.fail("unknown function");
+                    };
+                    self.tail_results(&ft)?;
+                    self.code.uses_refs |= ft
+                        .params
+                        .iter()
+                        .chain(ft.results.iter())
+                        .any(|t| t.is_ref());
+                    let (base, _) = self.do_call(&ft)?;
+                    if self.live() {
+                        self.code.tail_calls = true;
+                    }
+                    self.emit(Op::ReturnCall { f, base });
+                    self.set_unreachable();
+                }
+                0x13 => {
+                    let ty = r.u32()?;
+                    let table = r.u32()?;
+                    let et = self.table(table)?;
+                    let Some(ft) = self.m.types.get(ty as usize).cloned() else {
+                        return self.fail("unknown type");
+                    };
+                    if et != ValType::FuncRef {
+                        return self.fail("type mismatch");
+                    }
+                    self.tail_results(&ft)?;
+                    self.code.uses_refs |= ft
+                        .params
+                        .iter()
+                        .chain(ft.results.iter())
+                        .any(|t| t.is_ref());
+                    let at = self.table_addr(table)?;
+                    let i = self.pop_t(at)?;
+                    let (base, _) = self.do_call(&ft)?;
+                    if self.live() {
+                        self.code.tail_calls = true;
+                        let site = self.code.indirect.len() as u32;
+                        self.code.indirect.push(IndirectSite {
+                            table,
+                            ty,
+                            refs: 0,
+                            wide: at == ValType::I64,
+                        });
+                        self.emit(Op::ReturnCallIndirect {
+                            site,
+                            i: i.src,
+                            base,
+                        });
+                    }
+                    self.set_unreachable();
                 }
                 0x1A => {
                     self.pop()?;
@@ -1261,7 +1657,7 @@ impl<'a> FuncCompiler<'a> {
                     let tab = r.u32()?;
                     let t = self.table(tab)?;
                     self.code.uses_refs = true;
-                    let i = self.pop_t(ValType::I32)?;
+                    let i = self.pop_t(self.table_addr(tab)?)?;
                     let res = self.push(t);
                     self.emit_def(
                         Op::TableGet {
@@ -1277,7 +1673,7 @@ impl<'a> FuncCompiler<'a> {
                     let t = self.table(tab)?;
                     self.code.uses_refs = true;
                     let v = self.pop_t(t)?;
-                    let i = self.pop_t(ValType::I32)?;
+                    let i = self.pop_t(self.table_addr(tab)?)?;
                     self.emit(Op::TableSet {
                         tab,
                         i: i.src,
@@ -1286,37 +1682,33 @@ impl<'a> FuncCompiler<'a> {
                 }
                 0x28..=0x35 => {
                     let k = LoadKind::from_code(op).expect("load opcode");
-                    let (off, m) = self.memarg(r, k.size())?;
-                    let a = self.pop_t(ValType::I32)?;
+                    let (off, m, is64) = self.memarg(r, k.size())?;
+                    let a = self.pop_t(if is64 { ValType::I64 } else { ValType::I32 })?;
                     let res = self.push(k.ty());
-                    self.emit_def(
-                        Op::Load {
-                            k,
-                            d: res.slot,
-                            a: a.src,
-                            off,
-                            m,
-                        },
-                        res.slot,
-                    );
+                    let (d, a) = (res.slot, a.src);
+                    let op = if is64 {
+                        Op::Load64 { k, d, a, off, m }
+                    } else {
+                        Op::Load { k, d, a, off, m }
+                    };
+                    self.emit_def(op, res.slot);
                 }
                 0x36..=0x3E => {
                     let k = StoreKind::from_code(op).expect("store opcode");
-                    let (off, m) = self.memarg(r, k.size())?;
+                    let (off, m, is64) = self.memarg(r, k.size())?;
                     let v = self.pop_t(k.ty())?;
-                    let a = self.pop_t(ValType::I32)?;
-                    self.emit(Op::Store {
-                        k,
-                        a: a.src,
-                        v: v.src,
-                        off,
-                        m,
+                    let a = self.pop_t(if is64 { ValType::I64 } else { ValType::I32 })?;
+                    let (a, v) = (a.src, v.src);
+                    self.emit(if is64 {
+                        Op::Store64 { k, a, v, off, m }
+                    } else {
+                        Op::Store { k, a, v, off, m }
                     });
                 }
                 0x3F => {
                     let mem = r.u32()?;
-                    self.need_memory(mem)?;
-                    let res = self.push(ValType::I32);
+                    let at = self.mem_addr(mem)?;
+                    let res = self.push(at);
                     self.emit_def(
                         Op::MemorySize {
                             d: res.slot,
@@ -1327,9 +1719,9 @@ impl<'a> FuncCompiler<'a> {
                 }
                 0x40 => {
                     let mem = r.u32()?;
-                    self.need_memory(mem)?;
-                    let n = self.pop_t(ValType::I32)?;
-                    let res = self.push(ValType::I32);
+                    let at = self.mem_addr(mem)?;
+                    let n = self.pop_t(at)?;
+                    let res = self.push(at);
                     self.emit_def(
                         Op::MemoryGrow {
                             d: res.slot,
@@ -1459,9 +1851,9 @@ impl<'a> FuncCompiler<'a> {
             8 => {
                 let seg = r.u32()?;
                 let mem = r.u32()?;
-                self.need_memory(mem)?;
+                let at = self.mem_addr(mem)?;
                 self.need_data(seg)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let base = self.pop_contiguous(&[at, I32, I32])?;
                 self.emit(Op::MemoryInit { seg, base, m: mem });
             }
             9 => {
@@ -1472,15 +1864,15 @@ impl<'a> FuncCompiler<'a> {
             10 => {
                 let d = r.u32()?;
                 let s = r.u32()?;
-                self.need_memory(d)?;
-                self.need_memory(s)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let (dt, st) = (self.mem_addr(d)?, self.mem_addr(s)?);
+                let nt = if dt == I32 || st == I32 { I32 } else { dt };
+                let base = self.pop_contiguous(&[dt, st, nt])?;
                 self.emit(Op::MemoryCopy { base, dm: d, sm: s });
             }
             11 => {
                 let mem = r.u32()?;
-                self.need_memory(mem)?;
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let at = self.mem_addr(mem)?;
+                let base = self.pop_contiguous(&[at, I32, at])?;
                 self.emit(Op::MemoryFill { base, m: mem });
             }
             12 => {
@@ -1491,7 +1883,8 @@ impl<'a> FuncCompiler<'a> {
                 if tt != et {
                     return self.fail("type mismatch");
                 }
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let at = self.table_addr(tab)?;
+                let base = self.pop_contiguous(&[at, I32, I32])?;
                 self.emit(Op::TableInit { tab, seg, base });
             }
             13 => {
@@ -1507,16 +1900,19 @@ impl<'a> FuncCompiler<'a> {
                 if t1 != t2 {
                     return self.fail("type mismatch");
                 }
-                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                let (da, sa) = (self.table_addr(dt)?, self.table_addr(st)?);
+                let na = if da == I32 || sa == I32 { I32 } else { da };
+                let base = self.pop_contiguous(&[da, sa, na])?;
                 self.emit(Op::TableCopy { dt, st, base });
             }
             15 => {
                 let tab = r.u32()?;
                 let t = self.table(tab)?;
+                let at = self.table_addr(tab)?;
                 self.code.uses_refs = true;
-                let n = self.pop_t(I32)?;
+                let n = self.pop_t(at)?;
                 let v = self.pop_t(t)?;
-                let res = self.push(I32);
+                let res = self.push(at);
                 self.emit_def(
                     Op::TableGrow {
                         d: res.slot,
@@ -1529,15 +1925,16 @@ impl<'a> FuncCompiler<'a> {
             }
             16 => {
                 let tab = r.u32()?;
-                self.table(tab)?;
-                let res = self.push(I32);
+                let at = self.table_addr(tab)?;
+                let res = self.push(at);
                 self.emit_def(Op::TableSize { d: res.slot, tab }, res.slot);
             }
             17 => {
                 let tab = r.u32()?;
                 let t = self.table(tab)?;
+                let at = self.table_addr(tab)?;
                 self.code.uses_refs = true;
-                let base = self.pop_contiguous(&[I32, t, I32])?;
+                let base = self.pop_contiguous(&[at, t, at])?;
                 self.emit(Op::TableFill { tab, base });
             }
             _ => return self.fail("illegal opcode"),
@@ -1551,7 +1948,7 @@ pub(crate) trait SimdCx {
     fn fail_at<T>(&self, msg: &str) -> Result<T>;
     fn push_ty(&mut self, ty: ValType) -> u32;
     fn emit_op(&mut self, op: Op);
-    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)>;
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)>;
     fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32;
     fn add_v128(&mut self, v: u128) -> u32;
     fn pop_contig(&mut self, types: &[ValType]) -> Result<u32>;
@@ -1569,7 +1966,7 @@ impl SimdCx for FuncCompiler<'_> {
     fn emit_op(&mut self, op: Op) {
         self.emit(op);
     }
-    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32, bool)> {
         self.memarg(r, natural)
     }
     fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32 {

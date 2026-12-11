@@ -38,6 +38,7 @@ const SPECTEST: &str = r#"(module
   (global (export "global_f32") f32 (f32.const 666.6))
   (global (export "global_f64") f64 (f64.const 666.6))
   (table (export "table") 10 20 funcref)
+  (table (export "table64") i64 10 20 funcref)
   (memory (export "memory") 1 2)
   (func (export "print"))
   (func (export "print_i32") (param i32))
@@ -344,6 +345,7 @@ impl Script {
                 ExternKind::Table => ExternVal::Table(inst.tables[e.index as usize].clone()),
                 ExternKind::Memory => ExternVal::Memory(inst.mems[e.index as usize].clone()),
                 ExternKind::Global => ExternVal::Global(inst.globals[e.index as usize].clone()),
+                ExternKind::Tag => ExternVal::Tag(inst.tags[e.index as usize].clone()),
             };
             out.insert(e.name, v);
         }
@@ -501,8 +503,15 @@ impl Script {
             }
             WastDirective::AssertInvalidCustom { .. }
             | WastDirective::AssertMalformedCustom { .. } => Ok(false),
-            WastDirective::AssertException { .. }
-            | WastDirective::AssertSuspension { .. }
+            WastDirective::AssertException { exec, .. } => match exec {
+                WastExecute::Invoke(inv) => match self.invoke(inv) {
+                    Ok(_) => Err("expected an exception, got a result".into()),
+                    Err((Some(Exit::Throw(oxide_js::raw::vm::Throw::Value(_))), _)) => Ok(true),
+                    Err((_, e)) => Err(format!("expected an exception, got {e}")),
+                },
+                _ => Ok(false),
+            },
+            WastDirective::AssertSuspension { .. }
             | WastDirective::Thread(_)
             | WastDirective::Wait { .. } => Err("not supported".into()),
         }

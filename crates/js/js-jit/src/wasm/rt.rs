@@ -43,7 +43,7 @@ use std::rc::Rc;
 
 use oxide_js_vm::Vm;
 use oxide_js_wasm::runtime::{
-    Exit, FUEL, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr,
+    Exit, FUEL, FuncKind, InstanceRt, Trap, call_func, func_from_ref, memory_init, memory_ptr,
     run_interpreted, safepoint, table_init,
 };
 
@@ -110,12 +110,13 @@ pub(crate) struct Helpers {
     pub(crate) fuel: i64,
     /// [`h_poll`]: `(ctx) -> status`.
     pub(crate) poll: i64,
-    /// [`h_memory_grow`]: `(ctx, delta) -> old pages or -1`.
+    /// [`h_memory_grow`]: `(ctx, delta: i64) -> old pages or -1 (i64)`.
     pub(crate) memory_grow: i64,
-    /// [`h_memory_fill`], [`h_memory_copy`]: `(ctx, a, b, n) -> status`.
+    /// [`h_memory_fill`]: `(ctx, d: i64, v: i32, n: i64) -> status`.
     pub(crate) memory_fill: i64,
+    /// [`h_memory_copy`]: `(ctx, d: i64, s: i64, n: i64) -> status`.
     pub(crate) memory_copy: i64,
-    /// [`h_memory_init`]: `(ctx, seg, d, s, n) -> status`.
+    /// [`h_memory_init`]: `(ctx, seg, d: i64, s, n) -> status`.
     pub(crate) memory_init: i64,
     /// [`h_data_drop`], [`h_elem_drop`]: `(ctx, seg)`.
     pub(crate) data_drop: i64,
@@ -126,6 +127,8 @@ pub(crate) struct Helpers {
     pub(crate) table_copy: i64,
     /// [`h_table_init`]: `(ctx, table, seg, d, s, n) -> status`.
     pub(crate) table_init: i64,
+    /// [`h_tail_target`]: `(ctx, table, type, index) -> entry, 0 or 1`.
+    pub(crate) tail_target: i64,
 }
 
 impl Helpers {
@@ -144,6 +147,7 @@ impl Helpers {
             table_size: h_table_size as *const () as i64,
             table_copy: h_table_copy as *const () as i64,
             table_init: h_table_init as *const () as i64,
+            tail_target: h_tail_target as *const () as i64,
         }
     }
 }
@@ -418,6 +422,50 @@ unsafe extern "C" fn h_call_indirect(
     }
 }
 
+/// The target of a `return_call_indirect` through table `table` with
+/// expected type `ty`: the function table entry if it is a compiled
+/// function of this instance (the caller tail-calls it; the callee index is
+/// stored for the lazy thunk), 0 for any other function (the caller calls
+/// it with [`h_call_indirect`]), 1 after a trap.
+unsafe extern "C" fn h_tail_target(ctx: *mut WasmCtx, table: u32, ty: u32, index: u32) -> usize {
+    let mut entry = 0usize;
+    // SAFETY: compiled code passes its context.
+    let st = unsafe {
+        helper(ctx, |vm, inst| {
+            let bits = {
+                let e = inst.tables[table as usize].elems.borrow();
+                match e.get(index as usize) {
+                    Some(&b) => b,
+                    None => return Err(Exit::Trap(Trap::UndefinedElement)),
+                }
+            };
+            if bits == 0 {
+                return Err(Exit::Trap(Trap::UninitializedElement));
+            }
+            let Some(fi) = func_from_ref(vm, bits) else {
+                return Err(Exit::Trap(Trap::UninitializedElement));
+            };
+            if fi.sig != inst.module.sigs[ty as usize] {
+                return Err(Exit::Trap(Trap::IndirectCallTypeMismatch));
+            }
+            if let FuncKind::Wasm {
+                inst: fi_inst,
+                index,
+            } = &fi.kind
+                && Rc::ptr_eq(fi_inst, inst)
+            {
+                let d = (index - inst.num_imported_funcs()) as usize;
+                if inst.module.compiled_mask[d] {
+                    (*ctx).callee = *index;
+                    entry = *(*ctx).funcs.add(d) as usize;
+                }
+            }
+            Ok(())
+        })
+    };
+    if st != 0 { 1 } else { entry }
+}
+
 /// The fuel ran out: charges the step budget, checks for interrupts.
 unsafe extern "C" fn h_fuel(ctx: *mut WasmCtx) -> u32 {
     // SAFETY: compiled code passes its context.
@@ -452,14 +500,15 @@ unsafe extern "C" fn h_poll(ctx: *mut WasmCtx) -> u32 {
     }
 }
 
-/// `memory.grow` of memory 0.
-unsafe extern "C" fn h_memory_grow(ctx: *mut WasmCtx, delta: u32) -> u32 {
-    let mut r = u32::MAX;
+/// `memory.grow` of memory 0 (the delta and the result are zero-extended
+/// for a 32-bit memory: the caller truncates the result).
+unsafe extern "C" fn h_memory_grow(ctx: *mut WasmCtx, delta: u64) -> u64 {
+    let mut r = u64::MAX;
     // SAFETY: compiled code passes its context.
     unsafe {
         helper(ctx, |vm, inst| {
             if let Some(m) = inst.mems.first() {
-                r = m.grow(vm, delta, false).unwrap_or(u32::MAX);
+                r = m.grow(vm, delta, false).unwrap_or(u64::MAX);
             }
             Ok(())
         });
@@ -486,29 +535,35 @@ unsafe fn mem_slice<'a>(ctx: *mut WasmCtx) -> &'a mut [u8] {
     }
 }
 
-unsafe extern "C" fn h_memory_fill(ctx: *mut WasmCtx, d: u32, v: u32, n: u32) -> u32 {
+/// `start` as an index if `start + n <= len`.
+fn span(start: u64, n: u64, len: usize) -> Option<usize> {
+    match start.checked_add(n) {
+        Some(end) if end <= len as u64 => Some(start as usize),
+        _ => None,
+    }
+}
+
+unsafe extern "C" fn h_memory_fill(ctx: *mut WasmCtx, d: u64, v: u32, n: u64) -> u32 {
     // SAFETY: compiled code passes its context.
     let m = unsafe { mem_slice(ctx) };
-    let (d, n) = (d as usize, n as usize);
-    if d + n > m.len() {
+    let Some(d) = span(d, n, m.len()) else {
         return trap_now(ctx, Trap::MemoryOutOfBounds);
-    }
-    m[d..d + n].fill(v as u8);
+    };
+    m[d..d + n as usize].fill(v as u8);
     0
 }
 
-unsafe extern "C" fn h_memory_copy(ctx: *mut WasmCtx, d: u32, s: u32, n: u32) -> u32 {
+unsafe extern "C" fn h_memory_copy(ctx: *mut WasmCtx, d: u64, s: u64, n: u64) -> u32 {
     // SAFETY: compiled code passes its context.
     let m = unsafe { mem_slice(ctx) };
-    let (d, s, n) = (d as usize, s as usize, n as usize);
-    if d + n > m.len() || s + n > m.len() {
+    let (Some(d), Some(s)) = (span(d, n, m.len()), span(s, n, m.len())) else {
         return trap_now(ctx, Trap::MemoryOutOfBounds);
-    }
-    m.copy_within(s..s + n, d);
+    };
+    m.copy_within(s..s + n as usize, d);
     0
 }
 
-unsafe extern "C" fn h_memory_init(ctx: *mut WasmCtx, seg: u32, d: u32, s: u32, n: u32) -> u32 {
+unsafe extern "C" fn h_memory_init(ctx: *mut WasmCtx, seg: u32, d: u64, s: u32, n: u32) -> u32 {
     // SAFETY: compiled code passes its context.
     let (inst, m) = unsafe { (&*(*ctx).inst, mem_slice(ctx)) };
     let data = inst.datas.borrow()[seg as usize].clone();
@@ -575,7 +630,7 @@ unsafe extern "C" fn h_table_init(
 ) -> u32 {
     // SAFETY: compiled code passes its context.
     let inst = unsafe { &*(*ctx).inst };
-    match table_init(inst, t, seg, d, s, n) {
+    match table_init(inst, t, seg, u64::from(d), s, n) {
         Ok(()) => 0,
         Err(tr) => trap_now(ctx, tr),
     }

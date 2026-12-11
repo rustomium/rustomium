@@ -1,7 +1,11 @@
 //! The WebAssembly JavaScript interface ([JS API](https://webassembly.github.io/spec/js-api/)):
 //! the `WebAssembly` namespace object with `Module`, `Instance`, `Memory`,
-//! `Table`, `Global`, `CompileError`, `LinkError`, `RuntimeError`,
-//! `validate`, `compile` and `instantiate`.
+//! `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `CompileError`,
+//! `LinkError`, `RuntimeError`, `validate`, `compile` and `instantiate`.
+//!
+//! Exceptions: a wasm exception is a `WebAssembly.Exception` object (its
+//! tag and payload), thrown as a JS value; other JS values thrown into
+//! wasm are caught by `catch_all` and kept unchanged in an `exnref`.
 //!
 //! Compilation is synchronous (the promise-returning functions settle
 //! their promise before returning); with a [`Backend`] installed
@@ -9,6 +13,7 @@
 
 use std::rc::Rc;
 
+use oxide_js_vm::bigint::BigInt;
 use oxide_js_vm::object::{HostClass, HostData, HostPayload, JsObject};
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{CallCtx, JsResult, ObjRef, ObjectKind, PropertyKey, Throw, Value, Vm};
@@ -17,9 +22,9 @@ use crate::backend::Backend;
 use crate::decode::{CompileError, ExternKind, ImportDesc};
 use crate::runtime::{
     ExternVal, FuncInst, FuncKind, GlobalInst, InstanceRt, InstantiateError, MemoryInst, ModuleRt,
-    TableInst, Traced, call_func, exit_to_throw, from_js, limits_match, sig_id, to_js,
+    TableInst, TagInst, Traced, call_func, exit_to_throw, from_js, limits_match, sig_id, to_js,
 };
-use crate::types::{GlobalType, Limits, MAX_PAGES, MemType, TableType, ValType};
+use crate::types::{GlobalType, Limits, MAX_PAGES, MAX_PAGES64, MemType, TableType, ValType};
 
 type R = JsResult<Value>;
 
@@ -58,6 +63,22 @@ static FUNC_CLASS: HostClass = HostClass {
     parent: None,
     exotic: None,
 };
+static TAG_CLASS: HostClass = HostClass {
+    name: "WebAssembly.Tag",
+    parent: None,
+    exotic: None,
+};
+static EXCEPTION_CLASS: HostClass = HostClass {
+    name: "WebAssembly.Exception",
+    parent: None,
+    exotic: None,
+};
+/// An `exnref` of a thrown JS value that is not an object.
+static EXN_BOX: HostClass = HostClass {
+    name: "WebAssembly.exnref",
+    parent: None,
+    exotic: None,
+};
 static ENGINE_CLASS: HostClass = HostClass {
     name: "WebAssembly.Engine",
     parent: None,
@@ -70,6 +91,9 @@ const K_INSTANCE: &str = "WebAssembly.Instance.prototype";
 const K_MEMORY: &str = "WebAssembly.Memory.prototype";
 const K_TABLE: &str = "WebAssembly.Table.prototype";
 const K_GLOBAL: &str = "WebAssembly.Global.prototype";
+const K_TAG: &str = "WebAssembly.Tag.prototype";
+const K_EXCEPTION: &str = "WebAssembly.Exception.prototype";
+const JSTAG_KEY: &str = "oxide-js-wasm:jstag";
 const K_COMPILE_ERROR: &str = "WebAssembly.CompileError.prototype";
 const K_LINK_ERROR: &str = "WebAssembly.LinkError.prototype";
 const K_RUNTIME_ERROR: &str = "WebAssembly.RuntimeError.prototype";
@@ -230,6 +254,44 @@ fn enforce_u32(vm: &mut Vm, v: &Value, what: &str) -> JsResult<u32> {
         return Err(vm.type_error(&format!("{what} is out of range")));
     }
     Ok(n as u32)
+}
+
+/// `AddressValueToU64`: an address value of a memory or table of the given
+/// address type (memory64): `[EnforceRange] unsigned long` for `i32`, a
+/// `BigInt` in `0..2^64` for `i64`.
+fn address_value(vm: &mut Vm, v: &Value, is64: bool, what: &str) -> JsResult<u64> {
+    if !is64 {
+        return enforce_u32(vm, v, what).map(u64::from);
+    }
+    let b = vm.to_bigint(v)?;
+    if b.is_negative() || b.cmp(&BigInt::from_u64(u64::MAX)) == std::cmp::Ordering::Greater {
+        return Err(vm.type_error(&format!("{what} is out of range")));
+    }
+    Ok(b.to_u64_wrapping())
+}
+
+/// `U64ToAddressValue`: a number for `i32`, a `BigInt` for `i64`.
+fn to_address_value(v: u64, is64: bool) -> Value {
+    if is64 {
+        Value::BigInt(Rc::new(BigInt::from_u64(v)))
+    } else {
+        Value::Number(v as f64)
+    }
+}
+
+/// The `address` member of a memory or table descriptor: whether it is
+/// `"i64"` (`"i32"` or missing: not).
+fn address_type(vm: &mut Vm, d: ObjRef, what: &str) -> JsResult<bool> {
+    let a = get_member(vm, d, "address")?;
+    if a.is_undefined() {
+        return Ok(false);
+    }
+    let s = vm.to_string(&a)?.to_rust_string();
+    match s.as_str() {
+        "i32" => Ok(false),
+        "i64" => Ok(true),
+        _ => Err(vm.type_error(&format!("{what}: invalid address type {s:?}"))),
+    }
 }
 
 /// The bytes of a `BufferSource` (copied).
@@ -432,6 +494,117 @@ pub(crate) fn global_object(vm: &mut Vm, g: &Rc<GlobalInst>, proto: Option<ObjRe
     o
 }
 
+/// The `WebAssembly.Tag` object of `t`.
+pub(crate) fn tag_object(vm: &mut Vm, t: &Rc<TagInst>, proto: Option<ObjRef>) -> ObjRef {
+    if let Some(o) = t.obj.get() {
+        return o;
+    }
+    let proto = proto.or_else(|| proto_of(vm, K_TAG));
+    let o = host_obj(vm, &TAG_CLASS, proto);
+    set_payload(vm, o, Box::new(Traced(t.clone(), TagInst::trace)));
+    t.obj.set(Some(o));
+    o
+}
+
+fn tag_of(vm: &Vm, v: &Value) -> Option<Rc<TagInst>> {
+    traced(vm, is_class(vm, v, &TAG_CLASS)?)
+}
+
+/// The payload of a `WebAssembly.Exception` object.
+#[derive(Debug)]
+struct ExnData {
+    tag: Rc<TagInst>,
+    /// The values, in slots (`v128`: two).
+    vals: Box<[u64]>,
+}
+
+impl HostPayload for ExnData {
+    fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        self.tag.trace(mark);
+        let mut s = 0;
+        for t in self.tag.ty.params.iter() {
+            if t.is_ref()
+                && let Some(v) = crate::runtime::ref_object(self.vals[s])
+            {
+                mark(&v);
+            }
+            s += t.slots() as usize;
+        }
+    }
+}
+
+/// A new `WebAssembly.Exception` with tag `tag` and payload `vals`.
+pub(crate) fn new_exception(
+    vm: &mut Vm,
+    tag: &Rc<TagInst>,
+    vals: Box<[u64]>,
+    proto: Option<ObjRef>,
+) -> ObjRef {
+    tag_object(vm, tag, None);
+    let proto = proto.or_else(|| proto_of(vm, K_EXCEPTION));
+    let o = host_obj(vm, &EXCEPTION_CLASS, proto);
+    set_payload(
+        vm,
+        o,
+        Box::new(ExnData {
+            tag: tag.clone(),
+            vals,
+        }),
+    );
+    o
+}
+
+/// The tag and payload of `v` if it is a `WebAssembly.Exception`.
+pub(crate) fn exception_parts(vm: &Vm, v: &Value) -> Option<(Rc<TagInst>, Box<[u64]>)> {
+    let o = is_class(vm, v, &EXCEPTION_CLASS)?;
+    let d = vm.host_data(o)?.payload::<ExnData>()?;
+    Some((d.tag.clone(), d.vals.clone()))
+}
+
+/// The `exnref` of a thrown JS value.
+pub(crate) fn exn_bits(vm: &mut Vm, v: &Value) -> u64 {
+    match v {
+        Value::Object(o) => crate::runtime::ref_bits(Some(*o)),
+        _ => {
+            let mut h = HostData::new(&EXN_BOX);
+            h.slots.push(v.clone());
+            let o = vm.alloc(JsObject::new(None, ObjectKind::Host(Box::new(h))));
+            crate::runtime::ref_bits(Some(o))
+        }
+    }
+}
+
+/// The thrown JS value of a non-null `exnref`.
+pub(crate) fn exn_value(vm: &Vm, bits: u64) -> Value {
+    let o = ObjRef::from_bits(bits - 1);
+    match vm.host_data(o) {
+        Some(h) if std::ptr::eq(h.class, &EXN_BOX) => {
+            h.slots.first().cloned().unwrap_or(Value::Undefined)
+        }
+        _ => Value::Object(o),
+    }
+}
+
+/// `WebAssembly.JSTag` of the VM (created on first use).
+pub(crate) fn js_tag(vm: &mut Vm) -> Rc<TagInst> {
+    if let Some(o) = vm.host_data.get(JSTAG_KEY).and_then(Value::as_object)
+        && let Some(t) = traced::<TagInst>(vm, o)
+    {
+        return t;
+    }
+    let t = Rc::new(TagInst {
+        ty: crate::types::FuncType {
+            params: Box::new([ValType::ExternRef]),
+            results: Box::new([]),
+        },
+        js: true,
+        obj: std::cell::Cell::new(None),
+    });
+    let o = tag_object(vm, &t, None);
+    vm.host_data.insert(JSTAG_KEY, Value::Object(o));
+    t
+}
+
 fn module_object(vm: &mut Vm, m: Rc<ModuleRt>, proto: Option<ObjRef>) -> ObjRef {
     let proto = proto.or_else(|| proto_of(vm, K_MODULE));
     let o = host_obj(vm, &MODULE_CLASS, proto);
@@ -519,6 +692,7 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                         }
                         ValType::V128 => false,
                         ValType::FuncRef | ValType::ExternRef => true,
+                        ValType::ExnRef => false,
                     };
                     if !ok {
                         return Err(link_error(vm, &format!("{what}: global value expected")));
@@ -549,6 +723,12 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     return Err(link_error(vm, &format!("{what}: memory expected")));
                 };
                 let actual = mem.ty(vm);
+                if actual.limits.is64 != mt.limits.is64 {
+                    return Err(link_error(
+                        vm,
+                        &format!("{what}: memory address type mismatch"),
+                    ));
+                }
                 if !limits_match(&actual.limits, &mt.limits) {
                     return Err(link_error(vm, &format!("{what}: memory size mismatch")));
                 }
@@ -559,10 +739,22 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     return Err(link_error(vm, &format!("{what}: table expected")));
                 };
                 let actual = t.ty();
-                if actual.elem != tt.elem || !limits_match(&actual.limits, &tt.limits) {
+                if actual.elem != tt.elem
+                    || actual.limits.is64 != tt.limits.is64
+                    || !limits_match(&actual.limits, &tt.limits)
+                {
                     return Err(link_error(vm, &format!("{what}: table type mismatch")));
                 }
                 out.push(ExternVal::Table(t));
+            }
+            ImportDesc::Tag(ti) => {
+                let Some(t) = tag_of(vm, &v) else {
+                    return Err(link_error(vm, &format!("{what}: tag expected")));
+                };
+                if t.ty != module.types[*ti as usize] {
+                    return Err(link_error(vm, &format!("{what}: tag type mismatch")));
+                }
+                out.push(ExternVal::Tag(t));
             }
         }
     }
@@ -619,6 +811,9 @@ fn exports_object(vm: &mut Vm, inst: &Rc<InstanceRt>) -> ObjRef {
                 &inst.globals[e.index as usize].clone(),
                 None,
             )),
+            ExternKind::Tag => {
+                Value::Object(tag_object(vm, &inst.tags[e.index as usize].clone(), None))
+            }
         };
         vm.define_value(o, e.name.as_str(), v, attrs::ENUMERABLE);
     }
@@ -764,6 +959,7 @@ fn module_imports(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             ImportDesc::Table(_) => "table",
             ImportDesc::Memory(_) => "memory",
             ImportDesc::Global(_) => "global",
+            ImportDesc::Tag(_) => "tag",
         };
         let d = desc_object(
             vm,
@@ -849,36 +1045,38 @@ fn memory_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     };
     require_args(vm, c, 1, "WebAssembly.Memory")?;
     let d = descriptor(vm, &c.arg(0), "WebAssembly.Memory")?;
-    let (initial, maximum) = match d {
+    let (initial, maximum, is64) = match d {
         Some(d) => {
+            let is64 = address_type(vm, d, "WebAssembly.Memory")?;
             let i = get_member(vm, d, "initial")?;
             let initial = if i.is_undefined() {
                 None
             } else {
-                Some(enforce_u32(vm, &i, "initial")?)
+                Some(address_value(vm, &i, is64, "initial")?)
             };
             let m = get_member(vm, d, "maximum")?;
             let maximum = if m.is_undefined() {
                 None
             } else {
-                Some(enforce_u32(vm, &m, "maximum")?)
+                Some(address_value(vm, &m, is64, "maximum")?)
             };
             let s = get_member(vm, d, "shared")?;
             if s.to_boolean() {
                 return Err(vm.type_error("shared memories are not supported"));
             }
-            (initial, maximum)
+            (initial, maximum, is64)
         }
-        None => (None, None),
+        None => (None, None, false),
     };
     let Some(initial) = initial else {
         return Err(vm.type_error("WebAssembly.Memory: 'initial' is required"));
     };
-    if initial > MAX_PAGES {
+    let most = if is64 { MAX_PAGES64 } else { MAX_PAGES };
+    if initial > most {
         return Err(vm.range_error("WebAssembly.Memory: initial is above the maximum size"));
     }
     if let Some(m) = maximum {
-        if m > MAX_PAGES {
+        if m > most {
             return Err(vm.range_error("WebAssembly.Memory: maximum is above the maximum size"));
         }
         if initial > m {
@@ -891,6 +1089,7 @@ fn memory_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             min: initial,
             max: maximum,
             shared: false,
+            is64,
         },
     };
     let Some(mem) = MemoryInst::new(vm, &ty) else {
@@ -911,9 +1110,9 @@ fn memory_buffer(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn memory_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let m = this_memory(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Memory.grow")?;
-    let delta = enforce_u32(vm, &c.arg(0), "delta")?;
+    let delta = address_value(vm, &c.arg(0), m.is64, "delta")?;
     match m.grow(vm, delta, true) {
-        Some(old) => Ok(Value::Number(f64::from(old))),
+        Some(old) => Ok(to_address_value(old, m.is64)),
         None => Err(vm.range_error("WebAssembly.Memory.grow: could not grow memory")),
     }
 }
@@ -973,6 +1172,7 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let Some(d) = d else {
         return Err(vm.type_error("WebAssembly.Table: 'element' is required"));
     };
+    let is64 = address_type(vm, d, "WebAssembly.Table")?;
     let e = get_member(vm, d, "element")?;
     if e.is_undefined() {
         return Err(vm.type_error("WebAssembly.Table: 'element' is required"));
@@ -982,12 +1182,12 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     if i.is_undefined() {
         return Err(vm.type_error("WebAssembly.Table: 'initial' is required"));
     }
-    let initial = enforce_u32(vm, &i, "initial")?;
+    let initial = address_value(vm, &i, is64, "initial")?;
     let m = get_member(vm, d, "maximum")?;
     let maximum = if m.is_undefined() {
         None
     } else {
-        Some(enforce_u32(vm, &m, "maximum")?)
+        Some(address_value(vm, &m, is64, "maximum")?)
     };
     if let Some(m) = maximum
         && initial > m
@@ -1002,6 +1202,7 @@ fn table_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
             min: initial,
             max: maximum,
             shared: false,
+            is64,
         },
     };
     let Some(t) = TableInst::new(&ty, init[0]) else {
@@ -1016,16 +1217,16 @@ fn this_table(vm: &mut Vm, v: &Value) -> JsResult<Rc<TableInst>> {
 
 fn table_length(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
-    Ok(Value::Number(f64::from(t.size())))
+    Ok(to_address_value(u64::from(t.size()), t.is64))
 }
 
 fn table_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.grow")?;
-    let delta = enforce_u32(vm, &c.arg(0), "delta")?;
+    let delta = address_value(vm, &c.arg(0), t.is64, "delta")?;
     let init = value_or_default(vm, t.elem, c.args.get(1), false)?;
     match t.grow(delta, init[0]) {
-        Some(old) => Ok(Value::Number(f64::from(old))),
+        Some(old) => Ok(to_address_value(old, t.is64)),
         None => Err(vm.range_error("WebAssembly.Table.grow: could not grow table")),
     }
 }
@@ -1033,8 +1234,10 @@ fn table_grow(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn table_get(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.get")?;
-    let i = enforce_u32(vm, &c.arg(0), "index")?;
-    let bits = t.elems.borrow().get(i as usize).copied();
+    let i = address_value(vm, &c.arg(0), t.is64, "index")?;
+    let bits = usize::try_from(i)
+        .ok()
+        .and_then(|i| t.elems.borrow().get(i).copied());
     match bits {
         Some(b) => to_js(vm, t.elem, &[b]),
         None => Err(vm.range_error("WebAssembly.Table.get: index out of bounds")),
@@ -1044,8 +1247,8 @@ fn table_get(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 fn table_set(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let t = this_table(vm, &c.this)?;
     require_args(vm, c, 1, "WebAssembly.Table.set")?;
-    let i = enforce_u32(vm, &c.arg(0), "index")?;
-    if i >= t.size() {
+    let i = address_value(vm, &c.arg(0), t.is64, "index")?;
+    if i >= u64::from(t.size()) {
         return Err(vm.range_error("WebAssembly.Table.set: index out of bounds"));
     }
     let v = value_or_default(vm, t.elem, c.args.get(1), false)?;
@@ -1100,6 +1303,122 @@ fn global_set_value(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     g.lo.set(s[0]);
     g.hi.set(s[1]);
     Ok(Value::Undefined)
+}
+
+// ------------------------------------------------------ tags, exceptions
+
+fn tag_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    let Some(nt) = c.new_target else {
+        return Err(vm.type_error("WebAssembly.Tag must be called with new"));
+    };
+    require_args(vm, c, 1, "WebAssembly.Tag")?;
+    let Some(d) = descriptor(vm, &c.arg(0), "WebAssembly.Tag")? else {
+        return Err(vm.type_error("WebAssembly.Tag: 'parameters' is required"));
+    };
+    let p = get_member(vm, d, "parameters")?;
+    if p.is_undefined() {
+        return Err(vm.type_error("WebAssembly.Tag: 'parameters' is required"));
+    }
+    let list = vm.iterate_to_list(&p)?;
+    let mut params = Vec::with_capacity(list.len());
+    for v in &list {
+        params.push(val_type_of(vm, v)?);
+    }
+    let proto = proto_from_ctor(vm, nt, K_TAG)?;
+    let t = Rc::new(TagInst::new(crate::types::FuncType {
+        params: params.into(),
+        results: Box::new([]),
+    }));
+    Ok(Value::Object(tag_object(vm, &t, Some(proto))))
+}
+
+fn this_tag(vm: &mut Vm, v: &Value) -> JsResult<Rc<TagInst>> {
+    tag_of(vm, v).map_or_else(|| Err(vm.type_error("not a WebAssembly.Tag")), Ok)
+}
+
+/// `Tag.prototype.type()` (type reflection): `{ parameters }`.
+fn tag_type(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    let t = this_tag(vm, &c.this)?;
+    let names: Vec<Value> =
+        t.ty.params
+            .iter()
+            .map(|p| {
+                Value::str(if *p == ValType::FuncRef {
+                    "anyfunc"
+                } else {
+                    p.name()
+                })
+            })
+            .collect();
+    let a = Value::Object(vm.new_array(names));
+    Ok(desc_object(vm, &[("parameters", a)]))
+}
+
+fn exception_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    let Some(nt) = c.new_target else {
+        return Err(vm.type_error("WebAssembly.Exception must be called with new"));
+    };
+    require_args(vm, c, 2, "WebAssembly.Exception")?;
+    let tag = this_tag(vm, &c.arg(0))?;
+    if tag.js {
+        return Err(vm.type_error(
+            "WebAssembly.Exception: WebAssembly.JSTag cannot be used to create exceptions",
+        ));
+    }
+    let list = vm.iterate_to_list(&c.arg(1))?;
+    if list.len() != tag.ty.params.len() {
+        return Err(
+            vm.type_error("WebAssembly.Exception: the payload does not match the tag's parameters")
+        );
+    }
+    let mut vals = vec![0u64; tag.ty.param_slots() as usize];
+    let mut s = 0;
+    for (t, v) in tag.ty.params.iter().zip(&list) {
+        if *t == ValType::V128 {
+            return Err(vm.type_error("v128 values cannot be passed from JavaScript"));
+        }
+        from_js(vm, *t, v, &mut vals[s..])?;
+        s += t.slots() as usize;
+    }
+    let proto = proto_from_ctor(vm, nt, K_EXCEPTION)?;
+    let o = new_exception(vm, &tag, vals.into(), Some(proto));
+    if let Value::Object(opts) = c.arg(2) {
+        let trace = get_member(vm, opts, "traceStack")?;
+        if trace.to_boolean() {
+            let e = vm.new_error_object(vm.intrinsics().error_prototype);
+            let k = PropertyKey::from_static("stack");
+            let st = vm.get(e, &k, &Value::Object(e))?;
+            vm.define_value(o, "stack", st, attrs::WC);
+        }
+    }
+    Ok(Value::Object(o))
+}
+
+fn this_exception(vm: &mut Vm, v: &Value) -> JsResult<(Rc<TagInst>, Box<[u64]>)> {
+    exception_parts(vm, v).map_or_else(|| Err(vm.type_error("not a WebAssembly.Exception")), Ok)
+}
+
+fn exception_get_arg(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    let (tag, vals) = this_exception(vm, &c.this)?;
+    require_args(vm, c, 2, "WebAssembly.Exception.getArg")?;
+    let t = this_tag(vm, &c.arg(0))?;
+    if !Rc::ptr_eq(&t, &tag) {
+        return Err(vm.type_error("WebAssembly.Exception.getArg: tag mismatch"));
+    }
+    let n = vm.to_number(&c.arg(1))?;
+    if !n.is_finite() || n < 0.0 || n.trunc() >= tag.ty.params.len() as f64 {
+        return Err(vm.range_error("WebAssembly.Exception.getArg: index out of range"));
+    }
+    let i = n.trunc() as usize;
+    let s: u32 = tag.ty.params[..i].iter().map(|t| t.slots()).sum();
+    to_js(vm, tag.ty.params[i], &vals[s as usize..])
+}
+
+fn exception_is(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    let (tag, _) = this_exception(vm, &c.this)?;
+    require_args(vm, c, 1, "WebAssembly.Exception.is")?;
+    let t = this_tag(vm, &c.arg(0))?;
+    Ok(Value::Bool(Rc::ptr_eq(&t, &tag)))
 }
 
 // --------------------------------------------------------------- errors
@@ -1182,6 +1501,17 @@ pub fn install(vm: &mut Vm) {
     let (_, gp) = make_class(vm, ns, "Global", K_GLOBAL, global_ctor);
     define_method(vm, gp, "valueOf", 0, global_value);
     define_attr(vm, gp, "value", global_value, Some(global_set_value));
+
+    let (_, tgp) = make_class(vm, ns, "Tag", K_TAG, tag_ctor);
+    define_method(vm, tgp, "type", 0, tag_type);
+    let (exn, ep) = make_class(vm, ns, "Exception", K_EXCEPTION, exception_ctor);
+    vm.define_value(exn, "length", Value::Number(2.0), attrs::CONFIGURABLE);
+    define_method(vm, ep, "getArg", 2, exception_get_arg);
+    define_method(vm, ep, "is", 1, exception_is);
+    // A realm's JSTag: one per VM (tags compare by identity).
+    let jt = js_tag(vm);
+    let jo = tag_object(vm, &jt, None);
+    vm.define_value(ns, "JSTag", Value::Object(jo), attrs::WC);
 
     let error = vm.intrinsics().error;
     let error_proto = vm.intrinsics().error_prototype;

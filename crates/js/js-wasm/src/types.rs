@@ -20,6 +20,8 @@ pub enum ValType {
     FuncRef,
     /// `externref`
     ExternRef,
+    /// `exnref` (exception handling)
+    ExnRef,
 }
 
 impl ValType {
@@ -33,6 +35,7 @@ impl ValType {
             0x7B => ValType::V128,
             0x70 => ValType::FuncRef,
             0x6F => ValType::ExternRef,
+            0x69 => ValType::ExnRef,
             _ => return None,
         })
     }
@@ -44,7 +47,10 @@ impl ValType {
 
     /// Whether this is a reference type.
     pub fn is_ref(self) -> bool {
-        matches!(self, ValType::FuncRef | ValType::ExternRef)
+        matches!(
+            self,
+            ValType::FuncRef | ValType::ExternRef | ValType::ExnRef
+        )
     }
 
     /// Whether this is a number type.
@@ -65,6 +71,7 @@ impl ValType {
             ValType::V128 => "v128",
             ValType::FuncRef => "funcref",
             ValType::ExternRef => "externref",
+            ValType::ExnRef => "exnref",
         }
     }
 }
@@ -128,11 +135,26 @@ impl fmt::Display for FuncType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
     /// Minimum.
-    pub min: u32,
+    pub min: u64,
     /// Maximum.
-    pub max: Option<u32>,
+    pub max: Option<u64>,
     /// Shared memory (threads proposal; rejected by the validator).
     pub shared: bool,
+    /// The address type is `i64` (memory64: 64-bit memories and tables,
+    /// indexed with `i64` values).
+    pub is64: bool,
+}
+
+impl Limits {
+    /// The value type of addresses (indices) of a memory or table with
+    /// these limits.
+    pub fn addr_type(&self) -> ValType {
+        if self.is64 {
+            ValType::I64
+        } else {
+            ValType::I32
+        }
+    }
 }
 
 /// A table type.
@@ -163,8 +185,10 @@ pub struct GlobalType {
 /// Bytes per memory page.
 pub const PAGE_SIZE: usize = 65536;
 /// Largest memory size (pages) the validator accepts.
-pub const MAX_PAGES: u32 = 65536;
+pub const MAX_PAGES: u64 = 65536;
+/// Largest size (pages) of a 64-bit memory the validator accepts.
+pub const MAX_PAGES64: u64 = 1 << 48;
 /// Largest memory this implementation allocates (pages; 1 GiB).
-pub const RUNTIME_MAX_PAGES: u32 = 16384;
+pub const RUNTIME_MAX_PAGES: u64 = 16384;
 /// Largest table this implementation allocates (elements).
-pub const RUNTIME_MAX_TABLE: u32 = 10_000_000;
+pub const RUNTIME_MAX_TABLE: u64 = 10_000_000;

@@ -112,6 +112,8 @@ pub(crate) struct Job {
     /// The ISA of baseline code (see [`BASELINE_MAX_OPS`]), if enabled.
     baseline: Option<OwnedTargetIsa>,
     cc: CallConv,
+    /// See [`codegen::wasm_cc`].
+    wasm_cc: CallConv,
     guarded: bool,
     fuel: bool,
     /// Background threads compile this job (see [`submit`]).
@@ -150,14 +152,22 @@ impl Job {
         let mut order: Vec<u32> = (0..n as u32).filter(|&i| mask[i as usize]).collect();
         order.sort_by_key(|&i| std::cmp::Reverse(code[i as usize].ops.len()));
         let order = order.into_boxed_slice();
+        let tail = code.iter().any(|c| c.tail_calls);
         Job {
             cc: isa.default_call_conv(),
+            wasm_cc: codegen::wasm_cc(isa.default_call_conv(), &code),
             relaxed: codegen::simd::Relaxed::of(&*isa),
             module,
             code,
             mask,
             isa,
-            baseline: baseline_enabled().then(crate::host_isa_baseline).flatten(),
+            baseline: if tail {
+                baseline_enabled()
+                    .then(|| crate::host_isa_tail(true))
+                    .flatten()
+            } else {
+                baseline_enabled().then(crate::host_isa_baseline).flatten()
+            },
             guarded,
             fuel,
             pooled,
@@ -180,6 +190,11 @@ impl Job {
         &self.module
     }
 
+    /// The calling convention of the compiled wasm functions.
+    pub(crate) fn wasm_cc(&self) -> CallConv {
+        self.wasm_cc
+    }
+
     pub(crate) fn isa(&self) -> &OwnedTargetIsa {
         &self.isa
     }
@@ -191,6 +206,7 @@ impl Job {
             lazy: true,
             helpers: rt::Helpers::new(),
             cc: self.cc,
+            wasm_cc: self.wasm_cc,
             config: self.isa.frontend_config(),
             guarded: self.guarded,
             fuel: self.fuel,

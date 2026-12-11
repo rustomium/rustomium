@@ -152,6 +152,10 @@ impl<'a> Reader<'a> {
         self.leb_unsigned(32).map(|v| v as u32)
     }
 
+    pub(crate) fn u64(&mut self) -> Result<u64> {
+        self.leb_unsigned(64)
+    }
+
     pub(crate) fn s32(&mut self) -> Result<i32> {
         self.leb_signed(32).map(|v| v as i32)
     }
@@ -203,6 +207,7 @@ impl<'a> Reader<'a> {
         match b {
             0x70 => Ok(ValType::FuncRef),
             0x6F => Ok(ValType::ExternRef),
+            0x69 => Ok(ValType::ExnRef),
             _ => err(self.offset() - 1, "malformed reference type"),
         }
     }
@@ -229,6 +234,8 @@ pub enum ImportDesc {
     Memory(MemType),
     /// A global.
     Global(GlobalType),
+    /// A tag of the given type index.
+    Tag(u32),
 }
 
 /// An import.
@@ -253,6 +260,8 @@ pub enum ExternKind {
     Memory,
     /// Global.
     Global,
+    /// Tag (exception handling).
+    Tag,
 }
 
 impl ExternKind {
@@ -263,6 +272,7 @@ impl ExternKind {
             ExternKind::Table => "table",
             ExternKind::Memory => "memory",
             ExternKind::Global => "global",
+            ExternKind::Tag => "tag",
         }
     }
 }
@@ -406,6 +416,10 @@ pub struct Module {
     pub bodies: Vec<Body>,
     /// Custom sections (name, contents), in order.
     pub customs: Vec<(String, Vec<u8>)>,
+    /// Type index of each tag (imported first).
+    pub tags: Vec<u32>,
+    /// Number of imported tags.
+    pub imported_tags: u32,
 }
 
 impl Module {
@@ -417,24 +431,34 @@ impl Module {
 
 fn limits(r: &mut Reader<'_>, memory: bool) -> Result<Limits> {
     let flag = r.u8()?;
-    let (has_max, shared) = match flag {
-        0x00 => (false, false),
-        0x01 => (true, false),
-        0x02 | 0x03 if memory => (flag == 0x03, true),
-        _ => {
-            return err(
-                r.offset() - 1,
-                if memory {
-                    "malformed memory limits flags"
-                } else {
-                    "malformed table limits flags"
-                },
-            );
+    // Bit 0: a maximum; bit 1: shared (memories); bit 2: 64-bit addresses.
+    let ok = if memory { flag < 8 } else { flag & !5 == 0 };
+    if !ok {
+        return err(
+            r.offset() - 1,
+            if memory {
+                "malformed memory limits flags"
+            } else {
+                "malformed table limits flags"
+            },
+        );
+    }
+    let (has_max, shared, is64) = (flag & 1 != 0, flag & 2 != 0, flag & 4 != 0);
+    let read = |r: &mut Reader<'_>| {
+        if is64 {
+            r.u64()
+        } else {
+            r.u32().map(u64::from)
         }
     };
-    let min = r.u32()?;
-    let max = if has_max { Some(r.u32()?) } else { None };
-    Ok(Limits { min, max, shared })
+    let min = read(r)?;
+    let max = if has_max { Some(read(r)?) } else { None };
+    Ok(Limits {
+        min,
+        max,
+        shared,
+        is64,
+    })
 }
 
 fn table_type(r: &mut Reader<'_>) -> Result<TableType> {
@@ -592,6 +616,12 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                             m.globals.push(t);
                             ImportDesc::Global(t)
                         }
+                        4 => {
+                            m.imported_tags += 1;
+                            let t = tag_type(&mut s)?;
+                            m.tags.push(t);
+                            ImportDesc::Tag(t)
+                        }
                         _ => return err(s.offset() - 1, "malformed import kind"),
                     };
                     m.imports.push(Import { module, name, desc });
@@ -634,6 +664,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                         1 => ExternKind::Table,
                         2 => ExternKind::Memory,
                         3 => ExternKind::Global,
+                        4 => ExternKind::Tag,
                         _ => return err(s.offset() - 1, "malformed export kind"),
                     };
                     let index = s.u32()?;
@@ -714,7 +745,10 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
                 }
             }
             13 => {
-                return err(start - 1, "exception handling is not supported");
+                let n = s.len(2)?;
+                for _ in 0..n {
+                    m.tags.push(tag_type(&mut s)?);
+                }
             }
             _ => return err(start - 1, "malformed section id"),
         }
@@ -740,6 +774,14 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
     }
     m.funcs.extend(decls);
     Ok(m)
+}
+
+/// A tag type: an attribute (0: exception) and a function type index.
+fn tag_type(s: &mut Reader<'_>) -> Result<u32> {
+    if s.u8()? != 0 {
+        return err(s.offset() - 1, "malformed tag attribute");
+    }
+    s.u32()
 }
 
 fn elem_segment(s: &mut Reader<'_>) -> Result<ElemSegment> {

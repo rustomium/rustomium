@@ -372,6 +372,7 @@ impl CompiledWasm {
         };
         let module = l.job.module();
         let cc = l.job.isa().default_call_conv();
+        let wcc = l.job.wasm_cc();
         // The first installation makes the thunks every entry not
         // installed points to (compiled code calls entries without
         // checking them). Without them nothing is ever installed.
@@ -388,7 +389,7 @@ impl CompiledWasm {
                 types.dedup();
                 for ty in types {
                     let id = l.job.thunk(ty).and_then(|(b, a, _)| {
-                        let sig = codegen::func_signature(cc, &module.types[ty as usize]);
+                        let sig = codegen::func_signature(wcc, &module.types[ty as usize]);
                         let id = jit.declare_anonymous_function(&sig).ok()?;
                         jit.define_function_bytes(id, a, &b, &[]).ok()?;
                         Some(id)
@@ -421,7 +422,7 @@ impl CompiledWasm {
                 .func_type(module.imported_funcs + i as u32)
                 .expect("type");
             let ids = jit
-                .declare_anonymous_function(&codegen::func_signature(cc, ft))
+                .declare_anonymous_function(&codegen::func_signature(wcc, ft))
                 .ok()
                 .zip(
                     jit.declare_anonymous_function(&codegen::trampoline_signature(cc))
@@ -751,7 +752,12 @@ fn compile_lazy(
     if !mask.iter().any(|&b| b) {
         return None;
     }
-    let isa = crate::host_isa()?;
+    let tail = m.code.iter().any(|c| c.tail_calls);
+    let isa = if tail {
+        crate::host_isa_tail(false)?
+    } else {
+        crate::host_isa()?
+    };
     let mut builder = JITBuilder::with_isa(isa.clone(), cranelift_module::default_libcall_names());
     let (memory, arena) = crate::rt::code_memory(Arc::default());
     builder.memory_provider(memory);
@@ -797,8 +803,13 @@ fn compile_module(
     attempts: usize,
 ) -> Option<CompiledWasm> {
     let module = &m.module;
-    let isa = crate::host_isa()?;
+    let isa = if m.code.iter().any(|c| c.tail_calls) {
+        crate::host_isa_tail(false)?
+    } else {
+        crate::host_isa()?
+    };
     let cc: CallConv = isa.default_call_conv();
+    let wcc = codegen::wasm_cc(cc, &m.code);
     let n = m.code.len();
     let imported = module.imported_funcs;
     for _attempt in 0..attempts {
@@ -815,6 +826,7 @@ fn compile_module(
             lazy: false,
             helpers: rt::Helpers::new(),
             cc,
+            wasm_cc: wcc,
             config: jit.target_config(),
             guarded,
             fuel: fuel_counter(),
@@ -834,7 +846,7 @@ fn compile_module(
                 continue;
             };
             let sig =
-                codegen::func_signature(cc, module.func_type(imported + i as u32).expect("type"));
+                codegen::func_signature(wcc, module.func_type(imported + i as u32).expect("type"));
             let ids = jit.declare_anonymous_function(&sig).ok().zip(
                 jit.declare_anonymous_function(&codegen::trampoline_signature(cc))
                     .ok(),

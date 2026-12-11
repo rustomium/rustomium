@@ -52,6 +52,8 @@ pub enum SimdImm {
         mem: u32,
         /// Lane (`load*_lane`, `store*_lane`).
         lane: u8,
+        /// The memory is 64-bit (the address is an `i64`).
+        wide: bool,
     },
 }
 
@@ -247,7 +249,8 @@ pub(crate) fn compile(cx: &mut impl SimdCx, r: &mut Reader<'_>, sub: u32) -> Res
                 Shape::Load(n) | Shape::LoadLane(n) | Shape::StoreLane(n) => n,
                 _ => 16,
             };
-            let (offset, mem) = cx.memarg_for(r, natural)?;
+            let (offset, mem, wide) = cx.memarg_for(r, natural)?;
+            let at = if wide { ValType::I64 } else { I32 };
             let l = match s {
                 Shape::LoadLane(n) | Shape::StoreLane(n) => lane(r, cx, (16 / n) as u8)?,
                 _ => 0,
@@ -256,20 +259,21 @@ pub(crate) fn compile(cx: &mut impl SimdCx, r: &mut Reader<'_>, sub: u32) -> Res
                 offset,
                 mem,
                 lane: l,
+                wide,
             });
             match s {
                 Shape::Load(_) => {
-                    let a = cx.pop_contig(&[I32])?;
+                    let a = cx.pop_contig(&[at])?;
                     let d = cx.push_ty(V128);
                     cx.emit_op(Op::Simd { op, d, a, imm });
                 }
                 Shape::LoadLane(_) => {
-                    let a = cx.pop_contig(&[I32, V128])?;
+                    let a = cx.pop_contig(&[at, V128])?;
                     let d = cx.push_ty(V128);
                     cx.emit_op(Op::Simd { op, d, a, imm });
                 }
                 _ => {
-                    let a = cx.pop_contig(&[I32, V128])?;
+                    let a = cx.pop_contig(&[at, V128])?;
                     cx.emit_op(Op::Simd { op, d: a, a, imm });
                 }
             }
@@ -368,12 +372,14 @@ fn put_v(stack: &mut [u64], i: usize, v: u128) {
     stack[i + 1] = (v >> 64) as u64;
 }
 
-fn ea(addr: u64, off: u32, size: usize, len: usize) -> std::result::Result<usize, Trap> {
-    let e = (addr & 0xFFFF_FFFF) + u64::from(off);
-    if e + size as u64 > len as u64 {
-        return Err(Trap::MemoryOutOfBounds);
-    }
-    Ok(e as usize)
+fn ea(
+    addr: u64,
+    off: u32,
+    size: usize,
+    len: usize,
+    wide: bool,
+) -> std::result::Result<usize, Trap> {
+    crate::interp::ea_any(addr, off, size, len, wide)
 }
 
 fn read_le(m: &[u8], at: usize, n: usize) -> u128 {
@@ -411,17 +417,17 @@ pub(crate) fn exec(
         _ => 0,
     };
     // Memory instructions.
-    if let Some(SimdImm::Mem { offset, .. }) = imm
+    if let Some(SimdImm::Mem { offset, wide, .. }) = imm
         && matches!(op, 0..=11 | 84..=93)
     {
         let addr = stack[a];
         let r = match op {
             0 => {
-                let e = ea(addr, offset, 16, mem.len())?;
+                let e = ea(addr, offset, 16, mem.len(), wide)?;
                 read_le(mem, e, 16)
             }
             1..=6 => {
-                let e = ea(addr, offset, 8, mem.len())?;
+                let e = ea(addr, offset, 8, mem.len(), wide)?;
                 let raw = read_le(mem, e, 8);
                 let b = raw.to_le_bytes();
                 match op {
@@ -453,7 +459,7 @@ pub(crate) fn exec(
             }
             7..=10 => {
                 let n = 1usize << (op - 7);
-                let e = ea(addr, offset, n, mem.len())?;
+                let e = ea(addr, offset, n, mem.len(), wide)?;
                 let x = read_le(mem, e, n);
                 let mut v = 0u128;
                 for i in 0..16 / n {
@@ -462,14 +468,14 @@ pub(crate) fn exec(
                 v
             }
             11 => {
-                let e = ea(addr, offset, 16, mem.len())?;
+                let e = ea(addr, offset, 16, mem.len(), wide)?;
                 let v = get_v(stack, a + 1);
                 mem[e..e + 16].copy_from_slice(&v.to_le_bytes());
                 return Ok(());
             }
             84..=87 => {
                 let n = 1usize << (op - 84);
-                let e = ea(addr, offset, n, mem.len())?;
+                let e = ea(addr, offset, n, mem.len(), wide)?;
                 let x = read_le(mem, e, n);
                 let v = get_v(stack, a + 1);
                 let shift = lane * n * 8;
@@ -482,7 +488,7 @@ pub(crate) fn exec(
             }
             88..=91 => {
                 let n = 1usize << (op - 88);
-                let e = ea(addr, offset, n, mem.len())?;
+                let e = ea(addr, offset, n, mem.len(), wide)?;
                 let v = get_v(stack, a + 1);
                 let bytes = (v >> (lane * n * 8)).to_le_bytes();
                 mem[e..e + n].copy_from_slice(&bytes[..n]);
@@ -490,7 +496,7 @@ pub(crate) fn exec(
             }
             92 | 93 => {
                 let n = if op == 92 { 4 } else { 8 };
-                let e = ea(addr, offset, n, mem.len())?;
+                let e = ea(addr, offset, n, mem.len(), wide)?;
                 read_le(mem, e, n)
             }
             _ => unreachable!(),

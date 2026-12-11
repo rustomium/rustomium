@@ -18,12 +18,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxide_js_vm::object::Bytes;
-use oxide_js_vm::{ObjRef, Value, Vm};
+use oxide_js_vm::{ObjRef, Throw, Value, Vm};
 
-use crate::ir::{BinOp, LoadKind, Op, StoreKind, UnOp};
+use crate::ir::{BinOp, LoadKind, Op, RETURN, StoreKind, UnOp};
 use crate::runtime::{
     Exit, FUEL, FuncInst, FuncKind, InstanceRt, MemoryInst, Trap, call_func, func_from_ref,
-    memory_init, safepoint, table_init,
+    memory_init, safepoint, table_copy, table_init,
 };
 use crate::types::{PAGE_SIZE, ValType};
 
@@ -474,10 +474,65 @@ fn ea(addr: u64, off: u32, size: usize, len: usize) -> Result<usize, Trap> {
     Ok(e as usize)
 }
 
+/// The effective address of an access to a 64-bit memory (`addr` is the
+/// whole `i64`), or a trap.
+#[inline(always)]
+fn ea64(addr: u64, off: u32, size: usize, len: usize) -> Result<usize, Trap> {
+    match addr.checked_add(u64::from(off) + size as u64) {
+        Some(end) if end <= len as u64 => Ok((addr + u64::from(off)) as usize),
+        _ => Err(Trap::MemoryOutOfBounds),
+    }
+}
+
+/// [`ea`] or [`ea64`].
+#[inline(always)]
+pub(crate) fn ea_any(
+    addr: u64,
+    off: u32,
+    size: usize,
+    len: usize,
+    wide: bool,
+) -> Result<usize, Trap> {
+    if wide {
+        ea64(addr, off, size, len)
+    } else {
+        ea(addr, off, size, len)
+    }
+}
+
+/// An address or index operand: the whole slot for 64-bit memories and
+/// tables, its low 32 bits otherwise.
+#[inline(always)]
+fn ix(v: u64, wide: bool) -> u64 {
+    if wide { v } else { v & 0xFFFF_FFFF }
+}
+
+/// `start` as an index if `start + n <= len` (a range of a memory, table or
+/// segment), else `None`.
+#[inline]
+pub(crate) fn span(start: u64, n: u64, len: usize) -> Option<usize> {
+    match start.checked_add(n) {
+        Some(end) if end <= len as u64 => Some(start as usize),
+        _ => None,
+    }
+}
+
 #[inline(always)]
 fn load(k: LoadKind, m: &[u8], addr: u64, off: u32, out: &mut [u64]) -> Result<(), Trap> {
+    load_at(k, m, ea(addr, off, k.size() as usize, m.len())?, out);
+    Ok(())
+}
+
+#[inline(always)]
+fn load64(k: LoadKind, m: &[u8], addr: u64, off: u32, out: &mut [u64]) -> Result<(), Trap> {
+    load_at(k, m, ea64(addr, off, k.size() as usize, m.len())?, out);
+    Ok(())
+}
+
+/// A load at a checked address.
+#[inline(always)]
+fn load_at(k: LoadKind, m: &[u8], e: usize, out: &mut [u64]) {
     let n = k.size() as usize;
-    let e = ea(addr, off, n, m.len())?;
     let s = &m[e..e + n];
     let mut buf = [0u8; 8];
     if n <= 8 {
@@ -503,20 +558,32 @@ fn load(k: LoadKind, m: &[u8], addr: u64, off: u32, out: &mut [u64]) -> Result<(
             u64::from_le_bytes(lo)
         }
     };
-    Ok(())
 }
 
 #[inline(always)]
 fn store(k: StoreKind, m: &mut [u8], addr: u64, off: u32, v: &[u64]) -> Result<(), Trap> {
+    let e = ea(addr, off, k.size() as usize, m.len())?;
+    store_at(k, m, e, v);
+    Ok(())
+}
+
+#[inline(always)]
+fn store64(k: StoreKind, m: &mut [u8], addr: u64, off: u32, v: &[u64]) -> Result<(), Trap> {
+    let e = ea64(addr, off, k.size() as usize, m.len())?;
+    store_at(k, m, e, v);
+    Ok(())
+}
+
+/// A store at a checked address.
+#[inline(always)]
+fn store_at(k: StoreKind, m: &mut [u8], e: usize, v: &[u64]) {
     let n = k.size() as usize;
-    let e = ea(addr, off, n, m.len())?;
     if k == StoreKind::V128 {
         m[e..e + 8].copy_from_slice(&v[0].to_le_bytes());
         m[e + 8..e + 16].copy_from_slice(&v[1].to_le_bytes());
     } else {
         m[e..e + n].copy_from_slice(&v[0].to_le_bytes()[..n]);
     }
-    Ok(())
 }
 
 /// Ensures the stack can hold a frame of `slots` at `base`.
@@ -533,7 +600,124 @@ fn reserve(stack: &mut Vec<u64>, base: usize, slots: usize) -> Result<(), Trap> 
     Ok(())
 }
 
+/// Runs the frames; an exception thrown (by a `throw` or a callee) goes to
+/// the handlers of the frames, innermost first.
 fn execute(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    mark: usize,
+) -> Result<(), Exit> {
+    loop {
+        match run_frames(vm, stack, frames, mem, mark) {
+            Err(Exit::Throw(Throw::Value(v))) => match unwind(vm, stack, frames, mem, &v)? {
+                Unwound::Resume => {}
+                Unwound::Returned => return Ok(()),
+                Unwound::Uncaught => return Err(Exit::Throw(Throw::Value(v))),
+            },
+            r => return r,
+        }
+    }
+}
+
+/// How an exception left [`unwind`].
+enum Unwound {
+    /// A handler caught it: the frames continue.
+    Resume,
+    /// A handler caught it and returned from the last frame.
+    Returned,
+    /// No handler caught it (the frames are gone).
+    Uncaught,
+}
+
+/// Looks for a handler of exception `v` in the frames, innermost first,
+/// popping the frames it leaves. A frame's pc is after the op that threw
+/// (or made the call that threw).
+fn unwind(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    v: &Value,
+) -> Result<Unwound, Exit> {
+    // The exception's tag and payload, if it is a wasm exception.
+    let parts = crate::jsapi::exception_parts(vm, v);
+    while let Some(fr) = frames.last() {
+        let inst = fr.inst.clone();
+        let module = inst.module.clone();
+        let code = &module.code[fr.func as usize];
+        let at = fr.pc.wrapping_sub(1);
+        let base = fr.base;
+        let mut i = code.handlers.len();
+        let mut caught = None;
+        'search: while i > 0 {
+            i -= 1;
+            let h = &code.handlers[i];
+            if at < h.start || at >= h.end {
+                continue;
+            }
+            for c in &h.catches {
+                let payload: Option<std::borrow::Cow<'_, [u64]>> = match (c.tag, &parts) {
+                    (None, _) => Some(std::borrow::Cow::Borrowed(&[])),
+                    (Some(t), Some((tag, vals))) => {
+                        Rc::ptr_eq(&inst.tags[t as usize], tag).then_some(vals[..].into())
+                    }
+                    (Some(t), None) => {
+                        // Only JSTag catches JS values.
+                        if inst.tags[t as usize].js {
+                            let mut s = [0u64];
+                            crate::runtime::from_js(vm, ValType::ExternRef, v, &mut s)
+                                .map_err(Exit::Throw)?;
+                            Some(s.to_vec().into())
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(p) = payload {
+                    caught = Some((*c, p.into_owned()));
+                    break 'search;
+                }
+            }
+            if let Some(d) = h.delegate {
+                if d == u32::MAX {
+                    break;
+                }
+                i = d as usize + 1;
+            }
+        }
+        if let Some((c, p)) = caught {
+            let n = p.len() + 1;
+            reserve(stack, base + c.dst as usize, n)?;
+            if let Some(e) = c.exn {
+                reserve(stack, base + e as usize, 1)?;
+            }
+            stack[base + c.dst as usize..base + c.dst as usize + p.len()].copy_from_slice(&p);
+            if let Some(e) = c.exn {
+                stack[base + e as usize] = crate::jsapi::exn_bits(vm, v);
+            }
+            if c.to == RETURN {
+                if c.dst != 0 {
+                    unreachable!("returns go to slot 0");
+                }
+                frames.pop();
+                let Some(caller) = frames.last() else {
+                    return Ok(Unwound::Returned);
+                };
+                mem.switch(vm, &caller.inst.clone());
+                return Ok(Unwound::Resume);
+            }
+            frames.last_mut().expect("frame").pc = c.to;
+            mem.switch(vm, &inst);
+            return Ok(Unwound::Resume);
+        }
+        frames.pop();
+    }
+    Ok(Unwound::Uncaught)
+}
+
+fn run_frames(
     vm: &mut Vm,
     stack: &mut Vec<u64>,
     frames: &mut Vec<Frame>,
@@ -631,6 +815,57 @@ fn execute(
                         }
                     }
                 }
+                Op::Throw { tag, base: b } => {
+                    let t = inst.tags[tag as usize].clone();
+                    let n = t.ty.param_slots() as usize;
+                    let at = base + b as usize;
+                    let v = if t.js {
+                        crate::runtime::to_js(vm, ValType::ExternRef, &stack[at..at + 1])
+                            .map_err(Exit::Throw)?
+                    } else {
+                        let vals: Box<[u64]> = stack[at..at + n].into();
+                        Value::Object(crate::jsapi::new_exception(vm, &t, vals, None))
+                    };
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    return Err(Exit::Throw(Throw::Value(v)));
+                }
+                Op::ThrowRef { a } => {
+                    let bits = stack[base + a as usize];
+                    if bits == 0 {
+                        return Err(Trap::NullReference.into());
+                    }
+                    let v = crate::jsapi::exn_value(vm, bits);
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    return Err(Exit::Throw(Throw::Value(v)));
+                }
+                Op::ReturnCall { f, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let callee = callee_of(vm, &inst, f);
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    if tail_call(vm, stack, frames, mem, mark, &inst, callee, base, b)? {
+                        return Ok(());
+                    }
+                    continue 'frames;
+                }
+                Op::ReturnCallIndirect { site, i, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let s = code.indirect[site as usize];
+                    let fi = indirect_target(vm, &inst, &module, s, stack[base + i as usize])?;
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let callee = callee_of_inst(&fi);
+                    if tail_call(vm, stack, frames, mem, mark, &inst, callee, base, b)? {
+                        return Ok(());
+                    }
+                    continue 'frames;
+                }
                 Op::CallIndirect { site, i, base: b } => {
                     fuel -= 1;
                     if fuel <= 0 {
@@ -638,10 +873,10 @@ fn execute(
                         fuel = FUEL;
                     }
                     let s = code.indirect[site as usize];
-                    let idx = stack[base + i as usize] as u32 as usize;
+                    let idx = ix(stack[base + i as usize], s.wide);
                     let bits = {
                         let e = inst.tables[s.table as usize].elems.borrow();
-                        match e.get(idx) {
+                        match usize::try_from(idx).ok().and_then(|i| e.get(i)) {
                             Some(&bits) => bits,
                             None => return Err(Trap::UndefinedElement.into()),
                         }
@@ -740,12 +975,45 @@ fn execute(
                         with_mem(vm, &inst, mem, m, |b| store(k, b, addr, off, &stack[v..]))?;
                     }
                 }
+                Op::Load64 { k, d, a, off, m } => {
+                    let addr = stack[base + a as usize];
+                    let d = base + d as usize;
+                    if m == 0 {
+                        load64(
+                            k,
+                            mem.bytes.get().unwrap_or_default(),
+                            addr,
+                            off,
+                            &mut stack[d..],
+                        )?;
+                    } else {
+                        with_mem(vm, &inst, mem, m, |b| {
+                            load64(k, b, addr, off, &mut stack[d..])
+                        })?;
+                    }
+                }
+                Op::Store64 { k, a, v, off, m } => {
+                    let addr = stack[base + a as usize];
+                    let v = base + v as usize;
+                    if m == 0 {
+                        store64(
+                            k,
+                            mem.bytes.get_mut().unwrap_or_default(),
+                            addr,
+                            off,
+                            &stack[v..],
+                        )?;
+                    } else {
+                        with_mem(vm, &inst, mem, m, |b| store64(k, b, addr, off, &stack[v..]))?;
+                    }
+                }
                 Op::MemorySize { d, m } => {
                     let len = with_mem(vm, &inst, mem, m, |b| b.len());
                     stack[base + d as usize] = (len / PAGE_SIZE) as u64;
                 }
                 Op::MemoryGrow { d, n, m } => {
-                    let delta = stack[base + n as usize] as u32;
+                    let wide = module.module.mems[m as usize].limits.is64;
+                    let delta = ix(stack[base + n as usize], wide);
                     let mi = inst.mems[m as usize].clone();
                     let cached = mem.owner.as_ref().is_some_and(|o| Rc::ptr_eq(o, &mi));
                     let r = if cached {
@@ -754,50 +1022,55 @@ fn execute(
                                 if delta > 0 {
                                     mi.replace_buffer(vm, Bytes::none());
                                 }
-                                old
+                                Some(old)
                             }
-                            None => u32::MAX,
+                            None => None,
                         }
                     } else {
-                        mi.grow(vm, delta, false).unwrap_or(u32::MAX)
+                        mi.grow(vm, delta, false)
                     };
-                    stack[base + d as usize] = u64::from(r);
+                    stack[base + d as usize] = r.unwrap_or(ix(u64::MAX, wide));
                 }
                 Op::MemoryFill { base: s, m } => {
                     let s = base + s as usize;
+                    let wide = module.module.mems[m as usize].limits.is64;
                     let (d, v, n) = (
-                        stack[s] as u32 as usize,
+                        ix(stack[s], wide),
                         stack[s + 1] as u8,
-                        stack[s + 2] as u32 as usize,
+                        ix(stack[s + 2], wide),
                     );
                     with_mem(vm, &inst, mem, m, |b| {
-                        if d + n > b.len() {
-                            return Err(Trap::MemoryOutOfBounds);
-                        }
-                        b[d..d + n].fill(v);
-                        Ok(())
+                        let d = span(d, n, b.len()).ok_or(Trap::MemoryOutOfBounds)?;
+                        b[d..d + n as usize].fill(v);
+                        Ok::<(), Trap>(())
                     })?;
                 }
                 Op::MemoryCopy { base: s, dm, sm } => {
                     let s = base + s as usize;
+                    let mt = &module.module.mems;
+                    let (dw, sw) = (mt[dm as usize].limits.is64, mt[sm as usize].limits.is64);
                     let (d, src, n) = (
-                        stack[s] as u32 as usize,
-                        stack[s + 1] as u32 as usize,
-                        stack[s + 2] as u32 as usize,
+                        ix(stack[s], dw),
+                        ix(stack[s + 1], sw),
+                        ix(stack[s + 2], dw && sw),
                     );
                     memory_copy(vm, &inst, mem, dm, sm, d, src, n)?;
                 }
                 Op::MemoryInit { seg, base: s, m } => {
                     let s = base + s as usize;
+                    let wide = module.module.mems[m as usize].limits.is64;
                     let data = inst.datas.borrow()[seg as usize].clone();
-                    let (d, src, n) = (stack[s] as u32, stack[s + 1] as u32, stack[s + 2] as u32);
+                    let (d, src, n) =
+                        (ix(stack[s], wide), stack[s + 1] as u32, stack[s + 2] as u32);
                     with_mem(vm, &inst, mem, m, |b| memory_init(&data, b, d, src, n))?;
                 }
                 Op::DataDrop { seg } => {
                     inst.datas.borrow_mut()[seg as usize] = Rc::from([]);
                 }
                 Op::TableGet { d, tab, i } => {
-                    let idx = stack[base + i as usize] as u32 as usize;
+                    let wide = module.module.tables[tab as usize].limits.is64;
+                    let idx =
+                        usize::try_from(ix(stack[base + i as usize], wide)).unwrap_or(usize::MAX);
                     let v = match inst.tables[tab as usize].elems.borrow().get(idx) {
                         Some(&v) => v,
                         None => return Err(Trap::TableOutOfBounds.into()),
@@ -805,7 +1078,9 @@ fn execute(
                     stack[base + d as usize] = v;
                 }
                 Op::TableSet { tab, i, v } => {
-                    let idx = stack[base + i as usize] as u32 as usize;
+                    let wide = module.module.tables[tab as usize].limits.is64;
+                    let idx =
+                        usize::try_from(ix(stack[base + i as usize], wide)).unwrap_or(usize::MAX);
                     let val = stack[base + v as usize];
                     match inst.tables[tab as usize].elems.borrow_mut().get_mut(idx) {
                         Some(e) => *e = val,
@@ -816,57 +1091,41 @@ fn execute(
                     stack[base + d as usize] = u64::from(inst.tables[tab as usize].size());
                 }
                 Op::TableGrow { d, tab, v, n } => {
+                    let wide = module.module.tables[tab as usize].limits.is64;
                     let init = stack[base + v as usize];
-                    let delta = stack[base + n as usize] as u32;
-                    let r = inst.tables[tab as usize]
-                        .grow(delta, init)
-                        .unwrap_or(u32::MAX);
-                    stack[base + d as usize] = u64::from(r);
+                    let delta = ix(stack[base + n as usize], wide);
+                    let r = inst.tables[tab as usize].grow(delta, init);
+                    stack[base + d as usize] = r.unwrap_or(ix(u64::MAX, wide));
                 }
                 Op::TableFill { tab, base: s } => {
                     let s = base + s as usize;
-                    let (i, v, n) = (
-                        stack[s] as u32 as usize,
-                        stack[s + 1],
-                        stack[s + 2] as u32 as usize,
-                    );
+                    let wide = module.module.tables[tab as usize].limits.is64;
+                    let (i, v, n) = (ix(stack[s], wide), stack[s + 1], ix(stack[s + 2], wide));
                     let mut e = inst.tables[tab as usize].elems.borrow_mut();
-                    if i + n > e.len() {
+                    let Some(i) = span(i, n, e.len()) else {
                         return Err(Trap::TableOutOfBounds.into());
-                    }
-                    e[i..i + n].fill(v);
+                    };
+                    e[i..i + n as usize].fill(v);
                 }
                 Op::TableCopy { dt, st, base: s } => {
                     let s = base + s as usize;
+                    let tt = &module.module.tables;
+                    let (dw, sw) = (tt[dt as usize].limits.is64, tt[st as usize].limits.is64);
                     let (d, src, n) = (
-                        stack[s] as u32 as usize,
-                        stack[s + 1] as u32 as usize,
-                        stack[s + 2] as u32 as usize,
+                        ix(stack[s], dw),
+                        ix(stack[s + 1], sw),
+                        ix(stack[s + 2], dw && sw),
                     );
-                    let td = &inst.tables[dt as usize];
-                    let ts = &inst.tables[st as usize];
-                    if Rc::ptr_eq(td, ts) {
-                        let mut e = td.elems.borrow_mut();
-                        if d + n > e.len() || src + n > e.len() {
-                            return Err(Trap::TableOutOfBounds.into());
-                        }
-                        e.copy_within(src..src + n, d);
-                    } else {
-                        let mut e = td.elems.borrow_mut();
-                        let f = ts.elems.borrow();
-                        if d + n > e.len() || src + n > f.len() {
-                            return Err(Trap::TableOutOfBounds.into());
-                        }
-                        e[d..d + n].copy_from_slice(&f[src..src + n]);
-                    }
+                    table_copy(&inst, dt, st, d, src, n)?;
                 }
                 Op::TableInit { tab, seg, base: s } => {
                     let s = base + s as usize;
+                    let wide = module.module.tables[tab as usize].limits.is64;
                     table_init(
                         &inst,
                         tab,
                         seg,
-                        stack[s] as u32,
+                        ix(stack[s], wide),
                         stack[s + 1] as u32,
                         stack[s + 2] as u32,
                     )?;
@@ -943,6 +1202,91 @@ fn enter(
     Ok(())
 }
 
+/// The function a `call_indirect` of site `s` with index `idx` calls, or
+/// a trap.
+fn indirect_target(
+    vm: &mut Vm,
+    inst: &InstanceRt,
+    module: &crate::runtime::ModuleRt,
+    s: crate::ir::IndirectSite,
+    idx: u64,
+) -> Result<Rc<FuncInst>, Exit> {
+    let idx = ix(idx, s.wide);
+    let bits = {
+        let e = inst.tables[s.table as usize].elems.borrow();
+        match usize::try_from(idx).ok().and_then(|i| e.get(i)) {
+            Some(&bits) => bits,
+            None => return Err(Trap::UndefinedElement.into()),
+        }
+    };
+    if bits == 0 {
+        return Err(Trap::UninitializedElement.into());
+    }
+    let Some(fi) = func_from_ref(vm, bits) else {
+        return Err(Trap::UninitializedElement.into());
+    };
+    if fi.sig != module.sigs[s.ty as usize] {
+        return Err(Trap::IndirectCallTypeMismatch.into());
+    }
+    Ok(fi)
+}
+
+/// A tail call from the top frame (at `base`, arguments at `base + b`):
+/// an interpreted callee replaces the frame; other callees are called and
+/// their results returned. Whether the activation is done (the frame was
+/// the last one and has returned).
+#[allow(clippy::too_many_arguments)]
+fn tail_call(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    mark: usize,
+    inst: &Rc<InstanceRt>,
+    callee: Callee,
+    base: usize,
+    b: u32,
+) -> Result<bool, Exit> {
+    let at = base + b as usize;
+    match callee {
+        Callee::Frame(ci, d) => {
+            let c = &ci.module.code[d as usize];
+            let np = c.param_slots as usize;
+            reserve(stack, at, np)?;
+            stack.copy_within(at..at + np, base);
+            reserve(stack, base, c.frame_slots as usize)?;
+            stack[base + np..base + c.local_slots as usize].fill(0);
+            if !Rc::ptr_eq(inst, &ci) {
+                mem.switch(vm, &ci);
+            }
+            *frames.last_mut().expect("frame") = Frame {
+                inst: ci,
+                func: d,
+                pc: 0,
+                base,
+            };
+            Ok(false)
+        }
+        Callee::Out(fi) => {
+            if let Err(e) = call_out(vm, stack, frames, mem, mark, inst, &fi, at) {
+                // The frame is gone: its handlers do not apply.
+                frames.pop();
+                return Err(e);
+            }
+            let nr = fi.ty.result_slots() as usize;
+            stack.copy_within(at..at + nr, base);
+            frames.pop();
+            let Some(caller) = frames.last() else {
+                return Ok(true);
+            };
+            if !Rc::ptr_eq(&caller.inst, inst) {
+                mem.switch(vm, &caller.inst.clone());
+            }
+            Ok(false)
+        }
+    }
+}
+
 /// Calls `fi` (JS or compiled code) with its arguments at slot `at`.
 #[allow(clippy::too_many_arguments)]
 fn call_out(
@@ -992,32 +1336,28 @@ fn memory_copy(
     mem: &mut Mem,
     dm: u32,
     sm: u32,
-    d: usize,
-    s: usize,
-    n: usize,
+    d: u64,
+    s: u64,
+    n: u64,
 ) -> Result<(), Trap> {
     let (a, b) = (&inst.mems[dm as usize], &inst.mems[sm as usize]);
     if Rc::ptr_eq(a, b) {
         return with_mem(vm, inst, mem, dm, |m| {
             let len = m.len();
-            if d + n > len || s + n > len {
+            let (Some(d), Some(s)) = (span(d, n, len), span(s, n, len)) else {
                 return Err(Trap::MemoryOutOfBounds);
-            }
-            m.copy_within(s..s + n, d);
+            };
+            m.copy_within(s..s + n as usize, d);
             Ok(())
         });
     }
     let src = with_mem(vm, inst, mem, sm, |m| {
-        if s + n > m.len() {
-            return Err(Trap::MemoryOutOfBounds);
-        }
-        Ok(m[s..s + n].to_vec())
+        let s = span(s, n, m.len()).ok_or(Trap::MemoryOutOfBounds)?;
+        Ok(m[s..s + n as usize].to_vec())
     })?;
     with_mem(vm, inst, mem, dm, |m| {
-        if d + n > m.len() {
-            return Err(Trap::MemoryOutOfBounds);
-        }
-        m[d..d + n].copy_from_slice(&src);
+        let d = span(d, n, m.len()).ok_or(Trap::MemoryOutOfBounds)?;
+        m[d..d + n as usize].copy_from_slice(&src);
         Ok(())
     })
 }

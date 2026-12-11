@@ -15,9 +15,13 @@
 //! Supported: the MVP plus multi-value, sign-extension operators,
 //! non-trapping float-to-int conversions, bulk memory operations,
 //! reference types, mutable globals import/export, `i64` ⇄ `BigInt`
-//! integration and extended constant expressions. Not supported: SIMD,
-//! threads and shared memories, exception handling, tail calls, multiple
-//! memories, 64-bit memories, typed function references and GC.
+//! integration, extended constant expressions, SIMD,
+//! multiple memories, 64-bit memories and tables (memory64), tail calls
+//! (`return_call`, `return_call_indirect`) and exception handling
+//! (`try_table`, `throw`, `throw_ref`, `exnref`, the legacy
+//! `try`/`catch`/`rethrow`/`delegate`; `WebAssembly.Tag`, `Exception` and
+//! `JSTag`). Not supported: threads and shared memories, typed function
+//! references (`call_ref`, `return_call_ref`) and GC.
 
 #![forbid(unsafe_code)]
 

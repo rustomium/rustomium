@@ -146,6 +146,7 @@ const DIRS: &[&str] = &[
     // WebAssembly: the JS API and the Web API (streaming compilation).
     "wasm/jsapi",
     "wasm/jsapi/constructor",
+    "wasm/jsapi/exception",
     "wasm/jsapi/function",
     "wasm/jsapi/functions",
     "wasm/jsapi/global",
@@ -153,6 +154,7 @@ const DIRS: &[&str] = &[
     "wasm/jsapi/memory",
     "wasm/jsapi/module",
     "wasm/jsapi/table",
+    "wasm/jsapi/tag",
     "wasm/serialization/module",
     "wasm/webapi",
     // Canvas 2D: `<canvas>` and OffscreenCanvas (its `.worker.js` tests

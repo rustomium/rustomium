@@ -256,6 +256,201 @@ fn tables_and_globals() {
 }
 
 #[test]
+fn memory64_and_table64() {
+    check(
+        r#"(module
+          (memory (export "mem") i64 1 4)
+          (table (export "tab") i64 2 funcref)
+          (func $f (export "f") (result i32) i32.const 42)
+          (elem (table 0) (i64.const 1) func $f)
+          (func (export "store") (param i64 i32) local.get 0 local.get 1 i32.store)
+          (func (export "load") (param i64) (result i32) local.get 0 i32.load offset=4)
+          (func (export "size") (result i64) memory.size)
+          (func (export "grow") (param i64) (result i64) local.get 0 memory.grow)
+          (func (export "fill") (param i64 i32 i64)
+            local.get 0 local.get 1 local.get 2 memory.fill)
+          (func (export "call") (param i64) (result i32)
+            local.get 0 call_indirect (result i32))
+        )"#,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES)).exports;
+        e.store(8n, 0x01020304);
+        ok(e.load(4n) === 0x01020304, 'i64 addresses');
+        throws(() => e.load(65532n), WebAssembly.RuntimeError, 'bounds');
+        throws(() => e.load(-1n), WebAssembly.RuntimeError, 'huge address');
+        ok(e.size() === 1n, 'memory.size');
+        ok(e.grow(1n) === 1n && e.size() === 2n, 'memory.grow');
+        ok(e.grow(10n) === -1n, 'memory.grow failure');
+        ok(e.mem.grow(1n) === 2n, 'Memory.prototype.grow with a BigInt');
+        throws(() => e.mem.grow(1), TypeError, 'Number delta');
+        e.fill(100n, 7, 4n);
+        ok(new Uint8Array(e.mem.buffer)[103] === 7, 'memory.fill');
+        throws(() => e.fill(-2n, 7, 4n), WebAssembly.RuntimeError, 'memory.fill bounds');
+        ok(e.call(1n) === 42, 'call_indirect');
+        throws(() => e.call(1n << 40n), WebAssembly.RuntimeError, 'index past the table');
+        ok(e.tab.length === 2n && e.tab.get(1n) === e.f, 'Table with i64 indices');
+        ok(e.tab.grow(1n) === 2n && e.tab.length === 3n, 'Table.prototype.grow');
+        const m = new WebAssembly.Memory({ address: 'i64', initial: 1n, maximum: 2n });
+        ok(m.buffer.byteLength === 65536 && m.grow(1n) === 1n, 'Memory constructor');
+        throws(() => new WebAssembly.Memory({ address: 'i64', initial: 1 }), TypeError,
+          'Number initial');
+        throws(() => new WebAssembly.Memory({ address: 'i65', initial: 1 }), TypeError,
+          'bad address type');
+        const t = new WebAssembly.Table({ address: 'i64', element: 'anyfunc', initial: 1n });
+        ok(t.length === 1n, 'Table constructor');
+        const imp = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+          2, 8, 1, 1, 109, 1, 109, 2, 4, 1]));
+        throws(() => new WebAssembly.Instance(imp, { m: { m: new WebAssembly.Memory({ initial: 1 }) } }),
+          WebAssembly.LinkError, 'address types must match');
+        new WebAssembly.Instance(imp, { m: { m } });",
+    );
+}
+
+#[test]
+fn tail_calls() {
+    check(
+        r#"(module
+          (import "env" "id" (func $id (param i64) (result i64)))
+          (type $t (func (param i64 i64) (result i64)))
+          (table 3 funcref)
+          (elem (i32.const 0) $sum_ind $even $odd)
+          (func $sum (export "sum") (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (local.get 1))
+              (else (return_call $sum (i64.sub (local.get 0) (i64.const 1))
+                                      (i64.add (local.get 1) (local.get 0))))))
+          (func $sum_ind (export "sum_ind") (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (local.get 1))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1))
+                      (i64.add (local.get 1) (local.get 0))
+                      (i32.const 0)))))
+          (func $even (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (i64.const 1))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1)) (local.get 1) (i32.const 2)))))
+          (func $odd (param i64 i64) (result i64)
+            (if (result i64) (i64.eqz (local.get 0))
+              (then (i64.const 0))
+              (else (return_call_indirect (type $t)
+                      (i64.sub (local.get 0) (i64.const 1)) (local.get 1) (i32.const 1)))))
+          (func (export "even") (param i64) (result i64)
+            (return_call $even (local.get 0) (i64.const 0)))
+          (func (export "via_import") (param i64) (result i64)
+            (return_call $id (local.get 0)))
+          (func (export "bad") (result i64)
+            (return_call_indirect (type $t) (i64.const 0) (i64.const 0) (i32.const 7)))
+        )"#,
+        "const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+            { env: { id: x => x * 2n } }).exports;
+        ok(e.sum(1000000n, 0n) === 500000500000n, 'return_call loop');
+        ok(e.sum_ind(1000000n, 0n) === 500000500000n, 'return_call_indirect loop');
+        ok(e.even(1000001n) === 0n && e.even(1000000n) === 1n, 'mutual recursion');
+        ok(e.via_import(21n) === 42n, 'tail call of an import');
+        throws(() => e.bad(), WebAssembly.RuntimeError, 'undefined element');",
+    );
+}
+
+#[test]
+fn exceptions() {
+    check(
+        r#"(module
+          (import "env" "f" (func $f (param i32)))
+          (import "env" "t" (tag $imp (param i32)))
+          (import "env" "jstag" (tag $js (param externref)))
+          (tag $e (export "e") (param i32 i64))
+          (tag $e0)
+          (func (export "throw") (param i32) (throw $e (local.get 0) (i64.const 7)))
+          (func (export "throw_imp") (param i32) (throw $imp (local.get 0)))
+          (func (export "throw_js") (param externref) (throw $js (local.get 0)))
+          (func (export "catch_imp") (param i32) (result i32)
+            (block $h (result i32)
+              (try_table (catch $imp $h) (call $f (local.get 0)))
+              (i32.const -1)))
+          (func (export "catch_js") (param i32) (result externref)
+            (block $h (result externref)
+              (try_table (catch $js $h) (call $f (local.get 0)))
+              (ref.null extern)))
+          (func (export "rethrow_all") (param i32) (result i32)
+            (block $h (result exnref)
+              (try_table (catch_all_ref $h) (call $f (local.get 0)))
+              (return (i32.const 1)))
+            (throw_ref))
+          (func (export "catch_all") (param i32) (result i32)
+            (block $h
+              (try_table (catch_all $h) (call $f (local.get 0)))
+              (return (i32.const 1)))
+            (i32.const 2))
+          (func (export "legacy") (param i32) (result i32)
+            try (result i32)
+              local.get 0 call $f i32.const 0
+            catch $imp
+              i32.const 100 i32.add
+            catch_all
+              i32.const 5
+            end)
+          (func (export "legacy_rethrow") (param i32)
+            try
+              local.get 0 call $f
+            catch_all
+              rethrow 0
+            end)
+          (func (export "legacy_delegate") (param i32) (result i32)
+            try (result i32)
+              try
+                local.get 0 call $f
+              delegate 0
+              i32.const 0
+            catch $imp
+            end)
+          (func $deep (param i32)
+            (if (local.get 0)
+              (then (call $deep (i32.sub (local.get 0) (i32.const 1))))
+              (else (throw $e0))))
+          (func (export "deep") (result i32)
+            (block $h (try_table (catch $e0 $h) (call $deep (i32.const 50))) (return (i32.const 0)))
+            (i32.const 1))
+        )"#,
+        "const t = new WebAssembly.Tag({ parameters: ['i32'] });
+        let thrown;
+        const env = { t, jstag: WebAssembly.JSTag, f: x => {
+          if (x === 1) throw new WebAssembly.Exception(t, [41]);
+          if (x === 2) throw thrown;
+          if (x === 3) throw 'str';
+        } };
+        const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), { env }).exports;
+        ok(e.e instanceof WebAssembly.Tag, 'tag export');
+        try { e.throw(5); fails.push('no exception'); } catch (x) {
+          ok(x instanceof WebAssembly.Exception, 'Exception thrown');
+          ok(x.is(e.e) && !x.is(t), 'is');
+          ok(x.getArg(e.e, 0) === 5 && x.getArg(e.e, 1) === 7n, 'getArg');
+        }
+        try { e.throw_imp(3); } catch (x) { ok(x.is(t) && x.getArg(t, 0) === 3, 'imported tag'); }
+        ok(e.catch_imp(1) === 41, 'catch an exception from JS');
+        ok(e.catch_imp(0) === -1, 'no exception');
+        thrown = new Error('x');
+        ok(e.catch_js(2) === thrown, 'JSTag catches JS values');
+        try { e.throw_js(thrown); } catch (x) { ok(x === thrown, 'throw with JSTag'); }
+        try { e.rethrow_all(2); } catch (x) { ok(x === thrown, 'throw_ref keeps the JS value'); }
+        try { e.rethrow_all(3); } catch (x) { ok(x === 'str', 'throw_ref of a primitive'); }
+        try { e.rethrow_all(1); } catch (x) { ok(x.is(t), 'throw_ref of an Exception'); }
+        ok(e.catch_all(3) === 2 && e.catch_all(0) === 1, 'catch_all');
+        ok(e.legacy(1) === 141 && e.legacy(3) === 5 && e.legacy(0) === 0, 'legacy try/catch');
+        try { e.legacy_rethrow(2); } catch (x) { ok(x === thrown, 'legacy rethrow'); }
+        ok(e.legacy_delegate(1) === 41, 'legacy delegate');
+        ok(e.deep() === 1, 'unwinding frames');
+        const x = new WebAssembly.Exception(t, [1]);
+        throws(() => x.getArg(t, 1), RangeError, 'getArg range');
+        throws(() => new WebAssembly.Exception(WebAssembly.JSTag, [1]), TypeError, 'JSTag');
+        throws(() => new WebAssembly.Exception(t, []), TypeError, 'payload length');
+        ok(t.type().parameters[0] === 'i32', 'Tag.type');
+        ok(WebAssembly.Module.exports(new WebAssembly.Module(BYTES))
+          .some(d => d.kind === 'tag'), 'export descriptor');",
+    );
+}
+
+#[test]
 fn promises() {
     for (tier, mut rt) in tiers() {
         let src = format!(
