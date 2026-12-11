@@ -49,6 +49,7 @@ mod realm_gc_tests;
 #[cfg(test)]
 mod proto_shape_tests;
 mod reflect;
+mod shadow_realm;
 mod regexp;
 mod string;
 mod symbol;
@@ -91,6 +92,7 @@ pub fn init_realm(vm: &mut Vm, realm: RealmId) {
     iterhelp::init(vm);
     disposable::init(vm);
     module_source::init(vm);
+    shadow_realm::init(vm);
     regexp::init(vm);
     date::init(vm);
     #[cfg(feature = "temporal")]

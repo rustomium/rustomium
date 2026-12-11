@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use oxide_js_bytecode::code::EvalInfo;
+use oxide_js_bytecode::code::{CodeBlock, EvalInfo};
 use oxide_js_parser::ast::{ExprKind, StmtKind};
 use oxide_js_parser::{EvalContext, Goal, ParseOptions};
 
@@ -249,7 +249,26 @@ impl Vm {
             return Ok(src.clone());
         };
         self.check_stack()?;
-        let code = match self.code_cache.eval(s, 0) {
+        let code = self.compile_indirect_eval(s)?;
+        self.run_indirect_eval(code, self.realm)
+    }
+
+    /// PerformShadowRealmEval ([ShadowRealm proposal §3.1.1](https://tc39.es/proposal-shadowrealm/#sec-performshadowrealmeval)):
+    /// evaluates `src` as an indirect eval in `realm`. A syntax error is the
+    /// outer `Err` (a SyntaxError of the current realm); the outer `Ok`
+    /// holds the completion of running the code.
+    pub fn shadow_realm_eval(
+        &mut self,
+        src: &JsStr,
+        realm: RealmId,
+    ) -> JsResult<JsResult<Value>> {
+        self.check_stack()?;
+        let code = self.compile_indirect_eval(src)?;
+        Ok(self.run_indirect_eval(code, realm))
+    }
+
+    fn compile_indirect_eval(&mut self, s: &JsStr) -> JsResult<Rc<CodeBlock>> {
+        Ok(match self.code_cache.eval(s, 0) {
             Some(c) => c,
             None => {
                 let text = s.to_rust_string();
@@ -274,8 +293,10 @@ impl Vm {
                 }
                 code
             }
-        };
-        let realm = self.realm;
+        })
+    }
+
+    fn run_indirect_eval(&mut self, code: Rc<CodeBlock>, realm: RealmId) -> JsResult<Value> {
         let r = &self.realms[realm as usize];
         let n = code.num_regs as usize;
         let frame = Frame {
@@ -294,7 +315,10 @@ impl Vm {
             resume_return: false,
             script_or_module: None,
         };
-        match self.run(frame, None)? {
+        let saved = std::mem::replace(&mut self.realm, realm);
+        let r = self.run(frame, None);
+        self.realm = saved;
+        match r? {
             Outcome::Return(v) => Ok(v),
             _ => Ok(Value::Undefined),
         }

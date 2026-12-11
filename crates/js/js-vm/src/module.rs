@@ -971,6 +971,17 @@ impl Vm {
         self.evaluate_module(m)
     }
 
+    /// `import(specifier)` evaluated in `realm` (ShadowRealm.prototype.importValue),
+    /// relative to the innermost running script or module. Returns a
+    /// promise of `realm` for the module namespace.
+    pub fn import_in_realm(&mut self, spec: Value, realm: RealmId) -> JsResult<Value> {
+        let sm = self.frames.iter().rev().find_map(|f| f.script_or_module);
+        let saved = std::mem::replace(&mut self.realm, realm);
+        let r = self.dynamic_import(sm, spec, Value::Undefined, 0);
+        self.realm = saved;
+        r
+    }
+
     /// `import(specifier, options)`.
     pub(crate) fn dynamic_import(
         &mut self,
