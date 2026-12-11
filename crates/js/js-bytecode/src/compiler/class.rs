@@ -356,10 +356,10 @@ impl Compiler<'_> {
                                     self.store_binding(BindName::Atom(n.name), true)?;
                                 }
                             }
-                            self.stmts(body)?;
+                            self.scoped_stmts(body)?;
                             self.leave_scope(bs, saved_scope);
                         } else {
-                            self.stmts(body)?;
+                            self.scoped_stmts(body)?;
                         }
                     }
                     _ => {}

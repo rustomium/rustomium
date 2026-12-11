@@ -2057,6 +2057,12 @@ impl Vm {
                 let v = self.import_meta(sm);
                 self.set_acc(&v);
             }
+            Insn::Dispose { stack, op } => {
+                let st = self.reg(rb, stack);
+                let acc = self.acc_val();
+                let v = self.dispose_op(op, &st, acc)?;
+                self.set_acc(&v);
+            }
             // Handled by the main loop.
             Insn::LdaUndefined
             | Insn::LdaNull

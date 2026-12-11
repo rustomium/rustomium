@@ -250,7 +250,7 @@ impl Compiler<'_> {
         }
         match &f.body {
             FunctionBody::Block(b) => {
-                self.stmts(b)?;
+                self.scoped_stmts(b)?;
                 self.emit(Insn::LdaUndefined);
                 self.emit_return()?;
             }

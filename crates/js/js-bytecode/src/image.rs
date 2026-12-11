@@ -38,7 +38,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::code::{
-    BinOp, BindKind, CodeBlock, CodeKind, Constant, ErrorKind, EvalInfo, GlobalDecls, Handler,
+    BinOp, BindKind, CodeBlock, CodeKind, Constant, DisposeOp, ErrorKind, EvalInfo, GlobalDecls, Handler,
     InlineCache, Insn, JitInfo, KeyedCache, MethodKind, ScopeInfo, UnOp,
 };
 use crate::hash::FastHashMap;
@@ -874,7 +874,20 @@ fn encode_insn(w: &mut Writer, insn: &Insn) {
         Insn::LdaArgc => w.byte(122),
         Insn::GetArgKeyed { mapped } => { w.byte(123); w.byte(u8::from(*mapped)); }
         Insn::CallApplyArgs { callee, this, args, mapped } => { w.byte(124); w.u32(*callee); w.u32(*this); w.u32(*args); w.byte(u8::from(*mapped)); }
+        Insn::Dispose { stack, op } => { w.byte(125); w.u32(*stack); w.byte(*op as u8); }
     }
+}
+
+fn dispose_op(b: u8) -> Option<DisposeOp> {
+    Some(match b {
+        0 => DisposeOp::Init,
+        1 => DisposeOp::AddSync,
+        2 => DisposeOp::AddAsync,
+        3 => DisposeOp::Step,
+        4 => DisposeOp::Error,
+        5 => DisposeOp::Finish,
+        _ => return None,
+    })
 }
 
 #[rustfmt::skip]
@@ -1005,6 +1018,7 @@ fn decode_insn(r: &mut Reader<'_>) -> Option<Insn> {
         122 => Insn::LdaArgc,
         123 => Insn::GetArgKeyed { mapped: r.byte()? != 0 },
         124 => Insn::CallApplyArgs { callee: r.u32()?, this: r.u32()?, args: r.u32()?, mapped: r.byte()? != 0 },
+        125 => Insn::Dispose { stack: r.u32()?, op: dispose_op(r.byte()?)? },
         _ => return None,
     })
 }

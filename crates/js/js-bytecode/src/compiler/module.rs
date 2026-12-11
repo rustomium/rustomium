@@ -257,7 +257,7 @@ impl Compiler<'_> {
                 }
             }
         }
-        self.stmts(body)?;
+        self.scoped_stmts(body)?;
         self.emit(Insn::LdaUndefined);
         self.emit(Insn::Return);
         let has_tla = self.fs.insns.iter().any(|i| matches!(i, Insn::Await));

@@ -26,6 +26,7 @@ mod call;
 mod codecache;
 mod compact;
 pub mod conv;
+mod dispose;
 mod envops;
 pub mod eval;
 mod gcstats;
