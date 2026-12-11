@@ -417,6 +417,39 @@ pub fn may_reach_listener(vm: &Vm, node: NodeId, type_: &str) -> bool {
     crate::frames::window_ids_for_document(&env, root).is_none_or(|(_, g)| listens(g))
 }
 
+/// Whether window global `global` has a listener or event handler for one
+/// of `types`, or its document's body element has an `on<type>` content
+/// attribute (forwarded to the window). Works for a discarded window too.
+pub fn window_listens(vm: &Vm, global: ObjRef, types: &[&str]) -> bool {
+    let has = target_data(vm, global).is_some_and(|d| {
+        d.listeners
+            .iter()
+            .any(|l| types.contains(&l.type_.as_str()) && !l.removed.get())
+            || d.handlers
+                .iter()
+                .any(|(t, h)| types.contains(&t.as_str()) && !matches!(h, Value::Null))
+    });
+    if has {
+        return true;
+    }
+    let Some(doc) = crate::frames::window_document(vm, global) else {
+        return false;
+    };
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    let Some(root) = dom.document_element(doc) else {
+        return false;
+    };
+    dom.children(root).into_iter().any(|c| {
+        (dom.is_html_element(c, "body") || dom.is_html_element(c, "frameset"))
+            && dom.element(c).is_some_and(|e| {
+                types
+                    .iter()
+                    .any(|t| e.attribute(&format!("on{t}")).is_some())
+            })
+    })
+}
+
 /// Whether `o` is an event target host object.
 pub fn is_event_target(vm: &Vm, o: ObjRef) -> bool {
     target_data(vm, o).is_some()

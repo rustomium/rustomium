@@ -709,6 +709,25 @@ pub fn window_document(vm: &Vm, global: ObjRef) -> Option<NodeId> {
     env.dom.borrow().contains(d).then_some(d)
 }
 
+/// Queues `pagehide` and `unload` for removed frame window `global` in a
+/// task.
+fn queue_removed_frame_unload(vm: &mut Vm, global: ObjRef) {
+    let f = vm.new_native_with_slots(
+        "unloadRemovedFrame",
+        0,
+        |vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>| {
+            if let Some(Value::Object(g)) = vm.native_slots(c.callee).first().cloned() {
+                crate::dom::events::fire_page_transition(vm, g, "pagehide")?;
+                crate::dom::events::fire_event(vm, g, "unload", false, false)?;
+            }
+            Ok(Value::Undefined)
+        },
+        false,
+        vec![Value::Object(global)],
+    );
+    crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
+}
+
 /// Discards the window `w` (removed from [`Env::windows`] or replaced
 /// there): drops what the page keeps for it (timers, animation frame
 /// callbacks, per-realm hooks, custom element registry, its document's
@@ -726,22 +745,13 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo, detached: bool) {
     // "Unload a document": `pagehide` and `unload` (the Navigation API
     // refuses new navigations meanwhile). A removed frame's document is
     // unloaded in a task ("destroy a document and its descendants"): no
-    // script runs while the removal is still going on.
+    // script runs while the removal is still going on. With nothing to
+    // observe the events, no task is queued (it would keep the removed
+    // window's realm alive until timers run).
     if detached {
-        let f = vm.new_native_with_slots(
-            "unloadRemovedFrame",
-            0,
-            |vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>| {
-                if let Some(Value::Object(g)) = vm.native_slots(c.callee).first().cloned() {
-                    crate::dom::events::fire_page_transition(vm, g, "pagehide")?;
-                    crate::dom::events::fire_event(vm, g, "unload", false, false)?;
-                }
-                Ok(Value::Undefined)
-            },
-            false,
-            vec![Value::Object(w.global)],
-        );
-        crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
+        if crate::dom::events::window_listens(vm, w.global, &["pagehide", "unload"]) {
+            queue_removed_frame_unload(vm, w.global);
+        }
     } else {
         let saved = vm.realm;
         vm.realm = w.realm;
