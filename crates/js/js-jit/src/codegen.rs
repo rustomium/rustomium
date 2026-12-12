@@ -71,10 +71,13 @@ fn sig(cc: CallConv, params: &[Type], ret: Option<Type>) -> Signature {
 
 /// The right operand of a binary operator.
 #[derive(Clone, Copy)]
-enum Rhs {
+pub(crate) enum Rhs {
     Acc,
     Reg(u32),
     Imm(i32),
+    /// An immediate known at run time only (a shared stub's parameter, an
+    /// `i32`).
+    ImmV(V),
 }
 
 /// What translation needs of a code block, copied out of it so that it
@@ -657,15 +660,21 @@ fn simple(insn: &Insn, consts: &[ConstKind]) -> bool {
 /// less the instructions the interpreter fuses with the previous one), 0
 /// elsewhere.
 pub(crate) fn run_lengths(code: &Source) -> Vec<u32> {
-    let n = code.insns.len();
+    run_lengths_of(&code.insns, &code.handlers)
+}
+
+/// [`run_lengths`] of instructions `insns` with exception handlers
+/// `handlers` (the template baseline reads the code block in place).
+pub(crate) fn run_lengths_of(insns: &[Insn], handlers: &[Handler]) -> Vec<u32> {
+    let n = insns.len();
     let mut lead = vec![false; n + 1];
     lead[0] = true;
-    for h in &code.handlers {
+    for h in handlers {
         if let Some(l) = lead.get_mut(h.target as usize) {
             *l = true;
         }
     }
-    for (pc, insn) in code.insns.iter().enumerate() {
+    for (pc, insn) in insns.iter().enumerate() {
         if let Some(t) = target(insn)
             && let Some(l) = lead.get_mut(t as usize)
         {
@@ -680,7 +689,7 @@ pub(crate) fn run_lengths(code: &Source) -> Vec<u32> {
     let fused = |pc: usize| {
         pc > 0
             && !lead[pc]
-            && match (code.insns[pc - 1], code.insns[pc]) {
+            && match (insns[pc - 1], insns[pc]) {
                 (
                     Insn::Binary { op, .. }
                     | Insn::BinaryReg { op, .. }
@@ -840,6 +849,12 @@ pub(crate) fn translate(
         // The bytecode pc, shown as `@xxxx` in dumps (`OXJS_JIT_DUMP`).
         tx.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         if tx.runs[pc] > 0 {
+            if rt::trace_enabled() {
+                // The leader trace (design-template-baseline.md §10.3).
+                let ctx = tx.ctx();
+                let p = tx.iconst32(pc as i64);
+                tx.call(tx.sig_exec, rt::trace_helper(), &[ctx, p]);
+            }
             tx.charge(tx.runs[pc]);
         }
         if ext_driver_check() {
@@ -1816,6 +1831,18 @@ impl Tx<'_, '_> {
         self.exec_via(pc, addr);
     }
 
+    /// Instruction `pc`'s number as a pointer-sized word (a shared stub's
+    /// pc parameter under [`Driver::Stub`]).
+    fn pc_word(&mut self, pc: usize) -> V {
+        match &self.drv {
+            Driver::Stub(c) => {
+                let p = c.pc;
+                self.b.ins().uextend(PTR, p)
+            }
+            _ => self.b.ins().iconst(PTR, pc as i64),
+        }
+    }
+
     /// Instruction `pc` through helper `addr`, of [`Tx::exec`]'s signature.
     fn exec_via(&mut self, pc: usize, addr: i64) {
         let p = match &self.drv {
@@ -2529,7 +2556,7 @@ impl Tx<'_, '_> {
         self.next(pc);
     }
 
-    fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
+    pub(crate) fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
         if matches!(op, BinOp::Exp | BinOp::InstanceOf | BinOp::In) {
             self.exec(pc);
             return;
@@ -2540,7 +2567,7 @@ impl Tx<'_, '_> {
         let ra = match rhs {
             Rhs::Acc => Some(self.acc_addr()),
             Rhs::Reg(r) => Some(self.reg_addr(r)),
-            Rhs::Imm(_) => None,
+            Rhs::Imm(_) | Rhs::ImmV(_) => None,
         };
         let fast = self.b.create_block();
         let x = self.b.append_block_param(fast, types::F64);
@@ -2556,6 +2583,7 @@ impl Tx<'_, '_> {
         let x0 = self.load_f64(la);
         let y0 = match (rhs, ra) {
             (Rhs::Imm(i), _) => self.b.ins().f64const(f64::from(i)),
+            (Rhs::ImmV(v), _) => self.b.ins().fcvt_from_sint(types::F64, v),
             (_, Some(ra)) => self.load_f64(ra),
             (_, None) => unreachable!("register operand without an address"),
         };
@@ -2597,6 +2625,7 @@ impl Tx<'_, '_> {
             let a = self.b.ins().ireduce(types::I32, wl);
             let b = match (rhs, wr) {
                 (Rhs::Imm(i), _) => self.iconst32(i64::from(i)),
+                (Rhs::ImmV(v), _) => v,
                 (_, Some(wr)) => self.b.ins().ireduce(types::I32, wr),
                 (_, None) => unreachable!("register operand without a word"),
             };
@@ -2704,11 +2733,11 @@ impl Tx<'_, '_> {
             self.next(pc);
         }
         self.b.switch_to_block(slow);
-        if !matches!(rhs, Rhs::Imm(_)) {
+        if !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
             // Primitive operands (string concatenation, say) without the
             // full VM round trip.
             let vm_path = self.cold_block();
-            let p = self.b.ins().iconst(PTR, pc as i64);
+            let p = self.pc_word(pc);
             let none = self.b.ins().iconst(PTR, 0);
             self.fast_helper(pc, self.helpers.binary_fast, p, none, vm_path);
             self.b.switch_to_block(vm_path);
@@ -2748,7 +2777,7 @@ impl Tx<'_, '_> {
     /// is an `i32` and whether to read it as unsigned (`>>>`).
     fn int_op(&mut self, op: BinOp, x: V, y: V, rhs: Rhs, slow: Block) -> (V, bool) {
         let mut ok = self.int_convertible(x);
-        if !matches!(rhs, Rhs::Imm(_)) {
+        if !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
             let c = self.int_convertible(y);
             ok = self.b.ins().band(ok, c);
         }
@@ -2758,6 +2787,7 @@ impl Tx<'_, '_> {
         let xi = self.emit_to_int32(x);
         let yi = match rhs {
             Rhs::Imm(i) => self.iconst32(i64::from(i)),
+            Rhs::ImmV(v) => v,
             _ => self.emit_to_int32(y),
         };
         // Cranelift masks shift amounts by the type width, as JS does.
@@ -2799,7 +2829,7 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(other);
     }
 
-    fn unary(&mut self, pc: usize, op: UnOp) {
+    pub(crate) fn unary(&mut self, pc: usize, op: UnOp) {
         match op {
             UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Plus | UnOp::ToNumeric | UnOp::BitNot => {
                 let a = self.acc_addr();
