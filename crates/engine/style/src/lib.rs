@@ -40,6 +40,7 @@ pub mod matching;
 pub mod media;
 pub mod multicol;
 pub mod outline;
+pub mod page;
 pub mod properties;
 pub mod registry;
 mod rule_map;

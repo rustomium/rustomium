@@ -625,16 +625,25 @@
   // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#printing
   {
     const owner = Object.prototype.hasOwnProperty.call(G, 'print') || !G.Window ? G : Window.prototype;
+    // One print session at a time: the browser's print preview (Ctrl+P,
+    // the menu, or this method) starts and ends it.
     let printing = false;
-    method(owner, 'print', function print() {
+    const begin = () => {
       if (printing) return;
       printing = true;
       G.dispatchEvent(new Event('beforeprint'));
-      const done = () => {
-        printing = false;
-        G.dispatchEvent(new Event('afterprint'));
-      };
-      if (!N.request('print', null, done)) done();
+    };
+    const end = () => {
+      if (!printing) return;
+      printing = false;
+      G.dispatchEvent(new Event('afterprint'));
+    };
+    N.setHook('printBegin', () => { begin(); return true; });
+    N.setHook('printEnd', () => { end(); return true; });
+    method(owner, 'print', function print() {
+      if (printing) return;
+      begin();
+      if (!N.request('print', null, end)) end();
     });
   }
 })

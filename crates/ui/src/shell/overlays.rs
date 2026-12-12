@@ -151,7 +151,7 @@ const MENU: &[(MenuCommand, &str, &str)] = &[
     (MenuCommand::Bookmarks, "Bookmarks", ""),
     (MenuCommand::Passwords, "Passwords", ""),
     (MenuCommand::SavePage, "Save page as…", "Ctrl+S"),
-    (MenuCommand::Print, "Print to PDF…", "Ctrl+P"),
+    (MenuCommand::Print, "Print…", "Ctrl+P"),
     (MenuCommand::TaskManager, "Task manager", "Shift+Esc"),
     (MenuCommand::DevTools, "Developer tools", "F12"),
     (MenuCommand::Settings, "Settings", ""),

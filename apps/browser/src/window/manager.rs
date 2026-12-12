@@ -195,7 +195,9 @@ impl App {
         if index >= self.windows.len() {
             return;
         }
-        let state = self.windows.remove(index);
+        let mut state = self.windows.remove(index);
+        // (The page's tab comes back from the print preview.)
+        super::print::close(&mut state);
         if state.devtools_for.is_some() {
             // The developer tools page's session ends.
             let pages: Vec<u64> = state.tabs.iter().map(|t| t.id).collect();

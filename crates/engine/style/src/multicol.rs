@@ -152,6 +152,27 @@ impl BreakBetween {
     pub fn avoids_column_break(self) -> bool {
         matches!(self, BreakBetween::Avoid | BreakBetween::AvoidColumn)
     }
+
+    /// A forced break between pages (paged media without columns:
+    /// `always` and `all` break the page, css-break-3 §3.1; `column`
+    /// does not).
+    pub fn forces_page_break(self) -> bool {
+        matches!(
+            self,
+            BreakBetween::Always
+                | BreakBetween::All
+                | BreakBetween::Page
+                | BreakBetween::Left
+                | BreakBetween::Right
+                | BreakBetween::Recto
+                | BreakBetween::Verso
+        )
+    }
+
+    /// Breaks between pages are avoided here.
+    pub fn avoids_page_break(self) -> bool {
+        matches!(self, BreakBetween::Avoid | BreakBetween::AvoidPage)
+    }
 }
 
 impl BreakInside {
@@ -163,6 +184,11 @@ impl BreakInside {
     /// Breaks between columns inside the box are avoided.
     pub fn avoids_column_break(self) -> bool {
         matches!(self, BreakInside::Avoid | BreakInside::AvoidColumn)
+    }
+
+    /// Breaks between pages inside the box are avoided.
+    pub fn avoids_page_break(self) -> bool {
+        matches!(self, BreakInside::Avoid | BreakInside::AvoidPage)
     }
 }
 

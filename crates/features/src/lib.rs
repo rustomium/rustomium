@@ -16,6 +16,7 @@ pub mod history;
 pub mod pages;
 pub mod passwords;
 pub mod prefs;
+pub mod print_preview;
 pub mod profile;
 pub mod search;
 pub mod session;

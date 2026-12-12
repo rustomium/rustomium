@@ -134,12 +134,9 @@ impl Renderer {
                 }
                 self.process_outbox();
             }
-            ToRenderer::PrintMedia(print) => {
-                rustomium_style::media::set_print_media(print);
-                if let Some(doc) = self.doc.as_mut() {
-                    doc.dirty = true;
-                }
-            }
+            ToRenderer::PrintBegin => self.print_begin(),
+            ToRenderer::PrintLayout { job, settings } => self.print_layout(job, settings),
+            ToRenderer::PrintEnd => self.print_end(),
             ToRenderer::DropFiles { x, y, files } => {
                 if let Some(target) = self.element_at(x, y) {
                     self.deliver_reply(0, BrowserReply::DropFiles(target, selected(files)));

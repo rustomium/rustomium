@@ -500,10 +500,13 @@ pub(super) fn request(
         PageRequest::Print => {
             // Only after a click or key press (pages cannot open save
             // dialogs on their own).
-            if active && activation {
-                super::print::print_tab(state, tab_id);
+            if active && activation && !super::print::is_preview(state, tab_id) {
+                // Answered when the preview closes (`window.print()`
+                // returns then).
+                super::print::request(tab_id, Some(id));
+            } else {
+                reply(state, PageReply::Done);
             }
-            reply(state, PageReply::Done);
         }
     }
 }
@@ -761,7 +764,7 @@ impl App {
         }
         for (tab, result) in super::print::finished() {
             let (title, lines) = match result {
-                Ok(path) => ("Saved as PDF".to_owned(), vec![path.display().to_string()]),
+                Ok((title, line)) => (title, vec![line]),
                 Err(e) if e == "canceled" => continue,
                 Err(e) => ("Printing failed".to_owned(), vec![e]),
             };

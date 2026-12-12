@@ -752,7 +752,10 @@ impl WebView {
             FromRenderer::SlowScript { .. } => {}
             // Web views do not probe their renderer's liveness and have no
             // task manager.
-            FromRenderer::Pong(_) | FromRenderer::TaskStats { .. } => {}
+            FromRenderer::Pong(_)
+            | FromRenderer::TaskStats { .. }
+            | FromRenderer::PrintPage { .. }
+            | FromRenderer::PrintDone { .. } => {}
             // Downloads and the password manager are browser features; a
             // web view has neither (pages cannot save files or passwords).
             FromRenderer::Download { .. }

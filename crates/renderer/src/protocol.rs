@@ -549,9 +549,20 @@ pub enum ToRenderer {
     /// The permission store's decisions for the origins of this renderer's
     /// site (sent when the renderer starts and whenever they change).
     Permissions(Vec<PermissionEntry>),
-    /// Style documents for printing (`@media print`). Sent before the
-    /// first navigation of a renderer the browser started to print a page.
-    PrintMedia(bool),
+    /// A print session starts (the print preview opened): fire
+    /// `beforeprint` (once, also when `window.print()` already did).
+    PrintBegin,
+    /// Lay the current document out for print and send its pages
+    /// ([`FromRenderer::PrintPage`], then [`FromRenderer::PrintDone`];
+    /// see `crate::print`). The document returns to screen layout after.
+    PrintLayout {
+        /// The job (answers carry it; a newer job supersedes older ones).
+        job: u64,
+        /// What to print.
+        settings: crate::print::PrintSettings,
+    },
+    /// The print session ended: fire `afterprint`.
+    PrintEnd,
     /// The task manager (UI-051) asks for this renderer's figures; answered
     /// with [`FromRenderer::TaskStats`].
     TaskStats,
@@ -1135,6 +1146,25 @@ pub enum FromRenderer {
     },
     /// The answer to [`ToRenderer::Ping`], sent from the event loop.
     Pong(u64),
+    /// Page `index` of `count` of print job `job` (see
+    /// [`ToRenderer::PrintLayout`]); a page may come in several parts.
+    PrintPage {
+        /// The job.
+        job: u64,
+        /// The page index.
+        index: u32,
+        /// The number of pages.
+        count: u32,
+        /// The page.
+        page: Box<crate::print::PrintedPage>,
+    },
+    /// Print job `job` is done (after its last page).
+    PrintDone {
+        /// The job.
+        job: u64,
+        /// About the document and its pages.
+        info: crate::print::PrintInfo,
+    },
     /// The answer to [`ToRenderer::TaskStats`] (figures the browser cannot
     /// measure from outside; they come from an untrusted process and are
     /// only displayed).
@@ -1505,6 +1535,53 @@ pub const MAX_TASK_FRAMES: usize = 64;
 impl Validate for FromRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
+            FromRenderer::PrintPage {
+                index, count, page, ..
+            } => {
+                let max = crate::print::MAX_PRINT_PAGES as u32;
+                let side = |v: f32| v.is_finite() && v > 0.0 && v <= crate::print::MAX_PAGE_SIDE;
+                if *count == 0 || *count > max || index >= count {
+                    return Err(ValidationError::new("bad print page index"));
+                }
+                if !side(page.size.0) || !side(page.size.1) {
+                    return Err(ValidationError::new("bad print page size"));
+                }
+                if page.links.len() > crate::print::MAX_PAGE_LINKS {
+                    return Err(ValidationError::new("too many links on a printed page"));
+                }
+                for l in &page.links {
+                    let r = l.rect;
+                    if ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
+                        return Err(ValidationError::new("non-finite link rectangle"));
+                    }
+                    match &l.target {
+                        crate::print::PrintLinkTarget::Url(u) => {
+                            if u.len() > crate::print::MAX_LINK_URL {
+                                return Err(ValidationError::new("link URL too long"));
+                            }
+                        }
+                        crate::print::PrintLinkTarget::Page(p, y) => {
+                            if *p >= *count || !y.is_finite() {
+                                return Err(ValidationError::new("bad link destination"));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            FromRenderer::PrintDone { info, .. } => {
+                let ok = info.pages <= crate::print::MAX_PRINT_PAGES as u32
+                    && info.title.len() <= 4096
+                    && info.url.len() <= 1 << 20
+                    && info.page_size.is_none_or(|(w, h)| {
+                        w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+                    });
+                if ok {
+                    Ok(())
+                } else {
+                    Err(ValidationError::new("bad print result"))
+                }
+            }
             FromRenderer::CreateRemoteFrame {
                 url,
                 name,
@@ -1757,7 +1834,9 @@ impl ToRenderer {
             ToRenderer::WebGlLink(_) => "WebGlLink",
             ToRenderer::PageReply { .. } => "PageReply",
             ToRenderer::Permissions { .. } => "Permissions",
-            ToRenderer::PrintMedia { .. } => "PrintMedia",
+            ToRenderer::PrintBegin => "PrintBegin",
+            ToRenderer::PrintLayout { .. } => "PrintLayout",
+            ToRenderer::PrintEnd => "PrintEnd",
             ToRenderer::Trace { .. } => "Trace",
             ToRenderer::TaskStats => "TaskStats",
             ToRenderer::UpdateInternalPage { .. } => "UpdateInternalPage",

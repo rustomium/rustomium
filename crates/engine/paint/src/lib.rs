@@ -219,6 +219,9 @@ pub struct PaintOptions<'a> {
     /// finite: 1). Box edges are snapped to whole device pixels, like
     /// the border widths style computes (CSS Values 4 §6.2).
     pub device_scale: f32,
+    /// Leave out background colours and images (printing without
+    /// "background graphics").
+    pub skip_backgrounds: bool,
 }
 
 impl PaintOptions<'_> {
@@ -238,6 +241,7 @@ impl std::fmt::Debug for PaintOptions<'_> {
             .field("images", &self.images.is_some())
             .field("widgets", &self.widgets.is_some())
             .field("device_scale", &self.device_scale)
+            .field("skip_backgrounds", &self.skip_backgrounds)
             .finish()
     }
 }
@@ -277,6 +281,7 @@ pub fn paint_cached(
         images: options.images.map(|_| &recorder as &dyn ImageProvider),
         widgets: options.widgets.map(|_| &recorder as &dyn WidgetPainter),
         device_scale: options.device_scale,
+        skip_backgrounds: options.skip_backgrounds,
     };
     let mut list = DisplayList::new();
     cache.begin(options.scale());
@@ -422,12 +427,15 @@ fn paint_inner(
         size.width.max(tree.viewport.width),
         size.height.max(tree.viewport.height),
     );
-    if !tree.canvas_background.is_transparent() {
+    let backgrounds = !p.options.skip_backgrounds;
+    if backgrounds && !tree.canvas_background.is_transparent() {
         p.list
             .fill_rect(grect(canvas), color(tree.canvas_background));
     }
     let bg = p.bg();
-    background::paint_canvas(p.list, tree, canvas, &bg);
+    if backgrounds {
+        background::paint_canvas(p.list, tree, canvas, &bg);
+    }
     p.stacking_context(&tree.root, Point::ZERO, Clip::default(), 0);
     // A blend under a clip at the top makes the encoder draw what is under
     // the clip again: the page is then a group of its own, over the white
@@ -1735,7 +1743,7 @@ impl<'o> Painter<'_, 'o> {
         };
         let slice = self.inline_shadows.next(b);
         background::paint_outer_shadows(self.list, b, abs, rad, slice);
-        if !b.background_propagated && !abs.is_empty() {
+        if !b.background_propagated && !abs.is_empty() && !self.options.skip_backgrounds {
             let bg = self.bg();
             background::paint_background(self.list, b, abs, rad, &bg);
         }

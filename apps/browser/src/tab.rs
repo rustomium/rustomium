@@ -16,6 +16,8 @@ use crate::history::History;
 use crate::partition::Partition;
 
 mod frames;
+mod printing;
+pub(crate) use printing::{PrintPage, Printed};
 pub(crate) use frames::tracing as oopif_tracing;
 #[cfg(test)]
 mod oopif_tests;
@@ -69,6 +71,8 @@ pub(crate) enum TabUpdate {
     /// A page script has been running for long (`true`; show the "page is
     /// slow" notice) or finished (`false`).
     SlowScript(bool),
+    /// A print layout asked with [`Tab::print_layout`] is done.
+    Printed(Box<Printed>),
     /// The renderer stopped answering liveness probes (`true`: show the
     /// "page is not responding" notice; Stop then terminates it), or it
     /// answers again (`false`).
@@ -265,6 +269,8 @@ pub(crate) struct Tab {
     /// The renderer's last answer to [`ToRenderer::TaskStats`]: script heap
     /// estimate and frame origins.
     task_stats: Option<(Option<u64>, Vec<String>)>,
+    /// The print layout in flight (tab/printing.rs).
+    print_job: Option<printing::PrintJob>,
     /// The latest frame (DevTools screenshots).
     last_frame: Option<Arc<Frame>>,
     /// What DevTools sessions must hear about (only while the remote
@@ -383,6 +389,7 @@ impl Tab {
             video_players: Vec::new(),
             frames_presented: 0,
             task_stats: None,
+            print_job: None,
             last_frame: None,
             devtools: Vec::new(),
             frontend: false,
@@ -1301,6 +1308,9 @@ impl Tab {
             FromRenderer::TaskStats { js_heap, frames } => {
                 self.task_stats = Some((js_heap, frames));
             }
+            msg @ (FromRenderer::PrintPage { .. } | FromRenderer::PrintDone { .. }) => {
+                self.print_message(msg, out);
+            }
             FromRenderer::Pong(seq) => {
                 if seq == self.probe.seq {
                     self.probe.sent = None;
@@ -1620,6 +1630,26 @@ impl Tab {
     }
 
     /// Shuts the renderer down without blocking the caller.
+    /// Ends a tab that another tab with the same id replaces (the print
+    /// preview): like [`Tab::close`], but the id stays registered.
+    pub(crate) fn discard(mut self) {
+        self.retire_all_frames();
+        if let Some(r) = self.renderer.take() {
+            retire(r);
+        }
+    }
+
+    /// Replaces element `element` of internal page `prefix` if the tab
+    /// shows it.
+    pub(crate) fn update_internal_page(&mut self, prefix: &str, element: &str, html: String) {
+        if self.shows_internal_page(prefix.trim_end_matches('/')) {
+            self.send_existing(ToRenderer::UpdateInternalPage {
+                element: element.to_owned(),
+                html,
+            });
+        }
+    }
+
     pub(crate) fn close(mut self) {
         crate::partition::tab_closed(self.id);
         self.retire_all_frames();

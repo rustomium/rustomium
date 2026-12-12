@@ -1476,6 +1476,7 @@ fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         },
         scripting: true,
         screen,
+        print: rustomium_style::media::print_media(),
     };
     Ok(Value::Bool(MediaQueryList::parse_str(&q).evaluate(&media)))
 }

@@ -225,6 +225,7 @@ mod tests {
             },
             scripting: false,
             screen: None,
+            print: false,
         }
     }
 

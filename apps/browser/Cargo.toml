@@ -27,6 +27,7 @@ rustomium-sandbox.workspace = true
 rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true
+rustomium-pdf.workspace = true
 rustomium-webgl.workspace = true
 rustomium-webgl-gpu.workspace = true
 rustomium-gfx = { workspace = true, features = ["window"] }
@@ -80,6 +81,10 @@ media-no-asm = ["media", "rustomium-media/no-asm"]
 [target.'cfg(windows)'.dependencies]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# CoreFoundation types for the Print Core printers (src/printers/macos.rs).
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFString", "CFURL"] }
 
 [target.'cfg(unix)'.dependencies]
 # Standard handles (src/console.rs) and the native crash handler (src/native_crash.rs).

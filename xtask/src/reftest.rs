@@ -954,6 +954,7 @@ impl Ctx {
             device,
             scripting: false,
             screen: None,
+            print: false,
         };
 
         // Metadata and subresources, in document order.
@@ -1185,6 +1186,7 @@ impl Ctx {
             images: Some(&provider),
             widgets: Some(&painter),
             device_scale: 1.0,
+            skip_backgrounds: false,
         };
         let list = rustomium_paint::paint_with_options(&tree, options);
         if crate::stylecheck::paint_enabled() {
@@ -1754,6 +1756,7 @@ impl rustomium_svg::ForeignObjects for Images<'_> {
                 images: Some(self),
                 widgets: None,
                 device_scale: 1.0,
+                skip_backgrounds: false,
             },
         )))
     }

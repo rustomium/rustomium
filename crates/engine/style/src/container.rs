@@ -245,6 +245,7 @@ fn eval(c: &MediaCondition, size: (f32, f32)) -> Option<bool> {
                 },
                 scripting: true,
                 screen: None,
+                print: false,
             };
             f.evaluate3(&ctx)
         }

@@ -71,6 +71,7 @@ mod inline;
 mod intrinsic;
 mod multicol;
 mod observe;
+mod paged;
 mod positioned;
 mod replaced;
 mod scroll;
@@ -102,6 +103,7 @@ pub use fragment::{
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
+pub use paged::{MAX_PAGES, paginate};
 pub use observe::{BoxKey, ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{

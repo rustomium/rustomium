@@ -22,6 +22,9 @@ pub struct MediaContext {
     /// `device-height`, `device-aspect-ratio`); `None`: unknown, the
     /// viewport's are used.
     pub screen: Option<(f32, f32)>,
+    /// The media type is `print` (paged media, see [`set_print_media`]),
+    /// not `screen`.
+    pub print: bool,
 }
 
 impl MediaContext {
@@ -32,6 +35,7 @@ impl MediaContext {
             device,
             scripting,
             screen: screen_size(),
+            print: print_media(),
         }
     }
 }
@@ -225,8 +229,8 @@ impl MediaQuery {
         }
         let type_ok = match self.media_type {
             MediaType::All => true,
-            MediaType::Screen => !print_media(),
-            MediaType::Print => print_media(),
+            MediaType::Screen => !ctx.print,
+            MediaType::Print => ctx.print,
             MediaType::Other => false,
         };
         // An unknown condition makes the query false, `not` or not
