@@ -101,19 +101,20 @@ pub(crate) fn phase_summary() -> String {
 /// design-multitier.md §5.1, measurement step 1b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Backend {
-    /// `opt` (the default): `opt_level = speed` (the e-graph pass) and the
-    /// backtracking register allocator.
+    /// `opt`: `opt_level = speed` (the e-graph pass) and the backtracking
+    /// register allocator.
     Opt,
     /// `fast`: `opt_level = none` (no e-graph pass) and regalloc2's
     /// single-pass allocator.
     Fast,
-    /// `none` (diagnostic): `opt_level = none` with the default allocator
-    /// (`OXJS_JIT_REGALLOC`), to separate the two halves of `fast`.
+    /// `none` (the default): `opt_level = none` with the default allocator
+    /// (`OXJS_JIT_REGALLOC`). It compiles about 30 % faster than `opt` with
+    /// code of the same speed (design-multitier.md §10).
     None,
 }
 
 /// The JSIR backend named by `OXJS_IR_BACKEND=opt|fast|none` (default
-/// `opt`).
+/// `none`).
 pub(crate) fn backend() -> Backend {
     static B: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
     *B.get_or_init(|| {
@@ -122,8 +123,8 @@ pub(crate) fn backend() -> Backend {
             .as_deref()
         {
             Ok("fast") => Backend::Fast,
-            Ok("none") => Backend::None,
-            _ => Backend::Opt,
+            Ok("opt") => Backend::Opt,
+            _ => Backend::None,
         }
     })
 }
