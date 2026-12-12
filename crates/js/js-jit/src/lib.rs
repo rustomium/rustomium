@@ -840,8 +840,8 @@ fn host_isa_baseline() -> Option<OwnedTargetIsa> {
 }
 
 /// The host ISA for JSIR code under `OXJS_IR_BACKEND` (design-multitier.md
-/// §5.1), or `None` for the default (`opt`: the module's own ISA, the same
-/// as [`host_isa`]).
+/// §5.1), or `None` for `opt` (the module's own ISA, the same as
+/// [`host_isa`]). The default, `none`, has an ISA of its own.
 pub(crate) fn host_isa_ir() -> Option<&'static OwnedTargetIsa> {
     static ISA: std::sync::OnceLock<Option<OwnedTargetIsa>> = std::sync::OnceLock::new();
     ISA.get_or_init(|| match ir::backend() {
