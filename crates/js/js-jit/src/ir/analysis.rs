@@ -949,6 +949,50 @@ impl Plan {
             || (inlined(Some(&l)) > 0 && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
     }
 
+    /// Unboxed arithmetic in loops: the instructions in loop bodies that
+    /// compute on unboxed Numbers (arithmetic, comparisons, `Math` calls,
+    /// numeric element accesses), and the loop bodies' whole JSIR weight
+    /// (gain and generic, see [`Self::jsir_weights`]).
+    pub(crate) fn loop_numeric(&self, code: &Source) -> (usize, usize) {
+        let l = in_loop(code);
+        let mut numeric = 0;
+        for (pc, insn) in code.insns.iter().enumerate() {
+            if !l[pc] || self.inline[pc].is_some() {
+                continue;
+            }
+            let arith = matches!(
+                insn,
+                Insn::Binary { .. }
+                    | Insn::BinaryReg { .. }
+                    | Insn::BinaryInt { .. }
+                    | Insn::Unary(_)
+                    | Insn::GetKeyed { .. }
+                    | Insn::SetKeyed { .. }
+            ) || (matches!(insn, Insn::Call { .. }) && self.math[pc].is_some());
+            if arith && self.insn_weights(pc, insn).0 > 0 {
+                numeric += 1;
+            }
+        }
+        let (gain, generic) = self.jsir_weights(code, Some(&l));
+        (numeric, gain + generic)
+    }
+
+    /// Whether JSIR code of this plan compiles with Cranelift's
+    /// optimization passes under `OXJS_IR_BACKEND=auto` (see
+    /// [`super::Backend::Auto`]): small code, whose compilation is cheap,
+    /// and code whose loops mostly compute on unboxed Numbers, where the
+    /// e-graph pass (GVN, constant folding, LICM of the arithmetic) and the
+    /// better register allocation pay. Large generic code, where most of
+    /// the compile time goes, compiles without them.
+    pub(crate) fn prefers_opt(&self, code: &Source) -> bool {
+        let (small, min, ratio) = super::auto_params();
+        if code.insns.len() <= small {
+            return true;
+        }
+        let (numeric, total) = self.loop_numeric(code);
+        numeric >= min && ratio * numeric >= total
+    }
+
     /// The weights of the whole code and of its loop bodies (`OXJS_JIT_STATS`).
     pub(crate) fn weight_profile(&self, code: &Source) -> [usize; 4] {
         // JSIR's weights under JSIR's rule (gain, generic).

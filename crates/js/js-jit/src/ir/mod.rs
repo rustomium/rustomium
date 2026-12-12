@@ -107,14 +107,18 @@ pub(crate) enum Backend {
     /// `fast`: `opt_level = none` (no e-graph pass) and regalloc2's
     /// single-pass allocator.
     Fast,
-    /// `none` (the default): `opt_level = none` with the default allocator
+    /// `none`: `opt_level = none` with the default allocator
     /// (`OXJS_JIT_REGALLOC`). It compiles about 30 % faster than `opt` with
-    /// code of the same speed (design-multitier.md §10).
+    /// code of the same speed on object code (design-multitier.md §10), but
+    /// numeric loops lose up to a fifth.
     None,
+    /// `auto` (the default): `opt` for the functions where the e-graph
+    /// pays (see [`analysis::Plan::prefers_opt`]), `none` for the others.
+    Auto,
 }
 
-/// The JSIR backend named by `OXJS_IR_BACKEND=opt|fast|none` (default
-/// `none`).
+/// The JSIR backend named by `OXJS_IR_BACKEND=auto|opt|fast|none`
+/// (default `auto`).
 pub(crate) fn backend() -> Backend {
     static B: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
     *B.get_or_init(|| {
@@ -124,10 +128,46 @@ pub(crate) fn backend() -> Backend {
         {
             Ok("fast") => Backend::Fast,
             Ok("opt") => Backend::Opt,
-            _ => Backend::None,
+            Ok("none") => Backend::None,
+            _ => Backend::Auto,
         }
     })
 }
+
+/// Whether a JSIR compilation of `plan` uses Cranelift's optimization
+/// passes (the `opt` backend) under [`backend`].
+pub(crate) fn wants_opt(plan: &analysis::Plan, code: &crate::codegen::Source) -> bool {
+    match backend() {
+        Backend::Opt => true,
+        Backend::Fast | Backend::None => false,
+        Backend::Auto => plan.prefers_opt(code),
+    }
+}
+
+/// The parameters of `auto`'s rule ([`analysis::Plan::prefers_opt`]):
+/// functions of at most `small` bytecode instructions, and functions whose
+/// loops have at least `min` unboxed arithmetic instructions making at
+/// least one in `ratio` of the loops' weight, compile with `opt`.
+/// `OXJS_IR_AUTO=<small>,<min>,<ratio>` overrides them.
+pub(crate) fn auto_params() -> (usize, usize, usize) {
+    static P: std::sync::OnceLock<(usize, usize, usize)> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let mut p = [AUTO_SMALL, AUTO_LOOP_MIN, AUTO_LOOP_RATIO];
+        if let Ok(v) = std::env::var("OXJS_IR_AUTO") {
+            for (x, s) in p.iter_mut().zip(v.split(',')) {
+                if let Ok(n) = s.trim().parse() {
+                    *x = n;
+                }
+            }
+        }
+        (p[0], p[1], p[2])
+    })
+}
+
+/// See [`auto_params`].
+const AUTO_SMALL: usize = 0;
+const AUTO_LOOP_MIN: usize = 4;
+const AUTO_LOOP_RATIO: usize = 3;
 
 /// `OXJS_IR_PROFILE=mid` (design-multitier.md §4, approximated for the
 /// measurement step): no inlining, no escape analysis, no range analysis

@@ -715,9 +715,10 @@ pub(crate) fn stats_line(line: &str) {
 
 /// Logs one finished compilation to a statistics file (not to stderr:
 /// one line per function would drown it): tier (`base`, `base-fast`,
-/// `opt`), bytecode instructions, microseconds, machine code bytes (0:
+/// `jsir`), bytecode instructions, microseconds, machine code bytes (0:
 /// failed), Cranelift IR instructions of the translation (0: not
-/// recorded) and the function's name, tab-separated.
+/// recorded) and the function's name, tab-separated; JSIR lines end with
+/// the Cranelift backend (`opt` or `none`, see [`ir::wants_opt`]).
 /// A deopt reason as text for `OXJS_JIT_STATS`: `entry`, `inline:<insn>`,
 /// `hoisted:<insn>`, `packed:<insn>`, `dense:<insn>`, `sink:<insn>` or the
 /// variant of the instruction at its pc.
@@ -840,14 +841,16 @@ fn host_isa_baseline() -> Option<OwnedTargetIsa> {
 }
 
 /// The host ISA for JSIR code under `OXJS_IR_BACKEND` (design-multitier.md
-/// §5.1), or `None` for `opt` (the module's own ISA, the same as
-/// [`host_isa`]). The default, `none`, has an ISA of its own.
+/// §5.1) compiled without the `opt` backend (see [`ir::wants_opt`]), or
+/// `None` under `opt` (the module's own ISA, the same as [`host_isa`]).
+/// `none` and the default, `auto`, use `opt_level = none` with the default
+/// allocator.
 pub(crate) fn host_isa_ir() -> Option<&'static OwnedTargetIsa> {
     static ISA: std::sync::OnceLock<Option<OwnedTargetIsa>> = std::sync::OnceLock::new();
     ISA.get_or_init(|| match ir::backend() {
         ir::Backend::Opt => None,
         ir::Backend::Fast => host_isa_for(true, Some("single_pass"), false),
-        ir::Backend::None => host_isa_for(true, regalloc_override(), false),
+        ir::Backend::None | ir::Backend::Auto => host_isa_for(true, regalloc_override(), false),
     })
     .as_ref()
 }
@@ -1479,6 +1482,7 @@ impl Inner {
             index,
             reply: self.done_tx.clone(),
             plan: None,
+            ir_opt: false,
             submitted: std::time::Instant::now(),
             owner: self.alive.clone(),
             ticket: None,
@@ -1764,10 +1768,10 @@ impl Inner {
         }
         self.opt_inlined += plan.inline.iter().flatten().map(|c| c.count()).sum::<usize>();
         let name = code.name.to_rust_string();
-        let weights = if stats_enabled() {
-            plan.weight_profile(&src)
+        let (weights, loop_numeric) = if stats_enabled() {
+            (plan.weight_profile(&src), plan.loop_numeric(&src))
         } else {
-            [0; 4]
+            ([0; 4], (0, 0))
         };
         // Anonymous functions are selected by size: `OXJS_OPT_DUMP=#<insns>`.
         let dump =
@@ -1818,6 +1822,7 @@ impl Inner {
         if inline && layout_checks_enabled() {
             src.layouts = layout_candidates(&src, vm);
         }
+        let ir_opt = ir::wants_opt(&plan, &src);
         if self.background && !dump && !ir_dump {
             self.cancel_unwanted(Some(vm));
             let entries = plan.code_entry.clone();
@@ -1834,13 +1839,14 @@ impl Inner {
                 index: slot.func,
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
+                ir_opt,
                 submitted: std::time::Instant::now(),
                 owner: self.alive.clone(),
                 ticket: Some(ticket.clone()),
             });
             if stats_enabled() {
                 stats_line(&format!(
-                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?}, kinds [{}], soft {soft:?})",
+                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?}, kinds [{}], soft {soft:?}, loop numeric {loop_numeric:?}, backend {})",
                     code.insns.len(),
                     weights,
                     ninline,
@@ -1849,7 +1855,8 @@ impl Inner {
                         .iter()
                         .map(|&r| deopt_kind(code, r))
                         .collect::<Vec<_>>()
-                        .join(" ")
+                        .join(" "),
+                    if ir_opt { "opt" } else { "none" }
                 ));
             }
             if let Ok((base_q, opt_q)) = worker::submit(job) {
@@ -1917,9 +1924,10 @@ impl Inner {
         let Some(Ok(m)) = self.module.as_mut() else {
             return None;
         };
-        // `OXJS_IR_BACKEND=fast|none`: compiled with that ISA here, its
-        // machine code defined as bytes (no relocations, as on a worker).
-        let defined = if let Some(isa) = host_isa_ir() {
+        // Without the `opt` backend (`ir::wants_opt`): compiled with the
+        // JSIR ISA here, its machine code defined as bytes (no relocations,
+        // as on a worker).
+        let defined = if let Some(isa) = host_isa_ir().filter(|_| !ir_opt) {
             match self.ctx.compile(&**isa, &mut ControlPlane::default()) {
                 Ok(cc) if cc.buffer.relocs().is_empty() => {
                     let align = u64::from(cc.buffer.min_alignment);
@@ -1978,6 +1986,7 @@ impl Inner {
                 code.insns.len(),
                 start.elapsed().as_secs_f64() * 1e3
             ));
+            let name = format!("{name}\t{}", if ir_opt { "opt" } else { "none" });
             stats_compiled(tier, code.insns.len(), start.elapsed(), bytes, clif, &name);
         }
         Some(true)
@@ -2922,7 +2931,8 @@ impl Inner {
                 }
                 if let Some((name, insns)) = &info {
                     let bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
-                    stats_compiled(tier, *insns, done.time, bytes, done.clif, name);
+                    let name = format!("{name}\t{}", if done.ir_opt { "opt" } else { "none" });
+                    stats_compiled(tier, *insns, done.time, bytes, done.clif, &name);
                 }
                 let len = done.code.as_ref().map_or(0, |(b, _)| b.len());
                 let ok = done.code.is_some_and(|(bytes, align)| {
