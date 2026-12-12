@@ -87,6 +87,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 
+use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::FunctionBuilderContext;
@@ -565,7 +566,9 @@ impl InlineRefusals {
 
 fn inline_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_OPT_INLINE").map_or(true, |v| v != "0"))
+    *ON.get_or_init(|| {
+        std::env::var("OXJS_OPT_INLINE").map_or(true, |v| v != "0") && !ir::mid_profile()
+    })
 }
 
 /// `OXJS_OPT_DUMP=<name>`: dump the optimizing tier's plan, IR and machine
@@ -834,6 +837,19 @@ fn host_isa_tail(fast: bool) -> Option<OwnedTargetIsa> {
 #[cfg(feature = "wasm")]
 fn host_isa_baseline() -> Option<OwnedTargetIsa> {
     host_isa_for(true, Some("single_pass"), false)
+}
+
+/// The host ISA for JSIR code under `OXJS_IR_BACKEND` (design-multitier.md
+/// §5.1), or `None` for the default (`opt`: the module's own ISA, the same
+/// as [`host_isa`]).
+pub(crate) fn host_isa_ir() -> Option<&'static OwnedTargetIsa> {
+    static ISA: std::sync::OnceLock<Option<OwnedTargetIsa>> = std::sync::OnceLock::new();
+    ISA.get_or_init(|| match ir::backend() {
+        ir::Backend::Opt => None,
+        ir::Backend::Fast => host_isa_for(true, Some("single_pass"), false),
+        ir::Backend::None => host_isa_for(true, regalloc_override(), false),
+    })
+    .as_ref()
 }
 
 fn host_isa_for(
@@ -1901,7 +1917,25 @@ impl Inner {
         let Some(Ok(m)) = self.module.as_mut() else {
             return None;
         };
-        let defined = m.module.define_function(id, &mut self.ctx);
+        // `OXJS_IR_BACKEND=fast|none`: compiled with that ISA here, its
+        // machine code defined as bytes (no relocations, as on a worker).
+        let defined = if let Some(isa) = host_isa_ir() {
+            match self.ctx.compile(&**isa, &mut ControlPlane::default()) {
+                Ok(cc) if cc.buffer.relocs().is_empty() => {
+                    let align = u64::from(cc.buffer.min_alignment);
+                    let bytes = cc.code_buffer().to_vec();
+                    m.module
+                        .define_function_bytes(id, align, &bytes, &[])
+                        .map_err(|e| format!("{e:?}"))
+                }
+                Ok(_) => Err("relocations".to_owned()),
+                Err(e) => Err(format!("cranelift: {:?}", e.inner)),
+            }
+        } else {
+            m.module
+                .define_function(id, &mut self.ctx)
+                .map_err(|e| format!("{e:?}"))
+        };
         if (dump || ir_dump)
             && let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref())
         {
@@ -1915,7 +1949,7 @@ impl Inner {
         m.module.clear_context(&mut self.ctx);
         if let Err(e) = defined {
             if tier == "jsir" && stats_enabled() {
-                let mut m = format!("{e:?}");
+                let mut m = e;
                 m.truncate(400);
                 stats_line(&format!("oxjs-jit-stats: jsir code of {name} failed: {m}"));
             }

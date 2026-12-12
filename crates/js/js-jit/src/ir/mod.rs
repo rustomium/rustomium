@@ -97,6 +97,47 @@ pub(crate) fn phase_summary() -> String {
     s
 }
 
+/// The Cranelift settings JSIR code is compiled with (`OXJS_IR_BACKEND`,
+/// design-multitier.md §5.1, measurement step 1b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Backend {
+    /// `opt` (the default): `opt_level = speed` (the e-graph pass) and the
+    /// backtracking register allocator.
+    Opt,
+    /// `fast`: `opt_level = none` (no e-graph pass) and regalloc2's
+    /// single-pass allocator.
+    Fast,
+    /// `none` (diagnostic): `opt_level = none` with the default allocator
+    /// (`OXJS_JIT_REGALLOC`), to separate the two halves of `fast`.
+    None,
+}
+
+/// The JSIR backend named by `OXJS_IR_BACKEND=opt|fast|none` (default
+/// `opt`).
+pub(crate) fn backend() -> Backend {
+    static B: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        match std::env::var("OXJS_IR_BACKEND")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Ok("fast") => Backend::Fast,
+            Ok("none") => Backend::None,
+            _ => Backend::Opt,
+        }
+    })
+}
+
+/// `OXJS_IR_PROFILE=mid` (design-multitier.md §4, approximated for the
+/// measurement step): no inlining, no escape analysis, no range analysis
+/// (stage (e) off) and a single LICM / facts round. Default `full`.
+pub(crate) fn mid_profile() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("OXJS_IR_PROFILE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("mid"))
+    })
+}
+
 fn env_flag(name: &str) -> Option<bool> {
     std::env::var(name).ok().map(|v| {
         !matches!(
@@ -246,7 +287,7 @@ pub(crate) fn home_elision() -> bool {
 /// stage (d) and the passes do not run.
 pub(crate) fn ranges() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("OXJS_IR_RANGES").unwrap_or(true))
+    *ON.get_or_init(|| env_flag("OXJS_IR_RANGES").unwrap_or(true) && !mid_profile())
 }
 
 /// Typed-array elements read in machine code by inlined callees' keyed

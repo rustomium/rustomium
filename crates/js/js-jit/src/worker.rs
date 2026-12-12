@@ -257,7 +257,7 @@ fn start() -> Option<Arc<Queue>> {
         let spawned = std::thread::Builder::new()
             .name(format!("oxide-js-jit-{i}"))
             .stack_size(8 << 20)
-            .spawn(move || work(&isa, &fast, &q));
+            .spawn(move || work(&isa, &fast, crate::host_isa_ir(), &q));
         if spawned.is_ok() {
             started += 1;
         }
@@ -274,7 +274,14 @@ pub(crate) fn ir_size(func: &cranelift_codegen::ir::Function) -> usize {
 }
 
 /// A worker thread: compiles jobs (for the life of the process).
-fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
+/// `ir`: the ISA of JSIR jobs under `OXJS_IR_BACKEND=fast|none` (else they
+/// use `isa`).
+fn work(
+    isa: &OwnedTargetIsa,
+    fast: &OwnedTargetIsa,
+    ir: Option<&OwnedTargetIsa>,
+    queue: &Queue,
+) {
     let mut ctx = Context::new();
     let mut fctx = FunctionBuilderContext::new();
     loop {
@@ -323,7 +330,13 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
             jsir = j;
             ctx.func = func?;
             clif = ir_size(&ctx.func);
-            let isa = if job.fast { fast } else { isa };
+            let isa = if job.plan.is_some() {
+                ir.unwrap_or(isa)
+            } else if job.fast {
+                fast
+            } else {
+                isa
+            };
             match ctx.compile(&**isa, &mut ControlPlane::default()) {
                 Ok(cc) if cc.buffer.relocs().is_empty() => Some((
                     cc.code_buffer().to_vec(),

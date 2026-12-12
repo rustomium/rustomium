@@ -62,7 +62,9 @@ use super::super::types::{Rep, Type};
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        super::super::env_flag("OXJS_IR_ESCAPE").unwrap_or(cfg!(test)) && super::enabled("escape")
+        super::super::env_flag("OXJS_IR_ESCAPE").unwrap_or(cfg!(test))
+            && super::enabled("escape")
+            && !super::super::mid_profile()
     })
 }
 
