@@ -2296,3 +2296,22 @@ fn for_in_light() {
            for (var k in [7, 8]) r.push(k); for (var k in 'ab') r.push(k); } r.join()",
     );
 }
+
+/// Calls of bound functions whose target is a bytecode function push the
+/// target's frame (bound `this`, bound arguments first); other targets go
+/// through `[[Call]]`.
+#[test]
+fn bound_calls_inline() {
+    check(
+        "function f(a, b) { return [typeof this, this && this.k, a, b, arguments.length, arguments.callee === f].join(); } \
+         function s(a) { 'use strict'; return [this, a].join(); } \
+         class K {} var t = { k: 1 }; var r = []; \
+         var g = f.bind(t), h = f.bind(t, 'x'), hh = h.bind(null, 'y'), p = f.bind(5), q = s.bind(7, 8), m = Math.max.bind(null, 3); \
+         var kb = K.bind(null), ab = (() => this === undefined).bind(1); \
+         for (var i = 0; i < 25; i++) { r.push(g(i), g(), h(i), h(i, 9), hh(), p(i), q(), q(i), m(i), ab()); \
+           try { kb(); } catch (e) { r.push(e.constructor.name); } } \
+         function rec(n) { return n === 0 ? 0 : 1 + rb(n - 1); } var rb = rec.bind(null); r.push(rb(200)); \
+         var deep = f; for (var j = 0; j < 5; j++) deep = deep.bind({ k: j }, j); r.push(deep()); \
+         r.push(new g(1, 2) instanceof f); r.join(';')",
+    );
+}

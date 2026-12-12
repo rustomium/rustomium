@@ -2219,6 +2219,9 @@ impl Vm {
             )?;
             return Ok(true);
         }
+        if let Some(pushed) = self.call_bound_inline(rb, callee, args, argc)? {
+            return Ok(pushed);
+        }
         if let Some(o) = self.stack[rb + callee as usize].as_object()
             && let ObjectKind::Native(n) = &self.obj_for_kind(o).kind
         {
@@ -2285,6 +2288,64 @@ impl Vm {
         self.give_arg_vec(a);
         self.set_acc(&(r?));
         Ok(false)
+    }
+
+    /// A bound function in register `callee` whose target is a bytecode
+    /// function that runs inline: the target's frame is pushed with the
+    /// bound `this` and the bound arguments before the call's
+    /// (`Some(true)`), as `[[Call]]` of the bound function would call it,
+    /// without a nested activation. `None` (nothing done) for any other
+    /// callee.
+    fn call_bound_inline(
+        &mut self,
+        rb: usize,
+        callee: u32,
+        args: u32,
+        argc: u32,
+    ) -> JsResult<Option<bool>> {
+        let Some(o) = self.stack[rb + callee as usize].as_object() else {
+            return Ok(None);
+        };
+        let ObjectKind::Bound(b) = &self.obj_for_kind(o).kind else {
+            return Ok(None);
+        };
+        let target = b.target;
+        let ObjectKind::Function(fd) = &self.obj_for_kind(target).kind else {
+            return Ok(None);
+        };
+        if !runs_inline(&fd.code)
+            || matches!(
+                fd.code.kind,
+                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+            )
+        {
+            // Class constructors throw from their nested call.
+            return Ok(None);
+        }
+        let ObjectKind::Bound(b) = &self.obj_for_kind(o).kind else {
+            unreachable!("checked above")
+        };
+        let this = b.this.clone();
+        if icstats::on() {
+            icstats::count(C::CallSpecial);
+        }
+        let start = rb + args as usize;
+        if b.args.is_empty() {
+            self.push_function_frame(
+                target,
+                this,
+                ArgSrc::Stack(start, argc as usize),
+                Value::Undefined,
+                false,
+            )?;
+        } else {
+            let mut a = b.args.clone();
+            for r in &self.stack[start..start + argc as usize] {
+                a.push(self.shapes.prims.val(r));
+            }
+            self.push_function_frame(target, this, ArgSrc::Slice(&a), Value::Undefined, false)?;
+        }
+        Ok(Some(true))
     }
 
     /// `Function.prototype.call` / `apply` called by `Call`, as the
