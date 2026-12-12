@@ -49,6 +49,7 @@ mod media;
 pub(crate) mod oopif;
 mod page_requests;
 mod pdf_viewer;
+mod printing;
 mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
@@ -935,7 +936,9 @@ impl Renderer {
             | ToRenderer::Shutdown
             | ToRenderer::PageReply { .. }
             | ToRenderer::Permissions(_)
-            | ToRenderer::PrintMedia(_)
+            | ToRenderer::PrintBegin
+            | ToRenderer::PrintLayout { .. }
+            | ToRenderer::PrintEnd
             | ToRenderer::Trace(_)
             | ToRenderer::DropFiles { .. }
             | ToRenderer::FrameSetup { .. }

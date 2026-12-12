@@ -2007,6 +2007,7 @@ impl Engine {
             images: Some(&provider),
             widgets: Some(&highlight_painter),
             device_scale: self.viewport.scale,
+            skip_backgrounds: false,
         };
         let mut list = if paint_cache_enabled() {
             rustomium_paint::paint_cached(tree, options, &mut self.paint_cache)
@@ -2075,6 +2076,52 @@ impl Engine {
             scrollers,
             scroller_nodes,
         }
+    }
+
+    /// Paints `page`, one page of the print layout now in this engine (see
+    /// `crate::print`): images, form controls and frames as on screen, no
+    /// selection, caret or form popups; backgrounds only with
+    /// `backgrounds`.
+    pub(crate) fn paint_page(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        page: &FragmentTree,
+        backgrounds: bool,
+    ) -> DisplayList {
+        let frames = self.paint_frames(dom, document);
+        let canvases = self.canvas_images.clone();
+        let canvases = canvases.borrow();
+        let webgl = self.webgl_surfaces.clone();
+        let webgl = webgl.borrow();
+        let raster = Images(&self.images, &self.css_images, &canvases, &webgl);
+        let provider = crate::svg::Provider::new(
+            &raster,
+            dom,
+            document,
+            self.styles.as_ref(),
+            &self.fonts,
+            &self.css_images,
+            self.viewport.scale,
+        )
+        .with_pdf(self.pdf.as_deref());
+        let painter = crate::forms::Painter {
+            dom,
+            fonts: &self.fonts,
+            state: crate::forms::paint_state(&self.forms, &self.element_state, false),
+        };
+        let frame_painter = crate::frames::FramePainter {
+            inner: &painter,
+            frames: &frames,
+            remote: &self.remote_frames,
+        };
+        let options = PaintOptions {
+            images: Some(&provider),
+            widgets: Some(&frame_painter),
+            device_scale: self.viewport.scale,
+            skip_backgrounds: !backgrounds,
+        };
+        rustomium_paint::paint_with_options(page, options)
     }
 
     /// Sets the `:hover` / `:active` state; returns whether it changed (the

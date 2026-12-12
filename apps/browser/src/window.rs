@@ -886,6 +886,7 @@ impl App {
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
+        let mut printed = Vec::new();
         for tab in &mut state.tabs {
             let id = tab.id;
             for update in tab.poll() {
@@ -1021,6 +1022,7 @@ impl App {
                         page_requests.push((id, request, what, url));
                     }
                     TabUpdate::PopupBlocked(url) => page::popup_blocked(id, url),
+                    TabUpdate::Printed(pages) => printed.push((id, pages)),
                     TabUpdate::AuthRequired(url, challenge) => {
                         page::auth_required(id, &url, &challenge);
                     }
@@ -1029,6 +1031,9 @@ impl App {
         }
         for id in committed {
             page::navigated(state, id);
+        }
+        for (id, pages) in printed {
+            print::printed(state, id, pages);
         }
         for (tab, request, what, url) in page_requests {
             page::request(state, tab, request, what, &url, &self.waker);

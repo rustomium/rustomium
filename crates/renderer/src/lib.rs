@@ -93,6 +93,7 @@ pub mod pages;
 pub mod pdf;
 pub mod pdf_vector;
 mod preload;
+pub mod print;
 pub mod protocol;
 pub mod remote;
 mod renderer;
