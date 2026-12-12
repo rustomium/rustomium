@@ -1507,7 +1507,7 @@ fn rt_count(key: impl FnOnce() -> String) {
         *m.entry(key()).or_insert(0) += 1;
         m.values().sum::<u64>()
     });
-    if n % (1 << 18) == 0 {
+    if n.is_multiple_of(1 << 18) {
         for l in rt_counts(false) {
             crate::stats_line(&format!("oxjs-jit-stats: rt {l}"));
         }
