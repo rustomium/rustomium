@@ -63,8 +63,9 @@ pub(crate) const BIN_OPS: [BinOp; 19] = [
 ];
 
 /// The unary operators with stubs (those `Tx::unary` has inline paths
-/// for, except `typeof`, which reads the function's constant pool).
-pub(crate) const UN_OPS: [UnOp; 8] = [
+/// for; `typeof`'s site parameter is the function's `typeof` names).
+pub(crate) const UN_OPS: [UnOp; 9] = [
+    UnOp::TypeOf,
     UnOp::Inc,
     UnOp::Dec,
     UnOp::Neg,
@@ -95,7 +96,8 @@ pub(crate) enum StubKind {
     /// Binary operator `BIN_OPS[op]` with right operand kind `rhs` (see
     /// [`RHS_KINDS`]): `(ctx, lhs, rhs register or immediate, 0, pc)`.
     Binary(u8, u8),
-    /// Unary operator `UN_OPS[op]`: `(ctx, 0, 0, 0, pc)`.
+    /// Unary operator `UN_OPS[op]`: `(ctx, 0, 0, 0, pc)` (`typeof`: the
+    /// address of the function's `typeof` names as the site).
     Unary(u8),
 }
 

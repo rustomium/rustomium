@@ -537,6 +537,16 @@ impl Masm for A64 {
         self.imm(Self::arg_reg(i), v);
     }
 
+    fn arg_reg_addr(&mut self, i: usize, disp: i32) {
+        let r = Self::arg_reg(i);
+        if (0..4096).contains(&disp) {
+            self.w(enc::add_imm(r, X19, disp as u32));
+        } else {
+            self.imm(X17, disp as i64 as u64);
+            self.w(enc::add(r, X19, X17));
+        }
+    }
+
     fn call_table(&mut self, entry: u32) {
         self.note(|| format!("call table[{entry}]"));
         self.mem(false, X16, X22, (entry * 8) as i32);

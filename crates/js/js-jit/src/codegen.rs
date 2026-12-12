@@ -2529,13 +2529,22 @@ impl Tx<'_, '_> {
         let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
         let is_fn = self.b.ins().band(set, small);
         // `TYPEOF_NAMES` order: "object" 1, "function" 7.
-        let base = self.pool_addr(self.code.consts.len());
+        let base = self.typeof_base();
         let f_at = self.b.ins().iadd_imm_s(base, (7 * L::SIZE) as i64);
         let o_at = self.b.ins().iadd_imm_s(base, L::SIZE as i64);
         let src = self.b.ins().select(is_fn, f_at, o_at);
         self.copy(a, src);
         self.next(pc);
         self.b.switch_to_block(vm_path);
+    }
+
+    /// The address of the `typeof` names after the constant pool (a
+    /// stub's site parameter under [`Driver::Stub`]).
+    fn typeof_base(&mut self) -> V {
+        match &self.drv {
+            Driver::Stub(c) => c.site,
+            _ => self.pool_addr(self.code.consts.len()),
+        }
     }
 
     /// Address of entry `i` of the constant pool.
@@ -2887,7 +2896,7 @@ impl Tx<'_, '_> {
                 self.b.ins().brif(prim, fast, &[], slow, &[]);
                 self.b.switch_to_block(fast);
                 let off = self.b.ins().imul_imm_s(t, L::SIZE as i64);
-                let base = self.pool_addr(self.code.consts.len());
+                let base = self.typeof_base();
                 let src = self.b.ins().iadd(base, off);
                 self.copy(a, src);
                 self.next(pc);

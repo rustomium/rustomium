@@ -627,6 +627,11 @@ impl Masm for X64 {
         }
     }
 
+    fn arg_reg_addr(&mut self, i: usize, disp: i32) {
+        let r = self.arg(i).expect("a register argument");
+        self.e.lea(r, Mem::Base(RBX, disp));
+    }
+
     fn call_table(&mut self, entry: u32) {
         self.note(|| format!("call table[{entry}]"));
         self.e.call_m(Mem::Base(R12, (entry * 8) as i32));

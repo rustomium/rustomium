@@ -65,8 +65,11 @@ pub(crate) mod entry {
     pub(crate) const BINARY0: u32 = STA_ENV0 + super::ENV_DEPTHS as u32;
     /// Unary operator `UN_OPS[i]`: `UNARY0 + i`.
     pub(crate) const UNARY0: u32 = BINARY0 + (super::RHS_KINDS * super::BIN_OPS.len()) as u32;
+    /// `h_define_named_fast` (`(ctx, register address, site, layout)`,
+    /// nonzero when done).
+    pub(crate) const DEFINE_NAMED_FAST: u32 = UNARY0 + super::UN_OPS.len() as u32;
     /// The table's length.
-    pub(crate) const COUNT: u32 = UNARY0 + super::UN_OPS.len() as u32;
+    pub(crate) const COUNT: u32 = DEFINE_NAMED_FAST + 1;
 
     /// The right operand kinds of a binary entry (`codegen::stubs`).
     pub(crate) const RHS_ACC: u32 = 0;
@@ -168,6 +171,13 @@ impl State {
         }
     }
 
+    /// Whether the template baseline is on with the stubs in its table.
+    pub(crate) fn stubs_on(&self) -> bool {
+        cfg!(target_arch = "x86_64")
+            && self.forced.unwrap_or_else(enabled)
+            && self.forced_stubs.unwrap_or_else(stubs_wanted)
+    }
+
     /// Whether functions of `insns` instructions are compiled by the
     /// template baseline (on this host).
     pub(crate) fn wanted(&self, insns: usize) -> bool {
@@ -264,6 +274,7 @@ impl Inner {
             t[entry::SET_KEYED as usize] = or(s.set_keyed, h.set_keyed);
             t[entry::LDA_GLOBAL as usize] = or(s.lda_global, h.lda_global);
             t[entry::STA_GLOBAL as usize] = or(s.sta_global, h.sta_global);
+            t[entry::DEFINE_NAMED_FAST as usize] = h.define_named_fast;
             t[entry::LDA_ENV as usize] = h.lda_env;
             t[entry::STA_ENV as usize] = h.sta_env;
             for d in 0..ENV_DEPTHS {
@@ -318,6 +329,12 @@ impl Inner {
             slot: slot as u64,
             table,
             ops: self.tpl.stubs.is_some(),
+            layout: self.layout.as_deref().map_or(0, |o| std::ptr::from_ref(o) as u64),
+            ic_kind: &|i| {
+                code.ics
+                    .get(i as usize)
+                    .map_or(0, |s| oxide_js_vm::ic::head_kind(s.0[0].get()))
+            },
             trace: rt::trace_enabled(),
             int32: oxide_js_vm::value::int32_words(),
         };

@@ -10,7 +10,8 @@
 //! (the same signatures). No value is held in a machine register across a
 //! call or an instruction boundary.
 
-use oxide_js_bytecode::code::{Constant, Handler, InlineCache, Insn, KeyedCache};
+use oxide_js_bytecode::code::{Constant, Handler, InlineCache, Insn, KeyedCache, UnOp};
+use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::RETURN_BIT;
 use oxide_js_vm::value::{RawValue, raw_layout as L};
 
@@ -37,6 +38,11 @@ pub(crate) struct Input<'a> {
     pub(crate) slot: u64,
     /// The helper table.
     pub(crate) table: u64,
+    /// The object layout's address (`rt::ObjLayout`; 0: objects are not
+    /// read in place, no fast helpers).
+    pub(crate) layout: u64,
+    /// The kind of inline-cache site `i`'s head now.
+    pub(crate) ic_kind: &'a dyn Fn(u32) -> u8,
     /// Whether the table holds the operator stubs (`entry::BINARY0`,
     /// `entry::UNARY0`).
     pub(crate) ops: bool,
@@ -555,7 +561,37 @@ impl<M: Masm> Gen<'_, M> {
             Insn::BinaryInt { op, lhs, imm } if self.i.ops => {
                 self.operator(pc, entry::binary(op, entry::RHS_IMM), lhs, imm as u32);
             }
-            Insn::Unary(op) if self.i.ops => self.operator(pc, entry::unary(op), 0, 0),
+            Insn::Unary(op) if self.i.ops => {
+                if op == UnOp::TypeOf {
+                    // The names follow the constant pool (`codegen::pool`).
+                    let names = self.i.pool + (self.i.consts.len() * L::SIZE) as u64;
+                    match entry::unary(op) {
+                        Some(e) => self.operand_call(pc, e, 0, 0, names),
+                        None => self.exec(pc),
+                    }
+                } else {
+                    self.operator(pc, entry::unary(op), 0, 0);
+                }
+            }
+            Insn::DefineNamed { obj, ic, .. } => {
+                // `Tx::define_named_fast`: the fast helper on a site that
+                // defines (or has not run), then the VM.
+                let site = self.i.ic_addr(ic).filter(|_| {
+                    self.i.layout != 0
+                        && matches!((self.i.ic_kind)(ic), kind::DEFINE | kind::EMPTY)
+                });
+                if let (Some(site), Some(d)) = (site, reg_disp(obj)) {
+                    self.m.arg_ctx(0);
+                    self.m.arg_reg_addr(1, d);
+                    self.m.arg_imm(2, site);
+                    self.m.arg_imm(3, self.i.layout);
+                    self.m.call_table(entry::DEFINE_NAMED_FAST);
+                    self.m.reload_regs();
+                    self.m.test(R::W0, false);
+                    self.m.jump_if(Cond::Ne, self.pcs[pc + 1]);
+                }
+                self.exec(pc);
+            }
             Insn::ForInNext { .. } => self.exec_via(pc, entry::FOR_IN_NEXT, true),
             _ => self.exec(pc),
         }

@@ -121,6 +121,9 @@ pub(crate) trait Masm {
     fn arg_ctx(&mut self, i: usize);
     /// Argument `i` of the next call = `v`.
     fn arg_imm(&mut self, i: usize, v: u64);
+    /// Argument `i` of the next call = the address of the register word
+    /// at `disp` (`regs + disp`; only for register arguments).
+    fn arg_reg_addr(&mut self, i: usize, disp: i32);
     /// Calls helper table entry `entry`; the result is in [`R::W0`].
     fn call_table(&mut self, entry: u32);
     /// Calls the compiled entry at `[base + disp]` with `(ctx, pc)`; the

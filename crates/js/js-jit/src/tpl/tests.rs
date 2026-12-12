@@ -499,9 +499,11 @@ fn templates_translate_on_both_architectures() {
             lhs: 1,
         },
         Insn::Unary(oxide_js_bytecode::code::UnOp::Inc),
+        Insn::Unary(oxide_js_bytecode::code::UnOp::TypeOf),
         Insn::LdaGlobal { name: 0, ic: 0 },
         Insn::Jump(5),
         Insn::Yield,
+        Insn::DefineNamed { obj: 1, name: 0, ic: 0 },
         Insn::Return,
     ];
     let consts = vec![Constant::Number(1.5), Constant::Number(f64::NAN)];
@@ -516,6 +518,8 @@ fn templates_translate_on_both_architectures() {
         slot: 0x5000,
         table: 0x6000,
         ops: true,
+        layout: 0x7000,
+        ic_kind: &|_| oxide_js_vm::ic::kind::EMPTY,
         trace: true,
         int32: true,
     };

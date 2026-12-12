@@ -1354,10 +1354,12 @@ impl Inner {
     }
 
     /// Copies the process's shared stubs into this JIT's executable memory
-    /// (once, with `OXJS_JIT_STUBS=1` and objects read in place) and points
-    /// the helper table at them.
+    /// (once, with `OXJS_JIT_STUBS=1` or the template baseline's table, and
+    /// objects read in place) and points the helper table at them: with
+    /// the template baseline, the functions too large for it get the
+    /// Cranelift baseline with stubs (S1's configuration).
     fn install_stubs(&mut self) {
-        if self.stubs_tried || !codegen::stubs::enabled() {
+        if self.stubs_tried || !(codegen::stubs::enabled() || self.tpl.stubs_on()) {
             return;
         }
         self.stubs_tried = true;
