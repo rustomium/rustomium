@@ -42,6 +42,9 @@ libc.workspace = true
 wasm = ["dep:oxide-js-wasm"]
 
 [dev-dependencies]
+# The template baseline's x86-64 encoder oracle (`tpl::tests`); already in
+# the tree as a dependency of cranelift-codegen.
+cranelift-assembler-x64 = "0.138.0"
 wast = { version = "263.0.0", default-features = false, features = ["wasm-module"] }
 oxide-js-builtins.workspace = true
 oxide-js-parser.workspace = true

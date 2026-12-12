@@ -78,6 +78,7 @@ mod jitmap;
 use ir::analysis as opt;
 mod rt;
 mod shared_mem;
+mod tpl;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 mod worker;
@@ -249,6 +250,8 @@ struct Inner {
     stubs_tried: bool,
     /// The virtual-frames descriptors (shared with [`Jit`]).
     virtuals: Rc<inline::Virtuals>,
+    /// The template baseline (`tpl`, design-template-baseline.md S2).
+    tpl: tpl::State,
 }
 
 /// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
@@ -1006,6 +1009,7 @@ impl Jit {
                 swept: 0,
                 stubs_tried: false,
                 virtuals,
+                tpl: tpl::State::new(),
             })),
         })
     }
@@ -1034,6 +1038,15 @@ impl Jit {
     pub fn set_background(&self, on: bool) {
         if let Some(i) = self.inner.borrow_mut().as_mut() {
             i.background = on;
+        }
+    }
+
+    /// Overrides `OXJS_TPL` (the template baseline, `Some(on)`) and
+    /// `OXJS_JIT_STUBS` for its helper table (`stubs`) for this JIT.
+    pub fn set_template(&self, on: Option<bool>, stubs: Option<bool>) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.tpl.forced = on;
+            i.tpl.forced_stubs = stubs;
         }
     }
 
@@ -1470,6 +1483,9 @@ impl Inner {
                 bytes: 0,
                 clif: 0,
             });
+        }
+        if self.tpl.wanted(code.insns.len()) {
+            return self.compile_tpl(code, index, id, pool, calls, data.slot);
         }
         let mut job = Box::new(worker::Job {
             src,

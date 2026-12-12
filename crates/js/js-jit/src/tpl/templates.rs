@@ -1,0 +1,564 @@
+//! The one-pass translation (design-template-baseline.md §6, §7.3): a
+//! template per instruction, architecture-independent above [`Masm`].
+//!
+//! Every template keeps T1's contract (§4): registers and the
+//! accumulator in memory at every instruction boundary, the same leaders
+//! and step charges (`codegen::run_lengths_of`), the same exit codes, the
+//! same helpers with the same arguments. Templates move words and test
+//! tags; everything else is a call through the helper table, whose
+//! entries are `rt.rs` helpers or the shared stubs of `codegen::stubs`
+//! (the same signatures). No value is held in a machine register across a
+//! call or an instruction boundary.
+
+use oxide_js_bytecode::code::{Constant, Handler, InlineCache, Insn, KeyedCache};
+use oxide_js_vm::jit::RETURN_BIT;
+use oxide_js_vm::value::{RawValue, raw_layout as L};
+
+use super::entry;
+use super::masm::{Base, Cond, Label, Masm, R};
+use crate::codegen;
+use crate::rt;
+
+/// What the translation reads of a code block (in place, see §7.4) and
+/// the addresses compiled code embeds.
+pub(crate) struct Input<'a> {
+    pub(crate) insns: &'a [Insn],
+    pub(crate) handlers: &'a [Handler],
+    pub(crate) consts: &'a [Constant],
+    /// Address and number of the inline-cache sites.
+    pub(crate) ics: (usize, usize),
+    /// Address and number of the keyed-load cache sites.
+    pub(crate) keyed: (usize, usize),
+    /// The constant pool (`codegen::pool`).
+    pub(crate) pool: u64,
+    /// The call sites (`codegen::call_sites`).
+    pub(crate) calls: u64,
+    /// The function's `rt::OptSlot` (0: no optimizing tier).
+    pub(crate) slot: u64,
+    /// The helper table.
+    pub(crate) table: u64,
+    /// Whether the table holds the operator stubs (`entry::BINARY0`,
+    /// `entry::UNARY0`).
+    pub(crate) ops: bool,
+    /// Whether every leader calls the trace helper (`OXJS_JIT_TRACE`).
+    pub(crate) trace: bool,
+    /// Whether the VM produces int32 words (`LdaInt`).
+    pub(crate) int32: bool,
+}
+
+impl Input<'_> {
+    fn ic_addr(&self, i: u32) -> Option<u64> {
+        let i = i as usize;
+        (i < self.ics.1).then(|| (self.ics.0 + i * std::mem::size_of::<InlineCache>()) as u64)
+    }
+
+    fn keyed_addr(&self, i: u32) -> Option<u64> {
+        let i = i as usize;
+        (i < self.keyed.1).then(|| (self.keyed.0 + i * std::mem::size_of::<KeyedCache>()) as u64)
+    }
+}
+
+/// The translation state of one function.
+struct Gen<'a, M: Masm> {
+    m: M,
+    i: &'a Input<'a>,
+    /// A label per instruction and the implicit return.
+    pcs: Vec<Label>,
+    runs: Vec<u32>,
+    epilogue: Label,
+    /// Back-edge fragments, one per loop header: `(label, target)`.
+    backedges: Vec<(Label, usize)>,
+    /// Labels of the back-edge fragments by target (`u32::MAX`: none).
+    backedge_of: Vec<u32>,
+    /// Cold fragments of helpers whose result may be the jump target:
+    /// `(label, from, target)`.
+    resumes: Vec<(Label, usize, usize)>,
+}
+
+/// Whether `r`'s word is in reach of a 32-bit displacement.
+fn reg_disp(r: u32) -> Option<i32> {
+    i32::try_from(u64::from(r) * L::SIZE as u64).ok()
+}
+
+/// Translates the function; `None` if it cannot be (an operand out of
+/// reach, a label out of range): the caller keeps the other baseline.
+pub(crate) fn translate<M: Masm>(m: M, input: &Input<'_>) -> Option<(Vec<u8>, Option<String>)> {
+    let n = input.insns.len();
+    if n >= i32::MAX as usize {
+        return None;
+    }
+    let mut g = Gen {
+        m,
+        i: input,
+        pcs: Vec::with_capacity(n + 1),
+        runs: codegen::run_lengths_of(input.insns, input.handlers),
+        epilogue: Label(0),
+        backedges: Vec::new(),
+        backedge_of: vec![u32::MAX; n + 1],
+        resumes: Vec::new(),
+    };
+    for _ in 0..=n {
+        let l = g.m.new_label();
+        g.pcs.push(l);
+    }
+    g.epilogue = g.m.new_label();
+    g.function()?;
+    g.m.finish().ok()
+}
+
+impl<M: Masm> Gen<'_, M> {
+    fn function(&mut self) -> Option<()> {
+        let n = self.i.insns.len();
+        let table = self.m.new_label();
+        let bad = self.m.new_label();
+        let dispatch = self.m.new_label();
+        self.m.prologue(self.i.table);
+        let slot = self.i.slot;
+        let (go0, tier0) = (self.m.new_label(), self.m.new_label());
+        if slot != 0 {
+            // pc 0: the optimized code if installed, else count the call
+            // (`Tx::emit_tier_up_entry`).
+            self.m.test(R::W2, false);
+            self.m.jump_if(Cond::Ne, dispatch);
+            self.m.mov_imm(R::W0, slot);
+            self.m.load(R::W1, Base::R(R::W0), rt::SLOT_OPT_ENTRY);
+            self.m.test(R::W1, true);
+            self.m.jump_if(Cond::Ne, go0);
+            self.m.sub_mem(Base::R(R::W0), rt::SLOT_COUNTER, 1);
+            self.m.jump_if(Cond::Le, tier0);
+            self.m.jump(self.pcs[0]);
+        }
+        self.m.bind(dispatch);
+        self.m.dispatch(n as u32, table, bad);
+
+        let mut call_index = 0u64;
+        for pc in 0..n {
+            self.m.bind(self.pcs[pc]);
+            let insn = self.i.insns[pc];
+            self.m.comment(&|| format!("{pc:5} {insn:?}"));
+            if self.runs[pc] > 0 {
+                if self.i.trace {
+                    self.m.arg_ctx(0);
+                    self.m.arg_imm(1, pc as u64);
+                    self.m.call_table(entry::TRACE);
+                }
+                self.m.sub_mem(Base::Ctx, rt::OFF_BUDGET, self.runs[pc]);
+            }
+            self.insn(pc, insn, &mut call_index)?;
+        }
+        // Past the last instruction: the implicit `return undefined`.
+        self.m.bind(self.pcs[n]);
+        self.m.comment(&|| format!("{n:5} (return undefined)"));
+        self.m.store_undef(Base::Acc, 0);
+        self.exit(RETURN_BIT as u64 | n as u64);
+
+        // Cold code.
+        self.m.comment(&|| "; cold".into());
+        let resumes = std::mem::take(&mut self.resumes);
+        for (l, from, t) in resumes {
+            self.m.bind(l);
+            self.m.cmp_imm(R::W0, t as i32);
+            let dest = self.edge(from, t);
+            self.m.jump_if(Cond::Eq, dest);
+            self.m.jump(self.epilogue);
+        }
+        let mut k = 0;
+        while k < self.backedges.len() {
+            let (l, t) = self.backedges[k];
+            self.backedge(l, t);
+            k += 1;
+        }
+        if slot != 0 {
+            self.m.bind(go0);
+            self.m.mov_imm(R::W0, slot);
+            self.m.call_entry(R::W0, rt::SLOT_OPT_ENTRY, 0);
+            self.m.jump(self.epilogue);
+            self.m.bind(tier0);
+            self.tier_up_call(0);
+            self.m.jump_if(Cond::Eq, self.pcs[0]);
+            self.m.jump(go0);
+        }
+        // Entries at a pc that is not a leader (or past the end) return
+        // the pc (`Tx::emit_dispatch`).
+        self.m.bind(bad);
+        self.m.mov32(R::W0, R::W2);
+        self.m.bind(self.epilogue);
+        self.m.epilogue();
+        let entries: Vec<Label> = (0..=n)
+            .map(|i| {
+                if i == n || self.runs[i] > 0 {
+                    self.pcs[i]
+                } else {
+                    bad
+                }
+            })
+            .collect();
+        self.m.dispatch_table(table, &entries);
+        Some(())
+    }
+
+    /// `h_tier_up(ctx, slot, pc)`; the flags say whether it returned 0.
+    fn tier_up_call(&mut self, pc: usize) {
+        self.m.arg_ctx(0);
+        self.m.arg_imm(1, self.i.slot);
+        self.m.arg_imm(2, pc as u64);
+        self.m.call_table(entry::TIER_UP);
+        self.m.reload_regs();
+        self.m.test(R::W0, true);
+    }
+
+    /// The back-edge fragment to loop header `t` (`Tx::backedge` and
+    /// `Tx::tier_up_backedge`): the hotness counter (on-stack replacement
+    /// into optimized code), the step budget (a safepoint), then the
+    /// header.
+    fn backedge(&mut self, l: Label, t: usize) {
+        self.m.bind(l);
+        self.m.comment(&|| format!("; back-edge to {t}"));
+        let slot = self.i.slot;
+        let budget = self.m.new_label();
+        if slot != 0 {
+            let tier = self.m.new_label();
+            self.m.mov_imm(R::W0, slot);
+            self.m.sub_mem(Base::R(R::W0), rt::SLOT_COUNTER, 1);
+            self.m.jump_if(Cond::Le, tier);
+            self.m.bind(budget);
+            self.budget_check(t);
+            self.m.bind(tier);
+            self.tier_up_call(t);
+            self.m.jump_if(Cond::Eq, budget);
+            self.m.mov_imm(R::W0, slot);
+            self.m.call_entry(R::W0, rt::SLOT_OPT_ENTRY, t as u32);
+            self.m.jump(self.epilogue);
+        } else {
+            self.m.bind(budget);
+            self.budget_check(t);
+        }
+    }
+
+    /// Jumps to `t`, through `h_safepoint` when the budget is exhausted.
+    fn budget_check(&mut self, t: usize) {
+        let sp = self.m.new_label();
+        self.m.load(R::W1, Base::Ctx, rt::OFF_BUDGET);
+        self.m.cmp_imm(R::W1, 0);
+        self.m.jump_if(Cond::Le, sp);
+        self.m.jump(self.pcs[t]);
+        self.m.bind(sp);
+        self.m.arg_ctx(0);
+        self.m.arg_imm(1, t as u64);
+        self.m.call_table(entry::SAFEPOINT);
+        self.m.reload_regs();
+        self.m.cmp_imm(R::W0, 0);
+        self.m.jump_if(Cond::Lt, self.epilogue);
+        self.m.jump(self.pcs[t]);
+    }
+
+    /// The label a branch from `from` to `t` goes to: the instruction, or
+    /// for a back-edge its fragment.
+    fn edge(&mut self, from: usize, t: usize) -> Label {
+        if t > from {
+            return self.pcs[t];
+        }
+        let k = self.backedge_of[t];
+        if k != u32::MAX {
+            return self.backedges[k as usize].0;
+        }
+        let l = self.m.new_label();
+        self.backedge_of[t] = self.backedges.len() as u32;
+        self.backedges.push((l, t));
+        l
+    }
+
+    /// Leaves compiled code with exit code `code`.
+    fn exit(&mut self, code: u64) {
+        self.m.mov_imm(R::W0, code);
+        self.m.jump(self.epilogue);
+    }
+
+    /// Continues after a helper of instruction `pc` returned (in `W0`):
+    /// falls through to `pc + 1`, goes to the instruction's jump target,
+    /// or leaves with the result (`Tx::resume`).
+    fn resume(&mut self, pc: usize) {
+        self.m.cmp_imm(R::W0, pc as i32 + 1);
+        match codegen::target(&self.i.insns[pc]) {
+            Some(t) if (t as usize) <= self.i.insns.len() => {
+                let l = self.m.new_label();
+                self.resumes.push((l, pc, t as usize));
+                self.m.jump_if(Cond::Ne, l);
+            }
+            _ => self.m.jump_if(Cond::Ne, self.epilogue),
+        }
+    }
+
+    /// Instruction `pc` through `h_exec` or `h_exec_light`.
+    fn exec(&mut self, pc: usize) {
+        let light = codegen::light(&self.i.insns[pc]);
+        let e = if light {
+            entry::EXEC_LIGHT
+        } else {
+            entry::EXEC
+        };
+        self.exec_via(pc, e, !light);
+    }
+
+    /// Instruction `pc` through table entry `e` of `h_exec`'s signature.
+    fn exec_via(&mut self, pc: usize, e: u32, reload: bool) {
+        self.m.arg_ctx(0);
+        self.m.arg_imm(1, pc as u64);
+        self.m.call_table(e);
+        if reload {
+            self.m.reload_regs();
+        }
+        self.resume(pc);
+    }
+
+    /// Instruction `pc` through table entry `e` of the property helpers'
+    /// signature `(ctx, a, b, site, pc)`.
+    fn operand_call(&mut self, pc: usize, e: u32, a: u32, b: u32, site: u64) {
+        self.m.arg_ctx(0);
+        self.m.arg_imm(1, u64::from(a));
+        self.m.arg_imm(2, u64::from(b));
+        self.m.arg_imm(3, site);
+        self.m.arg_imm(4, pc as u64);
+        self.m.call_table(e);
+        self.m.reload_regs();
+        self.resume(pc);
+    }
+
+    /// An operator through its stub `e` (`(ctx, a, b, 0, pc)`), or the VM.
+    fn operator(&mut self, pc: usize, e: Option<u32>, a: u32, b: u32) {
+        match e {
+            Some(e) => self.operand_call(pc, e, a, b, 0),
+            None => self.exec(pc),
+        }
+    }
+
+    /// `acc = [W0]`'s word stored.
+    fn acc_word(&mut self, w: u64) {
+        self.m.mov_imm(R::W0, w);
+        self.m.store(Base::Acc, 0, R::W0);
+    }
+
+    /// `acc = undefined + k`.
+    fn acc_special(&mut self, k: i32) {
+        if k == 0 {
+            self.m.store_undef(Base::Acc, 0);
+        } else {
+            self.m.undef_plus(R::W0, k);
+            self.m.store(Base::Acc, 0, R::W0);
+        }
+    }
+
+    /// Branches to `t` (from `pc`) if `c` holds after a comparison.
+    fn branch(&mut self, pc: usize, c: Cond, t: usize) {
+        let l = self.edge(pc, t);
+        self.m.jump_if(c, l);
+    }
+
+    fn insn(&mut self, pc: usize, insn: Insn, call_index: &mut u64) -> Option<()> {
+        let special = |bits: u64| (bits - L::UNDEFINED) as i32;
+        match insn {
+            Insn::LdaUndefined => self.acc_special(0),
+            Insn::LdaNull => self.acc_special(special(L::NULL)),
+            Insn::LdaFalse => self.acc_special(special(L::FALSE)),
+            Insn::LdaTrue => self.acc_special(special(L::TRUE)),
+            Insn::LdaHole => self.acc_special(special(L::EMPTY)),
+            Insn::LdaInt(i) => {
+                let w = if self.i.int32 {
+                    RawValue::Int32(i).bits()
+                } else {
+                    RawValue::Number(f64::from(i)).bits()
+                };
+                self.acc_word(w);
+            }
+            Insn::LdaConst(c) => match self.i.consts.get(c as usize) {
+                Some(Constant::Number(n)) => self.acc_word(RawValue::Number(*n).bits()),
+                Some(Constant::String(_)) => {
+                    let at = self.i.pool + u64::from(c) * L::SIZE as u64;
+                    self.m.mov_imm(R::W0, at);
+                    self.m.load(R::W0, Base::R(R::W0), 0);
+                    self.m.store(Base::Acc, 0, R::W0);
+                }
+                _ => self.exec(pc),
+            },
+            Insn::Ldar(r) => {
+                let d = reg_disp(r)?;
+                self.m.load(R::W0, Base::Regs, d);
+                self.m.store(Base::Acc, 0, R::W0);
+            }
+            Insn::Star(r) => {
+                let d = reg_disp(r)?;
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.store(Base::Regs, d, R::W0);
+            }
+            Insn::Mov { src, dst } => {
+                let (s, d) = (reg_disp(src)?, reg_disp(dst)?);
+                self.m.load(R::W0, Base::Regs, s);
+                self.m.store(Base::Regs, d, R::W0);
+            }
+            Insn::LdaThisArg => {
+                self.m.load(R::W0, Base::Ctx, rt::OFF_THIS);
+                self.m.load(R::W0, Base::R(R::W0), 0);
+                self.m.store(Base::Acc, 0, R::W0);
+            }
+            Insn::LdaArg(a) => {
+                let (Ok(ai), Some(d)) = (i32::try_from(a), reg_disp(a)) else {
+                    self.exec(pc);
+                    return Some(());
+                };
+                let none = self.m.new_label();
+                let done = self.m.new_label();
+                self.m.load(R::W1, Base::Ctx, rt::OFF_ARGC);
+                self.m.cmp_imm(R::W1, ai);
+                self.m.jump_if(Cond::BelowEq, none);
+                self.m.load(R::W0, Base::Ctx, rt::OFF_ARGS);
+                self.m.load(R::W0, Base::R(R::W0), d);
+                self.m.store(Base::Acc, 0, R::W0);
+                self.m.jump(done);
+                self.m.bind(none);
+                self.m.store_undef(Base::Acc, 0);
+                self.m.bind(done);
+            }
+            Insn::ThrowIfHole(_) => {
+                let ok = self.m.new_label();
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.undef_plus(R::W1, special(L::EMPTY));
+                self.m.cmp(R::W0, R::W1);
+                self.m.jump_if(Cond::Ne, ok);
+                self.exec(pc);
+                self.m.bind(ok);
+            }
+            Insn::Jump(t) => {
+                let l = self.edge(pc, t as usize);
+                self.m.jump(l);
+            }
+            Insn::JumpIfTrue(t) | Insn::JumpIfFalse(t) => {
+                let on_true = matches!(insn, Insn::JumpIfTrue(_));
+                let t = t as usize;
+                let to = self.edge(pc, t);
+                let next = self.pcs[pc + 1];
+                let (if_true, if_false) = if on_true { (to, next) } else { (next, to) };
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.undef_plus(R::W1, special(L::TRUE));
+                self.m.cmp(R::W0, R::W1);
+                self.m.jump_if(Cond::Eq, if_true);
+                self.m.undef_plus(R::W1, special(L::FALSE));
+                self.m.cmp(R::W0, R::W1);
+                self.m.jump_if(Cond::Eq, if_false);
+                self.m.arg_ctx(0);
+                self.m.call_table(entry::TRUTHY);
+                self.m.test(R::W0, false);
+                self.m
+                    .jump_if(if on_true { Cond::Ne } else { Cond::Eq }, to);
+            }
+            Insn::JumpIfNullish(t) | Insn::JumpIfNotNullish(t) => {
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.or_imm(R::W0, 1);
+                self.m.undef_plus(R::W1, special(L::NULL));
+                self.m.cmp(R::W0, R::W1);
+                let c = if matches!(insn, Insn::JumpIfNullish(_)) {
+                    Cond::Eq
+                } else {
+                    Cond::Ne
+                };
+                self.branch(pc, c, t as usize);
+            }
+            Insn::JumpIfUndefined(t) | Insn::JumpIfNotUndefined(t) => {
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.cmp_undef(R::W0);
+                let c = if matches!(insn, Insn::JumpIfUndefined(_)) {
+                    Cond::Eq
+                } else {
+                    Cond::Ne
+                };
+                self.branch(pc, c, t as usize);
+            }
+            Insn::JumpIfObject(t) => {
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.shr(R::W0, L::TAG_SHIFT as u8);
+                self.m.cmp_imm(R::W0, L::TAG_OBJECT as i32);
+                self.branch(pc, Cond::Eq, t as usize);
+            }
+            Insn::JumpIfNotHole(t) => {
+                self.m.load(R::W0, Base::Acc, 0);
+                self.m.undef_plus(R::W1, special(L::EMPTY));
+                self.m.cmp(R::W0, R::W1);
+                self.branch(pc, Cond::Ne, t as usize);
+            }
+            Insn::JumpIfIntEq { reg, value, target } => {
+                // The Number in the register equals `value`: its int32
+                // word, or a double with the same bits (or -0 for 0).
+                let d = reg_disp(reg)?;
+                self.m.load(R::W0, Base::Regs, d);
+                let mut words = vec![RawValue::Number(f64::from(value)).bits()];
+                if self.i.int32 {
+                    words.push(RawValue::Int32(value).bits());
+                }
+                if value == 0 {
+                    words.push((-0.0f64).to_bits());
+                }
+                for w in words {
+                    self.m.mov_imm(R::W1, w);
+                    self.m.cmp(R::W0, R::W1);
+                    self.branch(pc, Cond::Eq, target as usize);
+                }
+            }
+            Insn::Return => self.exit(RETURN_BIT as u64 | pc as u64),
+            Insn::GeneratorStart | Insn::Yield | Insn::YieldRaw | Insn::Await => {
+                self.exit(pc as u64);
+            }
+            Insn::GetNamed { obj, name, ic } | Insn::SetNamed { obj, name, ic } => {
+                let e = if matches!(insn, Insn::GetNamed { .. }) {
+                    entry::GET_NAMED
+                } else {
+                    entry::SET_NAMED
+                };
+                match self.i.ic_addr(ic) {
+                    Some(site) => self.operand_call(pc, e, obj, name, site),
+                    None => self.exec(pc),
+                }
+            }
+            Insn::LdaGlobal { name, ic } | Insn::StaGlobal { name, ic } => {
+                let e = if matches!(insn, Insn::LdaGlobal { .. }) {
+                    entry::LDA_GLOBAL
+                } else {
+                    entry::STA_GLOBAL
+                };
+                match self.i.ic_addr(ic) {
+                    Some(site) => self.operand_call(pc, e, 0, name, site),
+                    None => self.exec(pc),
+                }
+            }
+            Insn::GetKeyed { obj, ic } => match self.i.keyed_addr(ic) {
+                Some(site) => self.operand_call(pc, entry::GET_KEYED, obj, ic, site),
+                None => self.exec(pc),
+            },
+            Insn::SetKeyed { obj, key } => self.operand_call(pc, entry::SET_KEYED, obj, key, 0),
+            Insn::LdaEnv { depth, slot } | Insn::StaEnv { depth, slot } => {
+                let store = matches!(insn, Insn::StaEnv { .. });
+                self.operand_call(pc, entry::env(store, depth), depth, slot, 0);
+            }
+            Insn::Call { .. } => {
+                let site = self.i.calls + *call_index * std::mem::size_of::<rt::CallSite>() as u64;
+                *call_index += 1;
+                self.m.arg_ctx(0);
+                self.m.arg_imm(1, site);
+                self.m.call_table(entry::CALL);
+                self.m.reload_regs();
+                self.resume(pc);
+            }
+            Insn::Binary { op, lhs } if self.i.ops => {
+                self.operator(pc, entry::binary(op, entry::RHS_ACC), lhs, 0);
+            }
+            Insn::BinaryReg { op, lhs, rhs } if self.i.ops => {
+                self.operator(pc, entry::binary(op, entry::RHS_REG), lhs, rhs);
+            }
+            Insn::BinaryInt { op, lhs, imm } if self.i.ops => {
+                self.operator(pc, entry::binary(op, entry::RHS_IMM), lhs, imm as u32);
+            }
+            Insn::Unary(op) if self.i.ops => self.operator(pc, entry::unary(op), 0, 0),
+            Insn::ForInNext { .. } => self.exec_via(pc, entry::FOR_IN_NEXT, true),
+            _ => self.exec(pc),
+        }
+        Some(())
+    }
+}

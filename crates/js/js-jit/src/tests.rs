@@ -90,7 +90,35 @@ fn check(src: &str) -> (String, JitStats) {
             "threshold {threshold}, optimizing threshold {opt}, script:\n{src}"
         );
     }
+    // The template baseline (design-template-baseline.md S2): with the
+    // shared stubs and with the plain helpers, alone and with the
+    // optimizing tier on top (forced and after a few iterations).
+    for (threshold, stubs, opt) in [
+        (0, true, None),
+        (3, true, None),
+        (0, false, None),
+        (0, true, Some(0)),
+        (3, false, Some(2)),
+    ] {
+        let got = eval_tpl(src, threshold, stubs, opt);
+        assert_eq!(
+            got, expected,
+            "template baseline, threshold {threshold}, stubs {stubs}, optimizing threshold {opt:?}, script:\n{src}"
+        );
+    }
     (expected, stats)
+}
+
+/// Runs `src` with the template baseline (`stubs`: the shared stubs in
+/// its helper table; `opt`: the optimizing tier's threshold).
+fn eval_tpl(src: &str, threshold: u32, stubs: bool, opt: Option<u32>) -> String {
+    let mut vm = new_vm();
+    let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+    assert!(jit.enable_inline_objects(&vm));
+    jit.set_template(Some(true), Some(stubs));
+    jit.set_opt(opt);
+    vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    eval(&mut vm, src)
 }
 
 /// A VM with the JIT and its optimizing tier.
