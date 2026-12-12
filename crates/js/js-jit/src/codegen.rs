@@ -34,6 +34,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use oxide_js_bytecode::code::{
     BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, JitInfo, UnOp,
 };
+use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::{RawValue, Value, raw_layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
@@ -564,8 +565,9 @@ pub(crate) fn pool(vm: &mut oxide_js_vm::Vm, code: &CodeBlock) -> Box<[RawValue]
             _ => RawValue::Undefined,
         })
         .collect();
-    // The VM's pinned `typeof` strings (shared with the interpreter).
-    v.extend_from_slice(&vm.typeof_raws()[..TYPEOF_NAMES.len()]);
+    // The VM's pinned `typeof` strings (shared with the interpreter),
+    // "function" last (`Tx::typeof_object`).
+    v.extend_from_slice(&vm.typeof_raws()[..oxide_js_vm::vm::TYPEOF_NAMES.len()]);
     v.into_boxed_slice()
 }
 
@@ -2445,6 +2447,64 @@ impl Tx<'_, '_> {
         self.b.ins().select(d, three, tagged)
     }
 
+    /// `typeof` of the object word `w` (the accumulator, at `a`) when it
+    /// needs no VM: "function" for bytecode functions, built-ins and bound
+    /// functions, "object" for other objects except proxies, while no
+    /// `[[IsHTMLDDA]]` object exists; then continues after `pc`. Anything
+    /// else (not an object, a proxy, a forwarded or stale cell) falls
+    /// through for the VM, in the block current on return.
+    fn typeof_object(&mut self, pc: usize, a: V, w: V) {
+        let Some(o) = self.obj else {
+            return;
+        };
+        let vm_path = self.b.create_block();
+        let dda = self.html_dda_used();
+        let none = self.b.ins().icmp_imm_s(IntCC::Equal, dda, 0);
+        self.guard(none, vm_path);
+        let r = self.word_oref(&o, w, vm_path, None, None);
+        // The kind tag (a compact object is ordinary; one forwarded to a
+        // cell goes to the VM).
+        let ob = r.addr;
+        let kind = self.split_repr(
+            r.repr,
+            types::I32,
+            |t| t.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32),
+            |t| {
+                let shape = t.b.ins().load(types::I32, mem(), ob, 0);
+                let real = t.b.ins().icmp_imm_s(
+                    IntCC::UnsignedLessThan,
+                    shape,
+                    i64::from(oxide_js_vm::COMPACT_FORWARDED as i32),
+                );
+                let ordinary = t.b.ins().iconst(types::I32, i64::from(kind_tags::ORDINARY));
+                let proxy = t.b.ins().iconst(types::I32, i64::from(kind_tags::PROXY));
+                t.b.ins().select(real, ordinary, proxy)
+            },
+        );
+        let proxy = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kind, i64::from(kind_tags::PROXY));
+        let not_proxy = self.b.ins().icmp_imm_s(IntCC::Equal, proxy, 0);
+        self.guard(not_proxy, vm_path);
+        let callable = (1 << kind_tags::FUNCTION) | (1 << kind_tags::NATIVE) | (1 << kind_tags::BOUND);
+        let m = self.b.ins().iconst(types::I32, i64::from(callable));
+        let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, kind, 32);
+        let k = self.b.ins().band_imm_s(kind, 31);
+        let bit = self.b.ins().ushr(m, k);
+        let bit = self.b.ins().band_imm_s(bit, 1);
+        let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
+        let is_fn = self.b.ins().band(set, small);
+        // `TYPEOF_NAMES` order: "object" 1, "function" 7.
+        let base = self.pool_addr(self.code.consts.len());
+        let f_at = self.b.ins().iadd_imm_s(base, (7 * L::SIZE) as i64);
+        let o_at = self.b.ins().iadd_imm_s(base, L::SIZE as i64);
+        let src = self.b.ins().select(is_fn, f_at, o_at);
+        self.copy(a, src);
+        self.next(pc);
+        self.b.switch_to_block(vm_path);
+    }
+
     /// Address of entry `i` of the constant pool.
     fn pool_addr(&mut self, i: usize) -> V {
         self.b.ins().iconst(PTR, self.pool + (i * L::SIZE) as i64)
@@ -2796,6 +2856,7 @@ impl Tx<'_, '_> {
                 self.copy(a, src);
                 self.next(pc);
                 self.b.switch_to_block(slow);
+                self.typeof_object(pc, a, w);
                 self.exec(pc);
             }
             UnOp::ToPropertyKey => {
