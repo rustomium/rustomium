@@ -510,9 +510,15 @@ impl Vm {
         new_target: Value,
         construct: bool,
     ) -> JsResult<Value> {
-        match self.run_with(None, |vm| {
+        use crate::vm::interp_profile as prof;
+        let origin = prof::on().then(|| prof::set_origin(prof::ORIGIN_NATIVE));
+        let r = self.run_with(None, |vm| {
             vm.push_function_frame(func, this, ArgSrc::Slice(args), new_target, construct)
-        })? {
+        });
+        if let Some(o) = origin {
+            prof::set_origin(o);
+        }
+        match r? {
             Outcome::Return(v) => Ok(v),
             _ => Err(self.type_error("unexpected suspension")),
         }

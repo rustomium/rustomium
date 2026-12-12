@@ -238,7 +238,15 @@ impl Vm {
             virt: 0,
             result: RawValue::Empty,
         });
-        let r = self.run_callback_frame(p, entry, roots_mark);
+        let r = if crate::vm::interp_profile::on() {
+            use crate::vm::interp_profile as prof;
+            let o = prof::set_origin(prof::ORIGIN_NATIVE);
+            let r = self.run_callback_frame(p, entry, roots_mark);
+            prof::set_origin(o);
+            r
+        } else {
+            self.run_callback_frame(p, entry, roots_mark)
+        };
         self.frames.truncate(entry);
         self.stack.truncate(base);
         self.set_acc(&p.saved_acc);

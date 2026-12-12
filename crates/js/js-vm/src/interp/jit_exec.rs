@@ -1332,7 +1332,15 @@ impl Vm {
     /// exception propagates from the caller's call instruction).
     fn jit_interpret_nested(&mut self, entry: usize) -> i64 {
         let roots_mark = self.roots_mark();
-        let r = self.interpret(entry, None, roots_mark);
+        let r = if crate::vm::interp_profile::on() {
+            use crate::vm::interp_profile as prof;
+            let o = prof::set_origin(prof::ORIGIN_NESTED);
+            let r = self.interpret(entry, None, roots_mark);
+            prof::set_origin(o);
+            r
+        } else {
+            self.interpret(entry, None, roots_mark)
+        };
         self.frames.truncate(entry);
         self.roots_truncate(roots_mark);
         let Some(caller) = self.frames.last() else {
