@@ -2917,7 +2917,7 @@ pub(crate) mod interp_profile {
         line(&snapshot_line(c));
         let n = SNAPSHOTS.get() + 1;
         SNAPSHOTS.set(n);
-        if n % REPORT_EVERY == 0 {
+        if n.is_multiple_of(REPORT_EVERY) {
             report(c);
         }
     }
