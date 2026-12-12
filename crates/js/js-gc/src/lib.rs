@@ -1070,7 +1070,7 @@ impl<T: Trace> Heap<T> {
     /// Like [`Heap::alloc`], with the value made by `make` once its slot is
     /// known: inlined, the value can be built in its slot rather than built
     /// elsewhere and copied (cells are 144 bytes).
-    #[inline]
+    #[inline(always)]
     pub fn alloc_with(&mut self, make: impl FnOnce() -> T) -> Handle {
         self.stats.live += 1;
         self.stats.allocated_since_gc += 1;
