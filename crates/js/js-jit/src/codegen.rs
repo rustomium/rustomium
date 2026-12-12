@@ -1808,14 +1808,19 @@ impl Tx<'_, '_> {
 
     /// Executes instruction `pc` in the VM and continues where it says.
     fn exec(&mut self, pc: usize) {
-        let p = match &self.drv {
-            Driver::Stub(c) => c.pc,
-            _ => self.iconst32(pc as i64),
-        };
         let addr = if light(&self.code.insns[pc]) {
             self.helpers.exec_light
         } else {
             self.helpers.exec
+        };
+        self.exec_via(pc, addr);
+    }
+
+    /// Instruction `pc` through helper `addr`, of [`Tx::exec`]'s signature.
+    fn exec_via(&mut self, pc: usize, addr: i64) {
+        let p = match &self.drv {
+            Driver::Stub(c) => c.pc,
+            _ => self.iconst32(pc as i64),
         };
         let sig = self.sig_exec;
         let ctx = self.ctx();
@@ -2412,6 +2417,7 @@ impl Tx<'_, '_> {
             Insn::GeneratorStart | Insn::Yield | Insn::YieldRaw | Insn::Await => {
                 self.exit_at(pc);
             }
+            Insn::ForInNext { .. } => self.exec_via(pc, self.helpers.for_in_next),
             _ => self.exec(pc),
         }
     }

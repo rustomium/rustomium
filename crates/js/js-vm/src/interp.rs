@@ -2325,7 +2325,10 @@ impl Vm {
                 return Ok(Some(false));
             }
             ObjectKind::Native(n)
-                if matches!(n.special, NativeSpecial::None | NativeSpecial::HasOwnProperty) =>
+                if matches!(
+                    n.special,
+                    NativeSpecial::None | NativeSpecial::HasOwnProperty | NativeSpecial::Pure(_)
+                ) =>
             {
                 let (f, realm) = (n.f, n.realm);
                 return self.call_special_native(rb, special, target, f, realm, args, argc);
@@ -2378,9 +2381,10 @@ impl Vm {
                 r?;
                 Ok(Some(true))
             }
-            NativeSpecial::None | NativeSpecial::LazyProperty | NativeSpecial::HasOwnProperty => {
-                Ok(None)
-            }
+            NativeSpecial::None
+            | NativeSpecial::LazyProperty
+            | NativeSpecial::HasOwnProperty
+            | NativeSpecial::Pure(_) => Ok(None),
         }
     }
 
@@ -2474,7 +2478,10 @@ impl Vm {
                 self.recycle_values(vals);
                 r
             }
-            NativeSpecial::None | NativeSpecial::LazyProperty | NativeSpecial::HasOwnProperty => {
+            NativeSpecial::None
+            | NativeSpecial::LazyProperty
+            | NativeSpecial::HasOwnProperty
+            | NativeSpecial::Pure(_) => {
                 return Ok(None);
             }
         };

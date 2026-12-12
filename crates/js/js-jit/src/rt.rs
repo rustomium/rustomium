@@ -40,8 +40,8 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::compact_header;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
-    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, JitLayout,
-    NAMED_SHAPED, RETURN_BIT,
+    CALL_NATIVE, CALL_NOT_NATIVE, CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXEC_NOT_LIGHT,
+    EXIT_FRAMES, EXIT_THROW, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
 };
 use oxide_js_vm::object::kind_tags;
 
@@ -97,6 +97,8 @@ pub(crate) struct Helpers {
     pub(crate) exec: i64,
     /// [`h_exec_light`]: as `exec`, for some instructions.
     pub(crate) exec_light: i64,
+    /// [`h_for_in_next`]: as `exec`, for `ForInNext`.
+    pub(crate) for_in_next: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
     /// [`h_safepoint`]: `(ctx, pc) -> 0 or exit code`.
@@ -207,6 +209,7 @@ impl Helpers {
         Helpers {
             exec: h_exec as *const () as i64,
             exec_light: h_exec_light as *const () as i64,
+            for_in_next: h_for_in_next as *const () as i64,
             call: h_call as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
@@ -769,6 +772,18 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
             }
             rt_count(|| format!("call {d}"));
         }
+        // Built-in callees: answered without a native activation
+        // (`hasOwnProperty`, pure built-ins), else called directly.
+        match with_vm_light(ctx, |vm| vm.jit_call_pure(&site.op)) {
+            CALL_NOT_NATIVE => {}
+            CALL_NATIVE => {
+                let r = with_vm(ctx, |vm| vm.jit_call_native(&site.op));
+                if r != CALL_NOT_NATIVE {
+                    return r;
+                }
+            }
+            r => return r,
+        }
         let pc = site.op.pc;
         let jit = &*(*ctx).jit;
         // A callee without compiled code yet (design-jsir.md §14.32).
@@ -809,8 +824,21 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
             }
             e
         };
+        let captures = site.captures.get();
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
             site.capture(ctx, &o, e, jit.opt_entry_addr(func));
+        }
+        if crate::stats_enabled() {
+            let k = if entry.is_none() {
+                "callee not compiled"
+            } else if !was_ready {
+                "no template before"
+            } else if site.captures.get() != captures {
+                "other callee"
+            } else {
+                "same callee"
+            };
+            rt_count(|| format!("bytecode call: {k}"));
         }
         // A compilation that refused this site for "no template" is redone
         // once the callee returned (design-jsir.md §14.32).
@@ -1444,6 +1472,23 @@ extern "C" fn h_exec_light(ctx: *mut Ctx, pc: u32) -> i64 {
     // SAFETY: only called by compiled code, with its context block, for
     // such instructions.
     unsafe { with_vm_light(ctx, |vm| vm.jit_exec(pc)) }
+}
+
+/// `ForInNext`: the loop's fast path ([`Vm::jit_for_in_next_light`])
+/// without synchronizing the frame pointers and the step budget, else as
+/// [`h_exec`].
+extern "C" fn h_for_in_next(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "exec");
+    }
+    // SAFETY: only called by compiled code, with its context block; the
+    // fast path never calls into JavaScript or resizes the stacks.
+    let r = unsafe { with_vm_light(ctx, |vm| vm.jit_for_in_next_light(pc)) };
+    if r != EXEC_NOT_LIGHT {
+        return r;
+    }
+    // SAFETY: as for `h_exec`.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
 }
 
 thread_local! {

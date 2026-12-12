@@ -12,8 +12,12 @@ use super::{Flow, Outcome, number_binary};
 use crate::ic;
 use oxide_js_bytecode::code::CodeKind;
 
-use crate::jit::{ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, RETURN_BIT};
-use crate::object::ObjectKind;
+use crate::icstats::{self, C};
+use crate::jit::{
+    CALL_NATIVE, CALL_NOT_NATIVE, ENTER_BASE, EXIT_FRAMES, EXEC_NOT_LIGHT, EXIT_THROW, JitCallOp,
+    RETURN_BIT,
+};
+use crate::object::{NativeSpecial, ObjectKind, PureNative};
 use crate::value::{RawValue, Value};
 use crate::vm::{JsResult, Vm};
 
@@ -380,6 +384,213 @@ impl Vm {
                 i64::from(op.pc) + 1
             }
             Ok(true) => self.jit_callee(),
+            Err(e) => self.jit_throw(e),
+        }
+    }
+
+    /// A `Call` of compiled code whose callee is a built-in that needs no
+    /// native activation: `hasOwnProperty` (called directly or through
+    /// `Function.prototype.call`) answered by [`Vm::has_own_fast`], and the
+    /// [`PureNative`]s whose arguments need no conversion. Returns the
+    /// next pc with the result in the accumulator, or (nothing done)
+    /// [`CALL_NATIVE`] for a built-in [`Vm::jit_call_native`] calls and
+    /// [`CALL_NOT_NATIVE`] for any other callee (the generic path).
+    ///
+    /// Never calls into JavaScript, collects garbage or resizes the stacks,
+    /// so compiled code's frame pointers and step budget stay valid. The
+    /// frame's pc is not updated (nothing can observe it).
+    pub fn jit_call_pure(&mut self, op: &JitCallOp) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let Some(o) = self.stack[rb + op.callee as usize].as_object() else {
+            return CALL_NOT_NATIVE;
+        };
+        let ObjectKind::Native(n) = &self.obj_for_kind(o).kind else {
+            return CALL_NOT_NATIVE;
+        };
+        let next = i64::from(op.pc) + 1;
+        let args = rb + op.args as usize;
+        let argc = op.argc as usize;
+        let arg = |vm: &Vm, i: usize| {
+            if i < argc {
+                vm.stack[args + i]
+            } else {
+                RawValue::Undefined
+            }
+        };
+        // What `jit_call_native` does with a built-in this path leaves.
+        let native = if argc <= super::NATIVE_INLINE_ARGS && icstats::knobs().native_call {
+            CALL_NATIVE
+        } else {
+            CALL_NOT_NATIVE
+        };
+        let r = match n.special {
+            NativeSpecial::None => return native,
+            NativeSpecial::LazyProperty | NativeSpecial::FunctionApply => return CALL_NOT_NATIVE,
+            NativeSpecial::HasOwnProperty => {
+                if argc == 0 || !icstats::knobs().native_call {
+                    return CALL_NOT_NATIVE;
+                }
+                let this = self.stack[rb + op.this as usize];
+                match self.has_own_fast(this, arg(self, 0)) {
+                    Some(b) => RawValue::Bool(b),
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
+            NativeSpecial::FunctionCall => {
+                // `hasOwnProperty.call(o, k)`.
+                let target = self.stack[rb + op.this as usize].as_object();
+                let own = target.is_some_and(|t| {
+                    matches!(&self.obj_for_kind(t).kind,
+                        ObjectKind::Native(m) if m.special == NativeSpecial::HasOwnProperty)
+                });
+                if !own || argc < 2 || !icstats::knobs().native_call {
+                    return CALL_NOT_NATIVE;
+                }
+                match self.has_own_fast(arg(self, 0), arg(self, 1)) {
+                    Some(b) => RawValue::Bool(b),
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
+            NativeSpecial::Pure(p) => match self.pure_native(p, arg(self, 0), arg(self, 1)) {
+                Some(r) => r,
+                None => return native,
+            },
+        };
+        self.acc = r;
+        next
+    }
+
+    /// The result of built-in `p` called with the first two arguments `a`
+    /// and `b` (raw, `undefined` when absent), if computing it needs no
+    /// conversion, allocation or JavaScript; `None`: call the built-in.
+    fn pure_native(&self, p: PureNative, a: RawValue, b: RawValue) -> Option<RawValue> {
+        Some(match p {
+            PureNative::ObjectIs => {
+                let same = match (a.unpack(), b.unpack()) {
+                    (Raw::Number(x), Raw::Number(y)) => {
+                        (x.is_nan() && y.is_nan())
+                            || (x == y && x.is_sign_negative() == y.is_sign_negative())
+                    }
+                    (Raw::Undefined, Raw::Undefined) | (Raw::Null, Raw::Null) => true,
+                    (Raw::Bool(x), Raw::Bool(y)) => x == y,
+                    (Raw::Object(x), Raw::Object(y)) => x == y,
+                    (Raw::String(_), Raw::String(_))
+                    | (Raw::Symbol(_), Raw::Symbol(_))
+                    | (Raw::BigInt(_), Raw::BigInt(_)) => crate::conv::same_value(
+                        &self.shapes.prims.val(&a),
+                        &self.shapes.prims.val(&b),
+                    ),
+                    _ => false,
+                };
+                RawValue::Bool(same)
+            }
+            PureNative::ArrayIsArray => match a.as_object() {
+                Some(o) => match &self.obj_for_kind(o).kind {
+                    ObjectKind::Array { .. } => RawValue::Bool(true),
+                    // IsArray looks through proxies (and throws for a
+                    // revoked one).
+                    ObjectKind::Proxy(_) => return None,
+                    _ => RawValue::Bool(false),
+                },
+                None => RawValue::Bool(false),
+            },
+            PureNative::MathRound => {
+                let n = a.as_number()?;
+                let f = n.floor();
+                // Ties toward +Infinity; -0 for results of 0 from below
+                // (`floor(n + 0.5)` is wrong for odd integers beyond 2^52).
+                let r = if n - f >= 0.5 { f + 1.0 } else { f };
+                RawValue::Number(if r == 0.0 && n.is_sign_negative() {
+                    -0.0
+                } else {
+                    r
+                })
+            }
+            PureNative::IsNaN => RawValue::Bool(a.as_number()?.is_nan()),
+        })
+    }
+
+    /// `ForInNext` at `pc` of the top frame for compiled code while the
+    /// loop is on its fast path and the object still has the shape the
+    /// loop started with: the next key into the accumulator, or the jump
+    /// to the loop's end; returns the next pc. [`EXEC_NOT_LIGHT`] (nothing
+    /// done) otherwise. Never calls into JavaScript, collects garbage or
+    /// resizes the stacks.
+    pub fn jit_for_in_next_light(&mut self, pc: u32) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let Some(&Insn::ForInNext { iter, done }) = self.frames[fi].code.insns.get(pc as usize)
+        else {
+            return EXEC_NOT_LIGHT;
+        };
+        let at = rb + iter as usize;
+        let (Some(pos), Some(o)) = (self.stack[at + 1].as_number(), self.stack[at].as_object())
+        else {
+            return EXEC_NOT_LIGHT;
+        };
+        let shape = ((pos as u64) >> crate::iter::FOR_IN_POS) as crate::shape::ShapeId;
+        if self.obj(o).props.shape() != Some(shape) {
+            return EXEC_NOT_LIGHT;
+        }
+        // The same shape: no lookup, nothing can throw.
+        let Ok((key, pos)) = self.for_in_fast_next(o, pos) else {
+            return EXEC_NOT_LIGHT;
+        };
+        self.stack[at + 1] = RawValue::Number(pos);
+        let next = match key {
+            Some(k) => {
+                self.set_acc(&k);
+                pc as usize + 1
+            }
+            None => done as usize,
+        };
+        self.frames[fi].pc = next;
+        next as i64
+    }
+
+    /// A `Call` of compiled code whose callee is an ordinary built-in
+    /// (no [`NativeSpecial`] behaviour) with few arguments: calls it with
+    /// the arguments read from the caller's registers (which root them),
+    /// the result in the accumulator; returns the next pc or an exit code.
+    /// [`CALL_NOT_NATIVE`] (nothing done) for any other callee.
+    pub fn jit_call_native(&mut self, op: &JitCallOp) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let argc = op.argc as usize;
+        let Some(o) = self.stack[rb + op.callee as usize].as_object() else {
+            return CALL_NOT_NATIVE;
+        };
+        let ObjectKind::Native(n) = &self.obj_for_kind(o).kind else {
+            return CALL_NOT_NATIVE;
+        };
+        if !matches!(n.special, NativeSpecial::None | NativeSpecial::Pure(_))
+            || argc > super::NATIVE_INLINE_ARGS
+            || !icstats::knobs().native_call
+        {
+            return CALL_NOT_NATIVE;
+        }
+        let (f, realm) = (n.f, n.realm);
+        if icstats::on() {
+            icstats::count(C::CallNativeFast);
+        }
+        self.frames[fi].pc = op.pc as usize + 1;
+        let start = rb + op.args as usize;
+        let prims = &self.shapes.prims;
+        let buf: [Value; super::NATIVE_INLINE_ARGS] = std::array::from_fn(|i| {
+            if i < argc {
+                prims.val(&self.stack[start + i])
+            } else {
+                Value::Undefined
+            }
+        });
+        let t = prims.val(&self.stack[rb + op.this as usize]);
+        match self.call_native_rooted(o, f, realm, t, &buf[..argc]) {
+            Ok(v) => {
+                self.set_acc(&v);
+                self.jit_sweep_soon();
+                i64::from(op.pc) + 1
+            }
             Err(e) => self.jit_throw(e),
         }
     }

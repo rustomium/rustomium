@@ -58,7 +58,13 @@ pub(crate) fn init(vm: &mut Vm) {
     unary!("log1p", |x| if x == 0.0 { x } else { x.ln_1p() });
     unary!("log10", f64::log10);
     unary!("log2", f64::log2);
-    unary!("round", round);
+    let r = vm.define_method(m, "round", 1, |vm, c| {
+        Ok(Value::Number(round(vm.to_number(&c.arg(0))?)))
+    });
+    vm.set_native_special(
+        r,
+        oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::MathRound),
+    );
     unary!("sign", |x| if x.is_nan() || x == 0.0 {
         x
     } else {

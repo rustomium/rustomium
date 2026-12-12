@@ -32,9 +32,13 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.intrinsics_mut().array = ctor;
     vm.intrinsics_mut().extra.insert("Array", ctor);
     vm.define_method(ctor, "from", 1, array_from);
-    vm.define_method(ctor, "isArray", 1, |vm, c| {
+    let is_array = vm.define_method(ctor, "isArray", 1, |vm, c| {
         Ok(Value::Bool(crate::object::is_array(vm, &c.arg(0))?))
     });
+    vm.set_native_special(
+        is_array,
+        oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::ArrayIsArray),
+    );
     vm.define_method(ctor, "of", 0, array_of);
     species_getter(vm, ctor);
 
