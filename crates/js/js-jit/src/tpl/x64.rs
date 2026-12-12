@@ -520,7 +520,7 @@ impl Masm for X64 {
     }
 
     fn dispatch_table(&mut self, table: Label, entries: &[Label]) {
-        while self.e.out.len() % 4 != 0 {
+        while !self.e.out.len().is_multiple_of(4) {
             self.e.out.push(0xCC);
         }
         let start = self.e.out.len();

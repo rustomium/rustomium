@@ -49,7 +49,7 @@ pub(crate) mod enc {
 
     /// `ldr xt, [xn, #off]` (unsigned offset, a multiple of 8).
     pub(crate) fn ldr_uimm(t: u32, n: u32, off: u32) -> u32 {
-        debug_assert!(off % 8 == 0 && off / 8 < 4096);
+        debug_assert!(off.is_multiple_of(8) && off / 8 < 4096);
         0xF940_0000 | ((off / 8) << 10) | (n << 5) | t
     }
 
@@ -65,7 +65,7 @@ pub(crate) mod enc {
 
     /// `str xt, [xn, #off]` (unsigned offset, a multiple of 8).
     pub(crate) fn str_uimm(t: u32, n: u32, off: u32) -> u32 {
-        debug_assert!(off % 8 == 0 && off / 8 < 4096);
+        debug_assert!(off.is_multiple_of(8) && off / 8 < 4096);
         0xF900_0000 | ((off / 8) << 10) | (n << 5) | t
     }
 
@@ -184,14 +184,14 @@ pub(crate) mod enc {
     pub(crate) fn b(off: i64) -> Option<u32> {
         let w = off / 4;
         (off % 4 == 0 && (-(1 << 25)..(1 << 25)).contains(&w))
-            .then(|| 0x1400_0000 | (w as u32 & 0x03FF_FFFF))
+            .then_some(0x1400_0000 | (w as u32 & 0x03FF_FFFF))
     }
 
     /// `b.cond` by `off` bytes; `None` out of range (±1 MiB).
     pub(crate) fn b_cond(c: u32, off: i64) -> Option<u32> {
         let w = off / 4;
         (off % 4 == 0 && (-(1 << 18)..(1 << 18)).contains(&w))
-            .then(|| 0x5400_0000 | ((w as u32 & 0x7FFFF) << 5) | c)
+            .then_some(0x5400_0000 | ((w as u32 & 0x7FFFF) << 5) | c)
     }
 
     /// `adr xd, off`; `None` out of range.
