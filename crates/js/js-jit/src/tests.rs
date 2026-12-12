@@ -2230,7 +2230,11 @@ fn jit_map_records_code_regions_and_reasons() {
     let sum = index_of("sum");
     let grow = index_of("grow");
     let generator = index_of("gen");
-    assert!(has("code", sum, &["base"]), "{text}");
+    // The baseline's tier: `tpl` when the template baseline is on.
+    assert!(
+        has("code", sum, &["base"]) || has("code", sum, &["tpl"]),
+        "{text}"
+    );
     assert!(has("code", sum, &["jsir"]), "{text}");
     assert!(has("noopt", generator, &["generator"]), "{text}");
     assert!(has("deopt", grow, &[]), "{text}");
