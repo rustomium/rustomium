@@ -125,6 +125,39 @@ impl Vm {
         Some(code.jit.state.get())
     }
 
+    /// What the callee in register `reg` of the top frame is, for the
+    /// JIT's statistics (`OXJS_JIT_STATS`): `native <name>`, `bytecode`,
+    /// `bound`, `proxy` or `other`.
+    pub fn jit_callee_desc(&self, reg: u32) -> String {
+        let Some(o) = self
+            .frames
+            .last()
+            .and_then(|top| self.stack.get(top.regs + reg as usize))
+            .and_then(|v| v.as_object())
+        else {
+            return "not an object".into();
+        };
+        match &self.obj_for_kind(o).kind {
+            ObjectKind::Function(_) => "bytecode".into(),
+            ObjectKind::Native(n) => {
+                let name = match self
+                    .ordinary_get_own(o, &crate::value::PropertyKey::from_static("name"))
+                    .and_then(|d| d.value)
+                {
+                    Some(Value::String(s)) => s.to_rust_string(),
+                    _ => "?".into(),
+                };
+                match n.special {
+                    crate::object::NativeSpecial::None => format!("native {name}"),
+                    s => format!("native {name} ({s:?})"),
+                }
+            }
+            ObjectKind::Bound(_) => "bound".into(),
+            ObjectKind::Proxy(_) => "proxy".into(),
+            _ => "other".into(),
+        }
+    }
+
     fn jit_exec_insn(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
             Insn::LdaUndefined => self.acc = RawValue::Undefined,

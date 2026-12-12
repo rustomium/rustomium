@@ -3106,6 +3106,9 @@ impl Drop for Jit {
             }
             codegen::print_histogram();
             inner.jsir.print();
+            for l in rt::rt_counts(true) {
+                stats_line(&format!("oxjs-jit-stats: rt {l}"));
+            }
         }
         if let Some(Ok(m)) = inner.module {
             rt::free(m.module);

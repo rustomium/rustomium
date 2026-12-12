@@ -745,6 +745,14 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
     // thread).
     unsafe {
         let site = &*site;
+        if crate::stats_enabled() {
+            let vm = &*(*ctx).vm;
+            let mut d = vm.jit_callee_desc(site.op.callee);
+            if d.ends_with("(FunctionCall)") || d.ends_with("(FunctionApply)") {
+                d = format!("{d} -> {}", vm.jit_callee_desc(site.op.this));
+            }
+            rt_count(|| format!("call {d}"));
+        }
         let pc = site.op.pc;
         let jit = &*(*ctx).jit;
         // A callee without compiled code yet (design-jsir.md §14.32).
@@ -1404,6 +1412,9 @@ unsafe fn set_raw(ctx: *mut Ctx, p: *mut RawValue, v: &Value) {
 
 /// Executes instruction `pc` in the VM ([`Vm::jit_exec`]).
 extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "exec");
+    }
     // SAFETY: only called by compiled code, with its context block.
     unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
 }
@@ -1411,9 +1422,63 @@ extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
 /// [`h_exec`] for instructions that never call into JavaScript, push a
 /// frame or resize the VM's stacks (see `codegen::light`).
 extern "C" fn h_exec_light(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "light");
+    }
     // SAFETY: only called by compiled code, with its context block, for
     // such instructions.
     unsafe { with_vm_light(ctx, |vm| vm.jit_exec(pc)) }
+}
+
+thread_local! {
+    /// Runtime entries from compiled code by what they did
+    /// (`OXJS_JIT_STATS`): `call <callee>`, `exec <kind>`, `light <kind>`.
+    static RT_COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Counts one runtime entry under the key `key` makes ([`RT_COUNTS`]);
+/// every 2^18 entries, writes what was counted so far (renderers are
+/// killed, not dropped).
+fn rt_count(key: impl FnOnce() -> String) {
+    let n = RT_COUNTS.with(|m| {
+        let mut m = m.borrow_mut();
+        *m.entry(key()).or_insert(0) += 1;
+        m.values().sum::<u64>()
+    });
+    if n % (1 << 18) == 0 {
+        for l in rt_counts(false) {
+            crate::stats_line(&format!("oxjs-jit-stats: rt {l}"));
+        }
+    }
+}
+
+/// Counts a bridge of instruction `pc` of the top frame ([`RT_COUNTS`]).
+fn count_exec(ctx: *mut Ctx, pc: u32, what: &str) {
+    // SAFETY: the context block is live; the VM is only read.
+    let code = unsafe { (*(*ctx).vm).jit_top_code() };
+    if let Some(insn) = code.as_ref().and_then(|c| c.insns.get(pc as usize)) {
+        let k = crate::inline::vm_kind(insn);
+        rt_count(|| format!("{what} {}", k.trim_start_matches("vm ")));
+    }
+}
+
+/// The most frequent runtime entries of [`RT_COUNTS`], as lines (`take`:
+/// and starts counting again).
+pub(crate) fn rt_counts(take: bool) -> Vec<String> {
+    let m = RT_COUNTS.with(|m| {
+        if take {
+            std::mem::take(&mut *m.borrow_mut())
+        } else {
+            m.borrow().clone()
+        }
+    });
+    let total: u64 = m.values().sum();
+    let mut v: Vec<(String, u64)> = m.into_iter().collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let mut out = vec![format!("{total} runtime entries counted")];
+    out.extend(v.into_iter().take(60).map(|(k, n)| format!("{n} {k}")));
+    out
 }
 
 /// The inline-cache site compiled code passes to a property helper.
