@@ -290,6 +290,23 @@ pub(crate) fn enabled() -> bool {
 /// The process's stubs for object layout `o`, built on first use (on the
 /// calling thread); `None` if they cannot be built or were built for
 /// another layout.
+/// Starts building the stubs for layout `o` on a thread of their own (once
+/// per process), so that the first compilation that needs them does not
+/// build them on the JavaScript thread (it waits if the build is still
+/// running).
+pub(crate) fn prebuild(o: &ObjLayout) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STUBS.get().is_some() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let o = *o;
+    let _ = std::thread::Builder::new()
+        .name("oxjs-jit-stubs".into())
+        .spawn(move || {
+            let _ = stubs(&o);
+        });
+}
+
 pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
     let set = STUBS
         .get_or_init(|| {

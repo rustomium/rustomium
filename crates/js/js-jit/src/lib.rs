@@ -1030,6 +1030,11 @@ impl Jit {
         // Compiled code embeds the layout's address: it is set only once.
         if i.layout.is_none() {
             i.layout = rt::probe(vm).map(Box::new);
+            if let Some(o) = i.layout.as_deref()
+                && (codegen::stubs::enabled() || i.tpl.stubs_on())
+            {
+                codegen::stubs::prebuild(o);
+            }
         }
         i.layout.is_some()
     }
