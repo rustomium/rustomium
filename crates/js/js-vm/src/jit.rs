@@ -65,6 +65,15 @@ pub const EXIT_THROW: i64 = -2;
 pub const ENTER_BASE: i64 = -(1 << 32);
 /// Set in an exit code `>= 0` when the frame returns (see the module docs).
 pub const RETURN_BIT: i64 = 1 << 40;
+/// Result of [`Vm::jit_call_pure`] and [`Vm::jit_call_native`]: nothing
+/// done, the callee is not a built-in (the generic path calls it).
+pub const CALL_NOT_NATIVE: i64 = i64::MIN;
+/// Result of [`Vm::jit_call_pure`]: nothing done, the callee is a
+/// built-in ([`Vm::jit_call_native`] calls it).
+pub const CALL_NATIVE: i64 = i64::MIN + 1;
+/// Result of [`Vm::jit_for_in_next_light`]: nothing done (the generic
+/// bridge runs the instruction).
+pub const EXEC_NOT_LIGHT: i64 = i64::MIN;
 
 /// The operands of a `Call` instruction at `pc`, for [`Vm::jit_call_op`]
 /// (the backend keeps one per call site, so the VM need not decode the

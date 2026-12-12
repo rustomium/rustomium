@@ -122,6 +122,23 @@ pub enum NativeSpecial {
     /// string or index key is answered without running the built-in
     /// (`Vm::has_own_fast`).
     HasOwnProperty,
+    /// An ordinary built-in whose result compiled code's calls compute
+    /// without running it when the arguments need no conversion
+    /// (`Vm::jit_call_pure`); every other call runs it as usual.
+    Pure(PureNative),
+}
+
+/// The built-ins of [`NativeSpecial::Pure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PureNative {
+    /// `Object.is`.
+    ObjectIs,
+    /// `Array.isArray` (not for proxies).
+    ArrayIsArray,
+    /// `Math.round` of a Number.
+    MathRound,
+    /// The global `isNaN` of a Number.
+    IsNaN,
 }
 
 /// A bound function exotic object.

@@ -40,8 +40,8 @@ use oxide_js_vm::Vm;
 use oxide_js_vm::compact_header;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
-    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, JitLayout,
-    NAMED_SHAPED, RETURN_BIT,
+    CALL_NATIVE, CALL_NOT_NATIVE, CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, EXEC_NOT_LIGHT,
+    EXIT_FRAMES, EXIT_THROW, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
 };
 use oxide_js_vm::object::kind_tags;
 
@@ -97,6 +97,8 @@ pub(crate) struct Helpers {
     pub(crate) exec: i64,
     /// [`h_exec_light`]: as `exec`, for some instructions.
     pub(crate) exec_light: i64,
+    /// [`h_for_in_next`]: as `exec`, for `ForInNext`.
+    pub(crate) for_in_next: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
     /// [`h_safepoint`]: `(ctx, pc) -> 0 or exit code`.
@@ -210,6 +212,7 @@ impl Helpers {
         Helpers {
             exec: h_exec as *const () as i64,
             exec_light: h_exec_light as *const () as i64,
+            for_in_next: h_for_in_next as *const () as i64,
             call: h_call as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
@@ -335,7 +338,8 @@ unsafe fn with_vm(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
     let vm = unsafe { &mut *ctx.vm };
     // The budget lives in the context while compiled code runs and in the
     // VM while the VM runs (nested compiled code continues it).
-    vm.set_jit_budget(ctx.budget, ctx.quantum);
+    let (budget, quantum) = ctx_budget(ctx);
+    vm.set_jit_budget(budget, quantum);
     match catch_unwind(AssertUnwindSafe(|| f(vm))) {
         Ok(r) => {
             refresh(ctx, vm);
@@ -346,6 +350,21 @@ unsafe fn with_vm(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
             ctx.panic = Some(p);
             EXIT_PANIC
         }
+    }
+}
+
+/// The step budget and quantum of `ctx`, read as two separate words:
+/// compiled code has just stored them one word at a time, and a single
+/// wide load of both (what the compiler would merge two plain reads into)
+/// cannot be forwarded from those stores and waits for them to retire.
+#[inline(always)]
+fn ctx_budget(ctx: &Ctx) -> (i64, i64) {
+    // SAFETY: both are plain `i64` fields of a live, aligned `Ctx`.
+    unsafe {
+        (
+            std::ptr::read_volatile(&raw const ctx.budget),
+            std::ptr::read_volatile(&raw const ctx.quantum),
+        )
     }
 }
 
@@ -749,6 +768,26 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
     // thread).
     unsafe {
         let site = &*site;
+        if crate::stats_enabled() {
+            let vm = &*(*ctx).vm;
+            let mut d = vm.jit_callee_desc(site.op.callee);
+            if d.ends_with("(FunctionCall)") || d.ends_with("(FunctionApply)") {
+                d = format!("{d} -> {}", vm.jit_callee_desc(site.op.this));
+            }
+            rt_count(|| format!("call {d}"));
+        }
+        // Built-in callees: answered without a native activation
+        // (`hasOwnProperty`, pure built-ins), else called directly.
+        match with_vm_light(ctx, |vm| vm.jit_call_pure(&site.op)) {
+            CALL_NOT_NATIVE => {}
+            CALL_NATIVE => {
+                let r = with_vm(ctx, |vm| vm.jit_call_native(&site.op));
+                if r != CALL_NOT_NATIVE {
+                    return r;
+                }
+            }
+            r => return r,
+        }
         let pc = site.op.pc;
         let jit = &*(*ctx).jit;
         // A callee without compiled code yet (design-jsir.md §14.32).
@@ -789,8 +828,21 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
             }
             e
         };
+        let captures = site.captures.get();
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
             site.capture(ctx, &o, e, jit.opt_entry_addr(func));
+        }
+        if crate::stats_enabled() {
+            let k = if entry.is_none() {
+                "callee not compiled"
+            } else if !was_ready {
+                "no template before"
+            } else if site.captures.get() != captures {
+                "other callee"
+            } else {
+                "same callee"
+            };
+            rt_count(|| format!("bytecode call: {k}"));
         }
         // A compilation that refused this site for "no template" is redone
         // once the callee returned (design-jsir.md §14.32).
@@ -1408,6 +1460,9 @@ unsafe fn set_raw(ctx: *mut Ctx, p: *mut RawValue, v: &Value) {
 
 /// Executes instruction `pc` in the VM ([`Vm::jit_exec`]).
 extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "exec");
+    }
     // SAFETY: only called by compiled code, with its context block.
     unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
 }
@@ -1415,9 +1470,80 @@ extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
 /// [`h_exec`] for instructions that never call into JavaScript, push a
 /// frame or resize the VM's stacks (see `codegen::light`).
 extern "C" fn h_exec_light(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "light");
+    }
     // SAFETY: only called by compiled code, with its context block, for
     // such instructions.
     unsafe { with_vm_light(ctx, |vm| vm.jit_exec(pc)) }
+}
+
+/// `ForInNext`: the loop's fast path ([`Vm::jit_for_in_next_light`])
+/// without synchronizing the frame pointers and the step budget, else as
+/// [`h_exec`].
+extern "C" fn h_for_in_next(ctx: *mut Ctx, pc: u32) -> i64 {
+    if crate::stats_enabled() {
+        count_exec(ctx, pc, "exec");
+    }
+    // SAFETY: only called by compiled code, with its context block; the
+    // fast path never calls into JavaScript or resizes the stacks.
+    let r = unsafe { with_vm_light(ctx, |vm| vm.jit_for_in_next_light(pc)) };
+    if r != EXEC_NOT_LIGHT {
+        return r;
+    }
+    // SAFETY: as for `h_exec`.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
+}
+
+thread_local! {
+    /// Runtime entries from compiled code by what they did
+    /// (`OXJS_JIT_STATS`): `call <callee>`, `exec <kind>`, `light <kind>`.
+    static RT_COUNTS: std::cell::RefCell<std::collections::HashMap<String, u64>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Counts one runtime entry under the key `key` makes ([`RT_COUNTS`]);
+/// every 2^18 entries, writes what was counted so far (renderers are
+/// killed, not dropped).
+fn rt_count(key: impl FnOnce() -> String) {
+    let n = RT_COUNTS.with(|m| {
+        let mut m = m.borrow_mut();
+        *m.entry(key()).or_insert(0) += 1;
+        m.values().sum::<u64>()
+    });
+    if n.is_multiple_of(1 << 18) {
+        for l in rt_counts(false) {
+            crate::stats_line(&format!("oxjs-jit-stats: rt {l}"));
+        }
+    }
+}
+
+/// Counts a bridge of instruction `pc` of the top frame ([`RT_COUNTS`]).
+fn count_exec(ctx: *mut Ctx, pc: u32, what: &str) {
+    // SAFETY: the context block is live; the VM is only read.
+    let code = unsafe { (*(*ctx).vm).jit_top_code() };
+    if let Some(insn) = code.as_ref().and_then(|c| c.insns.get(pc as usize)) {
+        let k = crate::inline::vm_kind(insn);
+        rt_count(|| format!("{what} {}", k.trim_start_matches("vm ")));
+    }
+}
+
+/// The most frequent runtime entries of [`RT_COUNTS`], as lines (`take`:
+/// and starts counting again).
+pub(crate) fn rt_counts(take: bool) -> Vec<String> {
+    let m = RT_COUNTS.with(|m| {
+        if take {
+            std::mem::take(&mut *m.borrow_mut())
+        } else {
+            m.borrow().clone()
+        }
+    });
+    let total: u64 = m.values().sum();
+    let mut v: Vec<(String, u64)> = m.into_iter().collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let mut out = vec![format!("{total} runtime entries counted")];
+    out.extend(v.into_iter().take(60).map(|(k, n)| format!("{n} {k}")));
+    out
 }
 
 /// The inline-cache site compiled code passes to a property helper.

@@ -2235,3 +2235,83 @@ fn stats_file_names_take_the_process_id() {
     assert_eq!(crate::stats_path("plain.txt"), "plain.txt");
     assert!(crate::unix_ms() > 1_600_000_000_000);
 }
+
+/// Built-ins that compiled calls answer without a native activation
+/// (`NativeSpecial::Pure`, `hasOwnProperty` and its `.call`), the direct
+/// native-call path, and their fallbacks (proxies, redefinitions, more
+/// arguments than inline, throwing coercions).
+#[test]
+fn native_call_fast_paths() {
+    check(
+        "var r = []; var vs = [0, -0, NaN, 1, -1.5, 2.5, -2.5, 0.49999999999999994, -0.5, 1e300, -Infinity, \
+         '1', 's', null, undefined, true, {}, [], Symbol.iterator, 10n]; \
+         for (var k = 0; k < 4; k++) for (var i = 0; i < vs.length; i++) { var a = vs[i], b = vs[(i + k) % vs.length]; \
+           r.push(Object.is(a, b) ? 1 : 0); r.push(Object.is(a, a) ? 1 : 0); \
+           r.push(typeof a === 'symbol' || typeof a === 'bigint' ? '-' : String(Object.is(Math.round(a), -0)) + Math.round(a)); \
+           r.push(typeof a === 'symbol' ? '-' : isNaN(a)); r.push(Array.isArray(a)); } \
+         r.push(Object.is(), Object.is(0), Math.round(), isNaN(), Array.isArray(), Array.isArray(new Proxy([], {}))); \
+         r.push(Object.is('a' + 'b', 'ab'), Object.is(2n ** 64n, 2n ** 64n), Object.is(Symbol(), Symbol())); \
+         try { isNaN(Symbol()); } catch (e) { r.push(e.constructor.name); } \
+         try { Math.round({ valueOf() { throw 7; } }); } catch (e) { r.push(e); } \
+         r.push(Math.round({ valueOf() { return 2.5; } }), isNaN('x'), isNaN({}), Math.max(1, 2, 3, 4, 5, 6)); \
+         r.join()",
+    );
+    check(
+        "var o = { a: 1 }, p = Object.create(o); p.b = 2; var h = Object.prototype.hasOwnProperty; var r = []; \
+         for (var i = 0; i < 30; i++) { r.push(p.hasOwnProperty('a'), p.hasOwnProperty('b'), h.call(p, 'b'), \
+           h.call(o, 'a'), Object.prototype.hasOwnProperty.call([1, 2], i % 3), h.call('str', 1), h.apply(p, ['b'])); } \
+         try { h.call(null, 'a'); } catch (e) { r.push(e.constructor.name); } \
+         try { h.call(undefined); } catch (e) { r.push(e.constructor.name); } \
+         r.push(h.call(new Proxy({ z: 1 }, {}), 'z'), h.call(p, { toString() { return 'b'; } })); \
+         function f(x) { return x + this.k; } var t = { k: 1 }; \
+         for (var j = 0; j < 20; j++) r.push(f.call(t, j), f.apply(t, [j])); \
+         Math.round = function (x) { return 'mine' + x; }; Object.is = () => 'is'; \
+         for (var j = 0; j < 5; j++) r.push(Math.round(j), Object.is(j, j)); \
+         r.join()",
+    );
+}
+
+/// `typeof` of objects inline: functions (plain, native, bound, class,
+/// proxy of a function) and other objects, including compact ones.
+#[test]
+fn typeof_objects() {
+    check(
+        "function f() {} class C {} var vs = [{}, [], f, Math.max, f.bind(null), C, new Proxy(f, {}), \
+         new Proxy({}, {}), new C(), /x/, new Date(0), null, undefined, 1, 's', true, Symbol(), 1n, \
+         Object.create(null), { a: 1, b: 2 }, arguments => 0]; \
+         var r = []; for (var k = 0; k < 10; k++) for (var i = 0; i < vs.length; i++) \
+           { var t = typeof vs[i]; r.push(t === 'object' ? 'o' : t === 'function' ? 'f' : t); } r.join()",
+    );
+}
+
+/// `ForInNext` through its light helper: keys of an unchanged object, and
+/// the generic path when the object changes shape or loses keys mid-loop.
+#[test]
+fn for_in_light() {
+    check(
+        "var r = []; for (var n = 0; n < 12; n++) { var o = { a: 1, b: 2, c: 3, d: 4 }; \
+           for (var k in o) { r.push(k); if (n % 3 === 1 && k === 'a') delete o.c; \
+             if (n % 3 === 2 && k === 'b') o.e = 5; } \
+           var p = Object.create(o); p.x = 1; for (var k in p) r.push(k); \
+           for (var k in [7, 8]) r.push(k); for (var k in 'ab') r.push(k); } r.join()",
+    );
+}
+
+/// Calls of bound functions whose target is a bytecode function push the
+/// target's frame (bound `this`, bound arguments first); other targets go
+/// through `[[Call]]`.
+#[test]
+fn bound_calls_inline() {
+    check(
+        "function f(a, b) { return [typeof this, this && this.k, a, b, arguments.length, arguments.callee === f].join(); } \
+         function s(a) { 'use strict'; return [this, a].join(); } \
+         class K {} var t = { k: 1 }; var r = []; \
+         var g = f.bind(t), h = f.bind(t, 'x'), hh = h.bind(null, 'y'), p = f.bind(5), q = s.bind(7, 8), m = Math.max.bind(null, 3); \
+         var kb = K.bind(null), ab = (() => this === undefined).bind(1); \
+         for (var i = 0; i < 25; i++) { r.push(g(i), g(), h(i), h(i, 9), hh(), p(i), q(), q(i), m(i), ab()); \
+           try { kb(); } catch (e) { r.push(e.constructor.name); } } \
+         function rec(n) { return n === 0 ? 0 : 1 + rb(n - 1); } var rb = rec.bind(null); r.push(rb(200)); \
+         var deep = f; for (var j = 0; j < 5; j++) deep = deep.bind({ k: j }, j); r.push(deep()); \
+         r.push(new g(1, 2) instanceof f); r.join(';')",
+    );
+}

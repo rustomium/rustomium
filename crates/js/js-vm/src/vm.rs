@@ -894,7 +894,8 @@ impl Vm {
         let heap = &self.heap;
         obj.props
             .rebase(&mut self.shapes, obj.proto, || obj.proto.is_some_and(|p| heap.is_old(p.0)));
-        let h = self.heap.alloc(Cell::Object(obj));
+        // Moved into its cell once (`alloc` would copy it twice more).
+        let h = self.heap.alloc_with(move || Cell::Object(obj));
         self.allocated(h)
     }
 
@@ -1011,7 +1012,7 @@ impl Vm {
     }
 
     pub(crate) fn alloc_env(&mut self, env: Env) -> EnvRef {
-        let h = self.heap.alloc(Cell::Env(env));
+        let h = self.heap.alloc_with(move || Cell::Env(env));
         if self.gc_counters.is_some() {
             self.count_alloc(h);
         }

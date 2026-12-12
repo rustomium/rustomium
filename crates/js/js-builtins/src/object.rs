@@ -43,12 +43,16 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.define_method(ctor, "getPrototypeOf", 1, get_prototype_of);
     vm.define_method(ctor, "groupBy", 2, group_by);
     vm.define_method(ctor, "hasOwn", 2, has_own);
-    vm.define_method(ctor, "is", 2, |_, c| {
+    let is = vm.define_method(ctor, "is", 2, |_, c| {
         Ok(Value::Bool(oxide_js_vm::conv::same_value(
             &c.arg(0),
             &c.arg(1),
         )))
     });
+    vm.set_native_special(
+        is,
+        oxide_js_vm::object::NativeSpecial::Pure(oxide_js_vm::object::PureNative::ObjectIs),
+    );
     vm.define_method(ctor, "isExtensible", 1, |vm, c| match c.arg(0) {
         Value::Object(o) => Ok(Value::Bool(vm.is_extensible(o)?)),
         _ => Ok(Value::Bool(false)),
