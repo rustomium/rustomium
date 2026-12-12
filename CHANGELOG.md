@@ -5,6 +5,52 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.14] - 2026-12-12
+
+### Added
+
+- **Printing:** Ctrl+P, the menu's "Print…" and `window.print()` open a
+  print preview (`rustomium://print`) over the tab. It shows the pages
+  and settings: destination, pages, copies, layout, paper size, pages per
+  sheet, margins, scale, headers and footers, background graphics,
+  colour and two-sided printing. The preview updates on every change.
+  - The tab's current document is printed as it is, with form input and
+    changes made by scripts, instead of being loaded again. `@media
+    print`, `@page` size and margins, page breaks (`break-before`,
+    `break-after`, `break-inside`, orphans and widows) and repeated table
+    headers apply, and `beforeprint` and `afterprint` fire.
+  - Save as PDF writes vector PDFs. Text can be selected and searched,
+    fonts are embedded, and links work. Before, every page was an image.
+  - System printers on Windows, on Linux through CUPS, and on macOS.
+
+### Changed
+
+- **Faster JavaScript:**
+  - Calls from compiled code to common built-ins (`hasOwnProperty`,
+    `Object.is`, `Array.isArray`, `Math.round`, `isNaN`) and to other
+    native functions are cheaper.
+  - `typeof`, `for`-`in`, object and environment allocation, and calls of
+    bound functions are faster.
+  - Property access with computed keys and `===` between strings are
+    faster.
+  - Getters and setters read from prototypes with several shapes are
+    faster: JetStream's richards and raytrace by 10-16 %.
+- The optimizing JavaScript compiler compiles about a quarter faster. It
+  keeps the slower, fully optimized settings only for numeric loops.
+- Session history keeps at most 50 entries per tab, like other browsers,
+  and saves only what changed. Pages that call `pushState` or change the
+  hash often no longer slow down.
+- Local-time `Date` methods are about three times faster.
+
+### Fixed
+
+- Pages with small blurred boxes (`backdrop-filter`) loaded and painted
+  slowly and used a lot of memory. GitHub's repository page took 10 s and
+  1.4 GB; it now takes 0.2 s and 0.1 GB.
+- An image given a new source counts as loading until the new image
+  arrives, and images kept only by an `onload` handler are no longer
+  dropped before their `load` event.
+
 ## [0.1.0-alpha.13] - 2026-12-11
 
 ### Added
