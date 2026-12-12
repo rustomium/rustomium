@@ -1591,8 +1591,7 @@ extern "C" fn h_truthy(ctx: *mut Ctx) -> u32 {
 extern "C" fn h_strict_eq(ctx: *mut Ctx, a: *const RawValue, b: *const RawValue) -> u32 {
     // SAFETY: compiled code passes its context block and pointers to valid
     // raw values in the value stack or the accumulator; they are only read.
-    let (a, b) = unsafe { (raw_val(ctx, a), raw_val(ctx, b)) };
-    u32::from(oxide_js_vm::conv::strict_equals(&a, &b))
+    unsafe { u32::from((*(*ctx).vm).jit_strict_eq(*a, *b)) }
 }
 
 /// The word a function object's code field (and a frame's) holds for

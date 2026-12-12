@@ -1210,30 +1210,68 @@ impl Vm {
     /// index), into the accumulator. Returns false (nothing read) for
     /// anything else. Runs no JavaScript and allocates nothing.
     pub fn jit_keyed_string_load(&mut self, site: &KeyedCache, recv: RawValue, key: RawValue) -> bool {
-        let Some(o) = recv.as_object() else {
+        let (Some(o), Raw::String(p)) = (recv.as_object(), key.unpack()) else {
+            if crate::icstats::on() {
+                let d = self.keyed_kind(&recv, &key);
+                crate::icstats::named(crate::icstats::C::JitKeyedStrMiss, &d);
+            }
             return false;
         };
-        let Value::String(s) = self.shapes.prims.val(&key) else {
-            return false;
-        };
-        if !crate::icstats::knobs().keyed
-            || s.as_array_index().is_some()
-            || (matches!(self.obj(o).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
-        {
+        if !crate::icstats::knobs().keyed {
             return false;
         }
-        let Some(ic::LoadHit::Raw(v)) = self.keyed_site_load(site, o, &s) else {
+        // The key is read in place (no handle cloned). No array index
+        // test first: the site and the keyed megamorphic cache only hold
+        // keys that are not array indices (`Vm::get_keyed_string` fills
+        // them after that test), and an entry matches the very string.
+        let s = self.shapes.prims.str(p);
+        let hit = if s.len() == 6 && s.eq_str("length") && matches!(self.obj(o).kind, ObjectKind::Array { .. }) {
+            None
+        } else {
+            self.keyed_site_load(site, o, s)
+        };
+        let Some(ic::LoadHit::Raw(v)) = hit else {
+            if crate::icstats::on() {
+                let d = self.keyed_kind(&recv, &key);
+                crate::icstats::named(crate::icstats::C::JitKeyedStrMiss, &d);
+            }
             return false;
         };
         if crate::icstats::on() {
             crate::icstats::count(crate::icstats::C::KeyedGetStringJit);
         }
         if crate::icstats::verify() {
+            let s = self.shapes.prims.str(p).clone();
+            debug_assert!(s.as_array_index().is_none());
             let key = crate::value::PropertyKey::String(s);
             self.ic_verify_load(o, &key, &ic::LoadHit::Raw(v));
         }
         self.acc = v;
         true
+    }
+
+    /// Strict equality of raw values `a` and `b` for compiled code
+    /// (`h_strict_eq`: strings and BigInts in different entries of the
+    /// primitive table). Strings are compared in place, without cloning
+    /// their handles: by length first, then by code units.
+    pub fn jit_strict_eq(&self, a: RawValue, b: RawValue) -> bool {
+        if let (Raw::String(x), Raw::String(y)) = (a.unpack(), b.unpack()) {
+            let (x, y) = (self.shapes.prims.str(x), self.shapes.prims.str(y));
+            let eq = x.len() == y.len() && x == y;
+            if crate::icstats::on() {
+                let d = match (eq, x.len() == y.len()) {
+                    (true, _) => "str-equal",
+                    (false, true) => "str-same-length",
+                    (false, false) => "str-other-length",
+                };
+                crate::icstats::named(crate::icstats::C::JitStrictEq, d);
+            }
+            return eq;
+        }
+        if crate::icstats::on() {
+            crate::icstats::named(crate::icstats::C::JitStrictEq, "other");
+        }
+        crate::conv::strict_equals(&self.shapes.prims.val(&a), &self.shapes.prims.val(&b))
     }
 
     /// `GetNamed` at a site that resolved to an accessor, for compiled
