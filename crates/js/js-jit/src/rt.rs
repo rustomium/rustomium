@@ -125,6 +125,8 @@ pub(crate) struct Helpers {
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
+    /// [`h_set_keyed_str`]: as [`h_set_keyed_fast`].
+    pub(crate) set_keyed_str: i64,
     /// [`h_lda_global_fast`], [`h_sta_global_fast`]: the same signature,
     /// with the site in place of the object.
     pub(crate) lda_global_fast: i64,
@@ -220,6 +222,7 @@ impl Helpers {
             set_named_fast: h_set_named_fast as *const () as i64,
             define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
+            set_keyed_str: h_set_keyed_str as *const () as i64,
             lda_global_fast: h_lda_global_fast as *const () as i64,
             sta_global_fast: h_sta_global_fast as *const () as i64,
             binary_fast: h_binary_fast as *const () as i64,
@@ -3382,6 +3385,26 @@ extern "C" fn h_set_keyed_fast(
         // Escaped and through the barrier (`write_barrier`).
         *ptr.add(i) = *(*ctx).acc;
         1
+    }
+}
+
+/// `SetKeyed` with a string key after the element paths: an own data
+/// property or a cached transition the megamorphic cache's store entries
+/// answer (`Vm::jit_keyed_string_store`; 1 if done). No JavaScript runs
+/// and nothing collects.
+extern "C" fn h_set_keyed_str(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    key: *const RawValue,
+    _layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block and two
+    // registers of the frame; the accumulator holds the value. The VM
+    // stores through its own write barrier.
+    unsafe {
+        let (recv, key, v) = (*obj, *key, *(*ctx).acc);
+        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_keyed_string_store(recv, key, v)));
+        u32::from(hit == 1)
     }
 }
 

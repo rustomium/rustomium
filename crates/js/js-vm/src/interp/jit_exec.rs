@@ -883,9 +883,13 @@ impl Vm {
     /// compiled code's dense path, without a frame: an existing dense
     /// element or a hole below the `length` of an extensible Array, or an append at the `length` of an extensible Array with
     /// dense elements and a writable `length` when no prototype can have
-    /// indexed properties. Returns whether it stored (else the VM runs the
-    /// instruction). Runs no JavaScript.
+    /// indexed properties; a string key as [`Vm::jit_keyed_string_store`].
+    /// Returns whether it stored (else the VM runs the instruction). Runs
+    /// no JavaScript.
     pub fn jit_inlined_set_keyed(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {
+        if key.is_string() {
+            return self.jit_keyed_string_store(recv, key, v);
+        }
         let (Some(o), Some(n)) = (recv.as_object(), key.as_number()) else {
             return false;
         };
