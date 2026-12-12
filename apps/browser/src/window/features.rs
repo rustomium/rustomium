@@ -207,8 +207,9 @@ impl App {
                         .get(state.shell.active_tab())
                         .map(|t| t.id)
                 {
-                    super::print::print_tab(state, id);
+                    super::print::request(id, None);
                 }
+                self.open_print_previews();
             }
         }
     }

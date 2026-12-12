@@ -190,11 +190,15 @@ pub fn image_document(url: &str) -> String {
 /// (`rustomium://devtools`, an application that talks to the browser
 /// through the host bridge in its own window), and the settings
 /// (`rustomium://settings`), whose controls save on their own and whose
-/// status messages the browser updates in place. Other internal pages
-/// are static.
+/// status messages the browser updates in place, and the print preview
+/// (`rustomium://print`), whose settings ask for new previews and whose
+/// previews the browser puts in place. Other internal pages are static.
 pub fn runs_scripts(url: &rustomium_url::Url) -> bool {
     url.scheme() == INTERNAL_SCHEME
-        && matches!(url.hostname().as_str(), "tasks" | "devtools" | "settings")
+        && matches!(
+            url.hostname().as_str(),
+            "tasks" | "devtools" | "settings" | "print"
+        )
 }
 
 /// The page for an internal `rustomium:` URL, or `None` if unknown.
@@ -227,6 +231,7 @@ mod tests {
         assert!(runs_scripts(&url("rustomium://devtools/?tab=3")));
         assert!(runs_scripts(&url("rustomium://tasks/?sort=cpu")));
         assert!(runs_scripts(&url("rustomium://settings/")));
+        assert!(runs_scripts(&url("rustomium://print/")));
         assert!(!runs_scripts(&url("rustomium://history/")));
         assert!(!runs_scripts(&url("rustomium://newtab/")));
         assert!(!runs_scripts(&url("https://tasks/")));

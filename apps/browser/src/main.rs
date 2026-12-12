@@ -24,6 +24,7 @@ mod native_crash;
 mod omnibox;
 mod page_requests;
 mod partition;
+mod printers;
 mod passwords;
 mod process;
 mod profile;

@@ -659,6 +659,17 @@ pub(crate) fn internal_page(url: &str, partition: Partition) -> Option<Internal>
         return Some(page);
     }
     let (host, path) = host_and_path(url)?;
+    if host == "print" {
+        // The print preview (window/print.rs) builds its page when it
+        // opens; its actions are handled by the window.
+        let html = (path.is_empty())
+            .then(crate::window::print_preview_html)
+            .flatten()
+            .unwrap_or_else(|| {
+                rustomium_features::pages::page_html_public("Print", "<p>Nothing to print.</p>")
+            });
+        return Some(Internal::Html(html));
+    }
     if host == "tracing" {
         let message = pages::query_param(url, "message");
         return Some(crate::tracing::internal_page(path, message.as_deref()));

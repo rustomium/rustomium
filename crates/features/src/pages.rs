@@ -119,6 +119,12 @@ pub(crate) fn page_html(title: &str, body: &str) -> String {
     page(title, body)
 }
 
+/// A page with the shared style and navigation (the browser's own
+/// pages).
+pub fn page_html_public(title: &str, body: &str) -> String {
+    page(title, body)
+}
+
 /// The message box at the top of a page.
 pub(crate) fn note_html(message: Option<&str>) -> String {
     note(message)

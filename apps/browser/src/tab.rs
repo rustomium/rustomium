@@ -1630,6 +1630,26 @@ impl Tab {
     }
 
     /// Shuts the renderer down without blocking the caller.
+    /// Ends a tab that another tab with the same id replaces (the print
+    /// preview): like [`Tab::close`], but the id stays registered.
+    pub(crate) fn discard(mut self) {
+        self.retire_all_frames();
+        if let Some(r) = self.renderer.take() {
+            retire(r);
+        }
+    }
+
+    /// Replaces element `element` of internal page `prefix` if the tab
+    /// shows it.
+    pub(crate) fn update_internal_page(&mut self, prefix: &str, element: &str, html: String) {
+        if self.shows_internal_page(prefix.trim_end_matches('/')) {
+            self.send_existing(ToRenderer::UpdateInternalPage {
+                element: element.to_owned(),
+                html,
+            });
+        }
+    }
+
     pub(crate) fn close(mut self) {
         crate::partition::tab_closed(self.id);
         self.retire_all_frames();

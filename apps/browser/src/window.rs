@@ -39,6 +39,8 @@ mod features;
 mod manager;
 mod page;
 mod print;
+
+pub(crate) use print::page_html as print_preview_html;
 mod screen;
 mod session;
 mod tasks;
@@ -140,6 +142,8 @@ struct WindowState {
     /// The bookmarks version the bar and star show
     /// (`crate::profile::bookmarks_version`; 0: not yet).
     bookmarks_shown: u64,
+    /// The print preview (`window/print.rs`).
+    preview: Option<Box<print::Preview>>,
 }
 
 struct App {
@@ -271,7 +275,9 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         host.shutdown();
     }
     app.save_session();
-    for state in app.windows.drain(..) {
+    for mut state in app.windows.drain(..) {
+        // (The page's tab comes back from the print preview.)
+        print::close(&mut state);
         for tab in state.tabs {
             tab.close();
         }
@@ -415,6 +421,7 @@ impl App {
             access,
             partition: init.partition,
             bookmarks_shown: 0,
+            preview: None,
         })
     }
 
@@ -860,10 +867,48 @@ impl App {
             self.poll_renderers();
         }
         self.current = current;
+        self.open_print_previews();
         self.poll_page_requests();
         self.save_session();
         self.refresh_downloads(false);
         self.refresh_bookmarks();
+    }
+
+    /// Opens the print previews asked for (Ctrl+P, the menu,
+    /// `window.print()`): each gets a new tab in place of the page's (see
+    /// `window/print.rs`).
+    fn open_print_previews(&mut self) {
+        let requests = print::take_requests();
+        if requests.is_empty() {
+            return;
+        }
+        let renderer_options = self.options.renderer;
+        let viewport = self.viewport();
+        let waker = Some(self.waker.clone());
+        for (tab, reply) in requests {
+            let Some(w) = self
+                .windows
+                .iter()
+                .position(|s| s.tabs.iter().any(|t| t.id == tab))
+            else {
+                continue;
+            };
+            let partition = self.windows[w].partition;
+            let busy = print::is_preview(&self.windows[w], tab);
+            let net = if busy { None } else { self.net_for(partition) };
+            let Some(net) = net else {
+                if let Some(id) = reply
+                    && let Some(t) = self.windows[w].tabs.iter_mut().find(|t| t.id == tab)
+                {
+                    t.page_reply(id, rustomium_renderer::protocol::PageReply::Done);
+                }
+                continue;
+            };
+            let preview_tab = Tab::new(tab, net, waker.clone(), renderer_options, viewport);
+            let state = &mut self.windows[w];
+            print::open(state, tab, reply, preview_tab);
+            state.window.request_redraw();
+        }
     }
 
     /// Drains the current window's tabs' renderer messages into its shell.
@@ -879,6 +924,7 @@ impl App {
         let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
+        print::poll(state, &waker);
         let mut opens = Vec::new();
         let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
         let mut first_frame = false;
@@ -886,7 +932,6 @@ impl App {
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         let mut page_requests = Vec::new();
         let mut committed = Vec::new();
-        let mut printed = Vec::new();
         for tab in &mut state.tabs {
             let id = tab.id;
             for update in tab.poll() {
@@ -1022,7 +1067,8 @@ impl App {
                         page_requests.push((id, request, what, url));
                     }
                     TabUpdate::PopupBlocked(url) => page::popup_blocked(id, url),
-                    TabUpdate::Printed(pages) => printed.push((id, pages)),
+                    // (Print layouts go to the print preview.)
+                    TabUpdate::Printed(_) => {}
                     TabUpdate::AuthRequired(url, challenge) => {
                         page::auth_required(id, &url, &challenge);
                     }
@@ -1031,9 +1077,6 @@ impl App {
         }
         for id in committed {
             page::navigated(state, id);
-        }
-        for (id, pages) in printed {
-            print::printed(state, id, pages);
         }
         for (tab, request, what, url) in page_requests {
             page::request(state, tab, request, what, &url, &self.waker);
@@ -1065,6 +1108,15 @@ impl App {
             }
         }
         for (from, url, replace, delta) in page_navs {
+            if print::is_preview(state, from) {
+                // The preview's settings and buttons; anything else leaves
+                // the preview.
+                match url {
+                    Some(url) if url.starts_with(print::PREVIEW_URL) => print::action(state, &url),
+                    _ => print::close(state),
+                }
+                continue;
+            }
             let scroll = state.shell.page_scroll(from).y;
             let Some(tab) = state.tabs.iter_mut().find(|t| t.id == from) else {
                 continue;
