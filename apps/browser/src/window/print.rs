@@ -143,7 +143,7 @@ fn destinations(printers: &[printers::Printer]) -> Vec<Destination> {
     for p in printers {
         out.push(Destination {
             id: p.name.clone(),
-            label: p.name.clone(),
+            label: p.label.clone(),
         });
     }
     out

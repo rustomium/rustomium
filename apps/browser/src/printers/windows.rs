@@ -142,6 +142,7 @@ pub(super) fn list() -> Vec<Printer> {
             let name = unsafe { from_wide_ptr((*infos.add(i)).pPrinterName) };
             (!name.is_empty()).then(|| Printer {
                 default: default.as_deref() == Some(name.as_str()),
+                label: name.clone(),
                 name,
             })
         })

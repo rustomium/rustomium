@@ -17,6 +17,8 @@ use crate::tab::PrintPage;
 pub(crate) struct Printer {
     /// Its name (what the OS calls it; also its id).
     pub(crate) name: String,
+    /// What the preview shows.
+    pub(crate) label: String,
     /// Whether it is the default printer.
     pub(crate) default: bool,
 }
@@ -66,8 +68,8 @@ pub(crate) struct Job {
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) mod ipp;
+// (Compiled everywhere: its wire format is tested on every platform.)
+mod ipp;
 #[cfg(windows)]
 mod windows;
 
@@ -96,9 +98,7 @@ pub(crate) fn print(job: &Job, pages: &[PrintPage], pdf: &dyn Fn() -> Vec<u8>) -
     backend::print(job, pages, pdf)
 }
 
-/// A paper of standard size `name` (as printers call them), if known
-/// (IPP and Print Core name papers; Windows numbers them).
-#[cfg_attr(windows, allow(dead_code))]
+/// A paper of standard size `name` (as printers call them), if known.
 pub(crate) fn standard_paper(name: &str) -> Option<(f32, f32)> {
     let n = name.to_ascii_lowercase().replace([' ', '_', '-'], "");
     let size = match n.as_str() {
