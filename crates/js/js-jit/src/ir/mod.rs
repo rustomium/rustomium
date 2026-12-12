@@ -136,10 +136,11 @@ pub(crate) fn backend() -> Backend {
 
 /// Whether a JSIR compilation of `plan` uses Cranelift's optimization
 /// passes (the `opt` backend) under [`backend`]. `deopts`: the function's
-/// earlier JSIR code was invalidated that many times; under `auto` a
-/// recompilation after a deopt uses `none` (design-multitier.md §13:
-/// functions that deopt tend to deopt again, and `opt` costs about 40 %
-/// more worker time), unless `OXJS_IR_DEOPT_BACKEND=same`.
+/// earlier JSIR code was invalidated that many times; under `auto`, from
+/// the [`deopt_none_after`]-th invalidation on the function is recompiled
+/// with `none` (design-multitier.md §13: functions that keep deopting tend
+/// to deopt again, and `opt` costs about 40 % more worker time; numeric
+/// kernels often deopt once early and keep `opt` for that recompilation).
 pub(crate) fn wants_opt(
     plan: &analysis::Plan,
     code: &crate::codegen::Source,
@@ -148,19 +149,29 @@ pub(crate) fn wants_opt(
     match backend() {
         Backend::Opt => true,
         Backend::Fast | Backend::None => false,
-        Backend::Auto => (deopts == 0 || deopt_keeps_backend()) && plan.prefers_opt(code),
+        Backend::Auto => deopts < deopt_none_after() && plan.prefers_opt(code),
     }
 }
 
-/// `OXJS_IR_DEOPT_BACKEND=same`: under `auto`, recompilations after deopts
-/// choose their backend like first compilations (see [`wants_opt`]).
-fn deopt_keeps_backend() -> bool {
-    static SAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SAME.get_or_init(|| {
-        std::env::var("OXJS_IR_DEOPT_BACKEND")
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("same"))
+/// `OXJS_IR_DEOPT_NONE_AFTER=<n>` (default [`DEOPT_NONE_AFTER`]; 0: never):
+/// under `auto`, recompilations after `n` or more invalidations use `none`
+/// (see [`wants_opt`]).
+fn deopt_none_after() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        match std::env::var("OXJS_IR_DEOPT_NONE_AFTER")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(DEOPT_NONE_AFTER)
+        {
+            0 => u32::MAX,
+            n => n,
+        }
     })
 }
+
+/// See [`deopt_none_after`].
+const DEOPT_NONE_AFTER: u32 = 2;
 
 /// The parameters of `auto`'s rule ([`analysis::Plan::prefers_opt`]):
 /// functions of at most `small` bytecode instructions, and functions whose
