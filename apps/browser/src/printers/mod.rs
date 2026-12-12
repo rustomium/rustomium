@@ -96,7 +96,9 @@ pub(crate) fn print(job: &Job, pages: &[PrintPage], pdf: &dyn Fn() -> Vec<u8>) -
     backend::print(job, pages, pdf)
 }
 
-/// A paper of standard size `name` (as printers call them), if known.
+/// A paper of standard size `name` (as printers call them), if known
+/// (IPP and Print Core name papers; Windows numbers them).
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn standard_paper(name: &str) -> Option<(f32, f32)> {
     let n = name.to_ascii_lowercase().replace([' ', '_', '-'], "");
     let size = match n.as_str() {
