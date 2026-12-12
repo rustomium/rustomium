@@ -168,7 +168,7 @@ fn render_list(list: &DisplayList, scale: f32) -> RgbaImage {
 fn difference(a: &RgbaImage, b: &RgbaImage, tolerance: u8) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let mut bad = 0usize;
-    for (p, q) in a.data.chunks_exact(4).zip(b.data.chunks_exact(4)) {
+    for (p, q) in a.data.as_chunks::<4>().0.iter().zip(b.data.as_chunks::<4>().0) {
         if p.iter().zip(q).take(3).any(|(x, y)| x.abs_diff(*y) > tolerance) {
             bad += 1;
         }
@@ -230,7 +230,7 @@ fn vector_list() -> DisplayList {
     list.pop();
     // An image.
     let mut px = RgbaImage::new(4, 4);
-    for (i, p) in px.data.chunks_exact_mut(4).enumerate() {
+    for (i, p) in px.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         p.copy_from_slice(&if i % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
     }
     list.push(DisplayItem::Image {

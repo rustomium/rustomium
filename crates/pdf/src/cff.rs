@@ -208,7 +208,7 @@ fn write_dict(entries: &[Entry], replace: &[(u16, Vec<usize>)]) -> Vec<u8> {
     out
 }
 
-fn get<'e>(entries: &'e [Entry], op: u16) -> Option<&'e [i64]> {
+fn get(entries: &[Entry], op: u16) -> Option<&[i64]> {
     entries.iter().find(|e| e.op == op).map(|e| e.ints.as_slice())
 }
 

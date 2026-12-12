@@ -59,7 +59,7 @@ impl PageSelector {
         if self.first && index != 0 {
             return false;
         }
-        let right = index % 2 == 0;
+        let right = index.is_multiple_of(2);
         !(self.left && right || self.right && !right)
     }
 }

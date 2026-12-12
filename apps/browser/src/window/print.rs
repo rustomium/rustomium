@@ -46,8 +46,14 @@ const THUMB_SCALE: f32 = 1.25;
 
 /// Print job ids.
 static JOBS: AtomicU64 = AtomicU64::new(1);
-/// Finished jobs: the tab, and (title, line) or the error.
-static RESULTS: Mutex<Vec<(u64, Result<(String, String), String>)>> = Mutex::new(Vec::new());
+/// How a print job ended: (title, line) for the notification, or the
+/// error.
+type JobResult = Result<(String, String), String>;
+/// A destination's paper: (id, label, size in mm).
+type PaperSize = (String, String, (f32, f32));
+
+/// Finished jobs: the tab and how the job ended.
+static RESULTS: Mutex<Vec<(u64, JobResult)>> = Mutex::new(Vec::new());
 /// Preview images made by workers: (tab, generation, images).
 static THUMBS: Mutex<Vec<(u64, u64, Vec<Thumb>)>> = Mutex::new(Vec::new());
 
@@ -70,7 +76,7 @@ pub(super) struct Preview {
     destinations: Vec<Destination>,
     capabilities: Capabilities,
     /// Papers of the destination: (id, label, mm).
-    papers: Vec<(String, String, (f32, f32))>,
+    papers: Vec<PaperSize>,
     /// The print layout asked last.
     job: u64,
     /// The last print layout.
@@ -150,7 +156,7 @@ fn destinations(printers: &[printers::Printer]) -> Vec<Destination> {
 }
 
 /// The capabilities and papers of destination `dest`.
-fn destination_caps(dest: &str) -> (Capabilities, Vec<(String, String, (f32, f32))>) {
+fn destination_caps(dest: &str) -> (Capabilities, Vec<PaperSize>) {
     let standard = || {
         PAPERS
             .iter()
@@ -162,7 +168,7 @@ fn destination_caps(dest: &str) -> (Capabilities, Vec<(String, String, (f32, f32
     }
     match printers::capabilities(dest) {
         Some(c) => {
-            let papers: Vec<(String, String, (f32, f32))> = c
+            let papers: Vec<PaperSize> = c
                 .papers
                 .iter()
                 .map(|p| (p.id.clone(), p.label.clone(), p.size_mm))
@@ -307,7 +313,7 @@ fn sheets(pages: &[&PrintPage], per_sheet: u32) -> Vec<PrintPage> {
     let sheet = if turn && pw < ph { (ph, pw) } else { (pw, ph) };
     let (cw, ch) = (sheet.0 / cols as f32, sheet.1 / rows as f32);
     let mut out = Vec::new();
-    for group in pages.chunks((cols * rows) as usize) {
+    for group in pages.chunks(cols * rows) {
         let mut list = DisplayList::new();
         for (k, page) in group.iter().enumerate() {
             let (c, r) = ((k % cols) as f32, (k / cols) as f32);
@@ -482,7 +488,7 @@ pub(super) fn poll(state: &mut WindowState, waker: &Option<Waker>) {
         return;
     }
     if let Some(p) = printed {
-        laid_out(state, p, waker);
+        laid_out(state, *p, waker);
     }
     let Some(preview) = state.preview.as_mut() else {
         return;
@@ -495,8 +501,7 @@ pub(super) fn poll(state: &mut WindowState, waker: &Option<Waker>) {
     };
     if let Some((_, _, thumbs)) = ready
         .into_iter()
-        .filter(|r| r.1 == preview.generation)
-        .last()
+        .rfind(|r| r.1 == preview.generation)
     {
         let html = ui::previews_html(&thumbs, preview.sheets.len());
         show(state, "preview", html);
@@ -536,11 +541,11 @@ fn show(state: &mut WindowState, element: &'static str, html: String) {
 }
 
 /// A print layout arrived.
-fn laid_out(state: &mut WindowState, printed: Box<Printed>, waker: &Option<Waker>) {
+fn laid_out(state: &mut WindowState, printed: Printed, waker: &Option<Waker>) {
     let Some(preview) = state.preview.as_mut() else {
         return;
     };
-    let Printed { pages, info, .. } = *printed;
+    let Printed { pages, info, .. } = printed;
     // ("Selection only" is not offered yet: printing a selection needs a
     // document of its own.)
     let has_selection = false;
@@ -773,7 +778,7 @@ fn start_printing(state: &mut WindowState) {
 }
 
 /// Print jobs that finished since the last call.
-pub(super) fn finished() -> Vec<(u64, Result<(String, String), String>)> {
+pub(super) fn finished() -> Vec<(u64, JobResult)> {
     std::mem::take(&mut *RESULTS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 

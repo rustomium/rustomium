@@ -104,7 +104,7 @@ impl FileWriter {
             if *o == 0 {
                 table.push_str("0000000000 65535 f \n");
             } else {
-                let _ = write!(table, "{o:010} 00000 n \n");
+                let _ = writeln!(table, "{o:010} 00000 n ");
             }
         }
         let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();

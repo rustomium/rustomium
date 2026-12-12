@@ -413,8 +413,10 @@ pub(super) fn print(job: &Job, pages: &[PrintPage], _pdf: &dyn Fn() -> Vec<u8>) 
         return Err("the printer did not start the job".into());
     }
     printer.in_doc = true;
-    // SAFETY (the GetDeviceCaps calls): `printer.dc` is a live DC.
-    let caps = |i| unsafe { GetDeviceCaps(printer.dc, i as i32) };
+    let caps = |i| {
+        // SAFETY: `printer.dc` is a live DC; any index is allowed.
+        unsafe { GetDeviceCaps(printer.dc, i as i32) }
+    };
     let (dpi_x, dpi_y) = (caps(LOGPIXELSX).max(72), caps(LOGPIXELSY).max(72));
     let (paper_w, paper_h) = (caps(PHYSICALWIDTH), caps(PHYSICALHEIGHT));
     let (off_x, off_y) = (caps(PHYSICALOFFSETX), caps(PHYSICALOFFSETY));
@@ -494,7 +496,7 @@ fn draw_page(
             cpu.render_with_videos(&band, px_w, rows, scale, Color::WHITE, &crate::video::Frames);
         // RGBA to the DIB's BGRX.
         let mut bgr = image.data;
-        for p in bgr.chunks_exact_mut(4) {
+        for p in bgr.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
         let header = BITMAPINFOHEADER {

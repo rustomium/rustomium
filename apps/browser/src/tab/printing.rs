@@ -97,16 +97,16 @@ impl Tab {
                     }
                 }
             }
-            FromRenderer::PrintDone { job, info } => {
-                if self.print_job.as_ref().is_some_and(|p| p.job == job) {
-                    let p = self.print_job.take().expect("checked");
-                    if p.pages.len() == info.pages as usize {
-                        out.push(TabUpdate::Printed(Box::new(Printed {
-                            job,
-                            pages: p.pages,
-                            info,
-                        })));
-                    }
+            FromRenderer::PrintDone { job, info }
+                if self.print_job.as_ref().is_some_and(|p| p.job == job) =>
+            {
+                let p = self.print_job.take().expect("checked");
+                if p.pages.len() == info.pages as usize {
+                    out.push(TabUpdate::Printed(Box::new(Printed {
+                        job,
+                        pages: p.pages,
+                        info,
+                    })));
                 }
             }
             _ => {}

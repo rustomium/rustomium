@@ -44,10 +44,7 @@ fn components(data: &[u8]) -> Vec<u16> {
         return out;
     }
     let mut at = 10;
-    loop {
-        let (Some(flags), Some(gid)) = (be16(data, at), be16(data, at + 2)) else {
-            break;
-        };
+    while let (Some(flags), Some(gid)) = (be16(data, at), be16(data, at + 2)) {
         out.push(gid);
         at += 4;
         at += if flags & 0x0001 != 0 { 4 } else { 2 };
@@ -101,7 +98,7 @@ pub(crate) fn subset(font: &skrifa::FontRef<'_>, used: &BTreeSet<u16>) -> Option
         new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
         if keep.contains(&u16::try_from(g).ok()?) {
             new_glyf.extend_from_slice(glyph(g)?);
-            while new_glyf.len() % 4 != 0 {
+            while !new_glyf.len().is_multiple_of(4) {
                 new_glyf.push(0);
             }
         }
@@ -124,7 +121,7 @@ pub(crate) fn subset(font: &skrifa::FontRef<'_>, used: &BTreeSet<u16>) -> Option
         tables.push((*tag, data));
     }
     tables.push((*b"loca", new_loca));
-    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    tables.sort_by_key(|t| t.0);
     Some(sfnt(&tables))
 }
 

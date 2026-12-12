@@ -44,7 +44,7 @@ pub(crate) fn page_content(
         ctm: Affine::IDENTITY,
         cpu: None,
     };
-    let _ = write!(walker.out, "0.75 0 0 -0.75 0 {} cm\n", crate::object::num(size.1 * 0.75));
+    let _ = writeln!(walker.out, "0.75 0 0 -0.75 0 {} cm", crate::object::num(size.1 * 0.75));
     // A mask at the top level masks the page: draw it all as an image.
     if has_top_level_mask(&items, &pops, 0, items.len()) {
         walker.rasterize(&items, walker.page);
@@ -150,7 +150,7 @@ fn color_ops(out: &mut String, c: Color, stroke: bool) {
 fn path_ops(out: &mut String, shape: &Shape) {
     match shape {
         Shape::Rect(r) => {
-            let _ = write!(out, "{} {} {} {} re\n", n(r.x0), n(r.y0), n(r.x1 - r.x0), n(r.y1 - r.y0));
+            let _ = writeln!(out, "{} {} {} {} re", n(r.x0), n(r.y0), n(r.x1 - r.x0), n(r.y1 - r.y0));
         }
         _ => elements(out, &shape.to_path()),
     }
@@ -496,7 +496,7 @@ impl Walker<'_, '_> {
                     true,
                 );
                 let name = self.w.resources.xobject(form);
-                let _ = write!(self.out, "q /{gstate} gs /{name} Do Q\n");
+                let _ = writeln!(self.out, "q /{gstate} gs /{name} Do Q");
             }
             None => {}
         }
@@ -526,7 +526,7 @@ impl Walker<'_, '_> {
             let a = f32::from(c.a) / 255.0;
             let key = if stroke { "CA" } else { "ca" };
             let gs = self.gstate(&format!("/{key} {}", n(a)));
-            let _ = write!(self.out, "/{gs} gs\n");
+            let _ = writeln!(self.out, "/{gs} gs");
         }
     }
 
@@ -534,9 +534,9 @@ impl Walker<'_, '_> {
     fn shade_clip(&mut self, s: &Shade) {
         let (color, alpha) = self.shading(s);
         if let Some(mask) = alpha {
-            let _ = write!(self.out, "/{mask} gs\n");
+            let _ = writeln!(self.out, "/{mask} gs");
         }
-        let _ = write!(self.out, "/{color} sh\n");
+        let _ = writeln!(self.out, "/{color} sh");
     }
 
     /// A shading (and, for stops with alpha, the name of an ExtGState with
@@ -757,7 +757,7 @@ impl Walker<'_, '_> {
             }
             self.out.push_str("q\n");
             for (j, (x, y)) in sides[k].iter().enumerate() {
-                let _ = write!(self.out, "{} {} {}\n", n(*x), n(*y), if j == 0 { "m" } else { "l" });
+                let _ = writeln!(self.out, "{} {} {}", n(*x), n(*y), if j == 0 { "m" } else { "l" });
             }
             self.out.push_str("h W n\n");
             self.set_color(*c, false);
@@ -833,7 +833,7 @@ impl Walker<'_, '_> {
             b => shade(b),
         };
         if bold {
-            let _ = write!(self.out, "{} w 1 j\n", n(run.size / 30.0));
+            let _ = writeln!(self.out, "{} w 1 j", n(run.size / 30.0));
         }
         let mode = match (gradient.is_some(), bold) {
             (true, false) => "7",
@@ -842,7 +842,7 @@ impl Walker<'_, '_> {
             (false, false) => "0",
         };
         let size = run.size;
-        let _ = write!(self.out, "BT {mode} Tr\n");
+        let _ = writeln!(self.out, "BT {mode} Tr");
         let mut font: Option<Ref> = None;
         // The pending TJ: (code bytes, x of the next glyph if no adjustment, y).
         let mut open = false;
@@ -855,7 +855,7 @@ impl Walker<'_, '_> {
                     open = false;
                 }
                 let name = self.w.resources.font(g.font);
-                let _ = write!(self.out, "/{name} 1 Tf\n");
+                let _ = writeln!(self.out, "/{name} 1 Tf");
                 font = Some(g.font);
             }
             let same_line = open && (*y - line_y).abs() < 0.001;
@@ -909,10 +909,10 @@ impl Walker<'_, '_> {
             return None;
         }
         let px = (w as usize) * (h as usize);
-        let opaque = rgba.chunks_exact(4).all(|p| p[3] == 255);
+        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
         let mut rgb = Vec::with_capacity(px * 3);
         let mut alpha = Vec::with_capacity(if opaque { 0 } else { px });
-        for p in rgba.chunks_exact(4).take(px) {
+        for p in rgba.as_chunks::<4>().0.iter().take(px) {
             rgb.extend_from_slice(&p[..3]);
             if !opaque {
                 alpha.push(p[3]);
@@ -959,9 +959,9 @@ impl Walker<'_, '_> {
         if !(w.is_finite() && h.is_finite()) || w == 0.0 || h == 0.0 {
             return;
         }
-        let _ = write!(
+        let _ = writeln!(
             self.out,
-            "q {} 0 0 {} {} {} cm /{name} Do Q\n",
+            "q {} 0 0 {} {} {} cm /{name} Do Q",
             n(w),
             n(-h),
             n(dest.x0),
@@ -1039,7 +1039,7 @@ impl Walker<'_, '_> {
         list.pop();
         let cpu = self.cpu.get_or_insert_with(CpuRenderer::new);
         let img = cpu.render_with_videos(&list, pw, ph, scale, Color::TRANSPARENT, self.options.videos);
-        if img.data.chunks_exact(4).all(|p| p[3] == 0) {
+        if img.data.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             return;
         }
         let Some(r) = self.embed_rgba(pw, ph, &img.data, true, false) else {
@@ -1053,9 +1053,9 @@ impl Walker<'_, '_> {
         };
         self.out.push_str("q\n");
         affine_ops(&mut self.out, &inv);
-        let _ = write!(
+        let _ = writeln!(
             self.out,
-            "{} 0 0 {} {} {} cm /{name} Do Q\n",
+            "{} 0 0 {} {} {} cm /{name} Do Q",
             n(bw),
             n(-bh),
             n(b.x0),
@@ -1065,9 +1065,9 @@ impl Walker<'_, '_> {
 }
 
 fn stroke_style(out: &mut String, s: &StrokeStyle) {
-    let _ = write!(
+    let _ = writeln!(
         out,
-        "{} w {} J {} j {} M\n",
+        "{} w {} J {} j {} M",
         n(s.width),
         match s.cap {
             LineCap::Butt => 0,
@@ -1083,7 +1083,7 @@ fn stroke_style(out: &mut String, s: &StrokeStyle) {
     );
     if !s.dashes.is_empty() && s.dashes.iter().all(|d| d.is_finite() && *d >= 0.0) && s.dashes.iter().any(|d| *d > 0.0) {
         let d: Vec<String> = s.dashes.iter().take(32).map(|v| n(*v)).collect();
-        let _ = write!(out, "[{}] {} d\n", d.join(" "), n(s.dash_offset));
+        let _ = writeln!(out, "[{}] {} d", d.join(" "), n(s.dash_offset));
     }
 }
 
