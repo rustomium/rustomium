@@ -3181,6 +3181,12 @@ impl Vm {
                 }
             )));
         }
+        if let (Value::Object(obj), Value::String(s)) = (o, k)
+            && icstats::knobs().keyed
+            && let Some(r) = self.set_keyed_string(*obj, s, &v, strict)
+        {
+            return r;
+        }
         let key = self.to_property_key(k)?;
         if icstats::on() {
             icstats::count(match &key {
@@ -3190,6 +3196,80 @@ impl Vm {
             });
         }
         self.set_v(o, key, v, strict)
+    }
+
+    /// `o[s] = v` for a string key that is not an array index, through the
+    /// megamorphic cache's store entries (the ones `SetNamed` uses: a
+    /// string key is a property name), which the generic store fills
+    /// after a miss. `None` (nothing done): an array index, an Array's
+    /// `length`, or a receiver no cache entry can describe.
+    /// `o[key] = v` for compiled code (`h_set_keyed_str`) when the
+    /// megamorphic cache's store entries answer it (see
+    /// [`Vm::set_keyed_string`]): an own data property written or a cached
+    /// transition. False (nothing done) for anything else, including a
+    /// setter. Runs no JavaScript and does not collect.
+    pub fn jit_keyed_string_store(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {
+        let (Some(obj), Raw::String(p)) = (recv.as_object(), key.unpack()) else {
+            return false;
+        };
+        if !icstats::knobs().keyed {
+            return false;
+        }
+        let s = self.shapes.prims.str(p);
+        if s.as_array_index().is_some()
+            || (s.len() == 6 && s.eq_str("length") && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
+        {
+            return false;
+        }
+        let s = s.clone();
+        let guard = self.recv_view(obj).1;
+        if guard == crate::shape::DICT_GUARD {
+            return false;
+        }
+        let scratch = InlineCache::default();
+        let v = self.shapes.prims.val(&v);
+        let done = matches!(self.mega_store(&scratch, obj, guard, &s, &v), StoreHit::Done);
+        if done && icstats::on() {
+            icstats::count(C::KeyedSetMegaJit);
+        }
+        done
+    }
+
+    fn set_keyed_string(&mut self, obj: ObjRef, s: &JsStr, v: &Value, strict: bool) -> Option<JsResult<()>> {
+        if s.as_array_index().is_some()
+            || (s.len() == 6 && s.eq_str("length") && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
+        {
+            return None;
+        }
+        let guard = self.recv_view(obj).1;
+        if guard == crate::shape::DICT_GUARD {
+            return None;
+        }
+        let scratch = InlineCache::default();
+        if let StoreHit::Done = self.mega_store(&scratch, obj, guard, s, v) {
+            if icstats::on() {
+                icstats::count(C::KeyedSetMega);
+            }
+            return Some(Ok(()));
+        }
+        // The generic store, then its resolution recorded (as
+        // `set_named_slow`).
+        let key = PropertyKey::String(s.clone());
+        let before = self.obj(obj).props.shape();
+        let o = Value::Object(obj);
+        if let Err(e) = self.set_v(&o, key.clone(), v.clone(), strict) {
+            return Some(Err(e));
+        }
+        if icstats::on() {
+            icstats::count(C::KeyedSetString);
+        }
+        if self.is_live_object(obj)
+            && self.ic_fill_store(&scratch, obj, &key, before).is_ok()
+            && ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY
+        {
+            self.mega_put(s, true, &scratch);
+        }
+        Some(Ok(()))
     }
 }
 

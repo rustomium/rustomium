@@ -245,8 +245,14 @@ impl Vm {
         levels: usize,
     ) -> Option<i64> {
         use crate::ic::{self, LoadHit, StoreHit};
+        use crate::icstats::{self, C};
         let h = site.0[0].get();
         let mut hit = None;
+        // The property's name, when it is a string constant.
+        let nm = match name.unpack() {
+            crate::value::Raw::String(p) => Some(self.shapes.prims.str(p).clone()),
+            _ => None,
+        };
         if let Some(o) = recv.as_object() {
             let (ob, guard) = self.recv_view(o);
             let applies = guard == ic::head_shape(h)
@@ -259,7 +265,7 @@ impl Vm {
                 drop(ob);
                 let v = self.shapes.prims.val(&value);
                 match self.ic_store_hit(site, o, h, &v) {
-                    StoreHit::Done => return Some(0),
+                    StoreHit::Done => return Some(self.lazy_note(0, "head-store")),
                     StoreHit::Setter(s) => hit = Some((Some(s), vec![v])),
                     StoreHit::Miss => {}
                 }
@@ -269,39 +275,127 @@ impl Vm {
                 match h2 {
                     Some(LoadHit::Raw(v)) => {
                         self.acc = v;
-                        return Some(0);
+                        return Some(self.lazy_note(0, "head-load"));
                     }
                     Some(LoadHit::Getter(g)) => hit = Some((g, Vec::new())),
                     None => {}
+                }
+            } else {
+                // The site's polymorphic entries, then the megamorphic
+                // cache (as the interpreter's `GetNamed` / `SetNamed`
+                // misses): a polymorphic site of an inlined callee would
+                // otherwise take the generic lookup at every access.
+                let pic = ic::pic_find(site, guard).filter(|&e| {
+                    if set {
+                        ic::store_ok(e, &ob)
+                    } else {
+                        ic::load_ok(e, &ob, false)
+                    }
+                });
+                drop(ob);
+                if let Some(e) = pic {
+                    if set {
+                        let v = self.shapes.prims.val(&value);
+                        let r = self.shapes.prims.raw_heap(&v);
+                        if self.obj_set_slot_raw(o, ic::head_slot(e), r) {
+                            return Some(self.lazy_note(0, "pic-store"));
+                        }
+                    } else if let Some(v) = self.slot_of(o, ic::head_slot(e)) {
+                        self.lazy_verify(o, nm.as_ref(), v);
+                        self.acc = v;
+                        return Some(self.lazy_note(0, "pic-load"));
+                    }
+                }
+                if guard != crate::shape::DICT_GUARD
+                    && let Some(n) = &nm
+                {
+                    if set {
+                        let v = self.shapes.prims.val(&value);
+                        match self.mega_store(site, o, guard, n, &v) {
+                            StoreHit::Done => return Some(self.lazy_note(0, "mega-store")),
+                            StoreHit::Setter(s) => hit = Some((Some(s), vec![v])),
+                            StoreHit::Miss => {}
+                        }
+                    } else {
+                        let (ob, _) = self.recv_view(o);
+                        let h2 = self.mega_load(site, o, &ob, guard, n, false);
+                        drop(ob);
+                        match h2 {
+                            Some(LoadHit::Raw(v)) => {
+                                self.lazy_verify(o, nm.as_ref(), v);
+                                self.acc = v;
+                                return Some(self.lazy_note(0, "mega-load"));
+                            }
+                            Some(LoadHit::Getter(g)) => hit = Some((g, Vec::new())),
+                            None => {}
+                        }
+                    }
                 }
             }
         }
         // Neither: a load of a named property, as `[[Get]]` (any receiver:
         // its errors do not depend on the frame).
-        let key = match (&hit, self.shapes.prims.val(&name)) {
-            (None, Value::String(s)) => Some(crate::value::PropertyKey::from_str_value(s)),
-            (None, _) => return None,
+        let key = match (&hit, &nm) {
+            (None, Some(s)) => Some(crate::value::PropertyKey::from_str_value(s.clone())),
+            (None, None) => return None,
             _ => None,
         };
         if let Some((None, _)) = hit {
             self.acc = RawValue::Undefined;
-            return Some(0);
+            return Some(self.lazy_note(0, "no-getter"));
+        }
+        if icstats::on() {
+            let what = match (&hit, set) {
+                (Some(_), false) => "getter",
+                (Some(_), true) => "setter",
+                (None, false) => "generic-load",
+                (None, true) => "generic-store",
+            };
+            let n = nm.as_ref().map(crate::value::JsStr::to_rust_string).unwrap_or_default();
+            icstats::named(C::JitLazyAccessor, &format!("{what} {n}"));
         }
         let recv_v = self.shapes.prims.val(&recv);
         let fi = self.frames.len() - 1;
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
-        let r = match (hit, key) {
-            (Some((Some(f), args)), _) => self.call(&Value::Object(f), recv_v, &args),
+        // The receiver's shape before a generic store (for its cache entry).
+        let before = match (&key, set, recv.as_object()) {
+            (Some(_), true, Some(o)) => self.obj(o).props.shape(),
+            _ => None,
+        };
+        let r = match (hit, &key) {
+            (Some((Some(f), args)), _) => self.call(&Value::Object(f), recv_v.clone(), &args),
             (_, Some(k)) if set => {
                 let v = self.shapes.prims.val(&value);
-                self.set_v(&recv_v, k, v, strict).map(|()| Value::Undefined)
+                self.shapes.named_store.set(true);
+                let r = self.set_v(&recv_v, k.clone(), v, strict).map(|()| Value::Undefined);
+                self.shapes.named_store.set(false);
+                r
             }
-            (_, Some(k)) => self.get_v(&recv_v, &k),
+            (_, Some(k)) => self.get_v(&recv_v, k),
             _ => Ok(Value::Undefined),
         };
         self.frames[fi].virt = 0;
         self.max_frames += levels;
+        // A generic access fills the site and the megamorphic cache, as the
+        // interpreter's slow paths do, so the next one hits.
+        if r.is_ok()
+            && let (Some(k), Value::Object(o)) = (&key, &recv_v)
+            && self.is_live_object(*o)
+        {
+            let scratch = oxide_js_bytecode::code::InlineCache::default();
+            let filled = if set {
+                self.ic_fill_store(&scratch, *o, k, before)
+            } else {
+                self.ic_fill_load(&scratch, *o, k)
+            };
+            if filled.is_ok() && ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
+                ic::install(site, &scratch);
+                if let crate::value::PropertyKey::String(n) = k {
+                    self.mega_put(n, set, &scratch);
+                }
+            }
+        }
         Some(match r {
             Ok(v) => {
                 if set {
@@ -314,6 +408,27 @@ impl Vm {
             }
             Err(t) => self.jit_throw(t),
         })
+    }
+
+    /// The cross-check of `OXJS_IC_VERIFY` for a load of property `name`
+    /// of `o` that [`Vm::jit_lazy_accessor`] answered from a cache entry.
+    fn lazy_verify(&self, o: crate::value::ObjRef, name: Option<&crate::value::JsStr>, v: RawValue) {
+        if crate::icstats::verify()
+            && let Some(n) = name
+        {
+            let key = crate::value::PropertyKey::String(n.clone());
+            self.ic_verify_load(o, &key, &crate::ic::LoadHit::Raw(v));
+        }
+    }
+
+    /// Counts a cache hit of [`Vm::jit_lazy_accessor`] (`OXJS_IC_STATS`);
+    /// returns `r`.
+    #[inline]
+    fn lazy_note(&self, r: i64, what: &str) -> i64 {
+        if crate::icstats::on() {
+            crate::icstats::named(crate::icstats::C::JitLazyAccessor, what);
+        }
+        r
     }
 
     /// The function `new ctor(...)`'s receivers inherit as property `name`

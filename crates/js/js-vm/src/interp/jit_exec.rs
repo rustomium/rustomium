@@ -851,41 +851,62 @@ impl Vm {
     /// them is `undefined` when no prototype can have indexed properties),
     /// an in-bounds element of a typed array other than the BigInt kinds,
     /// or a string key the keyed site `site` or the keyed megamorphic cache
-    /// answers. `None`: the VM must run the instruction (getters, exotic
+    /// answers (or that is an array index, as the index). `None`: the VM must run the instruction (getters, exotic
     /// objects, other keys). Runs no JavaScript and allocates nothing.
     pub fn jit_inlined_get_keyed(&mut self, site: Option<&KeyedCache>, recv: RawValue, key: RawValue) -> Option<RawValue> {
         let o = recv.as_object()?;
         if let Some(n) = key.as_number() {
             let i = n as usize;
-            if i as f64 != n || n < 0.0 {
+            // 2^32 - 1 and above are property names, not indexes.
+            if i as f64 != n || n < 0.0 || i >= u32::MAX as usize {
                 return None;
             }
-            let ob = self.obj(o);
-            if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
-                // An in-bounds element of a typed array (not BigInt kinds:
-                // their values would allocate).
-                return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
-            }
-            let d = ob.props.dense()?;
-            return match d.get(i) {
-                Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
-                _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
-            };
+            return self.jit_element_get(o, i);
         }
         let saved = self.acc;
         let hit = site.is_some_and(|s| self.jit_keyed_string_load(s, recv, key));
         let v = self.acc;
         self.acc = saved;
-        hit.then_some(v)
+        if hit {
+            return Some(v);
+        }
+        // A string that is an array index (objects used as maps of ids):
+        // the element.
+        match key.unpack() {
+            Raw::String(p) => {
+                let i = self.shapes.prims.str(p).as_array_index()?;
+                self.jit_element_get(o, i as usize)
+            }
+            _ => None,
+        }
+    }
+
+    /// Element `i` of object `o` for [`Vm::jit_inlined_get_keyed`].
+    fn jit_element_get(&self, o: crate::value::ObjRef, i: usize) -> Option<RawValue> {
+        let ob = self.obj(o);
+        if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
+            // An in-bounds element of a typed array (not BigInt kinds:
+            // their values would allocate).
+            return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
+        }
+        let d = ob.props.dense()?;
+        match d.get(i) {
+            Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
+            _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
+        }
     }
 
     /// `SetKeyed` of value `v` by an inlined callee after a miss of
     /// compiled code's dense path, without a frame: an existing dense
     /// element or a hole below the `length` of an extensible Array, or an append at the `length` of an extensible Array with
     /// dense elements and a writable `length` when no prototype can have
-    /// indexed properties. Returns whether it stored (else the VM runs the
-    /// instruction). Runs no JavaScript.
+    /// indexed properties; a string key as [`Vm::jit_keyed_string_store`].
+    /// Returns whether it stored (else the VM runs the instruction). Runs
+    /// no JavaScript.
     pub fn jit_inlined_set_keyed(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {
+        if key.is_string() {
+            return self.jit_keyed_string_store(recv, key, v);
+        }
         let (Some(o), Some(n)) = (recv.as_object(), key.as_number()) else {
             return false;
         };
@@ -1210,30 +1231,68 @@ impl Vm {
     /// index), into the accumulator. Returns false (nothing read) for
     /// anything else. Runs no JavaScript and allocates nothing.
     pub fn jit_keyed_string_load(&mut self, site: &KeyedCache, recv: RawValue, key: RawValue) -> bool {
-        let Some(o) = recv.as_object() else {
+        let (Some(o), Raw::String(p)) = (recv.as_object(), key.unpack()) else {
+            if crate::icstats::on() {
+                let d = self.keyed_kind(&recv, &key);
+                crate::icstats::named(crate::icstats::C::JitKeyedStrMiss, &d);
+            }
             return false;
         };
-        let Value::String(s) = self.shapes.prims.val(&key) else {
-            return false;
-        };
-        if !crate::icstats::knobs().keyed
-            || s.as_array_index().is_some()
-            || (matches!(self.obj(o).kind, ObjectKind::Array { .. }) && s.eq_str("length"))
-        {
+        if !crate::icstats::knobs().keyed {
             return false;
         }
-        let Some(ic::LoadHit::Raw(v)) = self.keyed_site_load(site, o, &s) else {
+        // The key is read in place (no handle cloned). No array index
+        // test first: the site and the keyed megamorphic cache only hold
+        // keys that are not array indices (`Vm::get_keyed_string` fills
+        // them after that test), and an entry matches the very string.
+        let s = self.shapes.prims.str(p);
+        let hit = if s.len() == 6 && s.eq_str("length") && matches!(self.obj(o).kind, ObjectKind::Array { .. }) {
+            None
+        } else {
+            self.keyed_site_load(site, o, s)
+        };
+        let Some(ic::LoadHit::Raw(v)) = hit else {
+            if crate::icstats::on() {
+                let d = self.keyed_kind(&recv, &key);
+                crate::icstats::named(crate::icstats::C::JitKeyedStrMiss, &d);
+            }
             return false;
         };
         if crate::icstats::on() {
             crate::icstats::count(crate::icstats::C::KeyedGetStringJit);
         }
         if crate::icstats::verify() {
+            let s = self.shapes.prims.str(p).clone();
+            debug_assert!(s.as_array_index().is_none());
             let key = crate::value::PropertyKey::String(s);
             self.ic_verify_load(o, &key, &ic::LoadHit::Raw(v));
         }
         self.acc = v;
         true
+    }
+
+    /// Strict equality of raw values `a` and `b` for compiled code
+    /// (`h_strict_eq`: strings and BigInts in different entries of the
+    /// primitive table). Strings are compared in place, without cloning
+    /// their handles: by length first, then by code units.
+    pub fn jit_strict_eq(&self, a: RawValue, b: RawValue) -> bool {
+        if let (Raw::String(x), Raw::String(y)) = (a.unpack(), b.unpack()) {
+            let (x, y) = (self.shapes.prims.str(x), self.shapes.prims.str(y));
+            let eq = x.len() == y.len() && x == y;
+            if crate::icstats::on() {
+                let d = match (eq, x.len() == y.len()) {
+                    (true, _) => "str-equal",
+                    (false, true) => "str-same-length",
+                    (false, false) => "str-other-length",
+                };
+                crate::icstats::named(crate::icstats::C::JitStrictEq, d);
+            }
+            return eq;
+        }
+        if crate::icstats::on() {
+            crate::icstats::named(crate::icstats::C::JitStrictEq, "other");
+        }
+        crate::conv::strict_equals(&self.shapes.prims.val(&a), &self.shapes.prims.val(&b))
     }
 
     /// `GetNamed` at a site that resolved to an accessor, for compiled
@@ -1464,6 +1523,10 @@ impl Vm {
             }
         }
         self.note_dense_miss(fi);
+        if crate::icstats::on() {
+            let d = self.keyed_kind(&self.stack[rb + obj as usize], &self.acc);
+            crate::icstats::named(crate::icstats::C::JitKeyedGet, &d);
+        }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.acc_val();
         let v = self.get_keyed(&o, &k, site)?;
@@ -1499,12 +1562,67 @@ impl Vm {
             }
         }
         self.note_dense_miss(fi);
+        if crate::icstats::on() {
+            let d = self.keyed_kind(&self.stack[rb + obj as usize], &self.stack[rb + key as usize]);
+            crate::icstats::named(crate::icstats::C::JitKeyedSet, &d);
+        }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.shapes.prims.val(&self.stack[rb + key as usize]);
         let v = self.acc_val();
         let strict = self.frames[fi].code.strict;
         self.set_keyed(&o, &k, v, strict)?;
         Ok(Flow::Next)
+    }
+
+    /// `OXJS_IC_STATS` detail of a keyed access compiled code sent to the
+    /// VM: the receiver's kind and the key's.
+    #[cold]
+    fn keyed_kind(&self, recv: &RawValue, key: &RawValue) -> String {
+        let r = match recv.as_object() {
+            None => "prim",
+            Some(o) => {
+                let ob = self.obj_for_kind(o);
+                match &ob.kind {
+                    ObjectKind::Array { .. } => {
+                        if ob.props.dense().is_some() { "array" } else { "array-sparse" }
+                    }
+                    ObjectKind::Ordinary => {
+                        if ob.props.is_dict() { "ordinary-dict" } else { "ordinary" }
+                    }
+                    ObjectKind::Host(_) => "host",
+                    ObjectKind::Native(_) | ObjectKind::Function(_) => "function",
+                    ObjectKind::Arguments(_) => "arguments",
+                    ObjectKind::TypedArray(_) => "typed",
+                    ObjectKind::Map(_) | ObjectKind::Set(_) => "map-set",
+                    ObjectKind::Proxy(_) => "proxy",
+                    _ => "other",
+                }
+            }
+        };
+        let k = if let Some(n) = key.as_number() {
+            let len = recv.as_object().and_then(|o| match self.obj_for_kind(o).kind {
+                ObjectKind::Array { length, .. } => Some(f64::from(length)),
+                _ => None,
+            });
+            if n.fract() != 0.0 || n < 0.0 {
+                "num-frac"
+            } else {
+                match len {
+                    Some(l) if n == l => "int-append",
+                    Some(l) if n > l => "int-beyond",
+                    Some(_) => "int-in",
+                    None => "int",
+                }
+            }
+        } else {
+            match self.shapes.prims.val(key) {
+                Value::String(s) if s.as_array_index().is_some() => "str-index",
+                Value::String(_) => "str",
+                Value::Symbol(_) => "sym",
+                _ => "other",
+            }
+        };
+        format!("{r}/{k}")
     }
 
     /// Records [`JitInfo::SEEN_DENSE_MISS`] for the element access frame

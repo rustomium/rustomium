@@ -125,6 +125,9 @@ pub(crate) struct Helpers {
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
+    /// [`h_set_keyed_str`]: as [`h_set_keyed_fast`] (string keys and
+    /// what the element path leaves).
+    pub(crate) set_keyed_str: i64,
     /// [`h_lda_global_fast`], [`h_sta_global_fast`]: the same signature,
     /// with the site in place of the object.
     pub(crate) lda_global_fast: i64,
@@ -220,6 +223,7 @@ impl Helpers {
             set_named_fast: h_set_named_fast as *const () as i64,
             define_named_fast: h_define_named_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
+            set_keyed_str: h_set_keyed_str as *const () as i64,
             lda_global_fast: h_lda_global_fast as *const () as i64,
             sta_global_fast: h_sta_global_fast as *const () as i64,
             binary_fast: h_binary_fast as *const () as i64,
@@ -1591,8 +1595,7 @@ extern "C" fn h_truthy(ctx: *mut Ctx) -> u32 {
 extern "C" fn h_strict_eq(ctx: *mut Ctx, a: *const RawValue, b: *const RawValue) -> u32 {
     // SAFETY: compiled code passes its context block and pointers to valid
     // raw values in the value stack or the accumulator; they are only read.
-    let (a, b) = unsafe { (raw_val(ctx, a), raw_val(ctx, b)) };
-    u32::from(oxide_js_vm::conv::strict_equals(&a, &b))
+    unsafe { u32::from((*(*ctx).vm).jit_strict_eq(*a, *b)) }
 }
 
 /// The word a function object's code field (and a frame's) holds for
@@ -3213,10 +3216,13 @@ extern "C" fn h_get_named_mega(
     }
 }
 
-/// `GetKeyed` with a string key after the inline element paths: a data
-/// property the keyed site or the keyed megamorphic cache answers
-/// (`Vm::jit_keyed_string_load`, design-js-perf-plan.md V2). No
-/// JavaScript runs and nothing is allocated.
+/// `GetKeyed` after the inline element paths, without a frame
+/// (`Vm::jit_inlined_get_keyed`, as JSIR's inlined keyed loads): a string
+/// key's data property the keyed site or the keyed megamorphic cache
+/// answers (design-js-perf-plan.md V2), an element (holes and indexes past
+/// the elements of an object whose prototypes have none are `undefined`;
+/// also for a key string that is an index), an in-bounds typed array
+/// element. No JavaScript runs and nothing is allocated.
 extern "C" fn h_get_keyed_str(
     ctx: *mut Ctx,
     obj: *const RawValue,
@@ -3229,8 +3235,18 @@ extern "C" fn h_get_keyed_str(
     unsafe {
         let (recv, key) = (*obj, *key);
         let site = &*site;
-        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_keyed_string_load(site, recv, key)));
-        u32::from(hit == 1)
+        let mut out = None;
+        with_vm_light(ctx, |vm| {
+            out = vm.jit_inlined_get_keyed(Some(site), recv, key);
+            0
+        });
+        match out {
+            Some(v) => {
+                (*ctx).acc.write(v);
+                1
+            }
+            None => 0,
+        }
     }
 }
 
@@ -3383,6 +3399,27 @@ extern "C" fn h_set_keyed_fast(
         // Escaped and through the barrier (`write_barrier`).
         *ptr.add(i) = *(*ctx).acc;
         1
+    }
+}
+
+/// `SetKeyed` after the element paths, without a frame
+/// (`Vm::jit_inlined_set_keyed`, as JSIR's inlined keyed stores): a string
+/// key's own data property or cached transition the megamorphic cache's
+/// store entries answer, an Array element (present, a hole below the
+/// length, an append); 1 if done. No JavaScript runs and nothing collects.
+extern "C" fn h_set_keyed_str(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    key: *const RawValue,
+    _layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block and two
+    // registers of the frame; the accumulator holds the value. The VM
+    // stores through its own write barrier.
+    unsafe {
+        let (recv, key, v) = (*obj, *key, *(*ctx).acc);
+        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_inlined_set_keyed(recv, key, v)));
+        u32::from(hit == 1)
     }
 }
 

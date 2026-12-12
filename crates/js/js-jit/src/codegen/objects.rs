@@ -528,23 +528,43 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(vm_path);
     }
 
-    /// `SetKeyed`: the fast helper (dense Array elements), then the VM.
+    /// `SetKeyed`: the fast helpers (dense Array elements where the
+    /// interpreter saw elements; string keys through the megamorphic
+    /// cache), then the VM.
     pub(super) fn set_keyed_inline(&mut self, pc: usize, obj: u32, key: u32) -> bool {
-        if self.obj.is_none()
-            || !self
-                .code
-                .may_see(pc, oxide_js_bytecode::code::JitInfo::SEEN_ELEMENT)
-        {
+        if self.obj.is_none() {
             return false;
         }
-        let vm_path = self.cold_block();
-        let ra = self.reg_addr(obj);
-        let ka = self.reg_addr(key);
-        self.fast_helper(pc, self.helpers.set_keyed_fast, ra, ka, vm_path);
-        self.b.switch_to_block(vm_path);
+        let elements = self
+            .code
+            .may_see(pc, oxide_js_bytecode::code::JitInfo::SEEN_ELEMENT);
+        if !elements && !keyed_store_fast() {
+            return false;
+        }
+        if elements {
+            let vm_path = self.cold_block();
+            let ra = self.reg_addr(obj);
+            let ka = self.reg_addr(key);
+            self.fast_helper(pc, self.helpers.set_keyed_fast, ra, ka, vm_path);
+            self.b.switch_to_block(vm_path);
+        }
+        if keyed_store_fast() {
+            let vm_path = self.cold_block();
+            let ra = self.reg_addr(obj);
+            let ka = self.reg_addr(key);
+            self.fast_helper(pc, self.helpers.set_keyed_str, ra, ka, vm_path);
+            self.b.switch_to_block(vm_path);
+        }
         self.operand_call(pc, self.helpers.set_keyed, obj, key, 0);
         true
     }
+}
+
+/// Whether `SetKeyed` tries string keys in a fast helper before the VM
+/// (default; `OXJS_KEYED_STORE_FAST=0`: not, for A/B runs).
+fn keyed_store_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_KEYED_STORE_FAST").is_none_or(|v| v != "0"))
 }
 
 /// Whether loads at accessor sites go to `h_get_named_accessor` (default;
