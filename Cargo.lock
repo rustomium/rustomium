@@ -4933,6 +4933,7 @@ dependencies = [
  "arboard",
  "iana-time-zone",
  "libc",
+ "objc2-core-foundation",
  "oxide-js",
  "raw-window-handle",
  "rfd",
