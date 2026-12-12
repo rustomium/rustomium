@@ -47,6 +47,9 @@ pub(crate) struct Job {
     /// function `index`, through JSIR), or `None` for a baseline
     /// compilation.
     pub(crate) plan: Option<Box<crate::opt::Plan>>,
+    /// A JSIR job compiled with the module's ISA (the `opt` backend)
+    /// rather than the JSIR one (see [`crate::ir::wants_opt`]).
+    pub(crate) ir_opt: bool,
     /// When the job was queued (set by [`submit`]).
     pub(crate) submitted: std::time::Instant,
     /// Cleared when the JIT that submitted the job is dropped: the job is
@@ -153,6 +156,8 @@ pub(crate) struct Done {
     pub(crate) index: u32,
     /// An optimized compilation (see [`Job::plan`]).
     pub(crate) opt: bool,
+    /// See [`Job::ir_opt`].
+    pub(crate) ir_opt: bool,
     pub(crate) code: Option<(Vec<u8>, u64)>,
     /// Time spent translating and compiling it.
     pub(crate) time: std::time::Duration,
@@ -274,8 +279,8 @@ pub(crate) fn ir_size(func: &cranelift_codegen::ir::Function) -> usize {
 }
 
 /// A worker thread: compiles jobs (for the life of the process).
-/// `ir`: the ISA of JSIR jobs under `OXJS_IR_BACKEND=fast|none` (else they
-/// use `isa`).
+/// `ir`: the ISA of JSIR jobs compiled without the `opt` backend (`None`
+/// under `OXJS_IR_BACKEND=opt`; JSIR jobs use `isa` then).
 fn work(
     isa: &OwnedTargetIsa,
     fast: &OwnedTargetIsa,
@@ -306,6 +311,7 @@ fn work(
                 let _ = job.reply.send(Done {
                     index: job.index,
                     opt: job.plan.is_some(),
+                    ir_opt: job.ir_opt,
                     jsir: None,
                     code: None,
                     time: std::time::Duration::ZERO,
@@ -331,7 +337,7 @@ fn work(
             ctx.func = func?;
             clif = ir_size(&ctx.func);
             let isa = if job.plan.is_some() {
-                ir.unwrap_or(isa)
+                if job.ir_opt { isa } else { ir.unwrap_or(isa) }
             } else if job.fast {
                 fast
             } else {
@@ -363,6 +369,7 @@ fn work(
         let _ = job.reply.send(Done {
             index: job.index,
             opt: job.plan.is_some(),
+            ir_opt: job.ir_opt,
             jsir,
             code,
             time: start.elapsed(),
