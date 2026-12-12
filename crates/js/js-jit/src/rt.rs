@@ -331,7 +331,8 @@ unsafe fn with_vm(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
     let vm = unsafe { &mut *ctx.vm };
     // The budget lives in the context while compiled code runs and in the
     // VM while the VM runs (nested compiled code continues it).
-    vm.set_jit_budget(ctx.budget, ctx.quantum);
+    let (budget, quantum) = ctx_budget(ctx);
+    vm.set_jit_budget(budget, quantum);
     match catch_unwind(AssertUnwindSafe(|| f(vm))) {
         Ok(r) => {
             refresh(ctx, vm);
@@ -342,6 +343,21 @@ unsafe fn with_vm(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
             ctx.panic = Some(p);
             EXIT_PANIC
         }
+    }
+}
+
+/// The step budget and quantum of `ctx`, read as two separate words:
+/// compiled code has just stored them one word at a time, and a single
+/// wide load of both (what the compiler would merge two plain reads into)
+/// cannot be forwarded from those stores and waits for them to retire.
+#[inline(always)]
+fn ctx_budget(ctx: &Ctx) -> (i64, i64) {
+    // SAFETY: both are plain `i64` fields of a live, aligned `Ctx`.
+    unsafe {
+        (
+            std::ptr::read_volatile(&raw const ctx.budget),
+            std::ptr::read_volatile(&raw const ctx.quantum),
+        )
     }
 }
 
