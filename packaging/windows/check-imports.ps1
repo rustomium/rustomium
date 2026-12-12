@@ -28,13 +28,15 @@ $ErrorActionPreference = 'Stop'
 # why rustomium-media-native loads it at run time instead of importing it.
 # uiautomationcore (UI Automation, imported by accesskit's Windows adapter for
 # screen readers) has been part of every edition since Windows 7.
+# winspool.drv (the print spooler API, imported by the Windows printers of
+# apps/browser/src/printers) is a DLL with a .drv name that every edition has.
 $SystemDlls = @(
     'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'comctl32', 'comdlg32', 'crypt32',
     'd3d11', 'd3d12', 'd3dcompiler_47', 'dbghelp', 'dcomp', 'dnsapi', 'dwmapi', 'dwrite', 'dxgi',
     'gdi32', 'imm32', 'iphlpapi', 'kernel32', 'kernelbase', 'mmdevapi', 'msimg32', 'ncrypt', 'ntdll',
     'ole32', 'oleaut32', 'opengl32', 'powrprof', 'propsys', 'psapi', 'rpcrt4', 'secur32',
     'setupapi', 'shcore', 'shell32', 'shlwapi', 'uiautomationcore', 'user32', 'userenv', 'uxtheme', 'version',
-    'winhttp', 'winmm', 'ws2_32', 'wtsapi32'
+    'winhttp', 'winmm', 'winspool.drv', 'ws2_32', 'wtsapi32'
 )
 
 # Names of the DLLs a PE image imports (normal and delay-load import tables),
