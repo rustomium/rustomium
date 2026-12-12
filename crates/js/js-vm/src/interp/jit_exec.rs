@@ -851,7 +851,7 @@ impl Vm {
     /// them is `undefined` when no prototype can have indexed properties),
     /// an in-bounds element of a typed array other than the BigInt kinds,
     /// or a string key the keyed site `site` or the keyed megamorphic cache
-    /// answers. `None`: the VM must run the instruction (getters, exotic
+    /// answers (or that is an array index, as the index). `None`: the VM must run the instruction (getters, exotic
     /// objects, other keys). Runs no JavaScript and allocates nothing.
     pub fn jit_inlined_get_keyed(&mut self, site: Option<&KeyedCache>, recv: RawValue, key: RawValue) -> Option<RawValue> {
         let o = recv.as_object()?;
@@ -860,23 +860,39 @@ impl Vm {
             if i as f64 != n || n < 0.0 {
                 return None;
             }
-            let ob = self.obj(o);
-            if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
-                // An in-bounds element of a typed array (not BigInt kinds:
-                // their values would allocate).
-                return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
-            }
-            let d = ob.props.dense()?;
-            return match d.get(i) {
-                Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
-                _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
-            };
+            return self.jit_element_get(o, i);
         }
         let saved = self.acc;
         let hit = site.is_some_and(|s| self.jit_keyed_string_load(s, recv, key));
         let v = self.acc;
         self.acc = saved;
-        hit.then_some(v)
+        if hit {
+            return Some(v);
+        }
+        // A string that is an array index (objects used as maps of ids):
+        // the element.
+        match key.unpack() {
+            Raw::String(p) => {
+                let i = self.shapes.prims.str(p).as_array_index()?;
+                self.jit_element_get(o, i as usize)
+            }
+            _ => None,
+        }
+    }
+
+    /// Element `i` of object `o` for [`Vm::jit_inlined_get_keyed`].
+    fn jit_element_get(&self, o: crate::value::ObjRef, i: usize) -> Option<RawValue> {
+        let ob = self.obj(o);
+        if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
+            // An in-bounds element of a typed array (not BigInt kinds:
+            // their values would allocate).
+            return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
+        }
+        let d = ob.props.dense()?;
+        match d.get(i) {
+            Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
+            _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
+        }
     }
 
     /// `SetKeyed` of value `v` by an inlined callee after a miss of
