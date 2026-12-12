@@ -4,7 +4,7 @@
 //! `@layer` (block and statement), `@import` (recorded, with its layer,
 //! `supports()` and media list; the embedder fetches it and attaches the
 //! result with [`Stylesheet::set_import`]), `@font-face` (recorded for the
-//! embedder), `@namespace`, `@keyframes`. Other at-rules (`@page`,
+//! embedder), `@namespace`, `@keyframes`, `@page` (see [`crate::page`]). Other at-rules (
 //! `@container`, `@property`, `@counter-style`, …) are ignored.
 //!
 //! <https://www.w3.org/TR/css-cascade-5/>, <https://www.w3.org/TR/css-nesting-1/>,
@@ -160,6 +160,8 @@ pub enum CssRule {
     Property(Arc<crate::registry::PropertyRegistration>),
     /// `@position-try` (CSS Anchor Positioning 1 §5.1).
     PositionTry(Arc<PositionTryRule>),
+    /// `@page` (CSS Paged Media 3; see [`crate::page`]).
+    Page(Arc<crate::page::PageRule>),
 }
 
 /// A `@position-try` rule: the declarations of a position option.
@@ -1095,6 +1097,18 @@ fn convert_at_rule(
             };
             match crate::registry::parse_property_rule(&at.prelude, block) {
                 Some(r) => out.push(CssRule::Property(Arc::new(r))),
+                None => state.errors += 1,
+            }
+        }
+        "page" if parent.is_none() => {
+            let Some(block) = at.block else {
+                state.errors += 1;
+                return;
+            };
+            match crate::page::parse_page_selectors(&at.prelude) {
+                Some(selectors) => out.push(CssRule::Page(Arc::new(
+                    crate::page::parse_page_rule(selectors, block),
+                ))),
                 None => state.errors += 1,
             }
         }

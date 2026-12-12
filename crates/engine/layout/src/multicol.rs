@@ -228,6 +228,42 @@ pub(crate) struct Breaks {
     /// Monolithic absolutely positioned boxes (top, bottom): no break at
     /// a free position inside them.
     pub(crate) abs: Vec<(f32, f32)>,
+    /// Repeated table headers (paged media): a fragmentainer starting
+    /// inside `(from, to)` has `height` less room (the header repeats at
+    /// its top).
+    pub(crate) repeat: Vec<(f32, f32, f32)>,
+}
+
+/// The kind of fragmentation context (css-break-3 §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FragKind {
+    /// Columns of a multi-column container.
+    Column,
+    /// Pages (printing); tables break between rows.
+    Page,
+}
+
+impl FragKind {
+    fn forces(self, v: rustomium_style::multicol::BreakBetween) -> bool {
+        match self {
+            FragKind::Column => v.forces_column_break(),
+            FragKind::Page => v.forces_page_break(),
+        }
+    }
+
+    fn avoids(self, v: rustomium_style::multicol::BreakBetween) -> bool {
+        match self {
+            FragKind::Column => v.avoids_column_break(),
+            FragKind::Page => v.avoids_page_break(),
+        }
+    }
+
+    fn avoids_inside(self, v: rustomium_style::multicol::BreakInside) -> bool {
+        match self {
+            FragKind::Column => v.avoids_column_break(),
+            FragKind::Page => v.avoids_page_break(),
+        }
+    }
 }
 
 impl Breaks {
@@ -325,7 +361,7 @@ impl Breaks {
         let mut cols = Vec::new();
         let mut s = 0.0;
         loop {
-            match self.next_break(s, h) {
+            match self.next_break(s, h - self.repeated_at(s)) {
                 None => {
                     cols.push((s, self.bottom.max(s)));
                     break;
@@ -343,6 +379,16 @@ impl Breaks {
             }
         }
         cols
+    }
+
+    /// The height of the repeated headers of a fragmentainer starting at
+    /// `s`.
+    pub(crate) fn repeated_at(&self, s: f32) -> f32 {
+        self.repeat
+            .iter()
+            .filter(|&&(a, b, _)| s > a - EPS && s < b - EPS)
+            .map(|&(_, _, h)| h)
+            .fold(0.0, f32::max)
     }
 
     fn has_content_after(&self, y: f32) -> bool {
@@ -420,13 +466,67 @@ fn is_float(f: &Fragment) -> bool {
 }
 
 /// Whether in-flow box fragment `b` may be broken across columns.
-fn breakable(b: &BoxFragment) -> bool {
-    !b.is_float && !b.is_abspos && breakable_box(b)
+fn breakable(b: &BoxFragment, kind: FragKind) -> bool {
+    !b.is_float && !b.is_abspos && breakable_box(b, kind)
+}
+
+/// Whether box fragment `b` is a table, table wrapper or row group that
+/// breaks between rows in paged media.
+fn is_breakable_table_part(b: &BoxFragment) -> bool {
+    use rustomium_style::computed::{Display, DisplayInternal};
+    match b.style.display {
+        Display::Normal { inside, .. } => inside == DisplayInside::Table,
+        Display::Internal(i) => matches!(
+            i,
+            DisplayInternal::TableRowGroup
+                | DisplayInternal::TableHeaderGroup
+                | DisplayInternal::TableFooterGroup
+        ),
+        _ => false,
+    }
+}
+
+/// Whether `f` is a table column or column group fragment (backgrounds
+/// only: no content to break around).
+fn is_table_column(f: &Fragment) -> bool {
+    use rustomium_style::computed::{Display, DisplayInternal};
+    matches!(f, Fragment::Box(b) if matches!(
+        b.style.display,
+        Display::Internal(DisplayInternal::TableColumn | DisplayInternal::TableColumnGroup)
+    ))
+}
+
+/// The header row group of table fragment `b` (paged media repeats it).
+fn table_header(b: &BoxFragment) -> Option<&BoxFragment> {
+    use rustomium_style::computed::{Display, DisplayInternal};
+    if !matches!(b.style.display, Display::Normal { inside: DisplayInside::Table, .. }) {
+        return None;
+    }
+    b.children.iter().find_map(|c| match c {
+        Fragment::Box(h)
+            if matches!(
+                h.style.display,
+                Display::Internal(DisplayInternal::TableHeaderGroup)
+            ) && h.rect.height > EPS =>
+        {
+            Some(h)
+        }
+        _ => None,
+    })
 }
 
 /// Whether box fragment `b` is a block container that may be sliced into
 /// columns.
-fn breakable_box(b: &BoxFragment) -> bool {
+fn breakable_box(b: &BoxFragment, kind: FragKind) -> bool {
+    if kind == FragKind::Page
+        && b.kind == BoxFragmentKind::Block
+        && !b.is_atomic_inline
+        && !b.is_flex_or_grid_item()
+        && b.transform.is_none()
+        && is_breakable_table_part(b)
+    {
+        return true;
+    }
     b.kind == BoxFragmentKind::Block
         && !b.is_atomic_inline
         && !b.is_flex_or_grid_item()
@@ -450,7 +550,7 @@ fn breakable_box(b: &BoxFragment) -> bool {
 /// whether it is avoided: its own `break-before` / `break-after` and those
 /// of its first / last in-flow child, which propagate (CSS Fragmentation 3
 /// §3.1).
-fn break_value(f: &Fragment, before: bool) -> (bool, bool) {
+fn break_value(f: &Fragment, before: bool, kind: FragKind) -> (bool, bool) {
     let Fragment::Box(b) = f else {
         return (false, false);
     };
@@ -459,17 +559,17 @@ fn break_value(f: &Fragment, before: bool) -> (bool, bool) {
     } else {
         b.style.multicol.break_after
     };
-    let (mut forced, mut avoid) = (v.forces_column_break(), v.avoids_column_break());
+    let (mut forced, mut avoid) = (kind.forces(v), kind.avoids(v));
     // (Breaks inside a box with layout containment do not propagate to
     // its parent: CSS Containment 2 §3.2.)
-    if breakable(b) && !b.style.contain.has(Contain::LAYOUT) {
+    if breakable(b, kind) && !b.style.contain.has(Contain::LAYOUT) {
         let child = if before {
             b.children.iter().find(|c| in_flow(c))
         } else {
             b.children.iter().rev().find(|c| in_flow(c))
         };
         if let Some(c) = child {
-            let (f, a) = break_value(c, before);
+            let (f, a) = break_value(c, before, kind);
             forced |= f;
             avoid |= a;
         }
@@ -489,6 +589,7 @@ fn in_flow(f: &Fragment) -> bool {
 /// Collects the break opportunities of `children` (relative to an origin
 /// at `oy`) of a box with `style` whose content box spans `content` (top,
 /// bottom); `avoid` when breaks inside are avoided.
+#[allow(clippy::too_many_arguments)]
 fn collect(
     children: &[Fragment],
     oy: f32,
@@ -496,6 +597,7 @@ fn collect(
     content: (f32, f32),
     avoid: bool,
     spanners: &Spanners,
+    kind: FragKind,
     out: &mut Breaks,
 ) {
     let mut prev: Option<&Fragment> = None;
@@ -516,9 +618,9 @@ fn collect(
         {
             let t = top - b.margin.top.max(0.0);
             float_top = Some(float_top.map_or(t, |f| f.min(t)));
-            if breakable_box(b)
+            if breakable_box(b, kind)
                 && !avoid
-                && !b.style.multicol.break_inside.avoids_column_break()
+                && !kind.avoids_inside(b.style.multicol.break_inside)
                 && !b.children.iter().any(in_flow)
             {
                 // (An empty float breaks anywhere in its content box.)
@@ -543,12 +645,15 @@ fn collect(
             // (Absolutely positioned boxes take room in the columns: the
             // balanced height leaves it to them.)
             out.bottom = out.bottom.max(bottom);
-            if !breakable_box(b) {
+            if !breakable_box(b, kind) {
                 out.abs.push((top, bottom));
             }
             continue;
         }
-        if !in_flow(c) || matches!(c, Fragment::Box(b) if spanners.is_spanner(b)) {
+        if !in_flow(c)
+            || matches!(c, Fragment::Box(b) if spanners.is_spanner(b))
+            || is_table_column(c)
+        {
             continue;
         }
         // (An empty anonymous block, as the one before a block in an
@@ -565,8 +670,8 @@ fn collect(
         if let Some(p) = prev {
             let pr = p.rect();
             let end = oy + pr.y + pr.height;
-            let (f1, a1) = break_value(p, false);
-            let (f2, a2) = break_value(c, true);
+            let (f1, a1) = break_value(p, false, kind);
+            let (f2, a2) = break_value(c, true, kind);
             let forced = f1 || f2;
             let mut avoided = avoid || a1 || a2;
             if matches!(c, Fragment::Line(_)) {
@@ -605,8 +710,16 @@ fn collect(
             line_index += 1;
             out.forbid.push((top, bottom));
         } else if let Fragment::Box(b) = c {
-            if breakable(b) {
-                let inner_avoid = avoid || b.style.multicol.break_inside.avoids_column_break();
+            if breakable(b, kind) {
+                let inner_avoid = avoid || kind.avoids_inside(b.style.multicol.break_inside);
+                if kind == FragKind::Page
+                    && let Some(h) = table_header(b)
+                {
+                    // Pages that start inside the table after its header
+                    // repeat the header.
+                    let head_bottom = top + h.rect.y + h.rect.height;
+                    out.repeat.push((head_bottom, bottom, h.rect.height));
+                }
                 let ct = top + b.border.top + b.padding.top;
                 let cbot = bottom - b.border.bottom - b.padding.bottom;
                 if b.children.iter().any(|c| in_flow(c) || is_float(c)) {
@@ -617,6 +730,7 @@ fn collect(
                         (ct, cbot),
                         inner_avoid,
                         spanners,
+                        kind,
                         out,
                     );
                 } else {
@@ -627,7 +741,7 @@ fn collect(
                         {
                             let (t, bt) = (top + ab.rect.y, top + ab.rect.y + ab.rect.height);
                             out.bottom = out.bottom.max(bt);
-                            if !breakable_box(ab) {
+                            if !breakable_box(ab, kind) {
                                 out.abs.push((t, bt));
                             }
                         }
@@ -805,6 +919,7 @@ struct Inject<'a> {
 /// fragment's `y` is relative to its column's start, `x` stays relative to
 /// the origin. Spanners are left out (laid out separately). Returns where
 /// each child's first fragment went.
+#[allow(clippy::too_many_arguments)]
 fn distribute(
     children: &[Fragment],
     ox: f32,
@@ -812,6 +927,7 @@ fn distribute(
     cols: &[Col],
     spanners: &Spanners,
     inject: &mut Inject<'_>,
+    kind: FragKind,
     out: &mut [Vec<Fragment>],
 ) -> Vec<Placed> {
     let mut placed = Vec::with_capacity(children.len());
@@ -841,15 +957,27 @@ fn distribute(
         let ancestor = spanners.is_ancestor(b);
         let bottom = top + r.height;
         // (Content overflowing the box continues in the next columns.)
-        let k1 = col_of_end(cols, overflow_bottom(b, top)).max(k0);
-        let sliceable =
-            ancestor || (breakable(b) || ((b.is_abspos || b.is_float) && breakable_box(b)));
+        let k1 = col_of_end(cols, overflow_bottom(b, top, kind)).max(k0);
+        let sliceable = ancestor
+            || (breakable(b, kind) || ((b.is_abspos || b.is_float) && breakable_box(b, kind)));
         if (k0 == k1 && !ancestor) || !sliceable {
             placed.push(whole(out));
             continue;
         }
         let mut sub: Vec<Vec<Fragment>> = vec![Vec::new(); cols.len()];
-        let inner = distribute(&b.children, ox + r.x, top, cols, spanners, inject, &mut sub);
+        let inner = distribute(
+            &b.children,
+            ox + r.x,
+            top,
+            cols,
+            spanners,
+            inject,
+            kind,
+            &mut sub,
+        );
+        let header = (kind == FragKind::Page)
+            .then(|| table_header(b))
+            .flatten();
         let mut first = None;
         let mut slices = Vec::new();
         // The column the box itself ends in (later ones only hold its
@@ -885,6 +1013,50 @@ fn distribute(
             for g in &mut list {
                 let y = g.rect().y - shift;
                 set_y(g, y);
+            }
+            // (Collapsed borders are positioned in the box: they move
+            // with its content.)
+            let mut segments: Option<Vec<CollapsedBorderSegment>> =
+                f.collapsed_borders.as_ref().map(|s| {
+                    s.iter()
+                        .map(|seg| CollapsedBorderSegment {
+                            rect: seg.rect.translate(0.0, top - slice_top),
+                            ..*seg
+                        })
+                        .collect()
+                });
+            if k > k0
+                && let Some(h) = header
+            {
+                // The table header repeats at the top of the slice (the
+                // page left room for it, see `Breaks::repeat`).
+                let at = list
+                    .iter()
+                    .filter(|g| !is_table_column(g))
+                    .map(|g| g.rect().y)
+                    .fold(f32::INFINITY, f32::min);
+                let at = if at.is_finite() { at.max(0.0) } else { 0.0 };
+                let dh = h.rect.height;
+                for g in &mut list {
+                    if !is_table_column(g) && g.rect().y >= at - EPS {
+                        let y = g.rect().y + dh;
+                        set_y(g, y);
+                    }
+                }
+                if let Some(segs) = &mut segments {
+                    for seg in segs.iter_mut() {
+                        if seg.rect.y >= at - EPS {
+                            seg.rect = seg.rect.translate(0.0, dh);
+                        }
+                    }
+                }
+                let mut head = Fragment::Box(h.clone());
+                set_y(&mut head, at);
+                list.insert(0, head);
+                f.rect.height += dh;
+            }
+            if let Some(segs) = segments {
+                f.collapsed_borders = Some(std::sync::Arc::new(segs));
             }
             f.children = list.into();
             f.abspos_slots = None;
@@ -941,9 +1113,9 @@ fn distribute(
 
 /// The bottom of box `b` (at `top`) and its in-flow descendants in
 /// breakable boxes.
-fn overflow_bottom(b: &BoxFragment, top: f32) -> f32 {
+fn overflow_bottom(b: &BoxFragment, top: f32, kind: FragKind) -> f32 {
     let mut bottom = top + b.rect.height;
-    if breakable_box(b) {
+    if breakable_box(b, kind) {
         // (Absolutely positioned descendants go to the columns they are
         // in as well.)
         let abspos = |c: &Fragment| matches!(c, Fragment::Box(cb) if cb.style.position == Position::Absolute);
@@ -954,7 +1126,7 @@ fn overflow_bottom(b: &BoxFragment, top: f32) -> f32 {
         {
             let r = c.rect();
             bottom = bottom.max(match c {
-                Fragment::Box(cb) => overflow_bottom(cb, top + r.y),
+                Fragment::Box(cb) => overflow_bottom(cb, top + r.y, kind),
                 _ => top + r.y + r.height,
             });
         }
@@ -976,6 +1148,69 @@ fn translate(f: &mut Fragment, dx: f32, dy: f32) {
         Fragment::Line(l) => l.rect = l.rect.translate(dx, dy),
         Fragment::Text(t) => t.rect = t.rect.translate(dx, dy),
     }
+}
+
+/// The break opportunities of the content `children` of the page area
+/// (the root fragment, whose style is `style`) in paged media.
+pub(crate) fn collect_page_breaks(children: &[Fragment], style: &ComputedValues, out: &mut Breaks) {
+    collect(
+        children,
+        0.0,
+        style,
+        (0.0, 0.0),
+        false,
+        &Spanners::default(),
+        FragKind::Page,
+        out,
+    );
+    // (After the flow, absolutely positioned boxes break anywhere.)
+    let flow_end = children
+        .iter()
+        .filter(|c| in_flow(c))
+        .map(|c| {
+            let r = c.rect();
+            r.y + r.height
+        })
+        .fold(0.0f32, f32::max);
+    if out.bottom > flow_end + EPS {
+        out.free.push((flow_end, out.bottom));
+    }
+}
+
+/// Distributes the page area's content `children` into pages starting
+/// and ending at `spans` (from [`Breaks::fill`] with page height
+/// `height`): each page's fragments relative to the page's top.
+pub(crate) fn distribute_pages(
+    children: &[Fragment],
+    spans: &[(f32, f32)],
+    height: f32,
+) -> Vec<Vec<Fragment>> {
+    let cols: Vec<Col> = spans
+        .iter()
+        .map(|&(s, e)| Col {
+            start: s,
+            fill_end: (s + height).max(e),
+            set_end: f32::MAX,
+            dx: 0.0,
+            dy: 0.0,
+        })
+        .collect();
+    let mut out: Vec<Vec<Fragment>> = vec![Vec::new(); cols.len()];
+    let mut inject = Inject {
+        spanners: &mut [],
+        set_last_col: &[],
+    };
+    distribute(
+        children,
+        0.0,
+        0.0,
+        &cols,
+        &Spanners::default(),
+        &mut inject,
+        FragKind::Page,
+        &mut out,
+    );
+    out
 }
 
 /// The break opportunities of `all` in the flow range `[a, b]`, relative
@@ -1002,6 +1237,7 @@ fn sub_breaks(all: &Breaks, a: f32, b: f32, bottom: f32) -> Breaks {
         forbid: all.forbid.iter().map(|&(x, y)| (x - a, y - a)).collect(),
         bottom: (bottom - a).max(0.0),
         abs: all.abs.iter().map(|&(x, y)| (x - a, y - a)).collect(),
+        repeat: Vec::new(),
     }
 }
 
@@ -1154,7 +1390,16 @@ pub(crate) fn layout_columns(
 
     // 2. Break opportunities and the column sets between the spanners.
     let mut all = Breaks::default();
-    collect(&seg, 0.0, &style, (0.0, 0.0), false, &spanners, &mut all);
+    collect(
+        &seg,
+        0.0,
+        &style,
+        (0.0, 0.0),
+        false,
+        &spanners,
+        FragKind::Column,
+        &mut all,
+    );
     // (After the flow, absolutely positioned boxes break anywhere.)
     if all.bottom > flow_end + EPS {
         all.free.push((flow_end, all.bottom));
@@ -1245,7 +1490,16 @@ pub(crate) fn layout_columns(
         spanners: &mut full_out,
         set_last_col: &set_last_col,
     };
-    let placed = distribute(&seg, 0.0, 0.0, &cols, &spanners, &mut inject, &mut per);
+    let placed = distribute(
+        &seg,
+        0.0,
+        0.0,
+        &cols,
+        &spanners,
+        &mut inject,
+        FragKind::Column,
+        &mut per,
+    );
 
     // Column rules between columns that both have content.
     // (Snapped as border widths: thin rules are at least 1px.)

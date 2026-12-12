@@ -647,6 +647,7 @@ fn media_queries() {
             },
             scripting: true,
             screen: None,
+            print: false,
         })
     };
     assert!(mq("screen", 800.0));
@@ -688,6 +689,7 @@ fn device_media_features_use_the_screen() {
             device: DEVICE,
             scripting: true,
             screen,
+            print: false,
         })
     };
     // The viewport without a screen.
@@ -4977,6 +4979,7 @@ fn media_queries_three_valued_logic() {
             device: DEVICE,
             scripting: true,
             screen: None,
+            print: false,
         })
     };
     // Unknown stays unknown under `not`, and an unknown query is false.

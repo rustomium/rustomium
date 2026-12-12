@@ -1727,6 +1727,8 @@ impl Collector<'_> {
                 CssRule::PositionTry(r) => {
                     self.out.position_try.push(r.clone());
                 }
+                // (Read by the printing code: `crate::page::page_rules`.)
+                CssRule::Page(_) => {}
             }
         }
     }
@@ -2691,7 +2693,8 @@ fn declares_layers(rules: &[CssRule]) -> bool {
         CssRule::FontFace(_)
         | CssRule::Keyframes(_)
         | CssRule::Property(_)
-        | CssRule::PositionTry(_) => false,
+        | CssRule::PositionTry(_)
+        | CssRule::Page(_) => false,
     })
 }
 
