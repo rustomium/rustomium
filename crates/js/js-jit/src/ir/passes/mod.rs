@@ -62,7 +62,9 @@ pub(crate) fn run(g: &mut Graph) -> String {
     // A second round of LICM and facts when the first hoisted something:
     // the checks of values loaded in the preheader (a hoisted field load's
     // own fields) become invariant once the facts pass forwarded them.
-    for round in 0..3 {
+    // The mid profile (`OXJS_IR_PROFILE=mid`) stops after one round.
+    let rounds = if super::mid_profile() { 1 } else { 3 };
+    for round in 0..rounds {
         let mut hoisted = 0;
         if enabled("licm") {
             hoisted = timed(3, || licm::run(g));
@@ -75,7 +77,7 @@ pub(crate) fn run(g: &mut Graph) -> String {
                 s.checks, s.loads
             ));
         }
-        if hoisted == 0 || round == 2 {
+        if hoisted == 0 || round + 1 == rounds {
             break;
         }
     }
