@@ -1464,6 +1464,10 @@ impl Vm {
             }
         }
         self.note_dense_miss(fi);
+        if crate::icstats::on() {
+            let d = self.keyed_kind(&self.stack[rb + obj as usize], &self.acc);
+            crate::icstats::named(crate::icstats::C::JitKeyedGet, &d);
+        }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.acc_val();
         let v = self.get_keyed(&o, &k, site)?;
@@ -1499,12 +1503,67 @@ impl Vm {
             }
         }
         self.note_dense_miss(fi);
+        if crate::icstats::on() {
+            let d = self.keyed_kind(&self.stack[rb + obj as usize], &self.stack[rb + key as usize]);
+            crate::icstats::named(crate::icstats::C::JitKeyedSet, &d);
+        }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
         let k = self.shapes.prims.val(&self.stack[rb + key as usize]);
         let v = self.acc_val();
         let strict = self.frames[fi].code.strict;
         self.set_keyed(&o, &k, v, strict)?;
         Ok(Flow::Next)
+    }
+
+    /// `OXJS_IC_STATS` detail of a keyed access compiled code sent to the
+    /// VM: the receiver's kind and the key's.
+    #[cold]
+    fn keyed_kind(&self, recv: &RawValue, key: &RawValue) -> String {
+        let r = match recv.as_object() {
+            None => "prim",
+            Some(o) => {
+                let ob = self.obj_for_kind(o);
+                match &ob.kind {
+                    ObjectKind::Array { .. } => {
+                        if ob.props.dense().is_some() { "array" } else { "array-sparse" }
+                    }
+                    ObjectKind::Ordinary => {
+                        if ob.props.is_dict() { "ordinary-dict" } else { "ordinary" }
+                    }
+                    ObjectKind::Host(_) => "host",
+                    ObjectKind::Native(_) | ObjectKind::Function(_) => "function",
+                    ObjectKind::Arguments(_) => "arguments",
+                    ObjectKind::TypedArray(_) => "typed",
+                    ObjectKind::Map(_) | ObjectKind::Set(_) => "map-set",
+                    ObjectKind::Proxy(_) => "proxy",
+                    _ => "other",
+                }
+            }
+        };
+        let k = if let Some(n) = key.as_number() {
+            let len = recv.as_object().and_then(|o| match self.obj_for_kind(o).kind {
+                ObjectKind::Array { length, .. } => Some(f64::from(length)),
+                _ => None,
+            });
+            if n.fract() != 0.0 || n < 0.0 {
+                "num-frac"
+            } else {
+                match len {
+                    Some(l) if n == l => "int-append",
+                    Some(l) if n > l => "int-beyond",
+                    Some(_) => "int-in",
+                    None => "int",
+                }
+            }
+        } else {
+            match self.shapes.prims.val(key) {
+                Value::String(s) if s.as_array_index().is_some() => "str-index",
+                Value::String(_) => "str",
+                Value::Symbol(_) => "sym",
+                _ => "other",
+            }
+        };
+        format!("{r}/{k}")
     }
 
     /// Records [`JitInfo::SEEN_DENSE_MISS`] for the element access frame

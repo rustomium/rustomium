@@ -185,7 +185,18 @@ counters! {
     KeyedGetOther => "keyed_get_other",
     KeyedSetIndex => "keyed_set_index_slow",
     KeyedSetString => "keyed_set_string",
+    // String-key stores answered by the megamorphic cache's store entries.
+    KeyedSetMega => "keyed_set_mega",
+    // Of those, answered by compiled code's fast helper.
+    KeyedSetMegaJit => "keyed_set_mega_jit",
     KeyedSetOther => "keyed_set_other",
+    // Compiled code's keyed accesses, strict equalities and lazy accessor
+    // sites that reached the VM, by kind (details in `slow_names`).
+    JitKeyedGet => "jit_keyed_get",
+    JitKeyedSet => "jit_keyed_set",
+    JitKeyedStrMiss => "jit_keyed_str_miss",
+    JitStrictEq => "jit_strict_eq",
+    JitLazyAccessor => "jit_lazy_accessor",
 }
 
 /// The counter of a load answered by a site of kind `kind`.
@@ -316,7 +327,7 @@ pub(crate) fn json() -> Option<String> {
         let mut top: Vec<_> = s.slow_names.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         out.push_str(",\"slow_names\":[");
-        for (i, ((why, name), n)) in top.into_iter().take(40).enumerate() {
+        for (i, ((why, name), n)) in top.into_iter().take(80).enumerate() {
             if i > 0 {
                 out.push(',');
             }
