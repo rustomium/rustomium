@@ -857,7 +857,8 @@ impl Vm {
         let o = recv.as_object()?;
         if let Some(n) = key.as_number() {
             let i = n as usize;
-            if i as f64 != n || n < 0.0 {
+            // 2^32 - 1 and above are property names, not indexes.
+            if i as f64 != n || n < 0.0 || i >= u32::MAX as usize {
                 return None;
             }
             return self.jit_element_get(o, i);
