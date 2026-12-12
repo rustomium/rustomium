@@ -1012,7 +1012,7 @@ impl Vm {
     }
 
     pub(crate) fn alloc_env(&mut self, env: Env) -> EnvRef {
-        let h = self.heap.alloc(Cell::Env(env));
+        let h = self.heap.alloc_with(move || Cell::Env(env));
         if self.gc_counters.is_some() {
             self.count_alloc(h);
         }
