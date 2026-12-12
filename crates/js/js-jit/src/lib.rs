@@ -1822,7 +1822,7 @@ impl Inner {
         if inline && layout_checks_enabled() {
             src.layouts = layout_candidates(&src, vm);
         }
-        let ir_opt = ir::wants_opt(&plan, &src);
+        let ir_opt = ir::wants_opt(&plan, &src, slot.invalidations.get());
         if self.background && !dump && !ir_dump {
             self.cancel_unwanted(Some(vm));
             let entries = plan.code_entry.clone();

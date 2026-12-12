@@ -135,13 +135,31 @@ pub(crate) fn backend() -> Backend {
 }
 
 /// Whether a JSIR compilation of `plan` uses Cranelift's optimization
-/// passes (the `opt` backend) under [`backend`].
-pub(crate) fn wants_opt(plan: &analysis::Plan, code: &crate::codegen::Source) -> bool {
+/// passes (the `opt` backend) under [`backend`]. `deopts`: the function's
+/// earlier JSIR code was invalidated that many times; under `auto` a
+/// recompilation after a deopt uses `none` (design-multitier.md §13:
+/// functions that deopt tend to deopt again, and `opt` costs about 40 %
+/// more worker time), unless `OXJS_IR_DEOPT_BACKEND=same`.
+pub(crate) fn wants_opt(
+    plan: &analysis::Plan,
+    code: &crate::codegen::Source,
+    deopts: u32,
+) -> bool {
     match backend() {
         Backend::Opt => true,
         Backend::Fast | Backend::None => false,
-        Backend::Auto => plan.prefers_opt(code),
+        Backend::Auto => (deopts == 0 || deopt_keeps_backend()) && plan.prefers_opt(code),
     }
+}
+
+/// `OXJS_IR_DEOPT_BACKEND=same`: under `auto`, recompilations after deopts
+/// choose their backend like first compilations (see [`wants_opt`]).
+fn deopt_keeps_backend() -> bool {
+    static SAME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SAME.get_or_init(|| {
+        std::env::var("OXJS_IR_DEOPT_BACKEND")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("same"))
+    })
 }
 
 /// The parameters of `auto`'s rule ([`analysis::Plan::prefers_opt`]):
