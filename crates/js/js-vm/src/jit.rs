@@ -114,6 +114,14 @@ pub trait JitBackend {
         Some(true)
     }
 
+    /// The calls plus loop iterations before a code block of `insns`
+    /// instructions is compiled, given the VM's `threshold`: by default
+    /// [`tier_up_threshold`] (scaled with the size for the compile cost);
+    /// a backend whose compilation is cheap may ask for less.
+    fn tier_up_threshold(&self, threshold: u32, insns: usize) -> u32 {
+        tier_up_threshold(threshold, insns)
+    }
+
     /// The virtual frames of descriptor `id` (see [`VirtualFrame`]), outermost
     /// first; `None` for an unknown id.
     fn virtual_frames(&self, id: u32) -> Option<Rc<[VirtualFrame]>> {
@@ -1348,7 +1356,7 @@ impl Vm {
             }
             let h = code.jit.hotness.get().saturating_add(1);
             code.jit.hotness.set(h);
-            let threshold = tier_up_threshold(self.jit_threshold, code.insns.len());
+            let threshold = backend.tier_up_threshold(self.jit_threshold, code.insns.len());
             if h < threshold {
                 // Warm code records what its calls and element accesses
                 // see, so the backend can leave out paths never taken.

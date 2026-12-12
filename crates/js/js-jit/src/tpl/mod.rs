@@ -122,6 +122,39 @@ pub(crate) fn sync_max() -> usize {
     })
 }
 
+/// The tier-up threshold of a function of `insns` instructions when the
+/// template baseline compiles baseline code (design-template-baseline.md
+/// §9.2): the VM's `threshold`, lowered to `OXJS_TPL_THRESHOLD` if that is
+/// set and smaller, and scaled with the size unless `OXJS_TPL_SCALE=0`.
+/// The scaling's stated reason is the Cranelift baseline's compile cost,
+/// but it also lengthens the interpreter's feedback window (from a quarter
+/// of the threshold on) that the optimizing tier speculates from: without
+/// it, `opt_differential_fuzz_dense_loops` sees no dense-loop speculation.
+/// Both are measurements for the owner (§15.9).
+pub(crate) fn tier_up_threshold(threshold: u32, insns: usize) -> u32 {
+    static KNOBS: std::sync::OnceLock<(bool, Option<u32>)> = std::sync::OnceLock::new();
+    let &(scale, low) = KNOBS.get_or_init(|| {
+        (
+            env_flag("OXJS_TPL_SCALE").is_none_or(|v| v != "0"),
+            env_flag("OXJS_TPL_THRESHOLD").and_then(|v| v.parse().ok()),
+        )
+    });
+    let t = low.map_or(threshold, |l| threshold.min(l));
+    if scale {
+        oxide_js_vm::jit::tier_up_threshold(t, insns)
+    } else {
+        t
+    }
+}
+
+/// `OXJS_TPL_LARGE=0`: functions above [`sync_max`] are compiled by the
+/// Cranelift baseline (S2's behaviour) instead of the template baseline on
+/// a worker.
+fn large_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_TPL_LARGE").is_none_or(|v| v != "0"))
+}
+
 /// `OXJS_JIT_STUBS=0`: the helper table holds the plain helpers (the
 /// helpers-only check mode, Q5); otherwise it holds the stubs.
 fn stubs_wanted() -> bool {
@@ -141,6 +174,8 @@ pub(crate) struct State {
     /// Per-JIT override of [`enabled`] and of the stubs (tests).
     pub(crate) forced: Option<bool>,
     pub(crate) forced_stubs: Option<bool>,
+    /// Per-JIT override of [`sync_max`] (tests).
+    pub(crate) forced_sync_max: Option<usize>,
     /// The helper table (compiled code embeds its address; it lives as
     /// long as the JIT). Built on first use.
     table: Option<Box<[i64]>>,
@@ -148,8 +183,10 @@ pub(crate) struct State {
     stubs: Option<StubTable>,
     /// Per table entry: whether it holds a stub.
     is_stub: Vec<bool>,
-    /// Statistics (`OXJS_JIT_STATS`).
+    /// Statistics (`OXJS_JIT_STATS`): synchronous compilations, and
+    /// functions queued for a worker.
     funcs: usize,
+    queued: usize,
     insns: usize,
     bytes: usize,
     emit: Duration,
@@ -162,10 +199,12 @@ impl State {
         State {
             forced: None,
             forced_stubs: None,
+            forced_sync_max: None,
             table: None,
             stubs: None,
             is_stub: Vec::new(),
             funcs: 0,
+            queued: 0,
             insns: 0,
             bytes: 0,
             emit: Duration::ZERO,
@@ -181,22 +220,34 @@ impl State {
             && self.forced_stubs.unwrap_or_else(stubs_wanted)
     }
 
+    /// Whether the template baseline is on (on this host).
+    pub(crate) fn on(&self) -> bool {
+        cfg!(target_arch = "x86_64") && self.forced.unwrap_or_else(enabled)
+    }
+
     /// Whether functions of `insns` instructions are compiled by the
-    /// template baseline (on this host).
+    /// template baseline: up to [`sync_max`] synchronously, above on a
+    /// worker unless `OXJS_TPL_LARGE=0` leaves them to the Cranelift
+    /// baseline.
     pub(crate) fn wanted(&self, insns: usize) -> bool {
-        cfg!(target_arch = "x86_64") && self.forced.unwrap_or_else(enabled) && insns <= sync_max()
+        self.on() && (insns <= self.sync_max() || large_wanted())
+    }
+
+    /// [`sync_max`] or the JIT's override.
+    pub(crate) fn sync_max(&self) -> usize {
+        self.forced_sync_max.unwrap_or_else(sync_max)
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         rt::trace_flush();
-        if self.funcs == 0 || !stats_enabled() {
+        if self.funcs + self.queued == 0 || !stats_enabled() {
             return;
         }
         let per = |d: Duration| d.as_secs_f64() * 1e6 / self.insns.max(1) as f64;
         stats_line(&format!(
-            "oxjs-jit-stats: tpl: {} functions, {} insns, {} bytes ({:.1} B/insn), emit {:.3} us/insn, install {:.3} us/insn, total {:.3} us/insn ({:.1} us per function), {} failed",
+            "oxjs-jit-stats: tpl: {} functions, {} insns, {} bytes ({:.1} B/insn), emit {:.3} us/insn, install {:.3} us/insn, total {:.3} us/insn ({:.1} us per function), {} failed, {} queued for a worker",
             self.funcs,
             self.insns,
             self.bytes,
@@ -204,8 +255,9 @@ impl Drop for State {
             per(self.emit),
             per(self.install),
             per(self.emit + self.install),
-            (self.emit + self.install).as_secs_f64() * 1e6 / self.funcs as f64,
+            (self.emit + self.install).as_secs_f64() * 1e6 / self.funcs.max(1) as f64,
             self.failed,
+            self.queued,
         ));
     }
 }
@@ -309,56 +361,55 @@ impl Inner {
         self.tpl.table.as_ref().map_or(0, |t| t.as_ptr() as u64)
     }
 
-    /// Compiles `code` (function `index`, declared as `id`, with its
+    /// Compiles `code` (function `index`, declared as `id`, its `src`,
     /// constant pool, call sites and optimizing-tier slot address `slot`)
-    /// with the template baseline and installs it (design-template-
-    /// baseline.md §9.1: synchronously, on this thread). `None` if it
+    /// with the template baseline: synchronously up to
+    /// [`sync_max`] instructions (§9.1, Q3), on a worker above if the JIT
+    /// compiles in the background (`Inner::poll` installs it). `None` if it
     /// cannot (the function stays interpreted).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile_tpl(
         &mut self,
         code: &CodeBlock,
+        src: codegen::Source,
         index: u32,
         id: cranelift_module::FuncId,
         pool: Box<[oxide_js_vm::value::RawValue]>,
         calls: Box<[rt::CallSite]>,
-        slot: usize,
+        data: codegen::Data,
     ) -> Option<u32> {
         // The table (and the stubs it holds) is built once per JIT, not
         // counted per function (`stubs built` has its own stats line).
         let table = self.tpl_table();
         let start = Instant::now();
-        let name = code.name.to_rust_string();
-        let dump = dump_requested(&name);
-        let input = templates::Input {
-            insns: &code.insns,
-            handlers: &code.handlers,
-            consts: &code.consts,
+        let plan = Plan {
             ics: (code.ics.as_ptr() as usize, code.ics.len()),
             keyed: (code.keyed.as_ptr() as usize, code.keyed.len()),
             pool: pool.as_ptr() as u64,
             calls: calls.as_ptr() as u64,
-            slot: slot as u64,
+            slot: data.slot as u64,
             table,
             ops: self.tpl.stubs.is_some(),
-            stubs: &self.tpl.is_stub,
-            layout: self.layout.as_deref().map_or(0, |o| std::ptr::from_ref(o) as u64),
-            ic_kind: &|i| {
-                code.ics
-                    .get(i as usize)
-                    .map_or(0, |s| oxide_js_vm::ic::head_kind(s.0[0].get()))
-            },
+            stubs: self.tpl.is_stub.clone(),
+            vector_saved: self.tpl.stubs.map(|s| s.vector_saved),
+            layout: self
+                .layout
+                .as_deref()
+                .map_or(0, |o| std::ptr::from_ref(o) as u64),
+            ic_kinds: code
+                .ics
+                .iter()
+                .map(|s| oxide_js_vm::ic::head_kind(s.0[0].get()))
+                .collect(),
             trace: rt::trace_enabled(),
             int32: oxide_js_vm::value::int32_words(),
         };
-        let out = templates::translate(
-            match self.tpl.stubs {
-                Some(s) => x64::X64::new(x64::Abi::host(), dump, code.insns.len() * 48 + 256)
-                    .with_stubs(s.vector_saved),
-                None => x64::X64::new(x64::Abi::host(), dump, code.insns.len() * 48 + 256),
-            },
-            &input,
-        );
+        let name = code.name.to_rust_string();
+        let dump = dump_requested(&name);
+        if code.insns.len() > self.tpl.sync_max() && self.background && !dump {
+            return self.submit_tpl(code, src, index, id, pool, calls, data, plan);
+        }
+        let out = plan.emit(&src, dump);
         let emitted = Instant::now();
         let Some((bytes, listing)) = out else {
             self.tpl.failed += 1;
@@ -397,5 +448,121 @@ impl Inner {
         self.calls.push(calls);
         self.insns += code.insns.len();
         Some(index)
+    }
+
+    /// Queues the template compilation of a large function (§9.1) like a
+    /// background baseline job; compiles it here if no worker runs.
+    #[allow(clippy::too_many_arguments)]
+    fn submit_tpl(
+        &mut self,
+        code: &CodeBlock,
+        src: codegen::Source,
+        index: u32,
+        id: cranelift_module::FuncId,
+        pool: Box<[oxide_js_vm::value::RawValue]>,
+        calls: Box<[rt::CallSite]>,
+        data: codegen::Data,
+        plan: Plan,
+    ) -> Option<u32> {
+        let m = self.module()?;
+        let call_conv = m.call_conv;
+        let config = m.module.target_config();
+        let job = Box::new(crate::worker::Job {
+            src,
+            sig: codegen::entry_signature(call_conv),
+            data,
+            helpers: self.helpers,
+            fast: false,
+            call_conv,
+            config,
+            index,
+            reply: self.done_tx.clone(),
+            plan: None,
+            ir_opt: false,
+            submitted: Instant::now(),
+            owner: self.alive.clone(),
+            ticket: None,
+            tpl: Some(Box::new(plan)),
+        });
+        match crate::worker::submit(job) {
+            Ok(_) => {
+                self.tpl.queued += 1;
+                self.funcs.push(std::ptr::null());
+                if self.stats.is_some() {
+                    let i = index as usize;
+                    self.submitted.resize(i + 1, None);
+                    self.submitted[i] = Some(Instant::now());
+                }
+                self.ids.push(id);
+                self.failed.push(false);
+                self.pools.push(pool);
+                self.calls.push(calls);
+                self.pending += 1;
+                self.insns += code.insns.len();
+                Some(index)
+            }
+            Err(job) => {
+                // No worker thread: compile here from now on.
+                self.background = false;
+                let job = *job;
+                let data = job.data;
+                self.compile_tpl(code, job.src, index, id, pool, calls, data)
+            }
+        }
+    }
+}
+
+/// What a template compilation needs besides the code (`codegen::Source`):
+/// the addresses the code embeds and what the JIT's thread read of the
+/// VM's state. Owned, so that a worker can run it (§9.1).
+pub(crate) struct Plan {
+    ics: (usize, usize),
+    keyed: (usize, usize),
+    pool: u64,
+    calls: u64,
+    slot: u64,
+    table: u64,
+    ops: bool,
+    stubs: Vec<bool>,
+    /// The Windows callee-saved vector registers the stubs write (`None`:
+    /// no stubs).
+    vector_saved: Option<u16>,
+    layout: u64,
+    ic_kinds: Vec<u8>,
+    trace: bool,
+    int32: bool,
+}
+
+impl Plan {
+    /// The machine code of `src` (and its listing with `dump`); `None` if
+    /// the translation failed.
+    pub(crate) fn emit(
+        &self,
+        src: &codegen::Source,
+        dump: bool,
+    ) -> Option<(Vec<u8>, Option<String>)> {
+        let input = templates::Input {
+            insns: &src.insns,
+            handlers: &src.handlers,
+            consts: &src.consts,
+            ics: self.ics,
+            keyed: self.keyed,
+            pool: self.pool,
+            calls: self.calls,
+            slot: self.slot,
+            table: self.table,
+            ops: self.ops,
+            stubs: &self.stubs,
+            layout: self.layout,
+            ic_kinds: &self.ic_kinds,
+            trace: self.trace,
+            int32: self.int32,
+        };
+        let m = x64::X64::new(x64::Abi::host(), dump, src.insns.len() * 48 + 256);
+        let m = match self.vector_saved {
+            Some(v) => m.with_stubs(v),
+            None => m,
+        };
+        templates::translate(m, &input)
     }
 }

@@ -455,7 +455,8 @@ fn a64_golden_words() {
 /// Translates a function using every template on both architectures.
 #[test]
 fn templates_translate_on_both_architectures() {
-    use oxide_js_bytecode::code::{BinOp, Constant, Insn};
+    use crate::codegen::ConstKind;
+    use oxide_js_bytecode::code::{BinOp, Insn};
     let insns = vec![
         Insn::LdaUndefined,
         Insn::LdaNull,
@@ -521,10 +522,14 @@ fn templates_translate_on_both_architectures() {
         Insn::LdaGlobal { name: 0, ic: 0 },
         Insn::Jump(5),
         Insn::Yield,
-        Insn::DefineNamed { obj: 1, name: 0, ic: 0 },
+        Insn::DefineNamed {
+            obj: 1,
+            name: 0,
+            ic: 0,
+        },
         Insn::Return,
     ];
-    let consts = vec![Constant::Number(1.5), Constant::Number(f64::NAN)];
+    let consts = vec![ConstKind::Number(1.5), ConstKind::Number(f64::NAN)];
     let input = super::templates::Input {
         insns: &insns,
         handlers: &[],
@@ -538,7 +543,7 @@ fn templates_translate_on_both_architectures() {
         ops: true,
         stubs: &[true; 128],
         layout: 0x7000,
-        ic_kind: &|_| oxide_js_vm::ic::kind::EMPTY,
+        ic_kinds: &[oxide_js_vm::ic::kind::EMPTY],
         trace: true,
         int32: true,
     };
@@ -548,7 +553,7 @@ fn templates_translate_on_both_architectures() {
         x64::X64::new(x64::Abi::Win64, false, 0).with_stubs(0b1000_0011),
         &input,
     )
-        .expect("Windows translation");
+    .expect("Windows translation");
     let a = super::templates::translate(a64::A64::new(true, 0), &input).expect("arm64 translation");
     assert!(x.1.as_deref().is_some_and(|l| l.contains("Return")));
     assert!(a.1.as_deref().is_some_and(|l| l.contains("Return")));

@@ -100,22 +100,27 @@ fn check(src: &str) -> (String, JitStats) {
         (0, true, Some(0)),
         (3, false, Some(2)),
     ] {
-        let got = eval_tpl(src, threshold, stubs, opt);
+        let got = eval_tpl(src, threshold, stubs, opt, false);
         assert_eq!(
             got, expected,
             "template baseline, threshold {threshold}, stubs {stubs}, optimizing threshold {opt:?}, script:\n{src}"
         );
     }
+    // Every function compiled by the template baseline on a worker (§9.1).
+    let got = eval_tpl(src, 3, true, Some(5), true);
+    assert_eq!(got, expected, "template baseline on a worker, script:\n{src}");
     (expected, stats)
 }
 
 /// Runs `src` with the template baseline (`stubs`: the shared stubs in
-/// its helper table; `opt`: the optimizing tier's threshold).
-fn eval_tpl(src: &str, threshold: u32, stubs: bool, opt: Option<u32>) -> String {
+/// its helper table; `opt`: the optimizing tier's threshold; `worker`:
+/// every function compiled in the background).
+fn eval_tpl(src: &str, threshold: u32, stubs: bool, opt: Option<u32>, worker: bool) -> String {
     let mut vm = new_vm();
     let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
     assert!(jit.enable_inline_objects(&vm));
-    jit.set_template(Some(true), Some(stubs));
+    jit.set_template_sync_max(Some(true), Some(stubs), worker.then_some(0));
+    jit.set_background(worker);
     jit.set_opt(opt);
     vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
     eval(&mut vm, src)

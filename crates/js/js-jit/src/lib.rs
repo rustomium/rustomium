@@ -129,6 +129,10 @@ pub struct Jit {
     /// The virtual-frames descriptors of calls out of inlined code
     /// (design-jsir.md §14.25), shared with `Inner`.
     virtuals: Rc<inline::Virtuals>,
+    /// Whether the template baseline is on (`tpl::State::on`, kept here
+    /// for [`JitBackend::tier_up_threshold`], which the interpreter calls
+    /// often).
+    tpl_on: std::cell::Cell<bool>,
 }
 
 struct Inner {
@@ -962,6 +966,7 @@ impl Jit {
             deps: RefCell::new(Vec::new()),
             running: std::cell::Cell::new(0),
             virtuals: virtuals.clone(),
+            tpl_on: std::cell::Cell::new(cfg!(target_arch = "x86_64") && tpl::enabled()),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -1044,9 +1049,24 @@ impl Jit {
     /// Overrides `OXJS_TPL` (the template baseline, `Some(on)`) and
     /// `OXJS_JIT_STUBS` for its helper table (`stubs`) for this JIT.
     pub fn set_template(&self, on: Option<bool>, stubs: Option<bool>) {
+        self.set_template_sync_max(on, stubs, None);
+    }
+
+    /// [`Jit::set_template`] with the size above which functions are
+    /// compiled on a worker (`OXJS_TPL_SYNC_MAX`; the JIT compiles in the
+    /// background only after [`Jit::set_background`]).
+    #[doc(hidden)]
+    pub fn set_template_sync_max(
+        &self,
+        on: Option<bool>,
+        stubs: Option<bool>,
+        sync_max: Option<usize>,
+    ) {
         if let Some(i) = self.inner.borrow_mut().as_mut() {
             i.tpl.forced = on;
             i.tpl.forced_stubs = stubs;
+            i.tpl.forced_sync_max = sync_max;
+            self.tpl_on.set(i.tpl.on());
         }
     }
 
@@ -1490,7 +1510,7 @@ impl Inner {
             });
         }
         if self.tpl.wanted(code.insns.len()) {
-            return self.compile_tpl(code, index, id, pool, calls, data.slot);
+            return self.compile_tpl(code, src, index, id, pool, calls, data);
         }
         let mut job = Box::new(worker::Job {
             src,
@@ -1507,6 +1527,7 @@ impl Inner {
             submitted: std::time::Instant::now(),
             owner: self.alive.clone(),
             ticket: None,
+            tpl: None,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
@@ -1864,6 +1885,7 @@ impl Inner {
                 submitted: std::time::Instant::now(),
                 owner: self.alive.clone(),
                 ticket: Some(ticket.clone()),
+                tpl: None,
             });
             if stats_enabled() {
                 stats_line(&format!(
@@ -3089,6 +3111,14 @@ impl Inner {
 impl JitBackend for Jit {
     fn id(&self) -> u32 {
         self.id
+    }
+
+    fn tier_up_threshold(&self, threshold: u32, insns: usize) -> u32 {
+        if self.tpl_on.get() {
+            tpl::tier_up_threshold(threshold, insns)
+        } else {
+            oxide_js_vm::jit::tier_up_threshold(threshold, insns)
+        }
     }
 
     fn compile(&self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {

@@ -10,14 +10,14 @@
 //! (the same signatures). No value is held in a machine register across a
 //! call or an instruction boundary.
 
-use oxide_js_bytecode::code::{Constant, Handler, InlineCache, Insn, KeyedCache, UnOp};
+use oxide_js_bytecode::code::{Handler, InlineCache, Insn, KeyedCache, UnOp};
 use oxide_js_vm::ic::kind;
 use oxide_js_vm::jit::RETURN_BIT;
 use oxide_js_vm::value::{RawValue, raw_layout as L};
 
 use super::entry;
 use super::masm::{Base, Cond, Label, Masm, R};
-use crate::codegen;
+use crate::codegen::{self, ConstKind};
 use crate::rt;
 
 /// What the translation reads of a code block (in place, see §7.4) and
@@ -25,7 +25,7 @@ use crate::rt;
 pub(crate) struct Input<'a> {
     pub(crate) insns: &'a [Insn],
     pub(crate) handlers: &'a [Handler],
-    pub(crate) consts: &'a [Constant],
+    pub(crate) consts: &'a [ConstKind],
     /// Address and number of the inline-cache sites.
     pub(crate) ics: (usize, usize),
     /// Address and number of the keyed-load cache sites.
@@ -41,8 +41,9 @@ pub(crate) struct Input<'a> {
     /// The object layout's address (`rt::ObjLayout`; 0: objects are not
     /// read in place, no fast helpers).
     pub(crate) layout: u64,
-    /// The kind of inline-cache site `i`'s head now.
-    pub(crate) ic_kind: &'a dyn Fn(u32) -> u8,
+    /// The kind of each inline-cache site's head when the compilation
+    /// started.
+    pub(crate) ic_kinds: &'a [u8],
     /// Per table entry: whether it holds a stub (`stubs::STUB_CC`).
     pub(crate) stubs: &'a [bool],
     /// Whether the table holds the operator stubs (`entry::BINARY0`,
@@ -387,8 +388,8 @@ impl<M: Masm> Gen<'_, M> {
                 self.acc_word(w);
             }
             Insn::LdaConst(c) => match self.i.consts.get(c as usize) {
-                Some(Constant::Number(n)) => self.acc_word(RawValue::Number(*n).bits()),
-                Some(Constant::String(_)) => {
+                Some(ConstKind::Number(n)) => self.acc_word(RawValue::Number(*n).bits()),
+                Some(ConstKind::String) => {
                     let at = self.i.pool + u64::from(c) * L::SIZE as u64;
                     self.m.mov_imm(R::W0, at);
                     self.m.load(R::W0, Base::R(R::W0), 0);
@@ -592,7 +593,10 @@ impl<M: Masm> Gen<'_, M> {
                 // defines (or has not run), then the VM.
                 let site = self.i.ic_addr(ic).filter(|_| {
                     self.i.layout != 0
-                        && matches!((self.i.ic_kind)(ic), kind::DEFINE | kind::EMPTY)
+                        && matches!(
+                            self.i.ic_kinds.get(ic as usize).copied().unwrap_or(0),
+                            kind::DEFINE | kind::EMPTY
+                        )
                 });
                 if let (Some(site), Some(d)) = (site, reg_disp(obj)) {
                     self.m.arg_ctx(0);
