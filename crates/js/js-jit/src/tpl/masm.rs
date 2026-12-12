@@ -117,6 +117,10 @@ pub(crate) trait Masm {
     /// Jumps to `l` if `c` holds.
     fn jump_if(&mut self, c: Cond, l: Label);
 
+    /// Starts a call: with `stub`, the callee is a stub (`stubs::STUB_CC`:
+    /// System V argument registers, no callee-saved registers), and the
+    /// next [`Masm::call_table`] restores every fixed register after it.
+    fn begin_call(&mut self, stub: bool);
     /// Argument `i` of the next call = the context block.
     fn arg_ctx(&mut self, i: usize);
     /// Argument `i` of the next call = `v`.

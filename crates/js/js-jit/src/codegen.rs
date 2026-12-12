@@ -480,6 +480,9 @@ pub(crate) struct Tx<'a, 'b> {
     sig_truthy: SigRef,
     sig_assign: SigRef,
     sig_prop: SigRef,
+    /// The stubs' signatures (`stubs::STUB_CC`).
+    sig_stub_prop: SigRef,
+    sig_stub_call: SigRef,
     sig_strict_eq: SigRef,
     sig_fast: SigRef,
     sig_call: SigRef,
@@ -975,6 +978,8 @@ impl<'a, 'b> Tx<'a, 'b> {
         let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
         let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
         let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+        let sig_stub_prop = b.import_signature(stubs::StubKind::GetNamed.signature(cc));
+        let sig_stub_call = b.import_signature(stubs::StubKind::Call.signature(cc));
         let sig_entry = b.import_signature(entry_signature(cc));
         let sig_finish = b.import_signature(sig(
             cc,
@@ -1042,6 +1047,8 @@ impl<'a, 'b> Tx<'a, 'b> {
             sig_truthy,
             sig_assign,
             sig_prop,
+            sig_stub_prop,
+            sig_stub_call,
             sig_strict_eq,
             runs: run_lengths(code),
             pool: data.pool as i64,
@@ -1870,6 +1877,15 @@ impl Tx<'_, '_> {
     /// An instruction through a helper with the property-helper signature
     /// `(ctx, a, b, site, pc)`.
     fn operand_call(&mut self, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
+        self.operand_call_sig(self.sig_prop, pc, addr, a, name, site);
+    }
+
+    /// A stub of the property helpers' signature (T1 with stubs).
+    fn stub_operand_call(&mut self, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
+        self.operand_call_sig(self.sig_stub_prop, pc, addr, a, name, site);
+    }
+
+    fn operand_call_sig(&mut self, sig: SigRef, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
         let (a, name, site, p) = match &self.drv {
             // A stub passes its own parameters on.
             Driver::Stub(c) => (c.a, c.b, c.site, c.pc),
@@ -1883,7 +1899,7 @@ impl Tx<'_, '_> {
         };
         let ctx = self.ctx();
         let r = self
-            .call(self.sig_prop, addr, &[ctx, a, name, site, p])
+            .call(sig, addr, &[ctx, a, name, site, p])
             .expect("property helpers return a value");
         self.resume(pc, r);
     }
@@ -2187,16 +2203,16 @@ impl Tx<'_, '_> {
                 let Some(site) = self.code.ic_addr(ic).filter(|_| addr != 0) else {
                     return false;
                 };
-                self.operand_call(pc, addr, obj, name, site);
+                self.stub_operand_call(pc, addr, obj, name, site);
             }
             Insn::GetKeyed { obj, ic } => {
                 let Some(site) = self.code.keyed_addr(ic).filter(|_| t.get_keyed != 0) else {
                     return false;
                 };
-                self.operand_call(pc, t.get_keyed, obj, ic, site);
+                self.stub_operand_call(pc, t.get_keyed, obj, ic, site);
             }
             Insn::SetKeyed { obj, key } if t.set_keyed != 0 => {
-                self.operand_call(pc, t.set_keyed, obj, key, 0);
+                self.stub_operand_call(pc, t.set_keyed, obj, key, 0);
             }
             Insn::LdaEnv { depth, slot } | Insn::StaEnv { depth, slot } => {
                 let table = if matches!(insn, Insn::LdaEnv { .. }) {
@@ -2208,7 +2224,7 @@ impl Tx<'_, '_> {
                 if addr == 0 {
                     return false;
                 }
-                self.operand_call(pc, addr, depth, slot, 0);
+                self.stub_operand_call(pc, addr, depth, slot, 0);
             }
             Insn::Call { .. } if t.call != 0 => {
                 let site = self.calls
@@ -2216,7 +2232,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let ctx = self.ctx();
                 let r = self
-                    .call(self.sig_call, t.call, &[ctx, site])
+                    .call(self.sig_stub_call, t.call, &[ctx, site])
                     .expect("the call stub returns a value");
                 self.resume(pc, r);
             }

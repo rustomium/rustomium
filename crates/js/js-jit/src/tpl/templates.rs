@@ -43,6 +43,8 @@ pub(crate) struct Input<'a> {
     pub(crate) layout: u64,
     /// The kind of inline-cache site `i`'s head now.
     pub(crate) ic_kind: &'a dyn Fn(u32) -> u8,
+    /// Per table entry: whether it holds a stub (`stubs::STUB_CC`).
+    pub(crate) stubs: &'a [bool],
     /// Whether the table holds the operator stubs (`entry::BINARY0`,
     /// `entry::UNARY0`).
     pub(crate) ops: bool,
@@ -53,6 +55,10 @@ pub(crate) struct Input<'a> {
 }
 
 impl Input<'_> {
+    fn is_stub(&self, e: u32) -> bool {
+        self.stubs.get(e as usize).copied().unwrap_or(false)
+    }
+
     fn ic_addr(&self, i: u32) -> Option<u64> {
         let i = i as usize;
         (i < self.ics.1).then(|| (self.ics.0 + i * std::mem::size_of::<InlineCache>()) as u64)
@@ -320,13 +326,17 @@ impl<M: Masm> Gen<'_, M> {
     /// Instruction `pc` through table entry `e` of the property helpers'
     /// signature `(ctx, a, b, site, pc)`.
     fn operand_call(&mut self, pc: usize, e: u32, a: u32, b: u32, site: u64) {
+        let stub = self.i.is_stub(e);
+        self.m.begin_call(stub);
         self.m.arg_ctx(0);
         self.m.arg_imm(1, u64::from(a));
         self.m.arg_imm(2, u64::from(b));
         self.m.arg_imm(3, site);
         self.m.arg_imm(4, pc as u64);
         self.m.call_table(e);
-        self.m.reload_regs();
+        if !stub {
+            self.m.reload_regs();
+        }
         self.resume(pc);
     }
 
@@ -546,10 +556,14 @@ impl<M: Masm> Gen<'_, M> {
             Insn::Call { .. } => {
                 let site = self.i.calls + *call_index * std::mem::size_of::<rt::CallSite>() as u64;
                 *call_index += 1;
+                let stub = self.i.is_stub(entry::CALL);
+                self.m.begin_call(stub);
                 self.m.arg_ctx(0);
                 self.m.arg_imm(1, site);
                 self.m.call_table(entry::CALL);
-                self.m.reload_regs();
+                if !stub {
+                    self.m.reload_regs();
+                }
                 self.resume(pc);
             }
             Insn::Binary { op, lhs } if self.i.ops => {

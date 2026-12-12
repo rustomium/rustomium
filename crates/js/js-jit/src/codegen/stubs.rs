@@ -137,8 +137,10 @@ impl StubKind {
         }
     }
 
-    /// The stub's signature: the helper's it stands in front of.
-    pub(crate) fn signature(self, cc: CallConv) -> Signature {
+    /// The stub's signature: the helper's it stands in front of, in the
+    /// stubs' own calling convention ([`STUB_CC`]; `_cc` is the host's).
+    pub(crate) fn signature(self, _cc: CallConv) -> Signature {
+        let cc = STUB_CC;
         match self {
             StubKind::Call => sig(cc, &[PTR, PTR], Some(types::I64)),
             _ => sig(
@@ -213,6 +215,8 @@ pub(crate) struct StubTable {
     pub(crate) sta_global: i64,
     pub(crate) binary: [[i64; RHS_KINDS]; BIN_OPS.len()],
     pub(crate) unary: [i64; UN_OPS.len()],
+    /// [`StubSet::vector_saved`].
+    pub(crate) vector_saved: u16,
 }
 
 impl StubTable {
@@ -244,7 +248,33 @@ pub(crate) struct StubSet {
     pub(crate) time: std::time::Duration,
     pub(crate) ir: usize,
     pub(crate) bytes: usize,
+    /// Which of `xmm6`-`xmm15` (bit `n - 6`; callee-saved on Windows) some
+    /// stub names.
+    pub(crate) vector_saved: u16,
 }
+
+/// Which of `xmm6`-`xmm15` disassembly `text` names (bit `n - 6`).
+fn win64_saved_vectors(text: &str) -> u16 {
+    let mut mask = 0;
+    for (i, m) in text.match_indices("%xmm") {
+        let d: String = text[i + m.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if let Ok(n @ 6..=15) = d.parse::<u32>() {
+            mask |= 1 << (n - 6);
+        }
+    }
+    mask
+}
+
+/// The stubs' calling convention: Cranelift's `winch` convention, whose
+/// arguments go in the System V registers on every x86-64 host and which
+/// has no callee-saved registers. A stub saves nothing; its callers (T1's
+/// code, which Cranelift spills around the call, and the template
+/// baseline, which reloads its fixed registers after it) keep nothing
+/// live in registers across it.
+pub(crate) const STUB_CC: CallConv = CallConv::Winch;
 
 /// The process-wide copy of the layout the stubs embed the address of.
 static LAYOUT: std::sync::OnceLock<Box<ObjLayout>> = std::sync::OnceLock::new();
@@ -283,17 +313,25 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
     let mut code = Vec::new();
     let mut ir = 0;
     let mut bytes = 0;
+    let mut vector_saved = 0;
+    // The disassembly says which registers a stub writes: the template
+    // baseline saves the Windows callee-saved ones in its prologue if a
+    // stub may clobber them.
     for k in StubKind::all() {
         let mut func = Function::with_name_signature(UserFuncName::default(), k.signature(cc));
         build(k, &mut func, &mut fctx, &helpers, o, cc, config)?;
         ir += crate::worker::ir_size(&func);
         ctx.clear();
+        ctx.set_disasm(true);
         ctx.func = func;
         let cc = ctx.compile(&*isa, &mut ControlPlane::default()).ok()?;
         if !cc.buffer.relocs().is_empty() {
             return None;
         }
         bytes += cc.code_buffer().len();
+        if let Some(text) = &cc.vcode {
+            vector_saved |= win64_saved_vectors(text);
+        }
         code.push((
             k,
             cc.code_buffer().to_vec(),
@@ -306,14 +344,16 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
         time: start.elapsed(),
         ir,
         bytes,
+        vector_saved,
     };
     if crate::stats_enabled() {
         crate::stats_line(&format!(
-            "oxjs-jit-stats: stubs built: {} stubs, {} IR instructions, {} bytes, {:.2} ms",
+            "oxjs-jit-stats: stubs built: {} stubs, {} IR instructions, {} bytes, {:.2} ms, xmm6-15 written {:#x}",
             set.code.len(),
             set.ir,
             set.bytes,
-            set.time.as_secs_f64() * 1e3
+            set.time.as_secs_f64() * 1e3,
+            set.vector_saved
         ));
     }
     Some(set)

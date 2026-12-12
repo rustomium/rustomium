@@ -146,6 +146,8 @@ pub(crate) struct State {
     table: Option<Box<[i64]>>,
     /// The stubs installed for the table (if any).
     stubs: Option<StubTable>,
+    /// Per table entry: whether it holds a stub.
+    is_stub: Vec<bool>,
     /// Statistics (`OXJS_JIT_STATS`).
     funcs: usize,
     insns: usize,
@@ -162,6 +164,7 @@ impl State {
             forced_stubs: None,
             table: None,
             stubs: None,
+            is_stub: Vec::new(),
             funcs: 0,
             insns: 0,
             bytes: 0,
@@ -233,7 +236,10 @@ impl Inner {
             ids.push((*k, id, bytes.len()));
         }
         m.module.finalize_definitions().ok()?;
-        let mut table = StubTable::default();
+        let mut table = StubTable {
+            vector_saved: set.vector_saved,
+            ..Default::default()
+        };
         for (k, id, len) in ids {
             let entry = m.module.get_finalized_function(id);
             table.set(k, entry as i64);
@@ -258,41 +264,47 @@ impl Inner {
             self.tpl.stubs = stubs;
             let h = self.helpers;
             let s = stubs.unwrap_or_default();
-            let or = |stub: i64, helper: i64| if stub != 0 { stub } else { helper };
             let mut t = vec![0i64; entry::COUNT as usize];
-            t[entry::EXEC as usize] = h.exec;
-            t[entry::EXEC_LIGHT as usize] = h.exec_light;
-            t[entry::FOR_IN_NEXT as usize] = h.for_in_next;
-            t[entry::CALL as usize] = or(s.call, h.call);
-            t[entry::SAFEPOINT as usize] = h.safepoint;
-            t[entry::TRUTHY as usize] = h.truthy;
-            t[entry::TIER_UP as usize] = h.tier_up;
-            t[entry::TRACE as usize] = rt::trace_helper();
-            t[entry::GET_NAMED as usize] = or(s.get_named, h.get_named);
-            t[entry::SET_NAMED as usize] = or(s.set_named, h.set_named);
-            t[entry::GET_KEYED as usize] = or(s.get_keyed, h.get_keyed);
-            t[entry::SET_KEYED as usize] = or(s.set_keyed, h.set_keyed);
-            t[entry::LDA_GLOBAL as usize] = or(s.lda_global, h.lda_global);
-            t[entry::STA_GLOBAL as usize] = or(s.sta_global, h.sta_global);
-            t[entry::DEFINE_NAMED_FAST as usize] = h.define_named_fast;
-            t[entry::LDA_ENV as usize] = h.lda_env;
-            t[entry::STA_ENV as usize] = h.sta_env;
+            let mut is_stub = vec![false; entry::COUNT as usize];
+            // Entry `e`: the stub if there is one, else the helper.
+            let mut set = |e: u32, stub: i64, helper: i64| {
+                t[e as usize] = if stub != 0 { stub } else { helper };
+                is_stub[e as usize] = stub != 0;
+            };
+            set(entry::EXEC, 0, h.exec);
+            set(entry::EXEC_LIGHT, 0, h.exec_light);
+            set(entry::FOR_IN_NEXT, 0, h.for_in_next);
+            set(entry::CALL, s.call, h.call);
+            set(entry::SAFEPOINT, 0, h.safepoint);
+            set(entry::TRUTHY, 0, h.truthy);
+            set(entry::TIER_UP, 0, h.tier_up);
+            set(entry::TRACE, 0, rt::trace_helper());
+            set(entry::GET_NAMED, s.get_named, h.get_named);
+            set(entry::SET_NAMED, s.set_named, h.set_named);
+            set(entry::GET_KEYED, s.get_keyed, h.get_keyed);
+            set(entry::SET_KEYED, s.set_keyed, h.set_keyed);
+            set(entry::LDA_GLOBAL, s.lda_global, h.lda_global);
+            set(entry::STA_GLOBAL, s.sta_global, h.sta_global);
+            set(entry::DEFINE_NAMED_FAST, 0, h.define_named_fast);
+            set(entry::LDA_ENV, 0, h.lda_env);
+            set(entry::STA_ENV, 0, h.sta_env);
             for d in 0..ENV_DEPTHS {
-                t[(entry::LDA_ENV0 as usize) + d] = or(s.lda_env[d], h.lda_env);
-                t[(entry::STA_ENV0 as usize) + d] = or(s.sta_env[d], h.sta_env);
+                set(entry::LDA_ENV0 + d as u32, s.lda_env[d], h.lda_env);
+                set(entry::STA_ENV0 + d as u32, s.sta_env[d], h.sta_env);
             }
             // Operators have stubs only (the helpers' signature is
             // `h_exec`'s): without them the entries stay 0 and the
             // templates call `h_exec` (`Input::ops`).
             for (i, row) in s.binary.iter().enumerate() {
                 for (k, &a) in row.iter().enumerate() {
-                    t[entry::BINARY0 as usize + RHS_KINDS * i + k] = a;
+                    set(entry::BINARY0 + (RHS_KINDS * i + k) as u32, a, 0);
                 }
             }
             for (i, &a) in s.unary.iter().enumerate() {
-                t[entry::UNARY0 as usize + i] = a;
+                set(entry::UNARY0 + i as u32, a, 0);
             }
             self.tpl.table = Some(t.into_boxed_slice());
+            self.tpl.is_stub = is_stub;
         }
         self.tpl.table.as_ref().map_or(0, |t| t.as_ptr() as u64)
     }
@@ -329,6 +341,7 @@ impl Inner {
             slot: slot as u64,
             table,
             ops: self.tpl.stubs.is_some(),
+            stubs: &self.tpl.is_stub,
             layout: self.layout.as_deref().map_or(0, |o| std::ptr::from_ref(o) as u64),
             ic_kind: &|i| {
                 code.ics
@@ -339,7 +352,11 @@ impl Inner {
             int32: oxide_js_vm::value::int32_words(),
         };
         let out = templates::translate(
-            x64::X64::new(x64::Abi::host(), dump, code.insns.len() * 48 + 256),
+            match self.tpl.stubs {
+                Some(s) => x64::X64::new(x64::Abi::host(), dump, code.insns.len() * 48 + 256)
+                    .with_stubs(s.vector_saved),
+                None => x64::X64::new(x64::Abi::host(), dump, code.insns.len() * 48 + 256),
+            },
             &input,
         );
         let emitted = Instant::now();

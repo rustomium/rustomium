@@ -1387,7 +1387,10 @@ impl Inner {
         if m.module.finalize_definitions().is_err() {
             return;
         }
-        let mut table = codegen::stubs::StubTable::default();
+        let mut table = codegen::stubs::StubTable {
+            vector_saved: set.vector_saved,
+            ..Default::default()
+        };
         for (k, id, len) in ids {
             let entry = m.module.get_finalized_function(id);
             table.set(k, entry as i64);

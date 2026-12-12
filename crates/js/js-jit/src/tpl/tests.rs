@@ -9,7 +9,7 @@ use super::x64::{self, Enc, Mem};
 mod oracle {
     use cranelift_assembler_x64::{
         Amode, AmodeOffsetPlusKnownOffset, GprMem, Imm8, Imm32, Imm64, Inst, NonRspGpr, Registers,
-        Scale, Simm8, Simm32, inst,
+        Scale, Simm8, Simm32, Xmm, XmmMem, inst,
     };
 
     pub(super) struct Regs;
@@ -60,6 +60,14 @@ mod oracle {
 
     pub(super) fn store(m: Amode<u8>, src: u8) -> Vec<u8> {
         bytes(inst::movq_mr::new(GprMem::Mem(m), src))
+    }
+
+    pub(super) fn movups_load(x: u8, m: Amode<u8>) -> Vec<u8> {
+        bytes(inst::movups_a::new(Xmm::new(x), XmmMem::Mem(m)))
+    }
+
+    pub(super) fn movups_store(m: Amode<u8>, x: u8) -> Vec<u8> {
+        bytes(inst::movups_b::new(XmmMem::Mem(m), Xmm::new(x)))
     }
 
     pub(super) fn mov_rr(dst: u8, src: u8) -> Vec<u8> {
@@ -202,6 +210,16 @@ fn x64_moves_match_the_oracle() {
                     }),
                     oracle::lea(r, oracle::mem(base, d)),
                     "lea r{r}, [r{base} + {d}]"
+                );
+                assert_eq!(
+                    enc(|e| e.movups(false, r, m)),
+                    oracle::movups_load(r, oracle::mem(base, d)),
+                    "movups xmm{r}, [r{base} + {d}]"
+                );
+                assert_eq!(
+                    enc(|e| e.movups(true, r, m)),
+                    oracle::movups_store(oracle::mem(base, d), r),
+                    "movups [r{base} + {d}], xmm{r}"
                 );
             }
             let m = Mem::Base(base, d);
@@ -518,6 +536,7 @@ fn templates_translate_on_both_architectures() {
         slot: 0x5000,
         table: 0x6000,
         ops: true,
+        stubs: &[true; 128],
         layout: 0x7000,
         ic_kind: &|_| oxide_js_vm::ic::kind::EMPTY,
         trace: true,
@@ -525,7 +544,10 @@ fn templates_translate_on_both_architectures() {
     };
     let x = super::templates::translate(x64::X64::new(x64::Abi::SysV, true, 0), &input)
         .expect("x86-64 translation");
-    let w = super::templates::translate(x64::X64::new(x64::Abi::Win64, false, 0), &input)
+    let w = super::templates::translate(
+        x64::X64::new(x64::Abi::Win64, false, 0).with_stubs(0b1000_0011),
+        &input,
+    )
         .expect("Windows translation");
     let a = super::templates::translate(a64::A64::new(true, 0), &input).expect("arm64 translation");
     assert!(x.1.as_deref().is_some_and(|l| l.contains("Return")));

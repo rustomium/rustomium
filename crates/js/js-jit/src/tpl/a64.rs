@@ -253,7 +253,15 @@ pub(crate) struct A64 {
     /// `(entry word, table start in bytes, label)`.
     table_fixups: Vec<(usize, usize, Label)>,
     list: Listing,
+    /// The call being set up is a stub call ([`Masm::begin_call`]).
+    stub_call: bool,
 }
+
+/// Frame size and the slots (from `sp`) of the fixed registers a stub call
+/// clobbers that cannot be reloaded from the context block.
+const FRAME: i32 = 96;
+const SLOT_CTX: i32 = 64;
+const SLOT_TABLE: i32 = 72;
 
 fn reg(r: R) -> u32 {
     match r {
@@ -293,6 +301,7 @@ impl A64 {
                 on: listing,
                 text: String::new(),
             },
+            stub_call: false,
         }
     }
 
@@ -396,7 +405,7 @@ impl Masm for A64 {
 
     fn prologue(&mut self, table: u64) {
         self.note(|| format!("prologue (table {table:#x})"));
-        self.w(enc::stp_pre(FP, LR, -64));
+        self.w(enc::stp_pre(FP, LR, -FRAME));
         self.w(enc::add_imm(FP, SP, 0));
         self.w(enc::stp(X19, X20, 16));
         self.w(enc::stp(X21, X22, 32));
@@ -407,6 +416,8 @@ impl Masm for A64 {
         self.mem(false, X20, X21, rt::OFF_ACC);
         self.imm(X22, table);
         self.imm(X23, oxide_js_vm::value::raw_layout::UNDEFINED);
+        self.w(enc::str_uimm(X21, SP, SLOT_CTX as u32));
+        self.w(enc::stp(X22, X23, SLOT_TABLE));
     }
 
     fn epilogue(&mut self) {
@@ -414,7 +425,7 @@ impl Masm for A64 {
         self.w(enc::ldp(X23, XZR, 48));
         self.w(enc::ldp(X21, X22, 32));
         self.w(enc::ldp(X19, X20, 16));
-        self.w(enc::ldp_post(FP, LR, 64));
+        self.w(enc::ldp_post(FP, LR, FRAME));
         self.w(enc::ret());
     }
 
@@ -547,10 +558,24 @@ impl Masm for A64 {
         }
     }
 
+    fn begin_call(&mut self, stub: bool) {
+        // The stubs' arguments are AAPCS64's on arm64 too. They may also
+        // write x24-x27 and the vector registers, callee-saved for the
+        // entry's caller: the prologue must save those before the
+        // template baseline runs on arm64 (it is x86-64 only for now).
+        self.stub_call = stub;
+    }
+
     fn call_table(&mut self, entry: u32) {
         self.note(|| format!("call table[{entry}]"));
         self.mem(false, X16, X22, (entry * 8) as i32);
         self.w(enc::blr(X16));
+        if std::mem::take(&mut self.stub_call) {
+            self.w(enc::ldr_uimm(X21, SP, SLOT_CTX as u32));
+            self.w(enc::ldp(X22, X23, SLOT_TABLE));
+            self.mem(false, X20, X21, rt::OFF_ACC);
+            self.mem(false, X19, X21, rt::OFF_REGS);
+        }
     }
 
     fn call_entry(&mut self, b: R, disp: i32, pc: u32) {

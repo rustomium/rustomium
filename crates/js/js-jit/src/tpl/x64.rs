@@ -155,6 +155,14 @@ impl Enc {
         self.modrm_m(reg, m)
     }
 
+    /// `movups [m], xmm` (`store`) or `movups xmm, [m]`.
+    pub(crate) fn movups(&mut self, store: bool, x: u8, m: Mem) {
+        self.rex_m(false, x, m);
+        self.b(0x0F);
+        self.b(if store { 0x11 } else { 0x10 });
+        self.modrm_m(x, m);
+    }
+
     /// `mov r64, [m]`.
     pub(crate) fn mov_load(&mut self, dst: u8, m: Mem) -> Option<usize> {
         self.op_m(true, 0x8B, dst, m)
@@ -375,8 +383,17 @@ impl Abi {
 }
 
 /// Bytes the prologue subtracts from `rsp` after its pushes (Windows: 32
-/// of shadow space and the fifth argument; 16-byte alignment on both).
-const FRAME_EXTRA: i32 = 40;
+/// of shadow space and the fifth argument; then the slots below; 16-byte
+/// alignment on both).
+const FRAME_EXTRA: i32 = 72;
+/// Frame slots (from `rsp`) of the fixed registers a stub call clobbers
+/// and that cannot be reloaded from the context block.
+const SLOT_CTX: i32 = 40;
+const SLOT_TABLE: i32 = 48;
+const SLOT_UNDEF: i32 = 56;
+/// The stubs' argument registers (`stubs::STUB_CC`: System V's on every
+/// host).
+const STUB_ARGS: [u8; 5] = [RDI, RSI, RDX, RCX, R8];
 
 /// The x86-64 [`Masm`].
 pub(crate) struct X64 {
@@ -389,6 +406,17 @@ pub(crate) struct X64 {
     /// `(entry offset, table start, label)` of dispatch tables.
     table_fixups: Vec<(usize, usize, Label)>,
     list: Listing,
+    /// The call being set up is a stub call ([`Masm::begin_call`]).
+    stub_call: bool,
+    /// Windows callee-saved registers the stubs may write, which the
+    /// prologue saves: `rsi` and `rdi` (`Some`) and the `xmm6`-`xmm15` in
+    /// the mask (bit `n - 6`).
+    win_saves: Option<u16>,
+}
+
+/// `xmm6`-`xmm15` in `mask` (bit `n - 6`).
+fn vectors(mask: u16) -> impl Iterator<Item = u8> {
+    (6..16u8).filter(move |n| mask & (1 << (n - 6)) != 0)
 }
 
 fn reg(r: R) -> u8 {
@@ -432,7 +460,24 @@ impl X64 {
                 on: listing,
                 text: String::new(),
             },
+            stub_call: false,
+            win_saves: None,
         }
+    }
+
+    /// Stubs (`stubs::STUB_CC`) are called: on Windows the prologue saves
+    /// the callee-saved registers they may write (`vectors`: which of
+    /// `xmm6`-`xmm15`, bit `n - 6`).
+    pub(crate) fn with_stubs(mut self, vectors: u16) -> X64 {
+        if self.abi == Abi::Win64 {
+            self.win_saves = Some(vectors);
+        }
+        self
+    }
+
+    /// Bytes the prologue subtracts from `rsp` after its pushes.
+    fn frame_extra(&self) -> i32 {
+        FRAME_EXTRA + self.win_saves.map_or(0, |m| 16 * m.count_ones() as i32)
     }
 
     fn note(&mut self, f: impl FnOnce() -> String) {
@@ -462,6 +507,9 @@ impl X64 {
     }
 
     fn arg(&mut self, i: usize) -> Option<u8> {
+        if self.stub_call {
+            return STUB_ARGS.get(i).copied();
+        }
         self.abi.args().get(i).copied()
     }
 }
@@ -479,13 +527,22 @@ impl Masm for X64 {
 
     fn prologue(&mut self, table: u64) {
         self.note(|| format!("prologue (table {table:#x})"));
+        let extra = self.frame_extra();
         let e = &mut self.e;
         e.push(RBP);
         e.mov_rr(RBP, RSP);
         for r in [RBX, R12, R13, R14, R15] {
             e.push(r);
         }
-        e.alu_ri(true, 5, RSP, FRAME_EXTRA);
+        // Two more pushes keep the alignment.
+        if self.win_saves.is_some() {
+            e.push(RSI);
+            e.push(RDI);
+        }
+        e.alu_ri(true, 5, RSP, extra);
+        for (i, x) in vectors(self.win_saves.unwrap_or(0)).enumerate() {
+            e.movups(true, x, Mem::Base(RSP, FRAME_EXTRA + 16 * i as i32));
+        }
         let (ctx, pc) = match self.abi {
             Abi::SysV => (RDI, RSI),
             Abi::Win64 => (RCX, RDX),
@@ -496,12 +553,23 @@ impl Masm for X64 {
         e.mov_load(R14, Mem::Base(R15, rt::OFF_ACC));
         e.mov_r64_imm64(R12, table);
         e.mov_r64_imm64(R13, oxide_js_vm::value::raw_layout::UNDEFINED);
+        e.mov_store(Mem::Base(RSP, SLOT_CTX), R15);
+        e.mov_store(Mem::Base(RSP, SLOT_TABLE), R12);
+        e.mov_store(Mem::Base(RSP, SLOT_UNDEF), R13);
     }
 
     fn epilogue(&mut self) {
         self.note(|| "epilogue".into());
+        let extra = self.frame_extra();
         let e = &mut self.e;
-        e.alu_ri(true, 0, RSP, FRAME_EXTRA);
+        for (i, x) in vectors(self.win_saves.unwrap_or(0)).enumerate() {
+            e.movups(false, x, Mem::Base(RSP, FRAME_EXTRA + 16 * i as i32));
+        }
+        e.alu_ri(true, 0, RSP, extra);
+        if self.win_saves.is_some() {
+            e.pop(RDI);
+            e.pop(RSI);
+        }
         for r in [R15, R14, R13, R12, RBX, RBP] {
             e.pop(r);
         }
@@ -632,9 +700,22 @@ impl Masm for X64 {
         self.e.lea(r, Mem::Base(RBX, disp));
     }
 
+    fn begin_call(&mut self, stub: bool) {
+        self.stub_call = stub;
+    }
+
     fn call_table(&mut self, entry: u32) {
         self.note(|| format!("call table[{entry}]"));
         self.e.call_m(Mem::Base(R12, (entry * 8) as i32));
+        if std::mem::take(&mut self.stub_call) {
+            // Everything was clobbered: the fixed registers again.
+            let e = &mut self.e;
+            e.mov_load(R15, Mem::Base(RSP, SLOT_CTX));
+            e.mov_load(R12, Mem::Base(RSP, SLOT_TABLE));
+            e.mov_load(R13, Mem::Base(RSP, SLOT_UNDEF));
+            e.mov_load(R14, Mem::Base(R15, rt::OFF_ACC));
+            e.mov_load(RBX, Mem::Base(R15, rt::OFF_REGS));
+        }
     }
 
     fn call_entry(&mut self, b: R, disp: i32, pc: u32) {
