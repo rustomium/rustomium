@@ -27,6 +27,7 @@ rustomium-sandbox.workspace = true
 rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true
+rustomium-pdf.workspace = true
 rustomium-webgl.workspace = true
 rustomium-webgl-gpu.workspace = true
 rustomium-gfx = { workspace = true, features = ["window"] }

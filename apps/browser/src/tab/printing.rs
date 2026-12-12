@@ -19,7 +19,6 @@ pub(crate) struct PrintPage {
     /// What is on it (page px).
     pub(crate) list: Arc<DisplayList>,
     /// Its links.
-    #[allow(dead_code, reason = "the vector PDF writer uses them")]
     pub(crate) links: Vec<PrintLink>,
 }
 

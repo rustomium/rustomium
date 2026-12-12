@@ -1,0 +1,22 @@
+[package]
+name = "rustomium-pdf"
+description = "PDF writer: display lists to vector PDF with embedded subset fonts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-gfx.workspace = true
+rustomium-text.workspace = true
+flate2.workspace = true
+skrifa.workspace = true
+
+[dev-dependencies]
+# Parses what the writer produced (text extraction, rendering).
+rustomium-renderer.workspace = true

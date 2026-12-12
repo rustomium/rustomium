@@ -883,6 +883,8 @@ impl Spanners {
 struct Col {
     start: f32,
     fill_end: f32,
+    /// Where the column's content ends (its break).
+    break_end: f32,
     set_end: f32,
     dx: f32,
     dy: f32,
@@ -988,7 +990,12 @@ fn distribute(
             let start = col.start;
             let slice_top = top.max(start).min(bottom.max(start));
             let mut slice_bottom = if k < own_last {
-                col.fill_end.max(slice_top)
+                // (Tables end at the break, not at the page's bottom.)
+                if kind == FragKind::Page && is_breakable_table_part(b) {
+                    col.break_end.max(slice_top)
+                } else {
+                    col.fill_end.max(slice_top)
+                }
             } else {
                 bottom.max(slice_top)
             };
@@ -1190,6 +1197,7 @@ pub(crate) fn distribute_pages(
         .map(|&(s, e)| Col {
             start: s,
             fill_end: (s + height).max(e),
+            break_end: e,
             set_end: f32::MAX,
             dx: 0.0,
             dy: 0.0,
@@ -1462,6 +1470,7 @@ pub(crate) fn layout_columns(
             cols.push(Col {
                 start: s + a,
                 fill_end: (s + h).max(e) + a,
+                break_end: e + a,
                 set_end: b,
                 dx: col_x(k),
                 dy: y,

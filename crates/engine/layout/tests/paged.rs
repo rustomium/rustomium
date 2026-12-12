@@ -27,18 +27,25 @@ fn pages(html: &str, width: f32, page: f32) -> Vec<FragmentTree> {
 }
 
 /// The text of the lines on a page, in order.
-fn texts(tree: &FragmentTree) -> Vec<String> {
-    fn walk(f: &Fragment, out: &mut Vec<String>) {
-        match f {
-            Fragment::Text(t) => out.push(t.text.to_string()),
-            Fragment::Box(b) => b.children.iter().for_each(|c| walk(c, out)),
-            Fragment::Line(l) => l.children.iter().for_each(|c| walk(c, out)),
-        }
+fn walk_texts(f: &Fragment, out: &mut Vec<String>) {
+    match f {
+        Fragment::Text(t) => out.push(t.text.to_string()),
+        Fragment::Box(b) => b.children.iter().for_each(|c| walk_texts(c, out)),
+        Fragment::Line(l) => l.children.iter().for_each(|c| walk_texts(c, out)),
     }
+}
+
+fn texts(tree: &FragmentTree) -> Vec<String> {
     let mut out = Vec::new();
     for c in tree.root.children.iter() {
-        walk(c, &mut out);
+        walk_texts(c, &mut out);
     }
+    out
+}
+
+fn texts_of(f: &Fragment) -> Vec<String> {
+    let mut out = Vec::new();
+    walk_texts(f, &mut out);
     out
 }
 
@@ -142,6 +149,29 @@ fn tables_break_between_rows_and_repeat_headers() {
             .fold(0.0, f32::max);
         assert!(b <= 100.5, "page content ends at {b}");
     }
+}
+
+#[test]
+fn split_tables_end_at_the_break() {
+    let rows = "<tr><td>r</td></tr>".repeat(4);
+    let html = format!(
+        "<style>body{{margin:0;font:10px/10px sans-serif}} table{{border-spacing:0}} \
+         td,th{{padding:0;height:30px}}</style>\
+         <table><thead><tr><th>h</th></tr></thead><tbody>{rows}</tbody></table>"
+    );
+    // The header and two rows (90px) fit a page of 100px: the table's
+    // first fragment ends there, not at the bottom of the page.
+    let p = pages(&html, 200.0, 100.0);
+    assert_eq!(p.len(), 2);
+    fn table_height(f: &Fragment) -> Option<f32> {
+        let Fragment::Box(b) = f else { return None };
+        if texts_of(f).first().map(String::as_str) == Some("h") && b.children.len() >= 2 {
+            return Some(b.rect.height);
+        }
+        b.children.iter().find_map(table_height)
+    }
+    let h = p[0].root.children.iter().find_map(table_height).expect("a table");
+    assert!((h - 90.0).abs() < 0.5, "the table's first fragment is {h}px tall");
 }
 
 #[test]
