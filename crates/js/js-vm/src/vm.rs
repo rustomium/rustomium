@@ -481,7 +481,8 @@ pub struct Vm {
     pub(crate) gc_pauses: GcPauseStats,
     /// Phases of the last collection in ns (`OXJS_EVENT_LOG`): marking
     /// (with the weak fix-point), sweeping, and the weak containers.
-    gc_phase_ns: [u64; 3],
+    /// Also the start of the buffer pools' cycle (part of the sweep).
+    gc_phase_ns: [u64; 4],
     /// Objects realm setup built in dictionary mode, to go back to shaped
     /// mode when it ends (see [`Vm::begin_building`]).
     pub(crate) built: Vec<ObjRef>,
@@ -670,7 +671,7 @@ impl Vm {
             module_loader: None,
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
-            gc_phase_ns: [0; 3],
+            gc_phase_ns: [0; 4],
             built: Vec::new(),
             gc_verify: false,
             compact_on: false,
@@ -1350,11 +1351,13 @@ impl Vm {
             CollectionKind::Full => self.gc_pauses.full.add(ns),
         }
         if crate::evlog::enabled() {
-            let [mark, sweep, weak] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
+            let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
+            let table = self.heap.stats().last_table_ns as f64 / 1e6;
+            let reclaim = self.shapes.bufs.flush_ns as f64 / 1e6;
             crate::evlog::event(
                 "gc",
                 format_args!(
-                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
+                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\treclaim={reclaim:.3}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
                     ns as f64 / 1e6,
                     self.heap.stats().live,
                     self.heap.slot_count(),
@@ -1652,6 +1655,7 @@ impl Vm {
         }
         let bufs = &mut shapes.bufs;
         bufs.start_cycle();
+        let cycle_ns = t1.elapsed().saturating_sub(census).as_nanos() as u64;
         if kind == CollectionKind::Full {
             collection.finish_with(|cell| bufs.defer(cell));
             bufs.flush();
@@ -1679,6 +1683,7 @@ impl Vm {
             (t1 - t0).as_nanos() as u64,
             sweep.as_nanos() as u64,
             t2.elapsed().as_nanos() as u64,
+            cycle_ns,
         ];
         if trace {
             let s = self.heap.stats();

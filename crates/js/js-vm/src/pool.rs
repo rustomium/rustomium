@@ -272,6 +272,9 @@ pub(crate) struct Bufs {
     for_ins: Vec<Box<crate::object::ForInData>>,
     for_in_demand: usize,
     for_in_cap: usize,
+    /// Nanoseconds [`Bufs::flush`] took since the last
+    /// [`Bufs::start_cycle`] (for `OXJS_EVENT_LOG`).
+    pub(crate) flush_ns: u64,
 }
 
 /// Bounds of how many function data and for-in boxes [`Bufs`] keeps.
@@ -290,6 +293,7 @@ const MAX_OVERFLOW_BOXES: usize = 4096;
 impl Bufs {
     /// See [`VecPool::start_cycle`].
     pub(crate) fn start_cycle(&mut self) {
+        self.flush_ns = 0;
         self.slots.start_cycle();
         self.values.start_cycle();
         self.raws.start_cycle();
@@ -512,6 +516,7 @@ impl Bufs {
     /// Reclaims the cells passed to [`Bufs::defer`].
     pub(crate) fn flush(&mut self) {
         use crate::heap::{Cell, EnvKind};
+        let t = crate::evlog::enabled().then(std::time::Instant::now);
         let mut batch = std::mem::take(&mut self.batch);
         let mut sum = 0usize;
         for c in &batch {
@@ -528,6 +533,9 @@ impl Bufs {
             self.reclaim(c);
         }
         self.batch = batch;
+        if let Some(t) = t {
+            self.flush_ns += t.elapsed().as_nanos() as u64;
+        }
     }
 
     /// Bytes held by the pools.
