@@ -493,6 +493,8 @@ impl WordCache {
             self.clear();
             self.generation = generation;
         }
+        self.styles
+            .retain(|(_, _, w)| !w.current.is_empty() || !w.previous.is_empty());
         if let Some(i) = self
             .styles
             .iter()
@@ -527,14 +529,10 @@ impl WordCache {
                 oldest.clear();
                 words.previous = std::mem::replace(&mut words.current, oldest);
             }
-            // Styles with nothing left go.
-            self.styles
-                .retain(|(_, _, w)| !w.current.is_empty() || !w.previous.is_empty());
+            // (Styles with nothing left go in `style_index`: `index`
+            // stays valid until the text is shaped.)
             self.bytes = 0;
             self.entries = 0;
-            if index >= self.styles.len() {
-                return;
-            }
         }
         self.bytes += entry_bytes(word, glyphs.as_deref());
         self.entries += 1;
@@ -643,6 +641,30 @@ mod tests {
             let primary = cx.resolve(&style).into_iter().next().map(|f| f.family_name().to_owned());
             eprintln!("{family} ({primary:?}): word path {applied}");
         }
+    }
+
+    /// Generations turn over while a text is shaped (indices of styles
+    /// stay valid), and the cache stays within its budget.
+    #[test]
+    fn the_cache_turns_over() {
+        // (A system face the word path takes, where there is one.)
+        let mut cx = crate::FontContext::with_system_fonts();
+        let mut text = String::new();
+        for i in 0..40_000 {
+            text.push_str(&format!("w{i} "));
+        }
+        for size in [12.0, 13.0, 14.0] {
+            let style = crate::TextStyle {
+                size,
+                families: vec![crate::FontFamily::named("Verdana")],
+                ..crate::TextStyle::default()
+            };
+            if !same_as_at_once(&mut cx, &text, &style) {
+                eprintln!("no face for the word path: not tested");
+                return;
+            }
+        }
+        assert!(cx.word_cache.size().1 <= 2 * WORD_CACHE_BYTES + 4096);
     }
 
     #[test]
