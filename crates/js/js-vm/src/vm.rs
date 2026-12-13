@@ -1356,12 +1356,17 @@ impl Vm {
         if crate::evlog::enabled() {
             let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
             let table = self.heap.stats().last_table_ns as f64 / 1e6;
+            let trim = self.heap.stats().last_trim_ns as f64 / 1e6;
+            let (decommitted, recommitted) = (
+                self.heap.stats().chunks_decommitted,
+                self.heap.stats().chunks_recommitted,
+            );
             let reclaim = self.shapes.bufs.flush_ns as f64 / 1e6;
             let dead_code = self.shapes.bufs.dead_code.len();
             crate::evlog::event(
                 "gc",
                 format_args!(
-                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\treclaim={reclaim:.3}\tdead_code={dead_code}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
+                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\ttrim={trim:.3}\tdecommitted={decommitted}\trecommitted={recommitted}\treclaim={reclaim:.3}\tdead_code={dead_code}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
                     ns as f64 / 1e6,
                     self.heap.stats().live,
                     self.heap.slot_count(),

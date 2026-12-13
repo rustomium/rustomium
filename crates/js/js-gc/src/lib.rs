@@ -87,7 +87,13 @@
 //!   is left; then it is written again (every slot free, at its chunk's
 //!   generation floor) before the table grows. Discarded memory reads as
 //!   zeros or as what it held, and a free slot's tag is 0, so a stale
-//!   handle into such a chunk still reads a free slot.
+//!   handle into such a chunk still reads a free slot. When allocation had
+//!   to write chunks again since the last full collection, the next full
+//!   collections do not decommit (1, 3, 7, up to `DECOMMIT_WAIT_MAX` of
+//!   them while that goes on; a decommit that lasts until the next full
+//!   collection halves the wait): a table whose demand swings would
+//!   otherwise pay the discard calls (about 30 µs per chunk on Windows)
+//!   and the page faults on every cycle.
 //!
 //! * **A second, non-moving space for compact cells** ([`CompactSpace`],
 //!   `docs/design-nursery.md` §3.3): cells of plain words, allocated by
@@ -616,6 +622,11 @@ pub struct HeapStats {
     pub slots_decommitted: usize,
     /// Chunks decommitted so far, in all.
     pub chunks_decommitted: usize,
+    /// Decommitted chunks written again by allocation so far, in all.
+    pub chunks_recommitted: usize,
+    /// Nanoseconds the last collection spent cutting the table's tail
+    /// (part of `last_table_ns`).
+    pub last_trim_ns: u64,
     /// Nanoseconds the last collection spent cutting and decommitting the
     /// table (part of its sweep).
     pub last_table_ns: u64,
@@ -648,6 +659,15 @@ pub struct Heap<T> {
     /// Decommitted chunks (see the crate docs): a bit per `DECOMMIT_CHUNK`
     /// slots.
     decommitted: Vec<u64>,
+    /// Chunks allocation wrote again since the last full collection.
+    recommitted: usize,
+    /// Full collections that skip decommitting after allocation wrote
+    /// chunks again (doubling up to `DECOMMIT_WAIT_MAX` while it goes on),
+    /// and how many are left to skip.
+    decommit_wait: u32,
+    decommit_skip: u32,
+    /// The last full collection decommitted chunks.
+    decommitted_last: bool,
     /// Indices of the cells allocated since the last collection.
     young: Vec<u32>,
     /// Old cells mutably borrowed since the last collection.
@@ -751,6 +771,9 @@ const DECOMMIT_CHUNK: usize = 256;
 /// Allocation refills the free list with at least this many slots per scan
 /// (when that many are free).
 const REFILL_MIN: usize = 256;
+/// Most full collections in a row that skip decommitting (see
+/// `Heap::after_collection`).
+const DECOMMIT_WAIT_MAX: u32 = 15;
 
 impl<T: Trace> Heap<T> {
     /// Creates an empty heap (generational; see [`Heap::set_generational`]).
@@ -768,6 +791,10 @@ impl<T: Trace> Heap<T> {
             free: Vec::new(),
             scan: 0,
             decommitted: Vec::new(),
+            recommitted: 0,
+            decommit_wait: 0,
+            decommit_skip: 0,
+            decommitted_last: false,
             young: Vec::new(),
             remembered: Vec::new(),
             young_roots: Vec::new(),
@@ -1018,9 +1045,29 @@ impl<T: Trace> Heap<T> {
             .slot_demand
             .saturating_add(self.slot_demand / 4)
             .max(TABLE_MIN);
+        let t = std::time::Instant::now();
         self.trim_to(keep, false);
+        self.stats.last_trim_ns = t.elapsed().as_nanos() as u64;
         if kind == CollectionKind::Full {
-            self.decommit_to(keep, false);
+            // Chunks written again since the last full collection: the
+            // table's demand swings, and decommitting now would only make
+            // allocation write them again (each round trip costs a discard
+            // call and the page faults). Wait for longer each time.
+            // A decommit that allocation did not undo before this
+            // collection halves the wait.
+            if self.recommitted > 0 {
+                self.decommit_wait = (self.decommit_wait * 2 + 1).min(DECOMMIT_WAIT_MAX);
+                self.decommit_skip = self.decommit_wait;
+            } else if self.decommitted_last {
+                self.decommit_wait /= 2;
+            }
+            self.recommitted = 0;
+            self.decommitted_last = false;
+            if self.decommit_skip > 0 {
+                self.decommit_skip -= 1;
+            } else {
+                self.decommitted_last = self.decommit_to(keep, false) > 0;
+            }
         }
     }
 
@@ -1219,14 +1266,14 @@ impl<T: Trace> Heap<T> {
     fn refill(&mut self) -> Option<u32> {
         let len = self.slots.len();
         let mut i = self.scan;
-        while i < len && self.free.len() < REFILL_MIN {
+        let start = self.free.len();
+        while i < len && self.free.len() - start < REFILL_MIN {
             let c = i / DECOMMIT_CHUNK;
             let end = ((c + 1) * DECOMMIT_CHUNK).min(len);
             if self.is_decommitted(c) {
                 i = end;
                 continue;
             }
-            let start = self.free.len();
             while i < end {
                 // Eight flag bytes at a time while they are all in use.
                 if i.is_multiple_of(8)
@@ -1244,13 +1291,16 @@ impl<T: Trace> Heap<T> {
                 }
                 i += 1;
             }
-            self.free[start..].reverse();
         }
+        // The lowest slot is popped first.
+        self.free[start..].reverse();
         self.scan = i;
         if self.free.is_empty() && i == len {
             let w = self.decommitted.iter().position(|&w| w != 0)?;
             let c = w * 64 + self.decommitted[w].trailing_zeros() as usize;
             self.recommit(c);
+            self.recommitted += 1;
+            self.stats.chunks_recommitted += 1;
         }
         self.free.pop()
     }
@@ -3290,6 +3340,43 @@ mod tests {
         // Everything is in use: the next cell grows the table.
         big(&mut heap);
         assert_eq!(heap.slot_count(), len + 1);
+    }
+
+    /// After allocation wrote decommitted chunks again, the next full
+    /// collections wait before decommitting (the demand swings).
+    #[test]
+    fn decommit_waits_after_chunks_are_written_again() {
+        let mut heap = Heap::new();
+        let mut keep = Vec::new();
+        for i in 0..300_000 {
+            let h = big(&mut heap);
+            if i % 4096 == 4095 {
+                keep.push(h);
+            }
+        }
+        let roots = |keep: &[Handle], t: &mut Tracer| keep.iter().for_each(|&h| t.mark(h));
+        for _ in 0..16 {
+            heap.collect(|t| roots(&keep, t));
+        }
+        let d = heap.stats().slots_decommitted;
+        assert!(d > 0);
+        // Fill the table again (the decommitted chunks included), then let
+        // it all die.
+        let len = heap.slot_count();
+        while heap.stats().slots_decommitted > 0 {
+            big(&mut heap);
+        }
+        assert_eq!(heap.slot_count(), len);
+        let recommitted = heap.stats().chunks_recommitted;
+        assert_eq!(recommitted * DECOMMIT_CHUNK, d);
+        let before = heap.stats().chunks_decommitted;
+        heap.collect(|t| roots(&keep, t));
+        assert_eq!(heap.stats().chunks_decommitted, before, "the first full waits");
+        // Without more churn, the wait runs out and decommitting resumes.
+        for _ in 0..DECOMMIT_WAIT_MAX {
+            heap.collect(|t| roots(&keep, t));
+        }
+        assert!(heap.stats().chunks_decommitted > before);
     }
 
     /// [`Heap::shrink_table`] also decommits the free chunks below the
