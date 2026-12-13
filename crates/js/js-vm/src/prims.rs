@@ -410,6 +410,26 @@ impl Prims {
         self.added_bytes > DUE_BYTES
     }
 
+    /// Where compiled code reads a string entry's `JsStr` (for the JIT
+    /// layout): the offset of the entries' `Vec` in the table, the size
+    /// of an entry and the offset of a string entry's `JsStr` in it.
+    pub(crate) fn string_entry_layout() -> (usize, usize, usize) {
+        let e = Entry::Str(JsStr::from("x"));
+        let at = match &e {
+            Entry::Str(s) => std::ptr::from_ref(s) as usize - std::ptr::from_ref(&e) as usize,
+            _ => unreachable!("a string entry"),
+        };
+        (std::mem::offset_of!(Prims, entries), std::mem::size_of::<Entry>(), at)
+    }
+
+    /// The string of entry `i`, if it is one (the JIT layout check).
+    pub(crate) fn entry_str(&self, i: u32) -> Option<&JsStr> {
+        match self.entries.get(i as usize)? {
+            Entry::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Offset of the escaped bitset (for the JIT layout).
     pub(crate) fn escaped_offset() -> usize {
         std::mem::offset_of!(Prims, escaped)

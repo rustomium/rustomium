@@ -580,6 +580,20 @@ pub struct JitFrame {
 /// more slot, below the capacity) writes the new slot, then the shape in
 /// the header (32 bits at offset 0); `s` has a transition, so it is not a
 /// stable shape and nothing else is due.
+/// Where the strings of the primitive table are: the entries are a `Vec`
+/// at offset `entries` of the `Vm` (re-read like `heap_base`: it moves when
+/// the table grows), `entry_size` bytes each, and the entry of a string
+/// word (its low 32 bits index it; it is live while the word is in a
+/// register) holds the string's `JsStr` at `entry_str` (see
+/// `JsStr::jit_len_layout` for its length).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct JitStringLayout {
+    pub entries: usize,
+    pub entry_size: usize,
+    pub entry_str: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct JitLayout {
@@ -853,6 +867,24 @@ impl Vm {
             compact_table: std::mem::offset_of!(Vm, heap) + heap.compact_table_offset,
             compact_len: std::mem::offset_of!(Vm, heap) + heap.compact_len_offset,
         })
+    }
+
+    /// Where compiled code finds the strings of the primitive table (see
+    /// [`JitStringLayout`]).
+    pub fn jit_string_layout(&self) -> JitStringLayout {
+        let (entries, entry_size, entry_str) = crate::prims::Prims::string_entry_layout();
+        JitStringLayout {
+            entries: std::mem::offset_of!(Vm, shapes) + crate::shape::Shapes::prims_offset() + entries,
+            entry_size,
+            entry_str,
+        }
+    }
+
+    /// The `JsStr` of primitive table entry `i` and its address, if the
+    /// entry is a string (for checking [`JitStringLayout`]).
+    pub fn jit_string_entry(&self, i: u32) -> Option<(&crate::value::JsStr, usize)> {
+        let s = self.shapes.prims.entry_str(i)?;
+        Some((s, std::ptr::from_ref(s) as usize))
     }
 
     /// The layout of what inline caches in compiled code read in place

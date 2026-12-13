@@ -2151,6 +2151,41 @@ impl Tx<'_, '_> {
             .ins()
             .brif(e, slow, &[], done, &[BlockArg::Value(no)]);
         self.b.switch_to_block(cmp_b);
+        if let Some(sl) = self.obj.and_then(|o| o.strs.map(|sl| (sl, o.vec_ptr))) {
+            // Two strings of different lengths are unequal (most string
+            // comparisons): the lengths are read in place, a lazy string's
+            // is not known.
+            let (sl, vec_ptr) = sl;
+            let call_b = self.b.create_block();
+            let str_b = self.b.create_block();
+            self.b.ins().brif(s, str_b, &[], call_b, &[]);
+            self.b.switch_to_block(str_b);
+            let vm = self.vm_addr();
+            let buf = self
+                .b
+                .ins()
+                .load(PTR, mem(), vm, sl.entries + vec_ptr);
+            let len_of = |tx: &mut Self, w: V| {
+                let i = tx.b.ins().band_imm_s(w, 0xFFFF_FFFF);
+                let off = tx.b.ins().imul_imm_s(i, sl.entry_size);
+                let e = tx.b.ins().iadd(buf, off);
+                let p = tx.b.ins().load(PTR, mem(), e, sl.entry_str);
+                tx.b.ins().load(types::I32, mem(), p, sl.len)
+            };
+            let nl_ = len_of(self, wl);
+            let nr_ = len_of(self, wr);
+            let differ = self.b.ins().icmp(IntCC::NotEqual, nl_, nr_);
+            let lz = i64::from(sl.lazy as i32);
+            let ll = self.b.ins().icmp_imm_s(IntCC::Equal, nl_, lz);
+            let lr = self.b.ins().icmp_imm_s(IntCC::Equal, nr_, lz);
+            let lazy = self.b.ins().bor(ll, lr);
+            let known = self.b.ins().bxor_imm_s(lazy, 1);
+            let unequal = self.b.ins().band(differ, known);
+            self.b
+                .ins()
+                .brif(unequal, done, &[BlockArg::Value(no)], call_b, &[]);
+            self.b.switch_to_block(call_b);
+        }
         let (sig, addr) = (self.sig_strict_eq, self.helpers.strict_eq);
         let ctx = self.ctx();
         let r = self

@@ -535,6 +535,18 @@ impl JsStr {
         Rc::strong_count(&self.0)
     }
 
+    /// Where compiled code reads a string's length in place: the offset of
+    /// the length (`u32`, in code units, or [`JsStr::JIT_LAZY_LEN`] for a
+    /// lazy string not produced yet) from [`JsStr::addr`], and the
+    /// alignment of what `addr` points to.
+    pub fn jit_len_layout() -> (usize, usize) {
+        (std::mem::offset_of!(Inner, len), std::mem::align_of::<Inner>())
+    }
+
+    /// The length word of a lazy string not produced yet (see
+    /// [`JsStr::jit_len_layout`]).
+    pub const JIT_LAZY_LEN: u32 = LAZY_LEN;
+
     /// An address identifying this string's buffer while it is alive
     /// (for identity-keyed caches that keep the string alive).
     #[inline]

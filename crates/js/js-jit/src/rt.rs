@@ -2489,6 +2489,77 @@ pub(crate) struct ObjLayout {
     pub(crate) f: oxide_js_vm::jit::JitFrameLayout,
     /// What the inline caches read (`None`: they use the helpers).
     pub(crate) ic: Option<IcLayout>,
+    /// Where string lengths are (`None`: equality leaves strings to the
+    /// VM).
+    pub(crate) strs: Option<StrLayout>,
+}
+
+/// How compiled code reads the length of a string word in place (see
+/// `oxide_js_vm::jit::JitStringLayout`): the primitive table's entries
+/// `Vec` at offset `entries` of the `Vm`, `entry_size` bytes per entry, a
+/// string entry's `Rc` pointer at `entry_str`, and the length (`u32`,
+/// `lazy` for a lazy string not produced yet) at `len` from that pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StrLayout {
+    pub(crate) entries: i32,
+    pub(crate) entry_size: i64,
+    pub(crate) entry_str: i32,
+    pub(crate) len: i32,
+    pub(crate) lazy: u32,
+}
+
+/// Measures [`StrLayout`] and checks it on the empty string's entry of
+/// `vm`; `None` if anything does not match.
+fn str_probe(vm: &Vm, vec_ptr: i32) -> Option<StrLayout> {
+    use oxide_js_vm::value::JsStr;
+    let sl = vm.jit_string_layout();
+    let (len_off, align) = JsStr::jit_len_layout();
+    if std::mem::size_of::<JsStr>() != 8 || align != 8 || !str_len_enabled() {
+        return None;
+    }
+    // The `Rc` pointer of a `JsStr` and the address of its string header.
+    let rc_word = |s: &JsStr| {
+        // SAFETY: a `JsStr` is one `Rc` (8 bytes, checked above), a
+        // non-null pointer: copying it as a `usize` reads that pointer.
+        unsafe { std::mem::transmute_copy::<JsStr, usize>(s) }
+    };
+    let probe = JsStr::from("ab");
+    let delta = probe.addr().checked_sub(rc_word(&probe))?;
+    if delta > 64 {
+        return None;
+    }
+    let len = i32::try_from(delta + len_off).ok()?;
+    // The live table: entry 0, the empty string.
+    let (s, at) = vm.jit_string_entry(0)?;
+    let vm_addr = std::ptr::from_ref(vm).cast::<u8>();
+    // SAFETY: `entries + vec_ptr` is the offset of the entries `Vec`'s
+    // buffer pointer in `Vm` (from `offset_of!` and the measured `Vec`
+    // layout), read while `vm` is borrowed.
+    let buf = unsafe { vm_addr.add(sl.entries + vec_ptr as usize).cast::<usize>().read() };
+    if buf + sl.entry_str != at || rc_word(s) + delta != s.addr() {
+        return None;
+    }
+    // SAFETY: `s` is alive (borrowed from `vm`) and its header holds the
+    // `u32` length at `len_off` (`offset_of!`), `delta` bytes after the
+    // `Rc` pointer (measured above).
+    let n = unsafe { (rc_word(s) as *const u8).add(delta + len_off).cast::<u32>().read() };
+    if n != 0 || !s.is_empty() {
+        return None;
+    }
+    Some(StrLayout {
+        entries: i32::try_from(sl.entries).ok()?,
+        entry_size: i64::try_from(sl.entry_size).ok()?,
+        entry_str: i32::try_from(sl.entry_str).ok()?,
+        len,
+        lazy: JsStr::JIT_LAZY_LEN,
+    })
+}
+
+/// `OXJS_JIT_STR_LEN=0`: equality does not compare string lengths in
+/// compiled code (for A/B runs).
+fn str_len_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_STR_LEN").is_none_or(|v| v != "0"))
 }
 
 /// The VM's [`JitIcLayout`](oxide_js_vm::jit::JitIcLayout) plus the layouts
@@ -2598,6 +2669,7 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
         vec_cap,
         f,
         ic: vm.jit_ic_layout().and_then(ic_probe),
+        strs: str_probe(vm, vec_ptr),
     };
     check(vm, &layout).then_some(layout)
 }

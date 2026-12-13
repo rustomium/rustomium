@@ -2380,3 +2380,17 @@ fn prototype_getters_and_polymorphic_loads() {
          out.join() + ' ' + caught + ' ' + gx(ps[1])",
     );
 }
+
+#[test]
+fn string_equality_by_length() {
+    // Different lengths, equal contents in different entries, ropes and
+    // lazy strings (slices, numbers turned into strings), `==` and `===`.
+    check_compiled(
+        "var a = ['click', 'keydown', 'x', '', 'abc', 'ab' + 'c', 'abcd'.slice(0, 3), String(123), '123', 'a'.repeat(3), 'aaa']; \
+         var out = []; \
+         for (var r = 0; r < 3; r++) for (var i = 0; i < a.length; i++) for (var j = 0; j < a.length; j++) { \
+           var x = a[i], y = a[j]; out.push((x === y ? 1 : 0) + (x == y ? 2 : 0) + (x !== y ? 4 : 0) + (x != y ? 8 : 0)); } \
+         out.join('')",
+    );
+}
+
