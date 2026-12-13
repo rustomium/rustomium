@@ -2928,6 +2928,28 @@ impl Inner {
 
     /// Installs the background compilations that finished.
     fn poll(&mut self) {
+        if !oxide_js_vm::evlog::enabled() {
+            return self.poll_results();
+        }
+        let start = std::time::Instant::now();
+        let before = self.pending;
+        self.poll_results();
+        if self.pending < before {
+            oxide_js_vm::evlog::event(
+                "install",
+                format_args!(
+                    "jit={}\tresults={}\tpending={}\tms={:.3}",
+                    self.jit_id,
+                    before - self.pending,
+                    self.pending,
+                    oxide_js_vm::evlog::ms(start.elapsed())
+                ),
+            );
+        }
+    }
+
+    /// See [`Self::poll`].
+    fn poll_results(&mut self) {
         self.cancel_unwanted(None);
         let Some(Ok(m)) = self.module.as_mut() else {
             return;

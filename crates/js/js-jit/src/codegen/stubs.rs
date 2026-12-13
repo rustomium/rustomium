@@ -308,6 +308,7 @@ pub(crate) fn prebuild(o: &ObjLayout) {
 }
 
 pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
+    let logged = oxide_js_vm::evlog::enabled().then(std::time::Instant::now);
     let set = STUBS
         .get_or_init(|| {
             let layout = LAYOUT.get_or_init(|| Box::new(*o));
@@ -315,7 +316,18 @@ pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
                 .ok()
                 .flatten()
         })
-        .as_ref()?;
+        .as_ref();
+    if let Some(start) = logged {
+        let waited = start.elapsed();
+        // Only the calls that built the stubs or waited for them.
+        if waited > std::time::Duration::from_micros(200) {
+            oxide_js_vm::evlog::event(
+                "stubs_wait",
+                format_args!("ms={:.3}\tbuilt={}", oxide_js_vm::evlog::ms(waited), set.is_some()),
+            );
+        }
+    }
+    let set = set?;
     (set.layout == format!("{o:?}")).then_some(set)
 }
 
@@ -357,6 +369,12 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
             cc.code_buffer().to_vec(),
             u64::from(cc.buffer.min_alignment),
         ));
+    }
+    if oxide_js_vm::evlog::enabled() {
+        oxide_js_vm::evlog::event(
+            "stubs_built",
+            format_args!("ms={:.3}\tbytes={bytes}", oxide_js_vm::evlog::ms(start.elapsed())),
+        );
     }
     let set = StubSet {
         layout: format!("{o:?}"),

@@ -1292,7 +1292,20 @@ impl Vm {
             crate::vm::interp_profile::compiled(code);
         }
         let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
+        let logged = crate::evlog::enabled().then(std::time::Instant::now);
         let compiled = ok.then(|| backend.compile(self, code)).flatten();
+        if let Some(start) = logged {
+            crate::evlog::event(
+                "baseline_compile",
+                format_args!(
+                    "fn={}\tinsns={}\tok={}\tms={:.3}",
+                    code.name.to_rust_string(),
+                    code.insns.len(),
+                    compiled.is_some(),
+                    crate::evlog::ms(start.elapsed())
+                ),
+            );
+        }
         if let Some((h, start)) = traced {
             (h.record)(
                 crate::trace::EngineWork::JitCompile,

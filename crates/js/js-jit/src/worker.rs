@@ -209,6 +209,23 @@ pub(crate) fn submit(mut job: Box<Job>) -> Result<(usize, usize), Box<Job>> {
     };
     let lens = (jobs.baseline.len(), jobs.opt.len());
     job.submitted = std::time::Instant::now();
+    if oxide_js_vm::evlog::enabled() {
+        let kind = match (&job.tpl, &job.plan) {
+            (Some(_), _) => "tpl",
+            (None, Some(_)) => "jsir",
+            (None, None) => "baseline",
+        };
+        oxide_js_vm::evlog::event(
+            "worker_submit",
+            format_args!(
+                "kind={kind}\tindex={}\tinsns={}\tqueue_base={}\tqueue_opt={}",
+                job.index,
+                job.src.insns.len(),
+                lens.0,
+                lens.1
+            ),
+        );
+    }
     if job.plan.is_some() {
         jobs.opt.push_back(job);
     } else {
@@ -327,12 +344,34 @@ fn work(
             }
             continue;
         }
+        let kind = if job.tpl.is_some() {
+            "tpl"
+        } else if job.plan.is_some() {
+            "jsir"
+        } else {
+            "baseline"
+        };
+        let log = |code: bool, time: std::time::Duration| {
+            if oxide_js_vm::evlog::enabled() {
+                oxide_js_vm::evlog::event(
+                    "worker_job",
+                    format_args!(
+                        "kind={kind}\tindex={}\tinsns={}\tqueued_ms={:.3}\tms={:.3}\tok={code}",
+                        job.index,
+                        job.src.insns.len(),
+                        oxide_js_vm::evlog::ms(queued),
+                        oxide_js_vm::evlog::ms(time)
+                    ),
+                );
+            }
+        };
         if let Some(plan) = &job.tpl {
             let code = catch_unwind(AssertUnwindSafe(|| plan.emit(&job.src, false)))
                 .ok()
                 .flatten()
                 .map(|(bytes, _)| (bytes, 16));
             let time = start.elapsed();
+            log(code.is_some(), time);
             let _ = job.reply.send(Done {
                 index: job.index,
                 opt: false,
@@ -389,6 +428,7 @@ fn work(
             ctx = Context::new();
             fctx = FunctionBuilderContext::new();
         }
+        log(code.is_some(), start.elapsed());
         // The JIT may be gone (its VM dropped): the result is then unused.
         let _ = job.reply.send(Done {
             index: job.index,

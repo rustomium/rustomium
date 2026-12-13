@@ -28,6 +28,7 @@ mod compact;
 pub mod conv;
 mod dispose;
 mod envops;
+pub mod evlog;
 pub mod eval;
 mod gcstats;
 pub mod generator;

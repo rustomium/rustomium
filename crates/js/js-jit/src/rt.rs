@@ -2280,6 +2280,16 @@ extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
     let slot = unsafe { &*slot };
     let had_code = !slot.entry.get().is_null();
     crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
+    if oxide_js_vm::evlog::enabled() {
+        oxide_js_vm::evlog::event(
+            "deopt",
+            format_args!(
+                "func={}\treason={reason:#x}\tinvalidations={}",
+                slot.func,
+                slot.invalidations.get()
+            ),
+        );
+    }
     if crate::stats_enabled() {
         crate::stats_line(&format!(
             "oxjs-jit-stats: deopt in function {} at {reason:#x} t {}",
@@ -3989,6 +3999,12 @@ impl ArenaState {
                 let mem = region::alloc(len, region::Protection::READ_WRITE)
                     .map_err(std::io::Error::other)?;
                 self.mapped += len;
+                if oxide_js_vm::evlog::enabled() {
+                    oxide_js_vm::evlog::event(
+                        "code_map",
+                        format_args!("bytes={len}\tmapped={}\tchunks={}", self.mapped, self.chunks.len() + 1),
+                    );
+                }
                 CodeMemStats::add(&self.stats.mappings, 1);
                 CodeMemStats::add(&self.stats.mapped, len as u64);
                 CodeMemStats::add(&self.stats.reserved, round_up(len, MAP_GRANULE) as u64);
@@ -4037,6 +4053,19 @@ impl ArenaState {
 
     /// Makes everything written since the last call executable.
     fn finalize(&mut self) -> std::io::Result<()> {
+        let logged = oxide_js_vm::evlog::enabled().then(std::time::Instant::now);
+        let r = self.finalize_dirty();
+        if let Some(start) = logged {
+            oxide_js_vm::evlog::event(
+                "code_finalize",
+                format_args!("ms={:.3}\tmapped={}", oxide_js_vm::evlog::ms(start.elapsed()), self.mapped),
+            );
+        }
+        r
+    }
+
+    /// See [`Self::finalize`].
+    fn finalize_dirty(&mut self) -> std::io::Result<()> {
         CodeMemStats::add(&self.stats.finalizes, 1);
         let mut dirty = std::mem::take(&mut self.dirty);
         dirty.sort_unstable();

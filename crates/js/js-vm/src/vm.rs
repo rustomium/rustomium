@@ -1345,6 +1345,18 @@ impl Vm {
             CollectionKind::Minor => self.gc_pauses.minor.add(ns),
             CollectionKind::Full => self.gc_pauses.full.add(ns),
         }
+        if crate::evlog::enabled() {
+            crate::evlog::event(
+                "gc",
+                format_args!(
+                    "kind={kind:?}\tms={:.3}\tslots={}\tcompact_bytes={}\ttable_bytes={}",
+                    ns as f64 / 1e6,
+                    self.heap.slot_count(),
+                    self.heap.compact().bytes(),
+                    self.heap.table_bytes()
+                ),
+            );
+        }
         if let Some(h) = crate::trace::active() {
             let work = match kind {
                 CollectionKind::Minor => crate::trace::EngineWork::MinorGc,

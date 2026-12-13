@@ -1029,7 +1029,12 @@ impl PerformanceMethods for Imp {
         Ok(crate::dom::events::time_origin(vm))
     }
     fn now(vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
-        Ok(crate::dom::events::now(vm))
+        let t = crate::dom::events::now(vm);
+        // Lines up benchmark iterations with the engine's events.
+        if oxide_js::vm::evlog::enabled() {
+            oxide_js::vm::evlog::event("performance_now", format_args!("value={t:.3}"));
+        }
+        Ok(t)
     }
     fn to_json(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
         let o = vm.new_object();
