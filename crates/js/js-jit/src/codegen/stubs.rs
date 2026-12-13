@@ -528,6 +528,10 @@ impl Tx<'_, '_> {
     /// chosen by the live site's kind instead of the kind it had when the
     /// code was compiled.
     fn named_stub(&mut self, o: &ObjLayout, store: bool) {
+        if !store {
+            self.named_load_stub(o);
+            return;
+        }
         let Driver::Stub(c) = &self.drv else {
             unreachable!("stub driver")
         };
@@ -539,21 +543,17 @@ impl Tx<'_, '_> {
         let k = self.b.ins().band_imm_s(kd, 0xff);
         let fast = self.cold_block();
         let vm = self.cold_block();
-        // Accessors, the extended kinds and (stores) missing properties go
-        // to the VM directly (`named_tiers`).
+        // Accessors, the extended kinds and missing properties go to the
+        // VM directly (`named_tiers`).
         let is = |tx: &mut Self, v: u8| tx.b.ins().icmp_imm_s(IntCC::Equal, k, i64::from(v));
         let mut to_vm = is(self, kind::OWN_ACCESSOR);
-        for v in [kind::PROTO_ACCESSOR, kind::SETTER] {
+        for v in [kind::PROTO_ACCESSOR, kind::SETTER, kind::MISSING] {
             let c = is(self, v);
             to_vm = self.b.ins().bor(to_vm, c);
         }
         let ext = self.b.ins().band_imm_s(k, i64::from(kind::X));
         let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
         to_vm = self.b.ins().bor(to_vm, ext);
-        if store {
-            let m = is(self, kind::MISSING);
-            to_vm = self.b.ins().bor(to_vm, m);
-        }
         let sel = self.b.create_block();
         self.b.ins().brif(to_vm, vm, &[], sel, &[]);
         self.b.switch_to_block(sel);
@@ -561,53 +561,146 @@ impl Tx<'_, '_> {
         let empty = is(self, kind::EMPTY);
         let own = self.b.ins().bor(own, empty);
         let own_blk = self.b.create_block();
-        let other = if store {
-            fast
-        } else {
-            self.b.create_block()
-        };
-        self.b.ins().brif(own, own_blk, &[], other, &[]);
+        self.b.ins().brif(own, own_blk, &[], fast, &[]);
         self.b.switch_to_block(own_blk);
-        let stored = store.then(|| self.acc_addr());
+        let stored = Some(self.acc_addr());
         let va = self.own_data_slot(o, ra, site, fast, stored);
         let acc = self.acc_addr();
-        if store {
-            self.copy_raw_out(va, acc);
-        } else {
-            self.copy(acc, va);
-        }
+        self.copy_raw_out(va, acc);
         self.next(0);
-        if !store {
-            // A prototype data property of depth 1..=4.
-            self.b.switch_to_block(other);
+        self.b.switch_to_block(fast);
+        self.fast_helper(0, self.helpers.set_named_fast, ra, site, vm);
+        self.b.switch_to_block(vm);
+        self.operand_call(0, self.helpers.set_named, STUB_A, 0, 0);
+    }
+
+    /// `GetNamed` as a stub, by the live site's kind:
+    ///
+    /// - an own data property (or an empty site): the head and the
+    ///   polymorphic entries in machine code;
+    /// - a prototype data property of depth 1..=4: the chain guards in
+    ///   machine code;
+    /// - a prototype getter of depth 1..=4: the guards in machine code,
+    ///   the getter called through `rt::h_call_getter`;
+    /// - other accessors (own ones, the extended kinds' and a plain
+    ///   prototype getter whose guards failed, a DOM receiver's say):
+    ///   `rt::h_get_named_accessor`;
+    /// - data misses: the fast helper (`rt::h_get_named_fast`), then the
+    ///   megamorphic cache in a helper that does not synchronize the
+    ///   frame (`rt::h_get_named_mega_name`), then the VM.
+    fn named_load_stub(&mut self, o: &ObjLayout) {
+        let Driver::Stub(c) = &self.drv else {
+            unreachable!("stub driver")
+        };
+        let site = c.site;
+        let name = c.b;
+        let ra = self.reg_addr(STUB_A);
+        let head = self.b.ins().load(types::I64, mem(), site, 0);
+        let kd = self.b.ins().ushr_imm_s(head, 32);
+        let kd = self.b.ins().band_imm_s(kd, 0xfff);
+        let k = self.b.ins().band_imm_s(kd, 0xff);
+        let fast = self.cold_block();
+        let mega = self.cold_block();
+        let vm = self.cold_block();
+        let accessor = self.cold_block();
+        let is = |tx: &mut Self, v: u8| tx.b.ins().icmp_imm_s(IntCC::Equal, k, i64::from(v));
+        // Accessors (plain and extended).
+        let base = self.b.ins().band_imm_s(k, i64::from(!kind::X));
+        let oa = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, base, i64::from(kind::OWN_ACCESSOR));
+        let pa = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, base, i64::from(kind::PROTO_ACCESSOR));
+        let acc_kind = self.b.ins().bor(oa, pa);
+        let data = self.b.create_block();
+        let acc_sel = self.b.create_block();
+        self.b.ins().brif(acc_kind, acc_sel, &[], data, &[]);
+        // Accessors: a plain prototype getter by depth, then the helper.
+        self.b.switch_to_block(acc_sel);
+        if crate::codegen::objects::getter_inline() {
             for depth in 1..=4usize {
-                let want = i64::from(kind::PROTO_DATA) | ((depth as i64) << 8);
+                let want = i64::from(kind::PROTO_ACCESSOR) | ((depth as i64) << 8);
                 let hit = self.b.ins().icmp_imm_s(IntCC::Equal, kd, want);
                 let blk = self.b.create_block();
                 let rest = if depth == 4 {
-                    fast
+                    accessor
                 } else {
                     self.b.create_block()
                 };
                 self.b.ins().brif(hit, blk, &[], rest, &[]);
                 self.b.switch_to_block(blk);
-                let va = self.proto_data_slot(o, ra, site, depth, fast);
-                let acc = self.acc_addr();
-                self.copy(acc, va);
-                self.next(0);
+                self.proto_getter_call(0, o, STUB_A, 0, ra, site, depth, accessor);
                 if depth < 4 {
                     self.b.switch_to_block(rest);
                 }
             }
+        } else {
+            self.b.ins().jump(accessor, &[]);
+        }
+        // Data: the extended kinds go to the helpers directly.
+        self.b.switch_to_block(data);
+        let ext = self.b.ins().band_imm_s(k, i64::from(kind::X));
+        let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+        let sel = self.b.create_block();
+        self.b.ins().brif(ext, mega, &[], sel, &[]);
+        self.b.switch_to_block(sel);
+        let own = is(self, kind::OWN_DATA);
+        let empty = is(self, kind::EMPTY);
+        let own = self.b.ins().bor(own, empty);
+        let own_blk = self.b.create_block();
+        let other = self.b.create_block();
+        self.b.ins().brif(own, own_blk, &[], other, &[]);
+        self.b.switch_to_block(own_blk);
+        let va = if crate::codegen::objects::pic_inline() {
+            self.own_data_slot_poly(o, ra, site, fast)
+        } else {
+            self.own_data_slot(o, ra, site, fast, None)
+        };
+        let acc = self.acc_addr();
+        self.copy(acc, va);
+        self.next(0);
+        // A prototype data property of depth 1..=4.
+        self.b.switch_to_block(other);
+        for depth in 1..=4usize {
+            let want = i64::from(kind::PROTO_DATA) | ((depth as i64) << 8);
+            let hit = self.b.ins().icmp_imm_s(IntCC::Equal, kd, want);
+            let blk = self.b.create_block();
+            let rest = if depth == 4 {
+                fast
+            } else {
+                self.b.create_block()
+            };
+            self.b.ins().brif(hit, blk, &[], rest, &[]);
+            self.b.switch_to_block(blk);
+            let va = self.proto_data_slot(o, ra, site, depth, fast);
+            let acc = self.acc_addr();
+            self.copy(acc, va);
+            self.next(0);
+            if depth < 4 {
+                self.b.switch_to_block(rest);
+            }
         }
         self.b.switch_to_block(fast);
-        let (fast_addr, slow) = if store {
-            (self.helpers.set_named_fast, self.helpers.set_named)
+        self.fast_helper(0, self.helpers.get_named_fast, ra, site, mega);
+        self.b.switch_to_block(mega);
+        if crate::codegen::objects::mega_fast() {
+            let ra = self.reg_addr(STUB_A);
+            let nm = self.b.ins().uextend(PTR, name);
+            self.fast_helper_with(0, self.helpers.get_named_mega_name, [ra, site, nm], vm);
         } else {
-            (self.helpers.get_named_fast, self.helpers.get_named)
-        };
-        self.fast_helper(0, fast_addr, ra, site, vm);
+            self.b.ins().jump(vm, &[]);
+        }
         self.b.switch_to_block(vm);
-        self.operand_call(0, slow, STUB_A, 0, 0);
+        self.operand_call(0, self.helpers.get_named, STUB_A, 0, 0);
+        self.b.switch_to_block(accessor);
+        let addr = if crate::codegen::objects::getter_direct() {
+            self.helpers.get_named_accessor
+        } else {
+            self.helpers.get_named
+        };
+        self.operand_call(0, addr, STUB_A, 0, 0);
     }
 }

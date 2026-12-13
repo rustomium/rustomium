@@ -131,6 +131,11 @@ counters! {
     GetterNative => "getter_native",
     GetterNativeFast => "getter_native_fast",
     GetterNativeDirect => "getter_native_direct",
+    // Getters compiled code called after checking the site's guards
+    // itself (`Vm::jit_call_getter`), and bytecode getters the accessor
+    // helper called directly (`Vm::jit_get_accessor`).
+    GetterJitInline => "getter_jit_inline",
+    GetterJitBytecode => "getter_jit_bytecode",
     GetterOther => "getter_other",
     SetterBytecode => "setter_bytecode",
     SetterNative => "setter_native",

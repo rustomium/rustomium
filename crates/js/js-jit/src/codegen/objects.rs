@@ -187,6 +187,104 @@ impl Tx<'_, '_> {
         self.oref_slot(o, r, slot, slow)
     }
 
+    /// [`Tx::own_data_slot`] for loads, with the site's polymorphic
+    /// own-data entries (`ic::PIC_ENTRIES` head words in `w1..=3`, valid
+    /// while the head is an own-data entry, see `ic::install`): the
+    /// receiver's shape is compared with the head's and then with each
+    /// entry's, and the slot of the one that matches is read. A compact
+    /// receiver is read in place as for the head.
+    pub(crate) fn own_data_slot_poly(&mut self, o: &ObjLayout, ra: V, site: V, slow: Block) -> V {
+        let is_obj = self.has_tag(ra, L::TAG_OBJECT);
+        self.guard(is_obj, slow);
+        let w = self.word(ra);
+        let index = self.object_index(ra);
+        let generation = self.object_generation(ra);
+        let r = self.handle_oref(o, w, Some((index, generation)), slow, None, None, false);
+        // An entry matches when its shape (bits 0..32) is the receiver's
+        // and its kind (32..40) is `OWN_DATA`: one compare of bits 0..40.
+        let shape = self.oref_shape(o, r, PLAIN_KINDS);
+        let shape = self.b.ins().uextend(types::I64, shape);
+        let want = self
+            .b
+            .ins()
+            .bor_imm_s(shape, i64::from(kind::OWN_DATA) << 32);
+        let head = self.b.ins().load(types::I64, mem(), site, 0);
+        let hk = self.b.ins().band_imm_s(head, 0xFF_FFFF_FFFF);
+        let hk = self.b.ins().ushr_imm_s(hk, 32);
+        let head_own = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, hk, i64::from(kind::OWN_DATA));
+        let found = self.b.create_block();
+        self.b.append_block_param(found, types::I64);
+        for i in 0..=oxide_js_vm::ic::PIC_ENTRIES {
+            let e = if i == 0 {
+                head
+            } else {
+                self.b.ins().load(types::I64, mem(), site, (8 * i) as i32)
+            };
+            let m = self.b.ins().band_imm_s(e, 0xFF_FFFF_FFFF);
+            let hit = self.b.ins().icmp(IntCC::Equal, m, want);
+            // The other words are a prototype chain unless the head is an
+            // own-data entry.
+            let hit = if i == 0 {
+                hit
+            } else {
+                self.b.ins().band(hit, head_own)
+            };
+            let slot = self.b.ins().ushr_imm_s(e, 48);
+            let next = if i == oxide_js_vm::ic::PIC_ENTRIES {
+                slow
+            } else {
+                self.b.create_block()
+            };
+            self.b
+                .ins()
+                .brif(hit, found, &[BlockArg::Value(slot)], next, &[]);
+            if i < oxide_js_vm::ic::PIC_ENTRIES {
+                self.b.switch_to_block(next);
+            }
+        }
+        self.b.switch_to_block(found);
+        let slot = self.b.block_params(found)[0];
+        self.oref_slot(o, r, slot, slow)
+    }
+
+    /// `GetNamed` at a `PROTO_ACCESSOR` site with a chain of `depth`
+    /// levels (as compiled; checked at run time) and a plain receiver (the
+    /// value at register address `ra`): the guards of
+    /// [`Tx::proto_slot_of`] in machine code, then the getter word read
+    /// from the holder is called through `rt::h_call_getter` (no lookup and
+    /// no site read in the VM). Jumps to `slow` if a guard fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn proto_getter_call(
+        &mut self,
+        pc: usize,
+        o: &ObjLayout,
+        obj: u32,
+        name: u32,
+        ra: V,
+        site: V,
+        depth: usize,
+        slow: Block,
+    ) {
+        let va = self.proto_slot_of(o, ra, site, depth, kind::PROTO_ACCESSOR, 0, slow);
+        let g = self.load_word(va);
+        let (a, nm, p) = match &self.drv {
+            super::Driver::Stub(c) => (c.a, c.b, c.pc),
+            _ => (
+                self.iconst32(i64::from(obj)),
+                self.iconst32(i64::from(name)),
+                self.iconst32(pc as i64),
+            ),
+        };
+        let ctx = self.ctx();
+        let r = self
+            .call(self.sig_prop, self.helpers.call_getter, &[ctx, a, nm, g, p])
+            .expect("property helpers return a value");
+        self.resume(pc, r);
+    }
+
     /// The address of slot word `slot` (an `i64`) of the shaped object
     /// `ob`: one of the words in the cell, or an element of the overflow
     /// buffer (a jump to `slow` if the buffer has no such element). The
@@ -433,6 +531,17 @@ impl Tx<'_, '_> {
         };
         let k = self.code.ic_kind(ic);
         if !store && matches!(k & !kind::X, kind::PROTO_ACCESSOR | kind::OWN_ACCESSOR) && getter_direct() {
+            let depth = oxide_js_vm::ic::head_depth(self.code.ic_head(ic));
+            if k == kind::PROTO_ACCESSOR && (1..=4).contains(&depth) && getter_inline() {
+                // A prototype getter of a plain receiver (a class's `get
+                // x()`): the guards in machine code, the getter called
+                // without a lookup.
+                let site = self.b.ins().iconst(PTR, site_addr);
+                let slow = self.cold_block();
+                let ra = self.reg_addr(obj);
+                self.proto_getter_call(pc, &o, obj, name, ra, site, depth, slow);
+                self.b.switch_to_block(slow);
+            }
             // A getter (a DOM attribute's, say): the VM calls a native one
             // straight from the site's head (design-js-perf-plan.md J5).
             self.prop(pc, self.helpers.get_named_accessor, obj, name, ic);
@@ -464,8 +573,14 @@ impl Tx<'_, '_> {
             let site = self.b.ins().iconst(PTR, site_addr);
             let fast = self.cold_block();
             let ra = self.reg_addr(obj);
-            let stored = store.then(|| self.acc_addr());
-            let va = self.own_data_slot(&o, ra, site, fast, stored);
+            let va = if store {
+                let stored = Some(self.acc_addr());
+                self.own_data_slot(&o, ra, site, fast, stored)
+            } else if pic_inline() {
+                self.own_data_slot_poly(&o, ra, site, fast)
+            } else {
+                self.own_data_slot(&o, ra, site, fast, None)
+            };
             let acc = self.acc_addr();
             if store {
                 self.copy_raw_out(va, acc);
@@ -569,14 +684,29 @@ fn keyed_store_fast() -> bool {
 
 /// Whether loads at accessor sites go to `h_get_named_accessor` (default;
 /// `OXJS_GETTER_DIRECT=0`: to `h_get_named`, for A/B runs).
-fn getter_direct() -> bool {
+pub(crate) fn getter_direct() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_GETTER_DIRECT").is_none_or(|v| v != "0"))
 }
 
+/// Whether own-data loads check the site's polymorphic entries in machine
+/// code (default; `OXJS_PIC_INLINE=0`: the head only, for A/B runs).
+pub(crate) fn pic_inline() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_PIC_INLINE").is_none_or(|v| v != "0"))
+}
+
+/// Whether prototype getters of plain receivers are guarded in machine code
+/// and called through `rt::h_call_getter` (default; `OXJS_GETTER_INLINE=0`:
+/// the accessor helper looks the site up, for A/B runs).
+pub(crate) fn getter_inline() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_GETTER_INLINE").is_none_or(|v| v != "0"))
+}
+
 /// Whether loads try the megamorphic cache in a fast helper before the VM
 /// (default; `OXJS_MEGA_FAST=0`: not, for A/B runs).
-fn mega_fast() -> bool {
+pub(crate) fn mega_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_MEGA_FAST").is_none_or(|v| v != "0"))
 }

@@ -6,7 +6,7 @@
 //! loop.
 
 use crate::value::Raw;
-use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo, KeyedCache, UnOp};
+use oxide_js_bytecode::code::{BinOp, Constant, InlineCache, Insn, JitInfo, KeyedCache, UnOp};
 
 use super::{Flow, Outcome, number_binary};
 use crate::ic;
@@ -1587,7 +1587,82 @@ impl Vm {
                 }
             };
         }
+        if let Some(ic::LoadHit::Getter(g)) = hit {
+            // A bytecode getter (a class's `get x()`), a missing getter or
+            // another callable: called from here, not by looking the site
+            // up again in `jit_get_named`.
+            if crate::icstats::on() && g.is_some_and(|g| matches!(self.obj(g).kind, ObjectKind::Function(_))) {
+                crate::icstats::count(crate::icstats::C::GetterJitBytecode);
+            }
+            self.frames[fi].pc = pc as usize + 1;
+            let r = self.call_getter(g, Value::Object(o));
+            return self.jit_getter_flow(pc, r);
+        }
         self.jit_get_named(pc, obj, name, site)
+    }
+
+    /// Finishes a getter call of `GetNamed` at `pc` (see
+    /// [`Vm::jit_flow`]): a pushed frame runs as a callee.
+    fn jit_getter_flow(&mut self, pc: u32, r: JsResult<bool>) -> i64 {
+        match r {
+            Ok(true) => self.jit_callee(),
+            Ok(false) => i64::from(pc) + 1,
+            Err(e) => self.jit_throw(e),
+        }
+    }
+
+    /// `GetNamed { obj, name }` at `pc` of the top frame whose site's
+    /// guards compiled code checked itself (a prototype accessor of a
+    /// plain receiver, `ic::kind::PROTO_ACCESSOR`): calls the getter word
+    /// `getter` it read from the holder (a function, or `undefined` for an
+    /// accessor without a getter) with the receiver in register `obj`. No
+    /// lookup, no site read: the getter is the one the receiver's
+    /// `[[Get]]` finds (the shapes the code compared fix it). The result
+    /// goes to the accumulator; returns the next pc or an exit code.
+    pub fn jit_call_getter(&mut self, pc: u32, obj: u32, name: u32, getter: u64) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let recv = self.stack[rb + obj as usize];
+        let g = RawValue::from_word(getter).as_object();
+        if crate::icstats::on() {
+            crate::icstats::count(crate::icstats::C::GetterJitInline);
+        }
+        if crate::icstats::verify()
+            && let Some(o) = recv.as_object()
+        {
+            let key = self.key_const(fi, name);
+            self.ic_verify_load(o, &key, &ic::LoadHit::Getter(g));
+        }
+        let recv = self.shapes.prims.val(&recv);
+        self.frames[fi].pc = pc as usize + 1;
+        let r = self.call_getter(g, recv);
+        self.jit_getter_flow(pc, r)
+    }
+
+    /// `GetNamed` for compiled code after its site's inline paths and fast
+    /// helper missed: a data property that the site (any kind, the
+    /// extended ones included), its polymorphic entries or the megamorphic
+    /// cache answer for object receiver `recv` (`site_load`, with the name
+    /// read from constant `name` of the top frame's code: the shared stubs
+    /// have no constant pool), into the accumulator. Returns false
+    /// (nothing read) for anything else. Runs no JavaScript and allocates
+    /// nothing.
+    pub fn jit_mega_load_name(&mut self, site: &InlineCache, recv: RawValue, name: u32) -> bool {
+        let fi = self.frames.len() - 1;
+        let Some(o) = recv.as_object() else {
+            return false;
+        };
+        if !matches!(self.frames[fi].code.consts.get(name as usize), Some(Constant::String(_))) {
+            return false;
+        }
+        let Some(ic::LoadHit::Raw(v)) = self.site_load(fi, o, name, site, false) else {
+            return false;
+        };
+        if crate::icstats::on() {
+            crate::icstats::count(crate::icstats::C::LoadMegaFast);
+        }
+        self.acc = v;
+        true
     }
 
     /// `SetNamed` (see [`Vm::jit_get_named`]).

@@ -124,6 +124,12 @@ pub(crate) struct Helpers {
     pub(crate) get_keyed_str: i64,
     /// [`h_get_named_accessor`]: as [`h_get_named`].
     pub(crate) get_named_accessor: i64,
+    /// [`h_get_named_mega_name`]: `(ctx, object ptr, site, name constant
+    /// index) -> 1 if done / 0`.
+    pub(crate) get_named_mega_name: i64,
+    /// [`h_call_getter`]: as [`h_get_named`], with the getter word in place
+    /// of the site.
+    pub(crate) call_getter: i64,
     pub(crate) set_named_fast: i64,
     pub(crate) define_named_fast: i64,
     pub(crate) set_keyed_fast: i64,
@@ -221,6 +227,8 @@ impl Helpers {
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
             get_named_accessor: h_get_named_accessor as *const () as i64,
+            get_named_mega_name: h_get_named_mega_name as *const () as i64,
+            call_getter: h_call_getter as *const () as i64,
             get_named_mega: h_get_named_mega as *const () as i64,
             get_keyed_str: h_get_keyed_str as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
@@ -1591,6 +1599,16 @@ extern "C" fn h_get_named_accessor(
         let ic = site(ic);
         vm_call(ctx, pc, |vm| vm.jit_get_accessor(pc, obj, name, ic))
     }
+}
+
+/// `GetNamed` at a prototype accessor site whose guards compiled code
+/// checked ([`Vm::jit_call_getter`]): calls `getter`, the getter word
+/// compiled code read from the holder, with the receiver in register `obj`.
+extern "C" fn h_call_getter(ctx: *mut Ctx, obj: u32, name: u32, getter: u64, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block; the
+    // getter word was read from the holder's slot (a live object the
+    // receiver's prototype chain keeps alive) after the guards.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_call_getter(pc, obj, name, getter)) }
 }
 
 /// `SetNamed` ([`Vm::jit_set_named`]).
@@ -3457,6 +3475,24 @@ extern "C" fn h_get_named_mega(
         let (recv, name) = (*obj, *name);
         let site = self::site(site);
         let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_mega_load(site, recv, name)));
+        u32::from(hit == 1)
+    }
+}
+
+/// [`h_get_named_mega`] for the shared stubs, which pass the index of the
+/// name's constant in the top frame's code ([`Vm::jit_mega_load_name`]).
+extern "C" fn h_get_named_mega_name(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    site: *const InlineCache,
+    name: usize,
+) -> u32 {
+    // SAFETY: as for `h_get_named_mega`; the name is a constant index of
+    // the running code (checked by the VM).
+    unsafe {
+        let recv = *obj;
+        let site = self::site(site);
+        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_mega_load_name(site, recv, name as u32)));
         u32::from(hit == 1)
     }
 }

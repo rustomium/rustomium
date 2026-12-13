@@ -2352,3 +2352,31 @@ fn bound_calls_inline() {
          r.push(new g(1, 2) instanceof f); r.join(';')",
     );
 }
+
+#[test]
+fn prototype_getters_and_polymorphic_loads() {
+    // Class getters (bytecode), native getters (`size`), getters replaced
+    // or removed, prototypes swapped, dictionary-mode prototypes, getters
+    // that throw, and own data loads of several shapes.
+    check_compiled(
+        "class P { constructor(x) { this._x = x; } get x() { return this._x; } } \
+         class Q extends P { constructor(x) { super(x); this.q = 1; } } \
+         function gx(o) { return o.x; } function sz(m) { return m.size; } function v(o) { return o.v; } \
+         var out = [], ps = [], ms = [new Map([[1, 1]]), new Set([1, 2])]; \
+         for (var i = 0; i < 40; i++) ps.push(i % 2 ? new P(i) : new Q(i)); \
+         var pol = [{ v: 1 }, { a: 1, v: 2 }, { b: 1, c: 2, v: 3 }, { d: 1, v: 4 }, { e: 1, f: 2, g: 3, v: 5 }]; \
+         for (var r = 0; r < 6; r++) { \
+           var s = 0; for (var i = 0; i < ps.length; i++) s += gx(ps[i]); \
+           for (var i = 0; i < 2; i++) s += sz(ms[i]); \
+           for (var i = 0; i < 30; i++) s += v(pol[i % (r < 3 ? 3 : 5)]); \
+           out.push(s); \
+           if (r == 1) Object.defineProperty(P.prototype, 'x', { get() { return -this._x; }, configurable: true }); \
+           if (r == 2) Object.setPrototypeOf(ps[3], { get x() { return 1000; } }); \
+           if (r == 3) { delete P.prototype.foo; for (var k = 0; k < 40; k++) P.prototype['p' + k] = k; delete P.prototype.p3; } \
+           if (r == 4) Object.defineProperty(P.prototype, 'x', { value: 7, configurable: true }); } \
+         Object.defineProperty(P.prototype, 'x', { get() { throw new Error('g' + this._x); }, configurable: true }); \
+         var caught = ''; try { gx(ps[1]); } catch (e) { caught = e.message; } \
+         Object.defineProperty(P.prototype, 'x', { set(v) {}, configurable: true }); \
+         out.join() + ' ' + caught + ' ' + gx(ps[1])",
+    );
+}
