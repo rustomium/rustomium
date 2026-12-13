@@ -1023,6 +1023,36 @@ fn shape_item(
 /// Appends the clusters of `run` (positioned at `run.x`) in visual order.
 fn collect_clusters(run: &ShapedRun, out: &mut Vec<ClusterExtent>) {
     let rtl = run.is_rtl();
+    // Clusters in logical order (left-to-right runs, as a rule): each
+    // ends where the next one starts.
+    if run.glyphs.is_sorted_by_key(|g| g.cluster) {
+        let first_new = out.len();
+        out.reserve(run.glyphs.len());
+        let mut pen = run.x;
+        for g in &run.glyphs {
+            let start = g.cluster as usize;
+            let in_run = out.len() > first_new;
+            match out.last_mut() {
+                Some(last) if in_run && last.start == start => {
+                    last.x1 = pen + g.x_advance;
+                }
+                last => {
+                    if in_run && let Some(last) = last {
+                        last.end = start;
+                    }
+                    out.push(ClusterExtent {
+                        start,
+                        end: run.range.end,
+                        x0: pen,
+                        x1: pen + g.x_advance,
+                        rtl,
+                    });
+                }
+            }
+            pen += g.x_advance;
+        }
+        return;
+    }
     // Distinct cluster starts in logical order, to find each cluster's end.
     let mut starts: Vec<usize> = run.glyphs.iter().map(|g| g.cluster as usize).collect();
     starts.sort_unstable();

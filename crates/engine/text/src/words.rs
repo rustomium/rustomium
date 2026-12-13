@@ -468,8 +468,10 @@ pub(crate) struct WordCache {
 }
 
 /// Estimated heap bytes of a generation of shaped words: the cache holds at
-/// most about twice that.
-const WORD_CACHE_BYTES: usize = 2 << 20;
+/// most about twice that. (The vocabulary of a long document fits in one:
+/// the 225 kB novel of Speedometer's editor tests has 9,100 distinct
+/// words, 2.3 MB shaped, per style.)
+const WORD_CACHE_BYTES: usize = 4 << 20;
 
 /// Words longer than this are shaped but not kept (a long run without
 /// spaces, such as a URL, rarely comes back as a word).
@@ -665,6 +667,53 @@ mod tests {
             }
         }
         assert!(cx.word_cache.size().1 <= 2 * WORD_CACHE_BYTES + 4096);
+    }
+
+    /// The cluster extents of the linear path (glyphs in logical order) are
+    /// those of the general one: each cluster ends at the next start in
+    /// logical order.
+    #[test]
+    fn cluster_extents_of_ordered_runs() {
+        fn reference(run: &crate::ShapedRun, out: &mut Vec<crate::ClusterExtent>) {
+            let mut starts: Vec<usize> = run.glyphs.iter().map(|g| g.cluster as usize).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            let end_of = |start: usize| match starts.binary_search(&start) {
+                Ok(i) => starts.get(i + 1).copied().unwrap_or(run.range.end),
+                Err(_) => run.range.end,
+            };
+            let mut pen = run.x;
+            let first_new = out.len();
+            for g in &run.glyphs {
+                let start = g.cluster as usize;
+                let in_run = out.len() > first_new;
+                match out.last_mut() {
+                    Some(last) if in_run && last.start == start => last.x1 = pen + g.x_advance,
+                    _ => out.push(crate::ClusterExtent {
+                        start,
+                        end: end_of(start),
+                        x0: pen,
+                        x1: pen + g.x_advance,
+                        rtl: run.is_rtl(),
+                    }),
+                }
+                pen += g.x_advance;
+            }
+        }
+        let mut cx = crate::FontContext::bundled_only();
+        let style = crate::TextStyle::default();
+        for text in SAMPLES.iter().copied().chain([
+            "office ffi fl e\u{301}e\u{301} x\u{308}\u{301}",
+            "mixed שלום עולם and text",
+            "\u{915}\u{94d}\u{937} देवनागरी",
+        ]) {
+            let shaped = cx.shape_uncached(text, &style, crate::bidi::BaseDirection::Auto);
+            let mut expected = Vec::new();
+            for run in &shaped.runs {
+                reference(run, &mut expected);
+            }
+            assert_eq!(shaped.clusters, expected, "{text:?}");
+        }
     }
 
     #[test]
