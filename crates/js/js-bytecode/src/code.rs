@@ -1071,6 +1071,25 @@ pub struct CodeBlock {
 }
 
 impl CodeBlock {
+    /// Moves the code blocks this one holds (nested functions, the body of
+    /// a lazy stub) to `out`, so that a dead tree of code can be dropped a
+    /// block at a time instead of all at once (the VM releases dead code
+    /// between safepoints rather than in a collection's pause).
+    pub fn take_nested(&mut self, out: &mut Vec<Rc<CodeBlock>>) {
+        for c in &mut self.consts {
+            if let Constant::Function(_) = c
+                && let Constant::Function(f) = std::mem::replace(c, Constant::Number(0.0))
+            {
+                out.push(f);
+            }
+        }
+        if let Some(l) = &mut self.lazy
+            && let Some(c) = l.take_compiled()
+        {
+            out.push(c);
+        }
+    }
+
     /// Approximate bytes this code block owns out of line: instructions,
     /// constants, handlers, inline caches and source positions. Nested
     /// functions, the source text and a lazy stub's syntax tree are not

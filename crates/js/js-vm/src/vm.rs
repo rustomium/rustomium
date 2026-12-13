@@ -1257,7 +1257,8 @@ impl Vm {
         self.roots.truncate(mark);
     }
 
-    /// Releases memory the agent can rebuild on demand: the syntax trees
+    /// Releases memory the agent can rebuild on demand (and drops the code
+    /// of dead functions still queued): the syntax trees
     /// kept for lazily compiled functions (all of them, or with
     /// `only_unused` those no function was compiled from since the last
     /// call; see [`oxide_js_bytecode::release_syntax_trees`]), the
@@ -1272,6 +1273,8 @@ impl Vm {
         only_unused: bool,
         keep_code: bool,
     ) -> oxide_js_bytecode::ReleasedTrees {
+        // The code of dead functions not dropped yet (see `Bufs::dead_code`).
+        while self.shapes.bufs.release_dead_code(4096) {}
         if only_unused || keep_code {
             self.code_cache.trim_unused();
         } else {
@@ -1354,10 +1357,11 @@ impl Vm {
             let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
             let table = self.heap.stats().last_table_ns as f64 / 1e6;
             let reclaim = self.shapes.bufs.flush_ns as f64 / 1e6;
+            let dead_code = self.shapes.bufs.dead_code.len();
             crate::evlog::event(
                 "gc",
                 format_args!(
-                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\treclaim={reclaim:.3}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
+                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\treclaim={reclaim:.3}\tdead_code={dead_code}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
                     ns as f64 / 1e6,
                     self.heap.stats().live,
                     self.heap.slot_count(),
@@ -1895,8 +1899,21 @@ impl Vm {
         prims.sweep();
     }
 
+    /// Drops a slice of the code that died in a collection (see
+    /// `Bufs::dead_code`), at a safepoint.
+    #[cold]
+    #[inline(never)]
+    fn release_dead_code(&mut self) {
+        // A code block with its vectors, constants and caches: a few
+        // microseconds each.
+        self.shapes.bufs.release_dead_code(DEAD_CODE_PER_SAFEPOINT);
+    }
+
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
+        if !self.shapes.bufs.dead_code.is_empty() {
+            self.release_dead_code();
+        }
         let heap_due = self.heap.collection_due();
         let due = match heap_due {
             _ if self.shapes.prims.full_due() => Some(CollectionKind::Full),
@@ -3107,6 +3124,9 @@ pub(crate) mod interp_profile {
         }
     }
 }
+
+/// Dead code blocks dropped per safepoint (see `Vm::release_dead_code`).
+const DEAD_CODE_PER_SAFEPOINT: usize = 64;
 
 /// Whether `OXJS_GC_TRACE=1` (one stderr line per collection).
 fn gc_trace() -> bool {

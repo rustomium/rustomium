@@ -343,6 +343,11 @@ impl std::fmt::Debug for LazyCode {
 }
 
 impl LazyCode {
+    /// Takes the compiled body out (see [`crate::CodeBlock::take_nested`]).
+    pub(crate) fn take_compiled(&mut self) -> Option<Rc<CodeBlock>> {
+        self.compiled.take()
+    }
+
     pub(crate) fn new(
         unit: Rc<Unit>,
         func: FuncId,
