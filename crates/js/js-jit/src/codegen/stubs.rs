@@ -348,6 +348,9 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
         bytes += cc.code_buffer().len();
         if let Some(text) = &cc.vcode {
             vector_saved |= win64_saved_vectors(text);
+            if std::env::var("OXJS_STUB_DUMP").is_ok_and(|v| v == k.name() || v == "*") {
+                eprintln!("; stub {} ({} bytes)\n{text}", k.name(), cc.code_buffer().len());
+            }
         }
         code.push((
             k,
