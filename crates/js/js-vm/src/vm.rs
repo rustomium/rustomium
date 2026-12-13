@@ -1349,11 +1349,16 @@ impl Vm {
             crate::evlog::event(
                 "gc",
                 format_args!(
-                    "kind={kind:?}\tms={:.3}\tslots={}\tcompact_bytes={}\ttable_bytes={}",
+                    "kind={kind:?}\tms={:.3}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
                     ns as f64 / 1e6,
+                    self.heap.stats().live,
                     self.heap.slot_count(),
                     self.heap.compact().bytes(),
-                    self.heap.table_bytes()
+                    self.heap.table_bytes(),
+                    self.heap.stats().last_freed,
+                    self.heap.stats().last_promoted,
+                    self.heap.nursery(),
+                    self.heap.full_pacing()
                 ),
             );
         }

@@ -494,7 +494,15 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.intrinsics_mut().date_prototype = proto;
     let ctor = make_ctor(vm, "Date", 7, date_ctor, proto);
 
-    vm.define_method(ctor, "now", 0, |_, _| Ok(Value::Number(now())));
+    vm.define_method(ctor, "now", 0, |_, _| {
+        let t = now();
+        // Benchmarks time their iterations with `Date.now()`: lines them
+        // up with the engine's events (`OXJS_EVENT_LOG`).
+        if oxide_js_vm::evlog::enabled() {
+            oxide_js_vm::evlog::event("date_now", format_args!("value={t}"));
+        }
+        Ok(Value::Number(t))
+    });
     vm.define_method(ctor, "parse", 1, |vm, c| {
         let s = vm.to_string(&c.arg(0))?;
         Ok(Value::Number(parse_date(&s)))

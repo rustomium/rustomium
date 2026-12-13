@@ -1061,6 +1061,11 @@ impl<T: Trace> Heap<T> {
         self.full_pacing
     }
 
+    /// Young cells that trigger the next minor collection (generational).
+    pub fn nursery(&self) -> usize {
+        self.nursery
+    }
+
     /// Allocates a cell. Never collects (collections only happen when the
     /// owner calls [`Heap::collect`] at a safepoint).
     pub fn alloc(&mut self, value: T) -> Handle {
