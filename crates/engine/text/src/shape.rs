@@ -277,23 +277,27 @@ impl FontContext {
         {
             return None;
         }
-        let primary = self.resolve(style).into_iter().next()?;
+        let generation = self.generation();
+        let hash = ShapeCache::hash("", style, BaseDirection::Ltr);
+        let font = match self.word_cache.font_for(generation, hash, style) {
+            Some(font) => font?,
+            None => {
+                let primary = self.resolve(style).into_iter().next();
+                let font = primary
+                    .filter(|p| p.0.unicode_range.is_none() && p.space_is_inert())
+                    .map(|p| self.varied(&p, style));
+                self.word_cache.set_font(hash, style, font.clone());
+                font?
+            }
+        };
         // (The run-at-once path takes the first font of the stack covering
         // the first character; later characters it does not cover come
         // out as glyph 0 below, and spaces stay in the font before them.)
-        if primary.0.unicode_range.is_some()
-            || !primary.covers(text.chars().next()?)
-            || !primary.space_is_inert()
-        {
+        if !font.covers(text.chars().next()?) {
             return None;
         }
-        let font = self.varied(&primary, style);
         let metrics = font.metrics(style.size);
-        let index = self.word_cache.style_index(
-            self.generation(),
-            ShapeCache::hash("", style, BaseDirection::Ltr),
-            style,
-        );
+        let index = self.word_cache.style_index(generation, hash, style);
         let features: Vec<Feature> = style
             .features
             .iter()

@@ -460,6 +460,12 @@ type BuildHash = std::hash::BuildHasherDefault<crate::shape::FxHasher>;
 #[derive(Debug, Default)]
 pub(crate) struct WordCache {
     generation: u64,
+    /// Per text style (by hash): the font its words are shaped with (the
+    /// first of its stack, with the style's variations), `None` if the
+    /// style does not take the word path (the font involves the space,
+    /// or is limited by a `unicode-range`). The decision is cached, as
+    /// most shaping requests do not take the path.
+    fonts: HashMap<u64, Vec<(crate::TextStyle, Option<crate::Font>)>, BuildHash>,
     styles: Vec<(u64, crate::TextStyle, Words)>,
     bytes: usize,
     entries: usize,
@@ -483,6 +489,37 @@ fn entry_bytes(word: &str, glyphs: Option<&[ShapedGlyph]>) -> usize {
 }
 
 impl WordCache {
+    fn check_generation(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.clear();
+            self.generation = generation;
+        }
+    }
+
+    /// The word-path font of `style` (see [`WordCache::fonts`]), if
+    /// decided.
+    pub(crate) fn font_for(
+        &mut self,
+        generation: u64,
+        hash: u64,
+        style: &crate::TextStyle,
+    ) -> Option<Option<crate::Font>> {
+        self.check_generation(generation);
+        self.fonts
+            .get(&hash)?
+            .iter()
+            .find(|(s, _)| s == style)
+            .map(|(_, f)| f.clone())
+    }
+
+    pub(crate) fn set_font(&mut self, hash: u64, style: &crate::TextStyle, font: Option<crate::Font>) {
+        // (Bounded: pages use a few hundred text styles at most.)
+        if self.fonts.len() >= 4096 {
+            self.fonts.clear();
+        }
+        self.fonts.entry(hash).or_default().push((style.clone(), font));
+    }
+
     /// The table of `style` (created if needed), after dropping everything
     /// if the fonts changed.
     pub(crate) fn style_index(
@@ -491,10 +528,7 @@ impl WordCache {
         hash: u64,
         style: &crate::TextStyle,
     ) -> usize {
-        if self.generation != generation {
-            self.clear();
-            self.generation = generation;
-        }
+        self.check_generation(generation);
         self.styles
             .retain(|(_, _, w)| !w.current.is_empty() || !w.previous.is_empty());
         if let Some(i) = self
@@ -542,6 +576,7 @@ impl WordCache {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.fonts.clear();
         self.styles.clear();
         self.bytes = 0;
         self.entries = 0;
