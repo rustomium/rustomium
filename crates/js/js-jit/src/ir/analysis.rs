@@ -1236,7 +1236,10 @@ impl Plan {
             .filter(|i| {
                 matches!(
                     i,
-                    Insn::Binary { .. } | Insn::BinaryReg { .. } | Insn::BinaryInt { .. } | Insn::Unary(_)
+                    Insn::Binary { .. }
+                        | Insn::BinaryReg { .. }
+                        | Insn::BinaryInt { .. }
+                        | Insn::Unary(_)
                 )
             })
             .count();
