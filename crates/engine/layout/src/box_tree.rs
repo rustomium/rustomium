@@ -341,6 +341,8 @@ struct Slot {
     born: u32,
     /// The box or one of its descendants has a rendered legend.
     legend: bool,
+    /// The box or one of its descendants has a vertical writing mode.
+    vertical: bool,
     /// The pass that found the box in the tree (see
     /// [`BoxTree::release_orphans`]).
     seen: u32,
@@ -598,12 +600,22 @@ impl BoxTree {
         self.slots.get(id.index()).is_some_and(|s| s.legend)
     }
 
+    /// Whether the subtree of `id` has a box with a vertical writing mode
+    /// (kept up to date as boxes are added, like [`BoxTree::has_legend`]:
+    /// a horizontal document finds out without walking its tree).
+    pub(crate) fn has_vertical(&self, id: BoxId) -> bool {
+        self.slots.get(id.index()).is_some_and(|s| s.vertical)
+    }
+
     pub(crate) fn push(&mut self, b: LayoutBox) -> BoxId {
         let legend = b.rendered_legend.is_some() || b.children.iter().any(|&c| self.has_legend(c));
+        let vertical =
+            b.style.writing_mode.is_vertical() || b.children.iter().any(|&c| self.has_vertical(c));
         let slot = Slot {
             live: true,
             born: self.pass,
             legend,
+            vertical,
             seen: 0,
             spliced: 0,
             forward: NO_BOX,
@@ -672,7 +684,9 @@ impl BoxTree {
     /// Appends `children` to box `id` (a box of the current pass).
     fn extend_children(&mut self, id: BoxId, children: Vec<BoxId>) {
         let legend = children.iter().any(|&c| self.has_legend(c));
+        let vertical = children.iter().any(|&c| self.has_vertical(c));
         self.slots[id.index()].legend |= legend;
+        self.slots[id.index()].vertical |= vertical;
         self.boxes[id.index()].children.extend(children);
     }
 
@@ -731,6 +745,11 @@ impl BoxTree {
                 || self.boxes[i].children.iter().any(|&c| self.has_legend(c));
             if legend != self.slots[i].legend {
                 return Err(format!("box {i} has a stale legend flag"));
+            }
+            let vertical = self.boxes[i].style.writing_mode.is_vertical()
+                || self.boxes[i].children.iter().any(|&c| self.has_vertical(c));
+            if vertical != self.slots[i].vertical {
+                return Err(format!("box {i} has a stale writing-mode flag"));
             }
             stack.extend(self.boxes[i].children.iter().copied());
         }
