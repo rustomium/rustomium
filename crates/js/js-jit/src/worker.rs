@@ -57,6 +57,9 @@ pub(crate) struct Job {
     pub(crate) owner: Arc<AtomicBool>,
     /// An optimized compilation's request state, shared with the JIT.
     pub(crate) ticket: Option<Arc<Ticket>>,
+    /// A template-baseline compilation (design-template-baseline.md §9.1:
+    /// functions above `OXJS_TPL_SYNC_MAX`) instead of Cranelift's.
+    pub(crate) tpl: Option<Box<crate::tpl::Plan>>,
 }
 
 /// The state of a queued optimized compilation shared by the JIT's thread
@@ -322,6 +325,27 @@ fn work(
                     skipped: true,
                 });
             }
+            continue;
+        }
+        if let Some(plan) = &job.tpl {
+            let code = catch_unwind(AssertUnwindSafe(|| plan.emit(&job.src, false)))
+                .ok()
+                .flatten()
+                .map(|(bytes, _)| (bytes, 16));
+            let time = start.elapsed();
+            let _ = job.reply.send(Done {
+                index: job.index,
+                opt: false,
+                ir_opt: false,
+                jsir: None,
+                code,
+                time,
+                translate: time,
+                clif: 0,
+                mats: Vec::new(),
+                queued,
+                skipped: false,
+            });
             continue;
         }
         ctx.clear();

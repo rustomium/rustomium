@@ -27,15 +27,58 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{Function, InstBuilder, Signature, UserFuncName, types};
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::FunctionBuilderContext;
-use oxide_js_bytecode::code::Insn;
+use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::ic::kind;
 
-use super::{Data, Driver, PTR, STUB_A, STUB_B, Source, StubCont, Tx, mem, sig};
+use super::{Data, Driver, PTR, Rhs, STUB_A, STUB_B, Source, StubCont, Tx, mem, sig};
 use crate::rt::{self, Helpers, ObjLayout};
 
 /// Environment depths with a stub of their own (`LdaEnv` / `StaEnv`;
 /// deeper ones call the helper, as the inline code does).
 pub(crate) const ENV_DEPTHS: usize = 9;
+
+/// The binary operators with stubs (the template baseline's; T1 keeps
+/// its inline arithmetic): `Exp`, `InstanceOf` and `In` go to the VM in
+/// both baselines.
+pub(crate) const BIN_OPS: [BinOp; 19] = [
+    BinOp::Add,
+    BinOp::Sub,
+    BinOp::Mul,
+    BinOp::Div,
+    BinOp::Rem,
+    BinOp::BitAnd,
+    BinOp::BitOr,
+    BinOp::BitXor,
+    BinOp::Shl,
+    BinOp::Shr,
+    BinOp::UShr,
+    BinOp::Eq,
+    BinOp::NotEq,
+    BinOp::StrictEq,
+    BinOp::StrictNotEq,
+    BinOp::Lt,
+    BinOp::Gt,
+    BinOp::LtEq,
+    BinOp::GtEq,
+];
+
+/// The unary operators with stubs (those `Tx::unary` has inline paths
+/// for; `typeof`'s site parameter is the function's `typeof` names).
+pub(crate) const UN_OPS: [UnOp; 9] = [
+    UnOp::TypeOf,
+    UnOp::Inc,
+    UnOp::Dec,
+    UnOp::Neg,
+    UnOp::Plus,
+    UnOp::ToNumeric,
+    UnOp::BitNot,
+    UnOp::Not,
+    UnOp::ToPropertyKey,
+];
+
+/// The right operand kinds of a binary stub: the accumulator
+/// (`Binary`), a register (`BinaryReg`), an immediate (`BinaryInt`).
+pub(crate) const RHS_KINDS: usize = 3;
 
 /// What a stub implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +90,15 @@ pub(crate) enum StubKind {
     LdaEnv(u32),
     StaEnv(u32),
     Call,
+    /// `LdaGlobal` / `StaGlobal`: `(ctx, 0, name, site, pc)`.
+    LdaGlobal,
+    StaGlobal,
+    /// Binary operator `BIN_OPS[op]` with right operand kind `rhs` (see
+    /// [`RHS_KINDS`]): `(ctx, lhs, rhs register or immediate, 0, pc)`.
+    Binary(u8, u8),
+    /// Unary operator `UN_OPS[op]`: `(ctx, 0, 0, 0, pc)` (`typeof`: the
+    /// address of the function's `typeof` names as the site).
+    Unary(u8),
 }
 
 impl StubKind {
@@ -61,6 +113,11 @@ impl StubKind {
         ];
         v.extend((0..ENV_DEPTHS as u32).map(StubKind::LdaEnv));
         v.extend((0..ENV_DEPTHS as u32).map(StubKind::StaEnv));
+        v.extend([StubKind::LdaGlobal, StubKind::StaGlobal]);
+        for op in 0..BIN_OPS.len() as u8 {
+            v.extend((0..RHS_KINDS as u8).map(|k| StubKind::Binary(op, k)));
+        }
+        v.extend((0..UN_OPS.len() as u8).map(StubKind::Unary));
         v
     }
 
@@ -69,12 +126,21 @@ impl StubKind {
         match self {
             StubKind::LdaEnv(d) => format!("lda_env{d}"),
             StubKind::StaEnv(d) => format!("sta_env{d}"),
+            StubKind::Binary(op, k) => format!(
+                "binary_{:?}_{}",
+                BIN_OPS[op as usize],
+                ["acc", "reg", "imm"][k as usize]
+            )
+            .to_ascii_lowercase(),
+            StubKind::Unary(op) => format!("unary_{:?}", UN_OPS[op as usize]).to_ascii_lowercase(),
             k => format!("{k:?}").to_ascii_lowercase(),
         }
     }
 
-    /// The stub's signature: the helper's it stands in front of.
-    pub(crate) fn signature(self, cc: CallConv) -> Signature {
+    /// The stub's signature: the helper's it stands in front of, in the
+    /// stubs' own calling convention ([`STUB_CC`]; `_cc` is the host's).
+    pub(crate) fn signature(self, _cc: CallConv) -> Signature {
+        let cc = STUB_CC;
         match self {
             StubKind::Call => sig(cc, &[PTR, PTR], Some(types::I64)),
             _ => sig(
@@ -111,6 +177,25 @@ impl StubKind {
                 args: 0,
                 argc: 0,
             },
+            StubKind::LdaGlobal => Insn::LdaGlobal { name: 0, ic: 0 },
+            StubKind::StaGlobal => Insn::StaGlobal { name: 0, ic: 0 },
+            StubKind::Binary(op, k) => {
+                let op = BIN_OPS[op as usize];
+                match k {
+                    0 => Insn::Binary { op, lhs: STUB_A },
+                    1 => Insn::BinaryReg {
+                        op,
+                        lhs: STUB_A,
+                        rhs: STUB_B,
+                    },
+                    _ => Insn::BinaryInt {
+                        op,
+                        lhs: STUB_A,
+                        imm: 0,
+                    },
+                }
+            }
+            StubKind::Unary(op) => Insn::Unary(UN_OPS[op as usize]),
         }
     }
 }
@@ -126,6 +211,12 @@ pub(crate) struct StubTable {
     pub(crate) call: i64,
     pub(crate) lda_env: [i64; ENV_DEPTHS],
     pub(crate) sta_env: [i64; ENV_DEPTHS],
+    pub(crate) lda_global: i64,
+    pub(crate) sta_global: i64,
+    pub(crate) binary: [[i64; RHS_KINDS]; BIN_OPS.len()],
+    pub(crate) unary: [i64; UN_OPS.len()],
+    /// [`StubSet::vector_saved`].
+    pub(crate) vector_saved: u16,
 }
 
 impl StubTable {
@@ -139,6 +230,10 @@ impl StubTable {
             StubKind::Call => self.call = addr,
             StubKind::LdaEnv(d) => self.lda_env[d as usize] = addr,
             StubKind::StaEnv(d) => self.sta_env[d as usize] = addr,
+            StubKind::LdaGlobal => self.lda_global = addr,
+            StubKind::StaGlobal => self.sta_global = addr,
+            StubKind::Binary(op, k) => self.binary[op as usize][k as usize] = addr,
+            StubKind::Unary(op) => self.unary[op as usize] = addr,
         }
     }
 }
@@ -153,7 +248,33 @@ pub(crate) struct StubSet {
     pub(crate) time: std::time::Duration,
     pub(crate) ir: usize,
     pub(crate) bytes: usize,
+    /// Which of `xmm6`-`xmm15` (bit `n - 6`; callee-saved on Windows) some
+    /// stub names.
+    pub(crate) vector_saved: u16,
 }
+
+/// Which of `xmm6`-`xmm15` disassembly `text` names (bit `n - 6`).
+fn win64_saved_vectors(text: &str) -> u16 {
+    let mut mask = 0;
+    for (i, m) in text.match_indices("%xmm") {
+        let d: String = text[i + m.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if let Ok(n @ 6..=15) = d.parse::<u32>() {
+            mask |= 1 << (n - 6);
+        }
+    }
+    mask
+}
+
+/// The stubs' calling convention: Cranelift's `winch` convention, whose
+/// arguments go in the System V registers on every x86-64 host and which
+/// has no callee-saved registers. A stub saves nothing; its callers (T1's
+/// code, which Cranelift spills around the call, and the template
+/// baseline, which reloads its fixed registers after it) keep nothing
+/// live in registers across it.
+pub(crate) const STUB_CC: CallConv = CallConv::Winch;
 
 /// The process-wide copy of the layout the stubs embed the address of.
 static LAYOUT: std::sync::OnceLock<Box<ObjLayout>> = std::sync::OnceLock::new();
@@ -169,6 +290,23 @@ pub(crate) fn enabled() -> bool {
 /// The process's stubs for object layout `o`, built on first use (on the
 /// calling thread); `None` if they cannot be built or were built for
 /// another layout.
+/// Starts building the stubs for layout `o` on a thread of their own (once
+/// per process), so that the first compilation that needs them does not
+/// build them on the JavaScript thread (it waits if the build is still
+/// running).
+pub(crate) fn prebuild(o: &ObjLayout) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STUBS.get().is_some() || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let o = *o;
+    let _ = std::thread::Builder::new()
+        .name("oxjs-jit-stubs".into())
+        .spawn(move || {
+            let _ = stubs(&o);
+        });
+}
+
 pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
     let set = STUBS
         .get_or_init(|| {
@@ -192,17 +330,25 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
     let mut code = Vec::new();
     let mut ir = 0;
     let mut bytes = 0;
+    let mut vector_saved = 0;
+    // The disassembly says which registers a stub writes: the template
+    // baseline saves the Windows callee-saved ones in its prologue if a
+    // stub may clobber them.
     for k in StubKind::all() {
         let mut func = Function::with_name_signature(UserFuncName::default(), k.signature(cc));
         build(k, &mut func, &mut fctx, &helpers, o, cc, config)?;
         ir += crate::worker::ir_size(&func);
         ctx.clear();
+        ctx.set_disasm(true);
         ctx.func = func;
         let cc = ctx.compile(&*isa, &mut ControlPlane::default()).ok()?;
         if !cc.buffer.relocs().is_empty() {
             return None;
         }
         bytes += cc.code_buffer().len();
+        if let Some(text) = &cc.vcode {
+            vector_saved |= win64_saved_vectors(text);
+        }
         code.push((
             k,
             cc.code_buffer().to_vec(),
@@ -215,14 +361,16 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
         time: start.elapsed(),
         ir,
         bytes,
+        vector_saved,
     };
     if crate::stats_enabled() {
         crate::stats_line(&format!(
-            "oxjs-jit-stats: stubs built: {} stubs, {} IR instructions, {} bytes, {:.2} ms",
+            "oxjs-jit-stats: stubs built: {} stubs, {} IR instructions, {} bytes, {:.2} ms, xmm6-15 written {:#x}",
             set.code.len(),
             set.ir,
             set.bytes,
-            set.time.as_secs_f64() * 1e3
+            set.time.as_secs_f64() * 1e3,
+            set.vector_saved
         ));
     }
     Some(set)
@@ -271,6 +419,7 @@ fn build(
         }
     };
     let pc = cont.pc;
+    let cont_b = cont.b;
     tx.drv = Driver::Stub(cont);
     match k {
         StubKind::GetNamed => tx.named_stub(o, false),
@@ -298,6 +447,17 @@ fn build(
             tx.operand_call(0, addr, d, 0, 0);
         }
         StubKind::Call => tx.call_insn(0, 0),
+        StubKind::LdaGlobal => tx.global_stub(o, false),
+        StubKind::StaGlobal => tx.global_stub(o, true),
+        StubKind::Binary(op, k) => {
+            let rhs = match k {
+                0 => Rhs::Acc,
+                1 => Rhs::Reg(STUB_B),
+                _ => Rhs::ImmV(cont_b),
+            };
+            tx.binary(0, BIN_OPS[op as usize], STUB_A, rhs);
+        }
+        StubKind::Unary(op) => tx.unary(0, UN_OPS[op as usize]),
     }
     tx.b.switch_to_block(next);
     let pc64 = tx.b.ins().uextend(types::I64, pc);
@@ -309,6 +469,40 @@ fn build(
 }
 
 impl Tx<'_, '_> {
+    /// `LdaGlobal` / `StaGlobal` as a stub: the inline paths of
+    /// `global_inline` for each of the three global site kinds (each
+    /// checks the live site's kind), the fast helper, the VM.
+    fn global_stub(&mut self, o: &ObjLayout, store: bool) {
+        let Driver::Stub(c) = &self.drv else {
+            unreachable!("stub driver")
+        };
+        let site = c.site;
+        if let Some(icl) = o.ic {
+            for k in [kind::GLOBAL_LEX, kind::GLOBAL_SHAPED, kind::GLOBAL_DICT] {
+                let miss = self.b.create_block();
+                let va = self.global_slot(o, &icl, site, k, store, miss);
+                let acc = self.acc_addr();
+                if store {
+                    self.copy_raw_out(va, acc);
+                } else {
+                    self.copy(acc, va);
+                }
+                self.next(0);
+                self.b.switch_to_block(miss);
+            }
+        }
+        let vm = self.cold_block();
+        let none = self.b.ins().iconst(PTR, 0);
+        let (fast, slow) = if store {
+            (self.helpers.sta_global_fast, self.helpers.sta_global)
+        } else {
+            (self.helpers.lda_global_fast, self.helpers.lda_global)
+        };
+        self.fast_helper(0, fast, site, none, vm);
+        self.b.switch_to_block(vm);
+        self.operand_call(0, slow, 0, 0, 0);
+    }
+
     /// `GetNamed` / `SetNamed` as a stub: the tiers of `named_tiers`,
     /// chosen by the live site's kind instead of the kind it had when the
     /// code was compiled.

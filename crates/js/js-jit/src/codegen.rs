@@ -71,10 +71,13 @@ fn sig(cc: CallConv, params: &[Type], ret: Option<Type>) -> Signature {
 
 /// The right operand of a binary operator.
 #[derive(Clone, Copy)]
-enum Rhs {
+pub(crate) enum Rhs {
     Acc,
     Reg(u32),
     Imm(i32),
+    /// An immediate known at run time only (a shared stub's parameter, an
+    /// `i32`).
+    ImmV(V),
 }
 
 /// What translation needs of a code block, copied out of it so that it
@@ -477,6 +480,9 @@ pub(crate) struct Tx<'a, 'b> {
     sig_truthy: SigRef,
     sig_assign: SigRef,
     sig_prop: SigRef,
+    /// The stubs' signatures (`stubs::STUB_CC`).
+    sig_stub_prop: SigRef,
+    sig_stub_call: SigRef,
     sig_strict_eq: SigRef,
     sig_fast: SigRef,
     sig_call: SigRef,
@@ -657,15 +663,21 @@ fn simple(insn: &Insn, consts: &[ConstKind]) -> bool {
 /// less the instructions the interpreter fuses with the previous one), 0
 /// elsewhere.
 pub(crate) fn run_lengths(code: &Source) -> Vec<u32> {
-    let n = code.insns.len();
+    run_lengths_of(&code.insns, &code.handlers)
+}
+
+/// [`run_lengths`] of instructions `insns` with exception handlers
+/// `handlers` (the template baseline reads the code block in place).
+pub(crate) fn run_lengths_of(insns: &[Insn], handlers: &[Handler]) -> Vec<u32> {
+    let n = insns.len();
     let mut lead = vec![false; n + 1];
     lead[0] = true;
-    for h in &code.handlers {
+    for h in handlers {
         if let Some(l) = lead.get_mut(h.target as usize) {
             *l = true;
         }
     }
-    for (pc, insn) in code.insns.iter().enumerate() {
+    for (pc, insn) in insns.iter().enumerate() {
         if let Some(t) = target(insn)
             && let Some(l) = lead.get_mut(t as usize)
         {
@@ -680,7 +692,7 @@ pub(crate) fn run_lengths(code: &Source) -> Vec<u32> {
     let fused = |pc: usize| {
         pc > 0
             && !lead[pc]
-            && match (code.insns[pc - 1], code.insns[pc]) {
+            && match (insns[pc - 1], insns[pc]) {
                 (
                     Insn::Binary { op, .. }
                     | Insn::BinaryReg { op, .. }
@@ -840,6 +852,12 @@ pub(crate) fn translate(
         // The bytecode pc, shown as `@xxxx` in dumps (`OXJS_JIT_DUMP`).
         tx.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         if tx.runs[pc] > 0 {
+            if rt::trace_enabled() {
+                // The leader trace (design-template-baseline.md §10.3).
+                let ctx = tx.ctx();
+                let p = tx.iconst32(pc as i64);
+                tx.call(tx.sig_exec, rt::trace_helper(), &[ctx, p]);
+            }
             tx.charge(tx.runs[pc]);
         }
         if ext_driver_check() {
@@ -960,6 +978,8 @@ impl<'a, 'b> Tx<'a, 'b> {
         let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
         let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
         let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+        let sig_stub_prop = b.import_signature(stubs::StubKind::GetNamed.signature(cc));
+        let sig_stub_call = b.import_signature(stubs::StubKind::Call.signature(cc));
         let sig_entry = b.import_signature(entry_signature(cc));
         let sig_finish = b.import_signature(sig(
             cc,
@@ -1027,6 +1047,8 @@ impl<'a, 'b> Tx<'a, 'b> {
             sig_truthy,
             sig_assign,
             sig_prop,
+            sig_stub_prop,
+            sig_stub_call,
             sig_strict_eq,
             runs: run_lengths(code),
             pool: data.pool as i64,
@@ -1816,6 +1838,18 @@ impl Tx<'_, '_> {
         self.exec_via(pc, addr);
     }
 
+    /// Instruction `pc`'s number as a pointer-sized word (a shared stub's
+    /// pc parameter under [`Driver::Stub`]).
+    fn pc_word(&mut self, pc: usize) -> V {
+        match &self.drv {
+            Driver::Stub(c) => {
+                let p = c.pc;
+                self.b.ins().uextend(PTR, p)
+            }
+            _ => self.b.ins().iconst(PTR, pc as i64),
+        }
+    }
+
     /// Instruction `pc` through helper `addr`, of [`Tx::exec`]'s signature.
     fn exec_via(&mut self, pc: usize, addr: i64) {
         let p = match &self.drv {
@@ -1843,6 +1877,15 @@ impl Tx<'_, '_> {
     /// An instruction through a helper with the property-helper signature
     /// `(ctx, a, b, site, pc)`.
     fn operand_call(&mut self, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
+        self.operand_call_sig(self.sig_prop, pc, addr, a, name, site);
+    }
+
+    /// A stub of the property helpers' signature (T1 with stubs).
+    fn stub_operand_call(&mut self, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
+        self.operand_call_sig(self.sig_stub_prop, pc, addr, a, name, site);
+    }
+
+    fn operand_call_sig(&mut self, sig: SigRef, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
         let (a, name, site, p) = match &self.drv {
             // A stub passes its own parameters on.
             Driver::Stub(c) => (c.a, c.b, c.site, c.pc),
@@ -1856,7 +1899,7 @@ impl Tx<'_, '_> {
         };
         let ctx = self.ctx();
         let r = self
-            .call(self.sig_prop, addr, &[ctx, a, name, site, p])
+            .call(sig, addr, &[ctx, a, name, site, p])
             .expect("property helpers return a value");
         self.resume(pc, r);
     }
@@ -2160,16 +2203,16 @@ impl Tx<'_, '_> {
                 let Some(site) = self.code.ic_addr(ic).filter(|_| addr != 0) else {
                     return false;
                 };
-                self.operand_call(pc, addr, obj, name, site);
+                self.stub_operand_call(pc, addr, obj, name, site);
             }
             Insn::GetKeyed { obj, ic } => {
                 let Some(site) = self.code.keyed_addr(ic).filter(|_| t.get_keyed != 0) else {
                     return false;
                 };
-                self.operand_call(pc, t.get_keyed, obj, ic, site);
+                self.stub_operand_call(pc, t.get_keyed, obj, ic, site);
             }
             Insn::SetKeyed { obj, key } if t.set_keyed != 0 => {
-                self.operand_call(pc, t.set_keyed, obj, key, 0);
+                self.stub_operand_call(pc, t.set_keyed, obj, key, 0);
             }
             Insn::LdaEnv { depth, slot } | Insn::StaEnv { depth, slot } => {
                 let table = if matches!(insn, Insn::LdaEnv { .. }) {
@@ -2181,7 +2224,7 @@ impl Tx<'_, '_> {
                 if addr == 0 {
                     return false;
                 }
-                self.operand_call(pc, addr, depth, slot, 0);
+                self.stub_operand_call(pc, addr, depth, slot, 0);
             }
             Insn::Call { .. } if t.call != 0 => {
                 let site = self.calls
@@ -2189,7 +2232,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let ctx = self.ctx();
                 let r = self
-                    .call(self.sig_call, t.call, &[ctx, site])
+                    .call(self.sig_stub_call, t.call, &[ctx, site])
                     .expect("the call stub returns a value");
                 self.resume(pc, r);
             }
@@ -2502,13 +2545,22 @@ impl Tx<'_, '_> {
         let set = self.b.ins().icmp_imm_s(IntCC::NotEqual, bit, 0);
         let is_fn = self.b.ins().band(set, small);
         // `TYPEOF_NAMES` order: "object" 1, "function" 7.
-        let base = self.pool_addr(self.code.consts.len());
+        let base = self.typeof_base();
         let f_at = self.b.ins().iadd_imm_s(base, (7 * L::SIZE) as i64);
         let o_at = self.b.ins().iadd_imm_s(base, L::SIZE as i64);
         let src = self.b.ins().select(is_fn, f_at, o_at);
         self.copy(a, src);
         self.next(pc);
         self.b.switch_to_block(vm_path);
+    }
+
+    /// The address of the `typeof` names after the constant pool (a
+    /// stub's site parameter under [`Driver::Stub`]).
+    fn typeof_base(&mut self) -> V {
+        match &self.drv {
+            Driver::Stub(c) => c.site,
+            _ => self.pool_addr(self.code.consts.len()),
+        }
     }
 
     /// Address of entry `i` of the constant pool.
@@ -2529,7 +2581,7 @@ impl Tx<'_, '_> {
         self.next(pc);
     }
 
-    fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
+    pub(crate) fn binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) {
         if matches!(op, BinOp::Exp | BinOp::InstanceOf | BinOp::In) {
             self.exec(pc);
             return;
@@ -2540,7 +2592,7 @@ impl Tx<'_, '_> {
         let ra = match rhs {
             Rhs::Acc => Some(self.acc_addr()),
             Rhs::Reg(r) => Some(self.reg_addr(r)),
-            Rhs::Imm(_) => None,
+            Rhs::Imm(_) | Rhs::ImmV(_) => None,
         };
         let fast = self.b.create_block();
         let x = self.b.append_block_param(fast, types::F64);
@@ -2556,6 +2608,7 @@ impl Tx<'_, '_> {
         let x0 = self.load_f64(la);
         let y0 = match (rhs, ra) {
             (Rhs::Imm(i), _) => self.b.ins().f64const(f64::from(i)),
+            (Rhs::ImmV(v), _) => self.b.ins().fcvt_from_sint(types::F64, v),
             (_, Some(ra)) => self.load_f64(ra),
             (_, None) => unreachable!("register operand without an address"),
         };
@@ -2597,6 +2650,7 @@ impl Tx<'_, '_> {
             let a = self.b.ins().ireduce(types::I32, wl);
             let b = match (rhs, wr) {
                 (Rhs::Imm(i), _) => self.iconst32(i64::from(i)),
+                (Rhs::ImmV(v), _) => v,
                 (_, Some(wr)) => self.b.ins().ireduce(types::I32, wr),
                 (_, None) => unreachable!("register operand without a word"),
             };
@@ -2704,11 +2758,11 @@ impl Tx<'_, '_> {
             self.next(pc);
         }
         self.b.switch_to_block(slow);
-        if !matches!(rhs, Rhs::Imm(_)) {
+        if !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
             // Primitive operands (string concatenation, say) without the
             // full VM round trip.
             let vm_path = self.cold_block();
-            let p = self.b.ins().iconst(PTR, pc as i64);
+            let p = self.pc_word(pc);
             let none = self.b.ins().iconst(PTR, 0);
             self.fast_helper(pc, self.helpers.binary_fast, p, none, vm_path);
             self.b.switch_to_block(vm_path);
@@ -2748,7 +2802,7 @@ impl Tx<'_, '_> {
     /// is an `i32` and whether to read it as unsigned (`>>>`).
     fn int_op(&mut self, op: BinOp, x: V, y: V, rhs: Rhs, slow: Block) -> (V, bool) {
         let mut ok = self.int_convertible(x);
-        if !matches!(rhs, Rhs::Imm(_)) {
+        if !matches!(rhs, Rhs::Imm(_) | Rhs::ImmV(_)) {
             let c = self.int_convertible(y);
             ok = self.b.ins().band(ok, c);
         }
@@ -2758,6 +2812,7 @@ impl Tx<'_, '_> {
         let xi = self.emit_to_int32(x);
         let yi = match rhs {
             Rhs::Imm(i) => self.iconst32(i64::from(i)),
+            Rhs::ImmV(v) => v,
             _ => self.emit_to_int32(y),
         };
         // Cranelift masks shift amounts by the type width, as JS does.
@@ -2799,7 +2854,7 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(other);
     }
 
-    fn unary(&mut self, pc: usize, op: UnOp) {
+    pub(crate) fn unary(&mut self, pc: usize, op: UnOp) {
         match op {
             UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::Plus | UnOp::ToNumeric | UnOp::BitNot => {
                 let a = self.acc_addr();
@@ -2857,7 +2912,7 @@ impl Tx<'_, '_> {
                 self.b.ins().brif(prim, fast, &[], slow, &[]);
                 self.b.switch_to_block(fast);
                 let off = self.b.ins().imul_imm_s(t, L::SIZE as i64);
-                let base = self.pool_addr(self.code.consts.len());
+                let base = self.typeof_base();
                 let src = self.b.ins().iadd(base, off);
                 self.copy(a, src);
                 self.next(pc);

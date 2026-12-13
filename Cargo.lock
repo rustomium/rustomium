@@ -3926,6 +3926,7 @@ version = "0.1.0-alpha.1"
 name = "oxide-js-jit"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "cranelift-assembler-x64",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",

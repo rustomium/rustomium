@@ -90,7 +90,40 @@ fn check(src: &str) -> (String, JitStats) {
             "threshold {threshold}, optimizing threshold {opt}, script:\n{src}"
         );
     }
+    // The template baseline (design-template-baseline.md S2): with the
+    // shared stubs and with the plain helpers, alone and with the
+    // optimizing tier on top (forced and after a few iterations).
+    for (threshold, stubs, opt) in [
+        (0, true, None),
+        (3, true, None),
+        (0, false, None),
+        (0, true, Some(0)),
+        (3, false, Some(2)),
+    ] {
+        let got = eval_tpl(src, threshold, stubs, opt, false);
+        assert_eq!(
+            got, expected,
+            "template baseline, threshold {threshold}, stubs {stubs}, optimizing threshold {opt:?}, script:\n{src}"
+        );
+    }
+    // Every function compiled by the template baseline on a worker (§9.1).
+    let got = eval_tpl(src, 3, true, Some(5), true);
+    assert_eq!(got, expected, "template baseline on a worker, script:\n{src}");
     (expected, stats)
+}
+
+/// Runs `src` with the template baseline (`stubs`: the shared stubs in
+/// its helper table; `opt`: the optimizing tier's threshold; `worker`:
+/// every function compiled in the background).
+fn eval_tpl(src: &str, threshold: u32, stubs: bool, opt: Option<u32>, worker: bool) -> String {
+    let mut vm = new_vm();
+    let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+    assert!(jit.enable_inline_objects(&vm));
+    jit.set_template_sync_max(Some(true), Some(stubs), worker.then_some(0));
+    jit.set_background(worker);
+    jit.set_opt(opt);
+    vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    eval(&mut vm, src)
 }
 
 /// A VM with the JIT and its optimizing tier.
@@ -2202,7 +2235,11 @@ fn jit_map_records_code_regions_and_reasons() {
     let sum = index_of("sum");
     let grow = index_of("grow");
     let generator = index_of("gen");
-    assert!(has("code", sum, &["base"]), "{text}");
+    // The baseline's tier: `tpl` when the template baseline is on.
+    assert!(
+        has("code", sum, &["base"]) || has("code", sum, &["tpl"]),
+        "{text}"
+    );
     assert!(has("code", sum, &["jsir"]), "{text}");
     assert!(has("noopt", generator, &["generator"]), "{text}");
     assert!(has("deopt", grow, &[]), "{text}");

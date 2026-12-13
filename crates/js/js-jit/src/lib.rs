@@ -78,6 +78,7 @@ mod jitmap;
 use ir::analysis as opt;
 mod rt;
 mod shared_mem;
+mod tpl;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 mod worker;
@@ -128,6 +129,10 @@ pub struct Jit {
     /// The virtual-frames descriptors of calls out of inlined code
     /// (design-jsir.md §14.25), shared with `Inner`.
     virtuals: Rc<inline::Virtuals>,
+    /// Whether the template baseline is on (`tpl::State::on`, kept here
+    /// for [`JitBackend::tier_up_threshold`], which the interpreter calls
+    /// often).
+    tpl_on: std::cell::Cell<bool>,
 }
 
 struct Inner {
@@ -249,6 +254,8 @@ struct Inner {
     stubs_tried: bool,
     /// The virtual-frames descriptors (shared with [`Jit`]).
     virtuals: Rc<inline::Virtuals>,
+    /// The template baseline (`tpl`, design-template-baseline.md S2).
+    tpl: tpl::State,
 }
 
 /// Baseline compilation time by phase (`OXJS_JIT_STATS`, design-template-
@@ -959,6 +966,7 @@ impl Jit {
             deps: RefCell::new(Vec::new()),
             running: std::cell::Cell::new(0),
             virtuals: virtuals.clone(),
+            tpl_on: std::cell::Cell::new(cfg!(target_arch = "x86_64") && tpl::enabled()),
             inner: RefCell::new(Some(Inner {
                 jit_id: id,
                 module: None,
@@ -1006,6 +1014,7 @@ impl Jit {
                 swept: 0,
                 stubs_tried: false,
                 virtuals,
+                tpl: tpl::State::new(),
             })),
         })
     }
@@ -1021,6 +1030,11 @@ impl Jit {
         // Compiled code embeds the layout's address: it is set only once.
         if i.layout.is_none() {
             i.layout = rt::probe(vm).map(Box::new);
+            if let Some(o) = i.layout.as_deref()
+                && (codegen::stubs::enabled() || i.tpl.stubs_on())
+            {
+                codegen::stubs::prebuild(o);
+            }
         }
         i.layout.is_some()
     }
@@ -1034,6 +1048,30 @@ impl Jit {
     pub fn set_background(&self, on: bool) {
         if let Some(i) = self.inner.borrow_mut().as_mut() {
             i.background = on;
+        }
+    }
+
+    /// Overrides `OXJS_TPL` (the template baseline, `Some(on)`) and
+    /// `OXJS_JIT_STUBS` for its helper table (`stubs`) for this JIT.
+    pub fn set_template(&self, on: Option<bool>, stubs: Option<bool>) {
+        self.set_template_sync_max(on, stubs, None);
+    }
+
+    /// [`Jit::set_template`] with the size above which functions are
+    /// compiled on a worker (`OXJS_TPL_SYNC_MAX`; the JIT compiles in the
+    /// background only after [`Jit::set_background`]).
+    #[doc(hidden)]
+    pub fn set_template_sync_max(
+        &self,
+        on: Option<bool>,
+        stubs: Option<bool>,
+        sync_max: Option<usize>,
+    ) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.tpl.forced = on;
+            i.tpl.forced_stubs = stubs;
+            i.tpl.forced_sync_max = sync_max;
+            self.tpl_on.set(i.tpl.on());
         }
     }
 
@@ -1341,10 +1379,12 @@ impl Inner {
     }
 
     /// Copies the process's shared stubs into this JIT's executable memory
-    /// (once, with `OXJS_JIT_STUBS=1` and objects read in place) and points
-    /// the helper table at them.
+    /// (once, with `OXJS_JIT_STUBS=1` or the template baseline's table, and
+    /// objects read in place) and points the helper table at them: with
+    /// the template baseline, the functions too large for it get the
+    /// Cranelift baseline with stubs (S1's configuration).
     fn install_stubs(&mut self) {
-        if self.stubs_tried || !codegen::stubs::enabled() {
+        if self.stubs_tried || !(codegen::stubs::enabled() || self.tpl.stubs_on()) {
             return;
         }
         self.stubs_tried = true;
@@ -1372,7 +1412,10 @@ impl Inner {
         if m.module.finalize_definitions().is_err() {
             return;
         }
-        let mut table = codegen::stubs::StubTable::default();
+        let mut table = codegen::stubs::StubTable {
+            vector_saved: set.vector_saved,
+            ..Default::default()
+        };
         for (k, id, len) in ids {
             let entry = m.module.get_finalized_function(id);
             table.set(k, entry as i64);
@@ -1471,6 +1514,9 @@ impl Inner {
                 clif: 0,
             });
         }
+        if self.tpl.wanted(code.insns.len()) {
+            return self.compile_tpl(code, src, index, id, pool, calls, data);
+        }
         let mut job = Box::new(worker::Job {
             src,
             sig,
@@ -1486,6 +1532,7 @@ impl Inner {
             submitted: std::time::Instant::now(),
             owner: self.alive.clone(),
             ticket: None,
+            tpl: None,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
@@ -1843,6 +1890,7 @@ impl Inner {
                 submitted: std::time::Instant::now(),
                 owner: self.alive.clone(),
                 ticket: Some(ticket.clone()),
+                tpl: None,
             });
             if stats_enabled() {
                 stats_line(&format!(
@@ -3068,6 +3116,14 @@ impl Inner {
 impl JitBackend for Jit {
     fn id(&self) -> u32 {
         self.id
+    }
+
+    fn tier_up_threshold(&self, threshold: u32, insns: usize) -> u32 {
+        if self.tpl_on.get() {
+            tpl::tier_up_threshold(threshold, insns)
+        } else {
+            oxide_js_vm::jit::tier_up_threshold(threshold, insns)
+        }
     }
 
     fn compile(&self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
