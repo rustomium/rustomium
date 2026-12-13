@@ -2394,3 +2394,28 @@ fn string_equality_by_length() {
     );
 }
 
+#[test]
+fn builtins_recognized_at_calls() {
+    // `push`, `hasOwnProperty` (direct and through `call`), `Map` `get`,
+    // `Object.is`, `Array.isArray` with ordinary and unusual receivers
+    // and arguments, then redefined.
+    check_compiled(
+        "var hop = Object.prototype.hasOwnProperty, m = new Map([['a', 1], [-0, 'z'], [NaN, 'n']]); \
+         var px = new Proxy([], {}), o = { a: 1 }, frozen = Object.freeze([1]); \
+         function f(i) { var a = [], s = ''; a.push(i); a.push(); a.push(1, 2); \
+           s += a.length + ',' + o.hasOwnProperty('a') + hop.call(o, 'b') + hop.call(a, 0) + hop.call(a, 'length'); \
+           s += m.get('a') + m.get(0) + m.get(NaN) + m.get('q'); \
+           s += Object.is(i, 1) + ',' + Object.is(NaN, NaN) + Object.is(0, -0) + Object.is('ab', 'a' + 'b') + Object.is(o, o); \
+           s += Array.isArray(a) + ',' + Array.isArray(px) + Array.isArray(o) + Array.isArray() + Array.isArray('x'); \
+           try { frozen.push(1); } catch (e) { s += 'F'; } \
+           try { m.get.call({}, 1); } catch (e) { s += 'M'; } \
+           try { hop.call(null, 'a'); } catch (e) { s += 'H'; } \
+           return s; } \
+         var out = []; for (var i = 0; i < 30; i++) out.push(f(i)); \
+         var push = Array.prototype.push; Array.prototype.push = function (v) { return push.call(this, v, v); }; \
+         Array.isArray = function () { return 'redef'; }; Object.is = function () { return 'is'; }; \
+         Map.prototype.get = function () { return 'get'; }; Object.prototype.hasOwnProperty = function () { return 'own'; }; \
+         for (var i = 0; i < 3; i++) out.push(f(i)); \
+         out.join('|')",
+    );
+}

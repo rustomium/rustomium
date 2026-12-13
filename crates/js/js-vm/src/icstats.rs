@@ -143,6 +143,9 @@ counters! {
     SetterOther => "setter_other",
     // Calls (`Call`).
     CallBytecode => "call_bytecode",
+    // Built-ins compiled code identified at a call and ran through
+    // `Vm::jit_call_intrinsic`.
+    CallIntrinsic => "call_intrinsic",
     CallNative => "call_native",
     CallNativeFast => "call_native_fast",
     CallSpecial => "call_special",

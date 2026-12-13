@@ -73,6 +73,13 @@ impl Tx<'_, '_> {
             self.b.ins().jump(slow, &[]);
         }
         self.b.switch_to_block(slow);
+        if let Some(o) = self.obj
+            && o.intr.on()
+        {
+            let generic = self.cold_block();
+            self.call_intrinsics(pc, site_addr, &o, generic);
+            self.b.switch_to_block(generic);
+        }
         let site = self.site_value(site_addr);
         let (sig, addr) = (self.sig_call, self.helpers.call);
         let ctx = self.ctx();
@@ -80,6 +87,200 @@ impl Tx<'_, '_> {
             .call(sig, addr, &[ctx, site])
             .expect("call returns a value");
         self.resume(pc, r);
+    }
+
+    /// The built-ins of `oxide_js_vm::jit::intrinsic` at a `Call`: the
+    /// callee is a native function whose behaviour (`NativeData::f`) is
+    /// one of theirs (for `Function.prototype.call`, the target in the
+    /// `this` register is `hasOwnProperty`'s), and `rt::h_call_intrinsic`
+    /// runs it without the generic call path (`Array.isArray` in machine
+    /// code when its argument is not a proxy). A redefined built-in is
+    /// another function and fails the guard. Anything else, and a helper
+    /// that did nothing, continues at `generic`.
+    fn call_intrinsics(
+        &mut self,
+        pc: usize,
+        site_addr: i64,
+        o: &rt::ObjLayout,
+        generic: cranelift_codegen::ir::Block,
+    ) {
+        use oxide_js_vm::jit::intrinsic as i;
+        let site = self.site_value(site_addr);
+        let (callee, this, args, argc) = match (&self.drv, self.code.insns[pc]) {
+            (Driver::Stub(_), _) => {
+                let op = rt::SITE_OP;
+                let ld = |tx: &mut Self, off: i32| tx.b.ins().load(types::I32, mem(), site, op + off);
+                let c = ld(self, rt::OP_CALLEE);
+                let t = ld(self, rt::OP_THIS);
+                let a = ld(self, rt::OP_ARGS);
+                let n = ld(self, rt::OP_ARGC);
+                (self.reg_addr_dyn(c), self.reg_addr_dyn(t), Some(a), n)
+            }
+            (
+                _,
+                Insn::Call {
+                    callee, this, argc, ..
+                },
+            ) => {
+                let c = self.reg_addr(callee);
+                let t = self.reg_addr(this);
+                let n = self.iconst32(i64::from(argc));
+                (c, t, None, n)
+            }
+            _ => {
+                self.b.ins().jump(generic, &[]);
+                return;
+            }
+        };
+        let fp = self.native_behaviour(o, callee, generic);
+        let call = self.b.create_block();
+        self.b.append_block_param(call, types::I32);
+        for (k, &f) in o.intr.f.iter().enumerate() {
+            let k = k as u32;
+            let hit = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
+            let next = self.b.create_block();
+            match k {
+                i::CALL_HAS_OWN => {
+                    // `f.call(...)`: only of `hasOwnProperty`.
+                    let check = self.b.create_block();
+                    self.b.ins().brif(hit, check, &[], next, &[]);
+                    self.b.switch_to_block(check);
+                    let tf = self.native_behaviour(o, this, generic);
+                    let own = o.intr.f[i::HAS_OWN as usize] as i64;
+                    let is = self.b.ins().icmp_imm_s(IntCC::Equal, tf, own);
+                    let w = self.iconst32(i64::from(k));
+                    self.b
+                        .ins()
+                        .brif(is, call, &[BlockArg::Value(w)], generic, &[]);
+                }
+                i::ARRAY_IS_ARRAY => {
+                    let inline = self.b.create_block();
+                    self.b.ins().brif(hit, inline, &[], next, &[]);
+                    self.b.switch_to_block(inline);
+                    self.is_array_inline(pc, o, args, argc, call);
+                }
+                _ => {
+                    let w = self.iconst32(i64::from(k));
+                    self.b
+                        .ins()
+                        .brif(hit, call, &[BlockArg::Value(w)], next, &[]);
+                }
+            }
+            self.b.switch_to_block(next);
+        }
+        self.b.ins().jump(generic, &[]);
+        self.b.switch_to_block(call);
+        let which = self.b.block_params(call)[0];
+        let ctx = self.ctx();
+        let r = self
+            .call(self.sig_tier, self.helpers.call_intrinsic, &[ctx, site, which])
+            .expect("intrinsic helper returns a value");
+        let done = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, r, oxide_js_vm::jit::CALL_NOT_NATIVE);
+        let go = self.b.create_block();
+        self.b.ins().brif(done, go, &[], generic, &[]);
+        self.b.switch_to_block(go);
+        self.resume(pc, r);
+    }
+
+    /// The native behaviour (`NativeData::f`, a pointer-sized word) of the
+    /// native function in the register at address `ra`, or a jump to
+    /// `other` if it holds no native function.
+    fn native_behaviour(
+        &mut self,
+        o: &rt::ObjLayout,
+        ra: V,
+        other: cranelift_codegen::ir::Block,
+    ) -> V {
+        let ob = self.value_object(o, ra, other, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let native = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::NATIVE));
+        self.guard(native, other);
+        let nd = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, (o.l.kind + o.f.kind_box) as i32);
+        self.b.ins().load(PTR, mem(), nd, o.intr.off as i32)
+    }
+
+    /// `Array.isArray(x)` in machine code: `false` for a primitive (or no
+    /// argument), `true` for an Array, `false` for any other object but a
+    /// proxy (IsArray looks through proxies: the helper, `call` with
+    /// `ARRAY_IS_ARRAY` as its parameter, decides). `args`: the first
+    /// argument's register number (`i32`, a stub's), else the
+    /// instruction's.
+    fn is_array_inline(
+        &mut self,
+        pc: usize,
+        o: &rt::ObjLayout,
+        args: Option<V>,
+        argc: V,
+        call: cranelift_codegen::ir::Block,
+    ) {
+        use oxide_js_vm::jit::intrinsic as i;
+        let helper = self.cold_block();
+        let done = self.b.create_block();
+        self.b.append_block_param(done, types::I64);
+        let f = self.b.ins().iconst(types::I64, L::FALSE as i64);
+        let t = self.b.ins().iconst(types::I64, L::TRUE as i64);
+        let some = self.b.ins().icmp_imm_s(IntCC::NotEqual, argc, 0);
+        let have = self.b.create_block();
+        self.b
+            .ins()
+            .brif(some, have, &[], done, &[BlockArg::Value(f)]);
+        self.b.switch_to_block(have);
+        let aa = match args {
+            Some(a) => self.reg_addr_dyn(a),
+            None => {
+                let Insn::Call { args, .. } = self.code.insns[pc] else {
+                    unreachable!("a call")
+                };
+                self.reg_addr(args)
+            }
+        };
+        let is_obj = self.has_tag(aa, L::TAG_OBJECT);
+        let obj = self.b.create_block();
+        self.b
+            .ins()
+            .brif(is_obj, obj, &[], done, &[BlockArg::Value(f)]);
+        self.b.switch_to_block(obj);
+        // A stale handle cannot be in a register: `value_object`'s guards
+        // fail only for a compact object (never an Array or a proxy).
+        let not_cell = self.b.create_block();
+        let ob = self.value_object(o, aa, not_cell, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let arr = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        let proxy = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::PROXY));
+        let not_arr = self.b.create_block();
+        self.b
+            .ins()
+            .brif(arr, done, &[BlockArg::Value(t)], not_arr, &[]);
+        self.b.switch_to_block(not_arr);
+        self.b
+            .ins()
+            .brif(proxy, helper, &[], done, &[BlockArg::Value(f)]);
+        self.b.switch_to_block(not_cell);
+        self.b.ins().jump(helper, &[]);
+        self.b.switch_to_block(helper);
+        let w = self.iconst32(i64::from(i::ARRAY_IS_ARRAY));
+        self.b.ins().jump(call, &[BlockArg::Value(w)]);
+        self.b.switch_to_block(done);
+        let r = self.b.block_params(done)[0];
+        let acc = self.acc_addr();
+        self.b.ins().store(mem(), r, acc, 0);
+        self.forget_frame();
+        self.next(pc);
     }
 
     /// The call site: the constant `site_addr`, or a stub's parameter.

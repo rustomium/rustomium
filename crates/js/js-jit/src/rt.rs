@@ -101,6 +101,9 @@ pub(crate) struct Helpers {
     pub(crate) for_in_next: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
+    /// [`h_call_intrinsic`]: `(ctx, call site, which) -> next pc or
+    /// CALL_NOT_NATIVE`.
+    pub(crate) call_intrinsic: i64,
     /// [`h_safepoint`]: `(ctx, pc) -> 0 or exit code`.
     pub(crate) safepoint: i64,
     /// [`h_truthy`]: `(ctx) -> 0 / 1`.
@@ -220,6 +223,7 @@ impl Helpers {
             exec_light: h_exec_light as *const () as i64,
             for_in_next: h_for_in_next as *const () as i64,
             call: h_call as *const () as i64,
+            call_intrinsic: h_call_intrinsic as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
             finish: h_finish as *const () as i64,
@@ -873,6 +877,27 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
             (*ctx).panic = Some(p);
         }
         r
+    }
+}
+
+/// `Call` through call site `site` whose callee compiled code identified
+/// as built-in `which` ([`Vm::jit_call_intrinsic`]): the next pc with the
+/// result in the accumulator, or `CALL_NOT_NATIVE` (nothing done; compiled
+/// code then takes [`h_call`]).
+extern "C" fn h_call_intrinsic(ctx: *mut Ctx, site: *const CallSite, which: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block and one
+    // of its call sites; the VM's fast path never calls into JavaScript,
+    // collects garbage or resizes the stacks.
+    unsafe {
+        let site = &*site;
+        if crate::stats_enabled() {
+            let k = oxide_js_vm::jit::intrinsic::NAMES
+                .get(which as usize)
+                .copied()
+                .unwrap_or("?");
+            rt_count(|| format!("intrinsic {k}"));
+        }
+        with_vm_light(ctx, |vm| vm.jit_call_intrinsic(&site.op, which))
     }
 }
 
@@ -2489,6 +2514,8 @@ pub(crate) struct ObjLayout {
     pub(crate) f: oxide_js_vm::jit::JitFrameLayout,
     /// What the inline caches read (`None`: they use the helpers).
     pub(crate) ic: Option<IcLayout>,
+    /// The built-ins calls recognize (see [`Intrinsics`]).
+    pub(crate) intr: Intrinsics,
     /// Where string lengths are (`None`: equality leaves strings to the
     /// VM).
     pub(crate) strs: Option<StrLayout>,
@@ -2560,6 +2587,52 @@ fn str_probe(vm: &Vm, vec_ptr: i32) -> Option<StrLayout> {
 fn str_len_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_JIT_STR_LEN").is_none_or(|v| v != "0"))
+}
+
+/// The native behaviours (`NativeData::f` as addresses) of the built-ins
+/// of `oxide_js_vm::jit::intrinsic`, read from the first realm when the
+/// layout is probed (before any script ran), and the offset of the
+/// behaviour in a native function's data: a `Call` whose callee is a
+/// native function with one of these behaviours runs through
+/// [`h_call_intrinsic`]. All 0 (none recognized) unless every one was
+/// found and they are distinct. Function pointers are the same in every
+/// VM of the process, so the stubs embed them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Intrinsics {
+    pub(crate) off: usize,
+    pub(crate) f: [usize; oxide_js_vm::jit::intrinsic::COUNT],
+}
+
+impl Intrinsics {
+    /// Reads them from `vm` (see the type's docs).
+    fn probe(vm: &Vm) -> Intrinsics {
+        use oxide_js_vm::jit::intrinsic::{BUILTINS, COUNT};
+        let mut out = Intrinsics::default();
+        for (k, (holder, name)) in BUILTINS.iter().enumerate() {
+            let Some((f, off)) = vm.jit_builtin(holder, name) else {
+                return Intrinsics::default();
+            };
+            if f == 0 || (k > 0 && off != out.off) || out.f[..k].contains(&f) {
+                return Intrinsics::default();
+            }
+            out.off = off;
+            out.f[k] = f;
+        }
+        debug_assert!(out.f.iter().all(|&f| f != 0) && out.f.len() == COUNT);
+        out
+    }
+
+    /// Whether calls recognize them.
+    pub(crate) fn on(&self) -> bool {
+        self.f[0] != 0 && intrinsics_enabled()
+    }
+}
+
+/// `OXJS_JIT_INTRINSICS=0`: calls do not recognize built-ins (for A/B
+/// runs).
+fn intrinsics_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_INTRINSICS").is_none_or(|v| v != "0"))
 }
 
 /// The VM's [`JitIcLayout`](oxide_js_vm::jit::JitIcLayout) plus the layouts
@@ -2669,6 +2742,7 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
         vec_cap,
         f,
         ic: vm.jit_ic_layout().and_then(ic_probe),
+        intr: Intrinsics::probe(vm),
         strs: str_probe(vm, vec_ptr),
     };
     check(vm, &layout).then_some(layout)

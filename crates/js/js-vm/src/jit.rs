@@ -71,6 +71,39 @@ pub const CALL_NOT_NATIVE: i64 = i64::MIN;
 /// Result of [`Vm::jit_call_pure`]: nothing done, the callee is a
 /// built-in ([`Vm::jit_call_native`] calls it).
 pub const CALL_NATIVE: i64 = i64::MIN + 1;
+/// The built-ins compiled code recognizes at a `Call` by their native
+/// behaviour (a guard on the callee's `NativeData::f`, see
+/// [`Vm::jit_builtin`]) and runs through [`Vm::jit_call_intrinsic`] instead
+/// of the generic call path.
+pub mod intrinsic {
+    /// `Array.prototype.push` with one argument.
+    pub const ARRAY_PUSH: u32 = 0;
+    /// `Object.prototype.hasOwnProperty`.
+    pub const HAS_OWN: u32 = 1;
+    /// `Function.prototype.call` of `hasOwnProperty` (the target, in the
+    /// `this` register, was checked too).
+    pub const CALL_HAS_OWN: u32 = 2;
+    /// `Map.prototype.get`.
+    pub const MAP_GET: u32 = 3;
+    /// `Object.is`.
+    pub const OBJECT_IS: u32 = 4;
+    /// `Array.isArray`.
+    pub const ARRAY_IS_ARRAY: u32 = 5;
+    /// How many there are.
+    pub const COUNT: usize = 6;
+    /// Each one's holder (a path from the global object) and name.
+    pub const BUILTINS: [(&str, &str); COUNT] = [
+        ("Array.prototype", "push"),
+        ("Object.prototype", "hasOwnProperty"),
+        ("Function.prototype", "call"),
+        ("Map.prototype", "get"),
+        ("Object", "is"),
+        ("Array", "isArray"),
+    ];
+    /// Names for statistics.
+    pub const NAMES: [&str; COUNT] = ["push", "hasOwnProperty", "call hasOwnProperty", "Map get", "Object.is", "Array.isArray"];
+}
+
 /// Result of [`Vm::jit_for_in_next_light`]: nothing done (the generic
 /// bridge runs the instruction).
 pub const EXEC_NOT_LIGHT: i64 = i64::MIN;

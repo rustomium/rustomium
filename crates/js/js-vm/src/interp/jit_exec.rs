@@ -461,6 +461,105 @@ impl Vm {
         next
     }
 
+    /// A `Call` of compiled code whose callee compiled code identified as
+    /// built-in `which` ([`crate::jit::intrinsic`]) by its native behaviour
+    /// (for `CALL_HAS_OWN`, also the target in the `this` register): the
+    /// built-in's effect without a native activation when that is
+    /// unobservable (as [`Vm::jit_call_pure`]: an append to a plain dense
+    /// Array, an own-property test, a `Map` lookup, `Object.is`,
+    /// `Array.isArray`). Returns the next pc with the result in the
+    /// accumulator, or [`CALL_NOT_NATIVE`] (nothing done: the generic call
+    /// path runs the call, and throws what the built-in throws).
+    ///
+    /// Never calls into JavaScript, collects garbage or resizes the
+    /// stacks; the frame's pc is not updated (nothing can observe it).
+    pub fn jit_call_intrinsic(&mut self, op: &JitCallOp, which: u32) -> i64 {
+        use crate::jit::intrinsic as i;
+        if !icstats::knobs().native_call {
+            return CALL_NOT_NATIVE;
+        }
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let args = rb + op.args as usize;
+        let argc = op.argc as usize;
+        let arg = |vm: &Vm, i: usize| {
+            if i < argc {
+                vm.stack[args + i]
+            } else {
+                RawValue::Undefined
+            }
+        };
+        let this = self.stack[rb + op.this as usize];
+        let r = match which {
+            i::ARRAY_PUSH => {
+                if argc != 1 {
+                    return CALL_NOT_NATIVE;
+                }
+                let (t, v) = (self.shapes.prims.val(&this), self.shapes.prims.val(&arg(self, 0)));
+                let n = self.jit_array_push(&t, &v);
+                if n < 0 {
+                    return CALL_NOT_NATIVE;
+                }
+                RawValue::uint(n as u32)
+            }
+            i::HAS_OWN => {
+                if argc == 0 {
+                    return CALL_NOT_NATIVE;
+                }
+                match self.has_own_fast(this, arg(self, 0)) {
+                    Some(b) => RawValue::Bool(b),
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
+            i::CALL_HAS_OWN => {
+                // The target's behaviour was compared; its kind is checked
+                // again here (it is what the generic path dispatches on).
+                let own = this.as_object().is_some_and(|t| {
+                    matches!(&self.obj_for_kind(t).kind,
+                        ObjectKind::Native(m) if m.special == NativeSpecial::HasOwnProperty)
+                });
+                if !own || argc < 2 {
+                    return CALL_NOT_NATIVE;
+                }
+                match self.has_own_fast(arg(self, 0), arg(self, 1)) {
+                    Some(b) => RawValue::Bool(b),
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
+            i::MAP_GET => {
+                let Some(o) = this.as_object() else {
+                    return CALL_NOT_NATIVE;
+                };
+                let key = self.shapes.prims.val(&arg(self, 0));
+                let v = match &self.obj_for_kind(o).kind {
+                    ObjectKind::Map(d) => d.get(&key).cloned().unwrap_or_default(),
+                    _ => return CALL_NOT_NATIVE,
+                };
+                self.set_acc(&v);
+                if crate::icstats::on() {
+                    icstats::count(C::CallIntrinsic);
+                }
+                return i64::from(op.pc) + 1;
+            }
+            i::OBJECT_IS => match self.pure_native(PureNative::ObjectIs, arg(self, 0), arg(self, 1)) {
+                Some(r) => r,
+                None => return CALL_NOT_NATIVE,
+            },
+            i::ARRAY_IS_ARRAY => {
+                match self.pure_native(PureNative::ArrayIsArray, arg(self, 0), RawValue::Undefined) {
+                    Some(r) => r,
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
+            _ => return CALL_NOT_NATIVE,
+        };
+        if crate::icstats::on() {
+            icstats::count(C::CallIntrinsic);
+        }
+        self.acc = r;
+        i64::from(op.pc) + 1
+    }
+
     /// The result of built-in `p` called with the first two arguments `a`
     /// and `b` (raw, `undefined` when absent), if computing it needs no
     /// conversion, allocation or JavaScript; `None`: call the built-in.
