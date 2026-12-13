@@ -236,10 +236,14 @@ impl FontContext {
         (self.shape_cache.hits, self.shape_cache.misses)
     }
 
-    /// The entries of the shaped-line cache and an estimate of their heap
-    /// bytes (a diagnostic, see `RUSTOMIUM_MEM_STATS`).
+    /// The entries of the shaped-line and shaped-word caches and an
+    /// estimate of their heap bytes (a diagnostic, see
+    /// `RUSTOMIUM_MEM_STATS`; [`FontContext::word_cache_size`] is the
+    /// shaped-word part).
     pub fn shape_cache_size(&self) -> (usize, usize) {
-        self.shape_cache.size()
+        let (lines, line_bytes) = self.shape_cache.size();
+        let (words, word_bytes) = self.word_cache.size();
+        (lines + words, line_bytes + word_bytes)
     }
 
     /// Empties the shaped-line and shaped-word caches (memory trims: the
