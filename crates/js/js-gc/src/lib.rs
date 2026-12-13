@@ -1386,6 +1386,10 @@ impl<T: Trace> Heap<T> {
         let free = match self.stress {
             false => match self.free.pop() {
                 Some(i) => Some(i),
+                // A growing table: nothing to scan or write again.
+                None if self.scan >= self.slots.len() && self.stats.slots_decommitted == 0 => {
+                    None
+                }
                 None => self.refill(),
             },
             true => None,
