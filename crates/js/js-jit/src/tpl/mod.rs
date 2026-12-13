@@ -104,10 +104,12 @@ fn env_flag(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_string())
 }
 
-/// `OXJS_TPL=1`: compile baseline code with the template baseline.
+/// `OXJS_TPL`: compile baseline code with the template baseline. On by
+/// default (x86-64 only; callers check the architecture) since S3's quiet
+/// re-run (design-template-baseline.md §15.10); `OXJS_TPL=0` turns it off.
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| env_flag("OXJS_TPL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| env_flag("OXJS_TPL").is_none_or(|v| v != "0"))
 }
 
 /// `OXJS_TPL_SYNC_MAX`: the largest function (bytecode instructions)

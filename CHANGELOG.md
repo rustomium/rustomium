@@ -5,6 +5,12 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster JavaScript start-up tier:** on x86-64, functions now first
+  compile with a new template baseline compiler that is much quicker than
+  the previous one. Speedometer about 2% and JetStream about 1.5% faster.
+
 ## [0.1.0-alpha.14] - 2026-12-12
 
 ### Added
