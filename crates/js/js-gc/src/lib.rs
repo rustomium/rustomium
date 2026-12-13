@@ -1936,6 +1936,18 @@ impl<T: Trace> Collection<'_, T> {
             }
             heap.nursery = match heap.fixed_nursery {
                 Some(n) => n,
+                // After a minor collection the live heap counts the old
+                // cells that died since the last full collection: twice
+                // that may be far more than the program keeps, and the
+                // full collection the old generation's limit asks for
+                // would wait for all of it. So not past that limit: in a
+                // page that ran many scripts, a short burst of long-lived
+                // cells met by one minor collection let millions of cells
+                // pile up, which grew the slot table for good and made the
+                // full collection that ended the burst take 300 ms.
+                None if heap.full_pacing && kind == CollectionKind::Minor => (live_all * 2)
+                    .min(heap.old_limit.saturating_sub(live_all))
+                    .max(NURSERY_MIN),
                 None if heap.full_pacing => (live_all * 2).max(NURSERY_MIN),
                 // Small (see `NURSERY_MIN`) unless minor collections have
                 // many roots (amortized over the nursery) or most young
@@ -2646,6 +2658,38 @@ mod tests {
         assert_eq!(heap.collection_due(), Some(CollectionKind::Minor));
         heap.set_stress(true);
         assert!(heap.should_collect());
+    }
+
+    #[test]
+    fn minor_pacing_stops_at_the_old_limit() {
+        let mut heap: Heap<Gen> = Heap::new();
+        // A full collection that leaves a live heap (the old limit is
+        // twice that), then those cells die.
+        let keep: Vec<Handle> = (0..4 * NURSERY_MAX)
+            .map(|_| gen_node(&mut heap, vec![]))
+            .collect();
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        let limit = heap.old_limit;
+        // Minor collections promote cells (dead by the end) until the old
+        // generation is near its limit.
+        let mut mid = Vec::new();
+        while heap.stats.live + heap.nursery < limit {
+            mid.extend((0..heap.nursery).map(|_| gen_node(&mut heap, vec![])));
+            heap.collect_minor(|t| mid.iter().for_each(|&h| t.mark(h)));
+        }
+        // One minor collection where all young cells survive.
+        mid.extend((0..heap.nursery).map(|_| gen_node(&mut heap, vec![])));
+        heap.collect_minor(|t| mid.iter().for_each(|&h| t.mark(h)));
+        assert!(heap.full_pacing);
+        // The full collection comes at the old limit, not after twice the
+        // (mostly dead) heap.
+        assert!(heap.nursery <= NURSERY_MIN.max(limit.saturating_sub(heap.stats.live)));
+        assert!(heap.nursery < heap.stats.live);
+        for _ in 0..heap.nursery {
+            gen_node(&mut heap, vec![]);
+        }
+        assert_eq!(heap.collection_due(), Some(CollectionKind::Full));
+        drop(keep);
     }
 
     /// A peak of cells, dropped: the table gives its tail back after the
