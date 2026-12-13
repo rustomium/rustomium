@@ -2162,6 +2162,55 @@ extern "C" fn h_tier_up(ctx: *mut Ctx, slot: *const OptSlot, pc: u32) -> i64 {
     }
 }
 
+/// `OXJS_IR_BACKOFF=<f>` (default [`DEOPT_BACKOFF`]; 1: off): after its
+/// `n`-th invalidation by a deopt, a function waits `f^(n-1)` times
+/// [`OptSlot::retry`] baseline calls plus loop iterations before it is
+/// recompiled (design-multitier.md §13): a function that keeps deopting
+/// costs a JSIR compilation less and less often.
+fn deopt_backoff() -> i64 {
+    static F: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("OXJS_IR_BACKOFF")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&f: &i64| f >= 1)
+            .unwrap_or(DEOPT_BACKOFF)
+    })
+}
+
+/// See [`deopt_backoff`].
+pub(crate) const DEOPT_BACKOFF: i64 = 2;
+
+/// `OXJS_IR_DEOPT_CAP=<n>` (default [`DEOPT_CAP`]; 0: no cap besides
+/// `opt::max_recompiles`): invalidations by deopts after which a function
+/// keeps its baseline code.
+fn deopt_cap() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        match std::env::var("OXJS_IR_DEOPT_CAP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(DEOPT_CAP)
+        {
+            0 => u32::MAX,
+            n => n,
+        }
+    })
+}
+
+/// See [`deopt_cap`].
+pub(crate) const DEOPT_CAP: u32 = 0;
+
+/// The tier-up counter after the `n`-th invalidation (`n` ≥ 1) of a
+/// function whose first retry waits `retry` (see [`deopt_backoff`]).
+pub(crate) fn retry_after(retry: i64, n: u32) -> i64 {
+    let mut c = retry.max(1);
+    for _ in 1..n {
+        c = c.saturating_mul(deopt_backoff()).min(i64::MAX / 4);
+    }
+    c
+}
+
 /// A guard of optimized code failed (`reason`: see `opt::REASON_ENTRY`):
 /// records it and invalidates the optimized code (it is recompiled later
 /// with less speculation, or never after `opt::MAX_RECOMPILES`). The
@@ -2188,12 +2237,12 @@ extern "C" fn h_deopt(ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
         crate::opt_retired();
         let n = slot.invalidations.get() + 1;
         slot.invalidations.set(n);
-        if n >= slot.max_recompiles {
+        if n >= slot.max_recompiles.min(deopt_cap()) {
             slot.state.set(OPT_DISABLED);
             slot.counter.set(i64::MAX / 2);
         } else {
             slot.state.set(OPT_IDLE);
-            slot.counter.set(slot.retry);
+            slot.counter.set(retry_after(slot.retry, n));
         }
     }
     if crate::jitmap::enabled() {

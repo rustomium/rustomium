@@ -135,14 +135,43 @@ pub(crate) fn backend() -> Backend {
 }
 
 /// Whether a JSIR compilation of `plan` uses Cranelift's optimization
-/// passes (the `opt` backend) under [`backend`].
-pub(crate) fn wants_opt(plan: &analysis::Plan, code: &crate::codegen::Source) -> bool {
+/// passes (the `opt` backend) under [`backend`]. `deopts`: the function's
+/// earlier JSIR code was invalidated that many times; under `auto`, from
+/// the [`deopt_none_after`]-th invalidation on the function is recompiled
+/// with `none` (design-multitier.md §13: functions that keep deopting tend
+/// to deopt again, and `opt` costs about 40 % more worker time; numeric
+/// kernels often deopt once early and keep `opt` for that recompilation).
+pub(crate) fn wants_opt(
+    plan: &analysis::Plan,
+    code: &crate::codegen::Source,
+    deopts: u32,
+) -> bool {
     match backend() {
         Backend::Opt => true,
         Backend::Fast | Backend::None => false,
-        Backend::Auto => plan.prefers_opt(code),
+        Backend::Auto => deopts < deopt_none_after() && plan.prefers_opt(code),
     }
 }
+
+/// `OXJS_IR_DEOPT_NONE_AFTER=<n>` (default [`DEOPT_NONE_AFTER`]; 0: never):
+/// under `auto`, recompilations after `n` or more invalidations use `none`
+/// (see [`wants_opt`]).
+fn deopt_none_after() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        match std::env::var("OXJS_IR_DEOPT_NONE_AFTER")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(DEOPT_NONE_AFTER)
+        {
+            0 => u32::MAX,
+            n => n,
+        }
+    })
+}
+
+/// See [`deopt_none_after`].
+const DEOPT_NONE_AFTER: u32 = 2;
 
 /// The parameters of `auto`'s rule ([`analysis::Plan::prefers_opt`]):
 /// functions of at most `small` bytecode instructions, and functions whose

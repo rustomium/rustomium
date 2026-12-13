@@ -2764,6 +2764,9 @@ pub(crate) mod interp_profile {
         state: u64,
         by_class: [u64; 4],
         compiled: bool,
+        /// Steps charged while the interpreter loop was entered by native
+        /// code ([`ORIGIN_NATIVE`]).
+        native: u64,
     }
 
     thread_local! {
@@ -2773,6 +2776,29 @@ pub(crate) mod interp_profile {
         static ENTRIES: RefCell<[(u64, u64); 4]> = const { RefCell::new([(0, 0); 4]) };
         /// When the last snapshot line was written.
         static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// Who entered the running interpreter loop ([`ORIGIN_NATIVE`],
+        /// [`ORIGIN_NESTED`] or [`ORIGIN_OTHER`]), and the steps charged by
+        /// origin, plus the native origin's steps by class.
+        static ORIGIN: Cell<u8> = const { Cell::new(ORIGIN_OTHER) };
+        static BY_ORIGIN: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
+        /// Snapshot lines written so far.
+        static SNAPSHOTS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// The interpreter loop was entered by a call from native code (a
+    /// built-in's callback, `Vm::call`: accessors, `call`/`apply`, event
+    /// listeners, the embedder).
+    pub(crate) const ORIGIN_NATIVE: u8 = 0;
+    /// Entered by compiled code for a callee without compiled code
+    /// (`jit_interpret_nested`).
+    pub(crate) const ORIGIN_NESTED: u8 = 1;
+    /// Anything else (scripts, modules, jobs, generators).
+    pub(crate) const ORIGIN_OTHER: u8 = 2;
+
+    /// Sets who entered the interpreter loop about to run; returns the
+    /// previous origin, to restore when it returns.
+    pub(crate) fn set_origin(o: u8) -> u8 {
+        ORIGIN.replace(o)
     }
 
     /// Where the profile goes: `None` (off), `Some(None)` (stderr) or a
@@ -2871,8 +2897,11 @@ pub(crate) mod interp_profile {
             e[0].1,
             e[1].1,
             e[2].1,
-            e[3].1
-        )
+            e[3].1,
+        ) + &BY_ORIGIN
+            .get()
+            .iter()
+            .fold(String::new(), |s, n| s + "\t" + &n.to_string())
     }
 
     /// Writes a snapshot line if the interval passed (see [`every`]).
@@ -2886,7 +2915,15 @@ pub(crate) mod interp_profile {
         }
         LAST.set(Some(now));
         line(&snapshot_line(c));
+        let n = SNAPSHOTS.get() + 1;
+        SNAPSHOTS.set(n);
+        if n.is_multiple_of(REPORT_EVERY) {
+            report(c);
+        }
     }
+
+    /// See [`report`].
+    const REPORT_EVERY: u32 = 250;
 
     fn entry<'a>(c: &'a mut HashMap<usize, Entry>, code: &CodeBlock) -> &'a mut Entry {
         c.entry(std::ptr::from_ref(code) as usize)
@@ -2897,6 +2934,7 @@ pub(crate) mod interp_profile {
                 state: 0,
                 by_class: [0; 4],
                 compiled: false,
+                native: 0,
             })
     }
 
@@ -2914,6 +2952,14 @@ pub(crate) mod interp_profile {
             e.steps += u64::from(steps);
             e.state = code.jit.state.get();
             e.by_class[usize::from(class.min(3))] += u64::from(steps);
+            let mut o = BY_ORIGIN.get();
+            let origin = usize::from(ORIGIN.get().min(2));
+            o[origin] += u64::from(steps);
+            if origin == usize::from(ORIGIN_NATIVE) {
+                o[3 + usize::from(class.min(3))] += u64::from(steps);
+                e.native += u64::from(steps);
+            }
+            BY_ORIGIN.set(o);
             maybe_snapshot(&c);
         });
     }
@@ -2941,11 +2987,20 @@ pub(crate) mod interp_profile {
         }
         COUNTS.with(|c| {
             let c = c.borrow();
-            let (total, k, e) = totals(&c);
-            let pct = |n: u64| 100.0 * n as f64 / total.max(1) as f64;
             if every().is_some() {
                 line(&snapshot_line(&c));
             }
+            report(&c);
+        });
+    }
+
+    /// The summary and the 40 code blocks with the most interpreted
+    /// instructions (at the end, and with snapshots every
+    /// `REPORT_EVERY` of them, for processes that never drop their VM).
+    fn report(c: &HashMap<usize, Entry>) {
+        {
+            let (total, k, e) = totals(c);
+            let pct = |n: u64| 100.0 * n as f64 / total.max(1) as f64;
             line(&format!(
                 "oxjs-interp-profile: {total} interpreted instructions sampled"
             ));
@@ -2956,6 +3011,17 @@ pub(crate) mod interp_profile {
                 pct(k[2]),
                 pct(k[3]),
                 pct(k[4])
+            ));
+            let o = BY_ORIGIN.get();
+            line(&format!(
+                "oxjs-interp-profile: entered by native code {:.1}% (below {:.1}%, waiting {:.1}%, compiled {:.1}%, failed/other {:.1}%), nested for compiled code {:.1}%, other {:.1}%",
+                pct(o[0]),
+                pct(o[3]),
+                pct(o[4]),
+                pct(o[5]),
+                pct(o[6]),
+                pct(o[1]),
+                pct(o[2])
             ));
             line(&format!(
                 "oxjs-interp-profile: entries (insn-weighted): below {} ({}), waiting {} ({}), compiled {} ({}), failed/other {} ({})",
@@ -2970,13 +3036,14 @@ pub(crate) mod interp_profile {
                     _ => "compiled",
                 };
                 line(&format!(
-                    "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} {}",
+                    "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} native {:5.1}%  {}",
                     pct(e.steps),
                     e.insns,
+                    100.0 * e.native as f64 / e.steps.max(1) as f64,
                     e.name
                 ));
             }
-        });
+        }
     }
 
     #[cfg(test)]
@@ -2993,6 +3060,7 @@ pub(crate) mod interp_profile {
                 state: 0,
                 by_class,
                 compiled,
+                native: 0,
             };
             c.insert(1, e([100, 20, 0, 1], true));
             c.insert(2, e([50, 0, 3, 0], false));
@@ -3001,7 +3069,7 @@ pub(crate) mod interp_profile {
             assert_eq!(k, [150, 100, 20, 3, 1]);
             let l = snapshot_line(&c);
             let f: Vec<&str> = l.split('\t').collect();
-            assert_eq!(f.len(), 16);
+            assert_eq!(f.len(), 23);
             assert_eq!(f[0], "oxjs-interp-snapshot");
             assert_eq!(&f[2..8], ["174", "150", "100", "20", "3", "1"]);
         }
