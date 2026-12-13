@@ -47,7 +47,16 @@ impl BidiLevels {
         // ASCII has no right-to-left characters and no explicit embedding
         // controls: in a left-to-right or auto paragraph every level is 0
         // (the common case, e.g. every cell of a table of numbers).
-        if base != BaseDirection::Rtl && text.is_ascii() {
+        // So has text below the Hebrew block (Latin, Greek, Cyrillic,
+        // Armenian, combining marks) and the Latin and Greek extensions,
+        // general punctuation (bar the right-to-left mark and the explicit
+        // embedding, override and isolate controls), symbols and arrows
+        // up to U+2BFF: no character of bidi class R, AL or AN and no
+        // explicit formatting character, so the paragraph is left to
+        // right and nothing in it is raised (European numbers take the
+        // preceding strong L, or the left-to-right start of the
+        // paragraph). Most pages' text with curly quotes and dashes.
+        if base != BaseDirection::Rtl && (text.is_ascii() || text.chars().all(never_raised)) {
             return Self {
                 levels: vec![0; text.len()],
                 base_level: 0,
@@ -98,6 +107,17 @@ impl BidiLevels {
     }
 }
 
+/// Whether `c` leaves every level of a left-to-right paragraph at 0 (see
+/// [`BidiLevels::new`]).
+fn never_raised(c: char) -> bool {
+    match c as u32 {
+        0..=0x058F | 0x1E00..=0x1FFF => true,
+        0x200F | 0x202A..=0x202E | 0x2066..=0x2069 => false,
+        0x2000..=0x2BFF => true,
+        _ => false,
+    }
+}
+
 /// Computes the visual order of runs from their levels (rule L2).
 ///
 /// Returns indices into `levels` in left-to-right display order.
@@ -129,4 +149,52 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
         level -= 1;
     }
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The levels `unicode-bidi` resolves (the path the fast one skips).
+    fn resolved(text: &str, base: BaseDirection) -> Vec<u8> {
+        let default = match base {
+            BaseDirection::Auto => None,
+            BaseDirection::Ltr => Some(Level::ltr()),
+            BaseDirection::Rtl => Some(Level::rtl()),
+        };
+        let info = BidiInfo::new(text, default);
+        let mut out = Vec::new();
+        for para in &info.paragraphs {
+            out.extend(
+                info.reordered_levels(para, para.range.clone())[para.range.clone()]
+                    .iter()
+                    .map(|l| l.number()),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn left_to_right_text_needs_no_resolution() {
+        for text in [
+            "“Curly” quotes — dashes… ½ € 12 ²³ ¹",
+            "Ελληνικά, кириллица, Հայերեն, e\u{301}",
+            "numbers 1,234.5 +6 −7 %8 #9 2026‒12",
+            "lines\u{2028}and\u{2029}paragraphs\n42",
+            "ẞ ỹ ἀ → ⇒ ∑ ∞ ★ ⏎ ⌘",
+            "zero\u{200B}width\u{200D}joiners\u{2060}and\u{200E}marks",
+            "²³ 4 ٤",
+        ] {
+            for base in [BaseDirection::Auto, BaseDirection::Ltr] {
+                let fast = text.chars().all(never_raised);
+                if fast {
+                    assert_eq!(BidiLevels::new(text, base).levels, resolved(text, base), "{text:?}");
+                    assert_eq!(BidiLevels::new(text, base).base_level, 0);
+                }
+            }
+        }
+        assert!(!"Arabic ٤".chars().all(never_raised));
+        assert!(!"mark \u{200F}".chars().all(never_raised));
+        assert!(!"isolate \u{2067}x\u{2069}".chars().all(never_raised));
+    }
 }
