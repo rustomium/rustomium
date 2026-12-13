@@ -1757,6 +1757,20 @@ impl Inner {
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
         let mut useful = if forced { plan.unboxes() } else { plan.useful(&src) };
+        // Under the template baseline, small functions made of operators
+        // pay in JSIR even without unboxing: T1' calls a stub for each
+        // operator where T1 had inline paths (design-template-baseline.md
+        // §15.11).
+        if !useful && !forced && self.tpl.on() && plan.template_ops_pay(&src) {
+            useful = true;
+            if stats_enabled() {
+                stats_line(&format!(
+                    "oxjs-jit-stats: admitted for the template baseline's operators {} ({} insns)",
+                    code.name,
+                    code.insns.len()
+                ));
+            }
+        }
         // A compilation useful only through its inlined calls is
         // "inlining-driven" (design-jsir.md §14.25): their share of the
         // JSIR compilations is bounded (`inline::driven_share`).

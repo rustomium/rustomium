@@ -40,6 +40,15 @@ enum UsefulRule {
 /// Functions above this size pay JSIR's compile-time budget (see
 /// [`Plan::useful_jsir`]).
 const LARGE_INSNS: usize = 500;
+
+/// See [`Plan::template_ops_pay`].
+const TEMPLATE_OPS_MAX_INSNS: usize = 64;
+
+/// `OXJS_TPL_JSIR_OPS=0` turns [`Plan::template_ops_pay`] off.
+fn template_ops_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_TPL_JSIR_OPS").map_or(true, |v| v.trim() != "0"))
+}
 /// Instructions per gain unit allowed above [`LARGE_INSNS`].
 const LARGE_DENSITY: usize = 25;
 
@@ -1210,6 +1219,29 @@ impl Plan {
             && 2 * loop_gain >= loop_generic
             && 4 * (loop_gain + loop_generic) >= gain + generic)
             || (inlined_in_loop && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
+    }
+
+    /// Whether a function JSIR's rule refuses still pays under the
+    /// template baseline (`OXJS_TPL_JSIR_OPS=0`: never): at most
+    /// [`TEMPLATE_OPS_MAX_INSNS`] instructions, with at least one operator
+    /// (a stub call in T1', inline code in JSIR) per 8 units of generic
+    /// weight.
+    pub(crate) fn template_ops_pay(&self, code: &Source) -> bool {
+        if !template_ops_on() || code.insns.len() > TEMPLATE_OPS_MAX_INSNS {
+            return false;
+        }
+        let ops = code
+            .insns
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Insn::Binary { .. } | Insn::BinaryReg { .. } | Insn::BinaryInt { .. } | Insn::Unary(_)
+                )
+            })
+            .count();
+        let (_, generic) = self.jsir_weights(code, None);
+        ops >= 2 && 8 * ops >= generic
     }
 
     /// JSIR's rule (design-jsir.md §14.20): opt1's thresholds on JSIR's
