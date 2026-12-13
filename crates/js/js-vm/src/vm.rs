@@ -1910,8 +1910,19 @@ impl Vm {
     #[inline(never)]
     fn release_dead_code(&mut self) {
         // A code block with its vectors, constants and caches: a few
-        // microseconds each.
+        // microseconds each (but the last block holding a script's syntax
+        // tree drops the tree too).
+        let t = crate::evlog::enabled().then(std::time::Instant::now);
         self.shapes.bufs.release_dead_code(DEAD_CODE_PER_SAFEPOINT);
+        if let Some(t) = t {
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            if ms > 1.0 {
+                crate::evlog::event(
+                    "dead_code",
+                    format_args!("ms={ms:.3}\tleft={}", self.shapes.bufs.dead_code.len()),
+                );
+            }
+        }
     }
 
     /// Safepoint: collects if the heap asks for it.
