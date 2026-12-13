@@ -276,10 +276,10 @@ pub(crate) struct Bufs {
     /// [`Bufs::start_cycle`] (for `OXJS_EVENT_LOG`).
     pub(crate) flush_ns: u64,
     /// Code that dead functions were the last to hold, released a block
-    /// at a time ([`Bufs::release_dead_code`]): for up to 2 ms at the end
-    /// of the collection's pause, the rest between safepoints. Dropping
-    /// the code of a script whose realm died (thousands of nested code
-    /// blocks) took up to 300 ms in a single full collection.
+    /// at a time between safepoints ([`Bufs::release_dead_code`]) rather
+    /// than in the collection's pause: dropping the code of a script whose
+    /// realm died (thousands of nested code blocks) took up to 300 ms in a
+    /// single full collection.
     pub(crate) dead_code: Vec<std::rc::Rc<oxide_js_bytecode::CodeBlock>>,
 }
 

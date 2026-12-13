@@ -1672,10 +1672,6 @@ impl Vm {
             // Young cells are still in the caches.
             collection.finish_in_place(|cell| bufs.reclaim_in_place(cell));
         }
-        // The code dead functions held: dropped now while that is cheap
-        // (its memory is reused hot), the rest between safepoints.
-        let budget = t1.elapsed() + DEAD_CODE_IN_PAUSE;
-        while bufs.release_dead_code(DEAD_CODE_PER_SAFEPOINT) && t1.elapsed() < budget {}
         let t2 = std::time::Instant::now();
         let sweep = (t2 - t1).saturating_sub(census);
         if let Some(c) = gc_counters.as_deref_mut() {
@@ -3136,10 +3132,6 @@ pub(crate) mod interp_profile {
 
 /// Dead code blocks dropped per safepoint (see `Vm::release_dead_code`).
 const DEAD_CODE_PER_SAFEPOINT: usize = 64;
-
-/// How long a collection's pause may spend dropping dead code before it
-/// leaves the rest to the safepoints (see `Bufs::dead_code`).
-const DEAD_CODE_IN_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// Whether `OXJS_GC_TRACE=1` (one stderr line per collection).
 fn gc_trace() -> bool {
