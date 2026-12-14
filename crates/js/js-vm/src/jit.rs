@@ -101,7 +101,14 @@ pub mod intrinsic {
         ("Array", "isArray"),
     ];
     /// Names for statistics.
-    pub const NAMES: [&str; COUNT] = ["push", "hasOwnProperty", "call hasOwnProperty", "Map get", "Object.is", "Array.isArray"];
+    pub const NAMES: [&str; COUNT] = [
+        "push",
+        "hasOwnProperty",
+        "call hasOwnProperty",
+        "Map get",
+        "Object.is",
+        "Array.isArray",
+    ];
 }
 
 /// Result of [`Vm::jit_for_in_next_light`]: nothing done (the generic
@@ -401,7 +408,10 @@ impl Vm {
                 (None, false) => "generic-load",
                 (None, true) => "generic-store",
             };
-            let n = nm.as_ref().map(crate::value::JsStr::to_rust_string).unwrap_or_default();
+            let n = nm
+                .as_ref()
+                .map(crate::value::JsStr::to_rust_string)
+                .unwrap_or_default();
             icstats::named(C::JitLazyAccessor, &format!("{what} {n}"));
         }
         let recv_v = self.shapes.prims.val(&recv);
@@ -418,7 +428,9 @@ impl Vm {
             (_, Some(k)) if set => {
                 let v = self.shapes.prims.val(&value);
                 self.shapes.named_store.set(true);
-                let r = self.set_v(&recv_v, k.clone(), v, strict).map(|()| Value::Undefined);
+                let r = self
+                    .set_v(&recv_v, k.clone(), v, strict)
+                    .map(|()| Value::Undefined);
                 self.shapes.named_store.set(false);
                 r
             }
@@ -462,7 +474,12 @@ impl Vm {
 
     /// The cross-check of `OXJS_IC_VERIFY` for a load of property `name`
     /// of `o` that [`Vm::jit_lazy_accessor`] answered from a cache entry.
-    fn lazy_verify(&self, o: crate::value::ObjRef, name: Option<&crate::value::JsStr>, v: RawValue) {
+    fn lazy_verify(
+        &self,
+        o: crate::value::ObjRef,
+        name: Option<&crate::value::JsStr>,
+        v: RawValue,
+    ) {
         if crate::icstats::verify()
             && let Some(n) = name
         {
@@ -507,7 +524,11 @@ impl Vm {
             let o = cur?;
             let ob = self.try_obj(o)?;
             if ob.props.contains(&self.shapes, &key) {
-                return ob.props.get_data(&self.shapes, &key)?.as_object().map(ObjRef::to_bits);
+                return ob
+                    .props
+                    .get_data(&self.shapes, &key)?
+                    .as_object()
+                    .map(ObjRef::to_bits);
             }
             cur = ob.proto;
         }
@@ -907,7 +928,9 @@ impl Vm {
     pub fn jit_string_layout(&self) -> JitStringLayout {
         let (entries, entry_size, entry_str) = crate::prims::Prims::string_entry_layout();
         JitStringLayout {
-            entries: std::mem::offset_of!(Vm, shapes) + crate::shape::Shapes::prims_offset() + entries,
+            entries: std::mem::offset_of!(Vm, shapes)
+                + crate::shape::Shapes::prims_offset()
+                + entries,
             entry_size,
             entry_str,
         }

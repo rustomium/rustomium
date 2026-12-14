@@ -242,18 +242,21 @@ impl Vm {
                 // site (valid while the sizing table's epoch is the same).
                 let pb = proto.to_bits();
                 let c = s.cache_cap.get();
-                if c & 0xFF != 0 && s.cache_proto.get() == pb && c >> 8 == self.recv_epoch & 0xFF_FFFF {
+                if c & 0xFF != 0
+                    && s.cache_proto.get() == pb
+                    && c >> 8 == self.recv_epoch & 0xFF_FFFF
+                {
                     (c & 0xFF) as usize
                 } else {
                     let cap = match self.recv_sizes.get(&pb) {
-                        Some(e) if e.0 >= SIZED_AFTER => {
-                            (usize::from(e.1) + RECEIVER_SLACK).max(usize::from(e.2) + RECEIVER_SLACK)
-                        }
+                        Some(e) if e.0 >= SIZED_AFTER => (usize::from(e.1) + RECEIVER_SLACK)
+                            .max(usize::from(e.2) + RECEIVER_SLACK),
                         Some(e) => DEFAULT_CAPACITY.max(usize::from(e.2) + RECEIVER_SLACK),
                         None => DEFAULT_CAPACITY,
                     };
                     s.cache_proto.set(pb);
-                    s.cache_cap.set(((self.recv_epoch & 0xFF_FFFF) << 8) | cap.min(255) as u32);
+                    s.cache_cap
+                        .set(((self.recv_epoch & 0xFF_FFFF) << 8) | cap.min(255) as u32);
                     cap
                 }
             } else {
@@ -514,7 +517,14 @@ impl Vm {
     /// appends one slot word, with value `v` (valid). False (nothing done)
     /// if the object has no room: the caller's generic path forwards it.
     #[inline]
-    pub(crate) fn c_add(&mut self, w: usize, h: u64, from: ShapeId, to: ShapeId, v: RawValue) -> bool {
+    pub(crate) fn c_add(
+        &mut self,
+        w: usize,
+        h: u64,
+        from: ShapeId,
+        to: ShapeId,
+        v: RawValue,
+    ) -> bool {
         if header::shape(h) != from {
             return false;
         }

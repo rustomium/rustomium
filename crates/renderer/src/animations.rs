@@ -484,7 +484,10 @@ mod tests {
     #[test]
     fn animations_that_cannot_be_seen_are_throttled() {
         for (what, body) in [
-            ("offscreen", "<div style='height: 5000px'></div><div class=a></div>"),
+            (
+                "offscreen",
+                "<div style='height: 5000px'></div><div class=a></div>",
+            ),
             (
                 "clipped",
                 "<div style='overflow: hidden; height: 20px'><div style='height: 100px'></div>\
@@ -500,7 +503,10 @@ mod tests {
                 "transparent ancestor",
                 "<div style='opacity: 0'><div class=a></div></div>",
             ),
-            ("no box", "<div style='display: none'><div class=a></div></div>"),
+            (
+                "no box",
+                "<div style='display: none'><div class=a></div></div>",
+            ),
         ] {
             let (p, tick) = running(body);
             assert_eq!(tick, Tick::Idle, "{what}");
@@ -517,7 +523,10 @@ mod tests {
     fn animations_that_may_show_are_not_throttled() {
         for (what, body) in [
             ("visible", "<div class=a></div>"),
-            ("near the viewport", "<div style='height: 1000px'></div><div class=a></div>"),
+            (
+                "near the viewport",
+                "<div style='height: 1000px'></div><div class=a></div>",
+            ),
             (
                 "fading in from transparent",
                 "<div class=a style='animation-name: fade'></div>",

@@ -178,13 +178,12 @@ fn set_timeout(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn take_due_timer(vm: &mut Vm) -> Option<Value> {
     let now = now_ms();
     with_timers(vm, |t| {
-        let i = t
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.0 <= now)
-            .min_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.1.1.cmp(&b.1.1)))
-            .map(|(i, _)| i)?;
+        let i =
+            t.0.iter()
+                .enumerate()
+                .filter(|(_, e)| e.0 <= now)
+                .min_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.1.1.cmp(&b.1.1)))
+                .map(|(i, _)| i)?;
         Some(t.0.remove(i).2)
     })
     .flatten()
@@ -431,7 +430,9 @@ fn install_agent(vm: &mut Vm, agent: oxide_js_vm::ObjRef) {
         vm.tick(0)?;
         Ok(Value::Undefined)
     });
-    vm.define_method(agent, "monotonicNow", 0, |_, _| Ok(Value::Number(now_ms().floor())));
+    vm.define_method(agent, "monotonicNow", 0, |_, _| {
+        Ok(Value::Number(now_ms().floor()))
+    });
 }
 
 /// An agent's thread: runs `src`, then delivers broadcasts to the callback
@@ -491,7 +492,11 @@ fn agent_main(hub: &Arc<Hub>, index: usize, src: &str) {
                 })),
             ));
             vm.root(&Value::Object(sab));
-            vm.call(&cb, Value::Undefined, &[Value::Object(sab), Value::Number(num)])?;
+            vm.call(
+                &cb,
+                Value::Undefined,
+                &[Value::Object(sab), Value::Number(num)],
+            )?;
             Ok(())
         });
         let _ = r.and_then(|()| rt.run_jobs());

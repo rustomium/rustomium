@@ -1150,7 +1150,11 @@ fn reduce_impl(vm: &mut Vm, c: &CallCtx<'_>, right: bool) -> R {
         }
         let k = idx(i);
         let v = get_i(vm, o, k)?;
-        acc = vm.call_callback(&mut f, &Value::Undefined, &[acc, v, num(k), Value::Object(o)])?;
+        acc = vm.call_callback(
+            &mut f,
+            &Value::Undefined,
+            &[acc, v, num(k), Value::Object(o)],
+        )?;
         i += 1.0;
     }
     Ok(acc)

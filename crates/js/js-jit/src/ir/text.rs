@@ -130,7 +130,11 @@ pub(crate) fn write(g: &Graph, code: &Source) -> String {
                 f.site,
                 f.callee_slot,
                 f.acc.map(|a| format!(" acc={a:?}")).unwrap_or_default(),
-                f.regs.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(" ")
+                f.regs
+                    .iter()
+                    .map(|v| format!("{v:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
         }
     }

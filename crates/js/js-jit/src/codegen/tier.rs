@@ -126,7 +126,14 @@ impl Tx<'_, '_> {
     }
 
     /// [`Tx::guard_builtin`] with the callee at address `ca`.
-    pub(crate) fn guard_builtin_at(&mut self, o: &ObjLayout, ca: V, f: usize, off: usize, d: Block) {
+    pub(crate) fn guard_builtin_at(
+        &mut self,
+        o: &ObjLayout,
+        ca: V,
+        f: usize,
+        off: usize,
+        d: Block,
+    ) {
         let ob = self.value_object(o, ca, d, None);
         let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
         let native = self
@@ -200,10 +207,11 @@ impl Tx<'_, '_> {
     ) {
         let l = &o.l;
         let ntag = self.b.ins().uload8(types::I32, mem(), ob, l.named as i32);
-        let shaped = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ntag, i64::from(oxide_js_vm::jit::NAMED_SHAPED));
+        let shaped = self.b.ins().icmp_imm_s(
+            IntCC::Equal,
+            ntag,
+            i64::from(oxide_js_vm::jit::NAMED_SHAPED),
+        );
         let mut ok = match self.kind_in(o, ob, kinds) {
             Some(k) => self.b.ins().band(shaped, k),
             None => shaped,

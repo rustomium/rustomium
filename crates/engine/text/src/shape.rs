@@ -373,7 +373,12 @@ impl FontContext {
         })
     }
 
-    pub(crate) fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
+    pub(crate) fn shape_uncached(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+    ) -> ShapedText {
         let stack = self.resolve(style);
         let primary = self.varied(&stack[0], style).metrics(style.size);
         let bidi = BidiLevels::new(text, base);

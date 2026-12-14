@@ -85,12 +85,21 @@ fn load(r: &RendererHandle, html: &str) {
         url: format!("data:text/html;base64,{}", base64(html.as_bytes())),
     });
     wait_for(r, |m| {
-        matches!(m, FromRenderer::LoadState { state: LoadState::Complete, .. })
+        matches!(
+            m,
+            FromRenderer::LoadState {
+                state: LoadState::Complete,
+                ..
+            }
+        )
     });
 }
 
 fn title_starting(r: &RendererHandle, prefix: &str) -> String {
-    let msgs = wait_for(r, |m| matches!(m, FromRenderer::Title(t) if t.starts_with(prefix)));
+    let msgs = wait_for(
+        r,
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with(prefix)),
+    );
     match msgs.last() {
         Some(FromRenderer::Title(t)) => t.clone(),
         _ => unreachable!(),
@@ -104,7 +113,10 @@ struct Printed {
 
 fn print(r: &RendererHandle, job: u64, settings: PrintSettings) -> Printed {
     r.send(ToRenderer::PrintLayout { job, settings });
-    let msgs = wait_for(r, |m| matches!(m, FromRenderer::PrintDone { job: j, .. } if *j == job));
+    let msgs = wait_for(
+        r,
+        |m| matches!(m, FromRenderer::PrintDone { job: j, .. } if *j == job),
+    );
     let mut decoder = ListDecoder::new();
     let mut pages = Vec::new();
     let mut info = None;
@@ -266,7 +278,12 @@ fn headers_and_footers_and_backgrounds() {
     );
     let runs = |p: &Printed| glyph_runs(&p.pages[0].1);
     // Date, title, URL, page number.
-    assert!(runs(&decorated) >= runs(&plain) + 4, "{} {}", runs(&decorated), runs(&plain));
+    assert!(
+        runs(&decorated) >= runs(&plain) + 4,
+        "{} {}",
+        runs(&decorated),
+        runs(&plain)
+    );
     let fills = |p: &Printed| {
         p.pages[0]
             .1

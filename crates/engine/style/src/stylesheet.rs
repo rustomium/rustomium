@@ -1106,9 +1106,9 @@ fn convert_at_rule(
                 return;
             };
             match crate::page::parse_page_selectors(&at.prelude) {
-                Some(selectors) => out.push(CssRule::Page(Arc::new(
-                    crate::page::parse_page_rule(selectors, block),
-                ))),
+                Some(selectors) => out.push(CssRule::Page(Arc::new(crate::page::parse_page_rule(
+                    selectors, block,
+                )))),
                 None => state.errors += 1,
             }
         }

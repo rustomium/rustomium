@@ -359,7 +359,11 @@ fn wait(vm: &mut Vm, c: &CallCtx<'_>, is_async: bool) -> R {
             if let Some(i) = pos {
                 g.waiters.remove(i);
             }
-            break if interrupted { Err(()) } else { Ok("timed-out") };
+            break if interrupted {
+                Err(())
+            } else {
+                Ok("timed-out")
+            };
         }
         let mut step = Duration::from_millis(50);
         if let Some(d) = deadline {

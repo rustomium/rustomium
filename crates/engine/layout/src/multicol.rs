@@ -499,7 +499,13 @@ fn is_table_column(f: &Fragment) -> bool {
 /// The header row group of table fragment `b` (paged media repeats it).
 fn table_header(b: &BoxFragment) -> Option<&BoxFragment> {
     use rustomium_style::computed::{Display, DisplayInternal};
-    if !matches!(b.style.display, Display::Normal { inside: DisplayInside::Table, .. }) {
+    if !matches!(
+        b.style.display,
+        Display::Normal {
+            inside: DisplayInside::Table,
+            ..
+        }
+    ) {
         return None;
     }
     b.children.iter().find_map(|c| match c {
@@ -977,9 +983,7 @@ fn distribute(
             kind,
             &mut sub,
         );
-        let header = (kind == FragKind::Page)
-            .then(|| table_header(b))
-            .flatten();
+        let header = (kind == FragKind::Page).then(|| table_header(b)).flatten();
         let mut first = None;
         let mut slices = Vec::new();
         // The column the box itself ends in (later ones only hold its

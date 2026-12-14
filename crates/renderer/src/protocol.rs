@@ -1573,9 +1573,9 @@ impl Validate for FromRenderer {
                 let ok = info.pages <= crate::print::MAX_PRINT_PAGES as u32
                     && info.title.len() <= 4096
                     && info.url.len() <= 1 << 20
-                    && info.page_size.is_none_or(|(w, h)| {
-                        w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
-                    });
+                    && info
+                        .page_size
+                        .is_none_or(|(w, h)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0);
                 if ok {
                     Ok(())
                 } else {

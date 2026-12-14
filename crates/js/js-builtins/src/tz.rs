@@ -326,7 +326,10 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(offset_ms("America/New_York", t), -14_400_000.0);
             assert_eq!(offset_ms("Europe/Paris", t), 7_200_000.0);
-            assert_eq!(offset_ms("Europe/Paris", t - 86_400_000.0 * 182.0), 3_600_000.0);
+            assert_eq!(
+                offset_ms("Europe/Paris", t - 86_400_000.0 * 182.0),
+                3_600_000.0
+            );
         }
         assert!(!available_time_zones().is_empty());
         assert!(time_zones_for_region("US").contains(&"America/New_York".to_string()));

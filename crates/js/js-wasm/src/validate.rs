@@ -13,16 +13,16 @@
 
 use std::collections::HashSet;
 
+use crate::canon;
 use crate::decode::{
     CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, ImportDesc, Module, Reader, Result, err,
 };
 use crate::ir::{
     BinOp, Catch, Ext, FuncCode, Handler, IndirectSite, LoadKind, Op, RETURN, StoreKind, UnOp,
 };
-use crate::canon;
 use crate::types::{
-    CompositeType, FieldType, FuncType, HeapType, Limits, MAX_PAGES, MAX_PAGES64,
-    RefType, StorageType, ValType,
+    CompositeType, FieldType, FuncType, HeapType, Limits, MAX_PAGES, MAX_PAGES64, RefType,
+    StorageType, ValType,
 };
 
 /// Validates the type section and registers its types ([`canon`]),
@@ -80,7 +80,9 @@ fn val_type_ok(m: &Module, t: ValType) -> Result<()> {
 
 /// Whether type index `t` is a function type.
 fn is_func_type(m: &Module, t: u32) -> bool {
-    m.sub_types.get(t as usize).is_some_and(|s| s.func().is_some())
+    m.sub_types
+        .get(t as usize)
+        .is_some_and(|s| s.func().is_some())
 }
 
 /// Value subtyping in module `m`.
@@ -438,10 +440,7 @@ impl Opnd {
 fn retyped(vals: &[Opnd], types: &[ValType]) -> Vec<Opnd> {
     vals.iter()
         .zip(types)
-        .map(|(o, &t)| Opnd {
-            ty: Some(t),
-            ..*o
-        })
+        .map(|(o, &t)| Opnd { ty: Some(t), ..*o })
         .collect()
 }
 
@@ -1082,7 +1081,8 @@ impl<'a> FuncCompiler<'a> {
             }
             let depth = self.label_depth(l)?;
             let lt = self.label_types_at(depth);
-            if lt.len() != types.len() || types.iter().zip(lt.iter()).any(|(a, b)| !self.sub(*a, *b))
+            if lt.len() != types.len()
+                || types.iter().zip(lt.iter()).any(|(a, b)| !self.sub(*a, *b))
             {
                 return self.fail("type mismatch");
             }
@@ -1218,7 +1218,10 @@ impl<'a> FuncCompiler<'a> {
             // No `else`: the parameters pass through as the results.
             let c = self.ctrls.last().expect("frame");
             if c.params.len() != c.results.len()
-                || c.params.iter().zip(c.results.iter()).any(|(a, b)| !self.sub(*a, *b))
+                || c.params
+                    .iter()
+                    .zip(c.results.iter())
+                    .any(|(a, b)| !self.sub(*a, *b))
             {
                 return self.fail("type mismatch");
             }
@@ -1408,7 +1411,11 @@ impl<'a> FuncCompiler<'a> {
     fn tail_results(&mut self, ft: &FuncType) -> Result<()> {
         let own = &self.ctrls[0].results;
         if ft.results.len() != own.len()
-            || ft.results.iter().zip(own.iter()).any(|(a, b)| !self.sub(*a, *b))
+            || ft
+                .results
+                .iter()
+                .zip(own.iter())
+                .any(|(a, b)| !self.sub(*a, *b))
         {
             return self.fail("type mismatch");
         }
@@ -2548,9 +2555,19 @@ impl FuncCompiler<'_> {
                 let res = self.push(ValType::Ref(RefType::non_null(HeapType::concrete(x))));
                 let d = res.slot;
                 let op = if sub == 9 {
-                    Op::ArrayNewData { d, ty: x, seg, base }
+                    Op::ArrayNewData {
+                        d,
+                        ty: x,
+                        seg,
+                        base,
+                    }
                 } else {
-                    Op::ArrayNewElem { d, ty: x, seg, base }
+                    Op::ArrayNewElem {
+                        d,
+                        ty: x,
+                        seg,
+                        base,
+                    }
                 };
                 self.emit_def(op, d);
             }
@@ -2578,8 +2595,7 @@ impl FuncCompiler<'_> {
             14 => {
                 let x = r.u32()?;
                 let et = self.mut_array_type(x)?.storage.unpacked();
-                let base =
-                    self.pop_contiguous(&[nullable(HeapType::concrete(x)), I32, et])?;
+                let base = self.pop_contiguous(&[nullable(HeapType::concrete(x)), I32, et])?;
                 self.emit(Op::ArraySet { ty: x, base });
             }
             15 => {
@@ -2596,8 +2612,7 @@ impl FuncCompiler<'_> {
             16 => {
                 let x = r.u32()?;
                 let et = self.mut_array_type(x)?.storage.unpacked();
-                let base =
-                    self.pop_contiguous(&[nullable(HeapType::concrete(x)), I32, et, I32])?;
+                let base = self.pop_contiguous(&[nullable(HeapType::concrete(x)), I32, et, I32])?;
                 self.emit(Op::ArrayFill { ty: x, base });
             }
             17 => {
@@ -2619,11 +2634,7 @@ impl FuncCompiler<'_> {
                     I32,
                     I32,
                 ])?;
-                self.emit(Op::ArrayCopy {
-                    dt: x,
-                    st: y,
-                    base,
-                });
+                self.emit(Op::ArrayCopy { dt: x, st: y, base });
             }
             18 | 19 => {
                 let x = r.u32()?;

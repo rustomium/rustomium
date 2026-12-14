@@ -149,7 +149,11 @@ impl Vm {
     /// `Some(Some(v))` with the value (a getter is called) when one has.
     /// `None` when the chain holds another kind of object, whose lookups
     /// take the general path.
-    fn ordinary_chain_get(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Option<Option<Value>>> {
+    fn ordinary_chain_get(
+        &mut self,
+        o: ObjRef,
+        key: &PropertyKey,
+    ) -> JsResult<Option<Option<Value>>> {
         let mut cur = o;
         loop {
             let ob = self.obj(cur);

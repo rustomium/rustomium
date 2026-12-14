@@ -714,7 +714,11 @@ fn read_imports(vm: &mut Vm, m: &ModuleRt, import_object: &Value) -> JsResult<Ve
                     }
                     let mut s = [0u64; 2];
                     if let Err(e) = from_js(vm, gt.ty, &v, &mut s) {
-                        if gt.ty.as_ref().is_some_and(|r| crate::canon::top(r.heap) == HeapType::Func) {
+                        if gt
+                            .ty
+                            .as_ref()
+                            .is_some_and(|r| crate::canon::top(r.heap) == HeapType::Func)
+                        {
                             return Err(link_error(vm, &format!("{what}: function expected")));
                         }
                         return Err(e);

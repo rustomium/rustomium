@@ -451,7 +451,7 @@ impl Default for Shapes {
                 transitions: HashMap::default(),
                 first: None,
                 enum_keys: Default::default(),
-            stable: Default::default(),
+                stable: Default::default(),
             }],
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
@@ -461,9 +461,7 @@ impl Default for Shapes {
             prims: Default::default(),
             dict_versions: std::cell::Cell::new(0),
             by_proto: HashMap::default(),
-            pcache: std::cell::RefCell::new(
-                vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice(),
-            ),
+            pcache: std::cell::RefCell::new(vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice()),
             proto_churn: HashMap::default(),
             churned: HashMap::default(),
             dead_proto_shapes: 0,
@@ -940,7 +938,12 @@ impl Shapes {
     /// with attributes `a` to an object of shape `shape`, as
     /// `PropertyMap::put_named_raw` does it; `None` when such an object
     /// would go to dictionary mode instead.
-    pub(crate) fn add_shape(&mut self, shape: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
+    pub(crate) fn add_shape(
+        &mut self,
+        shape: ShapeId,
+        key: &PropertyKey,
+        a: u8,
+    ) -> Option<ShapeId> {
         let n = self.shapes[shape as usize].len as usize;
         (n < MAX_SHAPED || (n < MAX_SHAPED_NAMED && self.named_store.get()))
             .then(|| self.transition(shape, key, a))
@@ -1624,11 +1627,25 @@ impl PropertyMap {
         for (_, _, slot) in d.entries.iter().flatten() {
             match slot {
                 RawSlot::Data(v) => {
-                    push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, *v);
+                    push_word(
+                        &mut shapes.bufs,
+                        hint,
+                        &mut len,
+                        &mut inline,
+                        &mut overflow,
+                        *v,
+                    );
                 }
                 RawSlot::Accessor(p) => {
                     for v in p.words() {
-                        push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, v);
+                        push_word(
+                            &mut shapes.bufs,
+                            hint,
+                            &mut len,
+                            &mut inline,
+                            &mut overflow,
+                            v,
+                        );
                     }
                 }
             }

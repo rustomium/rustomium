@@ -3263,8 +3263,14 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
         ids.into_iter().zip(vals).collect()
     };
     Some(match id {
-        S::Margin => zip4(MARGIN, four(i, |i| parse_lp_auto_in(i, AnchorMode::SIZE).map(V::LPAuto))?),
-        S::Inset => zip4(INSET, four(i, |i| parse_lp_auto_in(i, AnchorMode::INSET).map(V::LPAuto))?),
+        S::Margin => zip4(
+            MARGIN,
+            four(i, |i| parse_lp_auto_in(i, AnchorMode::SIZE).map(V::LPAuto))?,
+        ),
+        S::Inset => zip4(
+            INSET,
+            four(i, |i| parse_lp_auto_in(i, AnchorMode::INSET).map(V::LPAuto))?,
+        ),
         S::Padding => zip4(PADDING, four(i, |i| parse_non_negative_lp(i).map(V::LP))?),
         S::InsetBlock => zip2(
             [L::InsetBlockStart, L::InsetBlockEnd],

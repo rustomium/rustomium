@@ -89,9 +89,14 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
         is_entry[b.index()] = true;
     }
     let bodies = super::licm::bodies(g);
-    let kills: Vec<bool> = bodies.iter().map(|b| super::licm::changes_shapes(g, b)).collect();
-    let stored: Vec<Option<Vec<u32>>> =
-        bodies.iter().map(|b| super::licm::stored_slots(g, b)).collect();
+    let kills: Vec<bool> = bodies
+        .iter()
+        .map(|b| super::licm::changes_shapes(g, b))
+        .collect();
+    let stored: Vec<Option<Vec<u32>>> = bodies
+        .iter()
+        .map(|b| super::licm::stored_slots(g, b))
+        .collect();
     let mut header_of: Vec<Option<usize>> = vec![None; n];
     for (li, l) in g.loops.iter().enumerate() {
         header_of[l.header.index()] = Some(li);
@@ -148,13 +153,14 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                 .collect();
             let mut m = ins[0].0.clone();
             for &(o, _, _) in &ins[1..] {
-                m.shapes.retain(|v, s| match o.shapes.get(v).and_then(|t| join(s, t)) {
-                    Some(u) => {
-                        *s = u;
-                        true
-                    }
-                    None => false,
-                });
+                m.shapes
+                    .retain(|v, s| match o.shapes.get(v).and_then(|t| join(s, t)) {
+                        Some(u) => {
+                            *s = u;
+                            true
+                        }
+                        None => false,
+                    });
                 m.fields.retain(|k, v| o.fields.get(k) == Some(v));
             }
             // Block parameters: the union of their arguments' sets.
@@ -191,29 +197,35 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
             match op {
                 Op::CheckShape { set, kinds, lay } => {
                     let o = key(&mut canon, g, resolve(&subst, g.inst(v).args[0]));
-                    let mut want: Vec<u32> = g.shape_sets[set as usize].iter().map(|c| c.0).collect();
+                    let mut want: Vec<u32> =
+                        g.shape_sets[set as usize].iter().map(|c| c.0).collect();
                     want.sort_unstable();
                     let want_l = if lay { g.set_layouts(set) } else { None };
                     // The facts in the check's terms: shapes for a shape
                     // check; layouts for a layout check (a shape fact gives
                     // its shapes' layouts, unknown ones make it useless).
-                    let have = f.shapes.get(&o).and_then(|(h, p, hl)| match (&want_l, *hl) {
-                        (None, false) => Some((h.clone(), *p, false)),
-                        (None, true) => None,
-                        (Some(_), true) => Some((h.clone(), *p, true)),
-                        (Some(_), false) => h
-                            .iter()
-                            .map(|&s| g.layout_of(s))
-                            .collect::<Option<Vec<u32>>>()
-                            .map(|mut l| {
-                                l.sort_unstable();
-                                l.dedup();
-                                (l, *p, false)
-                            }),
-                    });
+                    let have = f
+                        .shapes
+                        .get(&o)
+                        .and_then(|(h, p, hl)| match (&want_l, *hl) {
+                            (None, false) => Some((h.clone(), *p, false)),
+                            (None, true) => None,
+                            (Some(_), true) => Some((h.clone(), *p, true)),
+                            (Some(_), false) => h
+                                .iter()
+                                .map(|&s| g.layout_of(s))
+                                .collect::<Option<Vec<u32>>>()
+                                .map(|mut l| {
+                                    l.sort_unstable();
+                                    l.dedup();
+                                    (l, *p, false)
+                                }),
+                        });
                     let target = want_l.clone().unwrap_or_else(|| want.clone());
                     match have {
-                        Some((h, p, _)) if h.iter().all(|s| target.contains(s)) && p & !kinds == 0 => {
+                        Some((h, p, _))
+                            if h.iter().all(|s| target.contains(s)) && p & !kinds == 0 =>
+                        {
                             dead[v.index()] = true;
                             stats.checks += 1;
                         }
@@ -224,7 +236,11 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                             let p = p & kinds;
                             f.shapes.insert(
                                 o,
-                                (if both.is_empty() { target } else { both }, p, want_l.is_some()),
+                                (
+                                    if both.is_empty() { target } else { both },
+                                    p,
+                                    want_l.is_some(),
+                                ),
                             );
                         }
                         Some((_, p, _)) => {
@@ -250,12 +266,15 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                             let cases = &g.shape_sets[set as usize];
                             // (Shape facts only: a layout fact's ids are not
                             // the cases' shapes.)
-                            let slots: Option<Vec<u64>> = f.shapes.get(&o).filter(|h| !h.2).map(|have| {
-                                have.0
-                                    .iter()
-                                    .filter_map(|s| cases.iter().find(|c| c.0 == *s).map(|c| c.1))
-                                    .collect()
-                            });
+                            let slots: Option<Vec<u64>> =
+                                f.shapes.get(&o).filter(|h| !h.2).map(|have| {
+                                    have.0
+                                        .iter()
+                                        .filter_map(|s| {
+                                            cases.iter().find(|c| c.0 == *s).map(|c| c.1)
+                                        })
+                                        .collect()
+                                });
                             match (slots, f.shapes.get(&o)) {
                                 (Some(k), Some(have))
                                     if k.len() == have.0.len()
@@ -296,7 +315,10 @@ pub(crate) fn run(g: &mut Graph) -> Stats {
                     f.fields.clear();
                 }
                 // A store through a site may change the object's shape.
-                Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::NamedSetV { .. } => f = Facts::default(),
+                Op::Insn(_)
+                | Op::ExecInlined { .. }
+                | Op::CallLazy { .. }
+                | Op::NamedSetV { .. } => f = Facts::default(),
                 _ => {}
             }
         }

@@ -1404,7 +1404,10 @@ impl Inner {
             let Ok(id) = m.module.declare_anonymous_function(&k.signature(cc)) else {
                 return;
             };
-            if m.module.define_function_bytes(id, *align, bytes, &[]).is_err() {
+            if m.module
+                .define_function_bytes(id, *align, bytes, &[])
+                .is_err()
+            {
                 return;
             }
             ids.push((*k, id, bytes.len()));
@@ -1756,7 +1759,11 @@ impl Inner {
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
-        let mut useful = if forced { plan.unboxes() } else { plan.useful(&src) };
+        let mut useful = if forced {
+            plan.unboxes()
+        } else {
+            plan.useful(&src)
+        };
         // Under the template baseline, small functions made of operators
         // pay in JSIR even without unboxing: T1' calls a stub for each
         // operator where T1 had inline paths (design-template-baseline.md
@@ -1827,7 +1834,12 @@ impl Inner {
             };
             plan = p;
         }
-        self.opt_inlined += plan.inline.iter().flatten().map(|c| c.count()).sum::<usize>();
+        self.opt_inlined += plan
+            .inline
+            .iter()
+            .flatten()
+            .map(|c| c.count())
+            .sum::<usize>();
         let name = code.name.to_rust_string();
         let (weights, loop_numeric) = if stats_enabled() {
             (plan.weight_profile(&src), plan.loop_numeric(&src))
@@ -2109,8 +2121,15 @@ impl Inner {
             && ratio > 0
             && self.inline_spent > inline::BUDGET_SLACK
             && self.inline_spent * 100 > ratio * self.inline_root;
-        let mut budget = if throttled { inline::total_budget(n) / 2 } else { inline::total_budget(n) };
-        let saved = (inline::POLY_OVERRIDE.with(std::cell::Cell::get), inline::LAZY_OVERRIDE.with(std::cell::Cell::get));
+        let mut budget = if throttled {
+            inline::total_budget(n) / 2
+        } else {
+            inline::total_budget(n)
+        };
+        let saved = (
+            inline::POLY_OVERRIDE.with(std::cell::Cell::get),
+            inline::LAZY_OVERRIDE.with(std::cell::Cell::get),
+        );
         if throttled {
             self.inline_throttled += 1;
             inline::POLY_OVERRIDE.with(|o| o.set(Some(false)));
@@ -2122,10 +2141,30 @@ impl Inner {
         let mut out = Vec::new();
         for (pc, k) in calls {
             let c = if k == usize::MAX {
-                self.inline_new(code, i, pc, &o, vm, 1, &mut chain, &mut budget, &mut keep, &mut why)
+                self.inline_new(
+                    code,
+                    i,
+                    pc,
+                    &o,
+                    vm,
+                    1,
+                    &mut chain,
+                    &mut budget,
+                    &mut keep,
+                    &mut why,
+                )
             } else {
                 let site = self.calls.get(i).and_then(|c| c.get(k));
-                self.inline_one(site, &o, vm, 1, &mut chain, &mut budget, &mut keep, &mut why)
+                self.inline_one(
+                    site,
+                    &o,
+                    vm,
+                    1,
+                    &mut chain,
+                    &mut budget,
+                    &mut keep,
+                    &mut why,
+                )
             };
             if let Some(c) = c {
                 out.push((pc, c));
@@ -2222,7 +2261,11 @@ impl Inner {
         path: &mut Vec<oxide_js_vm::jit::VirtualFrame>,
         keep: &[Rc<CodeBlock>],
     ) {
-        let Some(code) = keep.iter().find(|k| Rc::as_ptr(k) as usize == c.code_addr).cloned() else {
+        let Some(code) = keep
+            .iter()
+            .find(|k| Rc::as_ptr(k) as usize == c.code_addr)
+            .cloned()
+        else {
             return;
         };
         let at = path.last().map_or(0, |l| l.at + 1 + l.argc);
@@ -2289,7 +2332,20 @@ impl Inner {
         let callee = site.callee.borrow().clone()?;
         let func = site.func.get() as usize;
         let code_word = site.template_word(o.f.frame_code / 8);
-        self.inline_code(callee, func, code_word, 0, o, vm, depth, chain, budget, keep, why, inline::Via::Call)
+        self.inline_code(
+            callee,
+            func,
+            code_word,
+            0,
+            o,
+            vm,
+            depth,
+            chain,
+            budget,
+            keep,
+            why,
+            inline::Via::Call,
+        )
     }
 
     /// A polymorphic call site's callees inlined at `depth` (design-jsir.md
@@ -2321,7 +2377,20 @@ impl Inner {
                 why.add("polymorphic: size");
                 continue;
             }
-            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why, inline::Via::Call) {
+            if let Some(c) = self.inline_code(
+                t.code,
+                t.func as usize,
+                t.code_word,
+                0,
+                o,
+                vm,
+                depth,
+                chain,
+                budget,
+                keep,
+                why,
+                inline::Via::Call,
+            ) {
                 arms.push(c);
             }
         }
@@ -2331,7 +2400,11 @@ impl Inner {
         let mut first = std::sync::Arc::try_unwrap(first).ok()?;
         first.alts = arms.collect();
         if stats_enabled() {
-            why.add(if first.alts.is_empty() { "polymorphic: one arm inlined" } else { "polymorphic: arms inlined" });
+            why.add(if first.alts.is_empty() {
+                "polymorphic: one arm inlined"
+            } else {
+                "polymorphic: arms inlined"
+            });
         }
         Some(std::sync::Arc::new(first))
     }
@@ -2393,7 +2466,20 @@ impl Inner {
             std::ptr::from_ref::<rt::CallSite>(s) as i64
         };
         self.ctor_hint.set(Some(bits));
-        self.inline_code(ctor, state as u32 as usize, code_word, site, o, vm, depth, chain, budget, keep, why, inline::Via::Call)
+        self.inline_code(
+            ctor,
+            state as u32 as usize,
+            code_word,
+            site,
+            o,
+            vm,
+            depth,
+            chain,
+            budget,
+            keep,
+            why,
+            inline::Via::Call,
+        )
     }
 
     /// The functions the call out of inlined code at pc `pc` of function
@@ -2416,10 +2502,11 @@ impl Inner {
             .borrow()
             .get(&(func as u32, pc as u32))
             .map_or((Vec::new(), false), |g| g.targets());
-        let mut add = |t: rt::CallTarget| match out.iter_mut().find(|e| Rc::ptr_eq(&e.code, &t.code)) {
-            Some(e) => e.count = e.count.saturating_add(t.count),
-            None => out.push(t),
-        };
+        let mut add =
+            |t: rt::CallTarget| match out.iter_mut().find(|e| Rc::ptr_eq(&e.code, &t.code)) {
+                Some(e) => e.count = e.count.saturating_add(t.count),
+                None => out.push(t),
+            };
         if let Some(s) = site {
             overflow |= s.poly_overflow.get();
             for t in s.targets.borrow().iter() {
@@ -2454,7 +2541,15 @@ impl Inner {
     /// before (`LdaThisArg`, `Star`, `GetNamed`, `Star`) and the code runs
     /// for `new ctor(...)` (`ctor`: handle bits): `ctor.prototype`'s `name`
     /// (design-jsir.md §14.26), as a call target.
-    fn method_of_receivers(&self, code: &CodeBlock, func: usize, pc: usize, f: u32, ctor: u64, vm: &Vm) -> Option<rt::CallTarget> {
+    fn method_of_receivers(
+        &self,
+        code: &CodeBlock,
+        func: usize,
+        pc: usize,
+        f: u32,
+        ctor: u64,
+        vm: &Vm,
+    ) -> Option<rt::CallTarget> {
         use oxide_js_bytecode::code::{Insn, JitInfo};
         // The last write of `f` before `pc`: `GetNamed { obj, name }; Star f`.
         let w = (0..pc).rev().find(|&q| {
@@ -2478,7 +2573,10 @@ impl Inner {
             return None;
         }
         // No jump between the loads and the call.
-        if code.insns[d..pc].iter().any(|i| codegen::target(i).is_some()) {
+        if code.insns[d..pc]
+            .iter()
+            .any(|i| codegen::target(i).is_some())
+        {
             return None;
         }
         let name_word = *self.pools.get(func)?.get(name as usize)?;
@@ -2528,7 +2626,20 @@ impl Inner {
                 why.add("forwarded: size");
                 continue;
             }
-            if let Some(c) = self.inline_code(t.code, t.func as usize, t.code_word, 0, o, vm, depth, chain, budget, keep, why, via) {
+            if let Some(c) = self.inline_code(
+                t.code,
+                t.func as usize,
+                t.code_word,
+                0,
+                o,
+                vm,
+                depth,
+                chain,
+                budget,
+                keep,
+                why,
+                via,
+            ) {
                 arms.push(c);
             }
         }
@@ -2537,7 +2648,11 @@ impl Inner {
         let mut first = std::sync::Arc::try_unwrap(first).ok()?;
         first.alts = arms.collect();
         if stats_enabled() {
-            why.add(if via == inline::Via::Apply { "apply target inlined" } else { "call target inlined" });
+            why.add(if via == inline::Via::Apply {
+                "apply target inlined"
+            } else {
+                "call target inlined"
+            });
         }
         Some(std::sync::Arc::new(first))
     }
@@ -2577,9 +2692,26 @@ impl Inner {
             inline::Via::Getter { site, depth: d }
         };
         let code_word = rt::code_word(&code);
-        let r = self.inline_code(code, state as u32 as usize, code_word, 0, o, vm, depth, chain, budget, keep, why, via);
+        let r = self.inline_code(
+            code,
+            state as u32 as usize,
+            code_word,
+            0,
+            o,
+            vm,
+            depth,
+            chain,
+            budget,
+            keep,
+            why,
+            via,
+        );
         if r.is_some() && stats_enabled() {
-            why.add(if setter { "setter inlined" } else { "getter inlined" });
+            why.add(if setter {
+                "setter inlined"
+            } else {
+                "getter inlined"
+            });
         }
         r
     }
@@ -2658,7 +2790,18 @@ impl Inner {
             for (p, insn) in callee.insns.iter().enumerate() {
                 if matches!(*insn, Insn::New { .. }) && inline::value_ops() {
                     if deeper
-                        && let Some(nc) = self.inline_new(&callee, func, p, o, vm, depth + 1, chain, budget, keep, why)
+                        && let Some(nc) = self.inline_new(
+                            &callee,
+                            func,
+                            p,
+                            o,
+                            vm,
+                            depth + 1,
+                            chain,
+                            budget,
+                            keep,
+                            why,
+                        )
                     {
                         nested.push((p, nc.new_site, nc));
                     }
@@ -2676,7 +2819,8 @@ impl Inner {
                 // not the callee register's: forwarded below instead.
                 let inlined = if deeper
                     && !s.through.get()
-                    && let Some(nc) = self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why)
+                    && let Some(nc) =
+                        self.inline_one(Some(s), o, vm, depth + 1, chain, budget, keep, why)
                 {
                     nested.push((p, std::ptr::from_ref(s) as i64, nc));
                     true
@@ -2753,10 +2897,22 @@ impl Inner {
                 if accessor
                     && deeper
                     && inline::inline_accessors()
-                    && let (Some(site), Some(cache)) = (src.ic_addr(ic), callee.ics.get(ic as usize))
+                    && let (Some(site), Some(cache)) =
+                        (src.ic_addr(ic), callee.ics.get(ic as usize))
                 {
                     let setter = matches!(*insn, Insn::SetNamed { .. });
-                    if let Some(nc) = self.inline_accessor(cache, site, setter, o, vm, depth + 1, chain, budget, keep, why) {
+                    if let Some(nc) = self.inline_accessor(
+                        cache,
+                        site,
+                        setter,
+                        o,
+                        vm,
+                        depth + 1,
+                        chain,
+                        budget,
+                        keep,
+                        why,
+                    ) {
                         nested.push((p, 0, nc));
                     }
                 }
@@ -2785,7 +2941,13 @@ impl Inner {
         };
         if apply_fn.is_some() {
             for (p, insn) in callee.insns.iter().enumerate() {
-                let Insn::CallApplyArgs { callee: cr, this, args, .. } = *insn else {
+                let Insn::CallApplyArgs {
+                    callee: cr,
+                    this,
+                    args,
+                    ..
+                } = *insn
+                else {
                     continue;
                 };
                 let ways = inline::lazy_ways();
@@ -2806,7 +2968,8 @@ impl Inner {
                 };
                 if deeper && inline::inline_forwarded() {
                     chain.push(Rc::as_ptr(&callee));
-                    let mut targets = self.forward_targets(func, p, None, callee.jit.apply_targets(p), vm);
+                    let mut targets =
+                        self.forward_targets(func, p, None, callee.jit.apply_targets(p), vm);
                     if (targets.1 || targets.0.is_empty())
                         && let Some(bits) = ctor_hint
                         && let Some(t) = self.method_of_receivers(&callee, func, p, this, bits, vm)
@@ -2815,7 +2978,17 @@ impl Inner {
                         // arguments)` most likely calls its prototype's `m`.
                         targets = (vec![t], false);
                     }
-                    if let Some(nc) = self.inline_forward(targets, inline::Via::Apply, o, vm, depth + 1, chain, budget, keep, why) {
+                    if let Some(nc) = self.inline_forward(
+                        targets,
+                        inline::Via::Apply,
+                        o,
+                        vm,
+                        depth + 1,
+                        chain,
+                        budget,
+                        keep,
+                        why,
+                    ) {
                         nested.push((p, 0, nc));
                     }
                     chain.pop();
@@ -2832,7 +3005,10 @@ impl Inner {
         let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
             .into_iter()
             .filter(|&(p, _)| !nested.iter().any(|n| n.0 == p))
-            .filter_map(|(p, op)| vm.jit_builtin("Math", op.name()).map(|(f, off)| (p, (op, f, off))))
+            .filter_map(|(p, op)| {
+                vm.jit_builtin("Math", op.name())
+                    .map(|(f, off)| (p, (op, f, off)))
+            })
             .collect();
         let ic = inline::InlineCall {
             src,
@@ -2921,7 +3097,9 @@ impl Inner {
             };
             if why.is_some() {
                 p.cancelled = why;
-                p.ticket.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                p.ticket
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

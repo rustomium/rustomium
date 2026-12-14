@@ -106,7 +106,9 @@ pub(crate) fn subset(font: &skrifa::FontRef<'_>, used: &BTreeSet<u16>) -> Option
     new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
     let mut new_head = head.to_vec();
     // Long loca offsets; the checksum adjustment is recomputed below.
-    new_head.get_mut(50..52)?.copy_from_slice(&1u16.to_be_bytes());
+    new_head
+        .get_mut(50..52)?
+        .copy_from_slice(&1u16.to_be_bytes());
     new_head.get_mut(8..12)?.copy_from_slice(&[0; 4]);
     let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
     for tag in KEEP {

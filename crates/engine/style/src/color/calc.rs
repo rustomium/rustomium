@@ -176,8 +176,7 @@ pub fn parse(f: &Function, keywords: &[&str]) -> Option<(Node, CalcType)> {
     let ty = node.ty()?;
     // (A percentage inside a calculation of another type, `sign(50%)`,
     // has nothing to resolve against.)
-    (ty != CalcType::Length && (ty == CalcType::Percentage || !percentages))
-        .then_some((node, ty))
+    (ty != CalcType::Length && (ty == CalcType::Percentage || !percentages)).then_some((node, ty))
 }
 
 fn parse_fn(f: &Function, kws: &[&str], depth: u32) -> Option<Node> {

@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use oxide_js_bytecode::code::CodeBlock;
 use oxide_js_bytecode::{ModuleExport, ModuleInfo};
-use oxide_js_parser::ast::ImportPhase;
 use oxide_js_gc::Tracer;
+use oxide_js_parser::ast::ImportPhase;
 
 use crate::heap::{EnvKind, trace_value};
 use crate::interp::{Frame, Outcome};
@@ -485,8 +485,7 @@ impl Vm {
                 }
                 match &imp.import_name {
                     None => {
-                        let ns =
-                            self.module_namespace_phase(target, phase == ImportPhase::Defer);
+                        let ns = self.module_namespace_phase(target, phase == ImportPhase::Defer);
                         self.env_slot_set(env, imp.slot, Value::Object(ns));
                     }
                     Some(name) => {
@@ -590,7 +589,11 @@ impl Vm {
             })),
         ));
         let tag = PropertyKey::Symbol(self.symbols.to_string_tag.clone());
-        let tag_value = if deferred { "Deferred Module" } else { "Module" };
+        let tag_value = if deferred {
+            "Deferred Module"
+        } else {
+            "Module"
+        };
         self.define_value(o, tag, Value::str(tag_value), 0);
         self.obj_mut(o).extensible = false;
         if deferred {

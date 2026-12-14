@@ -294,7 +294,9 @@ impl Vm {
                 get: Some(Value::Object(g)),
                 ..
             }) => match &self.obj_for_kind(*g).kind {
-                ObjectKind::Native(n) if n.special == crate::object::NativeSpecial::LazyProperty => {
+                ObjectKind::Native(n)
+                    if n.special == crate::object::NativeSpecial::LazyProperty =>
+                {
                     Some(*g)
                 }
                 _ => None,

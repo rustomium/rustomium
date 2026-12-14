@@ -130,7 +130,10 @@ pub(crate) struct Resources {
 impl Resources {
     pub(crate) fn font(&mut self, r: Ref) -> String {
         let n = self.fonts.len();
-        self.fonts.entry(r).or_insert_with(|| format!("F{n}")).clone()
+        self.fonts
+            .entry(r)
+            .or_insert_with(|| format!("F{n}"))
+            .clone()
     }
 
     pub(crate) fn xobject(&mut self, r: Ref) -> String {
@@ -196,8 +199,16 @@ impl PdfWriter {
             return;
         }
         let size = (
-            if size.0.is_finite() { size.0.clamp(1.0, 20_000.0) } else { 816.0 },
-            if size.1.is_finite() { size.1.clamp(1.0, 20_000.0) } else { 1056.0 },
+            if size.0.is_finite() {
+                size.0.clamp(1.0, 20_000.0)
+            } else {
+                816.0
+            },
+            if size.1.is_finite() {
+                size.1.clamp(1.0, 20_000.0)
+            } else {
+                1056.0
+            },
         );
         let content = content::page_content(self, size, list, options);
         let content_ref = self.file.alloc();
@@ -235,7 +246,11 @@ impl PdfWriter {
                 }
                 let action = match &l.target {
                     LinkTarget::Url(u) => {
-                        let u: String = u.chars().filter(|c| c.is_ascii_graphic()).take(8192).collect();
+                        let u: String = u
+                            .chars()
+                            .filter(|c| c.is_ascii_graphic())
+                            .take(8192)
+                            .collect();
                         format!("/A << /S /URI /URI {} >>", text_string(&u))
                     }
                     LinkTarget::Page(i, y) => {
@@ -299,11 +314,19 @@ impl PdfWriter {
         };
         dict(
             "Font",
-            self.resources.fonts.iter().map(|(r, n)| (n.clone(), *r)).collect(),
+            self.resources
+                .fonts
+                .iter()
+                .map(|(r, n)| (n.clone(), *r))
+                .collect(),
         );
         dict(
             "XObject",
-            self.resources.xobjects.iter().map(|(r, n)| (n.clone(), *r)).collect(),
+            self.resources
+                .xobjects
+                .iter()
+                .map(|(r, n)| (n.clone(), *r))
+                .collect(),
         );
         let mut gs: Vec<(String, Ref)> = self
             .resources
@@ -315,7 +338,11 @@ impl PdfWriter {
         dict("ExtGState", gs);
         dict(
             "Shading",
-            self.resources.shadings.iter().map(|(r, n)| (n.clone(), *r)).collect(),
+            self.resources
+                .shadings
+                .iter()
+                .map(|(r, n)| (n.clone(), *r))
+                .collect(),
         );
         res.push_str(" >>");
         self.file.object(self.resources_ref, &res);
@@ -376,10 +403,15 @@ fn pdf_date(t: u64) -> String {
 fn document_id(meta: &Metadata, pages: usize) -> [u8; 16] {
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
     let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
-    let data = format!("{}\u{0}{}\u{0}{:?}\u{0}{pages}", meta.title, meta.subject, meta.created);
+    let data = format!(
+        "{}\u{0}{}\u{0}{:?}\u{0}{pages}",
+        meta.title, meta.subject, meta.created
+    );
     for b in data.bytes() {
         h1 = (h1 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-        h2 = (h2 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(5);
+        h2 = (h2 ^ u64::from(b))
+            .wrapping_mul(0x0000_0100_0000_01b3)
+            .rotate_left(5);
     }
     let mut id = [0u8; 16];
     id[..8].copy_from_slice(&h1.to_be_bytes());

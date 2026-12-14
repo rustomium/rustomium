@@ -14,7 +14,7 @@ use oxide_js_bytecode::code::CodeKind;
 
 use crate::icstats::{self, C};
 use crate::jit::{
-    CALL_NATIVE, CALL_NOT_NATIVE, ENTER_BASE, EXIT_FRAMES, EXEC_NOT_LIGHT, EXIT_THROW, JitCallOp,
+    CALL_NATIVE, CALL_NOT_NATIVE, ENTER_BASE, EXEC_NOT_LIGHT, EXIT_FRAMES, EXIT_THROW, JitCallOp,
     RETURN_BIT,
 };
 use crate::object::{NativeSpecial, ObjectKind, PureNative};
@@ -72,7 +72,9 @@ impl Vm {
     /// ([`Vm::detach_realm`]) or freed: code that ran in it runs again
     /// only if another realm shares it (cached code).
     pub fn jit_realm_detached(&self, id: u32) -> bool {
-        self.realms.get(id as usize).is_none_or(|r| r.detached || r.dead)
+        self.realms
+            .get(id as usize)
+            .is_none_or(|r| r.detached || r.dead)
     }
 
     /// The code block of the top frame (for a JIT tiering it up).
@@ -495,7 +497,10 @@ impl Vm {
                 if argc != 1 {
                     return CALL_NOT_NATIVE;
                 }
-                let (t, v) = (self.shapes.prims.val(&this), self.shapes.prims.val(&arg(self, 0)));
+                let (t, v) = (
+                    self.shapes.prims.val(&this),
+                    self.shapes.prims.val(&arg(self, 0)),
+                );
                 let n = self.jit_array_push(&t, &v);
                 if n < 0 {
                     return CALL_NOT_NATIVE;
@@ -541,12 +546,15 @@ impl Vm {
                 }
                 return i64::from(op.pc) + 1;
             }
-            i::OBJECT_IS => match self.pure_native(PureNative::ObjectIs, arg(self, 0), arg(self, 1)) {
-                Some(r) => r,
-                None => return CALL_NOT_NATIVE,
-            },
+            i::OBJECT_IS => {
+                match self.pure_native(PureNative::ObjectIs, arg(self, 0), arg(self, 1)) {
+                    Some(r) => r,
+                    None => return CALL_NOT_NATIVE,
+                }
+            }
             i::ARRAY_IS_ARRAY => {
-                match self.pure_native(PureNative::ArrayIsArray, arg(self, 0), RawValue::Undefined) {
+                match self.pure_native(PureNative::ArrayIsArray, arg(self, 0), RawValue::Undefined)
+                {
                     Some(r) => r,
                     None => return CALL_NOT_NATIVE,
                 }
@@ -992,7 +1000,9 @@ impl Vm {
             return RawValue::Empty;
         };
         let (env, sm) = (fd.env, fd.script_or_module);
-        let Some(oxide_js_bytecode::code::Constant::Function(code)) = fd.code.consts.get(c as usize) else {
+        let Some(oxide_js_bytecode::code::Constant::Function(code)) =
+            fd.code.consts.get(c as usize)
+        else {
             return RawValue::Empty;
         };
         let code = code.clone();
@@ -1002,7 +1012,10 @@ impl Vm {
     /// The code of the constructor whose handle bits a `New` recorded
     /// (`JitInfo::note_new`), if the object is still a live bytecode
     /// function that `new` runs as a frame (a constructor, not derived).
-    pub fn jit_new_target_code(&self, bits: u64) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+    pub fn jit_new_target_code(
+        &self,
+        bits: u64,
+    ) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
         let o = crate::value::ObjRef::from_bits(bits);
         if !self.is_live_object(o) {
             return None;
@@ -1010,12 +1023,16 @@ impl Vm {
         let ObjectKind::Function(fd) = &self.obj_for_kind(o).kind else {
             return None;
         };
-        (fd.code.is_constructor && fd.code.kind != CodeKind::DerivedConstructor).then(|| fd.code.clone())
+        (fd.code.is_constructor && fd.code.kind != CodeKind::DerivedConstructor)
+            .then(|| fd.code.clone())
     }
 
     /// The code of the live bytecode function with handle bits `bits`
     /// (recorded feedback, [`oxide_js_bytecode::code::JitInfo::note_apply`]).
-    pub fn jit_function_code(&self, bits: u64) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+    pub fn jit_function_code(
+        &self,
+        bits: u64,
+    ) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
         let o = crate::value::ObjRef::from_bits(bits);
         if !self.is_live_object(o) {
             return None;
@@ -1196,7 +1213,12 @@ impl Vm {
     /// or a string key the keyed site `site` or the keyed megamorphic cache
     /// answers (or that is an array index, as the index). `None`: the VM must run the instruction (getters, exotic
     /// objects, other keys). Runs no JavaScript and allocates nothing.
-    pub fn jit_inlined_get_keyed(&mut self, site: Option<&KeyedCache>, recv: RawValue, key: RawValue) -> Option<RawValue> {
+    pub fn jit_inlined_get_keyed(
+        &mut self,
+        site: Option<&KeyedCache>,
+        recv: RawValue,
+        key: RawValue,
+    ) -> Option<RawValue> {
         let o = recv.as_object()?;
         if let Some(n) = key.as_number() {
             let i = n as usize;
@@ -1230,12 +1252,16 @@ impl Vm {
         if !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. }) {
             // An in-bounds element of a typed array (not BigInt kinds:
             // their values would allocate).
-            return self.typed_get_fast(&ob, i).and_then(|v| RawValue::plain(&v));
+            return self
+                .typed_get_fast(&ob, i)
+                .and_then(|v| RawValue::plain(&v));
         }
         let d = ob.props.dense()?;
         match d.get(i) {
             Some(v) if !matches!(*v, RawValue::Empty) => Some(*v),
-            _ => self.jit_protos_without_elements(o).then_some(RawValue::Undefined),
+            _ => self
+                .jit_protos_without_elements(o)
+                .then_some(RawValue::Undefined),
         }
     }
 
@@ -1268,7 +1294,10 @@ impl Vm {
             ObjectKind::Array {
                 length,
                 length_writable,
-            } => (length as usize, length_writable && i == length as usize && d.len() == i),
+            } => (
+                length as usize,
+                length_writable && i == length as usize && d.len() == i,
+            ),
             // Elements of other objects may have attributes (as the inline
             // path, Arrays only).
             _ => return false,
@@ -1581,7 +1610,12 @@ impl Vm {
     /// answers for receiver `recv` and string key `key` (not an array
     /// index), into the accumulator. Returns false (nothing read) for
     /// anything else. Runs no JavaScript and allocates nothing.
-    pub fn jit_keyed_string_load(&mut self, site: &KeyedCache, recv: RawValue, key: RawValue) -> bool {
+    pub fn jit_keyed_string_load(
+        &mut self,
+        site: &KeyedCache,
+        recv: RawValue,
+        key: RawValue,
+    ) -> bool {
         let (Some(o), Raw::String(p)) = (recv.as_object(), key.unpack()) else {
             if crate::icstats::on() {
                 let d = self.keyed_kind(&recv, &key);
@@ -1597,7 +1631,10 @@ impl Vm {
         // keys that are not array indices (`Vm::get_keyed_string` fills
         // them after that test), and an entry matches the very string.
         let s = self.shapes.prims.str(p);
-        let hit = if s.len() == 6 && s.eq_str("length") && matches!(self.obj(o).kind, ObjectKind::Array { .. }) {
+        let hit = if s.len() == 6
+            && s.eq_str("length")
+            && matches!(self.obj(o).kind, ObjectKind::Array { .. })
+        {
             None
         } else {
             self.keyed_site_load(site, o, s)
@@ -1690,7 +1727,9 @@ impl Vm {
             // A bytecode getter (a class's `get x()`), a missing getter or
             // another callable: called from here, not by looking the site
             // up again in `jit_get_named`.
-            if crate::icstats::on() && g.is_some_and(|g| matches!(self.obj(g).kind, ObjectKind::Function(_))) {
+            if crate::icstats::on()
+                && g.is_some_and(|g| matches!(self.obj(g).kind, ObjectKind::Function(_)))
+            {
                 crate::icstats::count(crate::icstats::C::GetterJitBytecode);
             }
             self.frames[fi].pc = pc as usize + 1;
@@ -1751,7 +1790,10 @@ impl Vm {
         let Some(o) = recv.as_object() else {
             return false;
         };
-        if !matches!(self.frames[fi].code.consts.get(name as usize), Some(Constant::String(_))) {
+        if !matches!(
+            self.frames[fi].code.consts.get(name as usize),
+            Some(Constant::String(_))
+        ) {
             return false;
         }
         let Some(ic::LoadHit::Raw(v)) = self.site_load(fi, o, name, site, false) else {
@@ -1989,7 +2031,10 @@ impl Vm {
         }
         self.note_dense_miss(fi);
         if crate::icstats::on() {
-            let d = self.keyed_kind(&self.stack[rb + obj as usize], &self.stack[rb + key as usize]);
+            let d = self.keyed_kind(
+                &self.stack[rb + obj as usize],
+                &self.stack[rb + key as usize],
+            );
             crate::icstats::named(crate::icstats::C::JitKeyedSet, &d);
         }
         let o = self.shapes.prims.val(&self.stack[rb + obj as usize]);
@@ -2010,10 +2055,18 @@ impl Vm {
                 let ob = self.obj_for_kind(o);
                 match &ob.kind {
                     ObjectKind::Array { .. } => {
-                        if ob.props.dense().is_some() { "array" } else { "array-sparse" }
+                        if ob.props.dense().is_some() {
+                            "array"
+                        } else {
+                            "array-sparse"
+                        }
                     }
                     ObjectKind::Ordinary => {
-                        if ob.props.is_dict() { "ordinary-dict" } else { "ordinary" }
+                        if ob.props.is_dict() {
+                            "ordinary-dict"
+                        } else {
+                            "ordinary"
+                        }
                     }
                     ObjectKind::Host(_) => "host",
                     ObjectKind::Native(_) | ObjectKind::Function(_) => "function",
@@ -2026,10 +2079,12 @@ impl Vm {
             }
         };
         let k = if let Some(n) = key.as_number() {
-            let len = recv.as_object().and_then(|o| match self.obj_for_kind(o).kind {
-                ObjectKind::Array { length, .. } => Some(f64::from(length)),
-                _ => None,
-            });
+            let len = recv
+                .as_object()
+                .and_then(|o| match self.obj_for_kind(o).kind {
+                    ObjectKind::Array { length, .. } => Some(f64::from(length)),
+                    _ => None,
+                });
             if n.fract() != 0.0 || n < 0.0 {
                 "num-frac"
             } else {

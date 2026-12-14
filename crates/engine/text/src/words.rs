@@ -119,7 +119,9 @@ fn inert(font: &skrifa::FontRef<'_>) -> Result<bool, ReadError> {
     if let Ok(gsub) = font.gsub() {
         for lookup in gsub.lookup_list()?.lookups().iter() {
             let lookup = lookup?;
-            if lookup.lookup_flag().contains(LookupFlag::IGNORE_BASE_GLYPHS)
+            if lookup
+                .lookup_flag()
+                .contains(LookupFlag::IGNORE_BASE_GLYPHS)
                 || gsub_involves(&lookup.subtables()?, space)?
             {
                 return Ok(false);
@@ -129,7 +131,9 @@ fn inert(font: &skrifa::FontRef<'_>) -> Result<bool, ReadError> {
     if let Ok(gpos) = font.gpos() {
         for lookup in gpos.lookup_list()?.lookups().iter() {
             let lookup = lookup?;
-            if lookup.lookup_flag().contains(LookupFlag::IGNORE_BASE_GLYPHS)
+            if lookup
+                .lookup_flag()
+                .contains(LookupFlag::IGNORE_BASE_GLYPHS)
                 || gpos_involves(&lookup.subtables()?, space)?
             {
                 return Ok(false);
@@ -203,7 +207,11 @@ fn gsub_involves(subtables: &SubstitutionSubtables<'_>, space: GlyphId) -> Resul
                 if covers(t.coverage(), space)? {
                     return Ok(true);
                 }
-                for c in t.backtrack_coverages().iter().chain(t.lookahead_coverages().iter()) {
+                for c in t
+                    .backtrack_coverages()
+                    .iter()
+                    .chain(t.lookahead_coverages().iter())
+                {
                     if covers(c, space)? {
                         return Ok(true);
                     }
@@ -328,9 +336,14 @@ fn pair_involves(t: &PairPos<'_>, space: GlyphId) -> Result<bool, ReadError> {
 }
 
 fn zero(v: &skrifa::raw::tables::gpos::ValueRecord<'_>) -> bool {
-    [v.x_placement(), v.y_placement(), v.x_advance(), v.y_advance()]
-        .iter()
-        .all(|x| x.unwrap_or(0) == 0)
+    [
+        v.x_placement(),
+        v.y_placement(),
+        v.x_advance(),
+        v.y_advance(),
+    ]
+    .iter()
+    .all(|x| x.unwrap_or(0) == 0)
         && v.x_placement_device().is_none()
         && v.y_placement_device().is_none()
         && v.x_advance_device().is_none()
@@ -363,7 +376,11 @@ fn context_involves(t: &SequenceContext<'_>, space: GlyphId) -> Result<bool, Rea
             let class = class_of(t.class_def(), space)?;
             for set in t.class_seq_rule_sets().iter().flatten() {
                 for rule in set?.class_seq_rules().iter() {
-                    if rule?.input_sequence().iter().any(|c| u32::from(c.get()) == class) {
+                    if rule?
+                        .input_sequence()
+                        .iter()
+                        .any(|c| u32::from(c.get()) == class)
+                    {
                         return Ok(true);
                     }
                 }
@@ -391,9 +408,9 @@ fn chain_involves(t: &ChainedSequenceContext<'_>, space: GlyphId) -> Result<bool
             for set in t.chained_seq_rule_sets().iter().flatten() {
                 for rule in set?.chained_seq_rules().iter() {
                     let rule = rule?;
-                    let is_space = |g: &skrifa::raw::types::BigEndian<skrifa::raw::types::GlyphId16>| {
-                        GlyphId::from(g.get()) == space
-                    };
+                    let is_space = |g: &skrifa::raw::types::BigEndian<
+                        skrifa::raw::types::GlyphId16,
+                    >| { GlyphId::from(g.get()) == space };
                     if rule.backtrack_sequence().iter().any(is_space)
                         || rule.input_sequence().iter().any(is_space)
                         || rule.lookahead_sequence().iter().any(is_space)
@@ -414,9 +431,18 @@ fn chain_involves(t: &ChainedSequenceContext<'_>, space: GlyphId) -> Result<bool
             for set in t.chained_class_seq_rule_sets().iter().flatten() {
                 for rule in set?.chained_class_seq_rules().iter() {
                     let rule = rule?;
-                    if rule.backtrack_sequence().iter().any(|c| u32::from(c.get()) == back)
-                        || rule.input_sequence().iter().any(|c| u32::from(c.get()) == input)
-                        || rule.lookahead_sequence().iter().any(|c| u32::from(c.get()) == ahead)
+                    if rule
+                        .backtrack_sequence()
+                        .iter()
+                        .any(|c| u32::from(c.get()) == back)
+                        || rule
+                            .input_sequence()
+                            .iter()
+                            .any(|c| u32::from(c.get()) == input)
+                        || rule
+                            .lookahead_sequence()
+                            .iter()
+                            .any(|c| u32::from(c.get()) == ahead)
                     {
                         return Ok(true);
                     }
@@ -512,12 +538,20 @@ impl WordCache {
             .map(|(_, f)| f.clone())
     }
 
-    pub(crate) fn set_font(&mut self, hash: u64, style: &crate::TextStyle, font: Option<crate::Font>) {
+    pub(crate) fn set_font(
+        &mut self,
+        hash: u64,
+        style: &crate::TextStyle,
+        font: Option<crate::Font>,
+    ) {
         // (Bounded: pages use a few hundred text styles at most.)
         if self.fonts.len() >= 4096 {
             self.fonts.clear();
         }
-        self.fonts.entry(hash).or_default().push((style.clone(), font));
+        self.fonts
+            .entry(hash)
+            .or_default()
+            .push((style.clone(), font));
     }
 
     /// The table of `style` (created if needed), after dropping everything
@@ -664,8 +698,17 @@ mod tests {
     fn words_shape_as_the_whole_run_in_system_fonts() {
         let mut cx = crate::FontContext::with_system_fonts();
         for family in [
-            "Verdana", "Arial", "Segoe UI", "Times New Roman", "Georgia", "Tahoma",
-            "Calibri", "Courier New", "DejaVu Sans", "Liberation Sans", "Helvetica",
+            "Verdana",
+            "Arial",
+            "Segoe UI",
+            "Times New Roman",
+            "Georgia",
+            "Tahoma",
+            "Calibri",
+            "Courier New",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Helvetica",
         ] {
             let style = crate::TextStyle {
                 families: vec![crate::FontFamily::named(family)],
@@ -675,7 +718,11 @@ mod tests {
             for text in SAMPLES {
                 applied |= same_as_at_once(&mut cx, text, &style);
             }
-            let primary = cx.resolve(&style).into_iter().next().map(|f| f.family_name().to_owned());
+            let primary = cx
+                .resolve(&style)
+                .into_iter()
+                .next()
+                .map(|f| f.family_name().to_owned());
             eprintln!("{family} ({primary:?}): word path {applied}");
         }
     }

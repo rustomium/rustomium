@@ -586,7 +586,9 @@ impl Script {
                 self.hosts.insert(n, o);
                 let all: Vec<Value> = self.hosts.values().map(|&o| Value::Object(o)).collect();
                 let a = self.vm().new_array(all);
-                self.vm().host_data.insert("wasm-spec hosts", Value::Object(a));
+                self.vm()
+                    .host_data
+                    .insert("wasm-spec hosts", Value::Object(a));
                 o
             }
         };

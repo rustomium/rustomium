@@ -838,7 +838,11 @@ pub(crate) fn main() -> ExitCode {
         }
         // The first file's report is `PREFIX.timed`, the others'
         // `PREFIX.timed<k+1>` (e.g. one file per benchmark iteration).
-        let suffix = if k == 0 { String::new() } else { (k + 1).to_string() };
+        let suffix = if k == 0 {
+            String::new()
+        } else {
+            (k + 1).to_string()
+        };
         match std::fs::read_to_string(file) {
             Ok(text) => {
                 let windows = parse_windows(&text);

@@ -1023,7 +1023,12 @@ pub(crate) fn eval_const(
                     let n = layout.fields.len();
                     let vals = stack.split_off(stack.len().saturating_sub(n));
                     for (i, v) in vals.iter().enumerate() {
-                        crate::gc::store(&mut data, layout.offsets[i] as usize, layout.fields[i].storage, v);
+                        crate::gc::store(
+                            &mut data,
+                            layout.offsets[i] as usize,
+                            layout.fields[i].storage,
+                            v,
+                        );
                     }
                 }
                 [crate::gc::alloc(vm, layout, data), 0]

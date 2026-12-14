@@ -109,7 +109,12 @@ impl HostPayload for GcObject {
     }
 }
 
-fn get_own(_: &mut Vm, _: ObjRef, _: &PropertyKey, _: bool) -> JsResult<Option<oxide_js_vm::PropertyDescriptor>> {
+fn get_own(
+    _: &mut Vm,
+    _: ObjRef,
+    _: &PropertyKey,
+    _: bool,
+) -> JsResult<Option<oxide_js_vm::PropertyDescriptor>> {
     Ok(None)
 }
 

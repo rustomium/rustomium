@@ -129,21 +129,30 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             ..Effects::PURE
         },
         Op::ExecInlined { .. } | Op::CallLazy { .. } => Effects::ALL,
-        Op::InlineGuard { .. } | Op::InlineGuardV { .. } | Op::IsBuiltin { .. } | Op::PoolWord(_) => Effects {
+        Op::InlineGuard { .. }
+        | Op::InlineGuardV { .. }
+        | Op::IsBuiltin { .. }
+        | Op::PoolWord(_) => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
-        Op::LoadNamedSiteOrHole { .. } | Op::LoadNamedSoft { .. } | Op::AccessorFn { .. } => Effects {
-            reads: loc::HEAP,
-            ..Effects::PURE
-        },
+        Op::LoadNamedSiteOrHole { .. } | Op::LoadNamedSoft { .. } | Op::AccessorFn { .. } => {
+            Effects {
+                reads: loc::HEAP,
+                ..Effects::PURE
+            }
+        }
         Op::LoadDenseElement { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             ..Effects::PURE
         },
         // Strings are compared by `h_strict_eq`, environment slots read by
         // `h_value_op`: neither reaches a safepoint.
-        Op::EqWords { .. } | Op::LoadElementV { .. } | Op::EnvLoad { .. } | Op::NamedGetV { .. } | Op::NoFields => Effects {
+        Op::EqWords { .. }
+        | Op::LoadElementV { .. }
+        | Op::EnvLoad { .. }
+        | Op::NamedGetV { .. }
+        | Op::NoFields => Effects {
             reads: loc::HEAP,
             ..Effects::PURE
         },

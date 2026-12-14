@@ -17,7 +17,10 @@ use super::eval;
 fn many_locals(n: usize, calls: usize) -> String {
     let mut s = String::from("function big(o) {\n");
     for i in 0..n {
-        s.push_str(&format!("  let v{i} = o.a + {i};\n  if (v{i} > {}) o.b = v{i};\n", i * 3));
+        s.push_str(&format!(
+            "  let v{i} = o.a + {i};\n  if (v{i} > {}) o.b = v{i};\n",
+            i * 3
+        ));
     }
     let sum: Vec<String> = (0..n).step_by(7).map(|i| format!("v{i}")).collect();
     s.push_str(&format!("  return {};\n}}\n", sum.join(" + ")));

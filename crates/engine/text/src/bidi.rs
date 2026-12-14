@@ -188,7 +188,11 @@ mod tests {
             for base in [BaseDirection::Auto, BaseDirection::Ltr] {
                 let fast = text.chars().all(never_raised);
                 if fast {
-                    assert_eq!(BidiLevels::new(text, base).levels, resolved(text, base), "{text:?}");
+                    assert_eq!(
+                        BidiLevels::new(text, base).levels,
+                        resolved(text, base),
+                        "{text:?}"
+                    );
                     assert_eq!(BidiLevels::new(text, base).base_level, 0);
                 }
             }
