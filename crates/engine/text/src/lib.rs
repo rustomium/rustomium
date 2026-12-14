@@ -27,6 +27,7 @@ pub mod segment;
 mod shape;
 pub mod system;
 pub mod webfont;
+mod words;
 
 pub use context::{
     BUNDLED_FAMILY, BUNDLED_FONT, FontContext, FontRegistrationError, FontSource,

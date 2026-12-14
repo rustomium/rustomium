@@ -246,6 +246,9 @@ pub(crate) struct FontInner {
     pub(crate) face_features: Option<Arc<[FontFeature]>>,
     /// The face's GSUB feature tags (read on first use).
     pub(crate) gsub_features: std::sync::OnceLock<Vec<[u8; 4]>>,
+    /// Whether no substitution or positioning involves the space glyph
+    /// (read on first use, see [`crate::words`]).
+    pub(crate) space_inert: std::sync::OnceLock<bool>,
     /// The content key of the installed font file the data was mapped
     /// from (system fonts, see [`crate::system`]).
     pub(crate) system_file: Option<u64>,
@@ -331,6 +334,7 @@ impl Font {
             unicode_range: None,
             face_features: None,
             gsub_features: std::sync::OnceLock::new(),
+            space_inert: std::sync::OnceLock::new(),
             system_file: None,
             plans: Mutex::new(Vec::new()),
         })))
@@ -397,6 +401,16 @@ impl Font {
             })
             .binary_search(tag)
             .is_ok()
+    }
+
+    /// Whether text in this face can be shaped a word at a time: no
+    /// glyph substitution or positioning involves the space glyph (see
+    /// [`crate::words`]).
+    pub(crate) fn space_is_inert(&self) -> bool {
+        *self
+            .0
+            .space_inert
+            .get_or_init(|| crate::words::space_is_inert(self.0.blob.as_ref(), self.0.index))
     }
 
     /// The features a web face's `font-feature-settings` descriptor sets

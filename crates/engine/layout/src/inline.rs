@@ -2562,7 +2562,7 @@ fn kern_mark(ctx: &mut LayoutContext<'_>, st: &InlineLayout<'_>, root: &mut Node
     let rtl = st.container.direction == Direction::Rtl;
     let (mx, mw) = (root.children[i].x, root.children[i].width);
     // The text the mark follows (in the line's direction).
-    fn find<'n>(node: &'n Node, at: f32, rtl: bool) -> Option<&'n Node> {
+    fn find(node: &Node, at: f32, rtl: bool) -> Option<&Node> {
         if let NodeKind::Text { .. } = node.kind {
             let edge = if rtl { node.x } else { node.x + node.width };
             return ((edge - at).abs() < 0.01 && node.width > 0.0).then_some(node);

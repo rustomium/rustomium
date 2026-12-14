@@ -216,6 +216,9 @@ impl FontContext {
         style: &TextStyle,
         base: BaseDirection,
     ) -> ShapedText {
+        if let Some(shaped) = self.shape_by_words(text, style, base) {
+            return shaped;
+        }
         let generation = self.generation();
         let hash = ShapeCache::hash(text, style, base);
         if let Some(hit) = self.shape_cache.get(generation, hash, text, style, base) {
@@ -233,19 +236,144 @@ impl FontContext {
         (self.shape_cache.hits, self.shape_cache.misses)
     }
 
-    /// The entries of the shaped-line cache and an estimate of their heap
-    /// bytes (a diagnostic, see `RUSTOMIUM_MEM_STATS`).
+    /// The entries of the shaped-line and shaped-word caches and an
+    /// estimate of their heap bytes (a diagnostic, see
+    /// `RUSTOMIUM_MEM_STATS`; [`FontContext::word_cache_size`] is the
+    /// shaped-word part).
     pub fn shape_cache_size(&self) -> (usize, usize) {
-        self.shape_cache.size()
+        let (lines, line_bytes) = self.shape_cache.size();
+        let (words, word_bytes) = self.word_cache.size();
+        (lines + words, line_bytes + word_bytes)
     }
 
-    /// Empties the shaped-line cache (memory trims: the next layout shapes
-    /// its text again).
+    /// Empties the shaped-line and shaped-word caches (memory trims: the
+    /// next layout shapes its text again).
     pub fn clear_shape_cache(&mut self) {
         self.shape_cache.clear();
+        self.word_cache.clear();
     }
 
-    fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
+    /// The entries of the shaped-word cache and an estimate of their heap
+    /// bytes (a diagnostic, see `RUSTOMIUM_MEM_STATS`).
+    pub fn word_cache_size(&self) -> (usize, usize) {
+        self.word_cache.size()
+    }
+
+    /// Shapes `text` a word at a time from the shaped-word cache (see
+    /// [`crate::words`]), when that gives what shaping it at once would:
+    /// left-to-right plain Latin text ([`crate::words::plain_text`]) whose
+    /// primary font covers it and involves the space glyph in no
+    /// substitution or positioning. `None`: shape it at once.
+    pub(crate) fn shape_by_words(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+    ) -> Option<ShapedText> {
+        if base == BaseDirection::Rtl
+            || text.is_empty()
+            || style.small_caps != SmallCaps::None
+            || !crate::words::plain_text(text)
+        {
+            return None;
+        }
+        let generation = self.generation();
+        let hash = ShapeCache::hash("", style, BaseDirection::Ltr);
+        let font = match self.word_cache.font_for(generation, hash, style) {
+            Some(font) => font?,
+            None => {
+                let primary = self.resolve(style).into_iter().next();
+                let font = primary
+                    .filter(|p| p.0.unicode_range.is_none() && p.space_is_inert())
+                    .map(|p| self.varied(&p, style));
+                self.word_cache.set_font(hash, style, font.clone());
+                font?
+            }
+        };
+        // (The run-at-once path takes the first font of the stack covering
+        // the first character; later characters it does not cover come
+        // out as glyph 0 below, and spaces stay in the font before them.)
+        if !font.covers(text.chars().next()?) {
+            return None;
+        }
+        let metrics = font.metrics(style.size);
+        let index = self.word_cache.style_index(generation, hash, style);
+        let features: Vec<Feature> = style
+            .features
+            .iter()
+            .map(|f| Feature::new(Tag::new(&f.tag), f.value, ..))
+            .collect();
+        let language = style.language.as_deref().and_then(Language::new);
+        let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(text.len());
+        let mut advance = 0.0;
+        let mut shaped_any = false;
+        let mut push = |glyphs: &mut Vec<ShapedGlyph>, word: &[ShapedGlyph], at: usize| {
+            for g in word {
+                advance += g.x_advance;
+                glyphs.push(ShapedGlyph {
+                    cluster: g.cluster + at as u32,
+                    ..*g
+                });
+            }
+        };
+        for range in crate::words::words(text) {
+            let word = &text[range.clone()];
+            let keep = word.len() <= crate::words::MAX_WORD;
+            if keep && let Some(cached) = self.word_cache.get(index, word) {
+                push(&mut glyphs, cached?, range.start);
+                continue;
+            }
+            shaped_any = true;
+            let item = Item {
+                range: 0..word.len(),
+                font: 0,
+                script: *b"Latn",
+                level: 0,
+            };
+            let run = shape_item(word, &item, &font, style.size, &features, language.clone());
+            let covered = run.glyphs.iter().all(|g| g.id != 0);
+            if keep {
+                self.word_cache.insert(
+                    index,
+                    word,
+                    covered.then(|| run.glyphs.clone().into_boxed_slice()),
+                );
+            }
+            if !covered {
+                return None;
+            }
+            push(&mut glyphs, &run.glyphs, range.start);
+        }
+        if shaped_any {
+            self.shape_cache.misses += 1;
+        } else {
+            self.shape_cache.hits += 1;
+        }
+        let run = ShapedRun {
+            font,
+            size: style.size,
+            range: 0..text.len(),
+            level: 0,
+            script: *b"Latn",
+            x: 0.0,
+            advance,
+            glyphs,
+        };
+        let mut clusters = Vec::with_capacity(run.glyphs.len());
+        collect_clusters(&run, &mut clusters);
+        Some(ShapedText {
+            runs: vec![run],
+            width: advance,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            line_gap: metrics.line_gap,
+            text_len: text.len(),
+            clusters,
+            rtl: false,
+        })
+    }
+
+    pub(crate) fn shape_uncached(&mut self, text: &str, style: &TextStyle, base: BaseDirection) -> ShapedText {
         let stack = self.resolve(style);
         let primary = self.varied(&stack[0], style).metrics(style.size);
         let bidi = BidiLevels::new(text, base);
@@ -662,7 +790,7 @@ impl ShapeCache {
 
 /// FxHash (rustc's): fast for short keys.
 #[derive(Default, Clone, Copy)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 impl std::hash::Hasher for FxHasher {
     fn write(&mut self, bytes: &[u8]) {
@@ -899,6 +1027,36 @@ fn shape_item(
 /// Appends the clusters of `run` (positioned at `run.x`) in visual order.
 fn collect_clusters(run: &ShapedRun, out: &mut Vec<ClusterExtent>) {
     let rtl = run.is_rtl();
+    // Clusters in logical order (left-to-right runs, as a rule): each
+    // ends where the next one starts.
+    if run.glyphs.is_sorted_by_key(|g| g.cluster) {
+        let first_new = out.len();
+        out.reserve(run.glyphs.len());
+        let mut pen = run.x;
+        for g in &run.glyphs {
+            let start = g.cluster as usize;
+            let in_run = out.len() > first_new;
+            match out.last_mut() {
+                Some(last) if in_run && last.start == start => {
+                    last.x1 = pen + g.x_advance;
+                }
+                last => {
+                    if in_run && let Some(last) = last {
+                        last.end = start;
+                    }
+                    out.push(ClusterExtent {
+                        start,
+                        end: run.range.end,
+                        x0: pen,
+                        x1: pen + g.x_advance,
+                        rtl,
+                    });
+                }
+            }
+            pen += g.x_advance;
+        }
+        return;
+    }
     // Distinct cluster starts in logical order, to find each cluster's end.
     let mut starts: Vec<usize> = run.glyphs.iter().map(|g| g.cluster as usize).collect();
     starts.sort_unstable();

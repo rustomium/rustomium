@@ -394,6 +394,8 @@ impl Engine {
     pub(crate) fn mem_json(&self, o: &mut crate::memstats::JsonOut) {
         let (shape_entries, shape_bytes) = self.fonts.borrow().shape_cache_size();
         o.count("shape_cache", shape_entries, shape_bytes);
+        let (word_entries, word_bytes) = self.fonts.borrow().word_cache_size();
+        o.count("shape_cache_words", word_entries, word_bytes);
         let mut kept = rustomium_layout::KeptSize::default();
         let mut journal = 0;
         let mut styled = 0;

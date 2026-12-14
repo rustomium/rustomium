@@ -220,8 +220,9 @@ struct Ancestor {
     user_scroller: Option<NodeId>,
     /// The scroll offset (of scroll containers).
     scroll_offset: Point,
-    /// For scroll containers: the far corner of their content's extent,
-    /// unscrolled and without the sticky offsets of their children
+    /// For the nearest scroll container when it is the sticky box's
+    /// containing block: the far corner of its content's extent,
+    /// unscrolled and without the sticky offsets of its children
     /// (absolute; see [`content_extent`]).
     extent_end: Option<Point>,
     /// The box has a transform.
@@ -288,15 +289,46 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
     let Some((&last, init)) = path.split_last() else {
         return false;
     };
+    let Some((old, state)) = place(root, init, last, scroll, viewport) else {
+        return false;
+    };
+    let mut list = root;
+    for &i in init {
+        let Some(next) = list.get_mut(i).and_then(children_mut) else {
+            return false;
+        };
+        list = next;
+    }
+    let Some(Fragment::Box(b)) = list.get_mut(last) else {
+        return false;
+    };
+    let unshifted = b.rect.translate(-old.x, -old.y);
+    let offset = state.as_ref().map_or(Point::ZERO, |s| s.offset);
+    b.rect = unshifted.translate(offset.x, offset.y);
+    b.sticky = state.map(Box::new);
+    offset != old
+}
+
+/// The current offset of the sticky box at `init` + `last` and its new
+/// state (see [`apply_one`]).
+fn place(
+    root: &FragmentList,
+    init: &[usize],
+    last: usize,
+    scroll: Point,
+    viewport: Size,
+) -> Option<(Point, Option<StickyState>)> {
     let mut ancestors: Vec<Ancestor> = Vec::new();
+    // The scroll containers among them, with their border-box origin
+    // (absolute): their content extent is only needed when one is the
+    // sticky box's containing block (see `compute`).
+    let mut scrollers: Vec<(&BoxFragment, Point)> = Vec::new();
     let mut origin = Point::ZERO;
     let mut list = root;
     for (depth, &i) in init.iter().enumerate() {
-        let Some(f) = list.get_mut(i) else {
-            return false;
-        };
+        let f = list.get(i)?;
         let abs = f.rect().translate(origin.x, origin.y);
-        if let Fragment::Box(b) = &*f {
+        if let Fragment::Box(b) = f {
             let padding_box = abs.deflate(b.border);
             // The root element's `overflow` applies to the viewport (CSS
             // Overflow 3 §3.3): it is never the scroll container a sticky
@@ -320,38 +352,45 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
                     .then_some(b.node)
                     .flatten(),
                 scroll_offset: b.scroll_offset,
-                extent_end: (is_scroll_container(b) && !root_element)
-                    .then(|| content_extent(b, abs.origin())),
+                extent_end: None,
                 transformed: b.transform.is_some(),
             });
+            if is_scroll_container(b) && !root_element {
+                scrollers.push((b, abs.origin()));
+            }
         }
         origin = abs.origin();
-        let Some(next) = children_mut(f) else {
-            return false;
-        };
-        list = next;
+        list = f.child_list()?;
     }
-    let Some(Fragment::Box(b)) = list.get_mut(last) else {
-        return false;
+    let Some(Fragment::Box(b)) = list.get(last) else {
+        return None;
     };
     let old = b.sticky.as_ref().map_or(Point::ZERO, |s| s.offset);
+    if b.style.position != Position::Sticky {
+        return Some((old, None));
+    }
+    // The extent of the nearest scroll container, if it is the containing
+    // block (`compute` reads it only then).
+    let container = ancestors.iter().rposition(|a| a.scrollport.is_some());
+    let table_part = is_table_part(&b.style);
+    let cb = ancestors
+        .iter()
+        .rposition(|a| if table_part { a.table } else { a.block });
+    if let Some(i) = container
+        && cb == Some(i)
+        && let Some(&(s, at)) = scrollers.last()
+    {
+        ancestors[i].extent_end = Some(content_extent(s, at));
+    }
     let unshifted = b.rect.translate(-old.x, -old.y);
-    let sticky = b.style.position == Position::Sticky;
-    let state = sticky
-        .then(|| {
-            compute(
-                b,
-                unshifted.translate(origin.x, origin.y),
-                &ancestors,
-                scroll,
-                viewport,
-            )
-        })
-        .flatten();
-    let offset = state.as_ref().map_or(Point::ZERO, |s| s.offset);
-    b.rect = unshifted.translate(offset.x, offset.y);
-    b.sticky = state.map(Box::new);
-    offset != old
+    let state = compute(
+        b,
+        unshifted.translate(origin.x, origin.y),
+        &ancestors,
+        scroll,
+        viewport,
+    );
+    Some((old, state))
 }
 
 fn compute(

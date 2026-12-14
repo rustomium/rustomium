@@ -432,21 +432,12 @@ fn root_writing_mode(tree: &BoxTree, dom: &Dom, root: BoxId) -> WritingMode {
     r.style.writing_mode
 }
 
-fn has_vertical(tree: &BoxTree, id: BoxId, depth: usize) -> bool {
-    let b = tree.get(id);
-    if b.style.writing_mode.is_vertical() {
-        return true;
-    }
-    depth < crate::box_tree::MAX_DEPTH * 2
-        && b.children.iter().any(|&c| has_vertical(tree, c, depth + 1))
-}
-
 /// For a document with vertical writing modes: the box tree to lay out
 /// (see the module docs) and what layout needs to know. `None` for
 /// horizontal documents (laid out as they are).
 pub(crate) fn prepare(tree: &BoxTree, dom: &Dom) -> Option<(BoxTree, WmInfo)> {
     let root = tree.root()?;
-    if !has_vertical(tree, root, 0) {
+    if !tree.has_vertical(root) {
         return None;
     }
     let mut copy = tree.clone();
