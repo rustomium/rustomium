@@ -272,6 +272,15 @@ pub(crate) struct Bufs {
     for_ins: Vec<Box<crate::object::ForInData>>,
     for_in_demand: usize,
     for_in_cap: usize,
+    /// Nanoseconds [`Bufs::flush`] took since the last
+    /// [`Bufs::start_cycle`] (for `OXJS_EVENT_LOG`).
+    pub(crate) flush_ns: u64,
+    /// Code that dead functions were the last to hold, released a block
+    /// at a time between safepoints ([`Bufs::release_dead_code`]) rather
+    /// than in the collection's pause: dropping the code of a script whose
+    /// realm died (thousands of nested code blocks) took up to 300 ms in a
+    /// single full collection.
+    pub(crate) dead_code: Vec<std::rc::Rc<oxide_js_bytecode::CodeBlock>>,
 }
 
 /// Bounds of how many function data and for-in boxes [`Bufs`] keeps.
@@ -290,6 +299,7 @@ const MAX_OVERFLOW_BOXES: usize = 4096;
 impl Bufs {
     /// See [`VecPool::start_cycle`].
     pub(crate) fn start_cycle(&mut self) {
+        self.flush_ns = 0;
         self.slots.start_cycle();
         self.values.start_cycle();
         self.raws.start_cycle();
@@ -359,13 +369,17 @@ impl Bufs {
     }
 
     fn give_function(&mut self, mut b: Box<crate::object::FunctionData>) {
-        if self.functions.len() >= self.function_cap.max(MIN_BOXES) {
-            return;
-        }
-        b.code = self
+        let none = self
             .no_code
             .get_or_insert_with(|| std::rc::Rc::new(empty_code()))
             .clone();
+        let code = std::mem::replace(&mut b.code, none);
+        if std::rc::Rc::strong_count(&code) == 1 {
+            self.dead_code.push(code);
+        }
+        if self.functions.len() >= self.function_cap.max(MIN_BOXES) {
+            return;
+        }
         b.home = None;
         b.class = None;
         self.functions.push(b);
@@ -417,6 +431,21 @@ impl Bufs {
         b.fetched = false;
         b.last = false;
         self.for_ins.push(b);
+    }
+
+    /// Drops up to `n` code blocks of [`Bufs::dead_code`], each without
+    /// the blocks it holds (they join the queue). Returns whether any is
+    /// left.
+    pub(crate) fn release_dead_code(&mut self, n: usize) -> bool {
+        for _ in 0..n {
+            let Some(c) = self.dead_code.pop() else {
+                break;
+            };
+            if let Ok(mut c) = std::rc::Rc::try_unwrap(c) {
+                c.take_nested(&mut self.dead_code);
+            }
+        }
+        !self.dead_code.is_empty()
     }
 
     /// Takes back an internal slot list.
@@ -512,6 +541,7 @@ impl Bufs {
     /// Reclaims the cells passed to [`Bufs::defer`].
     pub(crate) fn flush(&mut self) {
         use crate::heap::{Cell, EnvKind};
+        let t = crate::evlog::enabled().then(std::time::Instant::now);
         let mut batch = std::mem::take(&mut self.batch);
         let mut sum = 0usize;
         for c in &batch {
@@ -528,6 +558,9 @@ impl Bufs {
             self.reclaim(c);
         }
         self.batch = batch;
+        if let Some(t) = t {
+            self.flush_ns += t.elapsed().as_nanos() as u64;
+        }
     }
 
     /// Bytes held by the pools.

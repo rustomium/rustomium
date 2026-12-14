@@ -161,6 +161,20 @@ impl Trace for Cell {
         matches!(self, Cell::Object(o) if matches!(o.kind, ObjectKind::Host(_)))
     }
 
+    #[inline]
+    fn prefetch(&self) {
+        match self {
+            Cell::Object(o) => o.props.prefetch(),
+            Cell::Env(e) => {
+                if let EnvKind::Decl(d) = &e.kind
+                    && !d.slots.is_empty()
+                {
+                    oxide_js_gc::prefetch(d.slots.as_ptr());
+                }
+            }
+        }
+    }
+
     fn trace(&self, t: &mut Tracer) {
         match self {
             Cell::Env(e) => {

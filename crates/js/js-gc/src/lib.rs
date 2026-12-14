@@ -57,6 +57,13 @@
 //!   lifetime model without reference counting. Minor collections do not
 //!   trace old cells, so they keep every young cell that answers
 //!   [`Trace::minor_root`] (such as wrappers of external objects).
+//! * **Sweeping never visits free slots.** The flag bytes say which slots
+//!   hold a cell (`ALLOC`), so a full collection's sweep reads the flags
+//!   eight at a time and only touches the slots of the cells it frees:
+//!   its cost follows the dead cells and the flag bytes (one per slot),
+//!   not the bytes of the table. The free list is not rebuilt by the
+//!   sweep either: allocation refills it lazily, scanning the flags from
+//!   the lowest slot up (so the lowest free slot is still allocated first).
 //! * **The slot table shrinks after a peak.** Cells never move, so the
 //!   table can only give back free slots at its end. Two rules make that
 //!   tail grow: a full collection rebuilds the free list so that the
@@ -70,6 +77,23 @@
 //!   released slot's generation is kept per group of slots
 //!   (`FLOOR_CHUNK`), so a stale handle to it never matches a cell
 //!   allocated there after the table grows again.
+//! * **Scattered free slots are given back too.** Free slots between live
+//!   cells cannot be cut off, but their memory can be returned to the
+//!   system: after a full collection, whole chunks of `DECOMMIT_CHUNK`
+//!   free slots are *decommitted* (their pages discarded, see `sys`), from
+//!   the top of the table down, while the table holds more slots than the
+//!   demand estimate keeps (the same estimate and hysteresis as the cut).
+//!   A decommitted chunk is skipped by allocation until no other free slot
+//!   is left; then it is written again (every slot free, at its chunk's
+//!   generation floor) before the table grows. Discarded memory reads as
+//!   zeros or as what it held, and a free slot's tag is 0, so a stale
+//!   handle into such a chunk still reads a free slot. When allocation had
+//!   to write chunks again since the last full collection, the next full
+//!   collections do not decommit (1, 3, 7, up to `DECOMMIT_WAIT_MAX` of
+//!   them while that goes on; a decommit that lasts until the next full
+//!   collection halves the wait): a table whose demand swings would
+//!   otherwise pay the discard calls (about 30 µs per chunk on Windows)
+//!   and the page faults on every cycle.
 //!
 //! * **A second, non-moving space for compact cells** ([`CompactSpace`],
 //!   `docs/design-nursery.md` §3.3): cells of plain words, allocated by
@@ -79,9 +103,10 @@
 //!   stays clear). The owner says how to trace a compact cell's words
 //!   ([`Trace::trace_compact`]).
 //!
-//! The crate contains no `unsafe` code.
+//! The only `unsafe` code is the call that discards the pages of
+//! decommitted chunks (`sys`).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::fmt;
 
@@ -171,6 +196,13 @@ pub trait Trace {
         false
     }
 
+    /// Asks the processor to bring in the out-of-line memory that
+    /// [`Trace::trace`] will read (see [`prefetch`]), shortly before it is
+    /// called during marking. Must only read the value itself. Default:
+    /// nothing.
+    #[inline]
+    fn prefetch(&self) {}
+
     /// Reports the handles held by a compact cell (see [`CompactSpace`]):
     /// `words` are its words after the header (the second word, then the
     /// slots). Default: none.
@@ -220,6 +252,13 @@ const REMEMBERED: u8 = 2;
 const MARK: u8 = 4;
 /// Cell flag: the (old) cell is rescanned by every minor collection.
 const STICKY: u8 = 8;
+/// Slot flag: the slot holds a cell (else it is free).
+const ALLOC: u8 = 16;
+/// Slot flag: the (free) slot is retired at the last generation and never
+/// allocated again.
+const RETIRED: u8 = 32;
+/// A byte of 1 in every byte of a word (flag bytes are read eight at a time).
+const BYTES: u64 = 0x0101_0101_0101_0101;
 
 /// [`Tracer::current`] while roots are traced.
 const NO_CELL: Handle = Handle {
@@ -488,10 +527,13 @@ impl EdgeScanner {
 /// A heap slot. The layout is defined (`repr(C, u32)`: a `u32` tag at
 /// offset 0, then the variant's fields), so that code generated at run
 /// time can read cells (see [`Heap::raw_layout`]).
+///
+/// A free slot's tag is 0, so that memory given back to the system (which
+/// reads as zeros afterwards, see `sys`) holds free slots.
 #[repr(C, u32)]
 enum Slot<T> {
-    Occupied { generation: u32, value: T } = 0,
-    Free { generation: u32 } = 1,
+    Free { generation: u32 } = 0,
+    Occupied { generation: u32, value: T } = 1,
 }
 
 /// Where a [`Heap`]'s cells are in memory, for code that reads them
@@ -575,6 +617,19 @@ pub struct HeapStats {
     pub old: usize,
     /// Live cells after the last full collection.
     pub live_after_full: usize,
+    /// Free slots in decommitted chunks now (their memory is given back to
+    /// the system; see the crate docs).
+    pub slots_decommitted: usize,
+    /// Chunks decommitted so far, in all.
+    pub chunks_decommitted: usize,
+    /// Decommitted chunks written again by allocation so far, in all.
+    pub chunks_recommitted: usize,
+    /// Nanoseconds the last collection spent cutting the table's tail
+    /// (part of `last_table_ns`).
+    pub last_trim_ns: u64,
+    /// Nanoseconds the last collection spent cutting and decommitting the
+    /// table (part of its sweep).
+    pub last_table_ns: u64,
 }
 
 /// A garbage-collected heap of `T` cells.
@@ -594,7 +649,25 @@ pub struct Heap<T> {
     /// Slots recently needed: the cells live at the start of a collection,
     /// decaying by half at every full collection (see the crate docs).
     slot_demand: usize,
+    /// Free slots to allocate, the lowest last. Not every free slot is
+    /// here: since the last full collection only the slots below `scan`
+    /// were looked at (see [`Heap::refill`]).
     free: Vec<u32>,
+    /// Slots below this index were scanned for `free` since the last full
+    /// collection (every cell allocated since then is below it).
+    scan: usize,
+    /// Decommitted chunks (see the crate docs): a bit per `DECOMMIT_CHUNK`
+    /// slots.
+    decommitted: Vec<u64>,
+    /// Chunks allocation wrote again since the last full collection.
+    recommitted: usize,
+    /// Full collections that skip decommitting after allocation wrote
+    /// chunks again (doubling up to `DECOMMIT_WAIT_MAX` while it goes on),
+    /// and how many are left to skip.
+    decommit_wait: u32,
+    decommit_skip: u32,
+    /// The last full collection decommitted chunks.
+    decommitted_last: bool,
     /// Indices of the cells allocated since the last collection.
     young: Vec<u32>,
     /// Old cells mutably borrowed since the last collection.
@@ -692,6 +765,15 @@ const TABLE_MIN: usize = 2 * NURSERY_MIN;
 const TRIM_MIN: usize = 4 * 1024;
 /// Slots per generation floor of released slots (see `Heap::floors`).
 const FLOOR_CHUNK: usize = 64;
+/// Slots per decommitted chunk (see the crate docs): a multiple of
+/// `FLOOR_CHUNK`; 256 cells of the VM (144 bytes) are nine 4 KiB pages.
+const DECOMMIT_CHUNK: usize = 256;
+/// Allocation refills the free list with at least this many slots per scan
+/// (when that many are free).
+const REFILL_MIN: usize = 256;
+/// Most full collections in a row that skip decommitting (see
+/// `Heap::after_collection`).
+const DECOMMIT_WAIT_MAX: u32 = 15;
 
 impl<T: Trace> Heap<T> {
     /// Creates an empty heap (generational; see [`Heap::set_generational`]).
@@ -707,6 +789,12 @@ impl<T: Trace> Heap<T> {
             floors: Vec::new(),
             slot_demand: 0,
             free: Vec::new(),
+            scan: 0,
+            decommitted: Vec::new(),
+            recommitted: 0,
+            decommit_wait: 0,
+            decommit_skip: 0,
+            decommitted_last: false,
             young: Vec::new(),
             remembered: Vec::new(),
             young_roots: Vec::new(),
@@ -740,12 +828,13 @@ impl<T: Trace> Heap<T> {
         self.remembered.clear();
         self.young_roots.clear();
         self.sticky.clear();
-        for (f, slot) in self.flags.iter_mut().zip(&self.slots) {
+        for f in &mut self.flags {
             // Enabling: the existing cells count as old (a full collection
             // reclaims the dead ones). Disabling: no cell is old.
-            *f = match slot {
-                Slot::Occupied { .. } if on => OLD,
-                _ => 0,
+            *f = match *f & ALLOC {
+                0 => *f & RETIRED,
+                _ if on => ALLOC | OLD,
+                _ => ALLOC,
             };
         }
         if on {
@@ -878,20 +967,16 @@ impl<T: Trace> Heap<T> {
         self.slots.reserve_exact(more);
         self.flags
             .reserve_exact(self.slots.capacity() - self.flags.len());
-        self.base = self.slots.as_ptr() as usize;
-        self.flags_base = self.flags.as_ptr() as usize;
+        self.table_moved();
     }
 
     /// One past the highest slot the table cannot release: the last live
     /// cell or retired slot (0 for an empty heap). The table may be cut
     /// back to it ([`Heap::shrink_table`]).
     pub fn occupied_end(&self) -> usize {
-        self.slots
+        self.flags
             .iter()
-            .rposition(|s| match s {
-                Slot::Occupied { .. } => true,
-                Slot::Free { generation } => *generation > MAX_GENERATION,
-            })
+            .rposition(|f| f & (ALLOC | RETIRED) != 0)
             .map_or(0, |i| i + 1)
     }
 
@@ -931,20 +1016,23 @@ impl<T: Trace> Heap<T> {
 
     /// Cuts the slot table back to the live cells now, whatever the recent
     /// demand (for an embedder that knows the heap will stay small, such
-    /// as a page that went idle or hidden; see the crate docs). Does not
-    /// collect: call it after a full collection. Returns the slots
-    /// released.
+    /// as a page that went idle or hidden; see the crate docs), and
+    /// decommits the chunks of free slots below. Does not collect: call it
+    /// after a full collection. Returns the slots released (cut or
+    /// decommitted).
     pub fn shrink_table(&mut self) -> usize {
         if self.stress {
             return 0;
         }
         self.slot_demand = self.stats.live;
-        self.trim_to(TABLE_MIN, true)
+        let cut = self.trim_to(TABLE_MIN, true);
+        cut + self.decommit_to(self.stats.live.max(TABLE_MIN), true)
     }
 
     /// Updates the demand estimate after a collection that started with
-    /// `need` live cells and cuts the table back if it is well above it
-    /// (see the crate docs).
+    /// `need` live cells and cuts the table back if it is well above it;
+    /// after a full collection, also decommits chunks of free slots down to
+    /// it (see the crate docs).
     fn after_collection(&mut self, kind: CollectionKind, need: usize) {
         if self.stress {
             return;
@@ -953,8 +1041,34 @@ impl<T: Trace> Heap<T> {
             CollectionKind::Full => need.max(self.slot_demand / 2),
             CollectionKind::Minor => need.max(self.slot_demand),
         };
-        let keep = self.slot_demand.saturating_add(self.slot_demand / 4);
-        self.trim_to(keep.max(TABLE_MIN), false);
+        let keep = self
+            .slot_demand
+            .saturating_add(self.slot_demand / 4)
+            .max(TABLE_MIN);
+        let t = std::time::Instant::now();
+        self.trim_to(keep, false);
+        self.stats.last_trim_ns = t.elapsed().as_nanos() as u64;
+        if kind == CollectionKind::Full {
+            // Chunks written again since the last full collection: the
+            // table's demand swings, and decommitting now would only make
+            // allocation write them again (each round trip costs a discard
+            // call and the page faults). Wait for longer each time.
+            // A decommit that allocation did not undo before this
+            // collection halves the wait.
+            if self.recommitted > 0 {
+                self.decommit_wait = (self.decommit_wait * 2 + 1).min(DECOMMIT_WAIT_MAX);
+                self.decommit_skip = self.decommit_wait;
+            } else if self.decommitted_last {
+                self.decommit_wait /= 2;
+            }
+            self.recommitted = 0;
+            self.decommitted_last = false;
+            if self.decommit_skip > 0 {
+                self.decommit_skip -= 1;
+            } else {
+                self.decommitted_last = self.decommit_to(keep, false) > 0;
+            }
+        }
     }
 
     /// Releases the free slots past `keep` and past the last live or
@@ -966,29 +1080,41 @@ impl<T: Trace> Heap<T> {
         if len <= keep || (!force && len - keep < len / 3) || len - keep < TRIM_MIN {
             return 0;
         }
-        // The free tail, scanned from the end (its length is what is
-        // released, so the scan costs about what the cut saves).
+        // The free tail, scanned from the end in the flags.
         let mut end = len;
-        while end > keep {
-            match &self.slots[end - 1] {
-                Slot::Free { generation } if *generation <= MAX_GENERATION => end -= 1,
-                _ => break,
-            }
+        while end > keep && self.flags[end - 1] & (ALLOC | RETIRED) == 0 {
+            end -= 1;
         }
         if len - end < TRIM_MIN {
             return 0;
+        }
+        // A decommitted chunk that the cut splits is written again (its
+        // slots below the cut stay).
+        let c = end / DECOMMIT_CHUNK;
+        if !end.is_multiple_of(DECOMMIT_CHUNK) && self.is_decommitted(c) {
+            self.recommit(c);
         }
         let chunks = len.div_ceil(FLOOR_CHUNK);
         if self.floors.len() < chunks {
             self.floors.resize(chunks, 0);
         }
+        // (Slots of decommitted chunks read as generation 0 or their own;
+        // their floors are already set.)
         for (i, s) in self.slots[end..].iter().enumerate() {
             if let Slot::Free { generation } = s {
                 let f = &mut self.floors[(end + i) / FLOOR_CHUNK];
                 *f = (*f).max(*generation);
             }
         }
+        for c in end.div_ceil(DECOMMIT_CHUNK)..len.div_ceil(DECOMMIT_CHUNK) {
+            if self.is_decommitted(c) {
+                self.decommitted[c / 64] &= !(1 << (c % 64));
+                self.stats.slots_decommitted -= DECOMMIT_CHUNK;
+            }
+        }
+        self.decommitted.truncate(end.div_ceil(DECOMMIT_CHUNK).div_ceil(64));
         self.free.retain(|&i| (i as usize) < end);
+        self.scan = self.scan.min(end);
         self.slots.truncate(end);
         self.slots.shrink_to(end);
         self.flags.truncate(end);
@@ -996,21 +1122,198 @@ impl<T: Trace> Heap<T> {
         self.free.shrink_to(end);
         self.young.shrink_to(end);
         self.remembered.shrink_to(end);
-        self.base = self.slots.as_ptr() as usize;
-        self.flags_base = self.flags.as_ptr() as usize;
+        self.table_moved();
         self.len = end;
         self.stats.table_trims += 1;
         self.stats.slots_released += len - end;
         len - end
     }
 
+    /// After the slot table's buffer may have moved: publishes the
+    /// addresses (see [`RawLayout`]) and discards the decommitted chunks
+    /// again (a reallocation copies their pages, which makes them resident).
+    fn table_moved(&mut self) {
+        let base = self.slots.as_ptr() as usize;
+        let moved = base != self.base;
+        self.base = base;
+        self.flags_base = self.flags.as_ptr() as usize;
+        if moved && self.stats.slots_decommitted > 0 {
+            let chunks = self.slots.len() / DECOMMIT_CHUNK;
+            let mut c = 0;
+            while c < chunks {
+                if !self.is_decommitted(c) {
+                    c += 1;
+                    continue;
+                }
+                let a = c;
+                while c < chunks && self.is_decommitted(c) {
+                    c += 1;
+                }
+                self.discard(a * DECOMMIT_CHUNK, c * DECOMMIT_CHUNK);
+            }
+        }
+    }
+
+    /// Whether chunk `c` (of `DECOMMIT_CHUNK` slots) is decommitted.
+    #[inline]
+    fn is_decommitted(&self, c: usize) -> bool {
+        self.decommitted
+            .get(c / 64)
+            .is_some_and(|w| w & (1 << (c % 64)) != 0)
+    }
+
+    /// Decommits chunks of free slots, from the top of the table down,
+    /// while more than `keep` slots are committed, unless (without
+    /// `force`) that would release fewer than `TRIM_MIN` slots or less
+    /// than a third of the committed ones. Returns the slots decommitted.
+    fn decommit_to(&mut self, keep: usize, force: bool) -> usize {
+        let len = self.slots.len();
+        let committed = len - self.stats.slots_decommitted;
+        if committed <= keep
+            || committed - keep < TRIM_MIN
+            || (!force && committed - keep < committed / 3)
+        {
+            return 0;
+        }
+        let stride = std::mem::size_of::<Slot<T>>();
+        if stride * DECOMMIT_CHUNK < 2 * sys::PAGE {
+            // Chunks this small hold no whole page to give back.
+            return 0;
+        }
+        let mut over = committed - keep;
+        let chunks = len / DECOMMIT_CHUNK;
+        self.decommitted.resize(chunks.div_ceil(64).max(self.decommitted.len()), 0);
+        let floors = len.div_ceil(FLOOR_CHUNK);
+        if self.floors.len() < floors {
+            self.floors.resize(floors, 0);
+        }
+        let empty = |flags: &[u8]| {
+            let (words, rest) = flags.as_chunks::<8>();
+            words.iter().all(|&w| u64::from_le_bytes(w) == 0) && rest.iter().all(|&f| f == 0)
+        };
+        let mut done = 0;
+        // Runs of chunks [a, b) to discard, from the top down.
+        let mut run_end = None;
+        let mut c = chunks;
+        while c > 0 && over >= DECOMMIT_CHUNK {
+            c -= 1;
+            let range = c * DECOMMIT_CHUNK..(c + 1) * DECOMMIT_CHUNK;
+            let take = !self.is_decommitted(c) && empty(&self.flags[range.clone()]);
+            if take {
+                // The chunk's generations go to its floors: its slots will
+                // read as generation 0 (or their own) from now on.
+                for i in range {
+                    if let Slot::Free { generation } = &self.slots[i] {
+                        let f = &mut self.floors[i / FLOOR_CHUNK];
+                        *f = (*f).max(*generation);
+                    }
+                }
+                self.decommitted[c / 64] |= 1 << (c % 64);
+                over -= DECOMMIT_CHUNK;
+                done += DECOMMIT_CHUNK;
+                run_end.get_or_insert(c + 1);
+            } else if let Some(b) = run_end.take() {
+                self.discard((c + 1) * DECOMMIT_CHUNK, b * DECOMMIT_CHUNK);
+            }
+        }
+        if let Some(b) = run_end {
+            self.discard(c * DECOMMIT_CHUNK, b * DECOMMIT_CHUNK);
+        }
+        if done > 0 {
+            if !self.free.is_empty() {
+                let d = &self.decommitted;
+                self.free.retain(|&i| {
+                    let c = i as usize / DECOMMIT_CHUNK;
+                    d.get(c / 64).is_none_or(|w| w & (1 << (c % 64)) == 0)
+                });
+            }
+            self.stats.slots_decommitted += done;
+            self.stats.chunks_decommitted += done / DECOMMIT_CHUNK;
+        }
+        done
+    }
+
+    /// Gives the whole pages of slots `a..b` (free, in decommitted chunks)
+    /// back to the system.
+    fn discard(&mut self, a: usize, b: usize) {
+        let slots = &mut self.slots[a..b];
+        sys::discard(slots.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(slots));
+    }
+
+    /// Writes chunk `c` back (every slot free at its generation floor) and
+    /// marks it committed; its slots go to the free list if the scan has
+    /// passed them (else the scan finds them).
+    fn recommit(&mut self, c: usize) {
+        self.decommitted[c / 64] &= !(1 << (c % 64));
+        self.stats.slots_decommitted -= DECOMMIT_CHUNK;
+        let range = c * DECOMMIT_CHUNK..(c + 1) * DECOMMIT_CHUNK;
+        for i in range.clone() {
+            let generation = self.floors.get(i / FLOOR_CHUNK).copied().unwrap_or(0);
+            self.slots[i] = Slot::Free { generation };
+        }
+        if range.start < self.scan {
+            self.free.extend(range.rev().map(|i| i as u32));
+        }
+    }
+
+    /// Refills the empty free list (see the crate docs): scans the flags
+    /// from `scan` up for free slots, skipping decommitted chunks; at the
+    /// end of the table, writes back the lowest decommitted chunk. Returns
+    /// the lowest free slot found (taken off the list), or `None` when the
+    /// table must grow.
+    #[cold]
+    #[inline(never)]
+    fn refill(&mut self) -> Option<u32> {
+        let len = self.slots.len();
+        let mut i = self.scan;
+        let start = self.free.len();
+        while i < len && self.free.len() - start < REFILL_MIN {
+            let c = i / DECOMMIT_CHUNK;
+            let end = ((c + 1) * DECOMMIT_CHUNK).min(len);
+            if self.is_decommitted(c) {
+                i = end;
+                continue;
+            }
+            while i < end {
+                // Eight flag bytes at a time while they are all in use.
+                if i.is_multiple_of(8)
+                    && i + 8 <= end
+                    && let Ok(w) = <[u8; 8]>::try_from(&self.flags[i..i + 8])
+                {
+                    let w = u64::from_le_bytes(w);
+                    if ((w | (w >> 1)) >> 4) & BYTES == BYTES {
+                        i += 8;
+                        continue;
+                    }
+                }
+                if self.flags[i] & (ALLOC | RETIRED) == 0 {
+                    self.free.push(i as u32);
+                }
+                i += 1;
+            }
+        }
+        // The lowest slot is popped first.
+        self.free[start..].reverse();
+        self.scan = i;
+        if self.free.is_empty() && i == len {
+            let w = self.decommitted.iter().position(|&w| w != 0)?;
+            let c = w * 64 + self.decommitted[w].trailing_zeros() as usize;
+            self.recommit(c);
+            self.recommitted += 1;
+            self.stats.chunks_recommitted += 1;
+        }
+        self.free.pop()
+    }
+
     /// Bytes reserved by the heap's own tables: the slot table (one
-    /// `T`-sized slot per cell, live or free), the flag bytes and the
-    /// index lists. Memory that cells own out of line is not included.
+    /// `T`-sized slot per cell, live or free, less the decommitted chunks),
+    /// the flag bytes and the index lists. Memory that cells own out of
+    /// line is not included.
     pub fn table_bytes(&self) -> usize {
-        self.slots.capacity() * std::mem::size_of::<Slot<T>>()
+        (self.slots.capacity() - self.stats.slots_decommitted) * std::mem::size_of::<Slot<T>>()
             + self.flags.capacity()
             + self.floors.capacity() * std::mem::size_of::<u32>()
+            + self.decommitted.capacity() * std::mem::size_of::<u64>()
             + (self.free.capacity()
                 + self.young.capacity()
                 + self.remembered.capacity()
@@ -1080,19 +1383,26 @@ impl<T: Trace> Heap<T> {
         self.stats.live += 1;
         self.stats.allocated_since_gc += 1;
         self.stats.allocated_since_full += 1;
-        let (index, generation) = if !self.stress
-            && let Some(index) = self.free.pop()
-        {
-            let generation = match &self.slots[index as usize] {
-                Slot::Free { generation } => *generation,
-                Slot::Occupied { .. } => unreachable!("free list holds an occupied slot"),
-            };
-            // A stale handle may have marked the free slot.
-            self.flags[index as usize] = 0;
-            (index, generation)
-        } else {
-            self.push_slot()
+        let free = match self.stress {
+            false => match self.free.pop() {
+                Some(i) => Some(i),
+                // A growing table: nothing to scan or write again.
+                None if self.scan >= self.slots.len() && self.stats.slots_decommitted == 0 => {
+                    None
+                }
+                None => self.refill(),
+            },
+            true => None,
         };
+        let (index, generation) = match free {
+            Some(index) => match &self.slots[index as usize] {
+                Slot::Free { generation } => (index, *generation),
+                Slot::Occupied { .. } => unreachable!("free list holds an occupied slot"),
+            },
+            None => self.push_slot(),
+        };
+        // (A stale handle may have marked the free slot.)
+        self.flags[index as usize] = ALLOC;
         let slot = &mut self.slots[index as usize];
         *slot = Slot::Occupied {
             generation,
@@ -1130,9 +1440,10 @@ impl<T: Trace> Heap<T> {
             .unwrap_or(0);
         self.slots.push(Slot::Free { generation });
         self.flags.push(0);
-        self.base = self.slots.as_ptr() as usize;
-        self.flags_base = self.flags.as_ptr() as usize;
+        self.table_moved();
         self.len = self.slots.len();
+        // Every free slot below is on the free list or decommitted.
+        self.scan = self.len;
         self.stats.slots_peak = self.stats.slots_peak.max(self.len);
         (index, generation)
     }
@@ -1149,19 +1460,21 @@ impl<T: Trace> Heap<T> {
     /// The memory layout of the cells (see [`RawLayout`]), measured on a
     /// live cell (`None` while the heap has none).
     pub fn raw_layout(&self) -> Option<RawLayout> {
-        let (slot, generation, value) = self.slots.iter().find_map(|s| match s {
-            Slot::Occupied { generation, value } => Some((
+        let i = self.flags.iter().position(|f| f & ALLOC != 0)?;
+        let s = &self.slots[i];
+        let (slot, generation, value) = match s {
+            Slot::Occupied { generation, value } => (
                 std::ptr::from_ref(s) as usize,
                 std::ptr::from_ref(generation) as usize,
                 std::ptr::from_ref(value) as usize,
-            )),
-            Slot::Free { .. } => None,
-        })?;
+            ),
+            Slot::Free { .. } => return None,
+        };
         Some(RawLayout {
             base_offset: std::mem::offset_of!(Self, base),
             stride: std::mem::size_of::<Slot<T>>(),
             tag_offset: 0,
-            occupied: 0,
+            occupied: 1,
             generation_offset: generation - slot,
             value_offset: value - slot,
             flags_offset: std::mem::offset_of!(Self, flags_base),
@@ -1523,36 +1836,79 @@ impl<T> Drop for Collection<'_, T> {
 }
 
 impl<T: Trace> Collection<'_, T> {
+    /// Traces the gray cells until none is left, in a pipeline that
+    /// overlaps the cache misses of marking a large heap (cells spread over
+    /// the table, and their out-of-line buffers): a cell taken off the gray
+    /// stack has its slot prefetched; `PREFETCH` cells later its buffers
+    /// ([`Trace::prefetch`]); `PREFETCH` cells after that it is traced.
     fn drain(&mut self) {
-        while let Some(h) = self.tracer.gray.pop() {
-            if h.is_compact() {
-                self.trace_compact_cell(h);
+        const PREFETCH: usize = 8;
+        let mut slots = [NO_CELL; PREFETCH];
+        let mut bufs = [NO_CELL; PREFETCH];
+        let (mut sh, mut sn, mut bh, mut bn) = (0, 0, 0, 0);
+        loop {
+            while sn < PREFETCH
+                && let Some(h) = self.tracer.gray.pop()
+            {
+                if !h.is_compact() {
+                    prefetch(self.heap.slots.as_ptr().wrapping_add(h.index as usize));
+                }
+                slots[(sh + sn) % PREFETCH] = h;
+                sn += 1;
+            }
+            if bn == PREFETCH || (sn == 0 && bn > 0) {
+                let h = bufs[bh];
+                bh = (bh + 1) % PREFETCH;
+                bn -= 1;
+                self.trace_cell(h);
                 continue;
             }
-            match &self.heap.slots[h.index as usize] {
-                Slot::Occupied { value, generation } => {
-                    if *generation != h.generation
-                        && let Some(s) = &mut self.tracer.stale
-                    {
-                        s.push(h);
-                    }
-                    // A stale handle's mark may have hidden a real one to
-                    // the same (newer) cell: trace it either way.
-                    self.tracer.current = Handle {
-                        index: h.index,
-                        generation: *generation,
-                    };
-                    value.trace(&mut self.tracer);
-                }
-                Slot::Free { .. } => {
-                    if let Some(s) = &mut self.tracer.stale {
-                        s.push(h);
-                    }
-                    self.tracer.flags[h.index as usize] &= !MARK;
-                }
+            if sn == 0 {
+                break;
             }
+            let h = slots[sh];
+            sh = (sh + 1) % PREFETCH;
+            sn -= 1;
+            if !h.is_compact()
+                && let Some(Slot::Occupied { value, .. }) = self.heap.slots.get(h.index as usize)
+            {
+                value.prefetch();
+            }
+            bufs[(bh + bn) % PREFETCH] = h;
+            bn += 1;
         }
         self.tracer.current = NO_CELL;
+    }
+
+    /// Traces the marked cell `h` (see [`Collection::drain`]).
+    #[inline]
+    fn trace_cell(&mut self, h: Handle) {
+        if h.is_compact() {
+            self.trace_compact_cell(h);
+            return;
+        }
+        match &self.heap.slots[h.index as usize] {
+            Slot::Occupied { value, generation } => {
+                if *generation != h.generation
+                    && let Some(s) = &mut self.tracer.stale
+                {
+                    s.push(h);
+                }
+                // A stale handle's mark may have hidden a real one to
+                // the same (newer) cell: trace it either way.
+                self.tracer.current = Handle {
+                    index: h.index,
+                    generation: *generation,
+                };
+                value.trace(&mut self.tracer);
+            }
+            Slot::Free { .. } => {
+                if let Some(s) = &mut self.tracer.stale {
+                    s.push(h);
+                }
+                self.tracer.flags[h.index as usize] &= !MARK;
+            }
+        }
     }
 
     /// Traces the marked compact cell `h`: checks its epoch (a stale
@@ -1702,8 +2058,10 @@ impl<T: Trace> Collection<'_, T> {
                 }
             }
             CollectionKind::Full => {
-                for (i, slot) in self.heap.slots.iter().enumerate() {
-                    visit(i, slot);
+                for (i, &f) in flags.iter().enumerate() {
+                    if f & ALLOC != 0 {
+                        visit(i, &self.heap.slots[i]);
+                    }
                 }
             }
         }
@@ -1800,21 +2158,28 @@ impl<T: Trace> Collection<'_, T> {
             let mut sw = Sweep {
                 flags: &mut self.tracer.flags,
                 free: &mut heap.free,
-                stress: heap.stress,
+                // A full collection's free slots are found by the scan.
+                push: !heap.stress && kind == CollectionKind::Minor,
                 log,
                 freed: 0,
                 reclaim: free,
             };
             match kind {
                 CollectionKind::Minor => {
-                    for &i in &young {
+                    // A large nursery no longer fits the caches, and its
+                    // cells are spread over the table: prefetch ahead.
+                    const AHEAD: usize = 8;
+                    for (k, &i) in young.iter().enumerate() {
+                        if let Some(&j) = young.get(k + AHEAD) {
+                            prefetch(heap.slots.as_ptr().wrapping_add(j as usize));
+                        }
                         let iu = i as usize;
                         let slot = &mut heap.slots[iu];
                         let Slot::Occupied { generation, value } = slot else {
                             continue;
                         };
                         if sw.flags[iu] & MARK != 0 {
-                            sw.flags[iu] = OLD;
+                            sw.flags[iu] = ALLOC | OLD;
                             promoted += 1;
                             if value.rescan_always() {
                                 sw.flags[iu] |= STICKY;
@@ -1838,29 +2203,68 @@ impl<T: Trace> Collection<'_, T> {
                     }
                 }
                 CollectionKind::Full => {
-                    // The free list is rebuilt from the top of the table
-                    // down, so that allocation takes the lowest free slot
-                    // first and the end of the table empties out (see the
-                    // crate docs).
+                    // The flags are read eight at a time: words without
+                    // a cell are skipped, the slots of dead cells are the
+                    // only ones read. The free list is not rebuilt: the
+                    // allocator scans the flags from the lowest slot up
+                    // (see `Heap::refill`).
                     sw.free.clear();
-                    for (iu, slot) in heap.slots.iter_mut().enumerate().rev() {
-                        let generation = match slot {
-                            Slot::Occupied { generation, .. } => generation,
-                            Slot::Free { generation } => {
-                                if !sw.stress && *generation <= MAX_GENERATION {
-                                    sw.free.push(iu as u32);
-                                }
-                                continue;
-                            }
-                        };
-                        let f = sw.flags[iu];
-                        if f & MARK == 0 {
-                            old_freed += usize::from(f & OLD != 0);
+                    heap.scan = 0;
+                    let n = heap.slots.len();
+                    // A marked cell's new flags: old (if generational),
+                    // still sticky, in use.
+                    let keep = BYTES * u64::from(ALLOC | old);
+                    let sticky = BYTES * u64::from(STICKY);
+                    const SWEEP_AHEAD: usize = 8;
+                    let mut ahead = [0usize; SWEEP_AHEAD];
+                    let mut ahead_n = 0usize;
+                    let sweep_one = |sw: &mut Sweep<'_, _>, slot: &mut Slot<T>, iu: usize| {
+                        if let Slot::Occupied { generation, .. } = slot {
                             let g = *generation;
                             sw.free(slot, iu, g);
-                        } else {
-                            sw.flags[iu] = old | (f & STICKY);
                         }
+                    };
+                    let mut base = 0;
+                    while base < n {
+                        let end = (base + 8).min(n);
+                        let mut b = [0u8; 8];
+                        b[..end - base].copy_from_slice(&sw.flags[base..end]);
+                        let w = u64::from_le_bytes(b);
+                        let alloc = (w >> ALLOC.trailing_zeros()) & BYTES;
+                        if alloc == 0 {
+                            base = end;
+                            continue;
+                        }
+                        let marked = (w >> MARK.trailing_zeros()) & BYTES & alloc;
+                        let mut dead = alloc & !marked;
+                        while dead != 0 {
+                            let iu = base + dead.trailing_zeros() as usize / 8;
+                            dead &= dead - 1;
+                            // Dead cells are cold: each is prefetched and
+                            // freed `SWEEP_AHEAD` dead cells later.
+                            prefetch(heap.slots.as_ptr().wrapping_add(iu));
+                            let k = ahead_n % SWEEP_AHEAD;
+                            if ahead_n >= SWEEP_AHEAD {
+                                let ju = ahead[k];
+                                old_freed += usize::from(sw.flags[ju] & OLD != 0);
+                                sweep_one(&mut sw, &mut heap.slots[ju], ju);
+                            }
+                            ahead[k] = iu;
+                            ahead_n += 1;
+                        }
+                        if marked != 0 {
+                            let m = marked * 0xFF;
+                            let live = (keep | (w & sticky)) & m;
+                            b[..end - base].copy_from_slice(&sw.flags[base..end]);
+                            let w = (u64::from_le_bytes(b) & !m) | live;
+                            sw.flags[base..end].copy_from_slice(&w.to_le_bytes()[..end - base]);
+                        }
+                        base = end;
+                    }
+                    for k in ahead_n.saturating_sub(SWEEP_AHEAD)..ahead_n {
+                        let ju = ahead[k % SWEEP_AHEAD];
+                        old_freed += usize::from(sw.flags[ju] & OLD != 0);
+                        sweep_one(&mut sw, &mut heap.slots[ju], ju);
                     }
                     for &i in &young {
                         promoted += usize::from(sw.flags[i as usize] & OLD != 0);
@@ -1967,7 +2371,9 @@ impl<T: Trace> Collection<'_, T> {
             freed
         };
         self.restore(false);
+        let t = std::time::Instant::now();
         self.heap.after_collection(kind, need);
+        self.heap.stats.last_table_ns = t.elapsed().as_nanos() as u64;
         freed
     }
 }
@@ -1976,7 +2382,9 @@ impl<T: Trace> Collection<'_, T> {
 struct Sweep<'a, R> {
     flags: &'a mut [u8],
     free: &'a mut Vec<u32>,
-    stress: bool,
+    /// Whether freed slots go to the free list (minor collections, not in
+    /// stress mode).
+    push: bool,
     log: Option<&'a mut Vec<Handle>>,
     freed: usize,
     /// Empties the slots of freed cells (giving them the new generation),
@@ -1992,11 +2400,15 @@ impl<R> Sweep<'_, R> {
     {
         let next = generation + 1;
         (self.reclaim)(slot, next);
-        self.flags[i] = 0;
         // A slot past the last generation is retired: reusing it would
         // wrap the generation around (see `MAX_GENERATION`).
-        if !self.stress && next <= MAX_GENERATION {
-            self.free.push(i as u32);
+        if next <= MAX_GENERATION {
+            self.flags[i] = 0;
+            if self.push {
+                self.free.push(i as u32);
+            }
+        } else {
+            self.flags[i] = RETIRED;
         }
         if let Some(log) = &mut self.log {
             log.push(Handle {
@@ -2006,6 +2418,86 @@ impl<R> Sweep<'_, R> {
         }
         self.freed += 1;
     }
+}
+
+/// Asks the processor to bring the cache line at `p` in (no effect where
+/// that is not available). `p` need not be valid: a prefetch never faults.
+#[inline(always)]
+#[allow(unsafe_code)]
+pub fn prefetch<T>(p: *const T) {
+    // SAFETY: SSE is part of the x86_64 baseline, and a prefetch never
+    // dereferences its address (an invalid one is ignored).
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
+/// Giving memory back to the system (decommitted chunks, see the crate
+/// docs).
+#[allow(unsafe_code)]
+mod sys {
+    /// The page size assumed: ranges are trimmed to whole pages of this
+    /// size (a larger real page only makes some calls fail, harmlessly).
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+    pub(crate) const PAGE: usize = 16384;
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+    pub(crate) const PAGE: usize = 4096;
+
+    /// Discards the whole pages within `len` bytes at `ptr`: the system
+    /// may take their memory back, and they read afterwards as zeros or
+    /// as what they held. `ptr..ptr + len` must be memory the caller owns
+    /// exclusively in which zero bytes are valid contents (free slots).
+    pub(crate) fn discard(ptr: *mut u8, len: usize) {
+        let start = (ptr as usize).next_multiple_of(PAGE);
+        let end = (ptr as usize + len) / PAGE * PAGE;
+        if end <= start {
+            return;
+        }
+        let p = ptr.wrapping_add(start - ptr as usize);
+        discard_pages(p, end - start);
+    }
+
+    #[cfg(windows)]
+    fn discard_pages(p: *mut u8, len: usize) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn DiscardVirtualMemory(address: *mut core::ffi::c_void, size: usize) -> u32;
+        }
+        // SAFETY: `p..p + len` is whole pages of committed memory that the
+        // caller owns exclusively (part of the slot table's buffer); the
+        // call only lets the system drop their contents, after which they
+        // read as zeros or their old contents, both valid free slots (see
+        // `discard`). A failure leaves the memory as it was.
+        unsafe {
+            DiscardVirtualMemory(p.cast(), len);
+        }
+    }
+
+    #[cfg(unix)]
+    fn discard_pages(p: *mut u8, len: usize) {
+        // Linux: zero pages on the next read; elsewhere the pages are
+        // freed lazily and read as zeros or their old contents.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const ADVICE: core::ffi::c_int = 4; // MADV_DONTNEED
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        const ADVICE: core::ffi::c_int = 5; // MADV_FREE
+        unsafe extern "C" {
+            fn madvise(addr: *mut core::ffi::c_void, len: usize, advice: core::ffi::c_int)
+            -> core::ffi::c_int;
+        }
+        // SAFETY: as for Windows: whole pages of the caller's own private
+        // anonymous memory, whose contents become zeros or stay as they
+        // were, both valid free slots.
+        unsafe {
+            madvise(p.cast(), len, ADVICE);
+        }
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn discard_pages(_p: *mut u8, _len: usize) {}
 }
 
 /// A stack of scoped roots for native code ("handle scopes").
@@ -2774,6 +3266,167 @@ mod tests {
         assert!(keep.iter().all(|&h| heap.contains(h)));
         // Nothing more to give back.
         assert_eq!(heap.shrink_table(), 0);
+    }
+
+    /// A cell about as large as the VM's (144-byte slots).
+    struct Big {
+        edges: Vec<Handle>,
+        _pad: [u64; 14],
+    }
+
+    impl Trace for Big {
+        fn trace(&self, t: &mut Tracer) {
+            self.edges.trace(t);
+        }
+    }
+
+    fn big(heap: &mut Heap<Big>) -> Handle {
+        heap.alloc(Big {
+            edges: Vec::new(),
+            _pad: [7; 14],
+        })
+    }
+
+    /// A peak whose free slots stay scattered below live cells (the table
+    /// cannot be cut): full collections decommit the empty chunks once the
+    /// demand decays, allocation uses the committed free slots first and
+    /// then writes decommitted chunks back, and stale handles into them
+    /// never match.
+    #[test]
+    fn scattered_free_slots_are_decommitted_and_reused() {
+        let mut heap = Heap::new();
+        let mut keep = Vec::new();
+        let mut peak = Vec::new();
+        for i in 0..300_000 {
+            let h = big(&mut heap);
+            // One cell in 4 Ki stays: every chunk of 256 slots but those
+            // keeps a cell, the table's top included.
+            if i % 4096 == 4095 {
+                keep.push(h);
+            } else {
+                peak.push(h);
+            }
+        }
+        let len = heap.slot_count();
+        let roots = |t: &mut Tracer| keep.iter().for_each(|&h| t.mark(h));
+        // The demand estimate halves at every full collection.
+        for _ in 0..16 {
+            heap.collect(roots);
+        }
+        assert_eq!(heap.slot_count(), len, "the top cell keeps the table");
+        let d = heap.stats().slots_decommitted;
+        assert!(d >= len / 2, "{d} of {len} slots decommitted");
+        assert!(heap.table_bytes() < len * std::mem::size_of::<Slot<Big>>() / 2);
+        // Stale handles read free slots, committed or not.
+        assert!(peak.iter().all(|&h| !heap.contains(h) && heap.try_get(h).is_none()));
+        // Allocation takes the committed free slots first.
+        let committed_free = len - d - keep.len();
+        let first: Vec<Handle> = (0..committed_free).map(|_| big(&mut heap)).collect();
+        assert_eq!(heap.stats().slots_decommitted, d);
+        assert!(first.iter().all(|h| !heap.is_decommitted(h.index() as usize / DECOMMIT_CHUNK)));
+        // Then the decommitted chunks, before the table grows.
+        let again: Vec<Handle> = (0..d).map(|_| big(&mut heap)).collect();
+        assert_eq!(heap.slot_count(), len);
+        assert_eq!(heap.stats().slots_decommitted, 0);
+        let mut by_index = std::collections::HashMap::new();
+        for h in first.iter().chain(&again) {
+            assert!(by_index.insert(h.index(), *h).is_none(), "slot handed out twice");
+        }
+        for &s in &peak {
+            let now = by_index[&s.index()];
+            assert!(now.generation() > s.generation(), "{s:?} vs {now:?}");
+            assert!(!heap.contains(s) && heap.contains(now));
+        }
+        for &h in &keep {
+            assert!(heap.contains(h));
+            assert_eq!(heap.get(h)._pad, [7; 14]);
+        }
+        // Everything is in use: the next cell grows the table.
+        big(&mut heap);
+        assert_eq!(heap.slot_count(), len + 1);
+    }
+
+    /// After allocation wrote decommitted chunks again, the next full
+    /// collections wait before decommitting (the demand swings).
+    #[test]
+    fn decommit_waits_after_chunks_are_written_again() {
+        let mut heap = Heap::new();
+        let mut keep = Vec::new();
+        for i in 0..300_000 {
+            let h = big(&mut heap);
+            if i % 4096 == 4095 {
+                keep.push(h);
+            }
+        }
+        let roots = |keep: &[Handle], t: &mut Tracer| keep.iter().for_each(|&h| t.mark(h));
+        for _ in 0..16 {
+            heap.collect(|t| roots(&keep, t));
+        }
+        let d = heap.stats().slots_decommitted;
+        assert!(d > 0);
+        // Fill the table again (the decommitted chunks included), then let
+        // it all die.
+        let len = heap.slot_count();
+        while heap.stats().slots_decommitted > 0 {
+            big(&mut heap);
+        }
+        assert_eq!(heap.slot_count(), len);
+        let recommitted = heap.stats().chunks_recommitted;
+        assert_eq!(recommitted * DECOMMIT_CHUNK, d);
+        let before = heap.stats().chunks_decommitted;
+        heap.collect(|t| roots(&keep, t));
+        assert_eq!(heap.stats().chunks_decommitted, before, "the first full waits");
+        // Without more churn, the wait runs out and decommitting resumes.
+        for _ in 0..DECOMMIT_WAIT_MAX {
+            heap.collect(|t| roots(&keep, t));
+        }
+        assert!(heap.stats().chunks_decommitted > before);
+    }
+
+    /// [`Heap::shrink_table`] also decommits the free chunks below the
+    /// last live cell; the cells allocated since the last collection (on
+    /// the free list) are kept.
+    #[test]
+    fn shrink_table_decommits_free_chunks() {
+        let mut heap = Heap::new();
+        let all: Vec<Handle> = (0..100_000).map(|_| big(&mut heap)).collect();
+        let keep = [all[0], all[99_999]];
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        let young: Vec<Handle> = (0..1000).map(|_| big(&mut heap)).collect();
+        assert!(heap.shrink_table() > 80_000);
+        assert_eq!(heap.slot_count(), 100_000);
+        for &h in keep.iter().chain(&young) {
+            assert!(heap.contains(h));
+        }
+        let more: Vec<Handle> = (0..98_998).map(|_| big(&mut heap)).collect();
+        assert_eq!(heap.slot_count(), 100_000);
+        let mut seen: Vec<u32> = more.iter().chain(&young).chain(&keep).map(|h| h.index()).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 100_000);
+    }
+
+    /// Slots retired at the last generation are never allocated again,
+    /// also through the lazy refill of the free list.
+    #[test]
+    fn retired_slots_stay_retired_after_full_collections() {
+        let mut heap = Heap::new();
+        let first = node(&mut heap, vec![]);
+        let keep = node(&mut heap, vec![]);
+        // Walk slot 0 up to the last generation.
+        let mut h = first;
+        while h.generation() < MAX_GENERATION {
+            heap.collect(|t| t.mark(keep));
+            h = node(&mut heap, vec![]);
+            assert_eq!(h.index(), first.index());
+        }
+        heap.collect(|t| t.mark(keep));
+        for _ in 0..10 {
+            let n = node(&mut heap, vec![]);
+            assert_ne!(n.index(), first.index());
+        }
+        heap.collect(|t| t.mark(keep));
+        assert_eq!(heap.occupied_end(), 2);
     }
 }
 

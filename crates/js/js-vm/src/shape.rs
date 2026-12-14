@@ -2380,6 +2380,23 @@ impl PropertyMap {
         }
     }
 
+    /// Prefetches the out-of-line storage [`PropertyMap::trace`] reads
+    /// first (see [`oxide_js_gc::Trace::prefetch`]).
+    #[inline]
+    pub(crate) fn prefetch(&self) {
+        if let Named::Shaped {
+            overflow: Some(ov), ..
+        } = &self.named
+        {
+            oxide_js_gc::prefetch(std::ptr::from_ref::<Vec<RawValue>>(ov));
+        }
+        if let Elements::Dense(v) = &self.elements
+            && !v.is_empty()
+        {
+            oxide_js_gc::prefetch(v.as_ptr());
+        }
+    }
+
     /// Traces every value (objects marked, primitive table entries of raw
     /// slots recorded, see `heap::trace_raw_cell`).
     pub(crate) fn trace(&self, t: &mut oxide_js_gc::Tracer) {
