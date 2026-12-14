@@ -155,6 +155,40 @@ impl Program {
     pub fn heap_bytes(&self) -> usize {
         self.ast.heap_bytes() + self.atoms.heap_bytes() + self.body.len() * 4
     }
+
+    /// Drops about `n` nodes and strings of the tree (the arenas from their
+    /// ends, then the string table), so that a large tree can be freed a
+    /// slice at a time instead of in one drop: the tree of a 2 MB script
+    /// has a million nodes, many owning lists, and takes milliseconds to
+    /// drop. Returns whether everything is released (the rest of the
+    /// program is then only a few fixed-size fields).
+    pub fn release_some(&mut self, mut n: usize) -> bool {
+        let a = &mut self.ast;
+        release_tail(&mut a.exprs, &mut n)
+            && release_tail(&mut a.stmts, &mut n)
+            && release_tail(&mut a.pats, &mut n)
+            && release_tail(&mut a.functions, &mut n)
+            && release_tail(&mut a.classes, &mut n)
+            && self.atoms.release_some(&mut n)
+    }
+}
+
+/// Drops up to `n` elements from the end of `v` and, once it is empty,
+/// its buffer (counted as one element), deducting them from `n`. Returns
+/// whether `v` is released.
+pub fn release_tail<T>(v: &mut Vec<T>, n: &mut usize) -> bool {
+    if v.capacity() == 0 {
+        return true;
+    }
+    let k = (*n).min(v.len());
+    v.truncate(v.len() - k);
+    *n -= k;
+    if v.is_empty() && *n > 0 {
+        *v = Vec::new();
+        *n -= 1;
+        return true;
+    }
+    false
 }
 
 /// Parses `source` with the given goal and options.

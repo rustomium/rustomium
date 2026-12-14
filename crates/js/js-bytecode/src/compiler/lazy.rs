@@ -33,9 +33,20 @@
 //! rebuilt tree has the same function ids and binding slots as the one
 //! the already compiled code came from. `OXJS_RELEASE_TREES=1` releases
 //! every tree right after each use (a stress mode for tests).
+//!
+//! # Dropping dead trees
+//!
+//! When the last stub of a unit dies, so does its tree: for a large script
+//! (a 2 MB bundle evaluated again and again by a benchmark) a million
+//! nodes, many owning lists, a few milliseconds to drop, and a dead realm
+//! can take dozens of them at once. While a VM of the thread asks for it
+//! ([`defer_tree_drops`]) a dying unit hands a large tree to a queue
+//! instead, and the VM releases it a slice at a time between safepoints
+//! within a time budget ([`release_dead_trees`]).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use oxide_js_parser::ast::FuncId;
 use oxide_js_parser::{EvalContext, Goal, ParseOptions, Program};
@@ -53,6 +64,17 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
+    /// Drops about `n` nodes, strings or scopes (see
+    /// [`Program::release_some`]); returns whether all of them are
+    /// released.
+    fn release_some(&mut self, n: usize) -> bool {
+        if !self.program.release_some(n) {
+            return false;
+        }
+        let mut n = n;
+        oxide_js_parser::release_tail(&mut self.res.get_mut().scopes, &mut n)
+    }
+
     /// Completes the scope analysis for compiling function `func`: the
     /// deferred top-level function that is or contains it (a tree parsed
     /// again defers its top-level functions again, also when one of their
@@ -131,6 +153,10 @@ pub(crate) struct Unit {
 thread_local! {
     /// Units that may hold a tree (dead entries are pruned as it grows).
     static UNITS: RefCell<(Vec<Weak<Unit>>, usize)> = const { RefCell::new((Vec::new(), 64)) };
+    /// Large trees of dead units not released yet (see
+    /// [`release_dead_trees`]), and the number of [`defer_tree_drops`]
+    /// calls not ended yet (none: units drop their trees at once).
+    static DEAD_TREES: RefCell<(Vec<DeadTree>, usize)> = const { RefCell::new((Vec::new(), 0)) };
     /// Bumped whenever a tree is built (see [`syntax_tree_epoch`]).
     static EPOCH: Cell<u64> = const { Cell::new(0) };
 }
@@ -142,10 +168,106 @@ pub fn syntax_tree_epoch() -> u64 {
     EPOCH.get()
 }
 
+/// Trees of at least this many arena bytes are released incrementally
+/// when their unit dies (smaller ones take some tens of microseconds to
+/// drop).
+const DEFER_TREE_BYTES: usize = 256 << 10;
+
+/// Nodes, strings or scopes released per slice of
+/// [`release_dead_trees`] (some tens of microseconds).
+const TREE_SLICE: usize = 1024;
+
+/// Trees with at most this many arena bytes are dropped in one go by
+/// [`release_dead_trees`] (about 2 ms for 16 MiB): dropping a tree in
+/// slices between safepoints costs about twice as much in all, the
+/// mutator having evicted the tree and the allocator's page data from the
+/// caches by the next slice.
+const WHOLE_TREE_BYTES: usize = if cfg!(test) { 8 << 20 } else { 16 << 20 };
+
+/// A tree of a dead unit waiting for [`release_dead_trees`].
+struct DeadTree {
+    tree: Tree,
+    /// Dropped in one go rather than in slices (see [`WHOLE_TREE_BYTES`]).
+    whole: bool,
+}
+
+/// Until the matching [`end_tree_drop_deferral`], units of this thread
+/// that die hand their large syntax trees to [`release_dead_trees`]
+/// instead of dropping them (see the module docs). Called by each VM when
+/// it is created; calls nest.
+pub fn defer_tree_drops() {
+    DEAD_TREES.with_borrow_mut(|(_, n)| *n += 1);
+}
+
+/// Ends a [`defer_tree_drops`] (a VM is dropped); after the last one, the
+/// queued trees are dropped and units drop their trees at once again.
+pub fn end_tree_drop_deferral() {
+    let q = DEAD_TREES.with_borrow_mut(|(q, n)| {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            std::mem::take(q)
+        } else {
+            Vec::new()
+        }
+    });
+    drop(q);
+}
+
+/// Releases the trees of dead units a slice at a time until `deadline`
+/// (at least one slice), or all of them without a deadline. Returns
+/// whether any is left.
+pub fn release_dead_trees(deadline: Option<Instant>) -> bool {
+    DEAD_TREES.with_borrow_mut(|(q, _)| {
+        while let Some(t) = q.last_mut() {
+            if t.whole || t.tree.release_some(TREE_SLICE) {
+                q.pop();
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
+        }
+        !q.is_empty()
+    })
+}
+
+/// Whether trees of dead units wait for [`release_dead_trees`].
+pub fn dead_trees_pending() -> bool {
+    DEAD_TREES.with_borrow(|(q, _)| !q.is_empty())
+}
+
 /// Whether every tree is released right after use (`OXJS_RELEASE_TREES=1`).
 fn stress() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_RELEASE_TREES").is_some_and(|v| v == "1"))
+}
+
+impl Drop for Unit {
+    fn drop(&mut self) {
+        let Some(tree) = self.tree.get_mut().take() else {
+            return;
+        };
+        let bytes = tree.program.ast.heap_bytes();
+        if bytes < DEFER_TREE_BYTES {
+            return;
+        }
+        let Ok(tree) = Rc::try_unwrap(tree) else {
+            return;
+        };
+        let mut tree = Some(tree);
+        // Not possible while the thread's locals are destroyed: the tree is
+        // dropped here then.
+        let _ = DEAD_TREES.try_with(|q| {
+            if let Ok(mut q) = q.try_borrow_mut()
+                && q.1 > 0
+                && let Some(t) = tree.take()
+            {
+                q.0.push(DeadTree {
+                    tree: t,
+                    whole: bytes <= WHOLE_TREE_BYTES,
+                });
+            }
+        });
+    }
 }
 
 impl Unit {
@@ -470,6 +592,48 @@ mod tests {
     fn script(src: &str) -> Rc<CodeBlock> {
         let p = oxide_js_parser::parse_script(src).expect("parses");
         crate::compile_script_lazy(p, Rc::from(src)).expect("compiles")
+    }
+
+    #[test]
+    fn dead_trees_are_released_in_slices_while_deferred() {
+        // Scripts whose trees are over the deferral threshold, and (the
+        // second) over the size dropped in one go.
+        let source = |n| {
+            let mut src = String::new();
+            for i in 0..n {
+                src.push_str(&format!(
+                    "function f{i}(a) {{ return [a, a + {i}, {{k: a}}].map((x) => x); }}\n"
+                ));
+            }
+            src
+        };
+        let (src, big) = (source(4000), source(20000));
+        let pending = || super::dead_trees_pending();
+        assert!(!pending());
+        // Without a deferral the tree goes with its unit.
+        drop(script(&src));
+        assert!(!pending());
+        super::defer_tree_drops();
+        drop(script(&src));
+        if super::enabled() {
+            assert!(pending());
+            // Dropped whole.
+            assert!(!super::release_dead_trees(Some(std::time::Instant::now())));
+            drop(script(&big));
+            assert!(pending());
+            let mut slices = 0;
+            while super::release_dead_trees(Some(std::time::Instant::now())) {
+                slices += 1;
+            }
+            assert!(slices > 10, "{slices}");
+            drop(script(&src));
+            assert!(pending());
+        }
+        // The last deferral's end drops the rest.
+        super::end_tree_drop_deferral();
+        assert!(!pending());
+        drop(script(&src));
+        assert!(!pending());
     }
 
     #[test]

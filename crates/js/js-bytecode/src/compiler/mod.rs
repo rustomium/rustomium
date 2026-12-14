@@ -29,7 +29,10 @@ use crate::code::{
 use crate::scope::{BindName, Resolution, ScopeType, TopLevel, resolve};
 use crate::string::JsStr;
 
-pub use lazy::{LazyCode, ReleasedTrees, release_syntax_trees, syntax_tree_epoch};
+pub use lazy::{
+    LazyCode, ReleasedTrees, dead_trees_pending, defer_tree_drops, end_tree_drop_deferral,
+    release_dead_trees, release_syntax_trees, syntax_tree_epoch,
+};
 pub use module::{
     ModuleExport, ModuleImport, ModuleInfo, ModuleRequest, bigint_literal_to_decimal,
     number_to_string,

@@ -373,3 +373,26 @@ fn never_panics_on_truncations() {
         }
     }
 }
+
+#[test]
+fn release_some_frees_the_tree_in_slices() {
+    let mut src = String::new();
+    for i in 0..200 {
+        src.push_str(&format!(
+            "function f{i}(a, b) {{ var o = {{x: a, y: [b, 'k{i}']}}; return g(o.x, o.y, `t${{a}}`); }}\n"
+        ));
+    }
+    src.push_str("class C { m() { return [1, 2, 3].map((x) => x * 2); } }\n");
+    let mut p = parse_script(&src).expect("parses");
+    assert!(p.ast.exprs.len() > 2000 && p.ast.classes.len() == 1);
+    let mut slices = 0;
+    while !p.release_some(64) {
+        slices += 1;
+        assert!(slices < 10_000);
+    }
+    // Several slices, and everything (buffers included) is gone.
+    assert!(slices > 40);
+    assert_eq!(p.ast.heap_bytes(), 0);
+    assert_eq!(p.atoms.heap_bytes(), 0);
+    assert!(p.release_some(0) && p.release_some(1));
+}

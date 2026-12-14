@@ -124,6 +124,30 @@ impl Interner {
         let strings: usize = self.strings.iter().map(|s| 16 + s.len() * 2).sum();
         strings + self.strings.capacity() * 16 + self.map.capacity() * 24
     }
+
+    /// Drops up to `n` entries (see [`crate::Program::release_some`]):
+    /// the map's (which only share the strings), then the strings
+    /// themselves. Returns whether the table is released.
+    pub(crate) fn release_some(&mut self, n: &mut usize) -> bool {
+        if !self.map.is_empty() {
+            let k = (*n).min(self.map.len());
+            // Removes `k` entries; the others stay when the iterator is
+            // dropped.
+            self.map.extract_if(|_, _| true).take(k).for_each(drop);
+            *n -= k;
+            if !self.map.is_empty() || *n == 0 {
+                return false;
+            }
+        }
+        if self.map.capacity() > 0 {
+            if *n == 0 {
+                return false;
+            }
+            self.map = HashMap::default();
+            *n -= 1;
+        }
+        crate::release_tail(&mut self.strings, n)
+    }
 }
 
 impl fmt::Debug for Interner {
