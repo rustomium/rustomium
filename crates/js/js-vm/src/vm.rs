@@ -607,6 +607,9 @@ impl Vm {
     /// Creates an agent with no realms.
     pub fn new(hooks: HostHooks) -> Vm {
         crate::icstats::init();
+        // Dead scripts' syntax trees are released between safepoints (see
+        // `Vm::release_dead_code`); any agent of the thread drains them.
+        oxide_js_bytecode::defer_tree_drops();
         let mut vm = Vm::new_inner(hooks);
         if env_flag("OXJS_GC_GENERATIONAL") == Some(false) {
             vm.set_gc_generational(false);
@@ -1274,7 +1277,7 @@ impl Vm {
         keep_code: bool,
     ) -> oxide_js_bytecode::ReleasedTrees {
         // The code of dead functions not dropped yet (see `Bufs::dead_code`).
-        while self.shapes.bufs.release_dead_code(4096) {}
+        while self.shapes.bufs.release_dead_code(4096, None) {}
         if only_unused || keep_code {
             self.code_cache.trim_unused();
         } else {
@@ -1343,6 +1346,9 @@ impl Vm {
                 gc_stats_emit(&format!("oxjs-shapes {}", self.shapes.stats_json()));
             }
         }
+        // Units that died in the collection (code held by swept cells other
+        // than functions) may have queued their syntax trees.
+        self.shapes.bufs.dead_trees |= oxide_js_bytecode::dead_trees_pending();
         let mut ns = start.elapsed().as_nanos() as u64;
         if let Some(c) = &mut self.gc_counters {
             // Reading the cells for the counters is not part of the pause.
@@ -1910,16 +1916,22 @@ impl Vm {
     #[inline(never)]
     fn release_dead_code(&mut self) {
         // A code block with its vectors, constants and caches: a few
-        // microseconds each (but the last block holding a script's syntax
-        // tree drops the tree too).
-        let t = crate::evlog::enabled().then(std::time::Instant::now);
-        self.shapes.bufs.release_dead_code(DEAD_CODE_PER_SAFEPOINT);
-        if let Some(t) = t {
+        // microseconds each; the syntax tree of a big script dead with
+        // its last block is released in slices within the budget.
+        let t = std::time::Instant::now();
+        self.shapes
+            .bufs
+            .release_dead_code(DEAD_CODE_PER_SAFEPOINT, Some(t + DEAD_CODE_BUDGET));
+        if crate::evlog::enabled() {
             let ms = t.elapsed().as_secs_f64() * 1e3;
             if ms > 1.0 {
                 crate::evlog::event(
                     "dead_code",
-                    format_args!("ms={ms:.3}\tleft={}", self.shapes.bufs.dead_code.len()),
+                    format_args!(
+                        "ms={ms:.3}\tleft={}\ttrees={}",
+                        self.shapes.bufs.dead_code.len(),
+                        self.shapes.bufs.dead_trees
+                    ),
                 );
             }
         }
@@ -1927,7 +1939,7 @@ impl Vm {
 
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
-        if !self.shapes.bufs.dead_code.is_empty() {
+        if self.shapes.bufs.dead_code_pending() {
             self.release_dead_code();
         }
         let heap_due = self.heap.collection_due();
@@ -2790,6 +2802,10 @@ impl Drop for Vm {
         }
         crate::icstats::emit();
         interp_profile::dump();
+        // If this is the thread's last agent, the queued dead trees are
+        // dropped now, and the units its fields still hold drop theirs
+        // at once.
+        oxide_js_bytecode::end_tree_drop_deferral();
     }
 }
 
@@ -3143,6 +3159,11 @@ pub(crate) mod interp_profile {
 
 /// Dead code blocks dropped per safepoint (see `Vm::release_dead_code`).
 const DEAD_CODE_PER_SAFEPOINT: usize = 64;
+
+/// Time a safepoint may spend dropping dead code and releasing dead
+/// syntax trees (see `Vm::release_dead_code`); the last block or tree
+/// slice may overrun it by some tens of microseconds.
+const DEAD_CODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(750);
 
 /// Whether `OXJS_GC_TRACE=1` (one stderr line per collection).
 fn gc_trace() -> bool {

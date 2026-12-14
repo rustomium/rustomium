@@ -281,6 +281,10 @@ pub(crate) struct Bufs {
     /// realm died (thousands of nested code blocks) took up to 300 ms in a
     /// single full collection.
     pub(crate) dead_code: Vec<std::rc::Rc<oxide_js_bytecode::CodeBlock>>,
+    /// Whether syntax trees of dead units wait to be released (see
+    /// [`oxide_js_bytecode::release_dead_trees`]): the last stub of a big
+    /// script takes its tree with it, a few milliseconds to drop in one go.
+    pub(crate) dead_trees: bool,
 }
 
 /// Bounds of how many function data and for-in boxes [`Bufs`] keeps.
@@ -434,9 +438,15 @@ impl Bufs {
     }
 
     /// Drops up to `n` code blocks of [`Bufs::dead_code`], each without
-    /// the blocks it holds (they join the queue). Returns whether any is
-    /// left.
-    pub(crate) fn release_dead_code(&mut self, n: usize) -> bool {
+    /// the blocks it holds (they join the queue), then releases syntax
+    /// trees of dead units, stopping at `deadline` (but releasing at least
+    /// a slice of a tree); without a deadline, all the trees. Returns
+    /// whether any block or tree is left.
+    pub(crate) fn release_dead_code(
+        &mut self,
+        n: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> bool {
         for _ in 0..n {
             let Some(c) = self.dead_code.pop() else {
                 break;
@@ -444,8 +454,18 @@ impl Bufs {
             if let Ok(mut c) = std::rc::Rc::try_unwrap(c) {
                 c.take_nested(&mut self.dead_code);
             }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
         }
-        !self.dead_code.is_empty()
+        self.dead_trees = oxide_js_bytecode::release_dead_trees(deadline);
+        self.dead_code_pending()
+    }
+
+    /// Whether dead code blocks or syntax trees wait to be released.
+    #[inline]
+    pub(crate) fn dead_code_pending(&self) -> bool {
+        !self.dead_code.is_empty() || self.dead_trees
     }
 
     /// Takes back an internal slot list.
