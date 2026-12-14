@@ -8,7 +8,7 @@ use rustomium_dom::{Dom, NodeId};
 use rustomium_layout::testing::SimpleStyler;
 use rustomium_layout::{
     Fragment, FragmentKinds, FragmentTree, Point, Size, apply_fixed_offsets, apply_scroll_offsets,
-    apply_sticky_offsets, container_sizes, layout, scroll_containers,
+    apply_sticky_offsets, container_sizes, layout, refresh_document_size, scroll_containers,
 };
 use rustomium_text::FontContext;
 
@@ -131,6 +131,57 @@ fn lists_forget_when_they_change() {
     assert_eq!(tree.stale_fragment_kinds(), None);
     assert_eq!(scroll_containers(&copy)[0].offset, (0.0, 0.0));
     assert_eq!(scroll_containers(&tree)[0].offset, (0.0, 120.0));
+}
+
+/// Lists remember the scrollable extent of their subtrees
+/// ([`rustomium_layout::FragmentList`]): the document's size computed
+/// again after changes is the one computed from scratch, and what the
+/// lists remember matches their fragments.
+#[test]
+fn lists_remember_their_extent() {
+    let (dom, mut tree) = run(HTML, CSS);
+    let size = tree.document_size;
+    // The scroller's content (300px in 50px) does not count, the tall box
+    // does.
+    assert!(size.height >= 3000.0 && size.height < 3400.0, "{size:?}");
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    refresh_document_size(&mut tree);
+    assert_eq!(tree.document_size, size);
+    // Scrolling the inner box and the document changes lists below; the
+    // extents those lists remembered are forgotten, the others kept.
+    let sc = node(&dom, "sc");
+    assert!(apply_scroll_offsets(
+        &mut tree,
+        &HashMap::from([(sc, (0.0, 120.0))])
+    ));
+    apply_sticky_offsets(&mut tree, Point::new(0.0, 700.0));
+    refresh_document_size(&mut tree);
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    assert_eq!(tree.document_size, size);
+    // A box grows: its list and those above forget, and the size follows.
+    let copy = tree.clone();
+    fn grow(f: &mut Fragment, node: NodeId) -> bool {
+        if let Fragment::Box(b) = f
+            && b.node == Some(node)
+        {
+            b.rect.height += 500.0;
+            return true;
+        }
+        match f {
+            Fragment::Box(b) => b.children.iter_mut().any(|c| grow(c, node)),
+            _ => false,
+        }
+    }
+    let tall = node(&dom, "tall");
+    assert!(tree.root.children.iter_mut().any(|c| grow(c, tall)));
+    refresh_document_size(&mut tree);
+    assert_eq!(tree.stale_fragment_kinds(), None);
+    assert_eq!(tree.document_size.height, size.height + 500.0);
+    // The copy shares the lists that did not change and keeps its size.
+    let mut copy = copy;
+    refresh_document_size(&mut copy);
+    assert_eq!(copy.stale_fragment_kinds(), None);
+    assert_eq!(copy.document_size, size);
 }
 
 #[test]

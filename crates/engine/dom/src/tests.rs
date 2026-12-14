@@ -723,6 +723,91 @@ fn a_full_change_log_forgets_only_its_older_half() {
     );
 }
 
+/// The fragment parser builds its nodes in a temporary document nobody
+/// else knows: the log holds only what the fragment's children become
+/// once they leave it (here, their insertion), not each node and
+/// attribute of the parse.
+#[test]
+fn fragment_parsing_logs_only_what_leaves_the_parser() {
+    use crate::DomChange;
+    let mut dom = Dom::new();
+    let document = parse_document(
+        &mut dom,
+        "<!DOCTYPE html><body><ul id=list></ul></body>",
+        ParseOptions::default(),
+    );
+    let list = dom
+        .descendants(document)
+        .find(|&n| dom.get_attribute(n, "id") == Some("list"))
+        .expect("list");
+    let start = dom.version();
+    let markup = "<li class=a><div><input type=checkbox><label>one</label></div></li>\
+                  <li class=b><template><p>t</p></template></li>";
+    let frag = parse_fragment(&mut dom, list, markup);
+    assert!(dom.version() > start, "the version still moves on");
+    let log: Vec<DomChange> = dom
+        .changes_since(start)
+        .expect("logged")
+        .iter()
+        .map(|&(_, c)| c)
+        .collect();
+    // (The context document gets a template contents owner document for
+    // the template moved into the fragment: a change of it.)
+    assert!(
+        log.iter().all(|&c| c == DomChange::Data(document)),
+        "nothing of the parse is logged: {log:?}"
+    );
+    let items: Vec<NodeId> = dom.children(frag).collect();
+    assert_eq!(items.len(), 2);
+    // Inserting the fragment logs the fragment's emptying and the
+    // insertions; the subtrees came with their nodes and attributes.
+    let before = dom.version();
+    dom.append_child(list, frag).expect("inserted");
+    let log: Vec<DomChange> = dom
+        .changes_since(before)
+        .expect("logged")
+        .iter()
+        .map(|&(_, c)| c)
+        .collect();
+    for &item in &items {
+        assert!(log.contains(&DomChange::Inserted(item)), "{log:?}");
+        assert_eq!(dom.parent(item), Some(list));
+    }
+    assert_eq!(dom.get_attribute(items[0], "class"), Some("a"));
+    assert!(
+        dom.descendants(items[0])
+            .any(|n| dom.get_attribute(n, "type") == Some("checkbox"))
+    );
+    // A fragment the caller keeps out of the log: emptying it is not
+    // logged, the insertions are.
+    let frag = parse_fragment(&mut dom, list, "<li>x</li><li>y</li>");
+    let items: Vec<NodeId> = dom.children(frag).collect();
+    let before = dom.version();
+    dom.stop_logging(frag);
+    dom.replace_all(Some(frag), list);
+    dom.resume_logging(frag);
+    let log: Vec<DomChange> = dom
+        .changes_since(before)
+        .expect("logged")
+        .iter()
+        .map(|&(_, c)| c)
+        .collect();
+    assert!(!log.iter().any(|c| matches!(c, DomChange::Children(p) | DomChange::Removed { parent: p, .. } if *p == frag)), "{log:?}");
+    for &item in &items {
+        assert!(log.contains(&DomChange::Inserted(item)), "{log:?}");
+    }
+    // Logging resumed: later changes of the fragment are logged.
+    let before = dom.version();
+    let e = dom.create_element(document, Some(Namespace::Html), None, "p", Vec::new());
+    dom.append_child(frag, e).expect("appended");
+    assert!(
+        dom.changes_since(before)
+            .expect("logged")
+            .iter()
+            .any(|&(_, c)| c == DomChange::Children(frag))
+    );
+}
+
 #[test]
 fn style_attribute_changes_are_told_apart() {
     let mut dom = Dom::new();

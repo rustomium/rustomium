@@ -3051,8 +3051,14 @@ fn trace_has_work(mctx: &MatchingContext<'_>, pass: &'static str) {
 /// `Resolver::small_pass`).
 const SMALL_PASS: usize = 16;
 
-/// Most logged DOM changes an incremental restyle takes on.
+/// Most logged DOM changes an incremental restyle takes on, and per
+/// element of the document: a change costs about 60 ns to look at (most
+/// are of nodes removed since), restyling an element 2–3 µs, so a page
+/// that rebuilt a list of a hundred items a hundred times
+/// (Speedometer's ES6 TodoMVC: ~40 000 changes in a document of 7 000
+/// elements) still restyles what changed.
 const MAX_INCREMENTAL_CHANGES: usize = 20_000;
+const MAX_INCREMENTAL_CHANGES_PER_ELEMENT: usize = 8;
 
 impl Stylist {
     /// Restyles the document incrementally: `previous` are its styles at
@@ -3115,7 +3121,10 @@ impl Stylist {
         rustomium_base::stats::count("style.incremental.restyles");
         rustomium_base::stats::add("style.incremental.dom_changes", changes.len() as u64);
         rustomium_base::stats::add("style.incremental.extra", extra.len() as u64);
-        if changes.len() > MAX_INCREMENTAL_CHANGES {
+        if changes.len()
+            > MAX_INCREMENTAL_CHANGES
+                .max(previous.styled_elements * MAX_INCREMENTAL_CHANGES_PER_ELEMENT)
+        {
             return fallback("too many changes or not a document");
         }
         let env = self.incremental_env(dom, document, device, &options, previous, true)?;
@@ -3567,6 +3576,11 @@ impl Stylist {
         let mut children_changed_order: Vec<NodeId> = Vec::new();
         let mut inserted_into: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
         let mut by_parent: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
+        // Parents all of whose element children are roots already (from a
+        // removal): later removals from them add nothing. (A list emptied
+        // and filled again a hundred times, as `innerHTML` in a loop does,
+        // added every child once per removal.)
+        let mut all_children: crate::fxhash::FxHashSet<NodeId> = Default::default();
         for &(version, change) in changes {
             let style_only = inline_ok
                 && matches!(change, DomChange::Data(_))
@@ -3681,6 +3695,9 @@ impl Stylist {
                                     .values()
                                     .any(|d| d.features.deps.may_be_sibling_reference(e))
                         });
+                    if all_children.contains(&parent) {
+                        continue;
+                    }
                     if !referenced {
                         // It only came between the elements after it and
                         // their earlier siblings (`a + b`, `a + b + c`).
@@ -3709,7 +3726,10 @@ impl Stylist {
                                 at = dom.next_sibling(s);
                             }
                         }
-                        None => add_children(parent, &mut roots),
+                        None => {
+                            add_children(parent, &mut roots);
+                            all_children.insert(parent);
+                        }
                     }
                 }
                 DomChange::Data(n) | DomChange::Inserted(n) => {
@@ -4747,8 +4767,12 @@ impl Stylist {
         // Positions changed only among the children of these.
         if deps_positions {
             if out.positions_recorded {
+                // (Once per parent: a list emptied and filled again logs a
+                // change of it per child.)
+                let mut done: crate::fxhash::FxHashSet<NodeId> = Default::default();
                 for &(_, change) in changes {
                     if let DomChange::Children(p) = change
+                        && done.insert(p)
                         && in_document(p)
                     {
                         out.record_positions(dom, p);

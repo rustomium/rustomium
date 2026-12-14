@@ -1123,3 +1123,59 @@ fn positions_of_a_references_parent() {
         full.element_styles(span).map(|s| s.primary.width)
     );
 }
+
+/// A list rebuilt with `innerHTML` many times between two restyles (a
+/// to-do list that renders every item again on each change): tens of
+/// thousands of logged changes in a document of a few thousand elements,
+/// restyled incrementally, as a full restyle would.
+#[test]
+fn lists_rebuilt_many_times_restyle_incrementally() {
+    let css = "li { color: red } li:first-child { color: blue }
+        li + li { margin-top: 1px } li.done ~ li { padding-top: 2px }
+        li:nth-child(3n) span { color: green } ul:empty { display: none }
+        .item:last-child label { font-weight: bold }";
+    let filler = "<div><span>x</span><span>y</span></div>".repeat(1200);
+    let html = format!("<!doctype html><style>{css}</style><body>{filler}<ul id=list></ul></body>");
+    let mut dom = Dom::new();
+    let d = parse_document(&mut dom, &html, ParseOptions::default());
+    let list = dom
+        .descendants(d)
+        .find(|&n| {
+            dom.element(n)
+                .is_some_and(|e| e.attribute("id") == Some("list"))
+        })
+        .expect("list");
+    let mut stylist = Stylist::new();
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    // What `innerHTML` does: a fragment parsed, the list's children
+    // replaced by its children.
+    for round in 0..110 {
+        let mut markup = String::new();
+        for i in 0..=round {
+            let done = if i % 4 == 0 { " done" } else { "" };
+            markup.push_str(&format!(
+                "<li class='item{done}'><div><span>{i}</span><label>l</label></div></li>"
+            ));
+        }
+        let frag = rustomium_dom::parse_fragment(&mut dom, list, &markup);
+        dom.stop_logging(frag);
+        dom.replace_all(Some(frag), list);
+        dom.resume_logging(frag);
+    }
+    let changes = dom.changes_since(since).expect("logged").len();
+    assert!(changes > 20_000, "{changes} changes");
+    let incremental = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+        .expect("restyled incrementally");
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
+    for n in dom.descendants(d) {
+        if dom.element(n).is_some() {
+            assert!(
+                incremental.element_styles(n) == full.element_styles(n),
+                "{} differs",
+                crate::verify::element_label(&dom, n)
+            );
+        }
+    }
+}
