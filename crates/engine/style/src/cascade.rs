@@ -271,6 +271,10 @@ const LONGHAND_WORDS: usize = LonghandId::COUNT.div_ceil(64);
 const NO_SLOT: u16 = u16::MAX;
 const _: () = assert!(LonghandId::COUNT < NO_SLOT as usize);
 
+/// Parent custom properties to the base an element starts from (see
+/// [`registered_base`]), by the parent's address.
+type RegBaseCache = FxHashMap<usize, (Arc<CustomProperties>, Arc<CustomProperties>)>;
+
 /// Buffers [`compute_with`] reuses from one call to the next (a resolver
 /// keeps one: each thread that styles needs its own). Empty between
 /// calls; only their allocations are kept.
@@ -285,7 +289,7 @@ pub(crate) struct CascadeScratch {
     /// The custom properties elements start from by their parent's (see
     /// [`registered_base`]), by the parent's address (the entry keeps
     /// it alive).
-    reg_base: FxHashMap<usize, (Arc<CustomProperties>, Arc<CustomProperties>)>,
+    reg_base: RegBaseCache,
 }
 
 /// An empty vector of borrowed slots in the allocation of `v` (given back
@@ -813,7 +817,7 @@ fn same_value(a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]
 pub(crate) fn registered_base(
     registry: &crate::registry::Registry,
     parent: &Arc<CustomProperties>,
-    cache: Option<&mut FxHashMap<usize, (Arc<CustomProperties>, Arc<CustomProperties>)>>,
+    cache: Option<&mut RegBaseCache>,
 ) -> Arc<CustomProperties> {
     let key = Arc::as_ptr(parent) as usize;
     if let Some(c) = &cache

@@ -108,12 +108,12 @@ enum Kind {
     TableInternal,
 }
 
-fn html_local<'a>(dom: &'a Dom, node: NodeId) -> Option<&'a str> {
+fn html_local(dom: &Dom, node: NodeId) -> Option<&str> {
     let e = dom.element(node)?;
     (e.namespace == Some(Namespace::Html)).then_some(&*e.local_name)
 }
 
-fn svg_local<'a>(dom: &'a Dom, node: NodeId) -> Option<&'a str> {
+fn svg_local(dom: &Dom, node: NodeId) -> Option<&str> {
     let e = dom.element(node)?;
     (e.namespace == Some(Namespace::Svg)).then_some(&*e.local_name)
 }
@@ -468,14 +468,13 @@ impl Collector<'_> {
                         DisplayInternal::TableRowGroup
                         | DisplayInternal::TableHeaderGroup
                         | DisplayInternal::TableFooterGroup,
-                    ) => {
-                        if dom.children(c).any(|r| {
-                            self.style(r).is_some_and(|s| {
-                                s.display == Display::Internal(DisplayInternal::TableRow)
-                            })
-                        }) {
-                            row = true;
-                        }
+                    ) if dom.children(c).any(|r| {
+                        self.style(r).is_some_and(|s| {
+                            s.display == Display::Internal(DisplayInternal::TableRow)
+                        })
+                    }) =>
+                    {
+                        row = true;
                     }
                     _ => {}
                 }

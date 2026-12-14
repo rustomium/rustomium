@@ -289,7 +289,7 @@ fn gzip_header_len(h: &[u8]) -> Option<usize> {
 
 enum Codec {
     Compress {
-        enc: Encoder,
+        enc: Box<Encoder>,
         /// Bytes of `enc`'s output already handed out.
         taken: usize,
         finished: bool,
@@ -323,7 +323,7 @@ impl Codec {
             }
         } else {
             Codec::Compress {
-                enc: Encoder::new(format),
+                enc: Box::new(Encoder::new(format)),
                 taken: 0,
                 finished: false,
             }
