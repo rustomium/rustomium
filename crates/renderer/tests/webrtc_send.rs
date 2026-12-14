@@ -93,7 +93,10 @@ const statsOf = async (pc, type, kind) => {
   local.srcObject = stream;
   await until(() => local.videoWidth > 0 && local.readyState === 4, 'preview');
   await sleep(300);
-  const pq = quadrants(local);
+  // drawImage draws nothing until the media process answered a frame
+  // grab (bindings::media::video_frame): poll, as for the remote video.
+  let pq = [];
+  await until(() => { pq = quadrants(local); return pattern(pq, 12); }, 'preview pattern');
   log.push('preview ' + local.videoWidth + 'x' + local.videoHeight + ' ' + pattern(pq, 12) + ' ' + JSON.stringify(pq));
 
   // Loopback: pc1 sends the stream to pc2.
