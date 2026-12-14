@@ -84,7 +84,11 @@ pub fn set_inner_html(vm: &mut Vm, node: NodeId, markup: &str) -> JsResult<()> {
     let frag = parse_fragment(vm, context, markup);
     let target = with_dom(vm, |d| d.template_contents(node).unwrap_or(node));
     let removed: Vec<NodeId> = with_dom(vm, |d| d.children(target).collect());
+    // (Script never sees the fragment: emptying it is not logged, only
+    // the insertion of its children; see `Dom::stop_logging`.)
+    with_dom_mut(vm, |d| d.stop_logging(frag));
     crate::dom::mutation::replace_all(vm, Some(frag), target, removed);
+    with_dom_mut(vm, |d| d.resume_logging(frag));
     Ok(())
 }
 
