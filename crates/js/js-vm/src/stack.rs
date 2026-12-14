@@ -514,7 +514,9 @@ impl Vm {
         let Value::Object(o) = *this else {
             return;
         };
-        if matches!(self.obj_for_kind(o).kind, ObjectKind::Error(_)) || self.stack_value(o).is_some() {
+        if matches!(self.obj_for_kind(o).kind, ObjectKind::Error(_))
+            || self.stack_value(o).is_some()
+        {
             self.set_stack_value(o, Some(v));
         }
     }
@@ -631,7 +633,8 @@ impl Vm {
         if !p.request.swap(false, Ordering::Relaxed) {
             return false;
         }
-        let mut walk: Vec<crate::jit::WalkFrame> = self.frames_top_down().take(PROFILE_DEPTH).collect();
+        let mut walk: Vec<crate::jit::WalkFrame> =
+            self.frames_top_down().take(PROFILE_DEPTH).collect();
         walk.reverse();
         let mut key = String::new();
         for fr in &walk {

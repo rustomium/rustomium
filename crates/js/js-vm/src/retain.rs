@@ -308,11 +308,14 @@ impl Vm {
                 trace_job(j, t);
             }
         });
-        w.root("kept objects (WeakRef targets used by the current job)", |t| {
-            for v in vm.kept_objects.iter() {
-                trace_value(v, t);
-            }
-        });
+        w.root(
+            "kept objects (WeakRef targets used by the current job)",
+            |t| {
+                for v in vm.kept_objects.iter() {
+                    trace_value(v, t);
+                }
+            },
+        );
 
         w.root("running frames", |t| {
             for f in vm.frames.iter() {
@@ -415,7 +418,9 @@ impl Vm {
             Some(f) => self.heap.try_get(f).map(CellView::Borrowed),
             None => {
                 let hd = self.c_head(ObjRef(h));
-                Some(CellView::Owned(Box::new(Cell::Object(*self.c_snapshot(ObjRef(h), hd)))))
+                Some(CellView::Owned(Box::new(Cell::Object(
+                    *self.c_snapshot(ObjRef(h), hd),
+                ))))
             }
         }
     }

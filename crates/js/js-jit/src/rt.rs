@@ -627,7 +627,10 @@ impl LazySites {
         for w in &self.ways {
             overflow |= w.poly_overflow.get();
             for t in w.targets.borrow().iter() {
-                match out.iter_mut().find(|e| std::rc::Rc::ptr_eq(&e.code, &t.code)) {
+                match out
+                    .iter_mut()
+                    .find(|e| std::rc::Rc::ptr_eq(&e.code, &t.code))
+                {
                     Some(e) => e.count = e.count.saturating_add(t.count),
                     None => out.push(t.clone()),
                 }
@@ -743,7 +746,12 @@ impl CallSite {
     }
 
     /// Counts a capture of callee `code` ([`CallSite::targets`]).
-    fn note_target(&self, code: &std::rc::Rc<oxide_js_bytecode::code::CodeBlock>, code_word: u64, func: u32) {
+    fn note_target(
+        &self,
+        code: &std::rc::Rc<oxide_js_bytecode::code::CodeBlock>,
+        code_word: u64,
+        func: u32,
+    ) {
         let mut t = self.targets.borrow_mut();
         if let Some(e) = t.iter_mut().find(|e| std::rc::Rc::ptr_eq(&e.code, code)) {
             e.count = e.count.saturating_add(1);
@@ -1067,7 +1075,9 @@ unsafe fn push_values(
             _ => RawValue::Empty,
         };
         let (func, this) = (raw(v.func), raw(v.this));
-        with_vm(ctx, |vm| vm.jit_push_inlined_values(func, this, &args, call_pc, result))
+        with_vm(ctx, |vm| {
+            vm.jit_push_inlined_values(func, this, &args, call_pc, result)
+        })
     }
 }
 
@@ -1083,7 +1093,12 @@ pub(crate) const MAT_FINISH: u64 = 1 << 32;
 /// inlined code) and returns the exit code (`EXIT_FRAMES` instead of a pc
 /// for two or more levels); else returns 0 (the frames stay pushed, for
 /// [`h_exec_inlined`]) or a negative exit code.
-extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64, mode: u64) -> i64 {
+extern "C" fn h_materialize(
+    ctx: *mut Ctx,
+    desc: *const MatDesc,
+    buf: *const u64,
+    mode: u64,
+) -> i64 {
     // SAFETY: only called by JSIR code, with its context block, a
     // descriptor the backend keeps as long as the code and a buffer of its
     // machine frame holding the words the descriptor names.
@@ -1096,13 +1111,25 @@ extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64
         };
         let mut depth = 0;
         for (k, f) in d.frames.iter().enumerate() {
-            let (r, c) = if k == 0 { (reason, d.inner_slot) } else { (FORCED_EXIT, 0) };
+            let (r, c) = if k == 0 {
+                (reason, d.inner_slot)
+            } else {
+                (FORCED_EXIT, 0)
+            };
             let this = f.construct.map(src);
-            let tp = this
-                .as_ref()
-                .map_or(std::ptr::null(), |w| std::ptr::from_ref(w).cast::<RawValue>());
+            let tp = this.as_ref().map_or(std::ptr::null(), |w| {
+                std::ptr::from_ref(w).cast::<RawValue>()
+            });
             let n = match &f.values {
-                Some(v) => push_values(ctx, d.slot as *const OptSlot, r, c as *const OptSlot, v, f.call_pc, &src),
+                Some(v) => push_values(
+                    ctx,
+                    d.slot as *const OptSlot,
+                    r,
+                    c as *const OptSlot,
+                    v,
+                    f.call_pc,
+                    &src,
+                ),
                 None => h_push_virtual(
                     ctx,
                     f.site as *const CallSite,
@@ -1129,7 +1156,11 @@ extern "C" fn h_materialize(ctx: *mut Ctx, desc: *const MatDesc, buf: *const u64
         }
         let call_pc = d.frames.last().map_or(0, |f| f.call_pc);
         let r = finish_call(ctx, depth as usize, call_pc, i64::from(d.resume_pc));
-        if d.frames.len() > 1 && r >= 0 { EXIT_FRAMES } else { r }
+        if d.frames.len() > 1 && r >= 0 {
+            EXIT_FRAMES
+        } else {
+            r
+        }
     }
 }
 
@@ -1180,7 +1211,11 @@ extern "C" fn h_exec_inlined(ctx: *mut Ctx, pc: u32, levels: u64) -> i64 {
         with_vm(ctx, |vm| {
             // A completed instruction leaves the frames as they were pushed
             // (design-jsir.md §14.24); popping others would lose a frame.
-            debug_assert_eq!(vm.jit_depth(), depth, "inlined instruction at pc {pc} changed the frame stack");
+            debug_assert_eq!(
+                vm.jit_depth(),
+                depth,
+                "inlined instruction at pc {pc} changed the frame stack"
+            );
             if vm.jit_depth() != depth {
                 return EXIT_FRAMES;
             }
@@ -1223,7 +1258,10 @@ extern "C" fn h_finish_lazy(ctx: *mut Ctx, depth: u64, r: i64, pc: u32, levels: 
         // frame (rather than unwinding) would skip the rest of the inlined
         // code. `finish_call` finishes calls nested, so only exceptions and
         // panics come back.
-        debug_assert!(r < 0 && r != EXIT_FRAMES, "lazy call finished with exit code {r}");
+        debug_assert!(
+            r < 0 && r != EXIT_FRAMES,
+            "lazy call finished with exit code {r}"
+        );
         r
     }
 }
@@ -1265,7 +1303,13 @@ pub(crate) const LAZY_UNHANDLED: i64 = 1;
 /// Runs the call as [`h_call`] does (refreshing the template of the site
 /// or of a way), to completion, then clears the virtual frames. Returns 0
 /// (the result in the accumulator) or an exception's exit code.
-extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_levels: u64, virt: u64) -> i64 {
+extern "C" fn h_call_lazy(
+    ctx: *mut Ctx,
+    site: *const CallSite,
+    regs: u64,
+    pc_levels: u64,
+    virt: u64,
+) -> i64 {
     let callee = regs as u32;
     let op = JitCallOp {
         pc: pc_levels as u32,
@@ -1331,7 +1375,10 @@ extern "C" fn h_call_lazy(ctx: *mut Ctx, site: *const CallSite, regs: u64, pc_le
         if r == i64::from(op.pc) + 1 {
             return 0;
         }
-        debug_assert!(r < 0 && r != EXIT_FRAMES, "lazy call ended with exit code {r}");
+        debug_assert!(
+            r < 0 && r != EXIT_FRAMES,
+            "lazy call ended with exit code {r}"
+        );
         r
     }
 }
@@ -1375,7 +1422,8 @@ extern "C" fn h_accessor_lazy(
 }
 
 /// Accessor sites of inlined code run with lazy frames (`OXJS_JIT_STATS`).
-pub(crate) static LAZY_ACCESSORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static LAZY_ACCESSORS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Calls out of inlined code with lazy frames that took [`h_call_lazy`]
 /// (`OXJS_JIT_STATS`).
@@ -1388,7 +1436,8 @@ pub(crate) static LAZY_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::
 
 /// Calls out of inlined code with lazy frames that compiled code finished
 /// through [`h_finish_lazy`] (`OXJS_JIT_STATS`).
-pub(crate) static LAZY_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static LAZY_FINISHED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Instructions of inlined code run by the VM (`OXJS_JIT_STATS`).
 pub(crate) static EXEC_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1404,7 +1453,11 @@ pub(crate) fn exec_kinds() -> String {
     EXEC_KINDS.with(|m| {
         let mut v: Vec<(&str, u64)> = m.borrow().iter().map(|(k, n)| (*k, *n)).collect();
         v.sort_by_key(|a| std::cmp::Reverse(a.1));
-        v.iter().take(6).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+        v.iter()
+            .take(6)
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     })
 }
 /// Inlined frames pushed by JSIR code (`OXJS_JIT_STATS`).
@@ -1836,7 +1889,9 @@ pub(crate) fn code_word(code: &std::rc::Rc<oxide_js_bytecode::code::CodeBlock>) 
     // the same bits the VM's `FunctionData::code` and `ActiveFrame::code`
     // fields hold for this code block (`layout_ok` checks the fields are
     // `Rc`s); the `Rc` is only read, its count is not touched.
-    unsafe { std::mem::transmute_copy::<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>, u64>(code) }
+    unsafe {
+        std::mem::transmute_copy::<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>, u64>(code)
+    }
 }
 
 /// [`h_value_op`] operations (design-jsir.md §14.24: instructions of
@@ -1946,7 +2001,11 @@ extern "C" fn h_named_get_v(
         let saved = *(*ctx).acc;
         let hit = h_get_named_fast(ctx, obj, site, layout) != 0
             || (!name.is_null() && h_get_named_mega(ctx, obj, site, name) != 0);
-        let r = if hit { (*(*ctx).acc).bits() } else { raw_layout::EMPTY };
+        let r = if hit {
+            (*(*ctx).acc).bits()
+        } else {
+            raw_layout::EMPTY
+        };
         (*ctx).acc.write(saved);
         r
     }
@@ -1980,7 +2039,12 @@ extern "C" fn h_keyed_get_v(
 /// `SetKeyed` of `*v` by an inlined callee after a miss of the inline
 /// dense path (`Vm::jit_inlined_set_keyed`): 1 if stored, 0 (the VM then
 /// runs the instruction).
-extern "C" fn h_keyed_set_v(ctx: *mut Ctx, obj: *const RawValue, key: *const RawValue, v: *const RawValue) -> u64 {
+extern "C" fn h_keyed_set_v(
+    ctx: *mut Ctx,
+    obj: *const RawValue,
+    key: *const RawValue,
+    v: *const RawValue,
+) -> u64 {
     // SAFETY: as for `h_keyed_get_v`.
     unsafe {
         let (recv, key, v) = (*obj, *key, *v);
@@ -2562,14 +2626,24 @@ fn str_probe(vm: &Vm, vec_ptr: i32) -> Option<StrLayout> {
     // SAFETY: `entries + vec_ptr` is the offset of the entries `Vec`'s
     // buffer pointer in `Vm` (from `offset_of!` and the measured `Vec`
     // layout), read while `vm` is borrowed.
-    let buf = unsafe { vm_addr.add(sl.entries + vec_ptr as usize).cast::<usize>().read() };
+    let buf = unsafe {
+        vm_addr
+            .add(sl.entries + vec_ptr as usize)
+            .cast::<usize>()
+            .read()
+    };
     if buf + sl.entry_str != at || rc_word(s) + delta != s.addr() {
         return None;
     }
     // SAFETY: `s` is alive (borrowed from `vm`) and its header holds the
     // `u32` length at `len_off` (`offset_of!`), `delta` bytes after the
     // `Rc` pointer (measured above).
-    let n = unsafe { (rc_word(s) as *const u8).add(delta + len_off).cast::<u32>().read() };
+    let n = unsafe {
+        (rc_word(s) as *const u8)
+            .add(delta + len_off)
+            .cast::<u32>()
+            .read()
+    };
     if n != 0 || !s.is_empty() {
         return None;
     }
@@ -3638,7 +3712,9 @@ extern "C" fn h_get_named_mega_name(
     unsafe {
         let recv = *obj;
         let site = self::site(site);
-        let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_mega_load_name(site, recv, name as u32)));
+        let hit = with_vm_light(ctx, |vm| {
+            i64::from(vm.jit_mega_load_name(site, recv, name as u32))
+        });
         u32::from(hit == 1)
     }
 }
@@ -4184,7 +4260,11 @@ impl ArenaState {
                 if oxide_js_vm::evlog::enabled() {
                     oxide_js_vm::evlog::event(
                         "code_map",
-                        format_args!("bytes={len}\tmapped={}\tchunks={}", self.mapped, self.chunks.len() + 1),
+                        format_args!(
+                            "bytes={len}\tmapped={}\tchunks={}",
+                            self.mapped,
+                            self.chunks.len() + 1
+                        ),
                     );
                 }
                 CodeMemStats::add(&self.stats.mappings, 1);
@@ -4197,7 +4277,9 @@ impl ArenaState {
                     free: std::collections::BTreeMap::new(),
                     used: 0,
                 };
-                let off = c.fit(size, align).ok_or_else(|| std::io::Error::other("chunk"))?;
+                let off = c
+                    .fit(size, align)
+                    .ok_or_else(|| std::io::Error::other("chunk"))?;
                 let base = c.base();
                 self.chunks.push(c);
                 (base, off)
@@ -4219,8 +4301,12 @@ impl ArenaState {
             // it runs until `finalize` makes it executable again (see
             // `Arena`).
             unsafe {
-                region::protect((base + lo) as *const u8, end - lo, region::Protection::READ_WRITE)
-                    .map_err(std::io::Error::other)?;
+                region::protect(
+                    (base + lo) as *const u8,
+                    end - lo,
+                    region::Protection::READ_WRITE,
+                )
+                .map_err(std::io::Error::other)?;
             }
             CodeMemStats::add(&self.stats.protects, 1);
         }
@@ -4240,7 +4326,11 @@ impl ArenaState {
         if let Some(start) = logged {
             oxide_js_vm::evlog::event(
                 "code_finalize",
-                format_args!("ms={:.3}\tmapped={}", oxide_js_vm::evlog::ms(start.elapsed()), self.mapped),
+                format_args!(
+                    "ms={:.3}\tmapped={}",
+                    oxide_js_vm::evlog::ms(start.elapsed()),
+                    self.mapped
+                ),
             );
         }
         r
@@ -4268,12 +4358,15 @@ impl ArenaState {
             // when no code in them is live or dirty); the cache is cleared
             // before the code becomes executable.
             let r = unsafe {
-                wasmtime_internal_jit_icache_coherence::clear_cache(a as *const std::ffi::c_void, len)
-                    .map_err(|e| std::io::Error::other(e.to_string()))
-                    .and_then(|()| {
-                        region::protect(a as *const u8, len, region::Protection::READ_EXECUTE)
-                            .map_err(std::io::Error::other)
-                    })
+                wasmtime_internal_jit_icache_coherence::clear_cache(
+                    a as *const std::ffi::c_void,
+                    len,
+                )
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|()| {
+                    region::protect(a as *const u8, len, region::Protection::READ_EXECUTE)
+                        .map_err(std::io::Error::other)
+                })
             };
             match r {
                 Ok(()) => CodeMemStats::add(&self.stats.protects, 1),
@@ -4308,10 +4401,7 @@ impl ArenaState {
         c.used -= size;
         // An empty chunk that is not the newest is unmapped (dropping the
         // allocation); its pages are not in `dirty` (nothing live in it).
-        let in_dirty = self
-            .dirty
-            .iter()
-            .any(|&(cb, _, _)| cb == base);
+        let in_dirty = self.dirty.iter().any(|&(cb, _, _)| cb == base);
         if c.used == 0 && i + 1 != self.chunks.len() && !in_dirty {
             let c = self.chunks.remove(i);
             self.mapped -= c.mem.len();
@@ -4327,9 +4417,7 @@ impl ArenaHandle {
     /// that nothing will jump to it again; the memory is reused by later
     /// installations.
     pub(crate) fn release(&self, ptr: *const u8) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|mut s| s.release(ptr as usize))
+        self.0.lock().is_ok_and(|mut s| s.release(ptr as usize))
     }
 
     /// Makes pending writes executable (after a failed installation that

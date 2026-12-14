@@ -17,7 +17,10 @@ fn u8_at(d: &[u8], at: usize) -> Option<usize> {
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<usize> {
-    Some(usize::from(u16::from_be_bytes([*d.get(at)?, *d.get(at + 1)?])))
+    Some(usize::from(u16::from_be_bytes([
+        *d.get(at)?,
+        *d.get(at + 1)?,
+    ])))
 }
 
 fn offset_at(d: &[u8], at: usize, size: usize) -> Option<usize> {
@@ -51,7 +54,10 @@ fn index(d: &[u8], at: usize) -> Option<Index> {
         items.push((base + prev, base + next));
         prev = next;
     }
-    Some(Index { items, end: base + prev })
+    Some(Index {
+        items,
+        end: base + prev,
+    })
 }
 
 /// Writes an INDEX of `items`.
@@ -141,7 +147,10 @@ fn parse_dict(d: &[u8]) -> Option<Vec<Entry>> {
             29 => {
                 raw.extend_from_slice(d.get(i..i + 5)?);
                 ints.push(i64::from(i32::from_be_bytes([
-                    d[i + 1], d[i + 2], d[i + 3], d[i + 4],
+                    d[i + 1],
+                    d[i + 2],
+                    d[i + 3],
+                    d[i + 4],
                 ])));
                 i += 5;
             }
@@ -209,7 +218,10 @@ fn write_dict(entries: &[Entry], replace: &[(u16, Vec<usize>)]) -> Vec<u8> {
 }
 
 fn get(entries: &[Entry], op: u16) -> Option<&[i64]> {
-    entries.iter().find(|e| e.op == op).map(|e| e.ints.as_slice())
+    entries
+        .iter()
+        .find(|e| e.op == op)
+        .map(|e| e.ints.as_slice())
 }
 
 fn uint(v: i64) -> Option<usize> {
@@ -460,7 +472,10 @@ pub(crate) fn subset(cff: &[u8], used: &BTreeSet<u16>) -> Option<Cff> {
         for (d, p) in fd_dicts.iter().zip(&fd_privates) {
             match p {
                 Some(p) => {
-                    fd_out.push(write_dict(d, &[(18, vec![private_dict_len(p), private_pos])]));
+                    fd_out.push(write_dict(
+                        d,
+                        &[(18, vec![private_dict_len(p), private_pos])],
+                    ));
                     private_pos += p.len();
                 }
                 None => fd_out.push(write_dict(d, &[])),

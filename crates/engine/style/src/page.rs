@@ -258,7 +258,10 @@ fn parse_one_margin(values: &[ComponentValue]) -> Option<PageMargin> {
 }
 
 fn margin_value(input: &mut Input<'_>) -> Option<PageMargin> {
-    if input.try_parse(|i| i.expect_ident("auto").then_some(())).is_some() {
+    if input
+        .try_parse(|i| i.expect_ident("auto").then_some(()))
+        .is_some()
+    {
         return Some(PageMargin::Auto);
     }
     parse_length_percentage(input).map(PageMargin::Value)
@@ -286,7 +289,13 @@ fn parse_margin_shorthand(values: &[ComponentValue]) -> Option<[PageMargin; 4]> 
 
 /// The `@page` rules of `sheets` (in order) that apply for `media`.
 pub fn page_rules(sheets: &[Arc<Stylesheet>], media: &MediaContext) -> Vec<Arc<PageRule>> {
-    fn walk(rules: &[CssRule], sheet: &Stylesheet, media: &MediaContext, depth: u32, out: &mut Vec<Arc<PageRule>>) {
+    fn walk(
+        rules: &[CssRule],
+        sheet: &Stylesheet,
+        media: &MediaContext,
+        depth: u32,
+        out: &mut Vec<Arc<PageRule>>,
+    ) {
         if depth > 16 {
             return;
         }
@@ -417,7 +426,10 @@ mod tests {
     fn sizes() {
         let s = |css: &str| page_style(&rules(css, true), 0).size;
         assert_eq!(s("@page { size: auto }"), Some(PageSize::Auto));
-        assert_eq!(s("@page { size: landscape }"), Some(PageSize::Orientation(true)));
+        assert_eq!(
+            s("@page { size: landscape }"),
+            Some(PageSize::Orientation(true))
+        );
         let Some(PageSize::Size(w, h)) = s("@page { size: A4 }") else {
             panic!("A4");
         };
@@ -426,8 +438,14 @@ mod tests {
             panic!("letter");
         };
         assert!(close(w, 1056.0) && close(h, 816.0));
-        assert_eq!(s("@page { size: 4in 6in }"), Some(PageSize::Size(384.0, 576.0)));
-        assert_eq!(s("@page { size: 100px }"), Some(PageSize::Size(100.0, 100.0)));
+        assert_eq!(
+            s("@page { size: 4in 6in }"),
+            Some(PageSize::Size(384.0, 576.0))
+        );
+        assert_eq!(
+            s("@page { size: 100px }"),
+            Some(PageSize::Size(100.0, 100.0))
+        );
         // Invalid values are ignored.
         assert_eq!(s("@page { size: A4 A5 }"), None);
         assert_eq!(s("@page { size: -1in }"), None);
@@ -449,7 +467,10 @@ mod tests {
         let third = page_style(&r, 2).margins_px((800.0, 1000.0), [5.0; 4]);
         assert!(close(third[3], 75.59), "{third:?}");
         // Defaults where nothing is set.
-        assert_eq!(page_style(&[], 0).margins_px((1.0, 1.0), [7.0; 4]), [7.0; 4]);
+        assert_eq!(
+            page_style(&[], 0).margins_px((1.0, 1.0), [7.0; 4]),
+            [7.0; 4]
+        );
     }
 
     #[test]

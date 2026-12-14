@@ -97,14 +97,14 @@ pub use compare::first_difference;
 pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
-    AbsposSlot, AnchorScroll, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
-    FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult, LegendGap, LineFragment,
-    PositionedGlyph, TextFragment, TextOffsets, TextRun,
+    AbsposSlot, AnchorScroll, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment,
+    FragmentKinds, FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult,
+    LegendGap, LineFragment, PositionedGlyph, TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
-pub use paged::{MAX_PAGES, paginate};
 pub use observe::{BoxKey, ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
+pub use paged::{MAX_PAGES, paginate};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, is_user_scroller, max_scroll,

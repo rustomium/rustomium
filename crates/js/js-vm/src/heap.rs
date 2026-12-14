@@ -25,7 +25,7 @@ pub struct DeclEnv {
     /// Layout.
     pub scope: Rc<ScopeInfo>,
     /// Slot values (raw: strings, symbols and BigInts are entries of the
-    /// VM's primitive table; stores go through [`crate::vm::Vm::env_slot_set_raw`]).
+    /// VM's primitive table; stores go through `crate::vm::Vm::env_slot_set_raw`).
     pub slots: Vec<RawValue>,
     /// Bindings added by sloppy direct eval (deletable).
     pub dynamic: Vec<DynBinding>,

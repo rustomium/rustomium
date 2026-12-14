@@ -20,10 +20,10 @@
 //! not buffer it without bound.
 //!
 //! The callback of a stream (`callback(kind, ...)`) is rooted here while
-//! the stream runs (see [`trace_roots`], the garbage collector's "network
+//! the stream runs (see `trace_roots`, the garbage collector's "network
 //! callbacks"). Streams are aborted — dropping a [`StreamHandle`] cancels the
 //! request and closes its connection — by `N.netStreamAbort`, when their
-//! window is discarded (navigation, frame removal: [`discard_realm`]) and
+//! window is discarded (navigation, frame removal: `discard_realm`) and
 //! when the runtime goes away (worker termination, the page closing).
 //!
 //! Script interface (main prelude and the event source prelude):

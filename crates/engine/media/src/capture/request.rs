@@ -5,7 +5,7 @@
 //! The renderer normalizes the page's `MediaStreamConstraints` (bare
 //! values become `ideal`, booleans become empty constraint sets) into a
 //! [`CaptureRequest`]; the browser decides the permission, then
-//! [`grant`] picks devices (Chrome's fitness distance, simplified),
+//! `grant` picks devices (Chrome's fitness distance, simplified),
 //! opens them through the [`CaptureBroker`], checks the required
 //! constraints against what opened, and hands the rings to the renderer's
 //! media process. Device ids are per origin ([`super::device_id_for`]).

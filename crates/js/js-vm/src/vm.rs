@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use oxide_js_gc::{CollectionKind, HeapStats};
 use oxide_js_gc::{Handle, Heap, PersistentRoots, RootStack, Tracer};
 
+use crate::compact::ObjView;
 use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_raw, trace_value};
 use crate::interp::ActiveFrame;
-use crate::compact::ObjView;
 use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
 use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
 use crate::shape::{ShapeId, Shapes, Slot, attrs};
@@ -900,8 +900,9 @@ impl Vm {
     pub fn alloc(&mut self, mut obj: JsObject) -> ObjRef {
         // The shape implies the prototype (`docs/design-jsir.md` §15).
         let heap = &self.heap;
-        obj.props
-            .rebase(&mut self.shapes, obj.proto, || obj.proto.is_some_and(|p| heap.is_old(p.0)));
+        obj.props.rebase(&mut self.shapes, obj.proto, || {
+            obj.proto.is_some_and(|p| heap.is_old(p.0))
+        });
         // Moved into its cell once (`alloc` would copy it twice more).
         let h = self.heap.alloc_with(move || Cell::Object(obj));
         self.allocated(h)
@@ -1746,7 +1747,8 @@ impl Vm {
                         continue;
                     }
                     ObjectKind::FinalizationRegistry(r) => {
-                        let dead = |v: &Value| matches!(v, Value::Object(o) if !self.heap.contains(o.0));
+                        let dead =
+                            |v: &Value| matches!(v, Value::Object(o) if !self.heap.contains(o.0));
                         if !r.cells.iter().any(|c| dead(&c.target) || dead(&c.token)) {
                             continue;
                         }

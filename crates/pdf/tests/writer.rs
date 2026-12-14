@@ -27,7 +27,11 @@ fn text_list(fonts: &mut FontContext, lines: &[(&str, TextStyle)]) -> DisplayLis
     let mut list = DisplayList::new();
     for (i, (text, style)) in lines.iter().enumerate() {
         let shaped = fonts.shape(text, style);
-        list.text(&shaped, Point::new(20.0, 40.0 + 40.0 * i as f32), Color::BLACK);
+        list.text(
+            &shaped,
+            Point::new(20.0, 40.0 + 40.0 * i as f32),
+            Color::BLACK,
+        );
     }
     list
 }
@@ -69,7 +73,10 @@ fn text_is_text_in_embedded_fonts() {
     let (pdf, stats) = write(&[(&list, Vec::new())], Metadata::default());
     assert_eq!(stats.rasterized, 0);
     assert!(stats.glyphs > 20);
-    assert!(contains(&pdf, "/FontFile2"), "a TrueType subset is embedded");
+    assert!(
+        contains(&pdf, "/FontFile2"),
+        "a TrueType subset is embedded"
+    );
     assert!(contains(&pdf, "/ToUnicode"));
     assert!(contains(&pdf, "/CIDFontType2"));
     let text = page_text(&pdf, 0);
@@ -93,10 +100,16 @@ fn variable_instances_are_type3_fonts() {
     assert_eq!(page_text(&pdf, 0), "Bold instance");
 }
 
-/// An installed CFF (`.otf`) font, if there is one.
-fn cff_font() -> Option<Vec<u8>> {
-    let dirs = ["C:\\Windows\\Fonts", "/usr/share/fonts", "/System/Library/Fonts", "/Library/Fonts"];
+/// Installed CFF (`.otf`) fonts, at most `max` of them.
+fn cff_fonts(max: usize) -> Vec<Vec<u8>> {
+    let dirs = [
+        "C:\\Windows\\Fonts",
+        "/usr/share/fonts",
+        "/System/Library/Fonts",
+        "/Library/Fonts",
+    ];
     let mut stack: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+    let mut found = Vec::new();
     let mut seen = 0;
     while let Some(d) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else {
@@ -104,43 +117,48 @@ fn cff_font() -> Option<Vec<u8>> {
         };
         for e in entries.flatten() {
             seen += 1;
-            if seen > 20_000 {
-                return None;
+            if seen > 20_000 || found.len() >= max {
+                return found;
             }
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("otf"))
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("otf"))
                 && let Ok(data) = std::fs::read(&p)
                 && data.starts_with(b"OTTO")
                 && data.len() < 8 << 20
             {
-                return Some(data);
+                found.push(data);
             }
         }
     }
-    None
+    found
 }
 
 #[test]
 fn cff_fonts_are_embedded_as_cff() {
-    let Some(data) = cff_font() else {
-        eprintln!("no CFF font installed: skipped");
+    // The first installed CFF font that has the letters (not, say, an
+    // icon font, whose "abc" falls back to a bundled TrueType font).
+    let found = cff_fonts(64).into_iter().find_map(|data| {
+        let mut fonts = FontContext::bundled_only();
+        let families = fonts.register_font(data.clone()).ok()?;
+        let style = TextStyle {
+            families: vec![FontFamily::Named(families.first()?.as_str().into())],
+            ..style(18.0)
+        };
+        let shaped = fonts.shape("abc", &style);
+        shaped
+            .runs
+            .iter()
+            .all(|r| {
+                r.font.blob().as_ref() == data.as_slice() && r.glyphs.iter().all(|g| g.id != 0)
+            })
+            .then_some(shaped)
+    });
+    let Some(shaped) = found else {
+        eprintln!("no CFF font with Latin letters installed: skipped");
         return;
     };
-    let mut fonts = FontContext::bundled_only();
-    let families = fonts.register_font(data).expect("registers");
-    let style = TextStyle {
-        families: vec![FontFamily::Named(families[0].as_str().into())],
-        ..style(18.0)
-    };
-    let shaped = fonts.shape("abc", &style);
-    // (Only if the font has those letters.)
-    if shaped.runs.iter().any(|r| r.glyphs.iter().any(|g| g.id == 0)) {
-        return;
-    }
     let mut list = DisplayList::new();
     list.text(&shaped, Point::new(20.0, 40.0), Color::BLACK);
     let (pdf, stats) = write(&[(&list, Vec::new())], Metadata::default());
@@ -168,8 +186,18 @@ fn render_list(list: &DisplayList, scale: f32) -> RgbaImage {
 fn difference(a: &RgbaImage, b: &RgbaImage, tolerance: u8) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let mut bad = 0usize;
-    for (p, q) in a.data.as_chunks::<4>().0.iter().zip(b.data.as_chunks::<4>().0) {
-        if p.iter().zip(q).take(3).any(|(x, y)| x.abs_diff(*y) > tolerance) {
+    for (p, q) in a
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.data.as_chunks::<4>().0)
+    {
+        if p.iter()
+            .zip(q)
+            .take(3)
+            .any(|(x, y)| x.abs_diff(*y) > tolerance)
+        {
             bad += 1;
         }
     }
@@ -225,13 +253,23 @@ fn vector_list() -> DisplayList {
     list.pop();
     list.pop();
     list.push(DisplayItem::PushBlend(BlendMode::Multiply));
-    list.fill_rect(Rect::new(220.0, 100.0, 300.0, 200.0), Color::rgb(255, 0, 255));
-    list.fill_rect(Rect::new(260.0, 120.0, 380.0, 180.0), Color::rgb(0, 255, 255));
+    list.fill_rect(
+        Rect::new(220.0, 100.0, 300.0, 200.0),
+        Color::rgb(255, 0, 255),
+    );
+    list.fill_rect(
+        Rect::new(260.0, 120.0, 380.0, 180.0),
+        Color::rgb(0, 255, 255),
+    );
     list.pop();
     // An image.
     let mut px = RgbaImage::new(4, 4);
     for (i, p) in px.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        p.copy_from_slice(&if i % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
+        p.copy_from_slice(&if i % 2 == 0 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        });
     }
     list.push(DisplayItem::Image {
         image: Image::from_rgba(px),
@@ -267,7 +305,10 @@ fn what_pdf_cannot_draw_becomes_an_image() {
         color: Color::rgba(0, 0, 0, 160),
         inset: false,
     }));
-    list.fill_rect(Rect::new(50.0, 50.0, 150.0, 150.0), Color::rgb(255, 255, 255));
+    list.fill_rect(
+        Rect::new(50.0, 50.0, 150.0, 150.0),
+        Color::rgb(255, 255, 255),
+    );
     let (pdf, stats) = write(&[(&list, Vec::new())], Metadata::default());
     assert_eq!(stats.rasterized, 1);
     let ours = render_list(&list, 1.0);

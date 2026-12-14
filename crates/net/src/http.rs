@@ -263,6 +263,10 @@ fn tls_error(e: impl std::fmt::Display) -> NetError {
 /// protocol versions (TLS 1.2 and 1.3), and either the OS verifier or only
 /// the configured extra roots.
 pub(crate) fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
+    // rustls 0.23.48 deprecated the ring provider because it has no
+    // post-quantum key exchange; moving to another provider is a separate
+    // decision (aws-lc-rs would add a C/CMake build).
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

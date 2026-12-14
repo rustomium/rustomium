@@ -28,6 +28,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
+  # Backtraces for panics only: in debug builds rav1d captures one for every
+  # buffer borrow when library backtraces are on, too slow for the AV1
+  # playback tests.
+  RUST_LIB_BACKTRACE: 0
 
 jobs:
   fmt:

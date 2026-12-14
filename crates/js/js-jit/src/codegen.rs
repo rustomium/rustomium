@@ -190,7 +190,9 @@ impl Source {
             layouts: Vec::new(),
             compact: true,
             new_ran: (0..code.insns.len())
-                .filter(|&pc| matches!(code.insns[pc], Insn::New { .. }) && code.jit.new_target(pc).is_some())
+                .filter(|&pc| {
+                    matches!(code.insns[pc], Insn::New { .. }) && code.jit.new_target(pc).is_some()
+                })
                 .map(|pc| pc as u32)
                 .collect(),
         }
@@ -1081,10 +1083,10 @@ impl<'a, 'b> Tx<'a, 'b> {
             acc_track: false,
             merged: false,
             drv: Driver::Pc,
-        scratch: None,
-        sig_push_virtual: None,
-        mat_buf: None,
-        sig_check_root: None,
+            scratch: None,
+            sig_push_virtual: None,
+            mat_buf: None,
+            sig_check_root: None,
         };
         (tx, entry_pc)
     }
@@ -1885,7 +1887,15 @@ impl Tx<'_, '_> {
         self.operand_call_sig(self.sig_stub_prop, pc, addr, a, name, site);
     }
 
-    fn operand_call_sig(&mut self, sig: SigRef, pc: usize, addr: i64, a: u32, name: u32, site: i64) {
+    fn operand_call_sig(
+        &mut self,
+        sig: SigRef,
+        pc: usize,
+        addr: i64,
+        a: u32,
+        name: u32,
+        site: i64,
+    ) {
         let (a, name, site, p) = match &self.drv {
             // A stub passes its own parameters on.
             Driver::Stub(c) => (c.a, c.b, c.site, c.pc),
@@ -2161,10 +2171,7 @@ impl Tx<'_, '_> {
             self.b.ins().brif(s, str_b, &[], call_b, &[]);
             self.b.switch_to_block(str_b);
             let vm = self.vm_addr();
-            let buf = self
-                .b
-                .ins()
-                .load(PTR, mem(), vm, sl.entries + vec_ptr);
+            let buf = self.b.ins().load(PTR, mem(), vm, sl.entries + vec_ptr);
             let len_of = |tx: &mut Self, w: V| {
                 let i = tx.b.ins().band_imm_s(w, 0xFFFF_FFFF);
                 let off = tx.b.ins().imul_imm_s(i, sl.entry_size);
@@ -2464,7 +2471,12 @@ impl Tx<'_, '_> {
                             let ra = self.reg_addr(obj);
                             let s = self.b.ins().iconst(PTR, site);
                             let ka = self.acc_addr();
-                            self.fast_helper_with(pc, self.helpers.get_keyed_str, [ra, s, ka], vm_path);
+                            self.fast_helper_with(
+                                pc,
+                                self.helpers.get_keyed_str,
+                                [ra, s, ka],
+                                vm_path,
+                            );
                             self.b.switch_to_block(vm_path);
                         }
                         self.operand_call(pc, self.helpers.get_keyed, obj, ic, site)
@@ -2571,7 +2583,8 @@ impl Tx<'_, '_> {
             .icmp_imm_s(IntCC::Equal, kind, i64::from(kind_tags::PROXY));
         let not_proxy = self.b.ins().icmp_imm_s(IntCC::Equal, proxy, 0);
         self.guard(not_proxy, vm_path);
-        let callable = (1 << kind_tags::FUNCTION) | (1 << kind_tags::NATIVE) | (1 << kind_tags::BOUND);
+        let callable =
+            (1 << kind_tags::FUNCTION) | (1 << kind_tags::NATIVE) | (1 << kind_tags::BOUND);
         let m = self.b.ins().iconst(types::I32, i64::from(callable));
         let small = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThan, kind, 32);
         let k = self.b.ins().band_imm_s(kind, 31);
@@ -3192,10 +3205,11 @@ impl Tx<'_, '_> {
         let no = self.cold_block();
         let ob = self.value_object(o, ca, no, None);
         let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-        let is_fn = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, ktag, i64::from(oxide_js_vm::object::kind_tags::FUNCTION));
+        let is_fn = self.b.ins().icmp_imm_s(
+            IntCC::Equal,
+            ktag,
+            i64::from(oxide_js_vm::object::kind_tags::FUNCTION),
+        );
         self.guard(is_fn, no);
         let fd = self
             .b
@@ -3214,10 +3228,12 @@ impl Tx<'_, '_> {
         let floor = self.ctx_load(PTR, rt::OFF_STACK_FLOOR);
         let room = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, floor);
         let vm = self.vm_addr();
-        let flen = self
-            .b
-            .ins()
-            .load(types::I64, mem(), vm, (f.frames + o.vec_len as usize) as i32);
+        let flen = self.b.ins().load(
+            types::I64,
+            mem(),
+            vm,
+            (f.frames + o.vec_len as usize) as i32,
+        );
         let maxf = self
             .b
             .ins()
@@ -3272,13 +3288,13 @@ impl Tx<'_, '_> {
         let ss = match self.scratch {
             Some(s) => s,
             None => {
-                let s = self.b.create_sized_stack_slot(
-                    cranelift_codegen::ir::StackSlotData::new(
+                let s = self
+                    .b
+                    .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
                         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
                         3 * L::SIZE as u32,
                         3,
-                    ),
-                );
+                    ));
                 self.scratch = Some(s);
                 s
             }
@@ -3295,7 +3311,13 @@ impl Tx<'_, '_> {
     /// check failed (0: none).
     /// `this`: the address of the receiver of a `new` run inline (a
     /// construct frame), or `None` for a call.
-    pub(crate) fn call_push_virtual(&mut self, site: i64, reason: u32, callee: i64, this: Option<V>) -> V {
+    pub(crate) fn call_push_virtual(
+        &mut self,
+        site: i64,
+        reason: u32,
+        callee: i64,
+        this: Option<V>,
+    ) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = match self.sig_push_virtual {
             Some(s) => s,
@@ -3348,11 +3370,13 @@ impl Tx<'_, '_> {
         let ss = match self.mat_buf {
             Some(s) => s,
             None => {
-                let s = self.b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
-                    cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
-                    words.max(1) * 8,
-                    3,
-                ));
+                let s = self
+                    .b
+                    .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        words.max(1) * 8,
+                        3,
+                    ));
                 self.mat_buf = Some(s);
                 s
             }
@@ -3391,7 +3415,16 @@ impl Tx<'_, '_> {
     /// function's call at `pc`, `levels` virtual frames with word `virt`):
     /// 0, `rt::LAZY_UNHANDLED`, or an exit code.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn call_call_lazy(&mut self, site: i64, ways: usize, callee: u32, argc: u32, pc: u32, levels: u32, virt: i64) -> V {
+    pub(crate) fn call_call_lazy(
+        &mut self,
+        site: i64,
+        ways: usize,
+        callee: u32,
+        argc: u32,
+        pc: u32,
+        levels: u32,
+        virt: i64,
+    ) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(
             cc,
@@ -3403,10 +3436,10 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .iconst(types::I64, (i64::from(argc) << 32) | i64::from(callee));
-        let pl = self
-            .b
-            .ins()
-            .iconst(types::I64, ((ways as i64) << 48) | (i64::from(levels) << 32) | i64::from(pc));
+        let pl = self.b.ins().iconst(
+            types::I64,
+            ((ways as i64) << 48) | (i64::from(levels) << 32) | i64::from(pc),
+        );
         let w = self.b.ins().iconst(types::I64, virt);
         let ctx = self.ctx();
         self.call(sg, self.helpers.call_lazy, &[ctx, s, regs, pl, w])
@@ -3419,7 +3452,17 @@ impl Tx<'_, '_> {
     /// `virt`: 0, `rt::LAZY_UNHANDLED`, or an exit code.
     #[allow(clippy::too_many_arguments)]
     /// `strict`: a store of strict code (a failed `[[Set]]` throws).
-    pub(crate) fn call_accessor_lazy(&mut self, site: i64, recv: V, value: V, name: i64, set: bool, strict: bool, levels: u32, virt: i64) -> V {
+    pub(crate) fn call_accessor_lazy(
+        &mut self,
+        site: i64,
+        recv: V,
+        value: V,
+        name: i64,
+        set: bool,
+        strict: bool,
+        levels: u32,
+        virt: i64,
+    ) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(
             cc,
@@ -3430,10 +3473,10 @@ impl Tx<'_, '_> {
         let va = self.spill(value, 1);
         let s = self.b.ins().iconst(PTR, site);
         let w = self.b.ins().iconst(types::I64, virt);
-        let ls = self
-            .b
-            .ins()
-            .iconst(types::I64, (i64::from(strict) << 33) | (i64::from(set) << 32) | i64::from(levels));
+        let ls = self.b.ins().iconst(
+            types::I64,
+            (i64::from(strict) << 33) | (i64::from(set) << 32) | i64::from(levels),
+        );
         let na = self.b.ins().iconst(PTR, name);
         let ctx = self.ctx();
         self.call(sg, self.helpers.accessor_lazy, &[ctx, s, ra, va, na, w, ls])
@@ -3558,7 +3601,9 @@ impl Tx<'_, '_> {
         self.b.ins().brif(moved, slow, &[], cont, &[]);
         self.b.switch_to_block(slow);
         let cc = self.b.func.signature.call_conv;
-        let sg = self.b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
         let ctx = self.ctx();
         let r = self
             .call(sg, self.helpers.revalidate, &[ctx, a])
@@ -3581,8 +3626,14 @@ impl Tx<'_, '_> {
         if let Some(o) = self.obj {
             let vm = self.vm_addr();
             let sv = o.f.stack;
-            let slen = self.b.ins().load(types::I64, mem(), vm, (sv + o.vec_len as usize) as i32);
-            let sptr = self.b.ins().load(PTR, mem(), vm, (sv + o.vec_ptr as usize) as i32);
+            let slen = self
+                .b
+                .ins()
+                .load(types::I64, mem(), vm, (sv + o.vec_len as usize) as i32);
+            let sptr = self
+                .b
+                .ins()
+                .load(PTR, mem(), vm, (sv + o.vec_ptr as usize) as i32);
             let sbytes = self.b.ins().imul_imm_s(slen, L::SIZE as i64);
             let end = self.b.ins().iadd(sptr, sbytes);
             let regs = self.regs();
@@ -3594,7 +3645,9 @@ impl Tx<'_, '_> {
         }
         self.b.switch_to_block(slow);
         let cc = self.b.func.signature.call_conv;
-        let sg = self.b.import_signature(sig(cc, &[PTR, types::I64], Some(types::I64)));
+        let sg = self
+            .b
+            .import_signature(sig(cc, &[PTR, types::I64], Some(types::I64)));
         let k = self.b.ins().iconst(types::I64, i64::from(n));
         let ctx = self.ctx();
         let r = self
@@ -3615,10 +3668,7 @@ impl Tx<'_, '_> {
         let c = self.b.ins().load(types::I64, mem(), at, 0);
         let c = self.b.ins().iadd_imm_s(c, -1);
         self.b.ins().store(mem(), c, at, 0);
-        let due = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::SignedLessThanOrEqual, c, 0);
+        let due = self.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, c, 0);
         let reset = self.cold_block();
         let cont = self.b.create_block();
         self.b.ins().brif(due, reset, &[], cont, &[]);

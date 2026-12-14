@@ -230,7 +230,13 @@ impl ValType {
     /// Whether locals of this type have a default value (all but
     /// non-nullable references).
     pub fn defaultable(self) -> bool {
-        !matches!(self, ValType::Ref(RefType { nullable: false, .. }))
+        !matches!(
+            self,
+            ValType::Ref(RefType {
+                nullable: false,
+                ..
+            })
+        )
     }
 
     /// The type's name in the text format (abbreviations of the nullable

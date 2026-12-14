@@ -1424,10 +1424,14 @@ fn prototype_in_shape() {
             "jit {jit}"
         );
         // The prototypes made in the loops are garbage now.
-        rt.eval_script("A = B = o = p = c = n = null;", "t2.js").unwrap();
+        rt.eval_script("A = B = o = p = c = n = null;", "t2.js")
+            .unwrap();
         rt.vm_mut().collect_garbage();
         let (live, dead) = rt.vm().shapes.proto_shape_counts();
-        assert!(dead >= 100, "jit {jit}: {live} live, {dead} emptied prototype shapes");
+        assert!(
+            dead >= 100,
+            "jit {jit}: {live} live, {dead} emptied prototype shapes"
+        );
     }
 }
 
@@ -1615,8 +1619,14 @@ proxy-null-trap: 9"###;
                 rt.eval_script(src, "t.js")
                     .unwrap_or_else(|e| panic!("jit {jit}: {e}"));
                 rt.run_jobs().unwrap();
-                assert_eq!(rt.take_printed().join("
-"), expected, "jit {jit}");
+                assert_eq!(
+                    rt.take_printed().join(
+                        "
+"
+                    ),
+                    expected,
+                    "jit {jit}"
+                );
             }
         })
         .unwrap()
@@ -1686,8 +1696,12 @@ log(apGetter(6, 7)); log(protoIdx()); log(negIdx(1)); log(fracIdx(1));
 for (var i = 0; i < 200; i++) { if (klass.call({ tag: i }, i) !== i + "|" + i) throw new Error("jit " + i); if (idx0(i, 1) !== i + 1) throw new Error("idx0"); if (len(i, i) !== 2) throw new Error("len"); }
 asy(42).then(function (v) { log(v); print(out.join("\n")); });
 "#);
-    assert_eq!(out.join("
-"), r#"0
+    assert_eq!(
+        out.join(
+            "
+"
+        ),
+        r#"0
 3
 b
 7
@@ -1723,7 +1737,8 @@ object
 proto7
 undefined
 undefined
-42"#);
+42"#
+    );
 }
 
 #[test]

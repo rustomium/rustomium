@@ -454,7 +454,8 @@ impl AllDiffs {
             self.entries.push(hit);
             return out;
         }
-        let out: Arc<[LonghandId]> = interpolate::differing_values(all_transitionable(), a, b).into();
+        let out: Arc<[LonghandId]> =
+            interpolate::differing_values(all_transitionable(), a, b).into();
         if self.entries.len() >= ALL_DIFFS {
             self.entries.remove(0);
         }
@@ -1722,9 +1723,8 @@ mod tests {
         let a = Arc::new(ComputedValues::initial());
         let mut b = ComputedValues::initial();
         b.opacity = 0.5;
-        b.width = crate::computed::Size::LengthPercentage(
-            crate::computed::LengthPercentage::px(10.0),
-        );
+        b.width =
+            crate::computed::Size::LengthPercentage(crate::computed::LengthPercentage::px(10.0));
         let b = Arc::new(b);
         let mut d = AllDiffs::default();
         let first = d.get(&a, &b);

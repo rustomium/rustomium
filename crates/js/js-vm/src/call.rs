@@ -114,7 +114,10 @@ impl Vm {
         let name = match crate::icstats::native() {
             Some(h) => {
                 let key = PropertyKey::from_static("name");
-                match self.try_obj(ObjRef(h)).and_then(|ob| ob.props.get_data(&self.shapes, &key)) {
+                match self
+                    .try_obj(ObjRef(h))
+                    .and_then(|ob| ob.props.get_data(&self.shapes, &key))
+                {
                     Some(Value::String(s)) => s.to_rust_string(),
                     _ => "<native>".to_owned(),
                 }
@@ -557,8 +560,9 @@ impl Vm {
             self.define_value(o, "callee", Value::Object(f), attrs::WC);
             return Some(Value::Object(o));
         }
-        let caller = below
-            .filter(|&g| matches!(&self.obj_for_kind(g).kind, ObjectKind::Function(fd) if !fd.code.strict));
+        let caller = below.filter(
+            |&g| matches!(&self.obj_for_kind(g).kind, ObjectKind::Function(fd) if !fd.code.strict),
+        );
         Some(caller.map_or(Value::Null, Value::Object))
     }
 
@@ -1105,7 +1109,9 @@ impl Vm {
             if !matches!(self.obj_for_kind(o).kind, ObjectKind::Proxy(_))
                 && !self.is_extensible_raw(o)
             {
-                return Err(self.type_error("Cannot add a private field to a non-extensible object"));
+                return Err(
+                    self.type_error("Cannot add a private field to a non-extensible object")
+                );
             }
             self.obj_mut(o)
                 .privates

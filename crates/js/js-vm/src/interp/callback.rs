@@ -102,8 +102,7 @@ impl Vm {
                 )
             {
                 let this_as_is = code.kind == CodeKind::Arrow || code.strict;
-                let (code, env, realm, sm) =
-                    (code.clone(), fd.env, fd.realm, fd.script_or_module);
+                let (code, env, realm, sm) = (code.clone(), fd.env, fd.realm, fd.script_or_module);
                 let saved_acc = self.acc_val();
                 self.root(&saved_acc);
                 plain = Some(Plain {

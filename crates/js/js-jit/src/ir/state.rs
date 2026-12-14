@@ -131,11 +131,11 @@ impl InlinedFrame {
             .iter_mut()
             .chain(self.regs.iter_mut())
             .chain(self.construct.iter_mut())
-            .chain(
-                self.push
-                    .iter_mut()
-                    .flat_map(|p| [&mut p.func, &mut p.this].into_iter().chain(p.args.iter_mut())),
-            )
+            .chain(self.push.iter_mut().flat_map(|p| {
+                [&mut p.func, &mut p.this]
+                    .into_iter()
+                    .chain(p.args.iter_mut())
+            }))
     }
 
     /// The pc the interpreter continues this (innermost) frame at.

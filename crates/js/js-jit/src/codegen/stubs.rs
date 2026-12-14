@@ -323,7 +323,11 @@ pub(crate) fn stubs(o: &ObjLayout) -> Option<&'static StubSet> {
         if waited > std::time::Duration::from_micros(200) {
             oxide_js_vm::evlog::event(
                 "stubs_wait",
-                format_args!("ms={:.3}\tbuilt={}", oxide_js_vm::evlog::ms(waited), set.is_some()),
+                format_args!(
+                    "ms={:.3}\tbuilt={}",
+                    oxide_js_vm::evlog::ms(waited),
+                    set.is_some()
+                ),
             );
         }
     }
@@ -361,7 +365,11 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
         if let Some(text) = &cc.vcode {
             vector_saved |= win64_saved_vectors(text);
             if std::env::var("OXJS_STUB_DUMP").is_ok_and(|v| v == k.name() || v == "*") {
-                eprintln!("; stub {} ({} bytes)\n{text}", k.name(), cc.code_buffer().len());
+                eprintln!(
+                    "; stub {} ({} bytes)\n{text}",
+                    k.name(),
+                    cc.code_buffer().len()
+                );
             }
         }
         code.push((
@@ -373,7 +381,10 @@ fn build_all(o: &'static ObjLayout) -> Option<StubSet> {
     if oxide_js_vm::evlog::enabled() {
         oxide_js_vm::evlog::event(
             "stubs_built",
-            format_args!("ms={:.3}\tbytes={bytes}", oxide_js_vm::evlog::ms(start.elapsed())),
+            format_args!(
+                "ms={:.3}\tbytes={bytes}",
+                oxide_js_vm::evlog::ms(start.elapsed())
+            ),
         );
     }
     let set = StubSet {

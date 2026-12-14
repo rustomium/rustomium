@@ -45,12 +45,12 @@ mod number;
 mod object;
 mod promise;
 #[cfg(test)]
-mod realm_gc_tests;
-#[cfg(test)]
 mod proto_shape_tests;
+#[cfg(test)]
+mod realm_gc_tests;
 mod reflect;
-mod shadow_realm;
 mod regexp;
+mod shadow_realm;
 mod string;
 mod symbol;
 #[cfg(test)]

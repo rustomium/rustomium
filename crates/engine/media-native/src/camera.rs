@@ -5,7 +5,7 @@
 //! which [`Camera::read`] repacks as I420.
 //!
 //! `mf.dll` and `mfreadwrite.dll` are loaded at run time from System32,
-//! like `mfplat.dll` (see [`crate::mf`]): Windows N editions lack them,
+//! like `mfplat.dll` (see the `mf` module): Windows N editions lack them,
 //! and the executables must import only DLLs every Windows has. Used only
 //! in the capture process; nothing here parses web content.
 //!

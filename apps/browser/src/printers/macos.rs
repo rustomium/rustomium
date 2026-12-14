@@ -129,7 +129,9 @@ unsafe fn items(array: CFArrayRef) -> Vec<PMObject> {
 /// `s` is null or a live CFString.
 unsafe fn text(s: *const CFString) -> String {
     // SAFETY: the caller promises a live CFString (or null).
-    unsafe { s.as_ref() }.map(ToString::to_string).unwrap_or_default()
+    unsafe { s.as_ref() }
+        .map(ToString::to_string)
+        .unwrap_or_default()
 }
 
 pub(super) fn list() -> Vec<Printer> {
@@ -231,7 +233,11 @@ pub(super) fn capabilities(id: &str) -> Option<Capabilities> {
     })
 }
 
-pub(super) fn print(job: &Job, _pages: &[PrintPage], pdf: &dyn Fn() -> Vec<u8>) -> Result<(), String> {
+pub(super) fn print(
+    job: &Job,
+    _pages: &[PrintPage],
+    pdf: &dyn Fn() -> Vec<u8>,
+) -> Result<(), String> {
     let p = printer(&job.printer).ok_or("no such printer")?;
     let file = std::env::temp_dir().join(format!(
         "rustomium-print-{}-{}.pdf",
@@ -255,8 +261,11 @@ fn submit(job: &Job, p: &Owned, file: &std::path::Path) -> Result<(), String> {
             Err(format!("Print Core: {what} failed ({status})"))
         }
     };
-    let (mut session, mut settings, mut format) =
-        (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut session, mut settings, mut format) = (
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    );
     // SAFETY: the out pointers are valid; the objects are owned below.
     check(unsafe { PMCreateSession(&mut session) }, "session")?;
     let session = Owned(session);
@@ -301,7 +310,10 @@ fn submit(job: &Job, p: &Owned, file: &std::path::Path) -> Result<(), String> {
     // SAFETY: live settings, page format and printer; the CFStrings and
     // the URL outlive the calls.
     unsafe {
-        check(PMSetCopies(settings.0, job.copies.clamp(1, 999), 0), "copies")?;
+        check(
+            PMSetCopies(settings.0, job.copies.clamp(1, 999), 0),
+            "copies",
+        )?;
         let duplex = match (job.duplex, job.landscape) {
             (false, _) => PM_DUPLEX_NONE,
             (true, false) => PM_DUPLEX_NO_TUMBLE,

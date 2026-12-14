@@ -34,10 +34,7 @@ fn check_jsir(src: &str) -> (String, u64) {
         let (mut vm, jit) = vm(threshold, opt);
         let before = jit.opt_stats().1;
         let got = eval(&mut vm, src);
-        assert_eq!(
-            got, expected,
-            "threshold {threshold}, opt {opt}:\n{src}"
-        );
+        assert_eq!(got, expected, "threshold {threshold}, opt {opt}:\n{src}");
         let (compiled, refused) = jit.jsir_stats();
         assert_eq!(refused, 0, "JSIR refused a function:\n{src}");
         if threshold == 0 {
@@ -344,7 +341,10 @@ fn check_jsir_gc_stress(src: &str) -> String {
         let (mut vm, jit) = vm(threshold, opt);
         vm.set_gc_stress(true);
         let got = eval(&mut vm, src);
-        assert_eq!(got, expected, "GC stress, threshold {threshold}, opt {opt}:\n{src}");
+        assert_eq!(
+            got, expected,
+            "GC stress, threshold {threshold}, opt {opt}:\n{src}"
+        );
         assert_eq!(jit.jsir_stats().1, 0, "JSIR refused a function:\n{src}");
     }
     expected
@@ -505,7 +505,9 @@ fn own_data_field_operations_accept_shapes_of_the_same_layout() {
     let before = jit.opt_stats().1;
     let warm = eval(&mut vm, runs);
     let deopts = jit.opt_stats().1 - before;
-    if crate::ir::deopt_mode().is_none() && std::env::var("OXJS_IR_LAYOUT").map_or(true, |v| v != "0") {
+    if crate::ir::deopt_mode().is_none()
+        && std::env::var("OXJS_IR_LAYOUT").map_or(true, |v| v != "0")
+    {
         assert_eq!(deopts, 0, "{warm}");
     }
 }

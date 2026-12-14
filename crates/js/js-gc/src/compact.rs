@@ -64,9 +64,7 @@ const NO_CLASS: u8 = u8::MAX;
 
 /// The size class for `capacity` slots (`None` above [`MAX_CAPACITY`]).
 pub fn class_for(capacity: usize) -> Option<usize> {
-    CLASS_WORDS
-        .iter()
-        .position(|&w| w as usize - 2 >= capacity)
+    CLASS_WORDS.iter().position(|&w| w as usize - 2 >= capacity)
 }
 
 /// The capacity of size class `class`.
@@ -397,13 +395,17 @@ impl CompactSpace {
     /// Whether word `w` starts a cell that survived the last collection
     /// (an old cell).
     pub fn is_old(&self, w: usize) -> bool {
-        self.live.get(w >> 6).is_some_and(|x| x >> (w & 63) & 1 != 0)
+        self.live
+            .get(w >> 6)
+            .is_some_and(|x| x >> (w & 63) & 1 != 0)
     }
 
     /// Whether word `w` starts a cell that is allocated and not known to
     /// be dead (old, or allocated since the last collection).
     pub fn is_allocated(&self, w: usize) -> bool {
-        self.alloc.get(w >> 6).is_some_and(|x| x >> (w & 63) & 1 != 0)
+        self.alloc
+            .get(w >> 6)
+            .is_some_and(|x| x >> (w & 63) & 1 != 0)
     }
 
     /// Word `w`.

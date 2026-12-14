@@ -794,7 +794,9 @@ impl GpuHost {
 /// A window's surface in the GPU process.
 pub(crate) struct RemoteSurface {
     id: u64,
-    /// The browser window's native handle.
+    /// The browser window's native handle (read where the child window is
+    /// re-parented, on Windows).
+    #[cfg_attr(not(windows), allow(dead_code))]
     parent: isize,
     /// Device pixels.
     size: (u32, u32),

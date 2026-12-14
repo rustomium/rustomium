@@ -49,7 +49,8 @@ fn texts_of(f: &Fragment) -> Vec<String> {
     out
 }
 
-const BASE: &str = "<style>body{margin:0;font:10px/10px sans-serif} p{margin:0;height:30px}</style>";
+const BASE: &str =
+    "<style>body{margin:0;font:10px/10px sans-serif} p{margin:0;height:30px}</style>";
 
 #[test]
 fn blocks_fill_pages() {
@@ -88,9 +89,8 @@ fn forced_page_breaks() {
 
 #[test]
 fn avoid_inside_moves_the_box() {
-    let html = format!(
-        "{BASE}<p>a</p><p>b</p><div style=break-inside:avoid><p>c</p><p>d</p></div>"
-    );
+    let html =
+        format!("{BASE}<p>a</p><p>b</p><div style=break-inside:avoid><p>c</p><p>d</p></div>");
     // 100px pages: a, b at 0..60, the div 60..120 would be cut at 100.
     let p = pages(&html, 200.0, 100.0);
     assert_eq!(p.len(), 2);
@@ -170,8 +170,16 @@ fn split_tables_end_at_the_break() {
         }
         b.children.iter().find_map(table_height)
     }
-    let h = p[0].root.children.iter().find_map(table_height).expect("a table");
-    assert!((h - 90.0).abs() < 0.5, "the table's first fragment is {h}px tall");
+    let h = p[0]
+        .root
+        .children
+        .iter()
+        .find_map(table_height)
+        .expect("a table");
+    assert!(
+        (h - 90.0).abs() < 0.5,
+        "the table's first fragment is {h}px tall"
+    );
 }
 
 #[test]

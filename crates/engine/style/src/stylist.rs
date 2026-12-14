@@ -1773,7 +1773,7 @@ pub struct ResolveOptions<'a> {
     /// A reference resolve, for checking every shortcut of the others
     /// (`RUSTOMIUM_VERIFY_STYLE`): what `no_style_sharing` gives, and no
     /// memo of any kind either: no values shared by key within the
-    /// resolve or for pseudo-elements, no [`CascadeMemo`] (neither read
+    /// resolve or for pseudo-elements, no `CascadeMemo` (neither read
     /// nor filled), so that a wrong memo entry cannot hand the check the
     /// very allocation it checks. New shortcuts must be off here too.
     pub reference: bool,

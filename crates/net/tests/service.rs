@@ -156,6 +156,9 @@ fn test_tls() -> (Vec<u8>, Arc<rustls::ServerConfig>) {
     let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
 
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+    // The ring provider is deprecated in rustls 0.23.48 (no post-quantum
+    // key exchange); it is what the client uses (http::tls_config).
+    #[allow(deprecated)]
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

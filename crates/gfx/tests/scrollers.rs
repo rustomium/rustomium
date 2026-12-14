@@ -141,7 +141,10 @@ fn scroller_ports_follow_the_enclosing_scrollers() {
     let ports = rustomium_gfx::scroller_ports(&page, Vec2::ZERO, &ScrollerOffsets::default());
     // The inner port lies below the outer one: clipped away.
     assert_eq!(ports.len(), 1);
-    assert_eq!((ports[0].id, ports[0].rect), (1, Rect::new(10.0, 10.0, 60.0, 60.0)));
+    assert_eq!(
+        (ports[0].id, ports[0].rect),
+        (1, Rect::new(10.0, 10.0, 60.0, 60.0))
+    );
     // The outer scroller moved by 40: the inner port moves with it and
     // shows in part; the document scrolled by 5 moves nothing (the list
     // is in document coordinates).

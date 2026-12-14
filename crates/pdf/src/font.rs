@@ -91,7 +91,12 @@ fn has_table(f: &skrifa::FontRef<'_>, tag: &[u8; 4]) -> bool {
 impl Fonts {
     /// The PDF glyph for glyph `gid` of `font`; `None` if it can only be
     /// drawn as an image (colour or bitmap glyphs, unreadable fonts).
-    pub(crate) fn glyph(&mut self, file: &mut FileWriter, font: &Font, gid: u32) -> Option<PdfGlyph> {
+    pub(crate) fn glyph(
+        &mut self,
+        file: &mut FileWriter,
+        font: &Font,
+        gid: u32,
+    ) -> Option<PdfGlyph> {
         let gid = u16::try_from(gid).ok()?;
         let key = (
             font.blob().id(),
@@ -152,7 +157,10 @@ impl Fonts {
         let (code, width) = e.used[&gid];
         let (font_ref, two_bytes) = match e.kind {
             Kind::Type3 => {
-                let block = e.blocks.iter().find(|b| b.glyphs.get(usize::from(code)) == Some(&gid))?;
+                let block = e
+                    .blocks
+                    .iter()
+                    .find(|b| b.glyphs.get(usize::from(code)) == Some(&gid))?;
                 (block.font, false)
             }
             _ => (*e.type0.get_or_insert_with(|| file.alloc()), true),
@@ -328,7 +336,9 @@ fn write_type0(
     let entries: Vec<(u32, String)> = e
         .used
         .iter()
-        .filter_map(|(gid, (code, _))| Some((u32::from(*code), text.get(&u32::from(*gid))?.clone())))
+        .filter_map(|(gid, (code, _))| {
+            Some((u32::from(*code), text.get(&u32::from(*gid))?.clone()))
+        })
         .collect();
     let mut entries = entries;
     entries.sort_by_key(|e| e.0);

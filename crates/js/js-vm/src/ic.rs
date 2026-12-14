@@ -603,9 +603,17 @@ impl Vm {
     /// what optimized code inlines behind a guard on the function's code
     /// (design-jsir.md §14.26). Reads no receiver; checks each level's
     /// object is alive and has its cached shape.
-    pub fn jit_site_accessor(&self, ic: &InlineCache, setter: bool) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+    pub fn jit_site_accessor(
+        &self,
+        ic: &InlineCache,
+        setter: bool,
+    ) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
         let h = ic.0[0].get();
-        let want = if setter { kind::SETTER } else { kind::PROTO_ACCESSOR };
+        let want = if setter {
+            kind::SETTER
+        } else {
+            kind::PROTO_ACCESSOR
+        };
         let depth = head_depth(h);
         if head_kind(h) != want || !(1..=4).contains(&depth) {
             return None;
@@ -616,7 +624,11 @@ impl Vm {
             let cur = ObjRef::from_bits(w[1 + i].get());
             self.try_obj(cur)?;
             let shapes = w[5 + i / 2].get();
-            let s = if i % 2 == 0 { shapes as u32 } else { (shapes >> 32) as u32 };
+            let s = if i % 2 == 0 {
+                shapes as u32
+            } else {
+                (shapes >> 32) as u32
+            };
             if self.shape_of(cur) != Some(s) {
                 return None;
             }
@@ -1084,12 +1096,7 @@ impl Vm {
     }
 
     /// Records a resolution (in `src`) in the megamorphic cache.
-    pub(crate) fn mega_put(
-        &mut self,
-        name: &crate::value::JsStr,
-        store: bool,
-        src: &InlineCache,
-    ) {
+    pub(crate) fn mega_put(&mut self, name: &crate::value::JsStr, store: bool, src: &InlineCache) {
         let h = src.0[0].get();
         if !matches!(
             head_kind(h) & !kind::X,

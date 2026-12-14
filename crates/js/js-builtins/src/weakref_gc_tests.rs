@@ -3,8 +3,8 @@
 //! and callbacks strong, `[[KeptAlive]]` holds a target until the job
 //! sequence ends, and cleanup callbacks run only from the cleanup task.
 
-use oxide_js_vm::vm::{CollectionKind, HostHooks};
 use oxide_js_vm::Vm;
+use oxide_js_vm::vm::{CollectionKind, HostHooks};
 
 fn vm() -> Vm {
     let mut vm = Vm::new(HostHooks {
@@ -50,7 +50,10 @@ fn cleanups(vm: &mut Vm) -> usize {
 #[test]
 fn weakref_target_is_collected_after_the_job() {
     let mut vm = vm();
-    task(&mut vm, "var wr; (function () { wr = new WeakRef({ x: 1 }); })(); 0");
+    task(
+        &mut vm,
+        "var wr; (function () { wr = new WeakRef({ x: 1 }); })(); 0",
+    );
     // The job sequence that created it has ended: nothing keeps it.
     vm.collect_garbage();
     assert_eq!(task(&mut vm, "String(wr.deref())"), "undefined");
@@ -60,7 +63,11 @@ fn weakref_target_is_collected_after_the_job() {
 fn kept_objects_live_until_the_job_sequence_ends() {
     let mut vm = vm();
     // Created and collected in the same job: kept.
-    run(&mut vm, "var wr; (function () { wr = new WeakRef({ x: 1 }); })(); 0", false);
+    run(
+        &mut vm,
+        "var wr; (function () { wr = new WeakRef({ x: 1 }); })(); 0",
+        false,
+    );
     vm.collect_garbage();
     assert_eq!(run(&mut vm, "wr.deref().x", false), "1");
     // `deref` keeps it again for this job.
@@ -77,12 +84,18 @@ fn kept_objects_live_until_the_job_sequence_ends() {
 #[test]
 fn strongly_held_targets_stay() {
     let mut vm = vm();
-    task(&mut vm, "var o = { x: 7 }, wr = new WeakRef(o), sym = new WeakRef(Symbol('s')); 0");
+    task(
+        &mut vm,
+        "var o = { x: 7 }, wr = new WeakRef(o), sym = new WeakRef(Symbol('s')); 0",
+    );
     for _ in 0..3 {
         vm.collect_garbage();
         vm.collect_garbage_of(CollectionKind::Minor);
     }
-    assert_eq!(task(&mut vm, "wr.deref().x + ':' + typeof sym.deref()"), "7:symbol");
+    assert_eq!(
+        task(&mut vm, "wr.deref().x + ':' + typeof sym.deref()"),
+        "7:symbol"
+    );
     task(&mut vm, "o = null; 0");
     vm.collect_garbage();
     assert_eq!(task(&mut vm, "String(wr.deref())"), "undefined");
@@ -91,7 +104,10 @@ fn strongly_held_targets_stay() {
 #[test]
 fn minor_collections_clear_young_targets() {
     let mut vm = vm();
-    task(&mut vm, "var wr; (function () { wr = new WeakRef({ y: 2 }); })(); 0");
+    task(
+        &mut vm,
+        "var wr; (function () { wr = new WeakRef({ y: 2 }); })(); 0",
+    );
     vm.collect_garbage_of(CollectionKind::Minor);
     assert_eq!(task(&mut vm, "String(wr.deref())"), "undefined");
     // An old WeakRef with an old target: a minor collection keeps both,
@@ -163,7 +179,10 @@ fn held_values_are_strong_and_tokens_weak() {
     );
     vm.collect_garbage();
     assert_eq!(
-        task(&mut vm, "typeof heldRef.deref() + ':' + typeof tokenRef.deref()"),
+        task(
+            &mut vm,
+            "typeof heldRef.deref() + ':' + typeof tokenRef.deref()"
+        ),
         "object:undefined"
     );
     assert_eq!(cleanups(&mut vm), 0);

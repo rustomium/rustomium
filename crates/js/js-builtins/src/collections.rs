@@ -410,12 +410,15 @@ fn map_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// ([§24.1.5.2.1](https://tc39.es/ecma262/#sec-%mapiteratorprototype%.next)).
 fn coll_iter_next(vm: &mut Vm, c: &CallCtx<'_>, k: Coll) -> JsResult<Value> {
     let tag = if k == Coll::Map { MAP_ITER } else { SET_ITER };
-    let state = c.this.as_object().and_then(|o| match &vm.obj_for_kind(o).kind {
-        ObjectKind::Slots(t, s) if *t == tag && s.len() == 3 => {
-            Some((o, s[0].clone(), s[1].clone(), s[2].clone()))
-        }
-        _ => None,
-    });
+    let state = c
+        .this
+        .as_object()
+        .and_then(|o| match &vm.obj_for_kind(o).kind {
+            ObjectKind::Slots(t, s) if *t == tag && s.len() == 3 => {
+                Some((o, s[0].clone(), s[1].clone(), s[2].clone()))
+            }
+            _ => None,
+        });
     let Some((it, target, index, kind)) = state else {
         let name = if k == Coll::Map { "Map" } else { "Set" };
         return Err(vm.type_error(&format!(
@@ -1018,7 +1021,10 @@ fn fr_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 fn this_fr(vm: &mut Vm, this: &Value, method: &str) -> JsResult<ObjRef> {
     if let Value::Object(o) = this
-        && matches!(vm.obj_for_kind(*o).kind, ObjectKind::FinalizationRegistry(..))
+        && matches!(
+            vm.obj_for_kind(*o).kind,
+            ObjectKind::FinalizationRegistry(..)
+        )
     {
         return Ok(*o);
     }

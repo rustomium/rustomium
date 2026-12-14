@@ -419,7 +419,11 @@ impl Prims {
             Entry::Str(s) => std::ptr::from_ref(s) as usize - std::ptr::from_ref(&e) as usize,
             _ => unreachable!("a string entry"),
         };
-        (std::mem::offset_of!(Prims, entries), std::mem::size_of::<Entry>(), at)
+        (
+            std::mem::offset_of!(Prims, entries),
+            std::mem::size_of::<Entry>(),
+            at,
+        )
     }
 
     /// The string of entry `i`, if it is one (the JIT layout check).

@@ -61,7 +61,7 @@ const FORM_CALLBACKS: [&str; 4] = [
 pub struct Definition {
     /// The registry (a `CustomElementRegistry` object) it belongs to;
     /// `None` once its window was discarded (the definition then matches
-    /// nothing and holds no JS value: see [`discard_registry`]).
+    /// nothing and holds no JS value: see `discard_registry`).
     pub registry: Option<ObjRef>,
     /// Name.
     pub name: String,

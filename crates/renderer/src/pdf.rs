@@ -2,7 +2,7 @@
 //!
 //! PDFs are untrusted input and are only ever parsed here, in the renderer
 //! process. A navigation response of type `application/pdf` becomes a
-//! document whose body is buffered ([`crate::document::BodyKind::Pdf`]);
+//! document whose body is buffered (`crate::document::BodyKind::Pdf`);
 //! when it is complete, [`PdfFile::open`] parses it and [`viewer_html`]
 //! builds a static viewer page: one `<canvas data-pdf-page>` box per page
 //! (sized in CSS px from the page's dimensions, times the zoom custom
@@ -198,7 +198,7 @@ impl PdfFile {
     }
 
     /// Renders page `i` at `scale` device pixels per point over white:
-    /// its recording (cut short past [`MAX_RASTER_ITEMS`]) drawn by our
+    /// its recording (cut short past `MAX_RASTER_ITEMS`) drawn by our
     /// CPU renderer (`None`: no such page, or hayro panicked).
     pub fn render_page(&self, i: usize, scale: f32) -> Option<RgbaImage> {
         let page = self.pdf.pages().get(i)?;

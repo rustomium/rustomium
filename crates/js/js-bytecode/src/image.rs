@@ -38,8 +38,8 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::code::{
-    BinOp, BindKind, CodeBlock, CodeKind, Constant, DisposeOp, ErrorKind, EvalInfo, GlobalDecls, Handler,
-    InlineCache, Insn, JitInfo, KeyedCache, MethodKind, ScopeInfo, UnOp,
+    BinOp, BindKind, CodeBlock, CodeKind, Constant, DisposeOp, ErrorKind, EvalInfo, GlobalDecls,
+    Handler, InlineCache, Insn, JitInfo, KeyedCache, MethodKind, ScopeInfo, UnOp,
 };
 use crate::hash::FastHashMap;
 use crate::string::JsStr;
@@ -583,7 +583,9 @@ impl Image {
         if alloc > 16 * self.bytes.len() {
             return None;
         }
-        c.alloc = (0..alloc).map(|_| crate::code::AllocSite::default()).collect();
+        c.alloc = (0..alloc)
+            .map(|_| crate::code::AllocSite::default())
+            .collect();
         let n = r.len()?;
         let mut insns = Vec::with_capacity(n);
         for _ in 0..n {

@@ -142,16 +142,16 @@ pub(crate) struct LazyCall {
 impl InlineCall {
     /// The nested call inlined at callee pc `pc`.
     pub(crate) fn nested_at(&self, pc: usize) -> Option<(i64, &InlineCall)> {
-        self.nested
-            .iter()
-            .find(|n| n.0 == pc)
-            .map(|n| (n.1, &*n.2))
+        self.nested.iter().find(|n| n.0 == pc).map(|n| (n.1, &*n.2))
     }
 
     /// The nested call at callee pc `pc` entered as `via` says (`f` decides
     /// which entries qualify).
     pub(crate) fn nested_via(&self, pc: usize, f: impl Fn(Via) -> bool) -> Option<&InlineCall> {
-        self.nested.iter().find(|n| n.0 == pc && f(n.2.via)).map(|n| &*n.2)
+        self.nested
+            .iter()
+            .find(|n| n.0 == pc && f(n.2.via))
+            .map(|n| &*n.2)
     }
 
     /// The call at callee pc `pc` run with lazy inlined frames, if any.
@@ -185,7 +185,11 @@ impl InlineCall {
             .filter(|&p| {
                 (match rule(&self.src, p, self.soft, self.leaf) {
                     Rule::Generic => self.lazy_at(p).is_none(),
-                    Rule::Call => self.nested_at(p).is_none() && self.math_at(p).is_none() && self.lazy_at(p).is_none(),
+                    Rule::Call => {
+                        self.nested_at(p).is_none()
+                            && self.math_at(p).is_none()
+                            && self.lazy_at(p).is_none()
+                    }
                     _ => false,
                 }) && !cold(&self.src, p)
             })
@@ -203,7 +207,13 @@ impl InlineCall {
             }
             let insn = &self.src.insns[p];
             let k = match rule(&self.src, p, self.soft, self.leaf) {
-                Rule::Call if self.nested_at(p).is_some() || self.math_at(p).is_some() || self.lazy_at(p).is_some() => continue,
+                Rule::Call
+                    if self.nested_at(p).is_some()
+                        || self.math_at(p).is_some()
+                        || self.lazy_at(p).is_some() =>
+                {
+                    continue;
+                }
                 Rule::Generic if self.lazy_at(p).is_some() => continue,
                 Rule::Call | Rule::Generic => vm_kind(insn),
                 _ => continue,
@@ -232,7 +242,11 @@ impl LeakInterned for String {
             static NAMES: std::cell::RefCell<std::collections::HashMap<String, &'static str>> =
                 std::cell::RefCell::new(std::collections::HashMap::new());
         }
-        NAMES.with(|n| *n.borrow_mut().entry(self.clone()).or_insert_with(|| Box::leak(self.into_boxed_str())))
+        NAMES.with(|n| {
+            *n.borrow_mut()
+                .entry(self.clone())
+                .or_insert_with(|| Box::leak(self.into_boxed_str()))
+        })
     }
 }
 
@@ -246,7 +260,9 @@ pub(crate) fn vm_kind(insn: &Insn) -> &'static str {
             format!("vm {variant} {op:?}")
         }
         Insn::Unary(op) => format!("vm Unary {op:?}"),
-        Insn::GetNamed { .. } | Insn::SetNamed { .. } => format!("vm {variant} (site not monomorphic data)"),
+        Insn::GetNamed { .. } | Insn::SetNamed { .. } => {
+            format!("vm {variant} (site not monomorphic data)")
+        }
         _ => format!("vm {variant}"),
     };
     // Bounded: one name per instruction variant and operator.
@@ -333,7 +349,10 @@ pub(crate) fn accessor_kind(k: u8) -> bool {
 
 /// An equality operator (`==`, `!=`, `===`, `!==`).
 pub(crate) fn is_eq(op: BinOp) -> bool {
-    matches!(op, BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq)
+    matches!(
+        op,
+        BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq
+    )
 }
 
 /// Value operations for the instructions of stage (c)'s inlined callees
@@ -413,7 +432,9 @@ pub(crate) fn rule(s: &Source, pc: usize, soft: bool, leaf: bool) -> Rule {
             kind::MISSING if !soft && s.proto_chain(ic).is_some() => Rule::Native,
             // A getter runs in the VM anyway (with the frames materialized):
             // such a site counts as an instruction run by the VM.
-            k if !leaf && value_ops() && s.ic_addr(ic).is_some() && !accessor_kind(k) => Rule::Native,
+            k if !leaf && value_ops() && s.ic_addr(ic).is_some() && !accessor_kind(k) => {
+                Rule::Native
+            }
             _ => Rule::Generic,
         },
         Insn::SetNamed { ic, .. } if !soft && s.own_data_cases(ic).len() == 1 => Rule::Native,
@@ -560,7 +581,9 @@ fn insn_name(insn: &Insn) -> &'static str {
         | Insn::StaName { .. } => "dynamic scope",
         Insn::JumpIfObject(_) | Insn::JumpIfNotHole(_) | Insn::JumpIfIntEq { .. } => "jump kind",
         // "instruction <variant>" (statistics), interned as `vm_kind` does.
-        _ => vm_kind(insn).replacen("vm ", "instruction ", 1).leak_interned(),
+        _ => vm_kind(insn)
+            .replacen("vm ", "instruction ", 1)
+            .leak_interned(),
     }
 }
 
@@ -574,14 +597,24 @@ pub(crate) struct Class {
 /// operations), or why not.
 /// `construct`: for a `new` (class constructors of base classes qualify).
 /// `accessor`: a getter or setter (design-jsir.md §14.26).
-pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bool, accessor: bool) -> Result<Class, &'static str> {
+pub(crate) fn classify(
+    code: &CodeBlock,
+    src: &Source,
+    soft: bool,
+    construct: bool,
+    accessor: bool,
+) -> Result<Class, &'static str> {
     let insns = &code.insns;
     let n = insns.len();
     if n == 0 {
         return Err("empty");
     }
     let leaf = !stage_c();
-    if n > if leaf { LEAF_MAX_INSNS } else { INLINE_MAX_INSNS } {
+    if n > if leaf {
+        LEAF_MAX_INSNS
+    } else {
+        INLINE_MAX_INSNS
+    } {
         return Err("size");
     }
     if code.num_regs > if leaf { LEAF_MAX_REGS } else { INLINE_MAX_REGS } {
@@ -599,7 +632,10 @@ pub(crate) fn classify(code: &CodeBlock, src: &Source, soft: bool, construct: bo
     let kind_ok = if construct {
         matches!(code.kind, CodeKind::Normal | CodeKind::ClassConstructor) && code.is_constructor
     } else if accessor {
-        matches!(code.kind, CodeKind::Normal | CodeKind::Method | CodeKind::Getter | CodeKind::Setter)
+        matches!(
+            code.kind,
+            CodeKind::Normal | CodeKind::Method | CodeKind::Getter | CodeKind::Setter
+        )
     } else {
         matches!(code.kind, CodeKind::Normal | CodeKind::Method)
     };
@@ -808,7 +844,8 @@ pub(crate) fn inline_accessors() -> bool {
         return on && lazy_accessors();
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSOR_INLINE").map_or(true, |v| v.trim() != "0")) && lazy_accessors()
+    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSOR_INLINE").map_or(true, |v| v.trim() != "0"))
+        && lazy_accessors()
 }
 
 thread_local! {
@@ -824,7 +861,8 @@ thread_local! {
 /// Needs [`lazy_ways`].
 pub(crate) fn inline_forwarded() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY_INLINE").map_or(true, |v| v.trim() != "0")) && lazy_ways() > 0
+    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY_INLINE").map_or(true, |v| v.trim() != "0"))
+        && lazy_ways() > 0
 }
 
 /// Stores of inlined callees whose fast path misses run with lazy frames
@@ -835,7 +873,8 @@ pub(crate) fn inline_forwarded() -> bool {
 /// Needs [`lazy_accessors`].
 pub(crate) fn lazy_stores() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_STORES").map_or(true, |v| v.trim() != "0")) && lazy_accessors()
+    *ON.get_or_init(|| std::env::var("OXJS_IR_LAZY_STORES").map_or(true, |v| v.trim() != "0"))
+        && lazy_accessors()
 }
 
 /// Exits of inlined code through one shared helper (`OXJS_IR_MAT_STUB`,
@@ -867,7 +906,15 @@ impl Virtuals {
     pub(crate) fn register(&self, levels: Vec<oxide_js_vm::jit::VirtualFrame>) -> u32 {
         let key: VirtualKey = levels
             .iter()
-            .map(|l| (std::rc::Rc::as_ptr(&l.code) as usize, l.pc, l.construct, l.argc, l.at))
+            .map(|l| {
+                (
+                    std::rc::Rc::as_ptr(&l.code) as usize,
+                    l.pc,
+                    l.construct,
+                    l.argc,
+                    l.at,
+                )
+            })
             .collect();
         if let Some(&id) = self.index.borrow().get(&key) {
             return id;
@@ -924,7 +971,8 @@ pub(crate) fn lazy_accessors() -> bool {
         return on && lazy_frames();
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSORS").map_or(true, |v| v.trim() != "0")) && lazy_frames()
+    *ON.get_or_init(|| std::env::var("OXJS_IR_ACCESSORS").map_or(true, |v| v.trim() != "0"))
+        && lazy_frames()
 }
 
 thread_local! {
@@ -940,7 +988,8 @@ thread_local! {
 /// arguments object, no materialized frames. Needs [`lazy_frames`].
 pub(crate) fn lazy_apply() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY").map_or(true, |v| v.trim() != "0")) && lazy_frames()
+    *ON.get_or_init(|| std::env::var("OXJS_IR_APPLY").map_or(true, |v| v.trim() != "0"))
+        && lazy_frames()
 }
 
 /// Inlined instructions a process may add before [`budget_ratio`] applies.

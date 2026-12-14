@@ -155,7 +155,9 @@ pub enum Insn {
     /// elided: an argument for an index below the count, else the same read
     /// of a fresh arguments object (mapped like a sloppy function's, with no
     /// parameter mapped, if `mapped`).
-    GetArgKeyed { mapped: bool },
+    GetArgKeyed {
+        mapped: bool,
+    },
     /// `this.apply(r[args], arguments)` of a function whose arguments object
     /// is elided, `callee` holding `this.apply`: when it is the built-in
     /// `Function.prototype.apply` and `this` is callable, calls `this` with

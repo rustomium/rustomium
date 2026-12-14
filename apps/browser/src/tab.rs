@@ -17,8 +17,8 @@ use crate::partition::Partition;
 
 mod frames;
 mod printing;
-pub(crate) use printing::{PrintPage, Printed};
 pub(crate) use frames::tracing as oopif_tracing;
+pub(crate) use printing::{PrintPage, Printed};
 #[cfg(test)]
 mod oopif_tests;
 

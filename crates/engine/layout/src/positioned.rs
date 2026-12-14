@@ -163,7 +163,17 @@ pub(crate) fn layout_abspos_in(
         );
     }
     let style = ctx.tree.get(id).style.clone();
-    place(ctx, id, style, static_pos, static_rtl, static_align, cb, cb_rtl, false)
+    place(
+        ctx,
+        id,
+        style,
+        static_pos,
+        static_rtl,
+        static_align,
+        cb,
+        cb_rtl,
+        false,
+    )
 }
 
 /// Lays out box `id` with computed values `style` (its own, or those of a

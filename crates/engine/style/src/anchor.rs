@@ -38,7 +38,10 @@ pub enum AnchorSide {
     SelfEnd,
     Center,
     /// A percentage (`50%` is 50.0), written as a math function when `calc`.
-    Percent { value: f32, calc: bool },
+    Percent {
+        value: f32,
+        calc: bool,
+    },
 }
 
 impl AnchorSide {
@@ -224,13 +227,9 @@ fn name_and<T>(
 fn parse_fallback(values: &[ComponentValue], mode: AnchorMode, depth: u32) -> Option<SpecifiedLP> {
     let mut input = Input::new(values);
     let v = match input.next()? {
-        ComponentValue::Function(f) if mode.allows(&f.name) => {
-            SpecifiedLP::Calc(Box::new(CalcNode::Anchor(Box::new(parse_anchor_function(
-                f,
-                mode,
-                depth + 1,
-            )?))))
-        }
+        ComponentValue::Function(f) if mode.allows(&f.name) => SpecifiedLP::Calc(Box::new(
+            CalcNode::Anchor(Box::new(parse_anchor_function(f, mode, depth + 1)?)),
+        )),
         ComponentValue::Function(f) if crate::values::is_math_function(&f.name) => {
             let c = crate::values::parse_math(f, depth + 1, mode)?;
             if !matches!(
@@ -346,9 +345,10 @@ fn terms(n: &CalcNode, k: f64, out: &mut Vec<(TermKey, f64)>) {
             }
             match rest.as_slice() {
                 [] => add(TermKey::Unit(""), factor),
-                [CalcNode::Sum(items)] if items.iter().any(CalcNode::has_anchor) => {
-                    add(TermKey::Other(format!("({})", inner(&CalcNode::Sum(items.clone())))), factor)
-                }
+                [CalcNode::Sum(items)] if items.iter().any(CalcNode::has_anchor) => add(
+                    TermKey::Other(format!("({})", inner(&CalcNode::Sum(items.clone())))),
+                    factor,
+                ),
                 [one] => terms(one, factor, out),
                 _ => add(TermKey::Other(tree(n)), k),
             }
@@ -494,7 +494,11 @@ impl AnchorCalc {
     /// Evaluates against a percentage `basis`; `resolve` gives the value
     /// of an anchor function (`None`: invalid, its fallback is used). `None`
     /// when an invalid function has no fallback.
-    pub fn eval(&self, basis: f32, resolve: &mut dyn FnMut(&ComputedAnchor) -> Option<f32>) -> Option<f32> {
+    pub fn eval(
+        &self,
+        basis: f32,
+        resolve: &mut dyn FnMut(&ComputedAnchor) -> Option<f32>,
+    ) -> Option<f32> {
         Some(match self {
             AnchorCalc::Leaf(l) => l.resolve(basis),
             AnchorCalc::Number(n) => *n,
@@ -546,13 +550,15 @@ impl AnchorCalc {
     pub fn uses(&self, sizes: bool) -> bool {
         match self {
             AnchorCalc::Leaf(_) | AnchorCalc::Number(_) => false,
-            AnchorCalc::Sum(v) | AnchorCalc::Product(v) | AnchorCalc::Min(v) | AnchorCalc::Max(v) => {
-                v.iter().any(|x| x.uses(sizes))
-            }
+            AnchorCalc::Sum(v)
+            | AnchorCalc::Product(v)
+            | AnchorCalc::Min(v)
+            | AnchorCalc::Max(v) => v.iter().any(|x| x.uses(sizes)),
             AnchorCalc::Invert(v) => v.uses(sizes),
             AnchorCalc::Clamp(v) => v.iter().any(|x| x.uses(sizes)),
             AnchorCalc::Anchor(a) => {
-                matches!(a.query, AnchorQuery::Side(_)) || sizes
+                matches!(a.query, AnchorQuery::Side(_))
+                    || sizes
                     || a.fallback.as_ref().is_some_and(|f| f.uses(sizes))
             }
         }
@@ -786,7 +792,10 @@ impl AreaKeyword {
 
     /// Whether it sorts second (vertical or inline axis).
     fn second(self) -> bool {
-        matches!(self.axis(), AreaAxis::Y | AreaAxis::Inline | AreaAxis::SelfInline)
+        matches!(
+            self.axis(),
+            AreaAxis::Y | AreaAxis::Inline | AreaAxis::SelfInline
+        )
     }
 
     /// Whether it names a definite axis.
@@ -1190,8 +1199,10 @@ pub(crate) fn is_anchor_longhand(id: LonghandId) -> bool {
 }
 
 /// The longhands of `position-try`.
-pub(crate) const POSITION_TRY_LONGHANDS: &[LonghandId] =
-    &[LonghandId::PositionTryOrder, LonghandId::PositionTryFallbacks];
+pub(crate) const POSITION_TRY_LONGHANDS: &[LonghandId] = &[
+    LonghandId::PositionTryOrder,
+    LonghandId::PositionTryFallbacks,
+];
 
 fn dashed_list(input: &mut Input<'_>) -> Option<Vec<Arc<str>>> {
     let mut out = Vec::new();
@@ -1348,7 +1359,10 @@ fn fallbacks_css(f: &[TryFallback]) -> String {
     if f.is_empty() {
         return "none".into();
     }
-    f.iter().map(TryFallback::to_css).collect::<Vec<_>>().join(", ")
+    f.iter()
+        .map(TryFallback::to_css)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn position_anchor_css(p: &PositionAnchor) -> String {
@@ -1485,7 +1499,10 @@ pub fn specified_value(name: &str, text: &str) -> Option<String> {
     }
     // (CSS-wide keywords stay as written.)
     let mut first = Input::new(&tokens);
-    if first.ident().and_then(crate::properties::CssWide::from_ident).is_some()
+    if first
+        .ident()
+        .and_then(crate::properties::CssWide::from_ident)
+        .is_some()
         && first.is_exhausted()
     {
         return None;
@@ -1512,7 +1529,10 @@ pub fn specified_value(name: &str, text: &str) -> Option<String> {
     }
     // Box shorthands (`inset`, `margin-block`, …): each component.
     let parsed = crate::properties::parse_shorthand(sh, &tokens)?;
-    let parts: Vec<String> = parsed.iter().map(|(_, v)| specified_css(v)).collect::<Option<_>>()?;
+    let parts: Vec<String> = parsed
+        .iter()
+        .map(|(_, v)| specified_css(v))
+        .collect::<Option<_>>()?;
     Some(match parts.as_slice() {
         [a, b, c, d] if a == b && b == c && c == d => a.clone(),
         [a, b, c, d] if a == c && b == d => format!("{a} {b}"),
@@ -1529,20 +1549,19 @@ pub fn specified_value(name: &str, text: &str) -> Option<String> {
 fn specified_css(v: &SpecifiedValue) -> Option<String> {
     use crate::properties::{LPAuto, MaxSizeSpec, SizeSpec};
     Some(match v {
-        SpecifiedValue::LPAuto(LPAuto::Auto) | SpecifiedValue::Size(SizeSpec::Auto) => "auto".into(),
+        SpecifiedValue::LPAuto(LPAuto::Auto) | SpecifiedValue::Size(SizeSpec::Auto) => {
+            "auto".into()
+        }
         SpecifiedValue::LPAuto(LPAuto::LP(l))
         | SpecifiedValue::Size(SizeSpec::LP(l))
         | SpecifiedValue::MaxSize(MaxSizeSpec::LP(l)) => l.to_css(),
         SpecifiedValue::MaxSize(MaxSizeSpec::None) => "none".into(),
-        SpecifiedValue::Size(SizeSpec::MinContent) | SpecifiedValue::MaxSize(MaxSizeSpec::MinContent) => {
-            "min-content".into()
-        }
-        SpecifiedValue::Size(SizeSpec::MaxContent) | SpecifiedValue::MaxSize(MaxSizeSpec::MaxContent) => {
-            "max-content".into()
-        }
-        SpecifiedValue::Size(SizeSpec::FitContent) | SpecifiedValue::MaxSize(MaxSizeSpec::FitContent) => {
-            "fit-content".into()
-        }
+        SpecifiedValue::Size(SizeSpec::MinContent)
+        | SpecifiedValue::MaxSize(MaxSizeSpec::MinContent) => "min-content".into(),
+        SpecifiedValue::Size(SizeSpec::MaxContent)
+        | SpecifiedValue::MaxSize(MaxSizeSpec::MaxContent) => "max-content".into(),
+        SpecifiedValue::Size(SizeSpec::FitContent)
+        | SpecifiedValue::MaxSize(MaxSizeSpec::FitContent) => "fit-content".into(),
         SpecifiedValue::Size(SizeSpec::Stretch) => "stretch".into(),
         _ => return None,
     })

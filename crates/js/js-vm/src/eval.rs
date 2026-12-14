@@ -257,11 +257,7 @@ impl Vm {
     /// evaluates `src` as an indirect eval in `realm`. A syntax error is the
     /// outer `Err` (a SyntaxError of the current realm); the outer `Ok`
     /// holds the completion of running the code.
-    pub fn shadow_realm_eval(
-        &mut self,
-        src: &JsStr,
-        realm: RealmId,
-    ) -> JsResult<JsResult<Value>> {
+    pub fn shadow_realm_eval(&mut self, src: &JsStr, realm: RealmId) -> JsResult<JsResult<Value>> {
         self.check_stack()?;
         let code = self.compile_indirect_eval(src)?;
         Ok(self.run_indirect_eval(code, realm))
