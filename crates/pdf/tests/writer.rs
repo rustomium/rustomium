@@ -100,8 +100,8 @@ fn variable_instances_are_type3_fonts() {
     assert_eq!(page_text(&pdf, 0), "Bold instance");
 }
 
-/// An installed CFF (`.otf`) font, if there is one.
-fn cff_font() -> Option<Vec<u8>> {
+/// Installed CFF (`.otf`) fonts, at most `max` of them.
+fn cff_fonts(max: usize) -> Vec<Vec<u8>> {
     let dirs = [
         "C:\\Windows\\Fonts",
         "/usr/share/fonts",
@@ -109,6 +109,7 @@ fn cff_font() -> Option<Vec<u8>> {
         "/Library/Fonts",
     ];
     let mut stack: Vec<std::path::PathBuf> = dirs.iter().map(Into::into).collect();
+    let mut found = Vec::new();
     let mut seen = 0;
     while let Some(d) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else {
@@ -116,8 +117,8 @@ fn cff_font() -> Option<Vec<u8>> {
         };
         for e in entries.flatten() {
             seen += 1;
-            if seen > 20_000 {
-                return None;
+            if seen > 20_000 || found.len() >= max {
+                return found;
             }
             let p = e.path();
             if p.is_dir() {
@@ -127,34 +128,37 @@ fn cff_font() -> Option<Vec<u8>> {
                 && data.starts_with(b"OTTO")
                 && data.len() < 8 << 20
             {
-                return Some(data);
+                found.push(data);
             }
         }
     }
-    None
+    found
 }
 
 #[test]
 fn cff_fonts_are_embedded_as_cff() {
-    let Some(data) = cff_font() else {
-        eprintln!("no CFF font installed: skipped");
+    // The first installed CFF font that has the letters (not, say, an
+    // icon font, whose "abc" falls back to a bundled TrueType font).
+    let found = cff_fonts(64).into_iter().find_map(|data| {
+        let mut fonts = FontContext::bundled_only();
+        let families = fonts.register_font(data.clone()).ok()?;
+        let style = TextStyle {
+            families: vec![FontFamily::Named(families.first()?.as_str().into())],
+            ..style(18.0)
+        };
+        let shaped = fonts.shape("abc", &style);
+        shaped
+            .runs
+            .iter()
+            .all(|r| {
+                r.font.blob().as_ref() == data.as_slice() && r.glyphs.iter().all(|g| g.id != 0)
+            })
+            .then_some(shaped)
+    });
+    let Some(shaped) = found else {
+        eprintln!("no CFF font with Latin letters installed: skipped");
         return;
     };
-    let mut fonts = FontContext::bundled_only();
-    let families = fonts.register_font(data).expect("registers");
-    let style = TextStyle {
-        families: vec![FontFamily::Named(families[0].as_str().into())],
-        ..style(18.0)
-    };
-    let shaped = fonts.shape("abc", &style);
-    // (Only if the font has those letters.)
-    if shaped
-        .runs
-        .iter()
-        .any(|r| r.glyphs.iter().any(|g| g.id == 0))
-    {
-        return;
-    }
     let mut list = DisplayList::new();
     list.text(&shaped, Point::new(20.0, 40.0), Color::BLACK);
     let (pdf, stats) = write(&[(&list, Vec::new())], Metadata::default());
