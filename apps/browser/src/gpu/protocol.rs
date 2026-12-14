@@ -8,6 +8,7 @@ use rustomium_renderer::fonts::FontFileGrant;
 use serde::{Deserialize, Serialize};
 
 /// Largest window side the GPU process accepts (device pixels).
+#[cfg_attr(not(windows), allow(dead_code))] // the GPU process runs on Windows only
 pub(crate) const MAX_SURFACE_SIDE: u32 = 16_384;
 
 /// Size of a surface's first frame buffer (see [`ToGpu::FrameBuffer`]).
@@ -149,6 +150,7 @@ fn format_code(f: YuvFormat) -> u8 {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // see into_frame
 fn format_of(code: u8) -> Option<YuvFormat> {
     Some(match code {
         0 => YuvFormat::I420,
@@ -182,7 +184,9 @@ impl WireVideoFrame {
         }
     }
 
-    /// The frame, validated again ([`VideoFrame::new`]).
+    /// The frame, validated again ([`VideoFrame::new`]). Only the GPU
+    /// process (Windows) decodes frames.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn into_frame(self) -> Result<VideoFrame, GfxError> {
         let format =
             format_of(self.format).ok_or_else(|| GfxError::Gpu("unknown video format".into()))?;

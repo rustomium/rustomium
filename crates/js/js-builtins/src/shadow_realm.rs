@@ -150,7 +150,9 @@ fn import_value(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let realm = this_realm(vm, &c.this, "importValue")?;
     let spec = vm.to_string(&c.arg(0))?;
     let Value::String(name) = c.arg(1) else {
-        return Err(vm.type_error("ShadowRealm.prototype.importValue: export name must be a string"));
+        return Err(
+            vm.type_error("ShadowRealm.prototype.importValue: export name must be a string")
+        );
     };
     let cap = vm.new_intrinsic_capability();
     let p = vm.import_in_realm(Value::String(spec), realm)?;
@@ -200,6 +202,9 @@ fn import_rejected(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(reject) = vm.native_slots(c.callee).first().cloned() else {
         return Ok(Value::Undefined);
     };
-    let e = vm.make_error(ErrorType::Type, "ShadowRealm.prototype.importValue: import failed");
+    let e = vm.make_error(
+        ErrorType::Type,
+        "ShadowRealm.prototype.importValue: import failed",
+    );
     vm.call(&reject, Value::Undefined, &[e])
 }

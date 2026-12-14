@@ -5,9 +5,8 @@ use oxide_js_regexp::Flags;
 use super::{Cover, PResult, Parser};
 use crate::ast::{
     Argument, ArrayElement, AssignOp, BinaryOp, ExprId, ExprKind, FunctionKind, Ident, ImportPhase,
-    LogicalOp,
-    MemberProp, ObjectMember, PatKind, PropKey, PropKind, Property, Template, TemplateElement,
-    UnaryOp, UpdateOp,
+    LogicalOp, MemberProp, ObjectMember, PatKind, PropKey, PropKind, Property, Template,
+    TemplateElement, UnaryOp, UpdateOp,
 };
 use crate::atom::Atom;
 use crate::lexer::{FLAG_BAD_ESCAPE, FLAG_OCTAL, T};

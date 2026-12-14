@@ -2,10 +2,10 @@
 //! they can do, and printing on them.
 //!
 //! - Windows: the spooler (`EnumPrintersW`, `DeviceCapabilitiesW`), pages
-//!   drawn on the printer's device context ([`windows`]).
+//!   drawn on the printer's device context (`windows`).
 //! - Linux and other Unix systems: CUPS over IPP, sending the PDF
 //!   ([`ipp`]).
-//! - macOS: the Print Core API, sending the PDF ([`macos`]).
+//! - macOS: the Print Core API, sending the PDF (`macos`).
 //!
 //! Everything platform specific (and every `unsafe` block) is in those
 //! modules; this one is the interface the print preview uses.
@@ -73,12 +73,12 @@ mod ipp;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(windows)]
-use windows as backend;
 #[cfg(all(unix, not(target_os = "macos")))]
 use ipp as backend;
 #[cfg(target_os = "macos")]
 use macos as backend;
+#[cfg(windows)]
+use windows as backend;
 
 /// The printers (the default first).
 pub(crate) fn list() -> Vec<Printer> {
@@ -94,7 +94,11 @@ pub(crate) fn capabilities(printer: &str) -> Option<Capabilities> {
 }
 
 /// Prints `pages` (the PDF made by `pdf`, for backends that send PDF).
-pub(crate) fn print(job: &Job, pages: &[PrintPage], pdf: &dyn Fn() -> Vec<u8>) -> Result<(), String> {
+pub(crate) fn print(
+    job: &Job,
+    pages: &[PrintPage],
+    pdf: &dyn Fn() -> Vec<u8>,
+) -> Result<(), String> {
     backend::print(job, pages, pdf)
 }
 

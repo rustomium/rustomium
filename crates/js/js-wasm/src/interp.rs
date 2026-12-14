@@ -1417,7 +1417,12 @@ fn gc_op(
             }
             stack[s(d)] = new_object(vm, mark, layout, data);
         }
-        Op::ArrayNewData { d, ty, seg, base: b } => {
+        Op::ArrayNewData {
+            d,
+            ty,
+            seg,
+            base: b,
+        } => {
             let layout = m.layout(ty).clone();
             let st = layout.fields[0].storage;
             let (off, n) = (stack[s(b)] as u32, stack[s(b) + 1] as u32);
@@ -1442,7 +1447,12 @@ fn gc_op(
             }
             stack[s(d)] = new_object(vm, mark, layout, data);
         }
-        Op::ArrayNewElem { d, ty, seg, base: b } => {
+        Op::ArrayNewElem {
+            d,
+            ty,
+            seg,
+            base: b,
+        } => {
             let layout = m.layout(ty).clone();
             let (off, n) = (stack[s(b)] as u32, stack[s(b) + 1] as u32);
             let items = inst.elems.borrow()[seg as usize].clone();
@@ -1452,7 +1462,13 @@ fn gc_op(
             let data = items[start..start + n as usize].to_vec();
             stack[s(d)] = new_object(vm, mark, layout, data);
         }
-        Op::ArrayGet { d, a, i, ty: _, ext } => {
+        Op::ArrayGet {
+            d,
+            a,
+            i,
+            ty: _,
+            ext,
+        } => {
             let o = array_of(vm, stack[s(a)])?;
             let idx = stack[s(i)] as u32 as usize;
             if idx >= o.len() {
@@ -1502,7 +1518,11 @@ fn gc_op(
                 gc::store(&mut o.data, k * es0, st, &val);
             }
         }
-        Op::ArrayCopy { dt: _, st: _, base: b } => {
+        Op::ArrayCopy {
+            dt: _,
+            st: _,
+            base: b,
+        } => {
             let (dr, di, sr, si, n) = (
                 stack[s(b)],
                 stack[s(b) + 1] as u32,
@@ -1519,7 +1539,11 @@ fn gc_op(
             let o = gc::object_mut(vm, dr).expect("array");
             o.data[di * es..di * es + vals.len()].copy_from_slice(&vals);
         }
-        Op::ArrayInitData { ty: _, seg, base: b } => {
+        Op::ArrayInitData {
+            ty: _,
+            seg,
+            base: b,
+        } => {
             let (r, di, si, n) = (
                 stack[s(b)],
                 stack[s(b) + 1] as u32,
@@ -1546,7 +1570,11 @@ fn gc_op(
             let o = gc::object_mut(vm, r).expect("array");
             o.data[di * es..di * es + vals.len()].copy_from_slice(&vals);
         }
-        Op::ArrayInitElem { ty: _, seg, base: b } => {
+        Op::ArrayInitElem {
+            ty: _,
+            seg,
+            base: b,
+        } => {
             let (r, di, si, n) = (
                 stack[s(b)],
                 stack[s(b) + 1] as u32,

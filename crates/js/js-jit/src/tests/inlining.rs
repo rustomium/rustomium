@@ -34,15 +34,16 @@ fn inl_default(src: &str) -> (String, usize, u64) {
 fn nested_inlining_with_calls_and_allocations() {
     // `len` calls `sq` (inlined at depth 2) and `add` allocates (`new V`,
     // run by the VM in the materialized frames).
-    let (r, inlined, _) = inl(
-        "function V(x, y) { this.x = x; this.y = y; } \
+    let (r, inlined, _) = inl("function V(x, y) { this.x = x; this.y = y; } \
          function sq(a) { return a * a; } \
          function len(v) { return Math.sqrt(sq(v.x) + sq(v.y)); } \
          function add(a, b) { return new V(a.x + b.x, a.y + b.y); } \
          function run(n) { var p = new V(1, 2), s = 0; for (var i = 0; i < n; i++) { p = add(p, new V(i, 1)); s += len(p); } return s.toFixed(3) + ':' + p.x; } \
-         var r = []; for (var k = 0; k < 120; k++) r.push(run(8)); r.slice(115).join()",
+         var r = []; for (var k = 0; k < 120; k++) r.push(run(8)); r.slice(115).join()");
+    assert!(
+        inlined > 2 || !crate::inline::stage_c(),
+        "nothing nested inlined ({inlined}): {r}"
     );
-    assert!(inlined > 2 || !crate::inline::stage_c(), "nothing nested inlined ({inlined}): {r}");
 }
 
 #[test]
@@ -50,8 +51,7 @@ fn deopt_in_inlined_callees_at_depth_1_and_2() {
     // `inner` runs inlined two levels down (run -> mid -> inner); the late
     // calls give it a string (a Number check fails at depth 2), then a
     // receiver of another shape (`mid`'s own load fails at depth 1).
-    let (r, inlined, deopts) = inl(
-        "function inner(o) { return o.v * 2 + 1; } \
+    let (r, inlined, deopts) = inl("function inner(o) { return o.v * 2 + 1; } \
          function mid(o) { var t = o.w; return inner(o) + t; } \
          function run(os, n) { var s = 0; for (var i = 0; i < n; i++) s += mid(os[i % os.length]); return s; } \
          var os = [{ v: 1, w: 2 }, { v: 3, w: 4 }]; var r = []; \
@@ -59,10 +59,15 @@ fn deopt_in_inlined_callees_at_depth_1_and_2() {
          r.push(run([{ v: 'x', w: 1 }], 2)); \
          r.push(run([{ q: 0, w: 5, v: 7 }], 3)); \
          r.push(run([{ v: 2, w: 'z' }], 2)); \
-         for (var k = 0; k < 50; k++) r.push(run(os, 6)); r.slice(148).join()",
+         for (var k = 0; k < 50; k++) r.push(run(os, 6)); r.slice(148).join()");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
-    assert!(deopts > 0 || crate::ir::deopt_mode().is_some(), "no deopt: {r}");
+    assert!(
+        deopts > 0 || crate::ir::deopt_mode().is_some(),
+        "no deopt: {r}"
+    );
 }
 
 #[test]
@@ -88,7 +93,10 @@ fn throws_through_inlined_frames_keep_stack_traces() {
          try { (function () { for (var j = 0; j < 3; j++) deep(j * 2000); })(); } catch (e) { r.push(show(e)); } \
          r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("RangeError: big 2000"), "{r}");
 }
 
@@ -106,7 +114,10 @@ fn arguments_and_new_target_in_callees() {
          function run(n) { var s = ''; for (var i = 0; i < n; i++) s = cnt(i) + cnt(i, 2) + '/' + esc(i, 1) + '/' + mapped(i) + nt(); return s; } \
          var r = []; for (var k = 0; k < 150; k++) r.push(run(4)); r.push(new nt()); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -126,16 +137,17 @@ fn redefined_callees_fail_their_guard() {
     // The callee of a nested call is replaced after compilation: its
     // `CheckFunction` fails and the call runs as a call (no deopt needed);
     // then the outer callee is replaced too.
-    let (r, inlined, _) = inl(
-        "var g = function (x) { return x + 1; }; \
+    let (r, inlined, _) = inl("var g = function (x) { return x + 1; }; \
          var h = function (x) { return g(x) * 2; }; \
          function run(n) { var s = 0; for (var i = 0; i < n; i++) s += h(i); return s; } \
          var r = []; for (var k = 0; k < 150; k++) r.push(run(5)); \
          g = function (x) { return x - 1; }; r.push(run(5)); r.push(run(5)); \
          h = function (x) { return 'h' + x; }; r.push(run(3)); \
-         for (var k = 0; k < 20; k++) r.push(run(5)); r.slice(148).join()",
+         for (var k = 0; k < 20; k++) r.push(run(5)); r.slice(148).join()");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
 }
 
 #[test]
@@ -147,7 +159,10 @@ fn inlined_callees_with_closures_globals_and_keyed_access() {
          function run(n) { var s = 0; for (var i = 0; i < n; i++) { var x = mk({ n: i }, 'p' + (i % 3)); s += x.a[0] + x.f(); } return s + ':' + total; } \
          var r = []; for (var k = 0; k < 150; k++) r.push(run(5)); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -181,7 +196,10 @@ fn callees_without_vm_instructions_nest_three_levels_by_default() {
          r.push(run([{ b: 1 }], 2)); r.push(run([{ a: 's', b: 2 }], 2)); \
          for (var k = 0; k < 30; k++) r.push(run(os, 6)); r.slice(148).join()",
     );
-    assert!(inlined >= 3 || !crate::inline::stage_c(), "not nested ({inlined}): {r}");
+    assert!(
+        inlined >= 3 || !crate::inline::stage_c(),
+        "not nested ({inlined}): {r}"
+    );
 }
 
 #[test]
@@ -197,7 +215,10 @@ fn math_builtins_in_inlined_callees() {
          var old = Math.sqrt; Math.sqrt = function (q) { return -q; }; r.push(run(vs, 4)); Math.sqrt = old; \
          r.push(run([{ x: '3', y: 4 }], 2)); for (var k = 0; k < 30; k++) r.push(run(vs, 6)); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -216,7 +237,10 @@ fn deopt_two_levels_down_in_code_entered_from_the_vm() {
          r.push(run([{ z: 0, a: 5, b: 1 }], 2)); r.push(run([{ b: 1 }], 2)); r.push(run([{ a: 's', b: 2 }], 2)); \
          for (var k = 0; k < 30; k++) r.push(run(os, 6)); r.slice(198).join()",
     );
-    assert!(inlined >= 2 || !crate::inline::stage_c(), "not nested ({inlined}): {r}");
+    assert!(
+        inlined >= 2 || !crate::inline::stage_c(),
+        "not nested ({inlined}): {r}"
+    );
 }
 
 #[test]
@@ -245,7 +269,10 @@ fn value_operations_in_inlined_callees() {
          r.push(run([Object.freeze({ a: [1, 2, 3], n: null, p: 1, q: 0 })], 3)); \
          for (var k = 0; k < 20; k++) r.push(run(os, 6)); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -267,7 +294,10 @@ fn typed_array_loads_in_inlined_callees() {
          r.push(m.at(1, 9)); \
          for (var k = 0; k < 20; k++) r.push(run(m, arrs, 12)); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -288,7 +318,10 @@ fn construct_known_plain_and_object_returning_constructors() {
          V.prototype = { len: function () { return -1; } }; r.push(run(3)); \
          for (var k = 0; k < 20; k++) r.push(run(6)); r.slice(148).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -347,7 +380,10 @@ fn stack_traces_and_caller_through_lazy_frames() {
     ));
     assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
     assert!(r.contains("mid:2:7003:true"), "{r}");
-    assert!(r.contains("at work") || r.contains(">work") || r.contains("work"), "{r}");
+    assert!(
+        r.contains("at work") || r.contains(">work") || r.contains("work"),
+        "{r}"
+    );
 }
 
 #[test]
@@ -380,7 +416,11 @@ fn collections_during_calls_out_of_inlined_code() {
     for (threshold, opt) in [(2, 30), (2, 31)] {
         let (mut vm, _) = opt_vm(threshold, opt);
         vm.set_gc_stress(true);
-        assert_eq!(eval(&mut vm, src), expected, "threshold {threshold}, opt {opt}");
+        assert_eq!(
+            eval(&mut vm, src),
+            expected,
+            "threshold {threshold}, opt {opt}"
+        );
     }
     let (r, inlined, _) = inl_default(src);
     assert!(inlined > 0 || !lazy_on(), "nothing inlined: {r}");
@@ -422,7 +462,10 @@ fn polymorphic_call_sites_dispatch_with_a_fallback() {
          r.push(run([new Sq('a'), new Re(1, 1)])); \
          for (var k = 0; k < 20; k++) r.push(run(xs)); r.slice(198).join()",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
 }
 
 #[test]
@@ -447,7 +490,10 @@ fn getters_and_setters_in_inlined_callees_throw_and_deopt() {
          r.push(wr(new P(1), '7')); \
          for (var k = 0; k < 20; k++) r.push(run(ps, 6)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_accessors(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_accessors(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("TypeError: bad 999|"), "{r}");
 }
 
@@ -471,7 +517,10 @@ fn apply_with_the_inlined_frames_arguments() {
          r.push(run(3)); Function.prototype.apply = ap; \
          for (var k = 0; k < 20; k++) r.push(run(6)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_apply(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c() || !crate::inline::lazy_apply(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("Error: init 999|"), "{r}");
 }
 
@@ -605,7 +654,10 @@ fn apply_and_call_targets_inlined() {
          r.push(sub(Sub, 'q')); \
          for (var k = 0; k < 20; k++) r.push(run([A, B, C], 6)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("Error: B 999|"), "{r}");
 }
 
@@ -627,7 +679,10 @@ fn store_misses_of_inlined_callees_run_with_lazy_frames() {
          try { sinit('str', 4); } catch (e) { r.push(String(e).split(':')[0]); } \
          for (var k = 0; k < 20; k++) r.push(run(7)); r.slice(148).join(' # ')",
     );
-    assert!(inlined > 0 || !crate::inline::stage_c(), "nothing inlined: {r}");
+    assert!(
+        inlined > 0 || !crate::inline::stage_c(),
+        "nothing inlined: {r}"
+    );
     assert!(r.contains("TypeError"), "{r}");
 }
 

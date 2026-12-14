@@ -486,7 +486,7 @@ impl<'a> MatchingContext<'a> {
     /// reusing it: siblings and cousins matched against the same selector
     /// walk their common ancestors once. For selectors whose ancestor
     /// compounds the ancestor filter cannot decide (attributes,
-    /// pseudo-classes: see [`ancestor_memo`]), which `selector` must
+    /// pseudo-classes: see `ancestor_memo`), which `selector` must
     /// outlive this context. Not with a shadow tree scope (as plain
     /// matching then).
     pub fn matches_memo(&self, selector: &Selector, element: NodeId) -> bool {

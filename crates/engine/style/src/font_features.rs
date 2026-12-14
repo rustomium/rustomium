@@ -1307,15 +1307,19 @@ pub fn cssom_value(
         if name != sh {
             continue;
         }
-        let decls: Vec<(String, bool)> =
-            longhands.iter().map(|l| decl(l.name())).collect::<Option<_>>()?;
+        let decls: Vec<(String, bool)> = longhands
+            .iter()
+            .map(|l| decl(l.name()))
+            .collect::<Option<_>>()?;
         let important = decls[0].1;
         let first = decls[0].0.trim().to_ascii_lowercase();
         if decls.iter().any(|(_, i)| *i != important) {
             return Some((String::new(), important));
         }
         if decls.iter().any(|(t, _)| wide(t)) {
-            let same = decls.iter().all(|(t, _)| t.trim().eq_ignore_ascii_case(&first));
+            let same = decls
+                .iter()
+                .all(|(t, _)| t.trim().eq_ignore_ascii_case(&first));
             return Some((if same { first } else { String::new() }, important));
         }
         let mut parsed = Vec::new();

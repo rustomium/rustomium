@@ -26,7 +26,9 @@ use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::raw_layout as L;
 
 use super::analysis::MathOp;
-use super::graph::{Arith, Bits, BlockId, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, StateId, Term, ValueId};
+use super::graph::{
+    Arith, Bits, BlockId, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, StateId, Term, ValueId,
+};
 use super::state::Mode;
 use super::types::Rep;
 use crate::codegen::compact::ORef;
@@ -760,7 +762,11 @@ impl Lower<'_, '_, '_> {
                     _ => unreachable!("a Math call"),
                 };
                 let x = a(self, k);
-                let y = if d.args.len() > k + 1 { a(self, k + 1) } else { x };
+                let y = if d.args.len() > k + 1 {
+                    a(self, k + 1)
+                } else {
+                    x
+                };
                 let i = self.tx.b.ins();
                 Some(match op {
                     MathOp::Sqrt => i.sqrt(x),
@@ -995,7 +1001,15 @@ impl Lower<'_, '_, '_> {
                 }
                 None
             }
-            Op::CallLazy { pc, site, desc, argc, kind, name, ways } => {
+            Op::CallLazy {
+                pc,
+                site,
+                desc,
+                argc,
+                kind,
+                name,
+                ways,
+            } => {
                 let st = d.state.expect("inlined instructions have a state");
                 if let Some(r) = g.roots.at.get(&v) {
                     self.store_roots(r);
@@ -1003,7 +1017,8 @@ impl Lower<'_, '_, '_> {
                 if kind == super::graph::LAZY_CALL {
                     self.call_lazy(st, site, ways as usize, desc, argc, &d.args);
                 } else {
-                    let set = matches!(kind, super::graph::LAZY_SET | super::graph::LAZY_SET_STRICT);
+                    let set =
+                        matches!(kind, super::graph::LAZY_SET | super::graph::LAZY_SET_STRICT);
                     let strict = kind == super::graph::LAZY_SET_STRICT;
                     self.accessor_lazy(st, pc, site, desc, set, strict, name, &d.args);
                 }
@@ -1089,7 +1104,10 @@ impl Lower<'_, '_, '_> {
             Op::ClosureV { c } => {
                 let f = a(self, 0);
                 let fa = self.tx.spill(f, 0);
-                Some(self.tx.call_value_op(rt::value_op::CLOSURE, u64::from(c), fa, fa))
+                Some(
+                    self.tx
+                        .call_value_op(rt::value_op::CLOSURE, u64::from(c), fa, fa),
+                )
             }
             Op::LoadNamedSiteOrHole { site, depth } => {
                 let w = a(self, 0);
@@ -1099,8 +1117,15 @@ impl Lower<'_, '_, '_> {
                 self.tx.b.switch_to_block(done);
                 Some(r)
             }
-            Op::AccessorFn { site, depth, setter } => {
-                let o = self.tx.obj_layout().expect("accessor loads need the layout");
+            Op::AccessorFn {
+                site,
+                depth,
+                setter,
+            } => {
+                let o = self
+                    .tx
+                    .obj_layout()
+                    .expect("accessor loads need the layout");
                 let w = a(self, 0);
                 let (done, miss, r) = self.hit_miss(types::I64);
                 let ra = self.tx.spill(w, 0);
@@ -1110,7 +1135,9 @@ impl Lower<'_, '_, '_> {
                 } else {
                     (oxide_js_vm::ic::kind::PROTO_ACCESSOR, 0)
                 };
-                let va = self.tx.proto_slot_of(&o, ra, sv, depth as usize, k, delta, miss);
+                let va = self
+                    .tx
+                    .proto_slot_of(&o, ra, sv, depth as usize, k, delta, miss);
                 let x = self.tx.load_word(va);
                 self.tx.b.ins().jump(done, &[BlockArg::Value(x)]);
                 self.tx.b.switch_to_block(miss);
@@ -1277,7 +1304,9 @@ impl Lower<'_, '_, '_> {
         let layout = b.ins().load(types::I32, mem(), at, 0);
         let mut any = None;
         for &x in layouts {
-            let hit = b.ins().icmp_imm_s(IntCC::Equal, layout, i64::from(x as i32));
+            let hit = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, layout, i64::from(x as i32));
             any = Some(match any {
                 None => hit,
                 Some(a) => b.ins().bor(a, hit),
@@ -1706,11 +1735,18 @@ impl Lower<'_, '_, '_> {
         self.load_dense_at(ra, i, done, miss);
         // A miss: the frame-free helper (holes, indexes past the elements,
         // string keys).
-        let hit = self.tx.b.ins().icmp_imm_s(IntCC::NotEqual, r, L::EMPTY as i64);
+        let hit = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, r, L::EMPTY as i64);
         let slow = self.tx.cold_block();
         let fin = self.tx.b.create_block();
         let out = self.tx.b.append_block_param(fin, types::I64);
-        self.tx.b.ins().brif(hit, fin, &[BlockArg::Value(r)], slow, &[]);
+        self.tx
+            .b
+            .ins()
+            .brif(hit, fin, &[BlockArg::Value(r)], slow, &[]);
         self.tx.b.switch_to_block(slow);
         if typed && let Some(icl) = self.tx.obj_layout().and_then(|o| o.ic) {
             // A typed array's element (design-jsir.md §14.32): as the
@@ -1768,7 +1804,10 @@ impl Lower<'_, '_, '_> {
         let slow = self.tx.cold_block();
         let fin = self.tx.b.create_block();
         let out = self.tx.b.append_block_param(fin, types::I8);
-        self.tx.b.ins().brif(r, fin, &[BlockArg::Value(r)], slow, &[]);
+        self.tx
+            .b
+            .ins()
+            .brif(r, fin, &[BlockArg::Value(r)], slow, &[]);
         self.tx.b.switch_to_block(slow);
         let oa = self.tx.spill(ob, 0);
         let xa = self.tx.spill(x, 1);
@@ -1795,7 +1834,11 @@ impl Lower<'_, '_, '_> {
         // Two Numbers: a float compare (NaN is unequal to itself).
         let xf = self.tx.checked_number(xa, generic);
         let yf = self.tx.checked_number(ya, generic);
-        let cc = if neg { FloatCC::NotEqual } else { FloatCC::Equal };
+        let cc = if neg {
+            FloatCC::NotEqual
+        } else {
+            FloatCC::Equal
+        };
         let c0 = self.tx.b.ins().fcmp(cc, xf, yf);
         self.tx.b.ins().jump(done, &[BlockArg::Value(c0)]);
         self.tx.b.switch_to_block(generic);
@@ -1874,7 +1917,15 @@ impl Lower<'_, '_, '_> {
     /// at address `ra` at index `i` of the unboxed Number `bx`, or else the
     /// value at address `xa`: jumps to `done` with 1, or with 0 from `miss`
     /// (filled here).
-    fn store_dense_at(&mut self, ra: V, i: V, bx: Option<(V, Boxing)>, xa: V, done: Block, miss: Block) {
+    fn store_dense_at(
+        &mut self,
+        ra: V,
+        i: V,
+        bx: Option<(V, Boxing)>,
+        xa: V,
+        done: Block,
+        miss: Block,
+    ) {
         let o = self.tx.obj_layout().expect("elements need the layout");
         let stored = bx.is_none().then_some(xa);
         let ob = self.tx.value_object(&o, ra, miss, stored);
@@ -2133,7 +2184,13 @@ impl Lower<'_, '_, '_> {
     /// `finish`: an exit (the helper finishes the innermost frame and
     /// returns the exit code), else 0 or an exit code with the frames
     /// pushed. `acc`: the innermost accumulator if not the state's.
-    fn materialize_stub(&mut self, s: StateId, reason: u32, acc: Option<ValueId>, finish: bool) -> V {
+    fn materialize_stub(
+        &mut self,
+        s: StateId,
+        reason: u32,
+        acc: Option<ValueId>,
+        finish: bool,
+    ) -> V {
         use crate::rt::{MatFrame, MatSrc};
         let st = self.g.state(s).clone();
         self.write_state(s);
@@ -2330,7 +2387,17 @@ impl Lower<'_, '_, '_> {
     /// not apply, the frames are materialized and the VM runs the
     /// instruction; an exception leaves the function from the compiled frame.
     #[allow(clippy::too_many_arguments)]
-    fn accessor_lazy(&mut self, s: StateId, pc: u32, site: i64, desc: u32, set: bool, strict: bool, name: i64, args: &[ValueId]) {
+    fn accessor_lazy(
+        &mut self,
+        s: StateId,
+        pc: u32,
+        site: i64,
+        desc: u32,
+        set: bool,
+        strict: bool,
+        name: i64,
+        args: &[ValueId],
+    ) {
         let base = self.tx.code.num_regs + self.g.roots.slots;
         for (k, &x) in args[3..].iter().enumerate() {
             let w = self.val(x);
@@ -2339,7 +2406,9 @@ impl Lower<'_, '_, '_> {
         let virt = (i64::from(base) << 32) | i64::from(desc);
         let levels = self.g.state(s).inlined.len() as u32;
         let (acc, recv) = (self.val(args[0]), self.val(args[1]));
-        let r = self.tx.call_accessor_lazy(site, recv, acc, name, set, strict, levels, virt);
+        let r = self
+            .tx
+            .call_accessor_lazy(site, recv, acc, name, set, strict, levels, virt);
         let done = self.tx.b.create_block();
         let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
         let not_ok = self.tx.cold_block();
@@ -2352,7 +2421,11 @@ impl Lower<'_, '_, '_> {
             self.tx.b.switch_to_block(done);
             return;
         }
-        let unhandled = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
+        let unhandled = self
+            .tx
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, r, crate::rt::LAZY_UNHANDLED);
         let mat = self.tx.cold_block();
         let thrown = self.tx.cold_block();
         self.tx.b.ins().brif(unhandled, mat, &[], thrown, &[]);

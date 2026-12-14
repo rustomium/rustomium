@@ -1112,7 +1112,8 @@ impl<T: Trace> Heap<T> {
                 self.stats.slots_decommitted -= DECOMMIT_CHUNK;
             }
         }
-        self.decommitted.truncate(end.div_ceil(DECOMMIT_CHUNK).div_ceil(64));
+        self.decommitted
+            .truncate(end.div_ceil(DECOMMIT_CHUNK).div_ceil(64));
         self.free.retain(|&i| (i as usize) < end);
         self.scan = self.scan.min(end);
         self.slots.truncate(end);
@@ -1182,7 +1183,8 @@ impl<T: Trace> Heap<T> {
         }
         let mut over = committed - keep;
         let chunks = len / DECOMMIT_CHUNK;
-        self.decommitted.resize(chunks.div_ceil(64).max(self.decommitted.len()), 0);
+        self.decommitted
+            .resize(chunks.div_ceil(64).max(self.decommitted.len()), 0);
         let floors = len.div_ceil(FLOOR_CHUNK);
         if self.floors.len() < floors {
             self.floors.resize(floors, 0);
@@ -1237,7 +1239,10 @@ impl<T: Trace> Heap<T> {
     /// back to the system.
     fn discard(&mut self, a: usize, b: usize) {
         let slots = &mut self.slots[a..b];
-        sys::discard(slots.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(slots));
+        sys::discard(
+            slots.as_mut_ptr().cast::<u8>(),
+            std::mem::size_of_val(slots),
+        );
     }
 
     /// Writes chunk `c` back (every slot free at its generation floor) and
@@ -1387,9 +1392,7 @@ impl<T: Trace> Heap<T> {
             false => match self.free.pop() {
                 Some(i) => Some(i),
                 // A growing table: nothing to scan or write again.
-                None if self.scan >= self.slots.len() && self.stats.slots_decommitted == 0 => {
-                    None
-                }
+                None if self.scan >= self.slots.len() && self.stats.slots_decommitted == 0 => None,
                 None => self.refill(),
             },
             true => None,
@@ -1542,7 +1545,8 @@ impl<T: Trace> Heap<T> {
     pub fn is_remembered(&self, handle: Handle) -> bool {
         if handle.is_compact() {
             return self.compact_contains(handle)
-                && header::flags(self.compact.word(handle.compact_word())) & header::REMEMBERED != 0;
+                && header::flags(self.compact.word(handle.compact_word())) & header::REMEMBERED
+                    != 0;
         }
         self.contains(handle)
             && self
@@ -1733,7 +1737,10 @@ impl<T: Trace> Heap<T> {
                     index: w as u32 | COMPACT_BIT,
                     generation: header::epoch(h),
                 };
-                T::trace_compact(self.compact.words(w + 1, 1 + header::capacity(h)), &mut tracer);
+                T::trace_compact(
+                    self.compact.words(w + 1, 1 + header::capacity(h)),
+                    &mut tracer,
+                );
             }
             // Old cells that may refer to young ones.
             for &i in self.remembered.iter().chain(&self.sticky) {
@@ -2100,7 +2107,8 @@ impl<T: Trace> Collection<'_, T> {
     /// `reclaim` must not panic.
     pub fn finish_with(self, mut reclaim: impl FnMut(T)) -> usize {
         self.finish_by(move |slot: &mut Slot<T>, next| {
-            if let Slot::Occupied { value, .. } = std::mem::replace(slot, Slot::Free { generation: next })
+            if let Slot::Occupied { value, .. } =
+                std::mem::replace(slot, Slot::Free { generation: next })
             {
                 reclaim(value);
             }
@@ -2485,8 +2493,11 @@ mod sys {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         const ADVICE: core::ffi::c_int = 5; // MADV_FREE
         unsafe extern "C" {
-            fn madvise(addr: *mut core::ffi::c_void, len: usize, advice: core::ffi::c_int)
-            -> core::ffi::c_int;
+            fn madvise(
+                addr: *mut core::ffi::c_void,
+                len: usize,
+                advice: core::ffi::c_int,
+            ) -> core::ffi::c_int;
         }
         // SAFETY: as for Windows: whole pages of the caller's own private
         // anonymous memory, whose contents become zeros or stay as they
@@ -3318,19 +3329,29 @@ mod tests {
         assert!(d >= len / 2, "{d} of {len} slots decommitted");
         assert!(heap.table_bytes() < len * std::mem::size_of::<Slot<Big>>() / 2);
         // Stale handles read free slots, committed or not.
-        assert!(peak.iter().all(|&h| !heap.contains(h) && heap.try_get(h).is_none()));
+        assert!(
+            peak.iter()
+                .all(|&h| !heap.contains(h) && heap.try_get(h).is_none())
+        );
         // Allocation takes the committed free slots first.
         let committed_free = len - d - keep.len();
         let first: Vec<Handle> = (0..committed_free).map(|_| big(&mut heap)).collect();
         assert_eq!(heap.stats().slots_decommitted, d);
-        assert!(first.iter().all(|h| !heap.is_decommitted(h.index() as usize / DECOMMIT_CHUNK)));
+        assert!(
+            first
+                .iter()
+                .all(|h| !heap.is_decommitted(h.index() as usize / DECOMMIT_CHUNK))
+        );
         // Then the decommitted chunks, before the table grows.
         let again: Vec<Handle> = (0..d).map(|_| big(&mut heap)).collect();
         assert_eq!(heap.slot_count(), len);
         assert_eq!(heap.stats().slots_decommitted, 0);
         let mut by_index = std::collections::HashMap::new();
         for h in first.iter().chain(&again) {
-            assert!(by_index.insert(h.index(), *h).is_none(), "slot handed out twice");
+            assert!(
+                by_index.insert(h.index(), *h).is_none(),
+                "slot handed out twice"
+            );
         }
         for &s in &peak {
             let now = by_index[&s.index()];
@@ -3375,7 +3396,11 @@ mod tests {
         assert_eq!(recommitted * DECOMMIT_CHUNK, d);
         let before = heap.stats().chunks_decommitted;
         heap.collect(|t| roots(&keep, t));
-        assert_eq!(heap.stats().chunks_decommitted, before, "the first full waits");
+        assert_eq!(
+            heap.stats().chunks_decommitted,
+            before,
+            "the first full waits"
+        );
         // Without more churn, the wait runs out and decommitting resumes.
         for _ in 0..DECOMMIT_WAIT_MAX {
             heap.collect(|t| roots(&keep, t));
@@ -3400,7 +3425,12 @@ mod tests {
         }
         let more: Vec<Handle> = (0..98_998).map(|_| big(&mut heap)).collect();
         assert_eq!(heap.slot_count(), 100_000);
-        let mut seen: Vec<u32> = more.iter().chain(&young).chain(&keep).map(|h| h.index()).collect();
+        let mut seen: Vec<u32> = more
+            .iter()
+            .chain(&young)
+            .chain(&keep)
+            .map(|h| h.index())
+            .collect();
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), 100_000);
@@ -3489,7 +3519,12 @@ mod compact_tests {
         assert_eq!(class_capacity(8), MAX_CAPACITY);
         let h = header::make(42, 0xFFFE, header::OLD, 14);
         assert_eq!(
-            (header::shape(h), header::epoch(h), header::flags(h), header::capacity(h)),
+            (
+                header::shape(h),
+                header::epoch(h),
+                header::flags(h),
+                header::capacity(h)
+            ),
             (42, 0xFFFE, header::OLD, 14)
         );
     }
@@ -3517,7 +3552,10 @@ mod compact_tests {
         assert!(dead.iter().all(|&h| !heap.contains(h)));
         // The dead cells' words are handed out again, with a new epoch.
         let again = cell(&mut heap, &[9, 9]);
-        assert!(dead.iter().any(|d| d.compact_word() == again.compact_word()));
+        assert!(
+            dead.iter()
+                .any(|d| d.compact_word() == again.compact_word())
+        );
         assert!(!dead.iter().any(|&d| heap.contains(d)));
         assert!(heap.contains(again));
         // A full collection without roots frees everything, blocks too.
@@ -3545,7 +3583,11 @@ mod compact_tests {
         }
         for _ in 0..4000 {
             let h = cell(&mut heap, &[0]);
-            assert!(seen.insert(h.compact_word()), "word {} reused", h.compact_word());
+            assert!(
+                seen.insert(h.compact_word()),
+                "word {} reused",
+                h.compact_word()
+            );
         }
         // The live cells kept their words.
         for (k, h) in live.iter().enumerate() {
@@ -3571,7 +3613,8 @@ mod compact_tests {
         assert!(!heap.is_remembered(old));
         // Without the barrier the minor collection would not see it.
         let lost = cell(&mut heap, &[2]);
-        heap.compact_mut().set_word(old.compact_word() + 2, word_of(lost));
+        heap.compact_mut()
+            .set_word(old.compact_word() + 2, word_of(lost));
         heap.collect_minor(|t| t.mark(old));
         assert!(!heap.contains(lost));
     }
@@ -3618,11 +3661,15 @@ mod compact_tests {
         heap.set_verify(true);
         let lost = cell(&mut heap, &[1]);
         heap.collect_minor(|_| {});
-        let bad = heap.begin_verification(|t| t.mark(lost)).finish_verification();
+        let bad = heap
+            .begin_verification(|t| t.mark(lost))
+            .finish_verification();
         assert_eq!(bad, vec![lost]);
         let fine = cell(&mut heap, &[1]);
         heap.collect_minor(|t| t.mark(fine));
-        let bad = heap.begin_verification(|t| t.mark(fine)).finish_verification();
+        let bad = heap
+            .begin_verification(|t| t.mark(fine))
+            .finish_verification();
         assert!(bad.is_empty());
         assert!(heap.contains(fine));
     }

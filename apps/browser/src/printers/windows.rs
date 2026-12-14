@@ -226,7 +226,8 @@ pub(super) fn capabilities(printer: &str) -> Option<Capabilities> {
     // The printer's default paper first.
     // SAFETY: DevMode holds a DEVMODEW the driver filled in; the paper
     // is a plain field of its printer variant.
-    let default = DevMode::new(printer).map(|dm| unsafe { dm.get().Anonymous1.Anonymous1.dmPaperSize });
+    let default =
+        DevMode::new(printer).map(|dm| unsafe { dm.get().Anonymous1.Anonymous1.dmPaperSize });
     if let Some(paper) = default
         && let Some(i) = papers.iter().position(|p| p.id == paper.to_string())
     {
@@ -380,7 +381,11 @@ impl Drop for PrinterDc {
     }
 }
 
-pub(super) fn print(job: &Job, pages: &[PrintPage], _pdf: &dyn Fn() -> Vec<u8>) -> Result<(), String> {
+pub(super) fn print(
+    job: &Job,
+    pages: &[PrintPage],
+    _pdf: &dyn Fn() -> Vec<u8>,
+) -> Result<(), String> {
     let mut devmode = DevMode::new(&job.printer).ok_or("cannot open the printer")?;
     if !devmode.apply(job) {
         return Err("the printer refused the settings".into());
@@ -400,7 +405,9 @@ pub(super) fn print(job: &Job, pages: &[PrintPage], _pdf: &dyn Fn() -> Vec<u8>) 
     }
     let mut printer = PrinterDc { dc, in_doc: false };
     let title = wide(&job.title.chars().take(200).collect::<String>());
-    let output = std::env::var("RUSTOMIUM_PRINT_OUTPUT").ok().map(|p| wide(&p));
+    let output = std::env::var("RUSTOMIUM_PRINT_OUTPUT")
+        .ok()
+        .map(|p| wide(&p));
     let info = DOCINFOW {
         cbSize: std::mem::size_of::<DOCINFOW>() as i32,
         lpszDocName: title.as_ptr(),
@@ -457,12 +464,7 @@ fn placement(page: (f32, f32), dpi: (i32, i32), paper: (i32, i32)) -> (f32, f32,
         .min(paper.1 as f32 / h.max(1.0))
         .min(1.0);
     let (w, h) = (w * fit, h * fit);
-    (
-        (paper.0 as f32 - w) / 2.0,
-        (paper.1 as f32 - h) / 2.0,
-        w,
-        h,
-    )
+    ((paper.0 as f32 - w) / 2.0, (paper.1 as f32 - h) / 2.0, w, h)
 }
 
 fn draw_page(
@@ -492,8 +494,14 @@ fn draw_page(
         band.push_list(Arc::clone(&page.list));
         band.pop();
         band.pop();
-        let image =
-            cpu.render_with_videos(&band, px_w, rows, scale, Color::WHITE, &crate::video::Frames);
+        let image = cpu.render_with_videos(
+            &band,
+            px_w,
+            rows,
+            scale,
+            Color::WHITE,
+            &crate::video::Frames,
+        );
         // RGBA to the DIB's BGRX.
         let mut bgr = image.data;
         for p in bgr.as_chunks_mut::<4>().0 {

@@ -304,7 +304,7 @@ pub(crate) enum Server {
 }
 
 impl Server {
-    /// `CUPS_SERVER` (a socket path or host[:port]), else the usual
+    /// `CUPS_SERVER` (a socket path or host\[:port]), else the usual
     /// socket if it exists, else `localhost:631`.
     pub(crate) fn find() -> Server {
         if let Ok(s) = std::env::var("CUPS_SERVER")
@@ -418,7 +418,9 @@ pub(crate) fn http_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let header = |name: &str| {
         head.split("\r\n").skip(1).find_map(|l| {
             let (k, v) = l.split_once(':')?;
-            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_owned())
         })
     };
     if header("Transfer-Encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
@@ -539,7 +541,10 @@ pub(crate) fn media_size(name: &str) -> Option<(String, (f32, f32))> {
         return super::standard_paper(name).map(|s| (name.to_owned(), s));
     };
     let (w, h) = dims.split_once('x')?;
-    let (w, h) = (w.parse::<f32>().ok()? * scale, h.parse::<f32>().ok()? * scale);
+    let (w, h) = (
+        w.parse::<f32>().ok()? * scale,
+        h.parse::<f32>().ok()? * scale,
+    );
     if !(w > 1.0 && h > 1.0 && w < 10_000.0 && h < 10_000.0) {
         return None;
     }
@@ -578,7 +583,10 @@ pub(crate) fn capabilities_at(server: &Server, name: &str) -> Result<Capabilitie
     );
     let res = exchange(server, &path, &req)?;
     check(&res)?;
-    let printer = res.groups(group::PRINTER).next().ok_or("no printer attributes")?;
+    let printer = res
+        .groups(group::PRINTER)
+        .next()
+        .ok_or("no printer attributes")?;
     let texts = |name: &str| -> Vec<String> {
         printer
             .get(name)
@@ -615,9 +623,9 @@ pub(crate) fn capabilities_at(server: &Server, name: &str) -> Result<Capabilitie
         || printer
             .get("color-supported")
             .is_some_and(|a| a.values.first() == Some(&Value::Boolean(true)));
-    let copies = printer.get("copies-supported").is_some_and(|a| {
-        matches!(a.values.first(), Some(Value::RangeOfInteger(_, hi)) if *hi > 1)
-    });
+    let copies = printer
+        .get("copies-supported")
+        .is_some_and(|a| matches!(a.values.first(), Some(Value::RangeOfInteger(_, hi)) if *hi > 1));
     Ok(Capabilities {
         papers,
         duplex: texts("sides-supported")
@@ -687,7 +695,11 @@ pub(super) fn capabilities(printer: &str) -> Option<Capabilities> {
     capabilities_at(&Server::find(), printer).ok()
 }
 
-pub(super) fn print(job: &Job, _pages: &[PrintPage], pdf: &dyn Fn() -> Vec<u8>) -> Result<(), String> {
+pub(super) fn print(
+    job: &Job,
+    _pages: &[PrintPage],
+    pdf: &dyn Fn() -> Vec<u8>,
+) -> Result<(), String> {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "rustomium".into());
@@ -796,7 +808,9 @@ mod tests {
     }
 
     /// A scheduler answering one request with `reply(request)`.
-    fn serve(reply: impl Fn(Message) -> Message + Send + 'static) -> (Server, std::thread::JoinHandle<(String, Message)>) {
+    fn serve(
+        reply: impl Fn(Message) -> Message + Send + 'static,
+    ) -> (Server, std::thread::JoinHandle<(String, Message)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {

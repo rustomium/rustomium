@@ -108,7 +108,10 @@ fn check(src: &str) -> (String, JitStats) {
     }
     // Every function compiled by the template baseline on a worker (§9.1).
     let got = eval_tpl(src, 3, true, Some(5), true);
-    assert_eq!(got, expected, "template baseline on a worker, script:\n{src}");
+    assert_eq!(
+        got, expected,
+        "template baseline on a worker, script:\n{src}"
+    );
     (expected, stats)
 }
 

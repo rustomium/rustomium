@@ -16,8 +16,8 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::Sender;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use cranelift_codegen::Context;
@@ -245,7 +245,11 @@ fn next(jobs: &mut Pending) -> Option<Box<Job>> {
     if !queue_policy() {
         return jobs.opt.pop_front();
     }
-    let heat = |j: &Job| j.ticket.as_ref().map_or(0, |t| t.heat.load(Ordering::Relaxed));
+    let heat = |j: &Job| {
+        j.ticket
+            .as_ref()
+            .map_or(0, |t| t.heat.load(Ordering::Relaxed))
+    };
     let mut best: Option<(usize, u32)> = None;
     for (k, j) in jobs.opt.iter().enumerate() {
         let h = heat(j);
@@ -260,7 +264,10 @@ fn next(jobs: &mut Pending) -> Option<Box<Job>> {
 fn unwanted(job: &Job) -> bool {
     queue_policy()
         && (!job.owner.load(Ordering::Relaxed)
-            || job.ticket.as_ref().is_some_and(|t| t.cancel.load(Ordering::Relaxed)))
+            || job
+                .ticket
+                .as_ref()
+                .is_some_and(|t| t.cancel.load(Ordering::Relaxed)))
 }
 
 /// Starts the worker threads: one per four cores, at most two (compiled
@@ -301,12 +308,7 @@ pub(crate) fn ir_size(func: &cranelift_codegen::ir::Function) -> usize {
 /// A worker thread: compiles jobs (for the life of the process).
 /// `ir`: the ISA of JSIR jobs compiled without the `opt` backend (`None`
 /// under `OXJS_IR_BACKEND=opt`; JSIR jobs use `isa` then).
-fn work(
-    isa: &OwnedTargetIsa,
-    fast: &OwnedTargetIsa,
-    ir: Option<&OwnedTargetIsa>,
-    queue: &Queue,
-) {
+fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, ir: Option<&OwnedTargetIsa>, queue: &Queue) {
     let mut ctx = Context::new();
     let mut fctx = FunctionBuilderContext::new();
     loop {

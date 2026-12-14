@@ -203,7 +203,11 @@ fn tree(r: &mut Rng, depth: u32, budget: &mut usize, out: &mut String) {
             ));
             continue;
         }
-        let tag = if r.chance(3) { "fieldset" } else { r.pick(TAGS) };
+        let tag = if r.chance(3) {
+            "fieldset"
+        } else {
+            r.pick(TAGS)
+        };
         out.push_str(&format!("<{tag}{}>", attrs(r)));
         if r.chance(20) {
             out.push('t');

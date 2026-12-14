@@ -1,10 +1,10 @@
 //! The Atomics object ([§25.4](https://tc39.es/ecma262/#sec-atomics-object)).
 //!
 //! Agents are threads, each with a VM of its own, that share the memory of
-//! fixed-length `SharedArrayBuffer`s ([`oxide_js_vm::object::SharedBlock`]).
+//! fixed-length `SharedArrayBuffer`s (`oxide_js_vm::object::SharedBlock`).
 //! Every `Atomics` operation on shared memory, and the waiter list of
 //! `wait`, `waitAsync` and `notify`, serialise through one process-wide
-//! lock ([`LIST`]); a woken or timed-out `waitAsync` promise is resolved by
+//! lock (`LIST`); a woken or timed-out `waitAsync` promise is resolved by
 //! its own agent ([`poll_waiters`], called from the host's idle hook).
 
 use std::rc::Rc;
@@ -254,7 +254,7 @@ fn shared_lock(vm: &Vm, b: ObjRef) -> Option<MutexGuard<'static, WaitList>> {
 
 /// Host data key: how long a synchronous `Atomics.wait` may block, in
 /// milliseconds (a Number, `Infinity` for no bound), or `false` when the
-/// agent cannot suspend ([[CanBlock]] false: `wait` throws a TypeError).
+/// agent cannot suspend (\[\[CanBlock]] false: `wait` throws a TypeError).
 /// Absent: one second, after which the wait reports "timed-out".
 pub const CAN_BLOCK_KEY: &str = "oxide-js.atomics.can-block";
 const AGENT_KEY: &str = "oxide-js.atomics.agent";
@@ -359,7 +359,11 @@ fn wait(vm: &mut Vm, c: &CallCtx<'_>, is_async: bool) -> R {
             if let Some(i) = pos {
                 g.waiters.remove(i);
             }
-            break if interrupted { Err(()) } else { Ok("timed-out") };
+            break if interrupted {
+                Err(())
+            } else {
+                Ok("timed-out")
+            };
         }
         let mut step = Duration::from_millis(50);
         if let Some(d) = deadline {

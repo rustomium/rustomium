@@ -207,25 +207,37 @@ pub(crate) enum Op {
     /// (design-jsir.md §14.17: an own data property's slot depends only on
     /// the layout); proves nothing about the prototype, so it never
     /// stands for a check without `lay`.
-    CheckShape { set: u32, kinds: u32, lay: bool },
+    CheckShape {
+        set: u32,
+        kinds: u32,
+        lay: bool,
+    },
     /// Slot word `slot` of the object operand, which a dominating
     /// [`Op::CheckShape`] proved to have a shape whose word `slot` is a
     /// data property. Deopts only if an overflow word is missing (it
     /// cannot be, by the shape).
-    LoadField { slot: u32 },
+    LoadField {
+        slot: u32,
+    },
     /// The slot word of shape set `set` selected by the object operand's
     /// shape (a dominating [`Op::CheckShape`] with that set or a subset).
-    LoadFieldPoly { set: u32 },
+    LoadFieldPoly {
+        set: u32,
+    },
     /// Stores the Number operand (`Int32` or `Float64`, boxed) into slot
     /// word `slot` of the object operand (a dominating [`Op::CheckShape`]:
     /// a writable data property there). Operands: the object word and the
     /// value. No result; Numbers need no write barrier.
-    StoreFieldNum { slot: u32 },
+    StoreFieldNum {
+        slot: u32,
+    },
     /// Stores the tagged operand into slot word `slot` of the object operand
     /// (a dominating [`Op::CheckShape`]: a writable data property there),
     /// with the GC write barrier. Operands: the object word and the value.
     /// No result.
-    StoreField { slot: u32 },
+    StoreField {
+        slot: u32,
+    },
     /// An element of the typed array in register `reg` (opt1's typed-array
     /// loads): an int32 (`int`: int32 element kinds only) or a double, or a
     /// deopt (another receiver or kind, out of bounds, detached). Operand:
@@ -379,11 +391,17 @@ pub(crate) enum Op {
     /// `this` words. Result: whether the callee is the function with code
     /// `code_word` of the running frame's realm, with room for the frames
     /// a bail-out pushes, and `this` an object if `this_object`.
-    InlineGuardV { code_word: u64, this_object: bool },
+    InlineGuardV {
+        code_word: u64,
+        this_object: bool,
+    },
     /// Whether the operand word is the native function with behaviour `f`
     /// (at offset `off` of its native data): `Function.prototype.apply` for an
     /// inlined callee's `CallApplyArgs` (design-jsir.md §14.25).
-    IsBuiltin { f: usize, off: usize },
+    IsBuiltin {
+        f: usize,
+        off: usize,
+    },
     /// Instruction `pc` of the innermost inlined callee of the operation's
     /// state run by the VM (stage (c): calls, allocations and anything
     /// else inlined code has no operation for): the outermost frame's
@@ -396,7 +414,9 @@ pub(crate) enum Op {
     /// `None`) is where compiled code leaves if the instruction does not
     /// complete (an exception: the frames stay, so handlers and stack
     /// traces see them) or the code was invalidated meanwhile.
-    ExecInlined { pc: u32 },
+    ExecInlined {
+        pc: u32,
+    },
     /// The `Call` at callee instruction `pc` of the innermost inlined callee
     /// of the operation's state, called with lazy inlined frames
     /// (design-jsir.md §14.25): the inlined frames' functions and arguments
@@ -416,7 +436,15 @@ pub(crate) enum Op {
     /// pool (0: none), for `[[Get]]` when the site does not apply.
     /// `ways` (a call): nonzero, `site` is an `rt::LazySites` of that many
     /// frame templates (design-jsir.md §14.26).
-    CallLazy { pc: u32, site: i64, desc: u32, argc: u32, kind: u8, name: i64, ways: u8 },
+    CallLazy {
+        pc: u32,
+        site: i64,
+        desc: u32,
+        argc: u32,
+        kind: u8,
+        name: i64,
+        ways: u8,
+    },
     /// [`Op::MathCall`] in an inlined callee: operands the callee word
     /// (which must be the built-in with behaviour `f`), then the arguments
     /// as `f64`s; a deopt otherwise.
@@ -432,7 +460,9 @@ pub(crate) enum Op {
     /// saw other values than Numbers): the Boolean word, or the hole when
     /// the VM must decide (`==` with conversions, `[[IsHTMLDDA]]`
     /// objects). Operands: the two words.
-    EqWords { op: BinOp },
+    EqWords {
+        op: BinOp,
+    },
     /// [`Op::LoadDenseElement`] on words (an inlined callee's `GetKeyed`):
     /// the present dense element of the ordinary object or Array; on a miss
     /// `rt::h_keyed_get_v` (holes and indexes past the elements, string
@@ -453,24 +483,37 @@ pub(crate) enum Op {
     StoreElementV,
     /// `LdaEnv { depth, slot }` of an inlined callee (`rt::h_value_op`):
     /// the slot of its function's environment. Operand: the function word.
-    EnvLoad { depth: u32, slot: u32 },
+    EnvLoad {
+        depth: u32,
+        slot: u32,
+    },
     /// `StaEnv { depth, slot }` of an inlined callee. Operands: the
     /// function word and the value. No result.
-    EnvStore { depth: u32, slot: u32 },
+    EnvStore {
+        depth: u32,
+        slot: u32,
+    },
     /// `CreateClosure(c)` of an inlined callee: the new closure over its
     /// function's environment, or the hole. Allocates (no safepoint).
     /// Operand: the function word.
-    ClosureV { c: u32 },
+    ClosureV {
+        c: u32,
+    },
     /// `GetNamed` of an inlined callee through its site at `site`
     /// (`rt::h_named_get_v`: the site's fast path, then the megamorphic
     /// cache with the name at pool address `name`, 0: none): the
     /// property's word, or the hole for a miss. Operand: the object word.
-    NamedGetV { site: i64, name: i64 },
+    NamedGetV {
+        site: i64,
+        name: i64,
+    },
     /// `SetNamed` of an inlined callee through its site at `site`
     /// (`rt::h_named_set_v`: an own data property or a cached transition,
     /// which changes the object's shape). Operands: the object word and
     /// the value. Result: whether it stored.
-    NamedSetV { site: i64 },
+    NamedSetV {
+        site: i64,
+    },
     /// The receiver of a `new` run inline (`ConstructKnown`, design-jsir.md
     /// §14.24; `Vm::jit_construct_this` through `rt::h_value_op`): an
     /// ordinary object whose prototype is the constructor's `prototype`,
@@ -642,14 +685,21 @@ impl Op {
     /// Whether the operation needs a state (a deopt, or an exit that
     /// writes the frame back).
     pub(crate) fn needs_state(self) -> bool {
-        self.deopts() || matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. })
+        self.deopts()
+            || matches!(
+                self,
+                Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+            )
     }
 
     /// Whether the operation is a safepoint at which compiled code calls
     /// into the VM (it may collect, run JavaScript and leave compiled
     /// code): a back-edge's budget check or a bridge.
     pub(crate) fn is_safepoint(self) -> bool {
-        matches!(self, Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. })
+        matches!(
+            self,
+            Op::Safepoint(_) | Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+        )
     }
 
     /// The representations of the operands, if fixed (`None`: any, as for
@@ -1100,7 +1150,12 @@ impl Graph {
         };
         let st = self.state(s);
         if matches!(d.op, Op::CallLazy { .. }) && !self.lazy_states {
-            return st.acc.iter().copied().chain(st.regs.iter().map(|r| r.1)).collect();
+            return st
+                .acc
+                .iter()
+                .copied()
+                .chain(st.regs.iter().map(|r| r.1))
+                .collect();
         }
         st.values().collect()
     }

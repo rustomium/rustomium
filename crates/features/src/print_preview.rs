@@ -85,7 +85,10 @@ impl Default for Settings {
 }
 
 fn params(url: &str) -> Vec<(String, String)> {
-    let Some(query) = url.split_once('?').map(|q| q.1.split('#').next().unwrap_or("")) else {
+    let Some(query) = url
+        .split_once('?')
+        .map(|q| q.1.split('#').next().unwrap_or(""))
+    else {
         return Vec::new();
     };
     query
@@ -153,7 +156,11 @@ impl Settings {
                 "sel" => s.selection = on,
                 "sheet" => {
                     let n = v.parse::<u32>().unwrap_or(1);
-                    s.per_sheet = if [1, 2, 4, 6, 9, 16].contains(&n) { n } else { 1 };
+                    s.per_sheet = if [1, 2, 4, 6, 9, 16].contains(&n) {
+                        n
+                    } else {
+                        1
+                    };
                 }
                 "duplex" => s.duplex = on,
                 "color" => s.color = v != "bw",
@@ -342,14 +349,18 @@ pub fn options_html(view: &View<'_>) -> String {
     let printer = s.destination != PDF;
     let mut out = String::new();
     // Destination.
-    out.push_str("<div class=row><label class=k for=dest>Destination</label><select id=dest name=dest>");
+    out.push_str(
+        "<div class=row><label class=k for=dest>Destination</label><select id=dest name=dest>",
+    );
     for d in view.destinations {
         out.push_str(&option(&d.id, &d.label, d.id == s.destination));
     }
     out.push_str("</select></div>");
     // Pages.
     let custom = s.pages.is_some();
-    out.push_str("<div class=row><label class=k for=pages>Pages</label><select id=pages name=pages>");
+    out.push_str(
+        "<div class=row><label class=k for=pages>Pages</label><select id=pages name=pages>",
+    );
     out.push_str(&option("all", "All", !custom));
     out.push_str(&option("custom", "Custom", custom));
     out.push_str("</select></div>");
@@ -365,18 +376,24 @@ pub fn options_html(view: &View<'_>) -> String {
         ));
     }
     // Layout.
-    out.push_str("<div class=row><label class=k for=layout>Layout</label><select id=layout name=layout>");
+    out.push_str(
+        "<div class=row><label class=k for=layout>Layout</label><select id=layout name=layout>",
+    );
     out.push_str(&option("portrait", "Portrait", !s.landscape));
     out.push_str(&option("landscape", "Landscape", s.landscape));
     out.push_str("</select></div>");
     if printer && caps.color {
-        out.push_str("<div class=row><label class=k for=color>Colour</label><select id=color name=color>");
+        out.push_str(
+            "<div class=row><label class=k for=color>Colour</label><select id=color name=color>",
+        );
         out.push_str(&option("color", "Colour", s.color));
         out.push_str(&option("bw", "Black and white", !s.color));
         out.push_str("</select></div>");
     }
     // Paper.
-    out.push_str("<div class=row><label class=k for=paper>Paper size</label><select id=paper name=paper>");
+    out.push_str(
+        "<div class=row><label class=k for=paper>Paper size</label><select id=paper name=paper>",
+    );
     if caps.papers.is_empty() {
         for (id, label, _, _) in PAPERS {
             out.push_str(&option(id, label, *id == s.paper));
@@ -400,7 +417,9 @@ pub fn options_html(view: &View<'_>) -> String {
         Margins::Minimum => ("minimum", [6.35; 4]),
         Margins::Custom(m) => ("custom", m),
     };
-    out.push_str("<div class=row><label class=k for=margins>Margins</label><select id=margins name=margins>");
+    out.push_str(
+        "<div class=row><label class=k for=margins>Margins</label><select id=margins name=margins>",
+    );
     for (v, l) in [
         ("default", "Default"),
         ("none", "None"),
@@ -413,9 +432,14 @@ pub fn options_html(view: &View<'_>) -> String {
         "</select></div><div class=sub id=margin-row{}>",
         hidden(kind != "custom")
     ));
-    for (i, (name, label)) in [("mt", "Top"), ("mr", "Right"), ("mb", "Bottom"), ("ml", "Left")]
-        .iter()
-        .enumerate()
+    for (i, (name, label)) in [
+        ("mt", "Top"),
+        ("mr", "Right"),
+        ("mb", "Bottom"),
+        ("ml", "Left"),
+    ]
+    .iter()
+    .enumerate()
     {
         out.push_str(&format!(
             "<label>{label} <input type=number min=0 max=200 step=0.5 name={name} value=\"{}\"></label> ",
@@ -424,7 +448,9 @@ pub fn options_html(view: &View<'_>) -> String {
     }
     out.push_str("mm</div>");
     // Scale.
-    out.push_str("<div class=row><label class=k for=scaling>Scale</label><select id=scaling name=scaling>");
+    out.push_str(
+        "<div class=row><label class=k for=scaling>Scale</label><select id=scaling name=scaling>",
+    );
     out.push_str(&option("default", "Default", s.scale.is_none()));
     out.push_str(&option("custom", "Custom", s.scale.is_some()));
     out.push_str(&format!(
@@ -515,7 +541,11 @@ pub fn count_html(sheets: usize, error: Option<&str>) -> String {
         Some(e) => format!("<span style=\"color:#d93025\">{}</span>", escape(e)),
         None => format!(
             "{sheets} {}",
-            if sheets == 1 { "sheet of paper" } else { "sheets of paper" }
+            if sheets == 1 {
+                "sheet of paper"
+            } else {
+                "sheets of paper"
+            }
         ),
     }
 }

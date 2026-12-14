@@ -762,7 +762,11 @@ fn gc_objects_survive_collections() {
             let sum = rt
                 .eval("e.sum()")
                 .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
-            assert_eq!(sum.as_number(), Some(f64::from(expect)), "tier {tier}, round {i}");
+            assert_eq!(
+                sum.as_number(),
+                Some(f64::from(expect)),
+                "tier {tier}, round {i}"
+            );
         }
         let kept = rt
             .eval("var o = { v: 3 }; e.keep(o) === o")

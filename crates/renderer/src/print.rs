@@ -186,7 +186,11 @@ pub(crate) struct PrintDocument<'a> {
 
 /// The page box size and margins of page `index` for `settings` and the
 /// document's `rules`.
-fn page_box(settings: &PrintSettings, rules: &[Arc<PageRule>], index: usize) -> ((f32, f32), [f32; 4]) {
+fn page_box(
+    settings: &PrintSettings,
+    rules: &[Arc<PageRule>],
+    index: usize,
+) -> ((f32, f32), [f32; 4]) {
     let style = page_style(rules, index);
     let mut size = match (settings.paper, style.size) {
         (Some(p), _) => p,
@@ -225,7 +229,12 @@ fn page_box(settings: &PrintSettings, rules: &[Arc<PageRule>], index: usize) -> 
 
 impl Engine {
     /// The `@page` rules of `document` for print media.
-    fn print_page_rules(&mut self, dom: &Dom, document: NodeId, scripting: bool) -> Vec<Arc<PageRule>> {
+    fn print_page_rules(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        scripting: bool,
+    ) -> Vec<Arc<PageRule>> {
         let sheets: Vec<Arc<rustomium_style::stylesheet::Stylesheet>> = self
             .stylist
             .document_stylesheets(dom, document)
@@ -334,12 +343,8 @@ impl Engine {
 /// Visits the box fragments of `tree` with their border boxes in page
 /// area px (transforms are not applied).
 fn walk_boxes(tree: &FragmentTree, mut f: impl FnMut(&rustomium_layout::BoxFragment, LRect)) {
-    let mut stack: Vec<(&Fragment, (f32, f32))> = tree
-        .root
-        .children
-        .iter()
-        .map(|c| (c, (0.0, 0.0)))
-        .collect();
+    let mut stack: Vec<(&Fragment, (f32, f32))> =
+        tree.root.children.iter().map(|c| (c, (0.0, 0.0))).collect();
     let mut seen = 0usize;
     while let Some((frag, origin)) = stack.pop() {
         seen += 1;
@@ -377,7 +382,11 @@ fn link_url(dom: &Dom, node: NodeId, base: &Url) -> Option<Url> {
 
 /// Where the in-document links of the printed pages go: (fragment, page,
 /// y in page area px).
-fn link_targets(dom: &Dom, pages: &[FragmentTree], doc: &PrintDocument<'_>) -> Vec<(String, u32, f32)> {
+fn link_targets(
+    dom: &Dom,
+    pages: &[FragmentTree],
+    doc: &PrintDocument<'_>,
+) -> Vec<(String, u32, f32)> {
     let here = doc.url.without_fragment().href();
     let mut wanted: Vec<String> = Vec::new();
     for page in pages {
@@ -401,9 +410,11 @@ fn link_targets(dom: &Dom, pages: &[FragmentTree], doc: &PrintDocument<'_>) -> V
     for (i, page) in pages.iter().enumerate() {
         walk_boxes(page, |b, abs| {
             let Some(node) = b.node else { return };
-            let name = dom
-                .get_attribute(node, "id")
-                .or_else(|| dom.is_html_element(node, "a").then(|| dom.get_attribute(node, "name")).flatten());
+            let name = dom.get_attribute(node, "id").or_else(|| {
+                dom.is_html_element(node, "a")
+                    .then(|| dom.get_attribute(node, "name"))
+                    .flatten()
+            });
             if let Some(name) = name
                 && wanted.iter().any(|w| w == name)
                 && !out.iter().any(|(n, _, _)| n == name)
@@ -497,9 +508,14 @@ fn header_footer(
         // (Elided to the space available.)
         let mut t: String = text.chars().take(300).collect();
         let mut shaped = fonts.shape(&t, &style);
-        while shaped.width > width * if align == 0.5 { 0.5 } else { 0.48 } && t.chars().count() > 2 {
+        while shaped.width > width * if align == 0.5 { 0.5 } else { 0.48 } && t.chars().count() > 2
+        {
             let n = t.chars().count();
-            t = t.chars().take(n.saturating_sub(4).max(1)).collect::<String>() + "…";
+            t = t
+                .chars()
+                .take(n.saturating_sub(4).max(1))
+                .collect::<String>()
+                + "…";
             shaped = fonts.shape(&t, &style);
             if n <= 4 {
                 break;

@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use rustomium_gfx::{
     Affine, BlendMode, Border, BoxShadow, Brush, Color, CpuRenderer, DisplayItem, DisplayList,
-    FillRule, GlyphRun, GradientKind, GradientStop, Image, LineCap, LineJoin, Path, PathEl,
-    Point, Rect, Shape, StrokeStyle,
+    FillRule, GlyphRun, GradientKind, GradientStop, Image, LineCap, LineJoin, Path, PathEl, Point,
+    Rect, Shape, StrokeStyle,
 };
 
 use crate::object::{Ref, push_num};
@@ -44,7 +44,11 @@ pub(crate) fn page_content(
         ctm: Affine::IDENTITY,
         cpu: None,
     };
-    let _ = writeln!(walker.out, "0.75 0 0 -0.75 0 {} cm", crate::object::num(size.1 * 0.75));
+    let _ = writeln!(
+        walker.out,
+        "0.75 0 0 -0.75 0 {} cm",
+        crate::object::num(size.1 * 0.75)
+    );
     // A mask at the top level masks the page: draw it all as an image.
     if has_top_level_mask(&items, &pops, 0, items.len()) {
         walker.rasterize(&items, walker.page);
@@ -111,7 +115,11 @@ fn has_top_level_mask(items: &[&DisplayItem], pops: &[usize], from: usize, to: u
         if matches!(items[i], DisplayItem::PushMask(_)) {
             return true;
         }
-        i = if is_push(items[i]) { pops[i] + 1 } else { i + 1 };
+        i = if is_push(items[i]) {
+            pops[i] + 1
+        } else {
+            i + 1
+        };
     }
     false
 }
@@ -150,7 +158,14 @@ fn color_ops(out: &mut String, c: Color, stroke: bool) {
 fn path_ops(out: &mut String, shape: &Shape) {
     match shape {
         Shape::Rect(r) => {
-            let _ = writeln!(out, "{} {} {} {} re", n(r.x0), n(r.y0), n(r.x1 - r.x0), n(r.y1 - r.y0));
+            let _ = writeln!(
+                out,
+                "{} {} {} {} re",
+                n(r.x0),
+                n(r.y0),
+                n(r.x1 - r.x0),
+                n(r.y1 - r.y0)
+            );
         }
         _ => elements(out, &shape.to_path()),
     }
@@ -183,7 +198,10 @@ fn elements(out: &mut String, path: &Path) {
                 at = p;
             }
             PathEl::QuadTo(c, p) => {
-                let c1 = Point::new(at.x + (c.x - at.x) * 2.0 / 3.0, at.y + (c.y - at.y) * 2.0 / 3.0);
+                let c1 = Point::new(
+                    at.x + (c.x - at.x) * 2.0 / 3.0,
+                    at.y + (c.y - at.y) * 2.0 / 3.0,
+                );
                 let c2 = Point::new(p.x + (c.x - p.x) * 2.0 / 3.0, p.y + (c.y - p.y) * 2.0 / 3.0);
                 pt(out, c1);
                 pt(out, c2);
@@ -247,16 +265,22 @@ fn outset(r: Rect, by: f32) -> Rect {
 fn item_bounds(item: &DisplayItem) -> Option<Rect> {
     Some(match item {
         DisplayItem::Fill { shape, .. } => shape_bounds(shape),
-        DisplayItem::Stroke { shape, style, .. } => {
-            outset(shape_bounds(shape), style.width.abs() * style.miter_limit.max(1.0))
-        }
+        DisplayItem::Stroke { shape, style, .. } => outset(
+            shape_bounds(shape),
+            style.width.abs() * style.miter_limit.max(1.0),
+        ),
         DisplayItem::Border(b) => b.rect,
         DisplayItem::BoxShadow(s) => {
             if s.inset {
                 s.rect
             } else {
                 let r = outset(s.rect, s.spread.max(0.0) + s.blur.abs() * 1.5 + 1.0);
-                Rect::new(r.x0 + s.offset.x, r.y0 + s.offset.y, r.x1 + s.offset.x, r.y1 + s.offset.y)
+                Rect::new(
+                    r.x0 + s.offset.x,
+                    r.y0 + s.offset.y,
+                    r.x1 + s.offset.x,
+                    r.y1 + s.offset.y,
+                )
             }
         }
         DisplayItem::Glyphs(run) => {
@@ -264,10 +288,20 @@ fn item_bounds(item: &DisplayItem) -> Option<Rect> {
             for g in &run.glyphs {
                 let x = run.origin.x + g.x;
                 let y = run.origin.y + g.y;
-                let gr = Rect::new(x - run.size, y - run.size * 1.5, x + run.size * 2.0, y + run.size);
+                let gr = Rect::new(
+                    x - run.size,
+                    y - run.size * 1.5,
+                    x + run.size * 2.0,
+                    y + run.size,
+                );
                 r = Some(match r {
                     None => gr,
-                    Some(a) => Rect::new(a.x0.min(gr.x0), a.y0.min(gr.y0), a.x1.max(gr.x1), a.y1.max(gr.y1)),
+                    Some(a) => Rect::new(
+                        a.x0.min(gr.x0),
+                        a.y0.min(gr.y0),
+                        a.x1.max(gr.x1),
+                        a.y1.max(gr.y1),
+                    ),
                 });
             }
             r?
@@ -297,7 +331,12 @@ fn transform_rect(t: &Affine, r: Rect) -> Rect {
 }
 
 fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let r = Rect::new(a.x0.max(b.x0), a.y0.max(b.y0), a.x1.min(b.x1), a.y1.min(b.y1));
+    let r = Rect::new(
+        a.x0.max(b.x0),
+        a.y0.max(b.y0),
+        a.x1.min(b.x1),
+        a.y1.min(b.y1),
+    );
     (r.x1 > r.x0 && r.y1 > r.y0 && r.x0.is_finite() && r.y1.is_finite()).then_some(r)
 }
 
@@ -359,8 +398,14 @@ struct Shade {
 fn shade(brush: &Brush) -> Option<Shade> {
     let (kind, coords, stops) = match brush {
         Brush::Solid(_) => return None,
-        Brush::LinearGradient { start, end, stops } => (2, vec![start.x, start.y, end.x, end.y], stops),
-        Brush::RadialGradient { center, radius, stops } => (
+        Brush::LinearGradient { start, end, stops } => {
+            (2, vec![start.x, start.y, end.x, end.y], stops)
+        }
+        Brush::RadialGradient {
+            center,
+            radius,
+            stops,
+        } => (
             3,
             vec![center.x, center.y, 0.0, center.x, center.y, *radius],
             stops,
@@ -370,7 +415,9 @@ fn shade(brush: &Brush) -> Option<Shade> {
                 return None;
             }
             match g.kind {
-                GradientKind::Linear { start, end } => (2, vec![start.x, start.y, end.x, end.y], &g.stops),
+                GradientKind::Linear { start, end } => {
+                    (2, vec![start.x, start.y, end.x, end.y], &g.stops)
+                }
                 GradientKind::Radial { center, radius } => (
                     3,
                     vec![center.x, center.y, 0.0, center.x, center.y, radius],
@@ -384,7 +431,11 @@ fn shade(brush: &Brush) -> Option<Shade> {
     if stops.is_empty() || coords.iter().any(|c| !c.is_finite()) {
         return None;
     }
-    Some(Shade { kind, coords, stops })
+    Some(Shade {
+        kind,
+        coords,
+        stops,
+    })
 }
 
 /// Whether `brush` can be written (solid, or a gradient PDF can shade).
@@ -450,15 +501,27 @@ impl Walker<'_, '_> {
                 self.stack.push(Frame::Saved { ctm });
             }
             DisplayItem::PushOpacity(a) => {
-                let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 1.0 };
+                let a = if a.is_finite() {
+                    a.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
                 let gs = self.gstate(&format!("/ca {} /CA {}", n(a), n(a)));
                 let parent = std::mem::take(&mut self.out);
-                self.stack.push(Frame::Group { parent, ctm, gstate: gs });
+                self.stack.push(Frame::Group {
+                    parent,
+                    ctm,
+                    gstate: gs,
+                });
             }
             DisplayItem::PushBlend(mode) => {
                 let gs = self.gstate(&format!("/BM /{}", blend_name(*mode)));
                 let parent = std::mem::take(&mut self.out);
-                self.stack.push(Frame::Group { parent, ctm, gstate: gs });
+                self.stack.push(Frame::Group {
+                    parent,
+                    ctm,
+                    gstate: gs,
+                });
             }
             _ => {
                 // Scroll, sticky and fixed groups draw as painted.
@@ -474,7 +537,11 @@ impl Walker<'_, '_> {
                 self.out.push_str("Q\n");
                 self.ctm = ctm;
             }
-            Some(Frame::Group { parent, ctm, gstate }) => {
+            Some(Frame::Group {
+                parent,
+                ctm,
+                gstate,
+            }) => {
                 let content = std::mem::replace(&mut self.out, parent);
                 self.ctm = ctm;
                 let form = self.w.file.alloc();
@@ -661,7 +728,8 @@ impl Walker<'_, '_> {
                         Some(s) => {
                             self.out.push_str("q\n");
                             path_ops(&mut self.out, shape);
-                            self.out.push_str(if op == "f\n" { "W n\n" } else { "W* n\n" });
+                            self.out
+                                .push_str(if op == "f\n" { "W n\n" } else { "W* n\n" });
                             self.shade_clip(&s);
                             self.out.push_str("Q\n");
                         }
@@ -669,7 +737,11 @@ impl Walker<'_, '_> {
                     },
                 }
             }
-            DisplayItem::Stroke { shape, brush, style } => match brush {
+            DisplayItem::Stroke {
+                shape,
+                brush,
+                style,
+            } => match brush {
                 Brush::Solid(c) => {
                     if c.a == 0 || !(style.width.is_finite() && style.width > 0.0) {
                         return;
@@ -757,7 +829,13 @@ impl Walker<'_, '_> {
             }
             self.out.push_str("q\n");
             for (j, (x, y)) in sides[k].iter().enumerate() {
-                let _ = writeln!(self.out, "{} {} {}", n(*x), n(*y), if j == 0 { "m" } else { "l" });
+                let _ = writeln!(
+                    self.out,
+                    "{} {} {}",
+                    n(*x),
+                    n(*y),
+                    if j == 0 { "m" } else { "l" }
+                );
             }
             self.out.push_str("h W n\n");
             self.set_color(*c, false);
@@ -775,11 +853,22 @@ impl Walker<'_, '_> {
             return;
         }
         let r = outset(s.rect, s.spread);
-        let r = Rect::new(r.x0 + s.offset.x, r.y0 + s.offset.y, r.x1 + s.offset.x, r.y1 + s.offset.y);
+        let r = Rect::new(
+            r.x0 + s.offset.x,
+            r.y0 + s.offset.y,
+            r.x1 + s.offset.x,
+            r.y1 + s.offset.y,
+        );
         if r.x1 <= r.x0 || r.y1 <= r.y0 {
             return;
         }
-        let grow = |v: f32| if v > 0.0 { (v + s.spread).max(0.0) } else { 0.0 };
+        let grow = |v: f32| {
+            if v > 0.0 {
+                (v + s.spread).max(0.0)
+            } else {
+                0.0
+            }
+        };
         let radii = rustomium_gfx::CornerRadii {
             top_left: grow(s.radii.top_left),
             top_right: grow(s.radii.top_right),
@@ -863,7 +952,14 @@ impl Walker<'_, '_> {
                 if open {
                     self.out.push_str("] TJ\n");
                 }
-                let _ = write!(self.out, "{} 0 0 {} {} {} Tm [", n(size), n(-size), n(*x), n(*y));
+                let _ = write!(
+                    self.out,
+                    "{} 0 0 {} {} {} Tm [",
+                    n(size),
+                    n(-size),
+                    n(*x),
+                    n(*y)
+                );
                 open = true;
                 line_y = *y;
             } else {
@@ -904,7 +1000,14 @@ impl Walker<'_, '_> {
     }
 
     /// Writes an image XObject of straight RGBA pixels.
-    fn embed_rgba(&mut self, w: u32, h: u32, rgba: &[u8], smooth: bool, photo_ok: bool) -> Option<Ref> {
+    fn embed_rgba(
+        &mut self,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        smooth: bool,
+        photo_ok: bool,
+    ) -> Option<Ref> {
         if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
             return None;
         }
@@ -1038,7 +1141,14 @@ impl Walker<'_, '_> {
         list.push_list(Arc::new(inner));
         list.pop();
         let cpu = self.cpu.get_or_insert_with(CpuRenderer::new);
-        let img = cpu.render_with_videos(&list, pw, ph, scale, Color::TRANSPARENT, self.options.videos);
+        let img = cpu.render_with_videos(
+            &list,
+            pw,
+            ph,
+            scale,
+            Color::TRANSPARENT,
+            self.options.videos,
+        );
         if img.data.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
             return;
         }
@@ -1081,7 +1191,10 @@ fn stroke_style(out: &mut String, s: &StrokeStyle) {
         },
         n(s.miter_limit.max(1.0))
     );
-    if !s.dashes.is_empty() && s.dashes.iter().all(|d| d.is_finite() && *d >= 0.0) && s.dashes.iter().any(|d| *d > 0.0) {
+    if !s.dashes.is_empty()
+        && s.dashes.iter().all(|d| d.is_finite() && *d >= 0.0)
+        && s.dashes.iter().any(|d| *d > 0.0)
+    {
         let d: Vec<String> = s.dashes.iter().take(32).map(|v| n(*v)).collect();
         let _ = writeln!(out, "[{}] {} d", d.join(" "), n(s.dash_offset));
     }

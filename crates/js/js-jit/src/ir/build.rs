@@ -27,7 +27,8 @@ use super::analysis::{
     unary_kind,
 };
 use super::graph::{
-    Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term, ValueId, recv_kinds,
+    Arith, Bits, BlockId, BlockKind, Cmp, Edge, Graph, KINDS_ANY, Op, Slot, SoftLoad, Term,
+    ValueId, recv_kinds,
 };
 use super::state::{FrameState, InlinedFrame, Mode, PushValues};
 use super::types::{Rep, Type};
@@ -384,9 +385,7 @@ pub(crate) fn build(
             b.param_regs[pc] = regs;
         }
     }
-    let first = b.pre_at[0]
-        .or(b.block_at[0])
-        .ok_or("pc 0 unreachable")?;
+    let first = b.pre_at[0].or(b.block_at[0]).ok_or("pc 0 unreachable")?;
     // Registers live at pc 0 (read before written: `undefined`) are the
     // entry's arguments, loaded from the frame (unboxed ones are never
     // defined there).
@@ -1358,7 +1357,16 @@ impl Builder<'_> {
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
                 let lay = self.g.set_layouts(set).is_some();
-                self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
+                self.push_state(
+                    Op::CheckShape {
+                        set,
+                        kinds: self.recv_kinds(ic),
+                        lay,
+                    },
+                    vec![o],
+                    Rep::Tagged,
+                    st,
+                );
                 self.push_state(Op::StoreFieldNum { slot }, vec![o, x.v], Rep::Tagged, st);
             }
             // `SetNamed` of a tagged value into the own data property the site
@@ -1379,7 +1387,16 @@ impl Builder<'_> {
                 let slot = cases[0].1 as u32;
                 let set = self.g.add_shape_set(cases);
                 let lay = self.g.set_layouts(set).is_some();
-                self.push_state(Op::CheckShape { set, kinds: self.recv_kinds(ic), lay }, vec![o], Rep::Tagged, st);
+                self.push_state(
+                    Op::CheckShape {
+                        set,
+                        kinds: self.recv_kinds(ic),
+                        lay,
+                    },
+                    vec![o],
+                    Rep::Tagged,
+                    st,
+                );
                 self.push_state(Op::StoreField { slot }, vec![o, x], Rep::Tagged, st);
             }
             // opt1's numeric `SetNamed`: an own data property through the
@@ -1720,9 +1737,17 @@ impl Builder<'_> {
         }
         // One guard per callee of the site (several for a polymorphic one,
         // design-jsir.md §5.3), the call as a call when none holds.
-        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(c).chain(c.alts.iter().map(|a| &**a)).collect();
-        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
-        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(c)
+            .chain(c.alts.iter().map(|a| &**a))
+            .collect();
+        let bodies: Vec<BlockId> = arms
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
+        let tests: Vec<BlockId> = arms[1..]
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
         let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
@@ -1884,7 +1909,10 @@ impl Builder<'_> {
         }
         let pure = self.g.block(blk).insts[n0..].iter().all(|&v| {
             let op = self.g.inst(v).op;
-            if matches!(op, Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }) {
+            if matches!(
+                op,
+                Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. }
+            ) {
                 return false;
             }
             let e = super::effects::of(op, None);
@@ -1974,7 +2002,17 @@ impl Builder<'_> {
             let mut ops = vec![acc, regs[this as usize]];
             ops.extend((args..args + argc).map(|r| regs[r as usize]));
             let fwd: Vec<ValueId> = (args + 1..args + argc).map(|r| regs[r as usize]).collect();
-            let y = self.forward(lv, p, regs, ops, argc - 1, lz, regs[this as usize], regs[args as usize], fwd)?;
+            let y = self.forward(
+                lv,
+                p,
+                regs,
+                ops,
+                argc - 1,
+                lz,
+                regs[this as usize],
+                regs[args as usize],
+                fwd,
+            )?;
             self.terminate(Term::Jump(Edge {
                 to: join,
                 args: vec![y],
@@ -2008,13 +2046,23 @@ impl Builder<'_> {
         args_v: Vec<ValueId>,
     ) -> Result<ValueId, Refusal> {
         use crate::inline::Via;
-        let Some(nc) = lv.c.nested_via(p, |v| matches!(v, Via::Apply | Via::CallFn)) else {
+        let Some(nc) =
+            lv.c.nested_via(p, |v| matches!(v, Via::Apply | Via::CallFn))
+        else {
             return Ok(self.push_lazy(lv, p, regs, ops, argc, lz));
         };
         let pcu = lv.call as u32;
-        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc).chain(nc.alts.iter().map(|a| &**a)).collect();
-        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
-        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc)
+            .chain(nc.alts.iter().map(|a| &**a))
+            .collect();
+        let bodies: Vec<BlockId> = arms
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
+        let tests: Vec<BlockId> = arms[1..]
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
         let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
@@ -2035,8 +2083,14 @@ impl Builder<'_> {
             let else_ = tests.get(i).copied().unwrap_or(generic);
             self.terminate(Term::Branch {
                 cond: ok,
-                then: Edge { to: bodies[i], args: Vec::new() },
-                else_: Edge { to: else_, args: Vec::new() },
+                then: Edge {
+                    to: bodies[i],
+                    args: Vec::new(),
+                },
+                else_: Edge {
+                    to: else_,
+                    args: Vec::new(),
+                },
             });
         }
         self.cur = generic;
@@ -2142,11 +2196,22 @@ impl Builder<'_> {
         acc: ValueId,
         lz: &crate::inline::LazyCall,
     ) -> Result<ValueId, Refusal> {
-        let (Insn::CallApplyArgs { callee, this, args, .. }, Some((f, off))) = (lv.c.src.insns[p], lv.c.apply_fn) else {
+        let (
+            Insn::CallApplyArgs {
+                callee, this, args, ..
+            },
+            Some((f, off)),
+        ) = (lv.c.src.insns[p], lv.c.apply_fn)
+        else {
             return Ok(self.inl_exec(lv, p, regs, acc));
         };
         let call = lv.call as u32;
-        let ok = self.push(Op::IsBuiltin { f, off }, vec![regs[callee as usize]], Rep::Bool, Type::BOOL);
+        let ok = self.push(
+            Op::IsBuiltin { f, off },
+            vec![regs[callee as usize]],
+            Rep::Bool,
+            Type::BOOL,
+        );
         let fast = self.g.add_block(BlockKind::Normal, call);
         let slow = self.g.add_block(BlockKind::Normal, call);
         let join = self.g.add_block(BlockKind::Normal, call);
@@ -2177,8 +2242,21 @@ impl Builder<'_> {
         let mut ops = vec![acc, regs[this as usize], regs[args as usize]];
         ops.extend(lv.args_v.iter().copied());
         let argc = lv.args_v.len() as u32;
-        let y = self.forward(lv, p, regs, ops, argc, lz, regs[this as usize], regs[args as usize], lv.args_v.clone())?;
-        self.terminate(Term::Jump(Edge { to: join, args: vec![y] }));
+        let y = self.forward(
+            lv,
+            p,
+            regs,
+            ops,
+            argc,
+            lz,
+            regs[this as usize],
+            regs[args as usize],
+            lv.args_v.clone(),
+        )?;
+        self.terminate(Term::Jump(Edge {
+            to: join,
+            args: vec![y],
+        }));
         self.cur = join;
         self.done = false;
         Ok(r)
@@ -2197,7 +2275,11 @@ impl Builder<'_> {
         lz: &crate::inline::LazyCall,
     ) -> ValueId {
         let (obj, kind, name) = match lv.c.src.insns[p] {
-            Insn::GetNamed { obj, name, .. } => (obj, super::graph::LAZY_GET, lv.c.pool + i64::from(name) * L::SIZE as i64),
+            Insn::GetNamed { obj, name, .. } => (
+                obj,
+                super::graph::LAZY_GET,
+                lv.c.pool + i64::from(name) * L::SIZE as i64,
+            ),
             Insn::SetNamed { obj, name, .. } => (
                 obj,
                 if lv.c.src.strict {
@@ -2266,12 +2348,22 @@ impl Builder<'_> {
             _ => return Err("not an accessor site".into()),
         };
         let (site, depth) = match nc.via {
-            crate::inline::Via::Getter { site, depth } | crate::inline::Via::Setter { site, depth } => (site, depth),
+            crate::inline::Via::Getter { site, depth }
+            | crate::inline::Via::Setter { site, depth } => (site, depth),
             _ => return Err("not an accessor".into()),
         };
         let pcu = lv.call as u32;
         let recv = regs[obj as usize];
-        let f = self.push(Op::AccessorFn { site, depth, setter }, vec![recv], Rep::Tagged, Type::ANY);
+        let f = self.push(
+            Op::AccessorFn {
+                site,
+                depth,
+                setter,
+            },
+            vec![recv],
+            Rep::Tagged,
+            Type::ANY,
+        );
         let body = self.g.add_block(BlockKind::Normal, pcu);
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
@@ -2287,8 +2379,14 @@ impl Builder<'_> {
         );
         self.terminate(Term::Branch {
             cond: ok,
-            then: Edge { to: body, args: Vec::new() },
-            else_: Edge { to: generic, args: Vec::new() },
+            then: Edge {
+                to: body,
+                args: Vec::new(),
+            },
+            else_: Edge {
+                to: generic,
+                args: Vec::new(),
+            },
         });
         self.cur = generic;
         self.done = false;
@@ -2296,7 +2394,10 @@ impl Builder<'_> {
             Some(lz) => self.inl_accessor(lv, p, regs, acc, lz),
             None => self.inl_exec(lv, p, regs, acc),
         };
-        self.terminate(Term::Jump(Edge { to: cont, args: vec![r] }));
+        self.terminate(Term::Jump(Edge {
+            to: cont,
+            args: vec![r],
+        }));
         let mut parents = lv.parents.clone();
         parents.push(InlinedFrame {
             site: lv.site,
@@ -2428,7 +2529,14 @@ impl Builder<'_> {
     /// The result of a value operation of callee instruction `p` of level
     /// `lv` that gives word `w` or the hole for a miss: `w`, or on a miss
     /// the instruction run by the VM ([`Builder::inl_exec`]).
-    fn inl_fast(&mut self, lv: &Level<'_>, p: usize, regs: &[ValueId], acc: ValueId, w: ValueId) -> ValueId {
+    fn inl_fast(
+        &mut self,
+        lv: &Level<'_>,
+        p: usize,
+        regs: &[ValueId],
+        acc: ValueId,
+        w: ValueId,
+    ) -> ValueId {
         let call = lv.call as u32;
         let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
         let hit = self.g.add_block(BlockKind::Normal, call);
@@ -2459,7 +2567,9 @@ impl Builder<'_> {
     /// else the instruction run by the VM ([`Builder::inl_exec`]).
     fn inl_miss(&mut self, lv: &Level<'_>, p: usize, regs: &[ValueId], acc: ValueId) -> ValueId {
         match lv.c.lazy_at(p) {
-            Some(lz) if matches!(lv.c.src.insns[p], Insn::GetNamed { .. }) => self.inl_accessor(lv, p, regs, acc, lz),
+            Some(lz) if matches!(lv.c.src.insns[p], Insn::GetNamed { .. }) => {
+                self.inl_accessor(lv, p, regs, acc, lz)
+            }
             _ => self.inl_exec(lv, p, regs, acc),
         }
     }
@@ -2478,7 +2588,10 @@ impl Builder<'_> {
         let call = lv.call as u32;
         let miss = self.g.add_block(BlockKind::Normal, call);
         let join = self.g.add_block(BlockKind::Normal, call);
-        let edge = |to| Edge { to, args: Vec::new() };
+        let edge = |to| Edge {
+            to,
+            args: Vec::new(),
+        };
         self.terminate(Term::Branch {
             cond: ok,
             then: edge(join),
@@ -2528,13 +2641,21 @@ impl Builder<'_> {
             let st = self.inl_state(lv, p, Mode::Before, regs, Some(acc));
             let mut xs = vec![regs[callee as usize]];
             for r in args..args + argc {
-                let x = self.push_state(Op::CheckedUnboxNumber, vec![regs[r as usize]], Rep::Float64, st);
+                let x = self.push_state(
+                    Op::CheckedUnboxNumber,
+                    vec![regs[r as usize]],
+                    Rep::Float64,
+                    st,
+                );
                 xs.push(x);
             }
             let v = self.push_state(Op::MathCallV { op, f, off }, xs, Rep::Float64, st);
             return Ok(self.boxed(v));
         }
-        let Some((site, nc)) = lv.c.nested_at(p).filter(|n| n.1.via == crate::inline::Via::Call) else {
+        let Some((site, nc)) =
+            lv.c.nested_at(p)
+                .filter(|n| n.1.via == crate::inline::Via::Call)
+        else {
             if let Some(lz) = lv.c.lazy_at(p) {
                 return self.inl_lazy(lv, p, regs, acc, lz);
             }
@@ -2545,9 +2666,17 @@ impl Builder<'_> {
         let this_w = this.map_or(callee_w, |t| regs[t as usize]);
         // One guard per callee (several for a polymorphic site), the call
         // with lazy frames (or by the VM) when none holds.
-        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc).chain(nc.alts.iter().map(|a| &**a)).collect();
-        let bodies: Vec<BlockId> = arms.iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
-        let tests: Vec<BlockId> = arms[1..].iter().map(|_| self.g.add_block(BlockKind::Normal, pcu)).collect();
+        let arms: Vec<&crate::inline::InlineCall> = std::iter::once(nc)
+            .chain(nc.alts.iter().map(|a| &**a))
+            .collect();
+        let bodies: Vec<BlockId> = arms
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
+        let tests: Vec<BlockId> = arms[1..]
+            .iter()
+            .map(|_| self.g.add_block(BlockKind::Normal, pcu))
+            .collect();
         let generic = self.g.add_block(BlockKind::Normal, pcu);
         let cont = self.g.add_block(BlockKind::Normal, pcu);
         let result = self.g.add_param(cont, Rep::Tagged, Type::ANY);
@@ -2687,7 +2816,10 @@ impl Builder<'_> {
                 Rule::Refuse(why) => return Err(format!("not inlinable: {why}")),
                 Rule::Generic => {
                     if let Some((_, nc)) = c.nested_at(p)
-                        && matches!(nc.via, crate::inline::Via::Getter { .. } | crate::inline::Via::Setter { .. })
+                        && matches!(
+                            nc.via,
+                            crate::inline::Via::Getter { .. } | crate::inline::Via::Setter { .. }
+                        )
                     {
                         acc = self.inl_accessor_body(lv, p, &regs, acc, nc)?;
                         continue;
@@ -2758,7 +2890,8 @@ impl Builder<'_> {
                     } else if !c.soft && s.proto_chain(ic).is_some() {
                         let st = self.inl_state(lv, p, Mode::Before, &regs, Some(acc));
                         acc = self.load_proto_in(s, o, ic, st);
-                    } else if let (Some(site), Some(depth)) = (s.ic_addr(ic), site_depth_in(s, ic)) {
+                    } else if let (Some(site), Some(depth)) = (s.ic_addr(ic), site_depth_in(s, ic))
+                    {
                         // The site read at run time; the VM on a miss.
                         let w = self.push(
                             Op::LoadNamedSiteOrHole { site, depth },
@@ -2798,14 +2931,21 @@ impl Builder<'_> {
                         self.cur = join;
                         self.done = false;
                         acc = r;
-                    } else if let (Some(site), false, true) = (s.ic_addr(ic), c.leaf, crate::inline::value_ops()) {
+                    } else if let (Some(site), false, true) =
+                        (s.ic_addr(ic), c.leaf, crate::inline::value_ops())
+                    {
                         // Any other site: its fast path through the VM's
                         // helpers, then the megamorphic cache, then the VM.
                         let Insn::GetNamed { name, .. } = insn else {
                             unreachable!("a GetNamed")
                         };
                         let na = c.pool + i64::from(name) * L::SIZE as i64;
-                        let w = self.push(Op::NamedGetV { site, name: na }, vec![o], Rep::Tagged, Type::ANY);
+                        let w = self.push(
+                            Op::NamedGetV { site, name: na },
+                            vec![o],
+                            Rep::Tagged,
+                            Type::ANY,
+                        );
                         acc = self.inl_fast(lv, p, &regs, acc, w);
                     } else {
                         acc = self.inl_exec(lv, p, &regs, acc);
@@ -2834,8 +2974,14 @@ impl Builder<'_> {
                             let join = self.g.add_block(BlockKind::Normal, call);
                             self.terminate(Term::Branch {
                                 cond: ok,
-                                then: Edge { to: join, args: Vec::new() },
-                                else_: Edge { to: miss, args: Vec::new() },
+                                then: Edge {
+                                    to: join,
+                                    args: Vec::new(),
+                                },
+                                else_: Edge {
+                                    to: miss,
+                                    args: Vec::new(),
+                                },
                             });
                             self.cur = miss;
                             self.done = false;
@@ -2890,7 +3036,12 @@ impl Builder<'_> {
                         Insn::BinaryReg { rhs, .. } => regs[rhs as usize],
                         _ => acc,
                     };
-                    let w = self.push(Op::EqWords { op }, vec![regs[lhs as usize], r], Rep::Tagged, Type::ANY);
+                    let w = self.push(
+                        Op::EqWords { op },
+                        vec![regs[lhs as usize], r],
+                        Rep::Tagged,
+                        Type::ANY,
+                    );
                     acc = self.inl_fast(lv, p, &regs, acc, w);
                 }
                 Insn::GetKeyed { obj, ic } => {
@@ -2915,13 +3066,28 @@ impl Builder<'_> {
                     self.inl_unless(lv, p, &regs, acc, ok);
                 }
                 Insn::LdaEnv { depth, slot } => {
-                    acc = self.push(Op::EnvLoad { depth, slot }, vec![lv.callee_v], Rep::Tagged, Type::ANY);
+                    acc = self.push(
+                        Op::EnvLoad { depth, slot },
+                        vec![lv.callee_v],
+                        Rep::Tagged,
+                        Type::ANY,
+                    );
                 }
                 Insn::StaEnv { depth, slot } => {
-                    self.push(Op::EnvStore { depth, slot }, vec![lv.callee_v, acc], Rep::Tagged, Type::BOT);
+                    self.push(
+                        Op::EnvStore { depth, slot },
+                        vec![lv.callee_v, acc],
+                        Rep::Tagged,
+                        Type::BOT,
+                    );
                 }
                 Insn::CreateClosure(k) => {
-                    let w = self.push(Op::ClosureV { c: k }, vec![lv.callee_v], Rep::Tagged, Type::ANY);
+                    let w = self.push(
+                        Op::ClosureV { c: k },
+                        vec![lv.callee_v],
+                        Rep::Tagged,
+                        Type::ANY,
+                    );
                     acc = self.inl_fast(lv, p, &regs, acc, w);
                 }
                 Insn::InitFields { func } => {
@@ -3041,7 +3207,10 @@ impl Builder<'_> {
                     for (b, r) in [(yes, acc), (no, lv.this_v)] {
                         self.cur = b;
                         self.done = false;
-                        self.terminate(Term::Jump(Edge { to: cont, args: vec![r] }));
+                        self.terminate(Term::Jump(Edge {
+                            to: cont,
+                            args: vec![r],
+                        }));
                     }
                 }
                 Insn::Return => {
@@ -3468,7 +3637,13 @@ impl Builder<'_> {
 
     /// [`Self::load_field`] for site `ic` of code `s` (the compiled
     /// function's or an inlined callee's).
-    fn load_field_in(&mut self, s: &Source, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+    fn load_field_in(
+        &mut self,
+        s: &Source,
+        o: ValueId,
+        ic: u32,
+        st: super::graph::StateId,
+    ) -> ValueId {
         let cases = s.own_data_cases(ic);
         let slot = cases[0].1;
         let same = cases.iter().all(|c| c.1 == slot);
@@ -3510,7 +3685,13 @@ impl Builder<'_> {
     /// [`Self::load_proto`] for site `ic` of code `s` (the compiled
     /// function's or an inlined callee's; its stable shapes are among the
     /// compiled code's dependencies).
-    fn load_proto_in(&mut self, s: &Source, o: ValueId, ic: u32, st: super::graph::StateId) -> ValueId {
+    fn load_proto_in(
+        &mut self,
+        s: &Source,
+        o: ValueId,
+        ic: u32,
+        st: super::graph::StateId,
+    ) -> ValueId {
         use oxide_js_vm::ic::{head_kind, head_shape, kind};
         let head = s.ic_head(ic);
         let slot = head >> 48;
@@ -3518,7 +3699,11 @@ impl Builder<'_> {
         let set = self.g.add_shape_set(vec![(head_shape(head), slot)]);
         let kinds = recv_kinds_in(s, ic);
         self.push_state(
-            Op::CheckShape { set, kinds, lay: false },
+            Op::CheckShape {
+                set,
+                kinds,
+                lay: false,
+            },
             vec![o],
             Rep::Tagged,
             st,
@@ -3534,7 +3719,11 @@ impl Builder<'_> {
             }
             let set = self.g.add_shape_set(vec![(shape, slot)]);
             self.push_state(
-                Op::CheckShape { set, kinds: KINDS_ANY, lay: false },
+                Op::CheckShape {
+                    set,
+                    kinds: KINDS_ANY,
+                    lay: false,
+                },
                 vec![c],
                 Rep::Tagged,
                 st,

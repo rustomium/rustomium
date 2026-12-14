@@ -309,9 +309,11 @@ pub fn composite_sub(a: &CompositeType, b: &CompositeType) -> bool {
         (CompositeType::Func(x), CompositeType::Func(y)) => {
             x.params.len() == y.params.len()
                 && x.results.len() == y.results.len()
-                && x.params.iter().zip(y.params.iter()).all(|(p, q)| val_sub(*q, *p))
-                && x
-                    .results
+                && x.params
+                    .iter()
+                    .zip(y.params.iter())
+                    .all(|(p, q)| val_sub(*q, *p))
+                && x.results
                     .iter()
                     .zip(y.results.iter())
                     .all(|(p, q)| val_sub(*p, *q))

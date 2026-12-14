@@ -70,8 +70,7 @@ fn new_runtime(opts: Opts) -> Runtime {
     b.build()
 }
 
-const USAGE: &str =
-    "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--host-262] [--module] [<script.js>]";
+const USAGE: &str = "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--host-262] [--module] [<script.js>]";
 
 fn run(args: &[String]) -> ExitCode {
     let mut opts = Opts::default();

@@ -607,7 +607,7 @@ impl Runtime {
     }
 
     /// Whether `Atomics.wait` may suspend this agent (ECMA-262
-    /// [[CanBlock]]): with false it throws a TypeError, as on a browser's
+    /// \[\[CanBlock]]): with false it throws a TypeError, as on a browser's
     /// main thread. By default a wait blocks for at most a second (a minute
     /// with the test262 host); true lifts the bound.
     pub fn set_agent_can_block(&mut self, on: bool) {

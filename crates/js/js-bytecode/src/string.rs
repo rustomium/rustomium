@@ -236,9 +236,10 @@ impl JsStr {
             Data::Tail { flat, rest } => {
                 header
                     + flat.get().map_or(0, |f| f.len() * 2)
-                    + rest.borrow().as_ref().map_or(0, |(_, b)| {
-                        b.borrow().capacity() * 2 / Rc::strong_count(b)
-                    })
+                    + rest
+                        .borrow()
+                        .as_ref()
+                        .map_or(0, |(_, b)| b.borrow().capacity() * 2 / Rc::strong_count(b))
             }
         }
     }
@@ -540,7 +541,10 @@ impl JsStr {
     /// lazy string not produced yet) from [`JsStr::addr`], and the
     /// alignment of what `addr` points to.
     pub fn jit_len_layout() -> (usize, usize) {
-        (std::mem::offset_of!(Inner, len), std::mem::align_of::<Inner>())
+        (
+            std::mem::offset_of!(Inner, len),
+            std::mem::align_of::<Inner>(),
+        )
     }
 
     /// The length word of a lazy string not produced yet (see
@@ -892,12 +896,19 @@ mod tests {
         let Data::Tail { rest, .. } = &s.0.data else {
             panic!("a tail string");
         };
-        let cap = rest.borrow().as_ref().map(|(_, b)| b.borrow().capacity()).unwrap();
+        let cap = rest
+            .borrow()
+            .as_ref()
+            .map(|(_, b)| b.borrow().capacity())
+            .unwrap();
         let header = std::mem::size_of::<Inner>() + 16;
         // Together the strings of the buffer count it (about) once, not
         // once each.
         let total: usize = versions.iter().map(|v| v.heap_bytes() - header).sum();
-        assert!(total <= cap * 2, "{total} bytes for a buffer of {cap} units");
+        assert!(
+            total <= cap * 2,
+            "{total} bytes for a buffer of {cap} units"
+        );
         assert!(total + versions.len() * 2 >= cap * 2);
         // The last holder counts the whole buffer.
         drop(versions);

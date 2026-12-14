@@ -145,7 +145,11 @@ impl Refs {
                 }
             }
         }
-        Refs { index, value, track }
+        Refs {
+            index,
+            value,
+            track,
+        }
     }
 
     fn get(&self, v: ValueId) -> Option<u32> {
@@ -192,11 +196,7 @@ impl Refs {
 /// Whether block `b` has a safepoint (an instruction or its terminator).
 fn has_safepoint(g: &Graph, b: BlockId) -> bool {
     let bd = g.block(b);
-    matches!(bd.term, Term::Bridge { .. })
-        || bd
-            .insts
-            .iter()
-            .any(|&v| g.inst(v).op.is_safepoint())
+    matches!(bd.term, Term::Bridge { .. }) || bd.insts.iter().any(|&v| g.inst(v).op.is_safepoint())
 }
 
 /// Computes the roots of `g` (whose bytecode is `insns`).

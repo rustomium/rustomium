@@ -148,7 +148,12 @@ pub(crate) fn build_index(tree: &BoxTree, dom: &Dom) -> Option<AnchorIndex> {
                         let list = index.names.entry(name.clone()).or_default();
                         if list.last().is_none_or(|c| c.key != key) {
                             let tree = dom.containing_shadow_root(node);
-                            list.push(Candidate { key, id, scope, tree });
+                            list.push(Candidate {
+                                key,
+                                id,
+                                scope,
+                                tree,
+                            });
                         }
                     }
                     if is_abspos(&b.style) && interesting(&b.style, &initial) {
@@ -308,12 +313,11 @@ pub(crate) fn env(ctx: &LayoutContext<'_>, id: BoxId, cb_frag: &BoxFragment) -> 
         wanted.extend(keys.iter().copied());
         lists.push((n, keys));
     }
-    let implicit = index.implicit.get(&id).copied().filter(|k| {
-        index
-            .boxes
-            .get(k)
-            .is_some_and(|&b| !index.within(b, id))
-    });
+    let implicit = index
+        .implicit
+        .get(&id)
+        .copied()
+        .filter(|k| index.boxes.get(k).is_some_and(|&b| !index.within(b, id)));
     if let Some(k) = implicit {
         wanted.insert(k);
     }
@@ -416,7 +420,8 @@ impl Walk<'_> {
                     };
                     let scroller = crate::scroll::is_scroll_container(b);
                     if scroller {
-                        self.scrollers.push(b.node.expect("scroll containers have a node"));
+                        self.scrollers
+                            .push(b.node.expect("scroll containers have a node"));
                     }
                     self.collect(&b.children, r.origin(), clip, fixed, multicol, depth + 1);
                     if scroller {
@@ -446,9 +451,24 @@ struct Mat {
 }
 
 impl Mat {
-    const ID: Mat = Mat { xx: 1, xy: 0, yx: 0, yy: 1 };
-    const FLIP_X: Mat = Mat { xx: -1, xy: 0, yx: 0, yy: 1 };
-    const FLIP_Y: Mat = Mat { xx: 1, xy: 0, yx: 0, yy: -1 };
+    const ID: Mat = Mat {
+        xx: 1,
+        xy: 0,
+        yx: 0,
+        yy: 1,
+    };
+    const FLIP_X: Mat = Mat {
+        xx: -1,
+        xy: 0,
+        yx: 0,
+        yy: 1,
+    };
+    const FLIP_Y: Mat = Mat {
+        xx: 1,
+        xy: 0,
+        yx: 0,
+        yy: -1,
+    };
 
     /// `next` after `self`.
     fn then(self, n: Mat) -> Mat {
@@ -477,7 +497,11 @@ impl Mat {
     /// Where the `x` axis (`true`) or the `y` axis goes: (`x`?, reversed?).
     fn axis(self, x: bool) -> (bool, bool) {
         if x {
-            if self.xx != 0 { (true, self.xx < 0) } else { (false, self.yx < 0) }
+            if self.xx != 0 {
+                (true, self.xx < 0)
+            } else {
+                (false, self.yx < 0)
+            }
         } else if self.xy != 0 {
             (true, self.xy < 0)
         } else {
@@ -576,10 +600,23 @@ fn tactics_matrix(t: impl Iterator<Item = TryTactic>, wm: Wm) -> Mat {
                 // The reflection trading the block-start and inline-start
                 // sides.
                 let sign = |low: bool| if low { -1 } else { 1 };
-                let bs = if wm.block_x { (sign(wm.block_low), 0) } else { (0, sign(wm.block_low)) };
-                let is = if wm.block_x { (0, sign(wm.inline_low)) } else { (sign(wm.inline_low), 0) };
+                let bs = if wm.block_x {
+                    (sign(wm.block_low), 0)
+                } else {
+                    (0, sign(wm.block_low))
+                };
+                let is = if wm.block_x {
+                    (0, sign(wm.inline_low))
+                } else {
+                    (sign(wm.inline_low), 0)
+                };
                 let k = is.0 * bs.1 + bs.0 * is.1;
-                Mat { xx: 0, xy: k, yx: k, yy: 0 }
+                Mat {
+                    xx: 0,
+                    xy: k,
+                    yx: k,
+                    yy: 0,
+                }
             }
         };
         m = m.then(n);
@@ -593,7 +630,11 @@ fn tactics_matrix(t: impl Iterator<Item = TryTactic>, wm: Wm) -> Mat {
 fn map_alignment(src: &ComputedValues, m: Mat, x: bool, cb_rtl: bool, rtl: bool) -> Alignment {
     use AlignKeyword as K;
     let (src_x, rev) = m.inverse().axis(x);
-    let mut al = if src_x { src.justify_self } else { src.align_self };
+    let mut al = if src_x {
+        src.justify_self
+    } else {
+        src.align_self
+    };
     // Whether the start side of an axis is its low (left / top) side.
     let low_start = |axis_x: bool, r: bool| !(axis_x && r);
     // The keyword's side: low?
@@ -609,16 +650,32 @@ fn map_alignment(src: &ComputedValues, m: Mat, x: bool, cb_rtl: bool, rtl: bool)
     let low = low != rev;
     al.keyword = match al.keyword {
         K::Start | K::End | K::FlexStart | K::FlexEnd => {
-            if low == low_start(x, cb_rtl) { K::Start } else { K::End }
+            if low == low_start(x, cb_rtl) {
+                K::Start
+            } else {
+                K::End
+            }
         }
         K::SelfStart | K::SelfEnd => {
-            if low == low_start(x, rtl) { K::SelfStart } else { K::SelfEnd }
+            if low == low_start(x, rtl) {
+                K::SelfStart
+            } else {
+                K::SelfEnd
+            }
         }
         _ if x => {
-            if low { K::Left } else { K::Right }
+            if low {
+                K::Left
+            } else {
+                K::Right
+            }
         }
         _ => {
-            if low { K::Start } else { K::End }
+            if low {
+                K::Start
+            } else {
+                K::End
+            }
         }
     };
     al
@@ -652,7 +709,11 @@ impl Eval<'_> {
                 let (nx, rev) = self.m.axis(x);
                 let t = if rev { 1.0 - t } else { t };
                 let d = self.m.side(s);
-                let coord = if nx { r.x + t * r.width } else { r.y + t * r.height };
+                let coord = if nx {
+                    r.x + t * r.width
+                } else {
+                    r.y + t * r.height
+                };
                 Some(match d {
                     0 => coord - self.cb.y,
                     1 => self.cb.right() - coord,
@@ -734,7 +795,13 @@ fn area_tiles(area: PositionArea, cb: Wm, own: Wm) -> Option<[(u8, u8); 2]> {
         };
         if reversed { (2 - hi, 2 - lo) } else { (lo, hi) }
     };
-    let wm_of = |k: AreaKeyword| if k.reference() == AreaRef::Own { own } else { cb };
+    let wm_of = |k: AreaKeyword| {
+        if k.reference() == AreaRef::Own {
+            own
+        } else {
+            cb
+        }
+    };
     // (axis x?, start on the high side?) of a keyword; `None`: neutral
     // or either axis.
     let axis_of = |k: AreaKeyword| -> Option<(bool, bool)> {
@@ -928,10 +995,16 @@ fn prepare(
                 }
             }
         };
-        if matches!(st.justify_self.keyword, AlignKeyword::Normal | AlignKeyword::Auto) {
+        if matches!(
+            st.justify_self.keyword,
+            AlignKeyword::Normal | AlignKeyword::Auto
+        ) {
             st.justify_self.keyword = default(out[0], true);
         }
-        if matches!(st.align_self.keyword, AlignKeyword::Normal | AlignKeyword::Auto) {
+        if matches!(
+            st.align_self.keyword,
+            AlignKeyword::Normal | AlignKeyword::Auto
+        ) {
             st.align_self.keyword = default(out[1], false);
         }
     }
@@ -959,27 +1032,30 @@ fn prepare(
         // Margins (percentages refer to the width).
         let mv = match a.exprs[AnchorProp::MarginTop as usize + s].as_deref() {
             Some(c) => LengthPercentageAuto::LengthPercentage(LengthPercentage::px(
-                e.eval(c, cb_used.width, None, s == 1 || s == 3).unwrap_or(0.0),
+                e.eval(c, cb_used.width, None, s == 1 || s == 3)
+                    .unwrap_or(0.0),
             )),
             None => side_get(&src.margin, s),
         };
         side_set(&mut st.margin, d, mv);
     }
     // Sizes.
-    let size = |p: AnchorProp, plain: Size, x: bool, basis: f32| match a.exprs[p as usize].as_deref() {
-        Some(c) => match e.eval(c, basis, None, x) {
-            Some(px) => Size::LengthPercentage(LengthPercentage::px(px.max(0.0))),
-            None => Size::Auto,
-        },
-        None => plain,
-    };
-    let max = |p: AnchorProp, plain: MaxSize, x: bool, basis: f32| match a.exprs[p as usize].as_deref() {
-        Some(c) => match e.eval(c, basis, None, x) {
-            Some(px) => MaxSize::LengthPercentage(LengthPercentage::px(px.max(0.0))),
-            None => MaxSize::None,
-        },
-        None => plain,
-    };
+    let size =
+        |p: AnchorProp, plain: Size, x: bool, basis: f32| match a.exprs[p as usize].as_deref() {
+            Some(c) => match e.eval(c, basis, None, x) {
+                Some(px) => Size::LengthPercentage(LengthPercentage::px(px.max(0.0))),
+                None => Size::Auto,
+            },
+            None => plain,
+        };
+    let max =
+        |p: AnchorProp, plain: MaxSize, x: bool, basis: f32| match a.exprs[p as usize].as_deref() {
+            Some(c) => match e.eval(c, basis, None, x) {
+                Some(px) => MaxSize::LengthPercentage(LengthPercentage::px(px.max(0.0))),
+                None => MaxSize::None,
+            },
+            None => plain,
+        };
     // (Destination width from the source width, or height when swapped.)
     let sw = !t.swaps();
     let (bw, bh) = (cb_used.width, cb_used.height);
@@ -1137,7 +1213,10 @@ fn fits(f: &BoxFragment, imcb: Rect) -> bool {
     let y0 = f.rect.y - f.margin.top;
     let x1 = f.rect.right() + f.margin.right;
     let y1 = f.rect.bottom() + f.margin.bottom;
-    x0 >= imcb.x - EPS && y0 >= imcb.y - EPS && x1 <= imcb.right() + EPS && y1 <= imcb.bottom() + EPS
+    x0 >= imcb.x - EPS
+        && y0 >= imcb.y - EPS
+        && x1 <= imcb.right() + EPS
+        && y1 <= imcb.bottom() + EPS
 }
 
 /// Lays out the anchor-positioned box `id` (see the module docs).
@@ -1288,9 +1367,14 @@ fn recentered(
 ) -> (BoxFragment, Vec<PendingAbs>) {
     let mut d = [0.0f32; 2];
     for (i, r) in recenter.iter().enumerate() {
-        let Some((start, end, cb0, cb1, c)) = *r else { continue };
+        let Some((start, end, cb0, cb1, c)) = *r else {
+            continue;
+        };
         let (pos, size) = if i == 0 {
-            (f.rect.x - f.margin.left, f.rect.width + f.margin.horizontal())
+            (
+                f.rect.x - f.margin.left,
+                f.rect.width + f.margin.horizontal(),
+            )
         } else {
             (f.rect.y - f.margin.top, f.rect.height + f.margin.vertical())
         };

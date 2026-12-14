@@ -100,7 +100,12 @@ pub(super) struct Preview {
     ready: bool,
     /// The page tab's title, URL, icon and scroll offset in the shell
     /// (restored when the preview closes).
-    shell_tab: (String, String, Option<rustomium_ui::Favicon>, rustomium_gfx::Vec2),
+    shell_tab: (
+        String,
+        String,
+        Option<rustomium_ui::Favicon>,
+        rustomium_gfx::Vec2,
+    ),
     /// The window's parent handle for the save dialog.
     dialog_parent: Option<rfd::FileDialog>,
 }
@@ -179,7 +184,11 @@ fn destination_caps(dest: &str) -> (Capabilities, Vec<PaperSize>) {
                 color: c.color,
                 copies: c.copies,
             };
-            let papers = if papers.is_empty() { standard() } else { papers };
+            let papers = if papers.is_empty() {
+                standard()
+            } else {
+                papers
+            };
             (caps, papers)
         }
         None => (Capabilities::default(), standard()),
@@ -420,7 +429,14 @@ pub(super) fn close(state: &mut WindowState) {
     real.print_end();
     // The shell shows the page again.
     let shell = &mut state.shell;
-    shell.set_tab_title(tab, if real.title.is_empty() { &title } else { &real.title });
+    shell.set_tab_title(
+        tab,
+        if real.title.is_empty() {
+            &title
+        } else {
+            &real.title
+        },
+    );
     shell.set_tab_url(tab, if real.url.is_empty() { &url } else { &real.url });
     shell.set_tab_favicon(tab, favicon);
     shell.set_tab_loading(tab, real.loading);
@@ -429,7 +445,10 @@ pub(super) fn close(state: &mut WindowState) {
             tab,
             Some(rustomium_ui::PageView {
                 list: frame.list.clone(),
-                document_size: rustomium_gfx::Size::new(frame.document_width, frame.document_height),
+                document_size: rustomium_gfx::Size::new(
+                    frame.document_width,
+                    frame.document_height,
+                ),
                 background: frame.background,
                 scroll_regions: frame.scroll_regions.clone(),
                 scrollers: frame.scrollers.clone(),
@@ -499,10 +518,7 @@ pub(super) fn poll(state: &mut WindowState, waker: &Option<Waker>) {
         *t = rest;
         mine
     };
-    if let Some((_, _, thumbs)) = ready
-        .into_iter()
-        .rfind(|r| r.1 == preview.generation)
-    {
+    if let Some((_, _, thumbs)) = ready.into_iter().rfind(|r| r.1 == preview.generation) {
         let html = ui::previews_html(&thumbs, preview.sheets.len());
         show(state, "preview", html);
     }
@@ -564,7 +580,12 @@ fn laid_out(state: &mut WindowState, printed: Printed, waker: &Option<Waker>) {
     let Some(preview) = state.preview.as_mut() else {
         return;
     };
-    spawn_thumbs(tab, preview.generation, preview.sheets.clone(), waker.clone());
+    spawn_thumbs(
+        tab,
+        preview.generation,
+        preview.sheets.clone(),
+        waker.clone(),
+    );
     if preview.print_when_ready {
         preview.print_when_ready = false;
         start_printing(state);
@@ -813,10 +834,7 @@ fn save_pdf(
 ) -> Result<PathBuf, String> {
     let path = match std::env::var_os("RUSTOMIUM_PRINT_TO") {
         Some(p) => PathBuf::from(p),
-        None => dialog
-            .ok_or("canceled")?
-            .save_file()
-            .ok_or("canceled")?,
+        None => dialog.ok_or("canceled")?.save_file().ok_or("canceled")?,
     };
     let pdf = write_pdf(pages, info);
     std::fs::write(&path, pdf).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

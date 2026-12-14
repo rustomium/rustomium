@@ -785,7 +785,10 @@ fn weak_references_to_removed_nodes_are_cleared() {
         } else {
             p.collect_dom_garbage();
         }
-        assert!(live(&p) < before, "the removed node is freed (full: {full})");
+        assert!(
+            live(&p) < before,
+            "the removed node is freed (full: {full})"
+        );
         p.run_until_idle();
         p.eval(
             "console.log(String(gone.deref()), kept.deref() === document.getElementById('one'));",
@@ -810,12 +813,18 @@ struct LoadingHost {
 
 impl rustomium_script::ViewHost for LoadingHost {
     fn image_loading(&self, node: rustomium_dom::NodeId) -> bool {
-        self.loaded.try_borrow().map_or(true, |l| !l.contains(&node))
+        self.loaded
+            .try_borrow()
+            .map_or(true, |l| !l.contains(&node))
     }
     fn consume_user_activation(&self) -> bool {
         true
     }
-    fn browser_request(&self, id: u64, request: rustomium_bindings::browser::BrowserRequest) -> bool {
+    fn browser_request(
+        &self,
+        id: u64,
+        request: rustomium_bindings::browser::BrowserRequest,
+    ) -> bool {
         assert!(matches!(
             request,
             rustomium_bindings::browser::BrowserRequest::ChooseFiles { .. }
@@ -882,7 +891,10 @@ fn elements_awaiting_host_events_keep_their_listeners() {
         "var junk;
          for (var k = 0; k < 40; k++) junk = { k: k, list: [k] };",
     );
-    assert!(p.gc_counts().full > full + 2, "full collections inside the script");
+    assert!(
+        p.gc_counts().full > full + 2,
+        "full collections inside the script"
+    );
     p.collect_dom_garbage();
     p.collect_garbage();
     let images: Vec<_> = p.with_dom(|d, _| {
@@ -909,13 +921,15 @@ fn elements_awaiting_host_events_keep_their_listeners() {
     assert_eq!(chooser.len(), 1, "one chooser request");
     p.deliver_browser_reply(
         chooser[0],
-        rustomium_bindings::browser::BrowserReply::Files(vec![rustomium_dom::forms::SelectedFile {
-            name: "a.txt".into(),
-            mime: "text/plain".into(),
-            last_modified_ms: 0,
-            relative_path: String::new(),
-            data: std::sync::Arc::from(&b"a"[..]),
-        }]),
+        rustomium_bindings::browser::BrowserReply::Files(vec![
+            rustomium_dom::forms::SelectedFile {
+                name: "a.txt".into(),
+                mime: "text/plain".into(),
+                last_modified_ms: 0,
+                relative_path: String::new(),
+                data: std::sync::Arc::from(&b"a"[..]),
+            },
+        ]),
     );
     assert_eq!(
         log(&mut p),
@@ -959,7 +973,10 @@ fn dropped_images_with_only_handlers_get_their_load_events() {
     .unwrap();
     let full = p.gc_counts().full;
     eval_stressed(&mut p, "churn();");
-    assert!(p.gc_counts().full > full, "full collections inside the script");
+    assert!(
+        p.gc_counts().full > full,
+        "full collections inside the script"
+    );
     p.collect_dom_garbage();
     p.collect_garbage();
     p.collect_dom_garbage();

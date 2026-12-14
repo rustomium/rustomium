@@ -147,7 +147,12 @@ impl Compiler<'_> {
                         attributes,
                     } => match source {
                         Some(src) => {
-                            let r = self.request(&mut requests, *src, attributes, ImportPhase::Evaluation);
+                            let r = self.request(
+                                &mut requests,
+                                *src,
+                                attributes,
+                                ImportPhase::Evaluation,
+                            );
                             for sp in specifiers.iter() {
                                 exports.push(ModuleExport::Indirect {
                                     name: self.atom_str(sp.exported.name),
@@ -199,7 +204,12 @@ impl Compiler<'_> {
                         source,
                         attributes,
                     } => {
-                        let r = self.request(&mut requests, *source, attributes, ImportPhase::Evaluation);
+                        let r = self.request(
+                            &mut requests,
+                            *source,
+                            attributes,
+                            ImportPhase::Evaluation,
+                        );
                         match exported {
                             Some(n) => exports.push(ModuleExport::Indirect {
                                 name: self.atom_str(n.name),

@@ -109,7 +109,8 @@ impl Tx<'_, '_> {
         let (callee, this, args, argc) = match (&self.drv, self.code.insns[pc]) {
             (Driver::Stub(_), _) => {
                 let op = rt::SITE_OP;
-                let ld = |tx: &mut Self, off: i32| tx.b.ins().load(types::I32, mem(), site, op + off);
+                let ld =
+                    |tx: &mut Self, off: i32| tx.b.ins().load(types::I32, mem(), site, op + off);
                 let c = ld(self, rt::OP_CALLEE);
                 let t = ld(self, rt::OP_THIS);
                 let a = ld(self, rt::OP_ARGS);
@@ -173,7 +174,11 @@ impl Tx<'_, '_> {
         let which = self.b.block_params(call)[0];
         let ctx = self.ctx();
         let r = self
-            .call(self.sig_tier, self.helpers.call_intrinsic, &[ctx, site, which])
+            .call(
+                self.sig_tier,
+                self.helpers.call_intrinsic,
+                &[ctx, site, which],
+            )
             .expect("intrinsic helper returns a value");
         let done = self
             .b
@@ -789,7 +794,10 @@ impl Tx<'_, '_> {
         if let Some(n) = clear_virt {
             let z = self.b.ins().iconst(types::I64, 0);
             self.b.ins().store(mem(), z, caller, f.frame_virt as i32);
-            let m = self.b.ins().load(types::I64, mem(), vm, f.max_frames as i32);
+            let m = self
+                .b
+                .ins()
+                .load(types::I64, mem(), vm, f.max_frames as i32);
             let m = self.b.ins().iadd_imm_s(m, n);
             self.b.ins().store(mem(), m, vm, f.max_frames as i32);
         }

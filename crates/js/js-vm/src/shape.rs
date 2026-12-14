@@ -380,7 +380,7 @@ pub struct Shapes {
     layouts_ptr: std::cell::Cell<usize>,
 }
 
-/// [`Shape::proto`] of a null prototype (never the bits of a handle: a
+/// `Shape::proto` of a null prototype (never the bits of a handle: a
 /// generation is at most `oxide_js_gc::MAX_GENERATION`).
 pub const NO_PROTO: u64 = u64::MAX;
 
@@ -417,7 +417,7 @@ const REALM_PROTO_SHAPES: usize = 1 << 14;
 /// `prototype`) stay shaped.
 const BUILD_SHAPED: usize = 3;
 
-/// The handle bits of `proto` as [`Shape::proto`] holds them.
+/// The handle bits of `proto` as `Shape::proto` holds them.
 #[inline]
 pub fn proto_bits(proto: Option<ObjRef>) -> u64 {
     proto.map_or(NO_PROTO, ObjRef::to_bits)
@@ -451,7 +451,7 @@ impl Default for Shapes {
                 transitions: HashMap::default(),
                 first: None,
                 enum_keys: Default::default(),
-            stable: Default::default(),
+                stable: Default::default(),
             }],
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
@@ -461,9 +461,7 @@ impl Default for Shapes {
             prims: Default::default(),
             dict_versions: std::cell::Cell::new(0),
             by_proto: HashMap::default(),
-            pcache: std::cell::RefCell::new(
-                vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice(),
-            ),
+            pcache: std::cell::RefCell::new(vec![(u32::MAX, 0, 0); PROTO_CACHE].into_boxed_slice()),
             proto_churn: HashMap::default(),
             churned: HashMap::default(),
             dead_proto_shapes: 0,
@@ -940,7 +938,12 @@ impl Shapes {
     /// with attributes `a` to an object of shape `shape`, as
     /// `PropertyMap::put_named_raw` does it; `None` when such an object
     /// would go to dictionary mode instead.
-    pub(crate) fn add_shape(&mut self, shape: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
+    pub(crate) fn add_shape(
+        &mut self,
+        shape: ShapeId,
+        key: &PropertyKey,
+        a: u8,
+    ) -> Option<ShapeId> {
         let n = self.shapes[shape as usize].len as usize;
         (n < MAX_SHAPED || (n < MAX_SHAPED_NAMED && self.named_store.get()))
             .then(|| self.transition(shape, key, a))
@@ -983,7 +986,7 @@ impl Shapes {
     /// one; the shape records stay (ids are never reused).
     ///
     /// `freed_realms` realms were freed by the collection: up to
-    /// [`REALM_PROTO_SHAPES`] emptied shapes per freed realm are the
+    /// `REALM_PROTO_SHAPES` emptied shapes per freed realm are the
     /// realm's own prototypes dying with it, not churn, and the memory
     /// guard does not count them (one VM hosts every frame of a page; a
     /// benchmark harness creates a realm per test).
@@ -1129,7 +1132,7 @@ impl Shapes {
     /// shapes, property chains, prototype shapes (live and emptied, see
     /// [`Shapes::prune_protos`]), the emptied ones the memory guard counts,
     /// the objects the memory guard and the churn guard sent to dictionary
-    /// mode (see [`Shapes::alloc_shape`], [`Shapes::set_proto_shape`]),
+    /// mode (see `Shapes::alloc_shape`, `Shapes::set_proto_shape`),
     /// approximate bytes.
     pub fn stats_json(&self) -> String {
         format!(
@@ -1624,11 +1627,25 @@ impl PropertyMap {
         for (_, _, slot) in d.entries.iter().flatten() {
             match slot {
                 RawSlot::Data(v) => {
-                    push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, *v);
+                    push_word(
+                        &mut shapes.bufs,
+                        hint,
+                        &mut len,
+                        &mut inline,
+                        &mut overflow,
+                        *v,
+                    );
                 }
                 RawSlot::Accessor(p) => {
                     for v in p.words() {
-                        push_word(&mut shapes.bufs, hint, &mut len, &mut inline, &mut overflow, v);
+                        push_word(
+                            &mut shapes.bufs,
+                            hint,
+                            &mut len,
+                            &mut inline,
+                            &mut overflow,
+                            v,
+                        );
                     }
                 }
             }

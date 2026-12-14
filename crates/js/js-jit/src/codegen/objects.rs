@@ -431,11 +431,10 @@ impl Tx<'_, '_> {
         // Kind (bits 32..40) and depth (40..44).
         let kd = self.b.ins().ushr_imm_s(head, 32);
         let kd = self.b.ins().band_imm_s(kd, 0xfff);
-        let c2 = self.b.ins().icmp_imm_s(
-            IntCC::Equal,
-            kd,
-            i64::from(k) | ((depth as i64) << 8),
-        );
+        let c2 = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, kd, i64::from(k) | ((depth as i64) << 8));
         let ok = self.b.ins().band(c1, c2);
         self.guard(ok, slow);
         let mut cur = r;
@@ -493,10 +492,10 @@ impl Tx<'_, '_> {
     pub(super) fn fast_helper_with(&mut self, pc: usize, addr: i64, args: [V; 3], miss: Block) {
         let ctx = self.ctx();
         let callee = self.b.ins().iconst(PTR, addr);
-        let inst = self
-            .b
-            .ins()
-            .call_indirect(self.sig_fast, callee, &[ctx, args[0], args[1], args[2]]);
+        let inst =
+            self.b
+                .ins()
+                .call_indirect(self.sig_fast, callee, &[ctx, args[0], args[1], args[2]]);
         self.forget_frame();
         let done = self.b.inst_results(inst)[0];
         let next = self.next_block(pc);
@@ -530,7 +529,10 @@ impl Tx<'_, '_> {
             return false;
         };
         let k = self.code.ic_kind(ic);
-        if !store && matches!(k & !kind::X, kind::PROTO_ACCESSOR | kind::OWN_ACCESSOR) && getter_direct() {
+        if !store
+            && matches!(k & !kind::X, kind::PROTO_ACCESSOR | kind::OWN_ACCESSOR)
+            && getter_direct()
+        {
             let depth = oxide_js_vm::ic::head_depth(self.code.ic_head(ic));
             if k == kind::PROTO_ACCESSOR && (1..=4).contains(&depth) && getter_inline() {
                 // A prototype getter of a plain receiver (a class's `get

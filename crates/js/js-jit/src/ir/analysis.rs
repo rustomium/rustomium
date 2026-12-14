@@ -69,11 +69,13 @@ fn useful_ratio() -> usize {
 
 fn useful_rule() -> UsefulRule {
     static R: std::sync::OnceLock<UsefulRule> = std::sync::OnceLock::new();
-    *R.get_or_init(|| match std::env::var("OXJS_IR_USEFUL").as_deref().map(str::trim) {
-        Ok("opt1") => UsefulRule::Opt1,
-        Ok("all") => UsefulRule::All,
-        _ => UsefulRule::Jsir,
-    })
+    *R.get_or_init(
+        || match std::env::var("OXJS_IR_USEFUL").as_deref().map(str::trim) {
+            Ok("opt1") => UsefulRule::Opt1,
+            Ok("all") => UsefulRule::All,
+            _ => UsefulRule::Jsir,
+        },
+    )
 }
 /// Which named loads of a function compile without a deopt on a miss
 /// (design-jsir.md §14.22): none, those outside loops, or all.
@@ -131,12 +133,14 @@ pub(crate) fn soft_mode() -> SoftMode {
         return m;
     }
     static M: std::sync::OnceLock<SoftMode> = std::sync::OnceLock::new();
-    *M.get_or_init(|| match std::env::var("OXJS_IR_SOFT").as_deref().map(str::trim) {
-        Ok("func") => SoftMode::Func,
-        Ok("site") => SoftMode::Site,
-        Ok("after") => SoftMode::After,
-        _ => SoftMode::Off,
-    })
+    *M.get_or_init(
+        || match std::env::var("OXJS_IR_SOFT").as_deref().map(str::trim) {
+            Ok("func") => SoftMode::Func,
+            Ok("site") => SoftMode::Site,
+            Ok("after") => SoftMode::After,
+            _ => SoftMode::Off,
+        },
+    )
 }
 
 /// `OXJS_IR_GENERIC_HEAT`: generic code ([`Plan::generic`]) is compiled after
@@ -163,9 +167,9 @@ pub(crate) const MAX_RECOMPILES: u32 = 8;
 /// [`MAX_RECOMPILES`]).
 pub(crate) fn max_recompiles(insns: usize) -> u32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| {
-        std::env::var("OXJS_IR_RECOMPILE_BUDGET").map_or(true, |v| v.trim() != "0")
-    }) {
+    if !*ON
+        .get_or_init(|| std::env::var("OXJS_IR_RECOMPILE_BUDGET").map_or(true, |v| v.trim() != "0"))
+    {
         return MAX_RECOMPILES;
     }
     (2_000 / insns.max(1)).clamp(2, MAX_RECOMPILES as usize) as u32
@@ -1184,7 +1188,10 @@ impl Plan {
         }
         if generic {
             let named_failed = self.failed.iter().enumerate().any(|(pc, &f)| {
-                f && matches!(code.insns[pc], Insn::GetNamed { .. } | Insn::SetNamed { .. })
+                f && matches!(
+                    code.insns[pc],
+                    Insn::GetNamed { .. } | Insn::SetNamed { .. }
+                )
             });
             if mode == SoftMode::After && !named_failed {
                 fallback

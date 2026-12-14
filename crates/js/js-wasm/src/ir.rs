@@ -468,7 +468,12 @@ pub enum Op {
     BrOnNonNull { a: u32, to: u32 },
     /// Jumps if whether the reference in slot `a` matches type `cast`
     /// ([`FuncCode::casts`]) is `on` (`br_on_cast`, `br_on_cast_fail`).
-    BrOnCast { a: u32, cast: u32, to: u32, on: bool },
+    BrOnCast {
+        a: u32,
+        cast: u32,
+        to: u32,
+        on: bool,
+    },
     /// `ref.test`: whether `a` matches type `cast`.
     RefTest { d: u32, a: u32, cast: u32 },
     /// `ref.cast`: copies `a` to `d`, trapping if it does not match type
@@ -501,9 +506,19 @@ pub enum Op {
     /// `array.new_fixed ty n`: the values at `base..`.
     ArrayNewFixed { d: u32, ty: u32, base: u32, n: u32 },
     /// `array.new_data ty seg`: offset and length at `base..`.
-    ArrayNewData { d: u32, ty: u32, seg: u32, base: u32 },
+    ArrayNewData {
+        d: u32,
+        ty: u32,
+        seg: u32,
+        base: u32,
+    },
     /// `array.new_elem ty seg`: offset and length at `base..`.
-    ArrayNewElem { d: u32, ty: u32, seg: u32, base: u32 },
+    ArrayNewElem {
+        d: u32,
+        ty: u32,
+        seg: u32,
+        base: u32,
+    },
     /// `array.get{_s,_u} ty`: the array in `a`, the index in `i`.
     ArrayGet {
         d: u32,

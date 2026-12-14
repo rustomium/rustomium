@@ -73,7 +73,11 @@ fn worker_has_url_pattern() {
         &mut page,
         "<script>const w = new Worker('p.js'); w.onmessage = (e) => { console.log(e.data); console.log('DONE'); };</script>",
     );
-    assert!(out.contains(&"function,7,false".to_owned()), "{}", lines(&out));
+    assert!(
+        out.contains(&"function,7,false".to_owned()),
+        "{}",
+        lines(&out)
+    );
 }
 
 /// A worker's `performance.timeOrigin` is the Unix time of its creation:
@@ -170,7 +174,11 @@ fn posting_messages_loads_no_lazy_prelude() {
         &mut page,
         "<script>const w = new Worker('lazy.js'); let n = 0; w.onmessage = (e) => { if (++n === 2) { console.log(e.data); console.log('DONE'); } };</script>",
     );
-    assert!(out.iter().any(|l| l == "false|true|function|true"), "{}", lines(&out));
+    assert!(
+        out.iter().any(|l| l == "false|true|function|true"),
+        "{}",
+        lines(&out)
+    );
 }
 
 #[test]

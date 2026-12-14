@@ -247,7 +247,11 @@ impl Vm {
         }
         if let Some(b) = self.keyed_has_own_guard(guard, s) {
             if icstats::on() {
-                icstats::count(if b { C::HasOwnTableTrue } else { C::HasOwnTableFalse });
+                icstats::count(if b {
+                    C::HasOwnTableTrue
+                } else {
+                    C::HasOwnTableFalse
+                });
             }
             if icstats::verify() {
                 assert_eq!(
@@ -1349,7 +1353,11 @@ impl Vm {
                         // The optimizing tier inlines the functions an
                         // `apply` forwards to (design-jsir.md §14.26).
                         let key = std::rc::Rc::as_ptr(&fd.code) as usize;
-                        self.frames[fi].code.jit.note_apply(self.frames[fi].pc.saturating_sub(1), key, t.to_bits());
+                        self.frames[fi].code.jit.note_apply(
+                            self.frames[fi].pc.saturating_sub(1),
+                            key,
+                            t.to_bits(),
+                        );
                         self.push_function_frame(
                             t,
                             new_this,
@@ -2112,7 +2120,8 @@ impl Vm {
     /// (`Some(None)` when done), or `None` when the generic protocol is
     /// needed (other kinds, holes, non-arrays).
     pub(crate) fn array_iter_step(&mut self, it: ObjRef) -> Option<Option<Value>> {
-        let ObjectKind::Slots(crate::object::tags::ARRAY_ITERATOR, s) = &self.obj_for_kind(it).kind else {
+        let ObjectKind::Slots(crate::object::tags::ARRAY_ITERATOR, s) = &self.obj_for_kind(it).kind
+        else {
             return None;
         };
         let (Value::Number(index), Value::Number(kind)) = (s.get(1)?, s.get(2)?) else {
@@ -3279,7 +3288,7 @@ impl Vm {
     /// `length`, or a receiver no cache entry can describe.
     /// `o[key] = v` for compiled code (`h_set_keyed_str`) when the
     /// megamorphic cache's store entries answer it (see
-    /// [`Vm::set_keyed_string`]): an own data property written or a cached
+    /// `Vm::set_keyed_string`): an own data property written or a cached
     /// transition. False (nothing done) for anything else, including a
     /// setter. Runs no JavaScript and does not collect.
     pub fn jit_keyed_string_store(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {
@@ -3291,7 +3300,9 @@ impl Vm {
         }
         let s = self.shapes.prims.str(p);
         if s.as_array_index().is_some()
-            || (s.len() == 6 && s.eq_str("length") && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
+            || (s.len() == 6
+                && s.eq_str("length")
+                && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
         {
             return false;
         }
@@ -3302,16 +3313,27 @@ impl Vm {
         }
         let scratch = InlineCache::default();
         let v = self.shapes.prims.val(&v);
-        let done = matches!(self.mega_store(&scratch, obj, guard, &s, &v), StoreHit::Done);
+        let done = matches!(
+            self.mega_store(&scratch, obj, guard, &s, &v),
+            StoreHit::Done
+        );
         if done && icstats::on() {
             icstats::count(C::KeyedSetMegaJit);
         }
         done
     }
 
-    fn set_keyed_string(&mut self, obj: ObjRef, s: &JsStr, v: &Value, strict: bool) -> Option<JsResult<()>> {
+    fn set_keyed_string(
+        &mut self,
+        obj: ObjRef,
+        s: &JsStr,
+        v: &Value,
+        strict: bool,
+    ) -> Option<JsResult<()>> {
         if s.as_array_index().is_some()
-            || (s.len() == 6 && s.eq_str("length") && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
+            || (s.len() == 6
+                && s.eq_str("length")
+                && matches!(self.obj_for_kind(obj).kind, ObjectKind::Array { .. }))
         {
             return None;
         }

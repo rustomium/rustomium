@@ -70,9 +70,15 @@ pub(crate) fn changes_shapes(g: &Graph, body: &[bool]) -> bool {
     g.blocks.iter().enumerate().any(|(bi, b)| {
         body[bi]
             && (matches!(b.term, Term::Bridge { .. })
-                || b.insts
-                    .iter()
-                    .any(|&v| matches!(g.inst(v).op, Op::Insn(_) | Op::ExecInlined { .. } | Op::CallLazy { .. } | Op::NamedSetV { .. })))
+                || b.insts.iter().any(|&v| {
+                    matches!(
+                        g.inst(v).op,
+                        Op::Insn(_)
+                            | Op::ExecInlined { .. }
+                            | Op::CallLazy { .. }
+                            | Op::NamedSetV { .. }
+                    )
+                }))
     })
 }
 
@@ -128,7 +134,10 @@ pub(crate) fn run(g: &mut Graph) -> usize {
                 if (konst.is_none() && body[g.inst(o).block.index()])
                     || g.no_hoist.get(d.pc as usize).copied().unwrap_or(true)
                     || cands.iter().any(|&(s, p, y, x, k, _)| {
-                        s == set && p == kinds && y == lay && (x == o || (k.is_some() && k == konst))
+                        s == set
+                            && p == kinds
+                            && y == lay
+                            && (x == o || (k.is_some() && k == konst))
                     })
                 {
                     continue;

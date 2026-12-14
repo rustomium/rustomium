@@ -80,7 +80,10 @@ pub(crate) fn timed<T>(i: usize, f: impl FnOnce() -> T) -> T {
     }
     let t = std::time::Instant::now();
     let r = f();
-    PHASE_NS[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    PHASE_NS[i].fetch_add(
+        t.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     r
 }
 
@@ -141,11 +144,7 @@ pub(crate) fn backend() -> Backend {
 /// with `none` (design-multitier.md §13: functions that keep deopting tend
 /// to deopt again, and `opt` costs about 40 % more worker time; numeric
 /// kernels often deopt once early and keep `opt` for that recompilation).
-pub(crate) fn wants_opt(
-    plan: &analysis::Plan,
-    code: &crate::codegen::Source,
-    deopts: u32,
-) -> bool {
+pub(crate) fn wants_opt(plan: &analysis::Plan, code: &crate::codegen::Source, deopts: u32) -> bool {
     match backend() {
         Backend::Opt => true,
         Backend::Fast | Backend::None => false,
@@ -289,7 +288,9 @@ pub(crate) fn translate(
         })
         .map_err(|e| format!("verifier: {e}"))?;
     }
-    timed(7, || lower::lower(&g, func, fctx, code, data, helpers, cc, config));
+    timed(7, || {
+        lower::lower(&g, func, fctx, code, data, helpers, cc, config)
+    });
     if verify_enabled() {
         // Cranelift's own verifier (on in debug builds' compilations, off in
         // release ones): invalid CLIF is a refusal here rather than a panic

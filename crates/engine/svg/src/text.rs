@@ -331,7 +331,11 @@ fn layout(r: &mut Renderer<'_>, node: NodeId, style: &Style, st: &State) -> Opti
     let scale = {
         let [a, b, c, d, ..] = st.ctm.0;
         let s = (a * d - b * c).abs().sqrt();
-        if s.is_finite() && s > 0.0 { s as f32 } else { 1.0 }
+        if s.is_finite() && s > 0.0 {
+            s as f32
+        } else {
+            1.0
+        }
     };
     let mut c = Collector {
         r,
