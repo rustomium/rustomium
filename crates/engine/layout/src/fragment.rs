@@ -382,7 +382,10 @@ impl TextOffsets {
 /// ([`FragmentList::kinds`]), so that the passes over a new layout that
 /// look for a few boxes (transformed, sticky, scroll containers, size
 /// containers, boxes with images) skip the rest: a relayout shares most
-/// lists with the previous one, and what they remember with them.
+/// lists with the previous one, and what they remember with them. It
+/// remembers the scrollable overflow its subtrees reach as well
+/// ([`FragmentList::extent`]), which every pass needs for the document's
+/// size and for sticky boxes.
 #[derive(Clone, Default)]
 pub struct FragmentList(Arc<ListInner>);
 
@@ -392,6 +395,11 @@ struct ListInner {
     /// [`FragmentKinds`] of the subtrees with [`KINDS_KNOWN`] set, or 0:
     /// not computed since the list last changed.
     kinds: std::sync::atomic::AtomicU8,
+    /// The extent of [`FragmentList::extent`] (two `f32`s' bits), valid
+    /// while `extent_known` is set: not computed since the list last
+    /// changed otherwise.
+    extent: std::sync::atomic::AtomicU64,
+    extent_known: std::sync::atomic::AtomicBool,
 }
 
 impl Clone for ListInner {
@@ -400,6 +408,8 @@ impl Clone for ListInner {
         ListInner {
             items: self.items.clone(),
             kinds: std::sync::atomic::AtomicU8::new(0),
+            extent: std::sync::atomic::AtomicU64::new(0),
+            extent_known: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -564,6 +574,43 @@ impl FragmentList {
         (k, exact)
     }
 
+    /// The far corner (right, bottom) of the scrollable overflow the
+    /// list's fragments reach, as the children of an untransformed box at
+    /// the origin: what [`crate::scroll_extent`] finds below such a box,
+    /// `-inf` where nothing counts. Computed with `compute` on the first
+    /// call after the list changed (any mutable access forgets it, as
+    /// [`FragmentList::kinds`]); `compute` returns the extent and whether
+    /// it may be kept (it looked at every fragment), and so does this.
+    pub(crate) fn extent(
+        &self,
+        compute: impl FnOnce(&[Fragment]) -> ((f32, f32), bool),
+    ) -> ((f32, f32), bool) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        if let Some(e) = self.remembered_extent() {
+            return (e, true);
+        }
+        let (e, keep) = compute(&self.0.items);
+        if keep && !e.0.is_nan() && !e.1.is_nan() {
+            let bits = (u64::from(e.0.to_bits()) << 32) | u64::from(e.1.to_bits());
+            self.0.extent.store(bits, Relaxed);
+            self.0.extent_known.store(true, Release);
+        }
+        (e, keep)
+    }
+
+    /// The extent the list remembers (see [`FragmentList::extent`]), if
+    /// any.
+    fn remembered_extent(&self) -> Option<(f32, f32)> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        self.0.extent_known.load(Acquire).then(|| {
+            let bits = self.0.extent.load(Relaxed);
+            (
+                f32::from_bits((bits >> 32) as u32),
+                f32::from_bits(bits as u32),
+            )
+        })
+    }
+
     /// The kinds the list remembers (`None`: not computed since it last
     /// changed), to put back with [`FragmentList::restore_kinds`] after a
     /// change that cannot alter them.
@@ -641,6 +688,15 @@ impl FragmentList {
                 ));
             }
         }
+        if let Some(e) = self.remembered_extent() {
+            let now = crate::list_extent_uncached(&self.0.items);
+            if e != now {
+                return Some(format!(
+                    "a list of {} fragments at depth {depth} remembers the extent {e:?}, its fragments reach {now:?}",
+                    self.0.items.len(),
+                ));
+            }
+        }
         self.0
             .items
             .iter()
@@ -651,7 +707,8 @@ impl FragmentList {
 
 impl FragmentTree {
     /// Checks what the child lists remember about their subtrees
-    /// ([`FragmentList::kinds`]) against the fragments: a description of
+    /// ([`FragmentList::kinds`], [`FragmentList::extent`]) against the
+    /// fragments: a description of
     /// the first list that is wrong (a fragment was changed without its
     /// list knowing), or `None`. For tests and layout verification.
     pub fn stale_fragment_kinds(&self) -> Option<String> {
@@ -676,6 +733,7 @@ impl std::ops::DerefMut for FragmentList {
     fn deref_mut(&mut self) -> &mut Vec<Fragment> {
         let inner = Arc::make_mut(&mut self.0);
         *inner.kinds.get_mut() = 0;
+        *inner.extent_known.get_mut() = false;
         &mut inner.items
     }
 }
@@ -684,7 +742,7 @@ impl From<Vec<Fragment>> for FragmentList {
     fn from(v: Vec<Fragment>) -> Self {
         FragmentList(Arc::new(ListInner {
             items: v,
-            kinds: std::sync::atomic::AtomicU8::new(0),
+            ..ListInner::default()
         }))
     }
 }

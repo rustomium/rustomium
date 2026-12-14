@@ -97,14 +97,14 @@ pub use compare::first_difference;
 pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
-    AbsposSlot, AnchorScroll, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentKinds,
-    FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult, LegendGap, LineFragment,
-    PositionedGlyph, TextFragment, TextOffsets, TextRun,
+    AbsposSlot, AnchorScroll, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment,
+    FragmentKinds, FragmentList, FragmentTree, GridAxisTracks, GridTracks, HitTestResult,
+    LegendGap, LineFragment, PositionedGlyph, TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, KeptSize, LayoutCache};
-pub use paged::{MAX_PAGES, paginate};
 pub use observe::{BoxKey, ObservedAncestor, ObservedBox, accumulate_transform, map_rect};
+pub use paged::{MAX_PAGES, paginate};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, is_user_scroller, max_scroll,
@@ -451,12 +451,33 @@ pub fn refresh_document_size(tree: &mut FragmentTree) {
 /// skipping content clipped by `overflow` boxes. Transformed boxes count
 /// with their transformed bounding box (`acc` maps untransformed document
 /// coordinates to the final ones).
+///
+/// Below untransformed boxes the extent of a child list is the one it
+/// remembers ([`FragmentList::extent`], as if its box were at the origin,
+/// moved to where the box is): a relayout shares the lists of unchanged
+/// subtrees, so a pass only looks at what changed.
 pub(crate) fn scroll_extent(
     f: &Fragment,
     origin: Point,
     acc: &transform::Affine,
     extent: &mut (f32, f32),
     depth: usize,
+) {
+    let mut complete = true;
+    extent_of(f, origin, acc, extent, depth, &mut complete, true);
+}
+
+/// [`scroll_extent`], with the extents the lists remember (`cached`) or
+/// not (the same arithmetic); clears `complete` when something was too
+/// deep to look at.
+fn extent_of(
+    f: &Fragment,
+    origin: Point,
+    acc: &transform::Affine,
+    extent: &mut (f32, f32),
+    depth: usize,
+    complete: &mut bool,
+    cached: bool,
 ) {
     let r = f.rect().translate(origin.x, origin.y);
     let own;
@@ -484,11 +505,54 @@ pub(crate) fn scroll_extent(
         return;
     }
     if depth > MAX_DEPTH * 4 {
+        *complete = false;
         return;
     }
-    for c in f.children() {
-        scroll_extent(c, r.origin(), acc, extent, depth + 1);
+    let Some(list) = f.child_list() else {
+        return;
+    };
+    if *acc == transform::IDENTITY {
+        let compute = |items: &[Fragment]| {
+            let mut e = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            let mut all = true;
+            for c in items {
+                let id = &transform::IDENTITY;
+                extent_of(c, Point::ZERO, id, &mut e, depth + 1, &mut all, cached);
+            }
+            (e, all)
+        };
+        let ((x, y), all) = if cached {
+            list.extent(compute)
+        } else {
+            compute(&list[..])
+        };
+        *complete &= all;
+        extent.0 = extent.0.max(r.x + x);
+        extent.1 = extent.1.max(r.y + y);
+        return;
     }
+    for c in list {
+        extent_of(c, r.origin(), acc, extent, depth + 1, complete, cached);
+    }
+}
+
+/// What [`FragmentList::extent`] remembers for `items` (at `depth` 0),
+/// computed without what the lists below remember (for checking them).
+pub(crate) fn list_extent_uncached(items: &[Fragment]) -> (f32, f32) {
+    let mut e = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut all = true;
+    for c in items {
+        extent_of(
+            c,
+            Point::ZERO,
+            &transform::IDENTITY,
+            &mut e,
+            1,
+            &mut all,
+            false,
+        );
+    }
+    e
 }
 
 /// The text of a DOM text node, if `node` is one (convenience for callers
