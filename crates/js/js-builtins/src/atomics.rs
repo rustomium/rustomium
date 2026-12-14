@@ -254,7 +254,7 @@ fn shared_lock(vm: &Vm, b: ObjRef) -> Option<MutexGuard<'static, WaitList>> {
 
 /// Host data key: how long a synchronous `Atomics.wait` may block, in
 /// milliseconds (a Number, `Infinity` for no bound), or `false` when the
-/// agent cannot suspend ([[CanBlock]] false: `wait` throws a TypeError).
+/// agent cannot suspend (\[\[CanBlock]] false: `wait` throws a TypeError).
 /// Absent: one second, after which the wait reports "timed-out".
 pub const CAN_BLOCK_KEY: &str = "oxide-js.atomics.can-block";
 const AGENT_KEY: &str = "oxide-js.atomics.agent";
