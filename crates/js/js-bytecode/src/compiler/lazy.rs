@@ -156,7 +156,7 @@ thread_local! {
     /// Large trees of dead units not released yet (see
     /// [`release_dead_trees`]), and the number of [`defer_tree_drops`]
     /// calls not ended yet (none: units drop their trees at once).
-    static DEAD_TREES: RefCell<(Vec<Tree>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+    static DEAD_TREES: RefCell<(Vec<DeadTree>, usize)> = const { RefCell::new((Vec::new(), 0)) };
     /// Bumped whenever a tree is built (see [`syntax_tree_epoch`]).
     static EPOCH: Cell<u64> = const { Cell::new(0) };
 }
@@ -176,6 +176,20 @@ const DEFER_TREE_BYTES: usize = 256 << 10;
 /// Nodes, strings or scopes released per slice of
 /// [`release_dead_trees`] (some tens of microseconds).
 const TREE_SLICE: usize = 1024;
+
+/// Trees with at most this many arena bytes are dropped in one go by
+/// [`release_dead_trees`] (about 2 ms for 16 MiB): dropping a tree in
+/// slices between safepoints costs about twice as much in all, the
+/// mutator having evicted the tree and the allocator's page data from the
+/// caches by the next slice.
+const WHOLE_TREE_BYTES: usize = if cfg!(test) { 8 << 20 } else { 16 << 20 };
+
+/// A tree of a dead unit waiting for [`release_dead_trees`].
+struct DeadTree {
+    tree: Tree,
+    /// Dropped in one go rather than in slices (see [`WHOLE_TREE_BYTES`]).
+    whole: bool,
+}
 
 /// Until the matching [`end_tree_drop_deferral`], units of this thread
 /// that die hand their large syntax trees to [`release_dead_trees`]
@@ -205,7 +219,7 @@ pub fn end_tree_drop_deferral() {
 pub fn release_dead_trees(deadline: Option<Instant>) -> bool {
     DEAD_TREES.with_borrow_mut(|(q, _)| {
         while let Some(t) = q.last_mut() {
-            if t.release_some(TREE_SLICE) {
+            if t.whole || t.tree.release_some(TREE_SLICE) {
                 q.pop();
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -232,7 +246,8 @@ impl Drop for Unit {
         let Some(tree) = self.tree.get_mut().take() else {
             return;
         };
-        if tree.program.ast.heap_bytes() < DEFER_TREE_BYTES {
+        let bytes = tree.program.ast.heap_bytes();
+        if bytes < DEFER_TREE_BYTES {
             return;
         }
         let Ok(tree) = Rc::try_unwrap(tree) else {
@@ -246,7 +261,10 @@ impl Drop for Unit {
                 && q.1 > 0
                 && let Some(t) = tree.take()
             {
-                q.0.push(t);
+                q.0.push(DeadTree {
+                    tree: t,
+                    whole: bytes <= WHOLE_TREE_BYTES,
+                });
             }
         });
     }
@@ -578,13 +596,18 @@ mod tests {
 
     #[test]
     fn dead_trees_are_released_in_slices_while_deferred() {
-        // A script whose tree is over the deferral threshold.
-        let mut src = String::new();
-        for i in 0..4000 {
-            src.push_str(&format!(
-                "function f{i}(a) {{ return [a, a + {i}, {{k: a}}].map((x) => x); }}\n"
-            ));
-        }
+        // Scripts whose trees are over the deferral threshold, and (the
+        // second) over the size dropped in one go.
+        let source = |n| {
+            let mut src = String::new();
+            for i in 0..n {
+                src.push_str(&format!(
+                    "function f{i}(a) {{ return [a, a + {i}, {{k: a}}].map((x) => x); }}\n"
+                ));
+            }
+            src
+        };
+        let (src, big) = (source(4000), source(20000));
         let pending = || super::dead_trees_pending();
         assert!(!pending());
         // Without a deferral the tree goes with its unit.
@@ -593,6 +616,10 @@ mod tests {
         super::defer_tree_drops();
         drop(script(&src));
         if super::enabled() {
+            assert!(pending());
+            // Dropped whole.
+            assert!(!super::release_dead_trees(Some(std::time::Instant::now())));
+            drop(script(&big));
             assert!(pending());
             let mut slices = 0;
             while super::release_dead_trees(Some(std::time::Instant::now())) {
