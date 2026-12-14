@@ -27,7 +27,8 @@ pub struct ProcessUsage {
 }
 
 /// The usage of process `pid` now, or `None` if it does not exist (any
-/// more), cannot be queried, or the platform is not supported.
+/// more, or a zombie on Linux), cannot be queried, or the platform is not
+/// supported.
 pub fn process_usage(pid: u32) -> Option<ProcessUsage> {
     if pid == 0 {
         return None;
@@ -68,7 +69,12 @@ fn parse_stat_ticks(stat: &str) -> Option<u64> {
     let (_, rest) = stat.rsplit_once(')')?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
     // After the name: state(3) ppid(4) ... utime(14) stime(15); `rest`
-    // starts at field 3.
+    // starts at field 3. A zombie (Z, or X while it is reaped) has exited:
+    // it only waits for its parent to collect the status, and a renderer
+    // the browser killed may stay one until its handle is joined.
+    if matches!(fields.first(), Some(&("Z" | "X"))) {
+        return None;
+    }
     let utime: u64 = fields.get(11)?.parse().ok()?;
     let stime: u64 = fields.get(12)?.parse().ok()?;
     Some(utime + stime)
@@ -105,6 +111,9 @@ mod tests {
         assert_eq!(parse_stat_ticks(line), Some(325));
         assert_eq!(parse_stat_ticks("1 (x) S 1"), None);
         assert_eq!(parse_stat_ticks("garbage"), None);
+        let zombie =
+            "1234 (rustomium) Z 1 1234 1234 0 -1 4194560 1000 0 0 0 250 75 0 0 20 0 1 0 100 0 0";
+        assert_eq!(parse_stat_ticks(zombie), None);
     }
 
     #[test]
