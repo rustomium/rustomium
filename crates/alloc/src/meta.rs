@@ -559,6 +559,7 @@ impl Segment {
             COMMITTED_PEAK.fetch_max(total, Relaxed);
         } else {
             counter.fetch_sub(changed << COMMIT_SHIFT, Relaxed);
+            let _ = DECOMMITTED.try_with(|d| d.set(d.get().wrapping_add(changed << COMMIT_SHIFT)));
         }
     }
 
@@ -824,6 +825,17 @@ pub(crate) static SEGMENTS: AtomicUsize = AtomicUsize::new(0);
 /// Committed bytes of segment page areas (headers not included), by kind:
 /// small, medium, huge (unused), large.
 pub(crate) static COMMITTED: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+
+thread_local! {
+    /// Bytes this thread decommitted (see [`decommitted`]).
+    static DECOMMITTED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Bytes the current thread has decommitted so far (wraps; only
+/// differences are used): what bounds a purge's work (`Heap::purge`).
+pub(crate) fn decommitted() -> usize {
+    DECOMMITTED.try_with(Cell::get).unwrap_or(0)
+}
 
 /// Milliseconds since the first call (wraps after 49 days; only
 /// differences are used).

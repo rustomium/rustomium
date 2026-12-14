@@ -148,12 +148,26 @@ pub(crate) struct Heap {
     pool_next: Cell<Option<&'static Heap>>,
     /// When free pages were last purged (`meta::ticks()`).
     last_purge: Cell<u32>,
+    /// The last purge stopped at [`PURGE_STEP_BYTES`]: the next one comes
+    /// [`PURGE_STEP_DELAY`] later.
+    purge_more: Cell<bool>,
 }
 
 /// A heap purges its free memory (see `Heap::purge`) when pages are freed,
 /// at most once in this many milliseconds, which bounds the cost of pages
 /// that are freed and reused over and over.
 const PURGE_DELAY: u32 = 250;
+
+/// Bytes a purge decommits at most before it stops (unless asked by
+/// [`trim`] or another thread): decommitting costs about 0.1 ms per MiB
+/// on Windows, and a heap that freed hundreds of megabytes since its last
+/// purge (a dead script's syntax trees) otherwise stops at a single free
+/// or allocation for 10–15 ms.
+const PURGE_STEP_BYTES: usize = 8 << 20;
+
+/// Milliseconds between the steps of a purge stopped at
+/// [`PURGE_STEP_BYTES`].
+const PURGE_STEP_DELAY: u32 = 4;
 
 impl std::fmt::Debug for Heap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -181,6 +195,7 @@ impl Heap {
             seg_full: SegList::new(),
             pool_next: Cell::new(None),
             last_purge: Cell::new(0),
+            purge_more: Cell::new(false),
         }
     }
 
@@ -350,19 +365,29 @@ impl Heap {
     fn maybe_purge(&'static self) {
         let now = meta::ticks();
         let wanted = self.purge_wanted.load(Relaxed);
-        if !wanted && now.wrapping_sub(self.last_purge.get()) < PURGE_DELAY {
+        let delay = if self.purge_more.get() {
+            PURGE_STEP_DELAY
+        } else {
+            PURGE_DELAY
+        };
+        if !wanted && now.wrapping_sub(self.last_purge.get()) < delay {
             return;
         }
         if wanted {
             self.purge_wanted.store(false, Relaxed);
         }
-        self.purge(now);
+        self.purge(now, !wanted);
     }
 
     /// Returns free memory to the OS: empty current pages are retired, the
     /// insides of free large blocks and the free pages are decommitted.
-    fn purge(&'static self, now: u32) {
+    /// With `step`, stops after decommitting [`PURGE_STEP_BYTES`] (the
+    /// pages and segments already purged cost little in the next step).
+    fn purge(&'static self, now: u32, step: bool) {
         self.last_purge.set(now);
+        let start = meta::decommitted();
+        let done = || step && meta::decommitted().wrapping_sub(start) >= PURGE_STEP_BYTES;
+        self.purge_more.set(true);
         // Blocks other threads freed come back, so pages they emptied can
         // go (otherwise they wait until this heap allocates in their class
         // again).
@@ -387,6 +412,9 @@ impl Heap {
                         page.purge_free_blocks();
                     }
                 }
+                if done() {
+                    return;
+                }
             }
         }
         for list in &self.avail {
@@ -394,8 +422,12 @@ impl Heap {
             while let Some(seg) = cur {
                 cur = seg.next.get();
                 seg.purge();
+                if done() {
+                    return;
+                }
             }
         }
+        self.purge_more.set(false);
     }
 
     /// Takes over an abandoned segment: its pages join this heap's lists.
@@ -596,10 +628,10 @@ pub(crate) fn trim() {
     }
     if let Some(heap) = current_if_any() {
         heap.purge_wanted.store(false, Relaxed);
-        heap.purge(meta::ticks());
+        heap.purge(meta::ticks(), false);
     }
     let _guard = GLOBAL_LOCK.lock();
-    GLOBAL.purge(meta::ticks());
+    GLOBAL.purge(meta::ticks(), false);
 }
 
 /// Allocates from the global heap (threads without a heap).
