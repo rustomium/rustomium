@@ -488,6 +488,10 @@ pub fn parse_fragment_with(
         .find(|&n| dom.is_html_element(n, "form"));
 
     let temp = dom.create_document();
+    // (Nothing outside this function sees the temporary document or the
+    // fragment yet: what their nodes become is logged when they move out
+    // of them.)
+    dom.stop_logging(temp);
     dom.set_scripting_enabled(temp, scripting);
     let fragment_context = FragmentContext {
         namespace,
@@ -509,6 +513,7 @@ pub fn parse_fragment_with(
     );
 
     let fragment = dom.create_document_fragment(context_document);
+    dom.stop_logging(fragment);
     if let Some(root) = dom.document_element(temp) {
         while let Some(child) = dom.first_child(root) {
             dom.unlink(child);
@@ -520,6 +525,8 @@ pub fn parse_fragment_with(
         NodeData::Document(d) => d.template_owner,
         _ => None,
     };
+    dom.resume_logging(fragment);
+    dom.resume_logging(temp);
     dom.free_subtree(temp);
     if let Some(owner) = temp_owner {
         // Anything still in the temporary template owner document was moved

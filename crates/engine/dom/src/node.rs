@@ -691,6 +691,9 @@ pub struct Dom {
     /// The versions of the logged changes made through
     /// [`Dom::style_attribute_mut`] (ascending).
     style_changes: Vec<u64>,
+    /// Documents and fragments whose changes are not logged (see
+    /// [`Dom::stop_logging`]): the fragment parser's temporary documents.
+    unlogged: Vec<NodeId>,
     /// See [`Dom::inline_style`].
     inline_styles: InlineStyles,
     /// Per-document change counters (see [`Dom::document_version`]).
@@ -920,7 +923,53 @@ impl Dom {
         }
     }
 
+    /// Stops logging the changes of `node` (a document: of its nodes; a
+    /// document fragment: of its child list), a temporary node of a parser
+    /// or of a script API that nothing outside the caller refers to: no
+    /// consumer of the log ([`Dom::changes_since`]) knows the nodes it
+    /// holds, and what they become once moved out of it is logged then
+    /// (their insertion covers their subtrees). The version still moves
+    /// on. The template contents owner document made for a document later
+    /// is not logged either. Until [`Dom::resume_logging`].
+    ///
+    /// (A page that sets `innerHTML` in a loop builds hundreds of nodes per
+    /// call: logging their construction filled the log, and every
+    /// consumer lost it and started over, restyling the whole document.)
+    pub fn stop_logging(&mut self, node: NodeId) {
+        if !self.unlogged.contains(&node) {
+            self.unlogged.push(node);
+        }
+    }
+
+    /// Logs the changes of `node` (and of the template contents owner
+    /// document of a document) again (see [`Dom::stop_logging`]).
+    pub fn resume_logging(&mut self, node: NodeId) {
+        let owner = match self.try_node(node).map(|n| &n.data) {
+            Some(NodeData::Document(d)) => d.template_owner,
+            _ => None,
+        };
+        self.unlogged.retain(|&d| d != node && Some(d) != owner);
+    }
+
+    /// Whether `change` is one [`Dom::stop_logging`] leaves out: a change
+    /// of a node of an unlogged document, or of an unlogged fragment's
+    /// child list.
+    fn unlogged_change(&self, change: DomChange) -> bool {
+        let (subject, parent) = match change {
+            DomChange::Data(n) | DomChange::Children(n) => (n, None),
+            DomChange::Inserted(n) => (n, self.try_node(n).and_then(|n| n.parent)),
+            DomChange::Removed { parent, .. } => (parent, None),
+        };
+        // (A node's document is the document itself for a document.)
+        self.try_node(subject).is_some_and(|n| {
+            self.unlogged.contains(&n.node_document) || self.unlogged.contains(&subject)
+        }) || parent.is_some_and(|p| self.unlogged.contains(&p))
+    }
+
     pub(crate) fn record_change(&mut self, change: DomChange) {
+        if !self.unlogged.is_empty() && self.unlogged_change(change) {
+            return;
+        }
         if self.changes.len() >= MAX_CHANGES {
             // Forget the older half only: consumers that caught up recently
             // (the next restyle, live collections) stay incremental.
@@ -1234,6 +1283,9 @@ impl Dom {
         );
         if let NodeData::Document(d) = &mut self.node_mut(document).data {
             d.template_owner = Some(owner);
+        }
+        if self.unlogged.contains(&document) {
+            self.unlogged.push(owner);
         }
         owner
     }
