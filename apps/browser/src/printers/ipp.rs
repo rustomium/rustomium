@@ -304,7 +304,7 @@ pub(crate) enum Server {
 }
 
 impl Server {
-    /// `CUPS_SERVER` (a socket path or host[:port]), else the usual
+    /// `CUPS_SERVER` (a socket path or host\[:port]), else the usual
     /// socket if it exists, else `localhost:631`.
     pub(crate) fn find() -> Server {
         if let Ok(s) = std::env::var("CUPS_SERVER")

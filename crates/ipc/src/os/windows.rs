@@ -597,7 +597,7 @@ pub(crate) struct Child {
     started: Option<OwnedHandle>,
 }
 
-/// What [`Child::wait_started`] saw first.
+/// What `Child::wait_started` saw first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Started {
     /// The child reached its `main` and said so.

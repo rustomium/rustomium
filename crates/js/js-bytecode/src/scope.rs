@@ -152,7 +152,7 @@ pub struct Scope {
     /// every use of it is `arguments.length`, a read `arguments[k]` or
     /// `f.apply(x, arguments)` in this function's own code, which the
     /// compiler emits as `LdaArgc`, `GetArgKeyed` and `CallApplyArgs` on the
-    /// frame's arguments (see [`elide_arguments`]).
+    /// frame's arguments (see `elide_arguments`).
     pub args_elided: Option<bool>,
     /// Some use of `arguments` needs the object (see [`elide_arguments`]).
     args_heavy: bool,

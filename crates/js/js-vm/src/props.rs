@@ -1191,7 +1191,7 @@ impl Vm {
         self.shapes.bufs.values.take(n)
     }
 
-    /// An internal slot list ([`ObjectKind::Slots`](crate::object::ObjectKind::Slots))
+    /// An internal slot list ([`ObjectKind::Slots`])
     /// holding `values`, in a recycled box and buffer when there are some.
     pub fn slot_values<const N: usize>(&mut self, values: [Value; N]) -> crate::object::SlotValues {
         self.shapes.bufs.slot_list(values, N)

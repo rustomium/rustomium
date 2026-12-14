@@ -207,7 +207,7 @@ impl FontContext {
 
     /// Shapes a single line with an explicit paragraph direction.
     ///
-    /// Results are cached (see [`ShapeCache`]): layout shapes the same
+    /// Results are cached (see `ShapeCache`): layout shapes the same
     /// text with the same style in every pass (intrinsic sizes and line
     /// breaking, and again after each change elsewhere in the document).
     pub fn shape_with_direction(

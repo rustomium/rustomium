@@ -67,7 +67,7 @@ pub struct SymbolData {
 
 /// The index cell of a symbol or BigInt: a VM's primitive table keeps the
 /// value's slot there (plus one; 0: none) so that entering the same value
-/// again finds it (see [`crate::prims`]). It is not part of the value:
+/// again finds it (see `crate::prims`). It is not part of the value:
 /// clones start without one and comparisons ignore it.
 #[derive(Default)]
 pub struct GcIndex(std::cell::Cell<u32>);
@@ -205,7 +205,7 @@ pub enum Value {
 }
 
 /// A reference to an entry of the VM's primitive table (a string, symbol
-/// or BigInt that VM storage refers to; see [`crate::prims`]).
+/// or BigInt that VM storage refers to; see `crate::prims`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PrimRef(pub(crate) u32);
 
@@ -549,19 +549,19 @@ impl fmt::Debug for RawValue {
 /// The layout of a [`RawValue`], shared with the JIT: a 64-bit word,
 /// NaN-boxed.
 ///
-/// * A double is its own bits, below [`FIRST_TAGGED`]: every NaN the VM
-///   stores is [`CANONICAL_NAN`] (or, from machine arithmetic on such NaNs,
+/// * A double is its own bits, below `FIRST_TAGGED`: every NaN the VM
+///   stores is `CANONICAL_NAN` (or, from machine arithmetic on such NaNs,
 ///   a NaN with a zero payload, which is below `FIRST_TAGGED` too).
-/// * Every other value has a tag in its top 16 bits ([`TAG_SHIFT`]):
-///   [`TAG_INT32`] (an int32 Number in the low 32 bits, never -0; integer
+/// * Every other value has a tag in its top 16 bits (`TAG_SHIFT`):
+///   `TAG_INT32` (an int32 Number in the low 32 bits, never -0; integer
 ///   results of int32 arithmetic, bitwise operators, lengths; a Number may
 ///   be in either form, so Numbers are never compared by word except for
-///   "equal words, equal values", NaNs aside), [`TAG_SPECIAL`]
+///   "equal words, equal values", NaNs aside), `TAG_SPECIAL`
 ///   (`undefined`, `null`, `false`, `true` and the empty marker, told apart
-///   by the low bits: see the constants), [`TAG_OBJECT`] (the handle's slot
+///   by the low bits: see the constants), `TAG_OBJECT` (the handle's slot
 ///   index in the low 32 bits, its generation in bits 32..48),
-///   [`TAG_STRING`], [`TAG_SYMBOL`], [`TAG_BIGINT`] (a primitive table
-///   index in the low 32 bits). Words from [`FIRST_PRIM`] up are exactly
+///   `TAG_STRING`, `TAG_SYMBOL`, `TAG_BIGINT` (a primitive table
+///   index in the low 32 bits). Words from `FIRST_PRIM` up are exactly
 ///   the table references.
 pub mod raw_layout {
     /// Size of a raw value in bytes.

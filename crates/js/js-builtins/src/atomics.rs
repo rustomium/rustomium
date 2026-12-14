@@ -1,10 +1,10 @@
 //! The Atomics object ([§25.4](https://tc39.es/ecma262/#sec-atomics-object)).
 //!
 //! Agents are threads, each with a VM of its own, that share the memory of
-//! fixed-length `SharedArrayBuffer`s ([`oxide_js_vm::object::SharedBlock`]).
+//! fixed-length `SharedArrayBuffer`s (`oxide_js_vm::object::SharedBlock`).
 //! Every `Atomics` operation on shared memory, and the waiter list of
 //! `wait`, `waitAsync` and `notify`, serialise through one process-wide
-//! lock ([`LIST`]); a woken or timed-out `waitAsync` promise is resolved by
+//! lock (`LIST`); a woken or timed-out `waitAsync` promise is resolved by
 //! its own agent ([`poll_waiters`], called from the host's idle hook).
 
 use std::rc::Rc;

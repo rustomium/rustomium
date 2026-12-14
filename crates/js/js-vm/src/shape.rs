@@ -380,7 +380,7 @@ pub struct Shapes {
     layouts_ptr: std::cell::Cell<usize>,
 }
 
-/// [`Shape::proto`] of a null prototype (never the bits of a handle: a
+/// `Shape::proto` of a null prototype (never the bits of a handle: a
 /// generation is at most `oxide_js_gc::MAX_GENERATION`).
 pub const NO_PROTO: u64 = u64::MAX;
 
@@ -417,7 +417,7 @@ const REALM_PROTO_SHAPES: usize = 1 << 14;
 /// `prototype`) stay shaped.
 const BUILD_SHAPED: usize = 3;
 
-/// The handle bits of `proto` as [`Shape::proto`] holds them.
+/// The handle bits of `proto` as `Shape::proto` holds them.
 #[inline]
 pub fn proto_bits(proto: Option<ObjRef>) -> u64 {
     proto.map_or(NO_PROTO, ObjRef::to_bits)
@@ -986,7 +986,7 @@ impl Shapes {
     /// one; the shape records stay (ids are never reused).
     ///
     /// `freed_realms` realms were freed by the collection: up to
-    /// [`REALM_PROTO_SHAPES`] emptied shapes per freed realm are the
+    /// `REALM_PROTO_SHAPES` emptied shapes per freed realm are the
     /// realm's own prototypes dying with it, not churn, and the memory
     /// guard does not count them (one VM hosts every frame of a page; a
     /// benchmark harness creates a realm per test).
@@ -1132,7 +1132,7 @@ impl Shapes {
     /// shapes, property chains, prototype shapes (live and emptied, see
     /// [`Shapes::prune_protos`]), the emptied ones the memory guard counts,
     /// the objects the memory guard and the churn guard sent to dictionary
-    /// mode (see [`Shapes::alloc_shape`], [`Shapes::set_proto_shape`]),
+    /// mode (see `Shapes::alloc_shape`, `Shapes::set_proto_shape`),
     /// approximate bytes.
     pub fn stats_json(&self) -> String {
         format!(

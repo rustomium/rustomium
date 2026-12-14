@@ -19,7 +19,7 @@
 //! suspended or finished) and `decodeAudioData` results arrive on other
 //! threads; they go through the agent's inbox
 //! ([`crate::workers::agent::AgentMessage::WebAudio`]) and become tasks of
-//! the context's realm ([`deliver`]). While an offline context renders or
+//! the context's realm (`deliver`). While an offline context renders or
 //! a decode runs, the agent counts as busy, so the virtual-time test
 //! harness waits for it.
 //!

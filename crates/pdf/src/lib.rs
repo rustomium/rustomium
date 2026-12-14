@@ -5,7 +5,7 @@
 //! gradients (shadings), clips, transforms, opacity and blend groups,
 //! images (JPEG for photos when an encoder is given, Flate otherwise, soft
 //! masks for alpha), text as text in embedded subset fonts with ToUnicode
-//! maps (see [`font`]), link annotations and the document information.
+//! maps (see the `font` module), link annotations and the document information.
 //!
 //! What PDF cannot express this way is drawn as an image, item by item
 //! (blurred shadows, sweep and repeating gradients, colour glyphs, videos,

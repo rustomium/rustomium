@@ -13,8 +13,8 @@
 //!   hook gathers and broadcasts its resize observations (`"resize"`),
 //!   then, after paint, updates its intersection observations
 //!   (`"intersection"`). Nothing runs without observers.
-//! - **Geometry** comes from the embedder's layout ([`ViewHost::intersections`],
-//!   [`ViewHost::box_sizes`]), one call per observer.
+//! - **Geometry** comes from the embedder's layout (`ViewHost::intersections`,
+//!   `ViewHost::box_sizes`), one call per observer.
 
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
 use rustomium_dom::NodeId;

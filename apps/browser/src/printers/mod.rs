@@ -5,7 +5,7 @@
 //!   drawn on the printer's device context ([`windows`]).
 //! - Linux and other Unix systems: CUPS over IPP, sending the PDF
 //!   ([`ipp`]).
-//! - macOS: the Print Core API, sending the PDF ([`macos`]).
+//! - macOS: the Print Core API, sending the PDF (`macos`).
 //!
 //! Everything platform specific (and every `unsafe` block) is in those
 //! modules; this one is the interface the print preview uses.

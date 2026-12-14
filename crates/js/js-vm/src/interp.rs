@@ -3288,7 +3288,7 @@ impl Vm {
     /// `length`, or a receiver no cache entry can describe.
     /// `o[key] = v` for compiled code (`h_set_keyed_str`) when the
     /// megamorphic cache's store entries answer it (see
-    /// [`Vm::set_keyed_string`]): an own data property written or a cached
+    /// `Vm::set_keyed_string`): an own data property written or a cached
     /// transition. False (nothing done) for anything else, including a
     /// setter. Runs no JavaScript and does not collect.
     pub fn jit_keyed_string_store(&mut self, recv: RawValue, key: RawValue, v: RawValue) -> bool {

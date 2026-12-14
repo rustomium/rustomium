@@ -392,7 +392,7 @@ impl Vm {
 
     /// A `Call` of compiled code whose callee is a built-in that needs no
     /// native activation: `hasOwnProperty` (called directly or through
-    /// `Function.prototype.call`) answered by [`Vm::has_own_fast`], and the
+    /// `Function.prototype.call`) answered by `Vm::has_own_fast`, and the
     /// [`PureNative`]s whose arguments need no conversion. Returns the
     /// next pc with the result in the accumulator, or (nothing done)
     /// [`CALL_NATIVE`] for a built-in [`Vm::jit_call_native`] calls and

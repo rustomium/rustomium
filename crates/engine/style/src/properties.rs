@@ -560,7 +560,7 @@ pub enum LPAuto {
 pub enum SizeSpec {
     Auto,
     /// `stretch` (and its prefixed aliases): computes to `auto` with the
-    /// [`ComputedValues::width_stretch`] / `height_stretch` flag.
+    /// `ComputedValues::width_stretch` / `height_stretch` flag.
     Stretch,
     LP(SpecifiedLP),
     MinContent,
