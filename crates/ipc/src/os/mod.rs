@@ -125,14 +125,14 @@ use crate::process::OUT_OF_MEMORY;
 pub const CHANNEL_ENV: &str = "RUSTOMIUM_IPC_CHANNEL";
 
 /// Environment variable with the handle of the event a child sets once it
-/// runs (Windows, see [`Command::started_signal`] and [`signal_started`]).
+/// runs (Windows, see `Command::started_signal` and [`signal_started`]).
 pub const STARTED_ENV: &str = "RUSTOMIUM_IPC_STARTED";
 
 #[cfg(windows)]
 pub use windows::Started;
 
 /// Tells the parent that this child got as far as its `main` (sets the
-/// event of [`Command::started_signal`]; a no-op without one, and outside
+/// event of `Command::started_signal`; a no-op without one, and outside
 /// Windows).
 pub fn signal_started() {
     #[cfg(windows)]

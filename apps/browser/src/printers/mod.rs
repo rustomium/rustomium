@@ -2,7 +2,7 @@
 //! they can do, and printing on them.
 //!
 //! - Windows: the spooler (`EnumPrintersW`, `DeviceCapabilitiesW`), pages
-//!   drawn on the printer's device context ([`windows`]).
+//!   drawn on the printer's device context (`windows`).
 //! - Linux and other Unix systems: CUPS over IPP, sending the PDF
 //!   ([`ipp`]).
 //! - macOS: the Print Core API, sending the PDF (`macos`).
