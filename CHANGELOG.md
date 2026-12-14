@@ -10,6 +10,14 @@ libraries have their own changelogs and versions.
 - **Faster JavaScript start-up tier:** on x86-64, functions now first
   compile with a new template baseline compiler that is much quicker than
   the previous one. Speedometer about 2% and JetStream about 1.5% faster.
+- **Faster pages that edit lots of text and run hot JavaScript:** text is
+  shaped a word at a time from a cache, compiled code reads prototype
+  getters and polymorphic properties directly, and common built-ins
+  (`push`, `hasOwnProperty`, `Map.get`, …) take a fast path. Speedometer
+  about 2% faster again; its rich-text editor test about 25% faster.
+- **Shorter garbage-collection pauses:** the longest JetStream pause drops
+  from about 280 ms to about 130 ms, total GC time by about 10%, and memory
+  freed after a peak is given back to the system.
 
 ## [0.1.0-alpha.14] - 2026-12-12
 
