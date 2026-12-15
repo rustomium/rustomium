@@ -336,12 +336,23 @@ impl Vm {
 
     /// Creates a function object for a code block (InstantiateFunctionObject /
     /// closure creation).
+    ///
+    /// A lazy stub whose body an earlier closure already compiled is
+    /// replaced by that body: the closure then looks like one that has run
+    /// (what [`Vm::compile_lazy`] makes of it at its first call), so the
+    /// compiled tiers' direct calls and the VM's fast call paths, which
+    /// guard on a compiled code block, take a closure created afresh each
+    /// time its enclosing function runs from its first call on.
     pub(crate) fn create_closure(
         &mut self,
         code: Rc<CodeBlock>,
         env: EnvRef,
         sm: Option<u32>,
     ) -> ObjRef {
+        let code = match code.lazy.as_ref().and_then(|l| l.compiled()) {
+            Some(c) => c,
+            None => code,
+        };
         let i = self.intrinsics();
         let proto = match (code.is_async, code.is_generator) {
             (false, false) => i.function_prototype,
