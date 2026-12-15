@@ -1289,15 +1289,22 @@ impl Vm {
                 RawValue::Undefined
             }
         }));
-        self.alloc_env(Env {
-            parent,
-            kind: EnvKind::Decl(DeclEnv {
-                scope,
-                slots,
-                dynamic: Vec::new(),
-                imports: Vec::new(),
-            }),
-        })
+        // Built in its cell (see `Heap::alloc_with`).
+        let h = self.heap.alloc_with(move || {
+            Cell::Env(Env {
+                parent,
+                kind: EnvKind::Decl(DeclEnv {
+                    scope,
+                    slots,
+                    dynamic: Vec::new(),
+                    imports: Vec::new(),
+                }),
+            })
+        });
+        if self.gc_counters.is_some() {
+            self.count_alloc(h);
+        }
+        EnvRef(h)
     }
 
     /// Roots a value until the current native call returns.
@@ -2533,27 +2540,71 @@ impl Vm {
     /// A new ordinary object with %Object.prototype%.
     pub fn new_object(&mut self) -> ObjRef {
         let p = self.intrinsics().object_prototype;
-        self.alloc(JsObject::new(Some(p), ObjectKind::Ordinary))
+        self.alloc_fresh(
+            p,
+            ObjectKind::Ordinary,
+            crate::shape::Elements::Dense(Vec::new()),
+        )
+    }
+
+    /// [`Vm::alloc`] of `JsObject::new(Some(proto), kind)` with elements
+    /// `elements`, built in its cell: the shape for the prototype is found
+    /// first (what [`Vm::alloc`] does after building the object), so the
+    /// object is not built elsewhere and copied into the cell.
+    #[inline]
+    pub(crate) fn alloc_fresh(
+        &mut self,
+        proto: ObjRef,
+        kind: ObjectKind,
+        elements: crate::shape::Elements,
+    ) -> ObjRef {
+        let heap = &self.heap;
+        let Some(shape) = self
+            .shapes
+            .alloc_shape(0, Some(proto), || heap.is_old(proto.0))
+        else {
+            // Dictionary mode (the shape table's memory guard), as
+            // `PropertyMap::rebase` makes it.
+            let mut o = JsObject::new(Some(proto), kind);
+            o.props.elements = elements;
+            o.props.make_dict(&self.shapes);
+            let h = self.heap.alloc_with(move || Cell::Object(o));
+            return self.allocated(h);
+        };
+        let h = self.heap.alloc_with(move || {
+            Cell::Object(JsObject {
+                proto: Some(proto),
+                extensible: true,
+                props: crate::shape::PropertyMap::empty_of_shape(shape, elements),
+                kind,
+                privates: crate::object::PrivateElements::default(),
+                html_dda: false,
+            })
+        });
+        self.allocated(h)
     }
 
     /// A new object with the given prototype and kind.
     pub fn new_object_with(&mut self, proto: Option<ObjRef>, kind: ObjectKind) -> ObjRef {
-        self.alloc(JsObject::new(proto, kind))
+        match proto {
+            Some(p) => self.alloc_fresh(p, kind, crate::shape::Elements::Dense(Vec::new())),
+            None => self.alloc(JsObject::new(None, kind)),
+        }
     }
 
     /// Creates an array from values (`CreateArrayFromList`).
     pub fn new_array(&mut self, values: Vec<Value>) -> ObjRef {
         let p = self.intrinsics().array_prototype;
         let len = values.len() as u32;
-        let mut o = JsObject::new(
-            Some(p),
+        let elements = self.dense_elements(values);
+        self.alloc_fresh(
+            p,
             ObjectKind::Array {
                 length: len,
                 length_writable: true,
             },
-        );
-        o.props.elements = self.dense_elements(values);
-        self.alloc(o)
+            elements,
+        )
     }
 
     /// Runs `f` on the dense elements of Array `o` when they are packed
@@ -2657,19 +2708,18 @@ impl Vm {
     /// without a vector of them).
     pub fn new_array_from_slice(&mut self, values: &[Value]) -> ObjRef {
         let p = self.intrinsics().array_prototype;
-        let mut o = JsObject::new(
-            Some(p),
-            ObjectKind::Array {
-                length: values.len() as u32,
-                length_writable: true,
-            },
-        );
         let mut raws = self.shapes.bufs.raws.take(values.len());
         for v in values {
             raws.push(self.shapes.prims.raw_heap(v));
         }
-        o.props.elements = crate::shape::Elements::Dense(raws);
-        self.alloc(o)
+        self.alloc_fresh(
+            p,
+            ObjectKind::Array {
+                length: values.len() as u32,
+                length_writable: true,
+            },
+            crate::shape::Elements::Dense(raws),
+        )
     }
 
     pub fn dense_elements(&mut self, values: Vec<Value>) -> crate::shape::Elements {

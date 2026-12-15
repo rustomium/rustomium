@@ -279,7 +279,11 @@ impl Vm {
                 return o;
             }
         }
-        self.alloc(JsObject::new(Some(proto), ObjectKind::Ordinary))
+        self.alloc_fresh(
+            proto,
+            ObjectKind::Ordinary,
+            crate::shape::Elements::Dense(Vec::new()),
+        )
     }
 
     /// A receiver `this` that a construct frame of `code` returned: its
