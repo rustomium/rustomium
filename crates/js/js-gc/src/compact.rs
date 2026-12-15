@@ -208,6 +208,12 @@ pub struct CompactSpace {
     /// Freed cells (and freed blocks) are never reused.
     no_reuse: bool,
     stats: CompactStats,
+    /// An incremental marking runs (see `Heap::start_marking`): new cells
+    /// are marked, old (their header's `OLD` flag) and listed in
+    /// `new_cells` for the next slice to trace.
+    pub(crate) marking: bool,
+    /// Cells allocated while marking runs, not traced yet.
+    pub(crate) new_cells: Vec<u32>,
 }
 
 impl Default for CompactSpace {
@@ -242,6 +248,8 @@ impl CompactSpace {
             poison: false,
             no_reuse: false,
             stats: CompactStats::default(),
+            marking: false,
+            new_cells: Vec::new(),
         }
     }
 
@@ -299,7 +307,45 @@ impl CompactSpace {
         self.stats.allocated_words += size as u64;
         self.stats.allocated_since_gc += 1;
         self.alloc[w >> 6] |= 1 << (w & 63);
+        if self.marking {
+            self.mark[w >> 6] |= 1 << (w & 63);
+            self.new_cells.push(w as u32);
+        }
         w
+    }
+
+    /// The header flags of a cell [`CompactSpace::alloc`] just returned:
+    /// none, or [`header::OLD`] while an incremental marking runs (the
+    /// cell is gray, and stores into it once it is traced need the write
+    /// barrier).
+    #[inline]
+    pub fn alloc_flags(&self) -> u8 {
+        if self.marking { header::OLD } else { 0 }
+    }
+
+    /// Whether cell `w` is marked by the incremental marking in progress
+    /// (meaningful only while one runs).
+    #[inline]
+    pub(crate) fn is_marked(&self, w: usize) -> bool {
+        self.mark
+            .get(w >> 6)
+            .is_some_and(|x| x >> (w & 63) & 1 != 0)
+    }
+
+    /// Empties the remembered list (clearing the cells' remembered flags),
+    /// so that the write barrier records stores into them again.
+    pub(crate) fn forget_remembered(&mut self) {
+        let remembered = std::mem::take(&mut self.remembered);
+        for &w in &remembered {
+            let w = w as usize;
+            let h = self.word(w);
+            self.set_word(
+                w,
+                h & !(u64::from(header::REMEMBERED) << header::FLAGS_SHIFT),
+            );
+        }
+        self.remembered = remembered;
+        self.remembered.clear();
     }
 
     /// Moves the cursor of `class` to its next free run.
@@ -499,17 +545,9 @@ impl CompactSpace {
     /// of young cells that survived.
     pub(crate) fn finish(&mut self, full: bool, mut mark: Vec<u64>, marked: usize) -> usize {
         mark.resize(self.live.len(), 0);
-        let remembered = std::mem::take(&mut self.remembered);
-        for &w in &remembered {
-            let w = w as usize;
-            let h = self.word(w);
-            self.set_word(
-                w,
-                h & !(u64::from(header::REMEMBERED) << header::FLAGS_SHIFT),
-            );
-        }
-        self.remembered = remembered;
-        self.remembered.clear();
+        self.marking = false;
+        self.new_cells.clear();
+        self.forget_remembered();
         // Dead cells: allocated and not marked (in a minor collection old
         // cells count as marked). Poisoned in poison mode.
         if self.poison {
