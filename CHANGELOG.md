@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.15] - 2026-12-15
+
 ### Changed
 
 - **Faster JavaScript start-up tier:** on x86-64, functions now first
@@ -15,9 +17,24 @@ libraries have their own changelogs and versions.
   getters and polymorphic properties directly, and common built-ins
   (`push`, `hasOwnProperty`, `Map.get`, …) take a fast path. Speedometer
   about 2% faster again; its rich-text editor test about 25% faster.
-- **Shorter garbage-collection pauses:** the longest JetStream pause drops
-  from about 280 ms to about 130 ms, total GC time by about 10%, and memory
-  freed after a peak is given back to the system.
+- **Faster DOM-heavy pages:** setting `innerHTML` on large lists, and
+  lists rebuilt many times between frames, no longer restyle the whole
+  page, and layout no longer walks every box to find the scrollable size.
+  Speedometer's ES6-Webpack test is about 10% faster, Lit about 8%,
+  observable-plot about 4%, Backbone about 3%, NewsSite about 2%.
+- **Much shorter garbage-collection pauses:** full collections now mark
+  in small steps between scripts, and dead objects are freed lazily. On
+  JetStream the longest full-collection pause drops from about 280 ms to
+  about 17 ms, and the longest pause of any kind to under 40 ms. The code
+  of finished scripts is also freed in small slices instead of all at
+  once (pauses of up to about 140 ms now take about 5 ms), and memory freed
+  after a peak is given back to the system.
+
+### Fixed
+
+- A garbage collection while an iterator was being closed after an error
+  (in `Map`, `Set`, `WeakMap`, `WeakSet`, `Object.fromEntries`, iterator
+  helpers and `Promise` combinators) could free the pending exception.
 
 ## [0.1.0-alpha.14] - 2026-12-12
 
