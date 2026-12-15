@@ -141,6 +141,8 @@ pub struct IncrementalStats {
     /// Replaced boxes of the previous pass whose natural size the plan
     /// asked the hook for again.
     pub replaced_queried: usize,
+    /// Logged DOM changes since the previous pass that the plan looked at.
+    pub changes: usize,
     /// Text runs shaped by the pass, and those taken from the shaping
     /// cache.
     pub shaped: u64,
@@ -671,7 +673,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use rustomium_dom::{Dom, NodeId};
+    use rustomium_dom::{Dom, Namespace, NodeId};
     use rustomium_style::computed::{ComputedValues, ElementStyles, StyleLookup};
     use rustomium_text::FontContext;
 
@@ -961,5 +963,35 @@ mod tests {
         assert!(cache.stats.full_build && cache.stats.box_tree_checked);
         assert!(cache.stats.built >= cache.stats.boxes, "{:?}", cache.stats);
         assert_eq!(cache.take_box_tree_check(), Some(Ok(())));
+    }
+
+    /// A change log much longer than the tree is not looked through (most
+    /// of it is another document's here): the boxes are built afresh.
+    #[test]
+    fn a_long_change_log_builds_afresh() {
+        let (mut dom, doc) = Dom::parse_html(PAGE, Default::default());
+        let mut fonts = FontContext::bundled_only();
+        let options = LayoutOptions {
+            viewport: Size::new(800.0, 600.0),
+            intrinsic_sizes: None,
+        };
+        let mut cache = LayoutCache::new();
+        cache.set_partial_builds(true);
+        let styles = restyle(&dom, doc, "", &Stable(HashMap::new()));
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        let other = dom.create_document();
+        let element = dom.create_element(other, Some(Namespace::Html), None, "p", Vec::new());
+        dom.set_attribute(element, "title", "0");
+        layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        assert!(!cache.stats.full_build, "{:?}", cache.stats);
+        for i in 0..5000 {
+            dom.set_attribute(element, "title", &i.to_string());
+        }
+        let tree = layout_incremental(&dom, doc, &styles, &mut fonts, options, &mut cache);
+        assert!(cache.stats.full_build, "{:?}", cache.stats);
+        assert_eq!(cache.stats.full_reason, "long change log");
+        assert!(cache.stats.changes >= 5000, "{:?}", cache.stats);
+        let full = layout_with_options(&dom, doc, &styles, &mut fonts, options);
+        assert_eq!(first_difference(&tree, &full, &dom), None);
     }
 }

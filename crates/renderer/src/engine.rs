@@ -1212,6 +1212,14 @@ impl Engine {
         }
         let mut span = trace::span(Category::Layout, "Check layout reuse");
         self.reuse_check_count += 1;
+        // A long log (most of it often another document's) costs more to
+        // look through than laying out again.
+        let changes = dom.changes_since(prev.dom_version).map_or(0, <[_]>::len);
+        span.arg("changes", changes);
+        if rustomium_layout::change_log_too_long(changes, self.layout_cache.borrow().stats.boxes) {
+            span.arg("relayout", "a long change log");
+            return false;
+        }
         if let Some(change) =
             crate::layout_reuse::layout_change(dom, document, prev.dom_version, styles)
         {
@@ -1351,6 +1359,7 @@ impl Engine {
                 .arg("kept_elements", stats.kept_elements)
                 .arg("memos", stats.memos)
                 .arg("memos_looked_at", stats.memos_looked_at)
+                .arg("changes", stats.changes)
                 .arg("shaped", stats.shaped)
                 .arg("shape_hits", stats.shape_hits)
                 .arg("full_build", stats.full_build)

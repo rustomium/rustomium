@@ -134,6 +134,17 @@ impl std::fmt::Debug for LayoutOptions<'_> {
     }
 }
 
+/// Whether `changes` logged DOM changes are more than it pays to look at one
+/// by one to keep the boxes (or the layout) of a document of `size` boxes:
+/// a fresh build costs about as much as looking at 20 changes per box.
+///
+/// (The log is shared by all documents of the arena: a page that rebuilds a
+/// list through `innerHTML` in a loop logs tens of thousands of changes per
+/// frame, which the small documents around it would look at too.)
+pub fn change_log_too_long(changes: usize, size: usize) -> bool {
+    changes > 1024 + 16 * size
+}
+
 /// Builds the box tree of `document` and lays it out in a `viewport`.
 pub fn layout(
     dom: &Dom,
@@ -266,6 +277,7 @@ pub fn layout_incremental(
     pass.stats.memos = plan_info.memos;
     pass.stats.memos_looked_at = plan_info.looked_at;
     pass.stats.replaced_queried = plan_info.replaced_queried;
+    pass.stats.changes = plan_info.changes;
     pass.stats.full_build = !partial;
     pass.stats.box_tree_checked = cache.box_tree_check.is_some();
     if let box_tree::Plan::Full(why) = &plan {

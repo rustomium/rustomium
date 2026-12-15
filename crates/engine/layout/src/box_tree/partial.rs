@@ -33,7 +33,8 @@
 //!
 //! Everything else is a full build: no previous tree or one built without
 //! memos, another document or root element, a DOM change log that does not reach back (the top layer
-//! and other unlogged changes reset it), a non-empty top layer, and
+//! and other unlogged changes reset it) or that is long for the tree
+//! ([`crate::change_log_too_long`]), a non-empty top layer, and
 //! whatever the embedder reports with `LayoutCache::rebuild_box_tree`
 //! (frames, images, the viewport).
 
@@ -298,6 +299,8 @@ pub(crate) struct PlanInfo {
     pub(crate) looked_at: usize,
     /// Replaced boxes whose natural size was asked of the hook again.
     pub(crate) replaced_queried: usize,
+    /// Logged DOM changes since the previous pass the plan looked at.
+    pub(crate) changes: usize,
     pub(crate) check: Option<String>,
 }
 
@@ -366,6 +369,11 @@ impl BoxTree {
         let Some(changes) = dom.changes_since(self.dom_version) else {
             return Plan::Full("change log");
         };
+        info.changes = changes.len();
+        info.memos = self.memo.len();
+        if crate::change_log_too_long(changes.len(), self.memo.len()) {
+            return Plan::Full("long change log");
+        }
         let shadows = dom.has_shadow_roots();
         let mut dirty = Dirty::default();
         for &(_, change) in changes {
