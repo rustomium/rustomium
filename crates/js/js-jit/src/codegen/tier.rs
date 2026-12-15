@@ -323,8 +323,12 @@ impl Tx<'_, '_> {
         let si = self.b.ins().select(is_cell, si, zero);
         let sa = self.b.ins().iadd(flags, si);
         let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
-        let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
-        let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
+        // Young, or white while an incremental marking runs.
+        let sf = self.b.ins().band_imm_s(sf, i64::from(l.young_mask));
+        let young = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, sf, i64::from(l.old_flag));
         let young_obj = self.b.ins().band(is_cell, young);
         // A compact object (no flag byte here): the helper decides.
         let young_obj = self.b.ins().bor(young_obj, compact);
