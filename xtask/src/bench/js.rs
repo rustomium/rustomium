@@ -265,6 +265,7 @@ pub(crate) fn drive(
                     progress = p.to_owned();
                 }
                 if let Some(m) = v.get("message").and_then(Value::as_str) {
+                    log_subtest(&status, m);
                     status = m.to_owned();
                 }
                 if let Some(t) = v.get("subtests").and_then(Value::as_object)
@@ -351,6 +352,42 @@ pub(crate) fn drive(
             r.subtests = subtests;
             return r;
         }
+    }
+}
+
+/// With `OXJS_EVENT_LOG` set, appends a `subtest` event to the engine's
+/// event log when the suite starts running another subtest (its status
+/// message `running <name>; ...` changed), so that the engine's events
+/// (garbage collections, compilations) can be told apart by subtest.
+fn log_subtest(old: &str, new: &str) {
+    let name = |m: &str| {
+        m.strip_prefix("running ")
+            .and_then(|r| r.split(';').next())
+            .map(str::to_owned)
+    };
+    let Some(n) = name(new) else {
+        return;
+    };
+    if name(old).as_deref() == Some(n.as_str()) {
+        return;
+    }
+    let Some(path) = std::env::var_os("OXJS_EVENT_LOG").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1e3);
+    let line = format!(
+        "{ms:.3}\t{}\txtask\tsubtest\tname={n}\n",
+        std::process::id()
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write as _;
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
