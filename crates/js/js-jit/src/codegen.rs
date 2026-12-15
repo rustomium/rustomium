@@ -1832,6 +1832,15 @@ impl Tx<'_, '_> {
 
     /// Executes instruction `pc` in the VM and continues where it says.
     fn exec(&mut self, pc: usize) {
+        // Allocations and frame reads: their own helper, which needs no
+        // decoding (a stub's instruction is not known here).
+        if !matches!(self.drv, Driver::Stub(_))
+            && let Some((op, x, y)) = oxide_js_vm::jit::light_op::of(&self.code.insns[pc])
+        {
+            let addr = self.helpers.light;
+            self.operand_call(pc, addr, op, x, y as i64);
+            return;
+        }
         let addr = if light(&self.code.insns[pc]) {
             self.helpers.exec_light
         } else {

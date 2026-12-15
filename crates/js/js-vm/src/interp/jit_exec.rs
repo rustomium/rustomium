@@ -56,6 +56,83 @@ impl Vm {
         }
     }
 
+    /// Runs [`crate::jit::light_op`] operation `op` (operands `x`, `y`) of
+    /// instruction `pc` of the top frame: what [`Vm::jit_exec`] does for
+    /// that instruction, without decoding it. Returns `pc + 1`, or
+    /// [`EXIT_THROW`] (a malformed constant).
+    pub fn jit_light_op(&mut self, pc: u32, op: u32, x: u32, y: u64) -> i64 {
+        use crate::jit::light_op as k;
+        let fi = self.frames.len() - 1;
+        let next = i64::from(pc) + 1;
+        // As `jit_exec` leaves it (paths that unwind from compiled code
+        // read it).
+        self.frames[fi].pc = pc as usize + 1;
+        match op {
+            k::CREATE_OBJECT => {
+                let o = self.new_literal_object(fi, x, y as u32);
+                self.acc = RawValue::Object(o);
+            }
+            k::CREATE_CLOSURE => {
+                let f = &self.frames[fi];
+                let Some(Constant::Function(code)) = f.code.consts.get(x as usize) else {
+                    return self.jit_light_fail(pc, "bad function constant");
+                };
+                let (code, env, sm) = (code.clone(), f.env, f.script_or_module);
+                let o = self.create_closure(code, env, sm);
+                self.acc = RawValue::Object(o);
+            }
+            k::CREATE_ARRAY => {
+                let o = self.new_array(Vec::new());
+                self.acc = RawValue::Object(o);
+            }
+            k::ARRAY_PUSH => {
+                let rb = self.frames[fi].regs;
+                if let Some(a) = self.stack[rb + x as usize].as_object() {
+                    let v = self.acc_val();
+                    self.array_push_raw(a, v);
+                }
+            }
+            k::PUSH_ENV => {
+                let f = &self.frames[fi];
+                let Some(Constant::Scope(info)) = f.code.consts.get(x as usize) else {
+                    return self.jit_light_fail(pc, "bad scope constant");
+                };
+                let (info, parent) = (info.clone(), f.env);
+                let e = self.new_decl_env(Some(parent), info);
+                let f = &mut self.frames[fi];
+                f.env = e;
+                f.env_depth += 1;
+            }
+            k::POP_ENV => {
+                let e = self.frames[fi].env;
+                let parent = self.env(e).parent.unwrap_or(e);
+                let f = &mut self.frames[fi];
+                f.env = parent;
+                f.env_depth = f.env_depth.saturating_sub(1);
+            }
+            k::LDA_FUNC => {
+                self.acc = self.frames[fi]
+                    .func
+                    .map_or(RawValue::Undefined, RawValue::Object);
+            }
+            k::LDA_ARGC => {
+                self.acc = RawValue::Number(f64::from(self.frames[fi].argc));
+            }
+            k::LDA_NEW_TARGET => self.acc = self.frames[fi].new_target,
+            _ => return self.jit_light_fail(pc, "unknown light operation"),
+        }
+        next
+    }
+
+    /// [`Vm::jit_light_op`] could not run instruction `pc`: throws an
+    /// internal error from it (as [`Vm::jit_exec`] would).
+    #[cold]
+    #[inline(never)]
+    fn jit_light_fail(&mut self, _pc: u32, what: &str) -> i64 {
+        let e = self.type_error(what);
+        self.jit_throw(e)
+    }
+
     /// Operator feedback for the instruction frame `fi` is executing (its
     /// pc is already past it), see [`super::note_non_number`].
     fn note_operands(&self, fi: usize, l: &Value, r: &Value) {

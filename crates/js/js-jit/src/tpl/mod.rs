@@ -68,8 +68,11 @@ pub(crate) mod entry {
     /// `h_define_named_fast` (`(ctx, register address, site, layout)`,
     /// nonzero when done).
     pub(crate) const DEFINE_NAMED_FAST: u32 = UNARY0 + super::UN_OPS.len() as u32;
+    /// `h_light` (`(ctx, operation, x, y, pc)`, the next pc or an exit
+    /// code; `oxide_js_vm::jit::light_op`).
+    pub(crate) const LIGHT: u32 = DEFINE_NAMED_FAST + 1;
     /// The table's length.
-    pub(crate) const COUNT: u32 = DEFINE_NAMED_FAST + 1;
+    pub(crate) const COUNT: u32 = LIGHT + 1;
 
     /// The right operand kinds of a binary entry (`codegen::stubs`).
     pub(crate) const RHS_ACC: u32 = 0;
@@ -340,6 +343,7 @@ impl Inner {
             set(entry::LDA_GLOBAL, s.lda_global, h.lda_global);
             set(entry::STA_GLOBAL, s.sta_global, h.sta_global);
             set(entry::DEFINE_NAMED_FAST, 0, h.define_named_fast);
+            set(entry::LIGHT, 0, h.light);
             set(entry::LDA_ENV, 0, h.lda_env);
             set(entry::STA_ENV, 0, h.sta_env);
             for d in 0..ENV_DEPTHS {

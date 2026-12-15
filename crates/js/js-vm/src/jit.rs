@@ -111,6 +111,60 @@ pub mod intrinsic {
     ];
 }
 
+/// The instructions compiled code runs through [`Vm::jit_light_op`]
+/// instead of decoding them in [`Vm::jit_exec`]: allocations and frame
+/// reads that never call into JavaScript, collect, push a frame or resize
+/// the VM's stacks. Operands `x` and `y` as listed.
+pub mod light_op {
+    /// `CreateObject { site: x, props: y }`.
+    pub const CREATE_OBJECT: u32 = 0;
+    /// `CreateClosure(x)`.
+    pub const CREATE_CLOSURE: u32 = 1;
+    /// `CreateArray`.
+    pub const CREATE_ARRAY: u32 = 2;
+    /// `ArrayPush(x)`.
+    pub const ARRAY_PUSH: u32 = 3;
+    /// `PushEnv(x)`.
+    pub const PUSH_ENV: u32 = 4;
+    /// `PopEnv`.
+    pub const POP_ENV: u32 = 5;
+    /// `LdaFunc`.
+    pub const LDA_FUNC: u32 = 6;
+    /// `LdaArgc`.
+    pub const LDA_ARGC: u32 = 7;
+    /// `LdaNewTarget`.
+    pub const LDA_NEW_TARGET: u32 = 8;
+    /// Names for statistics.
+    pub const NAMES: [&str; 9] = [
+        "CreateObject",
+        "CreateClosure",
+        "CreateArray",
+        "ArrayPush",
+        "PushEnv",
+        "PopEnv",
+        "LdaFunc",
+        "LdaArgc",
+        "LdaNewTarget",
+    ];
+
+    /// The operation and operands of `insn`, if it is one of them.
+    pub fn of(insn: &oxide_js_bytecode::code::Insn) -> Option<(u32, u32, u64)> {
+        use oxide_js_bytecode::code::Insn;
+        Some(match *insn {
+            Insn::CreateObject { site, props } => (CREATE_OBJECT, site, u64::from(props)),
+            Insn::CreateClosure(c) => (CREATE_CLOSURE, c, 0),
+            Insn::CreateArray => (CREATE_ARRAY, 0, 0),
+            Insn::ArrayPush(r) => (ARRAY_PUSH, r, 0),
+            Insn::PushEnv(c) => (PUSH_ENV, c, 0),
+            Insn::PopEnv => (POP_ENV, 0, 0),
+            Insn::LdaFunc => (LDA_FUNC, 0, 0),
+            Insn::LdaArgc => (LDA_ARGC, 0, 0),
+            Insn::LdaNewTarget => (LDA_NEW_TARGET, 0, 0),
+            _ => return None,
+        })
+    }
+}
+
 /// Result of [`Vm::jit_for_in_next_light`]: nothing done (the generic
 /// bridge runs the instruction).
 pub const EXEC_NOT_LIGHT: i64 = i64::MIN;

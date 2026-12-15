@@ -304,6 +304,18 @@ impl<M: Masm> Gen<'_, M> {
 
     /// Instruction `pc` through `h_exec` or `h_exec_light`.
     fn exec(&mut self, pc: usize) {
+        // Allocations and frame reads: `h_light`, which needs no decoding
+        // and, like `h_exec_light`, leaves the value stack where it is.
+        if let Some((op, x, y)) = oxide_js_vm::jit::light_op::of(&self.i.insns[pc]) {
+            self.m.arg_ctx(0);
+            self.m.arg_imm(1, u64::from(op));
+            self.m.arg_imm(2, u64::from(x));
+            self.m.arg_imm(3, y);
+            self.m.arg_imm(4, pc as u64);
+            self.m.call_table(entry::LIGHT);
+            self.resume(pc);
+            return;
+        }
         let light = codegen::light(&self.i.insns[pc]);
         let e = if light {
             entry::EXEC_LIGHT
