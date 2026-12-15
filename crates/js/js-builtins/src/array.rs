@@ -41,6 +41,15 @@ pub(crate) fn init(vm: &mut Vm) {
     );
     vm.define_method(ctor, "of", 0, array_of);
     species_getter(vm, ctor);
+    // Guards of the fast paths (see `species_is_array`).
+    vm.guard_install(
+        oxide_js_vm::guard::ARRAY_PROTO,
+        proto,
+        vec![PropertyKey::from_static("constructor")],
+        Vec::new(),
+    );
+    let species = vec![PropertyKey::Symbol(vm.symbols.species.clone())];
+    vm.guard_install(oxide_js_vm::guard::ARRAY_CTOR, ctor, species, Vec::new());
 
     let methods: &[(&str, u32, oxide_js_vm::NativeFn)] = &[
         ("at", 1, at),
@@ -434,8 +443,104 @@ fn is_concat_spreadable(vm: &mut Vm, v: &Value) -> JsResult<bool> {
     crate::object::is_array(vm, v)
 }
 
+/// Whether ArraySpeciesCreate(`o`, n) would make an ordinary Array of
+/// the current realm without running JavaScript: `o` is an Array whose
+/// prototype is the current realm's %Array.prototype%, it has no own
+/// `constructor`, and %Array.prototype%.constructor and %Array%[@@species]
+/// are the original ones (the realm's property guards). Looking these up
+/// then has no observable effect.
+fn species_is_array(vm: &mut Vm, o: ObjRef) -> bool {
+    let ob = vm.obj_for_kind(o);
+    if !matches!(ob.kind, ObjectKind::Array { .. })
+        || vm.obj(o).proto() != Some(vm.intrinsics().array_prototype)
+        || vm
+            .ordinary_get_own(o, &PropertyKey::from_static("constructor"))
+            .is_some()
+    {
+        return false;
+    }
+    vm.guard_intact(oxide_js_vm::guard::ARRAY_PROTO)
+        && vm.guard_intact(oxide_js_vm::guard::ARRAY_CTOR)
+}
+
+/// Whether no object on the prototype chain of `o`, `o` included, has an
+/// own @@isConcatSpreadable property, and all of them are ordinary objects
+/// or Arrays (so that looking the property up is unobservable and finds
+/// nothing). `false` when unsure.
+fn no_spreadable_key(vm: &Vm, o: ObjRef) -> bool {
+    let sk = PropertyKey::Symbol(vm.symbols.is_concat_spreadable.clone());
+    let mut cur = Some(o);
+    let mut depth = 0;
+    while let Some(c) = cur {
+        depth += 1;
+        if depth > 100
+            || !matches!(
+                vm.obj_for_kind(c).kind,
+                ObjectKind::Ordinary | ObjectKind::Array { .. }
+            )
+            || vm.ordinary_get_own(c, &sk).is_some()
+        {
+            return false;
+        }
+        cur = vm.obj(c).proto();
+    }
+    true
+}
+
+/// Array.prototype.concat when none of its steps can be observed: the
+/// result is an ordinary Array of the current realm ([`species_is_array`]),
+/// every argument (and `this`) is a primitive, an ordinary object or an
+/// Array with no @@isConcatSpreadable anywhere on its chain, and every
+/// Array has packed dense elements (no holes). The spec's Get and
+/// CreateDataProperty steps are then plain copies. `None` (nothing done)
+/// otherwise.
+fn concat_fast(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Option<Value>> {
+    let Value::Object(o) = c.this else {
+        return Ok(None);
+    };
+    if !species_is_array(vm, o) {
+        return Ok(None);
+    }
+    let mut values: Vec<Value> = Vec::new();
+    for e in std::iter::once(&c.this).chain(c.args.iter()) {
+        let Value::Object(eo) = e else {
+            values.push(e.clone());
+            continue;
+        };
+        if !no_spreadable_key(vm, *eo) {
+            return Ok(None);
+        }
+        if !matches!(vm.obj_for_kind(*eo).kind, ObjectKind::Array { .. }) {
+            values.push(e.clone());
+            continue;
+        }
+        let ob = vm.obj(*eo);
+        let ObjectKind::Array { length, .. } = ob.kind else {
+            return Ok(None);
+        };
+        let Some(d) = ob.props.dense() else {
+            return Ok(None);
+        };
+        if d.len() != length as usize
+            || d.iter()
+                .any(|r| matches!(r, &oxide_js_vm::value::RawValue::Empty))
+        {
+            return Ok(None);
+        }
+        values.extend(d.iter().map(|r| vm.val(r)));
+        if values.len() as f64 >= MAX_ARRAY_LEN {
+            return Ok(None);
+        }
+    }
+    vm.tick(values.len() as u64)?;
+    Ok(Some(Value::Object(vm.new_array_from_slice(&values))))
+}
+
 /// §23.1.3.2 Array.prototype.concat
 fn concat(vm: &mut Vm, c: &CallCtx<'_>) -> R {
+    if let Some(v) = concat_fast(vm, c)? {
+        return Ok(v);
+    }
     let o = vm.to_object(&c.this)?;
     let a = array_species_create(vm, o, 0.0)?;
     let mut n = 0.0;

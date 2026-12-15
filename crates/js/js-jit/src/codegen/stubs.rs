@@ -452,12 +452,23 @@ fn build(
     };
     let pc = cont.pc;
     let cont_b = cont.b;
+    let cont_site = cont.site;
     tx.drv = Driver::Stub(cont);
     match k {
         StubKind::GetNamed => tx.named_stub(o, false),
         StubKind::SetNamed => tx.named_stub(o, true),
         StubKind::GetKeyed => {
             tx.get_keyed_paths(0, STUB_A);
+            // String keys through the site and the keyed megamorphic cache
+            // (the light helper) before the VM, as the Cranelift baseline
+            // does.
+            if super::keyed_fast() {
+                let vm_path = tx.cold_block();
+                let ra = tx.reg_addr(STUB_A);
+                let ka = tx.acc_addr();
+                tx.fast_helper_with(0, helpers.get_keyed_str, [ra, cont_site, ka], vm_path);
+                tx.b.switch_to_block(vm_path);
+            }
             tx.operand_call(0, helpers.get_keyed, STUB_A, 0, 0);
         }
         StubKind::SetKeyed => {

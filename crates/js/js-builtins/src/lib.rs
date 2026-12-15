@@ -27,6 +27,8 @@ mod bigint;
 mod boolean;
 mod buffer;
 mod collections;
+#[cfg(test)]
+mod concat_tests;
 mod date;
 mod date_parse;
 mod disposable;

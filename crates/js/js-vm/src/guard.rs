@@ -27,8 +27,12 @@ use crate::vm::Vm;
 pub const REGEXP_PROTO: usize = 0;
 /// Guard of `%RegExp%` (`@@species`).
 pub const REGEXP_CTOR: usize = 1;
+/// Guard of `Array.prototype` (`constructor`).
+pub const ARRAY_PROTO: usize = 2;
+/// Guard of `%Array%` (`@@species`).
+pub const ARRAY_CTOR: usize = 3;
 /// Number of guards per realm.
-pub const COUNT: usize = 2;
+pub const COUNT: usize = 4;
 
 /// The recorded properties of one object (see the module docs).
 #[derive(Debug, Default, Clone)]
