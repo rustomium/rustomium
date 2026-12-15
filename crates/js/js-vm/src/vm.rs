@@ -483,6 +483,33 @@ pub struct Vm {
     /// (with the weak fix-point), sweeping, and the weak containers.
     /// Also the start of the buffer pools' cycle (part of the sweep).
     gc_phase_ns: [u64; 4],
+    /// Parts of the marking phase of the last collection in ns
+    /// (`OXJS_EVENT_LOG`): roots, draining what they reach, the weak and
+    /// external fix-point, the primitive table.
+    gc_mark_ns: [u64; 4],
+    /// Parts of the weak and external fix-point of the last collection in
+    /// ns (`OXJS_EVENT_LOG`): detached realms, external references, weak
+    /// maps (each with the marking it led to).
+    gc_fix_ns: [u64; 3],
+    /// Full collections mark incrementally once this many old cells are
+    /// live (`None`: never; see [`Vm::set_gc_incremental`]).
+    gc_incremental: Option<usize>,
+    /// The incremental collection in progress (marking or lazy sweep):
+    /// its next step waits for this instant, so that the program runs at
+    /// least as long as each step took.
+    gc_step_next: Option<std::time::Instant>,
+    /// The incremental marking found no gray cell: its next step ends it.
+    gc_marked: bool,
+    /// Steps and their time since the incremental collection in progress
+    /// started (`OXJS_EVENT_LOG`).
+    gc_steps: (u32, u64),
+    /// Old cells when the incremental marking in progress started.
+    gc_incremental_start_old: usize,
+    /// Detached realms the incremental marking in progress traced (see
+    /// `Vm::gc_mark_detached_realms`).
+    gc_inc_realms: Vec<bool>,
+    /// Parts of the last lazy sweep step in ns (`OXJS_EVENT_LOG`).
+    gc_step_parts: [u64; 5],
     /// Objects realm setup built in dictionary mode, to go back to shaped
     /// mode when it ends (see [`Vm::begin_building`]).
     pub(crate) built: Vec<ObjRef>,
@@ -611,11 +638,25 @@ impl Vm {
         // `Vm::release_dead_code`); any agent of the thread drains them.
         oxide_js_bytecode::defer_tree_drops();
         let mut vm = Vm::new_inner(hooks);
+        vm.set_gc_incremental(Some(GC_INCREMENTAL_MIN));
         if env_flag("OXJS_GC_GENERATIONAL") == Some(false) {
             vm.set_gc_generational(false);
         }
         if env_flag("OXJS_GC_VERIFY") == Some(true) {
             vm.set_gc_verify(true);
+        }
+        match std::env::var("OXJS_GC_INCREMENTAL")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("0" | "off" | "false") => vm.set_gc_incremental(None),
+            Some(v) => {
+                if let Ok(n) = v.parse() {
+                    vm.set_gc_incremental(Some(n));
+                }
+            }
+            None => {}
         }
         if let Some(n) = std::env::var("OXJS_GC_NURSERY")
             .ok()
@@ -675,6 +716,15 @@ impl Vm {
             gc_count: 0,
             gc_pauses: GcPauseStats::default(),
             gc_phase_ns: [0; 4],
+            gc_mark_ns: [0; 4],
+            gc_fix_ns: [0; 3],
+            gc_incremental: None,
+            gc_step_next: None,
+            gc_marked: false,
+            gc_steps: (0, 0),
+            gc_incremental_start_old: 0,
+            gc_step_parts: [0; 5],
+            gc_inc_realms: Vec::new(),
             built: Vec::new(),
             gc_verify: false,
             compact_on: false,
@@ -878,6 +928,27 @@ impl Vm {
     pub fn set_gc_verify(&mut self, on: bool) {
         self.gc_verify = on;
         self.heap.set_verify(on);
+        // Every full collection is incremental then, in small steps, and
+        // verified too.
+        if on {
+            self.set_gc_incremental(Some(0));
+        }
+    }
+
+    /// Sets the live old cells from which full collections are incremental
+    /// (`None`: never; the environment variable `OXJS_GC_INCREMENTAL` sets
+    /// it, `0` turning it off; 64 Ki by default, 0 under verification):
+    /// marking runs in steps of about 1.5 ms at safepoints between a short
+    /// first pause (the roots) and a last one, with the program running at
+    /// least as long as each step. Only generational heaps.
+    pub fn set_gc_incremental(&mut self, min_old_cells: Option<usize>) {
+        self.gc_incremental = min_old_cells;
+        // Minor collections stay short too.
+        let cap = std::env::var("OXJS_GC_YOUNG_CAP")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(GC_YOUNG_CAP);
+        self.heap.set_young_cap(min_old_cells.map(|_| cap));
     }
 
     /// Fixes the number of objects allocated between minor collections
@@ -1277,6 +1348,12 @@ impl Vm {
         only_unused: bool,
         keep_code: bool,
     ) -> oxide_js_bytecode::ReleasedTrees {
+        // The collection in progress first: its sweep frees cells, and
+        // dead code with them.
+        if self.heap.marking() {
+            self.collect_garbage_of(CollectionKind::Full);
+        }
+        self.finish_lazy_sweep();
         // The code of dead functions not dropped yet (see `Bufs::dead_code`).
         while self.shapes.bufs.release_dead_code(4096, None) {}
         if only_unused || keep_code {
@@ -1304,6 +1381,22 @@ impl Vm {
     /// Runs a garbage collection of the given kind now (a minor one is full
     /// when generational collection is off). Only call at a safepoint.
     pub fn collect_garbage_of(&mut self, kind: CollectionKind) {
+        // An incremental marking in progress ends (that collection is the
+        // one asked for); a full collection waits for the lazy sweep of
+        // the last one.
+        let kind = if self.heap.marking() {
+            CollectionKind::Full
+        } else {
+            if kind == CollectionKind::Full || !self.heap.generational() {
+                self.finish_lazy_sweep();
+            }
+            kind
+        };
+        let incremental_end = self.heap.marking();
+        let (alloc_steps, alloc_ns) = self.heap.marking_alloc_steps();
+        if let Some(p) = &mut self.profiler {
+            p.gc_nanos += alloc_ns;
+        }
         // A collection the safepoint did not announce is explicit.
         let trigger = match &mut self.gc_counters {
             Some(c) => std::mem::replace(&mut c.next_trigger, crate::gcstats::Trigger::Explicit),
@@ -1316,7 +1409,7 @@ impl Vm {
         }
         let start = std::time::Instant::now();
         let live_realms = self.live_realm_count();
-        let (kind, _) = self.gc_pass(&mut hooks, Some(kind));
+        let (kind, _) = self.gc_pass(&mut hooks, Some(kind), false);
         if let Some(h) = hooks.as_mut() {
             let heap = &self.heap;
             h.after_collection(&|o: ObjRef| {
@@ -1362,6 +1455,8 @@ impl Vm {
         }
         if crate::evlog::enabled() {
             let [mark, sweep, weak, cycle] = self.gc_phase_ns.map(|n| n as f64 / 1e6);
+            let [roots, drain, fix, prims] = self.gc_mark_ns.map(|n| n as f64 / 1e6);
+            let [fix_realms, fix_ext, fix_weak] = self.gc_fix_ns.map(|n| n as f64 / 1e6);
             let table = self.heap.stats().last_table_ns as f64 / 1e6;
             let trim = self.heap.stats().last_trim_ns as f64 / 1e6;
             let (decommitted, recommitted) = (
@@ -1370,10 +1465,18 @@ impl Vm {
             );
             let reclaim = self.shapes.bufs.flush_ns as f64 / 1e6;
             let dead_code = self.shapes.bufs.dead_code.len();
+            let inc = match (incremental_end, self.heap.sweeping()) {
+                (true, _) => "end",
+                (false, true) => "lazy",
+                (false, false) => "stw",
+            };
+            let (steps, step_ns) = std::mem::take(&mut self.gc_steps);
             crate::evlog::event(
                 "gc",
                 format_args!(
-                    "kind={kind:?}\tms={:.3}\tmark={mark:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\ttrim={trim:.3}\tdecommitted={decommitted}\trecommitted={recommitted}\treclaim={reclaim:.3}\tdead_code={dead_code}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
+                    "kind={kind:?}\tinc={inc}\tsteps={steps}\tsteps_ms={:.3}\talloc_steps={alloc_steps}\talloc_steps_ms={:.3}\tms={:.3}\tmark={mark:.3}\troots={roots:.3}\tdrain={drain:.3}\tfix={fix:.3}\tfix_realms={fix_realms:.3}\tfix_ext={fix_ext:.3}\tfix_weak={fix_weak:.3}\tprims={prims:.3}\tsweep={sweep:.3}\tweak={weak:.3}\tpools={cycle:.3}\ttable={table:.3}\ttrim={trim:.3}\tdecommitted={decommitted}\trecommitted={recommitted}\treclaim={reclaim:.3}\tdead_code={dead_code}\tlive={}\tslots={}\tcompact_bytes={}\ttable_bytes={}\tfreed={}\tpromoted={}\tnext_nursery={}\tpacing={}",
+                    step_ns as f64 / 1e6,
+                    alloc_ns as f64 / 1e6,
                     ns as f64 / 1e6,
                     self.heap.stats().live,
                     self.heap.slot_count(),
@@ -1393,11 +1496,18 @@ impl Vm {
             };
             (h.record)(work, start, std::time::Instant::now(), "", 0);
         }
-        if self.gc_verify && kind == CollectionKind::Minor {
-            let (_, bad) = self.gc_pass(&mut hooks, None);
+        if self.gc_verify && (kind == CollectionKind::Minor || self.heap.sweeping()) {
+            let (_, bad) = self.gc_pass(&mut hooks, None, false);
             assert!(
                 bad.is_empty(),
-                "oxide-js-gc verification: a minor collection freed {} reachable cells: {:?}",
+                "oxide-js-gc verification: a {} collection freed {} reachable cells: {:?}",
+                if kind == CollectionKind::Minor {
+                    "minor"
+                } else if incremental_end {
+                    "incremental full"
+                } else {
+                    "full"
+                },
                 bad.len(),
                 &bad[..bad.len().min(16)]
             );
@@ -1459,10 +1569,13 @@ impl Vm {
     /// Marks from every root and sweeps (`kind`), or with `None` runs a
     /// verification pass (see [`Heap::begin_verification`]) and returns the
     /// reachable cells the last minor collection freed.
+    /// With `start`, starts an incremental marking from the roots instead
+    /// (see [`Heap::start_marking`]); a collection while one runs ends it.
     fn gc_pass(
         &mut self,
         hooks: &mut Option<Box<dyn GcHooks>>,
         kind: Option<CollectionKind>,
+        start: bool,
     ) -> (CollectionKind, Vec<Handle>) {
         let Vm {
             heap,
@@ -1483,7 +1596,7 @@ impl Vm {
             ..
         } = self;
         let current_realm = *current_realm;
-        let mark_roots = |t: &mut Tracer| {
+        let mut mark_roots = |t: &mut Tracer| {
             if let Some(h) = hooks.as_mut() {
                 h.roots(&mut GcMarker {
                     tracer: t,
@@ -1534,10 +1647,21 @@ impl Vm {
         let t0 = std::time::Instant::now();
         let stats0 = heap.stats();
         let young_groups = if trace { heap.young_groups() } else { 0 };
+        let roots_end = std::cell::Cell::new(t0);
+        let mark_roots = |t: &mut Tracer| {
+            mark_roots(t);
+            roots_end.set(std::time::Instant::now());
+        };
         let mut collection = match kind {
+            _ if start => {
+                heap.start_marking(mark_roots);
+                return (CollectionKind::Full, Vec::new());
+            }
+            Some(_) if heap.marking() => heap.finish_marking(mark_roots),
             Some(k) => heap.begin_collection_of(k, mark_roots),
             None => heap.begin_verification(mark_roots),
         };
+        let t_drain = std::time::Instant::now();
         let kind = collection.kind();
         // Detached realms not known to be alive yet (full collections). The
         // current realm and those of running frames are alive.
@@ -1560,7 +1684,11 @@ impl Vm {
         // (traced once one of their anchors is found reachable).
         let mut weak = Vec::new();
         let mut to_mark = Vec::new();
+        // The fix-point's parts in ns (`OXJS_EVENT_LOG`): detached realms,
+        // external references, weak maps.
+        let mut fix_ns = [0u64; 3];
         loop {
+            let tf = std::time::Instant::now();
             let mut progress = false;
             for (kind, id) in collection.take_referred() {
                 let realm = match kind {
@@ -1593,6 +1721,8 @@ impl Vm {
                     i += 1;
                 }
             }
+            let te = std::time::Instant::now();
+            fix_ns[0] += (te - tf).as_nanos() as u64;
             let ids = collection.take_externals();
             if !ids.is_empty()
                 && let Some(h) = hooks.as_mut()
@@ -1608,6 +1738,8 @@ impl Vm {
                 });
                 progress = true;
             }
+            let tw = std::time::Instant::now();
+            fix_ns[1] += (tw - te).as_nanos() as u64;
             weak.extend(collection.take_weak_containers());
             for &w in &weak {
                 if let Some(Cell::Object(o)) = collection.heap().try_get(w)
@@ -1631,6 +1763,7 @@ impl Vm {
             for h in to_mark.drain(..) {
                 progress |= collection.mark(h);
             }
+            fix_ns[2] += tw.elapsed().as_nanos() as u64;
             if !progress {
                 break;
             }
@@ -1647,6 +1780,7 @@ impl Vm {
         // The primitive table: the roots' raw values (the value stack, the
         // accumulator, the frames) and the entries the traced cells refer
         // to (`docs/design-optjit.md` §16.5).
+        let t_fix = std::time::Instant::now();
         let minor = kind == CollectionKind::Minor;
         let prims = &mut shapes.prims;
         prims.begin_collection(minor);
@@ -1672,7 +1806,11 @@ impl Vm {
         let bufs = &mut shapes.bufs;
         bufs.start_cycle();
         let cycle_ns = t1.elapsed().saturating_sub(census).as_nanos() as u64;
-        if kind == CollectionKind::Full {
+        if kind == CollectionKind::Full && collection.heap().generational() {
+            // The dead cells' slots are freed by the next safepoints (and
+            // by allocation): see `Vm::gc_lazy_step`.
+            collection.finish_lazily();
+        } else if kind == CollectionKind::Full {
             collection.finish_with(|cell| bufs.defer(cell));
             bufs.flush();
         } else {
@@ -1700,6 +1838,14 @@ impl Vm {
             sweep.as_nanos() as u64,
             t2.elapsed().as_nanos() as u64,
             cycle_ns,
+        ];
+        self.gc_fix_ns = fix_ns;
+        let rt = roots_end.get();
+        self.gc_mark_ns = [
+            (rt - t0).as_nanos() as u64,
+            (t_drain - rt).as_nanos() as u64,
+            (t_fix - t_drain).as_nanos() as u64,
+            (t1 - t_fix).as_nanos() as u64,
         ];
         if trace {
             let s = self.heap.stats();
@@ -1939,10 +2085,248 @@ impl Vm {
         }
     }
 
+    /// Runs the lazy sweep of the last full collection to its end (see
+    /// [`Collection::finish_lazily`](oxide_js_gc::Collection::finish_lazily)).
+    fn finish_lazy_sweep(&mut self) {
+        let Vm { heap, shapes, .. } = self;
+        if heap.sweeping() || heap.has_swept() {
+            heap.finish_sweep(|cell| shapes.bufs.defer(cell));
+            shapes.bufs.flush();
+        }
+        shapes.prims.release_dying(None);
+    }
+
+    /// Whether a step of the incremental collection in progress may run
+    /// now (see `gc_step_next`); in stress and verification modes, always.
+    fn gc_step_due(&self, now: std::time::Instant) -> bool {
+        self.heap.stress() || self.gc_verify || self.gc_step_next.is_none_or(|t| now >= t)
+    }
+
+    /// Ends a step that started at `t`: the next waits as long as it took.
+    fn gc_step_done(&mut self, t: std::time::Instant, what: &str) {
+        let now = std::time::Instant::now();
+        let d = now - t;
+        self.gc_step_next = Some(now + d);
+        self.gc_steps.0 += 1;
+        self.gc_steps.1 += d.as_nanos() as u64;
+        if let Some(p) = &mut self.profiler {
+            p.gc_nanos += d.as_nanos() as u64;
+        }
+        if crate::evlog::enabled() {
+            crate::evlog::event(
+                "gc_step",
+                format_args!(
+                    "phase={what}\tms={:.3}\tswept={:.3}\tsweep={:.3}\tflush={:.3}\tprims={:.3}\ttable={:.3}\tlive={}\tallocated={}",
+                    crate::evlog::ms(d),
+                    self.gc_step_parts[0] as f64 / 1e6,
+                    self.gc_step_parts[1] as f64 / 1e6,
+                    self.gc_step_parts[2] as f64 / 1e6,
+                    self.gc_step_parts[3] as f64 / 1e6,
+                    self.gc_step_parts[4] as f64 / 1e6,
+                    self.heap.stats().live,
+                    self.heap.marking_allocated()
+                ),
+            );
+            self.gc_step_parts = [0; 5];
+        }
+        if let Some(h) = crate::trace::active() {
+            (h.record)(crate::trace::EngineWork::FullGc, t, now, what, 0);
+        }
+    }
+
+    /// Safepoint work of the lazy sweep: reclaims the cells allocation
+    /// swept, and frees dead slots and primitive-table values for up to
+    /// `GC_STEP` (see `gc_step_next`).
+    #[cold]
+    #[inline(never)]
+    fn gc_lazy_step(&mut self) {
+        let t = std::time::Instant::now();
+        let Vm { heap, shapes, .. } = self;
+        let ns = |a: std::time::Instant, b: std::time::Instant| (b - a).as_nanos() as u64;
+        // Parts of the step (`OXJS_EVENT_LOG`): the cells allocation swept,
+        // the sweep, the pools' flush, the primitive table, the table trim.
+        let mut parts = [0u64; 5];
+        if heap.has_swept() {
+            for cell in heap.take_swept() {
+                shapes.bufs.defer(cell);
+            }
+            shapes.bufs.flush();
+            parts[0] = ns(t, std::time::Instant::now());
+        }
+        if !self.gc_step_due(t) {
+            return;
+        }
+        let deadline = t + GC_STEP;
+        let Vm { heap, shapes, .. } = self;
+        let mut swept = false;
+        if heap.sweeping() {
+            swept = true;
+            let t1 = std::time::Instant::now();
+            if heap.sweep_step(Some(deadline), |cell| shapes.bufs.defer(cell)) {
+                parts[4] = heap.stats().last_table_ns;
+            }
+            let t2 = std::time::Instant::now();
+            shapes.bufs.flush();
+            parts[1] = ns(t1, t2);
+            parts[2] = ns(t2, std::time::Instant::now());
+        }
+        if shapes.prims.dying() && std::time::Instant::now() < deadline {
+            swept = true;
+            let t1 = std::time::Instant::now();
+            shapes.prims.release_dying(Some(deadline));
+            parts[3] = ns(t1, std::time::Instant::now());
+        }
+        if swept {
+            self.gc_step_parts = parts;
+            self.gc_step_done(t, "sweep");
+        }
+    }
+
+    /// Safepoint work of the incremental marking in progress: a step of
+    /// up to `GC_STEP`, or the last pause once no gray cell is left (or
+    /// the program allocated too much since the marking started).
+    #[cold]
+    #[inline(never)]
+    fn gc_mark_step(&mut self) {
+        let t = std::time::Instant::now();
+        if !self.gc_step_due(t) {
+            return;
+        }
+        let limit = self
+            .gc_incremental_start_old
+            .max(GC_INCREMENTAL_ALLOCATION_MIN);
+        if self.gc_marked || self.heap.marking_allocated() > limit {
+            self.gc_marked = false;
+            self.collect_garbage_of(CollectionKind::Full);
+            return;
+        }
+        let (deadline, cells) = if self.heap.stress() || self.gc_verify {
+            (None, 64)
+        } else {
+            (Some(t + GC_STEP), usize::MAX)
+        };
+        self.gc_marked = self.heap.mark_step(deadline, cells);
+        if self.gc_marked && self.gc_mark_detached_realms() {
+            self.gc_marked = false;
+        }
+        self.gc_step_done(t, "mark");
+        // Behind (the program allocates faster than the marking, at half
+        // its time, would trace the old cells before half the allocation
+        // budget is used): the next step does not wait.
+        let traced = self.heap.marking_traced() as u128;
+        let allocated = self.heap.marking_allocated() as u128;
+        if traced * (limit as u128) < 2 * allocated * self.gc_incremental_start_old.max(1) as u128 {
+            self.gc_step_next = None;
+        }
+    }
+
+    /// Grays the roots of the detached realms an incremental marking found
+    /// alive (their anchors marked), for its next steps: else the last
+    /// pause traces them all (`Vm::gc_pass`). Returns whether it found any.
+    fn gc_mark_detached_realms(&mut self) -> bool {
+        let Vm {
+            heap,
+            realms,
+            modules,
+            gc_inc_realms,
+            ..
+        } = self;
+        let mut any = false;
+        heap.marking_with(|c| {
+            for (i, r) in realms.iter().enumerate() {
+                if !r.detached || r.dead || gc_inc_realms.get(i).is_some_and(|&d| d) {
+                    continue;
+                }
+                if r.anchors().iter().any(|&h| c.is_marked(h)) {
+                    if gc_inc_realms.len() <= i {
+                        gc_inc_realms.resize(i + 1, false);
+                    }
+                    gc_inc_realms[i] = true;
+                    c.gray_with(|t| {
+                        r.trace(t);
+                        for m in modules.iter().filter(|m| m.realm as usize == i) {
+                            m.trace(t);
+                        }
+                    });
+                    any = true;
+                }
+            }
+        });
+        any
+    }
+
+    /// Starts an incremental full collection: its first pause marks the
+    /// roots (see [`Heap::start_marking`]).
+    fn start_incremental(&mut self) {
+        let mut hooks = self.gc_hooks.take();
+        if hooks.as_ref().is_some_and(|h| !h.can_collect()) {
+            self.gc_hooks = hooks;
+            return;
+        }
+        self.finish_lazy_sweep();
+        let t = std::time::Instant::now();
+        self.gc_incremental_start_old = self.heap.stats().old;
+        self.gc_steps = (0, 0);
+        self.gc_marked = false;
+        self.gc_inc_realms.clear();
+        self.gc_pass(&mut hooks, Some(CollectionKind::Full), true);
+        self.gc_hooks = hooks;
+        let ns = t.elapsed().as_nanos() as u64;
+        self.gc_pauses.full.add(ns);
+        if let Some(p) = &mut self.profiler {
+            p.gc_nanos += ns;
+        }
+        self.gc_step_next = Some(std::time::Instant::now() + t.elapsed());
+        if crate::evlog::enabled() {
+            crate::evlog::event(
+                "gc",
+                format_args!(
+                    "kind=Full\tinc=start\tms={:.3}\tlive={}\told={}\tslots={}",
+                    ns as f64 / 1e6,
+                    self.heap.stats().live,
+                    self.gc_incremental_start_old,
+                    self.heap.slot_count()
+                ),
+            );
+        }
+        if let Some(h) = crate::trace::active() {
+            (h.record)(
+                crate::trace::EngineWork::FullGc,
+                t,
+                std::time::Instant::now(),
+                "start",
+                0,
+            );
+        }
+    }
+
+    /// Whether the full collection due now should be incremental.
+    fn gc_incremental_wanted(&self) -> bool {
+        self.heap.generational()
+            && self
+                .gc_incremental
+                .is_some_and(|min| self.heap.stats().old >= min)
+    }
+
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
         if self.shapes.bufs.dead_code_pending() {
             self.release_dead_code();
+        }
+        if self.heap.sweeping() || self.heap.has_swept() || self.shapes.prims.dying() {
+            self.gc_lazy_step();
+        }
+        if self.heap.marking() {
+            // No minor collection runs while marking: new cells are old.
+            if self
+                .shapes
+                .prims
+                .due(self.stack.len() + 2 * self.frames.len())
+            {
+                self.sweep_prims();
+            }
+            self.gc_mark_step();
+            return;
         }
         let heap_due = self.heap.collection_due();
         let due = match heap_due {
@@ -1967,6 +2351,10 @@ impl Vm {
             } else {
                 self.sweep_prims();
             }
+            return;
+        }
+        if due == Some(CollectionKind::Full) && self.gc_incremental_wanted() {
+            self.start_incremental();
             return;
         }
         if let Some(kind) = due {
@@ -3161,6 +3549,29 @@ pub(crate) mod interp_profile {
 
 /// Dead code blocks dropped per safepoint (see `Vm::release_dead_code`).
 const DEAD_CODE_PER_SAFEPOINT: usize = 64;
+
+/// Live old cells from which full collections are incremental by default
+/// (see [`Vm::set_gc_incremental`]): marking that many takes a few
+/// milliseconds.
+const GC_INCREMENTAL_MIN: usize = 64 * 1024;
+
+/// Young cells at most between minor collections while full collections
+/// are incremental (see [`Heap::set_young_cap`]; the environment variable
+/// `OXJS_GC_YOUNG_CAP` sets it): the largest adaptive nursery, so that only
+/// the nursery of twice the live heap while most young cells survive is
+/// bounded (its minor collections took 45 to 80 ms on JetStream 2). A
+/// minor collection of 256 Ki young cells takes up to about 30 ms; 128 Ki
+/// bound it to about 20 ms, but cost 15 % more minor collection time.
+const GC_YOUNG_CAP: usize = 256 * 1024;
+
+/// Cells the program may allocate while an incremental marking runs, at
+/// least (or as many as the old cells when it started): past that, the
+/// marking ends in one pause (new cells are old until it ends).
+const GC_INCREMENTAL_ALLOCATION_MIN: usize = 256 * 1024;
+
+/// The length of a step of an incremental collection (marking or lazy
+/// sweep) at a safepoint.
+const GC_STEP: std::time::Duration = std::time::Duration::from_micros(1500);
 
 /// Time a safepoint may spend dropping dead code and releasing dead
 /// syntax trees (see `Vm::release_dead_code`); the last block or tree

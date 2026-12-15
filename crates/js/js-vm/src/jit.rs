@@ -608,9 +608,10 @@ pub struct JitFrame {
 /// read the cell's flag byte at `flags + i`, where `flags` is the `usize`
 /// at offset `heap_flags` of the `Vm` (re-read like `heap_base`), and if
 /// `flag & barrier_mask == barrier_value` and the stored value is a young
-/// object (its own flag byte has no `old_flag` bit) call
+/// object or one an incremental marking in progress has not marked yet
+/// (its own flag byte `f` has `f & young_mask != old_flag`) call
 /// [`Vm::jit_write_barrier`] for the object (or leave the store to the
-/// VM).
+/// VM). A compact value: [`Vm::jit_value_barrier`] decides.
 ///
 /// **Compact objects** (`docs/design-nursery.md` §3.3, stage 4b): an
 /// object handle whose index has [`COMPACT_BIT`](crate::COMPACT_BIT) set
@@ -657,6 +658,7 @@ pub struct JitLayout {
     pub barrier_mask: u8,
     pub barrier_value: u8,
     pub old_flag: u8,
+    pub young_mask: u8,
     pub stride: usize,
     pub slot_tag: usize,
     pub slot_occupied: u32,
@@ -896,6 +898,7 @@ impl Vm {
             barrier_mask: heap.barrier_mask,
             barrier_value: heap.barrier_value,
             old_flag: heap.old_flag,
+            young_mask: heap.young_mask,
             stride: heap.stride,
             slot_tag: heap.tag_offset,
             slot_occupied: heap.occupied,
@@ -1137,6 +1140,17 @@ impl Vm {
     /// objects. Allocates nothing and runs no JavaScript.
     pub fn jit_write_barrier(&mut self, o: crate::value::ObjRef) {
         self.heap.remember(o.0);
+    }
+
+    /// The write barrier for compiled code that stores object `v` into
+    /// object `o` in place, when `o` needs it (see [`JitLayout`]) and `v`
+    /// is compact: records `o` if `v` is young or not marked yet by the
+    /// incremental marking in progress. Allocates nothing and runs no
+    /// JavaScript.
+    pub fn jit_value_barrier(&mut self, o: crate::value::ObjRef, v: crate::value::ObjRef) {
+        if self.heap.is_young_ref(v.0) {
+            self.heap.remember(o.0);
+        }
     }
 
     /// Whether the write barrier would record object `o` (it survived a

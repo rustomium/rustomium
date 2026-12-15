@@ -240,6 +240,7 @@ fn continuation(
         Ok(w) => w,
         Err(Throw::Value(e)) => {
             if !done && close_on_rejection {
+                vm.root(&e);
                 vm.iterator_close_quiet(&it).map_err(Throw::Halt)?;
             }
             return reject(vm, &cap, e);

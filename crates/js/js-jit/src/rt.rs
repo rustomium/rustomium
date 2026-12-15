@@ -3079,11 +3079,26 @@ unsafe fn write_barrier_of(ctx: *mut Ctx, o: &ObjLayout, obj: *const RawValue, s
                 return;
             }
             match stored.as_object() {
-                // A compact value is young unless its header says old.
-                Some(v) if v.is_compact() => raw.compact(v.to_bits()).is_none_or(|c| {
-                    (c.read() >> compact_header::FLAGS_SHIFT) as u8 & compact_header::OLD == 0
-                }),
-                Some(v) => flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0,
+                // A compact value is young unless its header says old; an
+                // old one may not be marked yet by an incremental marking
+                // in progress, which the VM knows.
+                Some(v) if v.is_compact() => {
+                    let young = raw.compact(v.to_bits()).is_none_or(|c| {
+                        (c.read() >> compact_header::FLAGS_SHIFT) as u8 & compact_header::OLD == 0
+                    });
+                    if !young {
+                        with_vm_light(ctx, |vm| {
+                            vm.jit_value_barrier(r, v);
+                            0
+                        });
+                        return;
+                    }
+                    true
+                }
+                // Young, or white while an incremental marking runs.
+                Some(v) => {
+                    flags.add(v.to_bits() as u32 as usize).read() & o.l.young_mask != o.l.old_flag
+                }
                 None => stored.prim().is_some(),
             }
         };

@@ -359,8 +359,9 @@ impl Vm {
         let epoch = (self.heap.stats().collections % 0xFFFF) as u32;
         let space = self.heap.compact_mut();
         let w = space.alloc(class);
+        let flags = space.alloc_flags();
         let words = space.words_mut(w, 2 + cap);
-        words[0] = header::make(shape, epoch, 0, cap);
+        words[0] = header::make(shape, epoch, flags, cap);
         words[1] = proto.map_or(RawValue::Null, RawValue::Object).bits();
         words[2..].fill(RawValue::Undefined.bits());
         let r = ObjRef(Handle::from_parts(w as u32 | COMPACT_BIT, epoch));

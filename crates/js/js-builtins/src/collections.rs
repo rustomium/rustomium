@@ -105,10 +105,14 @@ pub(crate) fn can_be_held_weakly(v: &Value) -> bool {
 /// propagated without closing).
 pub(crate) fn close_with(vm: &mut Vm, it: &Value, e: Throw) -> Throw {
     match e {
-        Throw::Value(_) => match vm.iterator_close_quiet(it) {
-            Ok(()) => e,
-            Err(h) => Throw::Halt(h),
-        },
+        Throw::Value(ref v) => {
+            // Keep the exception alive while `return` runs.
+            vm.root(v);
+            match vm.iterator_close_quiet(it) {
+                Ok(()) => e,
+                Err(h) => Throw::Halt(h),
+            }
+        }
         h => h,
     }
 }

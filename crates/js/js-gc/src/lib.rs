@@ -257,6 +257,13 @@ const ALLOC: u8 = 16;
 /// Slot flag: the (free) slot is retired at the last generation and never
 /// allocated again.
 const RETIRED: u8 = 32;
+/// Cell flag: while incremental marking runs, an old cell not marked yet
+/// (a store of it into an old cell needs the write barrier, as a store of
+/// a young cell does).
+const WHITE: u8 = 64;
+/// Cell flag: the cell died in the last full collection and waits for the
+/// lazy sweep to free its slot (it reads as gone already).
+const DEAD: u8 = 128;
 /// A byte of 1 in every byte of a word (flag bytes are read eight at a time).
 const BYTES: u64 = 0x0101_0101_0101_0101;
 
@@ -420,7 +427,7 @@ impl Tracer {
         } else if let Some(f) = self.flags.get_mut(handle.index as usize)
             && *f & self.done == 0
         {
-            *f |= MARK;
+            *f = (*f | MARK) & !WHITE;
             self.gray.push(handle);
         }
     }
@@ -548,7 +555,8 @@ enum Slot<T> {
 /// the flag byte of cell `i` is at `flags + i`, where `flags` is the
 /// `usize` at offset `flags_offset` of the heap (re-read like `base`), and
 /// if `flag & barrier_mask == barrier_value` and the stored handle is young
-/// (its flag lacks `old_flag`), the cell must be passed to
+/// or not marked yet by an incremental marking in progress (its flag `f`
+/// has `f & young_mask != old_flag`), the cell must be passed to
 /// [`Heap::remember`] before (or instead of) the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawLayout {
@@ -575,9 +583,12 @@ pub struct RawLayout {
     pub barrier_mask: u8,
     /// The masked flag value of a cell that needs the write barrier.
     pub barrier_value: u8,
-    /// The flag bit of old cells: storing a cell with this bit never needs
-    /// the barrier.
+    /// The flag bit of old cells: storing a cell whose flag `f` has
+    /// `f & young_mask == old_flag` (old, and marked if an incremental
+    /// marking is in progress) never needs the barrier.
     pub old_flag: u8,
+    /// See `old_flag`.
+    pub young_mask: u8,
     /// Offset within the heap of the compact space's chunk table address
     /// (a `usize`; see [`CompactSpace::table_offsets`]).
     pub compact_table_offset: usize,
@@ -697,13 +708,61 @@ pub struct Heap<T> {
     /// collections find that most promoted cells died soon after their
     /// promotion (see [`Collection::finish`]).
     nursery_boost: usize,
+    /// A minor collection is due once this many young cells were
+    /// allocated, whatever the nursery (see [`Heap::set_young_cap`]).
+    young_cap: usize,
     generational: bool,
     stress: bool,
     limit: Option<usize>,
-    /// Verification mode: the cells freed by the last minor collection.
+    /// Verification mode: the cells freed by the last minor collection
+    /// (or declared dead by the last full one).
     minor_freed: Option<Vec<Handle>>,
     /// The compact space.
     compact: CompactSpace,
+    /// The incremental marking in progress (see [`Heap::start_marking`]).
+    inc: Option<Box<IncMark>>,
+    /// Whether `inc` is set (read by allocation).
+    marking: bool,
+    /// Cells allocated while marking runs: marked, traced by the next
+    /// slice (allocated gray).
+    inc_new: Vec<Handle>,
+    /// The lazy sweep of the last full collection, while it runs (see
+    /// [`Collection::finish_lazily`]).
+    lazy: Option<LazySweep>,
+    /// Whether `lazy` is set (read by [`Heap::contains`] and
+    /// [`Heap::try_get`]: a cell waiting for it is dead).
+    sweeping: bool,
+    /// Values of the cells that allocation swept (see [`Heap::take_swept`]).
+    swept: Vec<T>,
+}
+
+/// An incremental marking in progress: the tracer between slices (its
+/// flags and compact bitmaps are back in the heap).
+struct IncMark {
+    tracer: Tracer,
+    /// The young cells when marking started (they became old then): which
+    /// of them survive says whether the next collection paces like a full
+    /// one.
+    start_young: Vec<u32>,
+    /// `allocated_since_gc` when marking started.
+    allocated: usize,
+    /// Cells the steps traced.
+    traced: usize,
+    /// Cells allocated since the last step allocation ran, its steps and
+    /// their time (see `Heap::marking_debt`).
+    debt: usize,
+    debt_steps: usize,
+    debt_ns: u64,
+}
+
+/// The lazy sweep of a full collection: slots `at..end` may still hold
+/// dead cells (`DEAD`).
+struct LazySweep {
+    at: usize,
+    end: usize,
+    /// Live cells at the start of the collection (for the table's demand
+    /// estimate, applied once the sweep is done).
+    need: usize,
 }
 
 impl<T> fmt::Debug for Heap<T> {
@@ -768,6 +827,27 @@ const FLOOR_CHUNK: usize = 64;
 /// Slots per decommitted chunk (see the crate docs): a multiple of
 /// `FLOOR_CHUNK`; 256 cells of the VM (144 bytes) are nine 4 KiB pages.
 const DECOMMIT_CHUNK: usize = 256;
+/// The end of a lazy sweep decommits free chunks only in a table of up to
+/// this many slots: in a larger one, giving the pages back took up to
+/// 15 ms (`Heap::shrink_table` does it, for an idle owner).
+const LAZY_DECOMMIT_MAX: usize = 512 * 1024;
+/// Decommitting at the end of a lazy sweep stops after about this long.
+const DECOMMIT_STEP: std::time::Duration = std::time::Duration::from_millis(2);
+/// While an incremental marking runs, allocation runs a step every this
+/// many cells (see `Heap::marking_debt`), tracing up to `MARK_ALLOC_WORK`.
+const MARK_ALLOC_STEP: usize = 8 * 1024;
+const MARK_ALLOC_WORK: usize = 4 * MARK_ALLOC_STEP;
+/// The end of a lazy sweep cuts the slot table only up to this many slots
+/// (the cut copies it: about 3 ms for this many).
+const LAZY_CUT_MAX: usize = 128 * 1024;
+/// An incremental marking step traces the remembered cells again when at
+/// least this many are (see `Collection::preclean`); the marking ends
+/// once fewer are and no cell is gray.
+const PRECLEAN_MIN: usize = 1024;
+/// Values of swept cells allocation keeps for the owner, at most (see
+/// [`Heap::take_swept`]): past it, allocation scans and grows the table as
+/// it does without a lazy sweep.
+const SWEPT_MAX: usize = 8192;
 /// Allocation refills the free list with at least this many slots per scan
 /// (when that many are free).
 const REFILL_MIN: usize = 256;
@@ -808,11 +888,18 @@ impl<T: Trace> Heap<T> {
             minor_work: 0,
             promoted_since_full: 0,
             nursery_boost: 1,
+            young_cap: usize::MAX,
             generational: true,
             stress: false,
             limit: None,
             minor_freed: None,
             compact: CompactSpace::new(),
+            inc: None,
+            marking: false,
+            inc_new: Vec::new(),
+            lazy: None,
+            sweeping: false,
+            swept: Vec::new(),
         }
     }
 
@@ -883,6 +970,17 @@ impl<T: Trace> Heap<T> {
         self.nursery = self.fixed_nursery.unwrap_or(NURSERY_MIN);
     }
 
+    /// Bounds the young generation (`None`: no bound, the default): a
+    /// minor collection is due once `cells` young cells were allocated,
+    /// even while the nursery is larger (twice the live heap while most
+    /// young cells survive, see `full_pacing`), so that its pause, which
+    /// grows with the young cells that survive, stays short. For owners
+    /// whose full collections are incremental (their pause does not grow
+    /// with the heap).
+    pub fn set_young_cap(&mut self, cells: Option<usize>) {
+        self.young_cap = cells.map_or(usize::MAX, |n| n.max(NURSERY_MIN));
+    }
+
     /// Enables or disables verification: minor collections record the
     /// cells they free, so that [`Heap::begin_verification`] can tell
     /// whether one of them was still reachable.
@@ -925,6 +1023,7 @@ impl<T: Trace> Heap<T> {
     /// The live cells, in slot order (for memory reports and diagnostics).
     pub fn cells(&self) -> impl Iterator<Item = (Handle, &T)> {
         self.slots.iter().enumerate().filter_map(|(i, s)| match s {
+            Slot::Occupied { .. } if self.lazily_dead(i as u32) => None,
             Slot::Occupied { generation, value } => Some((
                 Handle {
                     index: i as u32,
@@ -1034,6 +1133,16 @@ impl<T: Trace> Heap<T> {
     /// after a full collection, also decommits chunks of free slots down to
     /// it (see the crate docs).
     fn after_collection(&mut self, kind: CollectionKind, need: usize) {
+        self.after_collection_by(kind, need, true);
+    }
+
+    /// [`Heap::after_collection`]; without `cut`, the table is not cut
+    /// (cutting reallocates it: tens of milliseconds for a table of a
+    /// few million slots), its free chunks are only decommitted.
+    fn after_collection_by(&mut self, kind: CollectionKind, need: usize, cut: bool) {
+        // At a safepoint (no cut), decommitting is bounded too.
+        let until = (!cut).then(|| std::time::Instant::now() + DECOMMIT_STEP);
+        let decommit = cut || self.slots.len() <= LAZY_DECOMMIT_MAX;
         if self.stress {
             return;
         }
@@ -1046,7 +1155,9 @@ impl<T: Trace> Heap<T> {
             .saturating_add(self.slot_demand / 4)
             .max(TABLE_MIN);
         let t = std::time::Instant::now();
-        self.trim_to(keep, false);
+        if cut {
+            self.trim_to(keep, false);
+        }
         self.stats.last_trim_ns = t.elapsed().as_nanos() as u64;
         if kind == CollectionKind::Full {
             // Chunks written again since the last full collection: the
@@ -1066,7 +1177,7 @@ impl<T: Trace> Heap<T> {
             if self.decommit_skip > 0 {
                 self.decommit_skip -= 1;
             } else {
-                self.decommitted_last = self.decommit_to(keep, false) > 0;
+                self.decommitted_last = decommit && self.decommit_until(keep, false, until) > 0;
             }
         }
     }
@@ -1168,6 +1279,17 @@ impl<T: Trace> Heap<T> {
     /// `force`) that would release fewer than `TRIM_MIN` slots or less
     /// than a third of the committed ones. Returns the slots decommitted.
     fn decommit_to(&mut self, keep: usize, force: bool) -> usize {
+        self.decommit_until(keep, force, None)
+    }
+
+    /// [`Heap::decommit_to`], stopping once `until` passed (the next
+    /// collections decommit the rest).
+    fn decommit_until(
+        &mut self,
+        keep: usize,
+        force: bool,
+        until: Option<std::time::Instant>,
+    ) -> usize {
         let len = self.slots.len();
         let committed = len - self.stats.slots_decommitted;
         if committed <= keep
@@ -1214,6 +1336,11 @@ impl<T: Trace> Heap<T> {
                 over -= DECOMMIT_CHUNK;
                 done += DECOMMIT_CHUNK;
                 run_end.get_or_insert(c + 1);
+                if (done / DECOMMIT_CHUNK).is_multiple_of(16)
+                    && until.is_some_and(|u| std::time::Instant::now() >= u)
+                {
+                    break;
+                }
             } else if let Some(b) = run_end.take() {
                 self.discard((c + 1) * DECOMMIT_CHUNK, b * DECOMMIT_CHUNK);
             }
@@ -1269,6 +1396,21 @@ impl<T: Trace> Heap<T> {
     #[cold]
     #[inline(never)]
     fn refill(&mut self) -> Option<u32> {
+        // While the lazy sweep runs, free dead slots before scanning (the
+        // table would grow otherwise), unless too many swept values wait
+        // for the owner.
+        if self.sweeping && self.swept.len() < SWEPT_MAX {
+            // Freed slots below the scan go to the free list, the others
+            // are found by the scan below.
+            let mut swept = std::mem::take(&mut self.swept);
+            self.sweep_some(REFILL_MIN, None, &mut |v| swept.push(v));
+            self.swept = swept;
+            if !self.free.is_empty() {
+                // The lowest freed slot is popped first.
+                self.free.reverse();
+                return self.free.pop();
+            }
+        }
         let len = self.slots.len();
         let mut i = self.scan;
         let start = self.free.len();
@@ -1348,7 +1490,17 @@ impl<T: Trace> Heap<T> {
                 .then_some(CollectionKind::Full);
         }
         if self.young.len() + compact_young < self.nursery {
-            return None;
+            // Past the young cap: a minor collection, unless the old
+            // generation reached its limit.
+            if self.young.len() + compact_young < self.young_cap {
+                return None;
+            }
+            let old = self.stats.live - self.young.len() + self.compact.stats().live_cells;
+            return Some(if old >= self.old_limit {
+                CollectionKind::Full
+            } else {
+                CollectionKind::Minor
+            });
         }
         Some(
             if self.full_pacing
@@ -1385,6 +1537,9 @@ impl<T: Trace> Heap<T> {
     /// elsewhere and copied (cells are 144 bytes).
     #[inline(always)]
     pub fn alloc_with(&mut self, make: impl FnOnce() -> T) -> Handle {
+        if self.marking {
+            self.marking_debt();
+        }
         self.stats.live += 1;
         self.stats.allocated_since_gc += 1;
         self.stats.allocated_since_full += 1;
@@ -1404,8 +1559,14 @@ impl<T: Trace> Heap<T> {
             },
             None => self.push_slot(),
         };
-        // (A stale handle may have marked the free slot.)
-        self.flags[index as usize] = ALLOC;
+        // (A stale handle may have marked the free slot.) While marking
+        // runs, a new cell is old and gray: marked, and traced by the next
+        // slice (its contents were written without the write barrier).
+        self.flags[index as usize] = if self.marking {
+            ALLOC | OLD | MARK
+        } else {
+            ALLOC
+        };
         let slot = &mut self.slots[index as usize];
         *slot = Slot::Occupied {
             generation,
@@ -1414,7 +1575,11 @@ impl<T: Trace> Heap<T> {
         let candidate = self.generational
             && matches!(slot, Slot::Occupied { value, .. } if value.minor_root_candidate());
         if self.generational {
-            self.young.push(index);
+            if self.marking {
+                self.inc_new.push(Handle { index, generation });
+            } else {
+                self.young.push(index);
+            }
             if candidate {
                 self.young_roots.push(index);
             }
@@ -1485,6 +1650,7 @@ impl<T: Trace> Heap<T> {
             barrier_mask: OLD | REMEMBERED,
             barrier_value: OLD,
             old_flag: OLD,
+            young_mask: OLD | WHITE,
             compact_table_offset: std::mem::offset_of!(Self, compact)
                 + CompactSpace::table_offsets().0,
             compact_len_offset: std::mem::offset_of!(Self, compact)
@@ -1517,6 +1683,18 @@ impl<T: Trace> Heap<T> {
         }
         matches!(self.slots.get(handle.index as usize),
             Some(Slot::Occupied { generation, .. }) if *generation == handle.generation)
+            && !self.lazily_dead(handle.index)
+    }
+
+    /// Whether the cell at `index` died in the last full collection and
+    /// waits for the lazy sweep.
+    #[inline(always)]
+    fn lazily_dead(&self, index: u32) -> bool {
+        self.sweeping
+            && self
+                .flags
+                .get(index as usize)
+                .is_some_and(|f| f & DEAD != 0)
     }
 
     /// [`Heap::contains`] of a compact handle.
@@ -1620,18 +1798,21 @@ impl<T: Trace> Heap<T> {
 
     /// Whether storing handle `s` into an old cell needs the barrier: `s`
     /// is young (a compact cell without the header's `OLD` flag counts as
-    /// young, as does anything unknown).
+    /// young, as does anything unknown), or not marked yet by the
+    /// incremental marking in progress.
     #[inline]
-    fn is_young_ref(&self, s: Handle) -> bool {
+    pub fn is_young_ref(&self, s: Handle) -> bool {
         if s.is_compact() {
+            let w = s.compact_word();
             return self
                 .compact
-                .try_word(s.compact_word())
-                .is_none_or(|h| header::flags(h) & header::OLD == 0);
+                .try_word(w)
+                .is_none_or(|h| header::flags(h) & header::OLD == 0)
+                || (self.marking && !self.compact.is_marked(w));
         }
         self.flags
             .get(s.index as usize)
-            .is_some_and(|f| f & OLD == 0)
+            .is_some_and(|f| f & (OLD | WHITE) != OLD)
     }
 
     /// The write barrier for stores that bypass [`Heap::get_mut`]: records
@@ -1657,7 +1838,9 @@ impl<T: Trace> Heap<T> {
     #[inline]
     pub fn try_get(&self, handle: Handle) -> Option<&T> {
         match self.slots.get(handle.index as usize) {
-            Some(Slot::Occupied { generation, value }) if *generation == handle.generation => {
+            Some(Slot::Occupied { generation, value })
+                if *generation == handle.generation && !self.lazily_dead(handle.index) =>
+            {
                 Some(value)
             }
             _ => None,
@@ -1689,22 +1872,421 @@ impl<T: Trace> Heap<T> {
         self.begin(CollectionKind::Full, true, roots)
     }
 
-    fn begin(
-        &mut self,
-        kind: CollectionKind,
-        verify: bool,
-        roots: impl FnOnce(&mut Tracer),
-    ) -> Collection<'_, T> {
-        let kind = if self.generational {
-            kind
-        } else {
-            CollectionKind::Full
+    /// Whether an incremental marking is in progress (see
+    /// [`Heap::start_marking`]).
+    #[inline]
+    pub fn marking(&self) -> bool {
+        self.marking
+    }
+
+    /// Runs `f` on the incremental marking in progress between its steps,
+    /// for the owner's roots found by the marking (detached realms whose
+    /// anchors it marked, say): `f` may test marks and gray cells
+    /// ([`Collection::gray_with`]); the next steps trace them. Whatever
+    /// `f` marks must still be marked by the last pause if it is to be
+    /// kept: what it reaches is only written through the write barrier.
+    pub fn marking_with(&mut self, f: impl FnOnce(&mut Collection<'_, T>)) {
+        let mut c = self.resume();
+        f(&mut c);
+        c.park();
+    }
+
+    /// Pays for allocation while an incremental marking runs: every
+    /// `MARK_ALLOC_STEP` cells allocated, a step traces up to
+    /// `MARK_ALLOC_WORK` cells, so that a program allocating much between
+    /// safepoints (a built-in making a large array, say) does not outrun
+    /// the marking. Allocation is no safepoint, but a step only traces
+    /// gray cells: handles the caller holds need not be roots, and it frees
+    /// nothing.
+    #[inline]
+    fn marking_debt(&mut self) {
+        let Some(inc) = &mut self.inc else {
+            return;
         };
-        let minor = kind == CollectionKind::Minor;
-        let mut tracer = Tracer {
+        inc.debt += 1;
+        if inc.debt < MARK_ALLOC_STEP {
+            return;
+        }
+        inc.debt = 0;
+        self.marking_debt_step();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn marking_debt_step(&mut self) {
+        let t = std::time::Instant::now();
+        self.mark_step(None, MARK_ALLOC_WORK);
+        if let Some(inc) = &mut self.inc {
+            inc.debt_ns += t.elapsed().as_nanos() as u64;
+            inc.debt_steps += 1;
+        }
+    }
+
+    /// Steps of the incremental marking in progress that allocation ran
+    /// (see `Heap::marking_debt`) and their time in ns.
+    pub fn marking_alloc_steps(&self) -> (usize, u64) {
+        self.inc
+            .as_ref()
+            .map_or((0, 0), |m| (m.debt_steps, m.debt_ns))
+    }
+
+    /// Cells the steps of the incremental marking in progress traced.
+    pub fn marking_traced(&self) -> usize {
+        self.inc.as_ref().map_or(0, |m| m.traced)
+    }
+
+    /// Cells allocated since the incremental marking in progress started.
+    pub fn marking_allocated(&self) -> usize {
+        self.inc.as_ref().map_or(0, |m| {
+            self.stats.allocated_since_gc.saturating_sub(m.allocated)
+        })
+    }
+
+    /// Whether the lazy sweep of the last full collection is still running
+    /// (see [`Collection::finish_lazily`]).
+    #[inline]
+    pub fn sweeping(&self) -> bool {
+        self.sweeping
+    }
+
+    /// Frees the slots of dead cells for the lazy sweep in progress, from
+    /// the lowest up, handing each cell's value to `reclaim`, until all
+    /// are free or `deadline` passed. Once all are, cuts and decommits
+    /// the table as a full collection does. Returns whether the sweep is
+    /// done.
+    pub fn sweep_step(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+        mut reclaim: impl FnMut(T),
+    ) -> bool {
+        self.sweep_some(usize::MAX, deadline, &mut reclaim);
+        if self.lazy.as_ref().is_some_and(|l| l.at >= l.end) {
+            let l = self.lazy.take().expect("lazy sweep");
+            self.sweeping = false;
+            let t = std::time::Instant::now();
+            // At a safepoint of the program: no cut of a large table (see
+            // `Heap::shrink_table` for one).
+            let cut = self.slots.len() <= LAZY_CUT_MAX;
+            self.after_collection_by(CollectionKind::Full, l.need, cut);
+            self.stats.last_table_ns = t.elapsed().as_nanos() as u64;
+        }
+        !self.sweeping
+    }
+
+    /// Runs the lazy sweep in progress to its end (see
+    /// [`Heap::sweep_step`]); the values of the cells allocation swept
+    /// before go to `reclaim` too.
+    pub fn finish_sweep(&mut self, mut reclaim: impl FnMut(T)) {
+        for v in std::mem::take(&mut self.swept) {
+            reclaim(v);
+        }
+        while !self.sweep_step(None, &mut reclaim) {}
+    }
+
+    /// Takes the values of the cells that allocation swept (it frees
+    /// dead slots when it finds no free one while the lazy sweep runs,
+    /// and cannot hand them to the owner): the owner reclaims them at its
+    /// next safepoint.
+    pub fn take_swept(&mut self) -> Vec<T> {
+        std::mem::take(&mut self.swept)
+    }
+
+    /// Whether values of swept cells wait for [`Heap::take_swept`].
+    #[inline]
+    pub fn has_swept(&self) -> bool {
+        !self.swept.is_empty()
+    }
+
+    /// Frees dead slots of the lazy sweep in progress until `max_freed`
+    /// were freed, `deadline` passed or the sweep reached its end.
+    /// Returns the slots freed.
+    fn sweep_some(
+        &mut self,
+        max_freed: usize,
+        deadline: Option<std::time::Instant>,
+        reclaim: &mut dyn FnMut(T),
+    ) -> usize {
+        let Some(l) = &self.lazy else {
+            return 0;
+        };
+        let end = l.end.min(self.slots.len());
+        let mut at = l.at;
+        let mut freed = 0;
+        // Dead cells are cold: each is prefetched and freed `AHEAD` dead
+        // cells later.
+        const AHEAD: usize = 8;
+        let mut ahead = [0usize; AHEAD];
+        let mut n = 0usize;
+        while at < end && freed < max_freed {
+            let stop = (at + 4096).min(end);
+            while at < stop && freed < max_freed {
+                let e = (at + 8).min(stop);
+                let mut b = [0u8; 8];
+                b[..e - at].copy_from_slice(&self.flags[at..e]);
+                let w = u64::from_le_bytes(b);
+                let mut dead = (w >> DEAD.trailing_zeros()) & BYTES;
+                while dead != 0 {
+                    let iu = at + dead.trailing_zeros() as usize / 8;
+                    dead &= dead - 1;
+                    prefetch(self.slots.as_ptr().wrapping_add(iu));
+                    let k = n % AHEAD;
+                    if n >= AHEAD {
+                        self.free_dead(ahead[k], reclaim);
+                    }
+                    ahead[k] = iu;
+                    n += 1;
+                    freed += 1;
+                }
+                at = e;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
+        }
+        for k in n.saturating_sub(AHEAD)..n {
+            self.free_dead(ahead[k % AHEAD], reclaim);
+        }
+        if let Some(l) = &mut self.lazy {
+            l.at = at;
+        }
+        freed
+    }
+
+    /// Frees the slot of dead cell `i` (lazy sweep).
+    #[inline]
+    fn free_dead(&mut self, i: usize, reclaim: &mut dyn FnMut(T)) {
+        let slot = &mut self.slots[i];
+        let Slot::Occupied { generation, .. } = slot else {
+            self.flags[i] = 0;
+            return;
+        };
+        let next = *generation + 1;
+        if let Slot::Occupied { value, .. } =
+            std::mem::replace(slot, Slot::Free { generation: next })
+        {
+            reclaim(value);
+        }
+        // A slot past the last generation is retired (see `Sweep::free`).
+        if next <= MAX_GENERATION {
+            self.flags[i] = 0;
+            // The allocator's scan finds slots above it.
+            if i < self.scan && !self.stress {
+                self.free.push(i as u32);
+            }
+        } else {
+            self.flags[i] = RETIRED;
+        }
+    }
+
+    /// Starts an incremental full collection (generational heaps only;
+    /// no collection or lazy sweep may be in progress): `roots` marks the
+    /// roots, then [`Heap::mark_step`] traces at safepoints until it
+    /// returns true and [`Heap::finish_marking`] ends the marking in a
+    /// last pause.
+    ///
+    /// Every cell becomes old and *white* (not marked yet). Until the
+    /// marking ends, no minor collection runs and new cells are allocated
+    /// old and gray (marked, traced by the next step). The write barrier
+    /// keeps the invariant that a traced (black) cell refers to no white
+    /// cell except through the remembered set: storing a white cell, like
+    /// a young one, into an old cell records the old cell (the white flag
+    /// is part of the barrier's test, see [`RawLayout`]), and the last
+    /// pause traces the recorded cells again, with the roots and the
+    /// sticky cells.
+    pub fn start_marking(&mut self, roots: impl FnOnce(&mut Tracer)) {
+        assert!(
+            self.generational && self.inc.is_none() && !self.sweeping,
+            "oxide-js-gc: an incremental marking cannot start now"
+        );
+        // Every cell becomes old and white; the remembered set starts
+        // empty (its cells must record new stores again).
+        let (words, rest) = self.flags.as_chunks_mut::<8>();
+        for w in words {
+            let x = u64::from_le_bytes(*w);
+            let alloc = (x >> ALLOC.trailing_zeros()) & BYTES;
+            if alloc != 0 {
+                let x = (x & !(BYTES * u64::from(MARK | REMEMBERED)))
+                    | (alloc * u64::from(OLD | WHITE));
+                *w = x.to_le_bytes();
+            }
+        }
+        for f in rest {
+            if *f & ALLOC != 0 {
+                *f = (*f & !(MARK | REMEMBERED)) | OLD | WHITE;
+            }
+        }
+        self.remembered.clear();
+        self.compact.forget_remembered();
+        self.adopt_sticky_young_roots();
+        let start_young = std::mem::take(&mut self.young);
+        self.marking = true;
+        self.compact.marking = true;
+        let mut tracer = self.tracer(MARK, false);
+        roots(&mut tracer);
+        self.inc = Some(Box::new(IncMark {
+            tracer: Tracer::default(),
+            start_young,
+            allocated: self.stats.allocated_since_gc,
+            traced: 0,
+            debt: 0,
+            debt_steps: 0,
+            debt_ns: 0,
+        }));
+        Collection {
+            heap: self,
+            tracer,
+            kind: CollectionKind::Full,
+            verify: false,
+            restored: false,
+            root_work: 0,
+        }
+        .park();
+    }
+
+    /// The young cells that hide handles from the write barrier
+    /// ([`Trace::rescan_always`]; all are in `young_roots`), now old,
+    /// become sticky.
+    fn adopt_sticky_young_roots(&mut self) {
+        for &i in &self.young_roots {
+            let iu = i as usize;
+            if self.flags[iu] & (OLD | STICKY) == OLD
+                && let Slot::Occupied { value, .. } = &self.slots[iu]
+                && value.rescan_always()
+            {
+                self.flags[iu] |= STICKY;
+                self.sticky.push(i);
+            }
+        }
+        self.young_roots.clear();
+    }
+
+    /// A step of the incremental marking in progress: traces gray cells
+    /// until none is left, `max_cells` were traced or `deadline` passed.
+    /// Returns whether no gray cell is left (then the marking should end
+    /// with [`Heap::finish_marking`]).
+    pub fn mark_step(&mut self, deadline: Option<std::time::Instant>, max_cells: usize) -> bool {
+        let mut c = self.resume();
+        let mut left = max_cells;
+        let mut precleaned = false;
+        let mut traced = 0;
+        loop {
+            let n = left.min(512);
+            traced += c.drain_budget(n);
+            left -= n;
+            if left == 0 || deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
+            if c.tracer.gray.is_empty() {
+                // Once per step: the cells written since they were traced
+                // are traced again now rather than in the last pause.
+                if precleaned || c.remembered_len() < PRECLEAN_MIN {
+                    break;
+                }
+                c.preclean();
+                precleaned = true;
+            }
+        }
+        let done = c.tracer.gray.is_empty() && c.remembered_len() < PRECLEAN_MIN;
+        c.park();
+        if let Some(inc) = &mut self.inc {
+            inc.traced += traced;
+        }
+        done
+    }
+
+    /// Ends the incremental marking in progress: marks the roots (`roots`)
+    /// again, traces the remembered and sticky cells that are marked
+    /// again, and everything they reach. Returns the full collection, for
+    /// the owner's weak processing and [`Collection::finish_lazily`] (or
+    /// another `finish`).
+    pub fn finish_marking(&mut self, roots: impl FnOnce(&mut Tracer)) -> Collection<'_, T> {
+        // New cells that hide handles: traced again below like the other
+        // sticky cells, and rescanned by minor collections from now on.
+        self.adopt_sticky_young_roots();
+        let mut c = self.resume();
+        roots(&mut c.tracer);
+        let heap = &*c.heap;
+        // Marked cells written since they were traced (and unmarked ones:
+        // those are traced when found reachable).
+        for &i in heap.remembered.iter().chain(&heap.sticky) {
+            let iu = i as usize;
+            if c.tracer.flags[iu] & MARK != 0
+                && let Slot::Occupied { value, generation } = &heap.slots[iu]
+            {
+                c.tracer.current = Handle {
+                    index: i,
+                    generation: *generation,
+                };
+                value.trace(&mut c.tracer);
+            }
+        }
+        for &w in &heap.compact.remembered {
+            let w = w as usize;
+            if c.tracer
+                .cmark
+                .get(w >> 6)
+                .is_some_and(|x| x >> (w & 63) & 1 != 0)
+            {
+                let h = heap.compact.word(w);
+                c.tracer.current = Handle {
+                    index: w as u32 | COMPACT_BIT,
+                    generation: header::epoch(h),
+                };
+                T::trace_compact(
+                    heap.compact.words(w + 1, 1 + header::capacity(h)),
+                    &mut c.tracer,
+                );
+            }
+        }
+        c.tracer.current = NO_CELL;
+        c.drain();
+        let inc = c.heap.inc.take().expect("incremental marking");
+        // The young cells of when the marking started count as this
+        // collection's young cells (for its pacing).
+        c.heap.young = inc.start_young;
+        c.heap.marking = false;
+        c.heap.compact.marking = false;
+        c
+    }
+
+    /// The collection of the incremental marking in progress, with the
+    /// flags and compact bitmaps in its tracer, and the cells allocated
+    /// since the last step gray.
+    fn resume(&mut self) -> Collection<'_, T> {
+        let inc = self.inc.as_mut().expect("incremental marking");
+        let mut tracer = std::mem::take(&mut inc.tracer);
+        tracer.flags = std::mem::take(&mut self.flags);
+        tracer.cmark = std::mem::take(&mut self.compact.mark);
+        tracer.clive = std::mem::take(&mut self.compact.live);
+        tracer.gray.append(&mut self.inc_new);
+        let new_cells = std::mem::take(&mut self.compact.new_cells);
+        for &w in &new_cells {
+            let h = self.compact.word(w as usize);
+            tracer.gray.push(Handle {
+                index: w | COMPACT_BIT,
+                generation: header::epoch(h),
+            });
+            tracer.cmarked += 1;
+        }
+        self.compact.new_cells = new_cells;
+        self.compact.new_cells.clear();
+        Collection {
+            heap: self,
+            tracer,
+            kind: CollectionKind::Full,
+            verify: false,
+            restored: false,
+            root_work: 0,
+        }
+    }
+
+    /// A tracer for a collection (the flags and the compact bitmaps moved
+    /// into it): `done` are the flags of a cell that counts as marked.
+    fn tracer(&mut self, done: u8, verify: bool) -> Tracer {
+        Tracer {
             gray: Vec::new(),
             flags: std::mem::take(&mut self.flags),
-            done: if minor { MARK | OLD } else { MARK },
+            done,
             externals: Vec::new(),
             referred: Vec::new(),
             referred_seen: Default::default(),
@@ -1716,7 +2298,27 @@ impl<T: Trace> Heap<T> {
             cmark: std::mem::take(&mut self.compact.mark),
             clive: std::mem::take(&mut self.compact.live),
             cmarked: 0,
+        }
+    }
+
+    fn begin(
+        &mut self,
+        kind: CollectionKind,
+        verify: bool,
+        roots: impl FnOnce(&mut Tracer),
+    ) -> Collection<'_, T> {
+        debug_assert!(!self.marking, "a collection during incremental marking");
+        debug_assert!(
+            !self.sweeping || kind == CollectionKind::Minor || verify,
+            "a full collection during a lazy sweep"
+        );
+        let kind = if self.generational {
+            kind
+        } else {
+            CollectionKind::Full
         };
+        let minor = kind == CollectionKind::Minor;
+        let mut tracer = self.tracer(if minor { MARK | OLD } else { MARK }, verify);
         roots(&mut tracer);
         if minor {
             for &i in &self.young_roots {
@@ -1843,20 +2445,94 @@ impl<T> Drop for Collection<'_, T> {
 }
 
 impl<T: Trace> Collection<'_, T> {
+    /// The remembered cells (slot table and compact space).
+    fn remembered_len(&self) -> usize {
+        self.heap.remembered.len() + self.heap.compact.remembered.len()
+    }
+
+    /// Traces the remembered cells that are marked again and forgets them
+    /// all (their next store records them again): the incremental
+    /// marking's last pause then only traces those written since.
+    fn preclean(&mut self) {
+        let remembered = std::mem::take(&mut self.heap.remembered);
+        for &i in &remembered {
+            let iu = i as usize;
+            let f = &mut self.tracer.flags[iu];
+            *f &= !REMEMBERED;
+            if *f & MARK != 0
+                && let Slot::Occupied { value, generation } = &self.heap.slots[iu]
+            {
+                self.tracer.current = Handle {
+                    index: i,
+                    generation: *generation,
+                };
+                value.trace(&mut self.tracer);
+            }
+        }
+        let mut remembered = remembered;
+        remembered.clear();
+        self.heap.remembered = remembered;
+        let heap = &*self.heap;
+        for &w in &heap.compact.remembered {
+            let w = w as usize;
+            if self
+                .tracer
+                .cmark
+                .get(w >> 6)
+                .is_some_and(|x| x >> (w & 63) & 1 != 0)
+            {
+                let h = heap.compact.word(w);
+                self.tracer.current = Handle {
+                    index: w as u32 | COMPACT_BIT,
+                    generation: header::epoch(h),
+                };
+                T::trace_compact(
+                    heap.compact.words(w + 1, 1 + header::capacity(h)),
+                    &mut self.tracer,
+                );
+            }
+        }
+        self.tracer.current = NO_CELL;
+        self.heap.compact.forget_remembered();
+    }
+
+    /// Puts the tracer of an incremental marking back into the heap
+    /// between steps (see [`Heap::resume`]).
+    fn park(mut self) {
+        self.restored = true;
+        let heap = &mut *self.heap;
+        heap.flags = std::mem::take(&mut self.tracer.flags);
+        heap.flags_base = heap.flags.as_ptr() as usize;
+        heap.compact.mark = std::mem::take(&mut self.tracer.cmark);
+        heap.compact.live = std::mem::take(&mut self.tracer.clive);
+        let inc = heap.inc.as_mut().expect("incremental marking");
+        inc.tracer = std::mem::take(&mut self.tracer);
+    }
+
     /// Traces the gray cells until none is left, in a pipeline that
     /// overlaps the cache misses of marking a large heap (cells spread over
     /// the table, and their out-of-line buffers): a cell taken off the gray
     /// stack has its slot prefetched; `PREFETCH` cells later its buffers
     /// ([`Trace::prefetch`]); `PREFETCH` cells after that it is traced.
     fn drain(&mut self) {
+        self.drain_budget(usize::MAX);
+    }
+
+    /// [`Collection::drain`], taking at most `budget` cells off the gray
+    /// stack (those it traces may make more gray). Returns how many it took.
+    fn drain_budget(&mut self, budget: usize) -> usize {
+        let start = budget;
+        let mut budget = budget;
         const PREFETCH: usize = 8;
         let mut slots = [NO_CELL; PREFETCH];
         let mut bufs = [NO_CELL; PREFETCH];
         let (mut sh, mut sn, mut bh, mut bn) = (0, 0, 0, 0);
         loop {
             while sn < PREFETCH
+                && budget > 0
                 && let Some(h) = self.tracer.gray.pop()
             {
+                budget -= 1;
                 if !h.is_compact() {
                     prefetch(self.heap.slots.as_ptr().wrapping_add(h.index as usize));
                 }
@@ -1885,6 +2561,7 @@ impl<T: Trace> Collection<'_, T> {
             bn += 1;
         }
         self.tracer.current = NO_CELL;
+        start - budget
     }
 
     /// Traces the marked cell `h` (see [`Collection::drain`]).
@@ -1896,7 +2573,7 @@ impl<T: Trace> Collection<'_, T> {
         }
         match &self.heap.slots[h.index as usize] {
             Slot::Occupied { value, generation } => {
-                if *generation != h.generation
+                if (*generation != h.generation || self.tracer.flags[h.index as usize] & DEAD != 0)
                     && let Some(s) = &mut self.tracer.stale
                 {
                     s.push(h);
@@ -1993,6 +2670,12 @@ impl<T: Trace> Collection<'_, T> {
     /// Marks everything a value traces (used for ephemeron values).
     pub fn mark_value(&mut self, value: &impl Trace) {
         self.with_tracer(|t| value.trace(t));
+    }
+
+    /// Lets `f` mark cells as gray without tracing what they reach: the
+    /// steps of an incremental marking do (see [`Heap::marking_with`]).
+    pub fn gray_with(&mut self, f: impl FnOnce(&mut Tracer)) {
+        f(&mut self.tracer);
     }
 
     /// Runs `f` with the tracer (to mark more roots or values) and then
@@ -2106,7 +2789,7 @@ impl<T: Trace> Collection<'_, T> {
     /// one allocation at a time is a large part of the cost of a sweep).
     /// `reclaim` must not panic.
     pub fn finish_with(self, mut reclaim: impl FnMut(T)) -> usize {
-        self.finish_by(move |slot: &mut Slot<T>, next| {
+        self.finish_by(false, move |slot: &mut Slot<T>, next| {
             if let Slot::Occupied { value, .. } =
                 std::mem::replace(slot, Slot::Free { generation: next })
             {
@@ -2121,7 +2804,7 @@ impl<T: Trace> Collection<'_, T> {
     /// it out was a large part of a minor collection's sweep). `reclaim`
     /// must not panic.
     pub fn finish_in_place(self, mut reclaim: impl FnMut(&mut T)) -> usize {
-        self.finish_by(move |slot: &mut Slot<T>, next| {
+        self.finish_by(false, move |slot: &mut Slot<T>, next| {
             if let Slot::Occupied { value, .. } = slot {
                 reclaim(value);
             }
@@ -2129,9 +2812,24 @@ impl<T: Trace> Collection<'_, T> {
         })
     }
 
+    /// Like [`Collection::finish_with`] for a full collection, but the
+    /// dead cells are only flagged dead (`DEAD`: [`Heap::contains`] and
+    /// [`Heap::try_get`] no longer see them) and their slots are freed
+    /// later, by [`Heap::sweep_step`] at the owner's safepoints and by
+    /// allocation (see [`Heap::take_swept`]). The pause costs a pass over
+    /// the flag bytes, not the dead cells. A minor collection is finished
+    /// as by [`Collection::finish_in_place`] with `reclaim` dropping.
+    pub fn finish_lazily(self) -> usize {
+        let lazy = self.kind == CollectionKind::Full && self.heap.generational;
+        self.finish_by(lazy, |slot: &mut Slot<T>, next| {
+            *slot = Slot::Free { generation: next };
+        })
+    }
+
     /// The sweep of [`Collection::finish_with`]: `free` empties a slot,
-    /// giving it the generation it gets.
-    fn finish_by(mut self, free: impl FnMut(&mut Slot<T>, u32)) -> usize {
+    /// giving it the generation it gets. `lazy`: see
+    /// [`Collection::finish_lazily`].
+    fn finish_by(mut self, lazy: bool, free: impl FnMut(&mut Slot<T>, u32)) -> usize {
         if self.verify {
             self.restore(true);
             return 0;
@@ -2159,7 +2857,7 @@ impl<T: Trace> Collection<'_, T> {
             let log = match (&mut heap.minor_freed, kind) {
                 (Some(v), k) => {
                     v.clear();
-                    (k == CollectionKind::Minor).then_some(v)
+                    (k == CollectionKind::Minor || lazy).then_some(v)
                 }
                 (None, _) => None,
             };
@@ -2226,13 +2924,50 @@ impl<T: Trace> Collection<'_, T> {
                     const SWEEP_AHEAD: usize = 8;
                     let mut ahead = [0usize; SWEEP_AHEAD];
                     let mut ahead_n = 0usize;
+                    // Lazily: dead cells only get `DEAD` (and stay
+                    // allocated and old), eight flag bytes at a time.
+                    let dead_flags = BYTES * u64::from(ALLOC | OLD | DEAD);
+                    let mut base = if lazy { n } else { 0 };
+                    if lazy {
+                        let mut at = 0;
+                        while at < n {
+                            let end = (at + 8).min(n);
+                            let mut b = [0u8; 8];
+                            b[..end - at].copy_from_slice(&sw.flags[at..end]);
+                            let w = u64::from_le_bytes(b);
+                            let alloc = (w >> ALLOC.trailing_zeros()) & BYTES;
+                            if alloc != 0 {
+                                let marked = (w >> MARK.trailing_zeros()) & BYTES & alloc;
+                                let dead = alloc & !marked;
+                                let (m, d) = (marked * 0xFF, dead * 0xFF);
+                                let x =
+                                    (w & !(m | d)) | ((keep | (w & sticky)) & m) | (dead_flags & d);
+                                sw.flags[at..end].copy_from_slice(&x.to_le_bytes()[..end - at]);
+                                old_freed += (w & dead).count_ones() as usize;
+                                sw.freed += dead.count_ones() as usize;
+                                if let Some(log) = &mut sw.log {
+                                    let mut d = dead;
+                                    while d != 0 {
+                                        let iu = at + d.trailing_zeros() as usize / 8;
+                                        d &= d - 1;
+                                        if let Slot::Occupied { generation, .. } = &heap.slots[iu] {
+                                            log.push(Handle {
+                                                index: iu as u32,
+                                                generation: *generation,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            at = end;
+                        }
+                    }
                     let sweep_one = |sw: &mut Sweep<'_, _>, slot: &mut Slot<T>, iu: usize| {
                         if let Slot::Occupied { generation, .. } = slot {
                             let g = *generation;
                             sw.free(slot, iu, g);
                         }
                     };
-                    let mut base = 0;
                     while base < n {
                         let end = (base + 8).min(n);
                         let mut b = [0u8; 8];
@@ -2275,14 +3010,16 @@ impl<T: Trace> Collection<'_, T> {
                         sweep_one(&mut sw, &mut heap.slots[ju], ju);
                     }
                     for &i in &young {
-                        promoted += usize::from(sw.flags[i as usize] & OLD != 0);
+                        promoted += usize::from(sw.flags[i as usize] & (OLD | DEAD) == OLD);
                     }
-                    // Freed cells lost their flags.
+                    // Freed (and dead) cells lost their flags.
                     heap.sticky.retain(|&i| sw.flags[i as usize] & STICKY != 0);
-                    for &i in young.iter().chain(&remembered) {
+                    // The young cells that hide handles are all in
+                    // `young_roots` (see `Trace::rescan_always`).
+                    for &i in heap.young_roots.iter().chain(&remembered) {
                         let iu = i as usize;
                         if old != 0
-                            && sw.flags[iu] & (OLD | STICKY) == OLD
+                            && sw.flags[iu] & (OLD | STICKY | DEAD) == OLD
                             && let Slot::Occupied { value, .. } = &heap.slots[iu]
                             && value.rescan_always()
                         {
@@ -2379,6 +3116,18 @@ impl<T: Trace> Collection<'_, T> {
             freed
         };
         self.restore(false);
+        if lazy {
+            // The table is cut and decommitted once the sweep is done.
+            let n = self.heap.slots.len();
+            self.heap.lazy = Some(LazySweep {
+                at: 0,
+                end: n,
+                need,
+            });
+            self.heap.sweeping = true;
+            self.heap.stats.last_table_ns = 0;
+            return freed;
+        }
         let t = std::time::Instant::now();
         self.heap.after_collection(kind, need);
         self.heap.stats.last_table_ns = t.elapsed().as_nanos() as u64;
@@ -2820,6 +3569,132 @@ mod tests {
             shared: None,
             root: false,
         })
+    }
+
+    /// Runs an incremental full collection of `heap` from `roots`: one
+    /// step of `first` cells, then `mutate`, then steps to the end and the
+    /// last pause, finished lazily.
+    fn incremental(
+        heap: &mut Heap<Gen>,
+        roots: &[Handle],
+        first: usize,
+        mutate: impl FnOnce(&mut Heap<Gen>),
+    ) -> usize {
+        heap.start_marking(|t| roots.iter().for_each(|&r| t.mark(r)));
+        assert!(heap.marking());
+        heap.mark_step(None, first);
+        mutate(heap);
+        while !heap.mark_step(None, 3) {}
+        let c = heap.finish_marking(|t| roots.iter().for_each(|&r| t.mark(r)));
+        let freed = c.finish_lazily();
+        assert!(!heap.marking());
+        freed
+    }
+
+    #[test]
+    fn incremental_marking_keeps_cells_moved_behind_the_marking() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let b = gen_node(&mut heap, vec![]);
+        let a = gen_node(&mut heap, vec![b]);
+        let r = gen_node(&mut heap, vec![a]);
+        let garbage = gen_node(&mut heap, vec![b]);
+        heap.collect(|t| {
+            t.mark(r);
+            t.mark(garbage);
+        });
+        let mut made = None;
+        // The first step traces `r` only (`a` is gray): then `b` moves
+        // from `a` to `r`, which was traced already.
+        let freed = incremental(&mut heap, &[r], 1, |heap| {
+            assert!(heap.is_young_ref(b), "a white cell needs the barrier");
+            heap.get_mut_storing(r, Some(b)).edges.push(b);
+            heap.get_mut(a).edges.clear();
+            // A cell allocated during the marking, stored into a traced
+            // one, refers to an old white cell.
+            let n = gen_node(heap, vec![garbage]);
+            heap.get_mut_storing(r, Some(n)).edges.push(n);
+            made = Some(n);
+        });
+        let n = made.expect("allocated");
+        assert_eq!(freed, 0, "everything is reachable");
+        assert!(heap.sweeping());
+        heap.finish_sweep(drop);
+        for h in [r, a, b, n, garbage] {
+            assert!(heap.contains(h) && heap.is_old(h), "{h:?}");
+        }
+        // Without the references, the next incremental collection frees
+        // them, lazily.
+        heap.get_mut(r).edges.clear();
+        heap.get_mut(n).edges.clear();
+        let freed = incremental(&mut heap, &[r], 0, |_| {});
+        assert_eq!(freed, 4);
+        for h in [a, b, n, garbage] {
+            assert!(!heap.contains(h) && heap.try_get(h).is_none(), "{h:?}");
+        }
+        assert!(heap.contains(r));
+        assert_eq!(heap.cells().count(), 1);
+        let mut reclaimed = 0;
+        heap.finish_sweep(|_| reclaimed += 1);
+        assert_eq!(reclaimed, 4);
+        assert!(!heap.sweeping());
+        // The freed slots are reused.
+        let x = gen_node(&mut heap, vec![]);
+        assert!([a, b, n, garbage].iter().any(|h| h.index() == x.index()));
+    }
+
+    #[test]
+    fn incremental_marking_retraces_sticky_cells_and_promotes_young_ones() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let hidden = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let s = heap.alloc(Gen {
+            edges: vec![],
+            shared: Some(hidden.clone()),
+            root: true,
+        });
+        let young = gen_node(&mut heap, vec![]);
+        let target = gen_node(&mut heap, vec![]);
+        heap.get_mut(s).edges.push(young);
+        // `s` and `young` are young when the marking starts; the handle
+        // stored behind the barrier's back is found by the last pause.
+        let freed = incremental(&mut heap, &[s], 2, |_| {
+            hidden.borrow_mut().push(target);
+        });
+        assert_eq!(freed, 0);
+        heap.finish_sweep(drop);
+        assert!(heap.contains(target) && heap.is_old(young));
+        // `s` is sticky now: a minor collection still sees what it hides.
+        let late = gen_node(&mut heap, vec![]);
+        hidden.borrow_mut().push(late);
+        heap.collect_minor(|t| t.mark(s));
+        assert!(heap.contains(late));
+    }
+
+    #[test]
+    fn lazy_sweep_frees_dead_cells_for_allocation() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let keep = gen_node(&mut heap, vec![]);
+        let dead: Vec<Handle> = (0..3000).map(|_| gen_node(&mut heap, vec![])).collect();
+        heap.collect(|t| {
+            t.mark(keep);
+            dead.iter().for_each(|&d| t.mark(d));
+        });
+        let slots = heap.slot_count();
+        let c = heap.begin_collection(|t| t.mark(keep));
+        assert_eq!(c.finish_lazily(), 3000);
+        assert!(heap.sweeping() && dead.iter().all(|&d| !heap.contains(d)));
+        // Allocation sweeps what it needs instead of growing the table.
+        let fresh: Vec<Handle> = (0..2000).map(|_| gen_node(&mut heap, vec![])).collect();
+        assert_eq!(heap.slot_count(), slots);
+        assert!(heap.has_swept());
+        let swept = heap.take_swept().len();
+        assert!(swept >= 2000, "{swept}");
+        // A minor collection during the sweep.
+        heap.collect_minor(|t| t.mark(keep));
+        assert!(fresh.iter().all(|&f| !heap.contains(f)));
+        let mut rest = 0;
+        while !heap.sweep_step(Some(std::time::Instant::now()), |_| rest += 1) {}
+        assert_eq!(swept + rest, 3000);
+        assert_eq!(heap.stats().live, 1);
     }
 
     #[test]

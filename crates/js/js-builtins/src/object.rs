@@ -2,7 +2,7 @@
 
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{
-    CallCtx, JsResult, ObjRef, ObjectKind, PropertyDescriptor, PropertyKey, Value, Vm,
+    CallCtx, JsResult, ObjRef, ObjectKind, PropertyDescriptor, PropertyKey, Throw, Value, Vm,
 };
 
 use crate::util::{define_global, list_from_array_like};
@@ -357,6 +357,9 @@ fn from_entries(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             vm.create_data_property_or_throw(o, pk, v)
         })();
         if let Err(e) = r {
+            if let Throw::Value(v) = &e {
+                vm.root(v);
+            }
             let _ = vm.iterator_close_quiet(&iter);
             return Err(e);
         }
@@ -517,6 +520,9 @@ pub(crate) fn group_by_impl(
         }) {
             Ok(k) => k,
             Err(e) => {
+                if let Throw::Value(v) = &e {
+                    vm.root(v);
+                }
                 let _ = vm.iterator_close_quiet(&it);
                 return Err(e);
             }
