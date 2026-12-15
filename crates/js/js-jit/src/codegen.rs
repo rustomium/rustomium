@@ -3682,7 +3682,7 @@ impl Tx<'_, '_> {
 
 /// Whether `GetKeyed` tries string keys in a fast helper before the VM
 /// (default; `OXJS_KEYED_FAST=0`: not, for A/B runs).
-fn keyed_fast() -> bool {
+pub(crate) fn keyed_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_KEYED_FAST").is_none_or(|v| v != "0"))
 }
