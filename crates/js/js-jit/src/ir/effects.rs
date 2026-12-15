@@ -173,6 +173,11 @@ pub(crate) fn of(op: Op, insn: Option<&Insn>) -> Effects {
             flags: flag::ALLOC,
             ..Effects::PURE
         },
+        Op::LightV { .. } => Effects {
+            reads: loc::HEAP | loc::FRAME,
+            flags: flag::ALLOC,
+            ..Effects::PURE
+        },
         Op::TypedStore { .. } => Effects {
             reads: loc::HEAP | loc::FRAME,
             writes: loc::HEAP,

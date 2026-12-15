@@ -63,28 +63,10 @@ impl Vm {
     pub fn jit_light_op(&mut self, pc: u32, op: u32, x: u32, y: u64) -> i64 {
         use crate::jit::light_op as k;
         let fi = self.frames.len() - 1;
-        let next = i64::from(pc) + 1;
         // As `jit_exec` leaves it (paths that unwind from compiled code
         // read it).
         self.frames[fi].pc = pc as usize + 1;
         match op {
-            k::CREATE_OBJECT => {
-                let o = self.new_literal_object(fi, x, y as u32);
-                self.acc = RawValue::Object(o);
-            }
-            k::CREATE_CLOSURE => {
-                let f = &self.frames[fi];
-                let Some(Constant::Function(code)) = f.code.consts.get(x as usize) else {
-                    return self.jit_light_fail(pc, "bad function constant");
-                };
-                let (code, env, sm) = (code.clone(), f.env, f.script_or_module);
-                let o = self.create_closure(code, env, sm);
-                self.acc = RawValue::Object(o);
-            }
-            k::CREATE_ARRAY => {
-                let o = self.new_array(Vec::new());
-                self.acc = RawValue::Object(o);
-            }
             k::ARRAY_PUSH => {
                 let rb = self.frames[fi].regs;
                 if let Some(a) = self.stack[rb + x as usize].as_object() {
@@ -95,7 +77,7 @@ impl Vm {
             k::PUSH_ENV => {
                 let f = &self.frames[fi];
                 let Some(Constant::Scope(info)) = f.code.consts.get(x as usize) else {
-                    return self.jit_light_fail(pc, "bad scope constant");
+                    return self.jit_light_fail("bad scope constant");
                 };
                 let (info, parent) = (info.clone(), f.env);
                 let e = self.new_decl_env(Some(parent), info);
@@ -110,25 +92,59 @@ impl Vm {
                 f.env = parent;
                 f.env_depth = f.env_depth.saturating_sub(1);
             }
-            k::LDA_FUNC => {
-                self.acc = self.frames[fi]
-                    .func
-                    .map_or(RawValue::Undefined, RawValue::Object);
-            }
-            k::LDA_ARGC => {
-                self.acc = RawValue::Number(f64::from(self.frames[fi].argc));
-            }
-            k::LDA_NEW_TARGET => self.acc = self.frames[fi].new_target,
-            _ => return self.jit_light_fail(pc, "unknown light operation"),
+            _ => match self.light_value(fi, op, x, y) {
+                Ok(v) => self.acc = v,
+                Err(what) => return self.jit_light_fail(what),
+            },
         }
-        next
+        i64::from(pc) + 1
     }
 
-    /// [`Vm::jit_light_op`] could not run instruction `pc`: throws an
+    /// [`Vm::jit_light_op`] of an operation with a value (an allocation or
+    /// a frame read) for optimized code: the value, the accumulator
+    /// untouched; the hole if the operation cannot run (the instruction
+    /// then runs in the VM, which throws).
+    pub fn jit_light_value(&mut self, pc: u32, op: u32, x: u32, y: u64) -> RawValue {
+        let fi = self.frames.len() - 1;
+        self.frames[fi].pc = pc as usize + 1;
+        self.light_value(fi, op, x, y).unwrap_or(RawValue::Empty)
+    }
+
+    /// The value of light operation `op` of frame `fi`.
+    #[inline]
+    fn light_value(
+        &mut self,
+        fi: usize,
+        op: u32,
+        x: u32,
+        y: u64,
+    ) -> Result<RawValue, &'static str> {
+        use crate::jit::light_op as k;
+        Ok(match op {
+            k::CREATE_OBJECT => RawValue::Object(self.new_literal_object(fi, x, y as u32)),
+            k::CREATE_CLOSURE => {
+                let f = &self.frames[fi];
+                let Some(Constant::Function(code)) = f.code.consts.get(x as usize) else {
+                    return Err("bad function constant");
+                };
+                let (code, env, sm) = (code.clone(), f.env, f.script_or_module);
+                RawValue::Object(self.create_closure(code, env, sm))
+            }
+            k::CREATE_ARRAY => RawValue::Object(self.new_array(Vec::new())),
+            k::LDA_FUNC => self.frames[fi]
+                .func
+                .map_or(RawValue::Undefined, RawValue::Object),
+            k::LDA_ARGC => RawValue::Number(f64::from(self.frames[fi].argc)),
+            k::LDA_NEW_TARGET => self.frames[fi].new_target,
+            _ => return Err("unknown light operation"),
+        })
+    }
+
+    /// [`Vm::jit_light_op`] could not run its instruction: throws an
     /// internal error from it (as [`Vm::jit_exec`] would).
     #[cold]
     #[inline(never)]
-    fn jit_light_fail(&mut self, _pc: u32, what: &str) -> i64 {
+    fn jit_light_fail(&mut self, what: &str) -> i64 {
         let e = self.type_error(what);
         self.jit_throw(e)
     }

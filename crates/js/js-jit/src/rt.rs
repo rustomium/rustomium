@@ -100,6 +100,8 @@ pub(crate) struct Helpers {
     /// [`h_light`]: `(ctx, operation, x, y, pc) -> next pc or exit code`
     /// (the property helpers' signature).
     pub(crate) light: i64,
+    /// [`h_light_v`]: as `light`, the value's word or the hole.
+    pub(crate) light_v: i64,
     /// [`h_for_in_next`]: as `exec`, for `ForInNext`.
     pub(crate) for_in_next: i64,
     /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
@@ -225,6 +227,7 @@ impl Helpers {
             exec: h_exec as *const () as i64,
             exec_light: h_exec_light as *const () as i64,
             light: h_light as *const () as i64,
+            light_v: h_light_v as *const () as i64,
             for_in_next: h_for_in_next as *const () as i64,
             call: h_call as *const () as i64,
             call_intrinsic: h_call_intrinsic as *const () as i64,
@@ -1586,6 +1589,33 @@ extern "C" fn h_light(ctx: *mut Ctx, op: u32, x: u32, y: u64, pc: u32) -> i64 {
     // operations never call into JavaScript, push a frame or resize the
     // stacks (as for `h_exec_light`).
     unsafe { with_vm_light(ctx, |vm| vm.jit_light_op(pc, op, x, y)) }
+}
+
+/// [`h_light`] for an operation with a value (an allocation or a frame
+/// read; JSIR's `Op::LightV`): the value's word, the VM's accumulator
+/// untouched. The hole if it cannot (the VM then runs the instruction).
+extern "C" fn h_light_v(ctx: *mut Ctx, op: u32, x: u32, y: u64, pc: u32) -> u64 {
+    if crate::stats_enabled() {
+        let name = oxide_js_vm::jit::light_op::NAMES
+            .get(op as usize)
+            .copied()
+            .unwrap_or("?");
+        rt_count(|| format!("light value {name}"));
+    }
+    let mut out = RawValue::Empty;
+    // SAFETY: as for `h_light`.
+    let r = unsafe {
+        with_vm_light(ctx, |vm| {
+            out = vm.jit_light_value(pc, op, x, y);
+            0
+        })
+    };
+    if r == EXIT_PANIC {
+        // The panic is resumed when compiled code returns; the hole sends
+        // the instruction to the VM meanwhile.
+        return raw_layout::EMPTY;
+    }
+    out.bits()
 }
 
 /// `ForInNext`: the loop's fast path ([`Vm::jit_for_in_next_light`])

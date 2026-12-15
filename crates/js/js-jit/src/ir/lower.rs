@@ -1101,6 +1101,7 @@ impl Lower<'_, '_, '_> {
                 let w = a(self, 0);
                 Some(self.tx.word_is_object(w))
             }
+            Op::LightV { op, x, y } => Some(self.tx.call_light_v(op, x, y, d.pc)),
             Op::ClosureV { c } => {
                 let f = a(self, 0);
                 let fa = self.tx.spill(f, 0);

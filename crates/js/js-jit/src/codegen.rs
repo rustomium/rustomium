@@ -3511,6 +3511,24 @@ impl Tx<'_, '_> {
 
     /// `h_value_op` (`rt::value_op`) with immediate `imm` and the values at
     /// addresses `a` and `b`: the result word.
+    /// `h_light_v` of [`oxide_js_vm::jit::light_op`] operation `op` with
+    /// operands `x`, `y` of instruction `pc`: the value's word or the hole.
+    pub(crate) fn call_light_v(&mut self, op: u32, x: u32, y: u32, pc: u32) -> V {
+        let cc = self.b.func.signature.call_conv;
+        let sg = self.b.import_signature(sig(
+            cc,
+            &[PTR, types::I32, types::I32, PTR, types::I32],
+            Some(types::I64),
+        ));
+        let o = self.iconst32(i64::from(op));
+        let x = self.iconst32(i64::from(x));
+        let y = self.b.ins().iconst(PTR, i64::from(y));
+        let p = self.iconst32(i64::from(pc));
+        let ctx = self.ctx();
+        self.call(sg, self.helpers.light_v, &[ctx, o, x, y, p])
+            .expect("h_light_v returns a value")
+    }
+
     pub(crate) fn call_value_op(&mut self, op: u32, imm: u64, a: V, b: V) -> V {
         let cc = self.b.func.signature.call_conv;
         let sg = self.b.import_signature(sig(

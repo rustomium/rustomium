@@ -1559,6 +1559,29 @@ impl Builder<'_> {
                 );
                 self.set_acc_word(v);
             }
+            // Allocations and frame reads (`h_light_v`): no bridge, so no
+            // registers written back; the bridge only if the helper could
+            // not run the instruction.
+            Insn::CreateObject { .. }
+            | Insn::CreateArray
+            | Insn::CreateClosure(_)
+            | Insn::LdaFunc
+            | Insn::LdaArgc
+            | Insn::LdaNewTarget
+                if light_values() =>
+            {
+                let (op, x, y) = oxide_js_vm::jit::light_op::of(&insn).expect("a light operation");
+                let w = self.push(
+                    Op::LightV { op, x, y: y as u32 },
+                    Vec::new(),
+                    Rep::Tagged,
+                    Type::ANY,
+                );
+                let ok = self.push(Op::IsNotHole, vec![w], Rep::Bool, Type::BOOL);
+                let s = self.split(ok, pc);
+                self.set_acc_word(w);
+                self.join(s, true);
+            }
             _ => self.bridge(pc)?,
         }
         Ok(())
@@ -3742,4 +3765,11 @@ impl Builder<'_> {
             self.pc as u32,
         )
     }
+}
+
+/// `OXJS_OPT_LIGHT=0`: allocations and frame reads of the compiled
+/// function's own frame are bridges, as before `Op::LightV`.
+fn light_values() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_OPT_LIGHT").map_or(true, |v| v.trim() != "0"))
 }
