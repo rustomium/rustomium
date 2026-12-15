@@ -98,6 +98,11 @@ pub(crate) struct Prims {
     stress: bool,
     /// Counters for `OXJS_GC_STATS=2` (`None`: off).
     stats: Option<Box<PrimStats>>,
+    /// Values of freed entries not dropped yet: a sweep that frees many
+    /// moves them here, and [`Prims::release_dying`] drops them between
+    /// safepoints (dropping a million dead strings took 20 to 40 ms of a
+    /// full collection's pause).
+    dying: Vec<Entry>,
     /// Times a sweep cut the table and rebuilt the free list (read by the
     /// tests).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -556,7 +561,9 @@ impl Prims {
         self.escaped.clear();
         self.escaped.extend_from_slice(&self.old);
         self.escaped_bytes = 0;
-        self.sweep();
+        // A full collection may free millions: their values are dropped
+        // between safepoints (see `dying`).
+        self.sweep_deferring(!minor);
     }
 
     /// The current minor-collection threshold (see `minor_due_bytes`;
@@ -620,6 +627,11 @@ impl Prims {
     /// [`Prims::begin_collection`]). Marked entries include every escaped
     /// one, so freed entries have no escaped / old bits.
     pub(crate) fn sweep(&mut self) {
+        self.sweep_deferring(false);
+    }
+
+    /// [`Prims::sweep`]; with `defer`, the freed values go to `dying`.
+    fn sweep_deferring(&mut self, defer: bool) {
         for (w, occ) in self.occupied.iter_mut().enumerate() {
             let mut dead = *occ & !self.marks.get(w).copied().unwrap_or(0);
             if dead == 0 {
@@ -640,7 +652,10 @@ impl Prims {
             while dead != 0 {
                 let i = w * 64 + dead.trailing_zeros() as usize;
                 dead &= dead - 1;
-                self.entries[i] = Entry::Free;
+                let e = std::mem::replace(&mut self.entries[i], Entry::Free);
+                if defer {
+                    self.dying.push(e);
+                }
                 if !self.stress {
                     self.free.push(i as u32);
                 }
@@ -674,6 +689,34 @@ impl Prims {
         }
         self.added = 0;
         self.added_bytes = 0;
+    }
+
+    /// Whether values of freed entries wait for [`Prims::release_dying`].
+    #[inline]
+    pub(crate) fn dying(&self) -> bool {
+        !self.dying.is_empty()
+    }
+
+    /// Drops values of freed entries (see `dying`) until none is left or
+    /// `deadline` passed (checked every 32); `None`: all of them.
+    pub(crate) fn release_dying(&mut self, deadline: Option<std::time::Instant>) {
+        // A few at a time: a sweep of the table alone frees few.
+        if self.dying.len() <= 32 || deadline.is_none() {
+            self.dying.clear();
+            self.dying.shrink_to(4096);
+            return;
+        }
+        while !self.dying.is_empty() {
+            // Strings can be large: the deadline is checked often.
+            let n = self.dying.len().saturating_sub(32);
+            self.dying.truncate(n);
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                break;
+            }
+        }
+        if self.dying.is_empty() {
+            self.dying.shrink_to(4096);
+        }
     }
 
     /// Enables stress mode (see the field).
