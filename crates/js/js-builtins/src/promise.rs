@@ -373,6 +373,7 @@ fn combinator(vm: &mut Vm, c: &CallCtx<'_>, kind: Kind) -> JsResult<Value> {
         Ok(()) => Ok(cap.0),
         Err(Throw::Value(e)) => {
             if !done {
+                vm.root(&e);
                 vm.iterator_close_quiet(&it).map_err(Throw::Halt)?;
             }
             reject(vm, &cap, e)

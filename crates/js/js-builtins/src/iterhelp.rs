@@ -966,9 +966,12 @@ fn run_windows(vm: &mut Vm, o: ObjRef, it: &Value, next: &Value) -> JsResult<Opt
 /// IteratorCloseAll over `iters` (in reverse order) with a throw
 /// completion `e`: returns `e` (or a halt).
 fn close_all_throw(vm: &mut Vm, iters: &[Value], e: Throw) -> Throw {
-    if let Throw::Halt(_) = e {
-        return e;
-    }
+    let v = match &e {
+        Throw::Halt(_) => return e,
+        Throw::Value(v) => v,
+    };
+    // Keep the exception alive while the `return` methods run.
+    vm.root(v);
     for it in iters.iter().rev() {
         if let Err(h) = vm.iterator_close_quiet(it) {
             return Throw::Halt(h);
@@ -1172,8 +1175,11 @@ fn zip_set_closed(vm: &mut Vm, o: ObjRef, i: usize) {
 /// completion (`None` = a normal or return completion).
 fn zip_close_all(vm: &mut Vm, o: ObjRef, err: Option<Throw>) -> JsResult<()> {
     let mut err = err;
-    if let Some(Throw::Halt(h)) = err {
-        return Err(Throw::Halt(h));
+    match &err {
+        Some(Throw::Halt(h)) => return Err(Throw::Halt(*h)),
+        // Keep the exception alive while the `return` methods run.
+        Some(Throw::Value(v)) => vm.root(v),
+        None => {}
     }
     let n = zip_count(vm, o);
     for i in (0..n).rev() {
@@ -1185,8 +1191,9 @@ fn zip_close_all(vm: &mut Vm, o: ObjRef, err: Option<Throw>) -> JsResult<()> {
         if err.is_some() {
             vm.iterator_close_quiet(&it).map_err(Throw::Halt)?;
         } else if let Err(e) = vm.iterator_close(&it) {
-            if let Throw::Halt(_) = e {
-                return Err(e);
+            match &e {
+                Throw::Halt(_) => return Err(e),
+                Throw::Value(v) => vm.root(v),
             }
             err = Some(e);
         }
