@@ -2406,10 +2406,11 @@ impl Lower<'_, '_, '_> {
         }
         let virt = (i64::from(base) << 32) | i64::from(desc);
         let levels = self.g.state(s).inlined.len() as u32;
+        let outer = self.g.state(s).pc;
         let (acc, recv) = (self.val(args[0]), self.val(args[1]));
         let r = self
             .tx
-            .call_accessor_lazy(site, recv, acc, name, set, strict, levels, virt);
+            .call_accessor_lazy(site, recv, acc, name, set, strict, outer, levels, virt);
         let done = self.tx.b.create_block();
         let ok = self.tx.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
         let not_ok = self.tx.cold_block();

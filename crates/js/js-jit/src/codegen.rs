@@ -3458,9 +3458,10 @@ impl Tx<'_, '_> {
     /// `h_accessor_lazy` of an inlined callee's `GetNamed` / `SetNamed`
     /// (`set`) through inline-cache site `site` on the receiver word `recv`
     /// (with the stored word `value`), `levels` virtual frames with word
-    /// `virt`: 0, `rt::LAZY_UNHANDLED`, or an exit code.
+    /// `virt` hanging from the compiled function's instruction `pc`: 0,
+    /// `rt::LAZY_UNHANDLED`, or an exit code. `strict`: a store of strict
+    /// code (a failed `[[Set]]` throws).
     #[allow(clippy::too_many_arguments)]
-    /// `strict`: a store of strict code (a failed `[[Set]]` throws).
     pub(crate) fn call_accessor_lazy(
         &mut self,
         site: i64,
@@ -3469,6 +3470,7 @@ impl Tx<'_, '_> {
         name: i64,
         set: bool,
         strict: bool,
+        pc: u32,
         levels: u32,
         virt: i64,
     ) -> V {
@@ -3484,7 +3486,10 @@ impl Tx<'_, '_> {
         let w = self.b.ins().iconst(types::I64, virt);
         let ls = self.b.ins().iconst(
             types::I64,
-            (i64::from(strict) << 33) | (i64::from(set) << 32) | i64::from(levels),
+            (i64::from(pc) << 32)
+                | (i64::from(strict) << rt::LAZY_STRICT_BIT)
+                | (i64::from(set) << rt::LAZY_SET_BIT)
+                | i64::from(levels),
         );
         let na = self.b.ins().iconst(PTR, name);
         let ctx = self.ctx();

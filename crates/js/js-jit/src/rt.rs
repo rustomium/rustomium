@@ -190,7 +190,7 @@ pub(crate) struct Helpers {
     pub(crate) finish_lazy: i64,
     /// [`h_call_lazy`]: `(ctx, site, regs, pc and levels, virt) -> 0 or exit code`.
     pub(crate) call_lazy: i64,
-    /// [`h_accessor_lazy`]: `(ctx, site, receiver ptr, value ptr, virt, levels and store) -> 0 or exit code`.
+    /// [`h_accessor_lazy`]: `(ctx, site, receiver ptr, value ptr, name ptr, virt, levels, store and pc) -> 0 or exit code`.
     pub(crate) accessor_lazy: i64,
     /// [`h_push_virtual`]: `(ctx, site, slot, reason, callee slot, receiver ptr) -> frames or exit
     /// code`.
@@ -1390,12 +1390,18 @@ extern "C" fn h_call_lazy(
     }
 }
 
+/// Bits of [`h_accessor_lazy`]'s `op`: a store, and one of strict code.
+pub(crate) const LAZY_SET_BIT: u32 = 30;
+pub(crate) const LAZY_STRICT_BIT: u32 = 31;
+
 /// `GetNamed` / `SetNamed` of an inlined callee through its site `site`
 /// with lazy inlined frames (design-jsir.md §14.25,
 /// [`Vm::jit_lazy_accessor`]): the receiver and the stored value are the
-/// words at `recv` and `value`, `levels_set` holds the number of virtual
-/// frames (bits 0..32), whether it is a store (bit 32) and of strict code
-/// (bit 33); `name` is null or the address of the property name (a string
+/// words at `recv` and `value`, `op` holds the number of virtual frames
+/// (bits 0..[`LAZY_SET_BIT`]), whether it is a store (bit
+/// [`LAZY_SET_BIT`]) and of strict code (bit [`LAZY_STRICT_BIT`]), and the
+/// pc of the compiled function's call the inlined frames hang from (the
+/// high half); `name` is null or the address of the property name (a string
 /// constant of the callee's pool). Returns 0, an exception's exit code, or [`LAZY_UNHANDLED`].
 extern "C" fn h_accessor_lazy(
     ctx: *mut Ctx,
@@ -1404,7 +1410,7 @@ extern "C" fn h_accessor_lazy(
     value: *const RawValue,
     name: *const RawValue,
     virt: u64,
-    levels_set: u64,
+    op: u64,
 ) -> i64 {
     if crate::stats_enabled() {
         LAZY_ACCESSORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1417,11 +1423,12 @@ extern "C" fn h_accessor_lazy(
     unsafe {
         let (site, recv, value) = (&*site, *recv, *value);
         let name = name.as_ref().copied().unwrap_or(RawValue::Undefined);
-        let set = (levels_set >> 32) & 1 != 0;
-        let strict = (levels_set >> 33) & 1 != 0;
-        let levels = levels_set as u32 as usize;
+        let set = (op >> LAZY_SET_BIT) & 1 != 0;
+        let strict = (op >> LAZY_STRICT_BIT) & 1 != 0;
+        let levels = (op & ((1 << LAZY_SET_BIT) - 1)) as usize;
+        let pc = (op >> 32) as u32;
         let r = with_vm(ctx, |vm| {
-            vm.jit_lazy_accessor(site, recv, value, name, set, strict, virt, levels)
+            vm.jit_lazy_accessor(site, recv, value, name, set, strict, virt, levels, pc)
                 .unwrap_or(i64::MIN)
         });
         if r == i64::MIN { LAZY_UNHANDLED } else { r }

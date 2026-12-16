@@ -343,6 +343,12 @@ impl Vm {
     /// stores). Returns `None` (nothing done) otherwise: compiled code materializes
     /// the frames and lets the VM run the instruction. Else 0 (a load's
     /// result in the accumulator) or an exception's exit code.
+    ///
+    /// `pc`: the instruction of the top frame the inlined frames hang from
+    /// (its call, or `new`). Whatever may throw or run JavaScript runs with
+    /// the frame's pc past it, as for a call: the interpreter looks for the
+    /// frame's handler there when compiled code has left with the exception,
+    /// and stack traces report that line.
     #[allow(clippy::too_many_arguments)]
     pub fn jit_lazy_accessor(
         &mut self,
@@ -354,6 +360,7 @@ impl Vm {
         strict: bool,
         virt: u64,
         levels: usize,
+        pc: u32,
     ) -> Option<i64> {
         use crate::ic::{self, LoadHit, StoreHit};
         use crate::icstats::{self, C};
@@ -470,6 +477,7 @@ impl Vm {
         }
         let recv_v = self.shapes.prims.val(&recv);
         let fi = self.frames.len() - 1;
+        self.frames[fi].pc = pc as usize + 1;
         self.frames[fi].virt = virt;
         self.max_frames = self.max_frames.saturating_sub(levels);
         // The receiver's shape before a generic store (for its cache entry).
