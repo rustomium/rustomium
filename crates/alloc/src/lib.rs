@@ -17,9 +17,11 @@
 //! - **Segments and pages** (`meta.rs`): 4 MiB-aligned segments from the OS
 //!   (`os.rs`: `VirtualAlloc` / `mmap`), split into 64 KiB pages (classes up
 //!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
-//!   512 KiB). A page holds blocks of one class with a local free list; the
-//!   segment header holds the page descriptors, so a block's page is found
-//!   by masking its address. Page memory is committed in OS pages (4 KiB;
+//!   512 KiB). A page holds blocks of one class with a local free list and,
+//!   for small pages, a bitmap of the blocks freed while the page was not
+//!   the current one, which come back in address order; the segment header
+//!   holds the page descriptors, so a block's page is found by masking its
+//!   address. Page memory is committed in OS pages (4 KiB;
 //!   16 KiB on Apple) as blocks are carved, and pages that stay free for a
 //!   moment are decommitted (purged); [`trim`] purges at once.
 //! - **Thread-local heaps** (`heap.rs`): each thread allocates from its own

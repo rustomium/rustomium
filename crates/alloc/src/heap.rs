@@ -203,7 +203,7 @@ impl Heap {
     #[inline]
     pub(crate) fn alloc(&'static self, class: usize) -> Option<NonNull<u8>> {
         if let Some(page) = self.bins[class].head.get()
-            && let Some(b) = page.pop()
+            && let Some(b) = page.pop().or_else(|| page.refill())
         {
             return Some(b);
         }
@@ -225,6 +225,7 @@ impl Heap {
                     page.in_full.store(true, SeqCst);
                     if !page.has_remote() {
                         bin.remove(page);
+                        page.retire();
                         self.full.push_back(page);
                         continue;
                     }
@@ -235,7 +236,7 @@ impl Heap {
                     bin.remove(page);
                     bin.push_front(page);
                 }
-                if let Some(b) = page.pop() {
+                if let Some(b) = page.pop().or_else(|| page.refill()) {
                     return Some(b);
                 }
                 return if page.extend() { page.pop() } else { None };
@@ -445,6 +446,7 @@ impl Heap {
         // empty (and be released) at the last page.
         for page in seg.used_pages() {
             page.set_heap(Some(self));
+            page.retire();
             page.collect_remote();
             if page.used() == 0 {
                 self.free_page(page);

@@ -295,6 +295,75 @@ fn emptied_segments_are_reused() {
 }
 
 #[test]
+fn freed_blocks_come_back_in_address_order() {
+    // A page that is not the current one keeps its free blocks in a bitmap;
+    // they are handed out again by rising address, each exactly once. On a
+    // thread of its own, whose heap starts with no page of the class.
+    std::thread::spawn(|| {
+        let mut rng = Rng(11);
+        for size in [16usize, 48, 80, 200, 1000, 4000] {
+            let bs = class::block_size(class::class_of(size));
+            // More than four pages of 64 KiB, so the first ones are full.
+            let n = (5 << 16) / bs;
+            let mut blocks: Vec<Block> = (0..n).map(|_| alloc(size, 8, 1)).collect();
+            for i in (1..n).rev() {
+                blocks.swap(i, rng.below(i as u64 + 1) as usize);
+            }
+            let keep = blocks.split_off(n * 7 / 8);
+            let mut freed: Vec<usize> = blocks.iter().map(|b| b.0 as usize).collect();
+            blocks.into_iter().for_each(free);
+            let again: Vec<Block> = (0..freed.len()).map(|_| alloc(size, 8, 2)).collect();
+            let mut got: Vec<usize> = again.iter().map(|b| b.0 as usize).collect();
+            // Most steps go up by less than a page: not those between pages,
+            // nor in the page that was the current one.
+            let up = got
+                .windows(2)
+                .filter(|w| w[1] > w[0] && w[1] - w[0] < 1 << 16)
+                .count();
+            assert!(up * 2 > got.len(), "{size}: {up} of {}", got.len());
+            got.sort_unstable();
+            freed.sort_unstable();
+            assert!(got.windows(2).all(|w| w[1] - w[0] >= bs), "{size}: overlap");
+            let reused = got.iter().filter(|p| freed.binary_search(p).is_ok());
+            assert!(reused.count() * 2 > freed.len(), "{size}: not reused");
+            keep.iter().chain(&again).for_each(check);
+            keep.into_iter().chain(again).for_each(free);
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn bitmap_frees_mix_with_remote_frees() {
+    // Blocks of the same pages freed by their owner (into the bitmap or the
+    // linked list) and by another thread (into the remote list) while the
+    // owner keeps allocating: no block is handed out twice or lost.
+    let (tx, rx) = mpsc::sync_channel::<Vec<Block>>(4);
+    let other = std::thread::spawn(move || rx.into_iter().flatten().for_each(free));
+    let mut rng = Rng(5);
+    let mut live: Vec<Block> = Vec::new();
+    for round in 0..400u32 {
+        for _ in 0..1500 {
+            let size = [16, 40, 80, 300, 2000][rng.below(5) as usize];
+            live.push(alloc(size, 8, round as u8));
+        }
+        for i in (1..live.len()).rev() {
+            live.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        let mut gone = live.split_off(live.len().min(2000));
+        tx.send(gone.split_off(gone.len() / 2)).unwrap();
+        gone.into_iter().for_each(free);
+        if round % 64 == 63 {
+            live.drain(..).for_each(free);
+        }
+    }
+    drop(tx);
+    other.join().unwrap();
+    live.into_iter().for_each(free);
+}
+
+#[test]
 fn purged_pages_are_reused() {
     // Free pages are decommitted by `trim` (at once) and by the delayed
     // purge; blocks carved from them later must be usable.

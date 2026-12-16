@@ -12,6 +12,22 @@
 //! that start with the same `kind` byte, which is how `dealloc` tells them
 //! apart.
 //!
+//! # Free blocks
+//!
+//! A page's free blocks are in up to four places: its local free list,
+//! linked through the blocks' first word, from which blocks are handed out;
+//! the remote list (frees by other threads); for small pages, the free bits
+//! in the segment header; and the area not carved yet. The owner's frees go
+//! to the linked list while the page is the current one of its class, so a
+//! block freed soon after its allocation, still in the cache, is the next
+//! one handed out. Frees into other small pages only set a bit, and when
+//! such a page becomes the current one its blocks are linked a few at a time
+//! in address order ([`Page::refill`]). Blocks freed long ago (by a garbage
+//! collection, say) are out of the cache, and following a list through them
+//! would wait for memory at every block; linking them in order only writes,
+//! which the processor does in the background, and neighbours share cache
+//! lines.
+//!
 //! # Ownership
 //!
 //! A page and its segment belong to one [`Heap`] at a time, and only the
@@ -83,8 +99,14 @@ pub(crate) const META_SIZE: usize =
 const _: () = assert!(META_SIZE.is_multiple_of(crate::class::MAX_CLASS_ALIGN));
 // Page areas (64 KiB and up) are whole commit units.
 const _: () = assert!(COMMIT_SHIFT <= SMALL_PAGE_SHIFT);
-// Page 0 of a small segment holds at least one block of every small class.
-const _: () = assert!(META_SIZE + crate::class::MAX_SMALL_PAGE_BLOCK <= 1 << SMALL_PAGE_SHIFT);
+/// The first page used in small segments: page 0, unless the header leaves it
+/// no room for a block of every small class (the larger header of the
+/// `checks` feature).
+const FIRST_SMALL_PAGE: usize =
+    (META_SIZE + crate::class::MAX_SMALL_PAGE_BLOCK).div_ceil(1 << SMALL_PAGE_SHIFT) - 1;
+const _: () = assert!(cfg!(feature = "checks") || FIRST_SMALL_PAGE == 0);
+// Page 0 of the other segments holds at least one block of their classes.
+const _: () = assert!(META_SIZE + crate::class::MAX_MEDIUM_PAGE_BLOCK <= 1 << MEDIUM_PAGE_SHIFT);
 
 /// `kind` of a segment of small pages.
 pub(crate) const KIND_SMALL: u8 = 1;
@@ -100,6 +122,14 @@ pub(crate) const KIND_FREED: u8 = 0xEE;
 /// Bytes of blocks a page carves from its unused area at a time (so a
 /// fresh page touches its memory gradually).
 const EXTEND_BYTES: usize = 4096;
+
+/// Words of a small page's free bits: each covers [`WORD_BYTES`].
+const FREE_WORDS: usize = 64;
+/// Bytes of the page area that a word of the free bits covers.
+const WORD_BYTES: usize = 64 * 16;
+const _: () = assert!(FREE_WORDS * WORD_BYTES == 1 << SMALL_PAGE_SHIFT);
+/// Blocks [`Page::refill`] links at least, if there are as many.
+const REFILL_MIN: u32 = 8;
 
 /// The descriptor of a page.
 ///
@@ -141,6 +171,12 @@ pub(crate) struct Page {
     /// Whether blocks on the local free list may have decommitted memory
     /// (see `purge_free_blocks`).
     purged: Cell<bool>,
+    /// Whether the owner's frees go to the linked list `free` (always in
+    /// medium and large pages); otherwise they go to the free bits (see
+    /// [`Page::refill`]).
+    linked: Cell<bool>,
+    /// Bit `w` set: word `w` of the page's free bits is not zero.
+    free_words: Cell<u64>,
     /// Links of the heap list the page is in (a class queue or the full list).
     pub(crate) next: Cell<Option<&'static Page>>,
     pub(crate) prev: Cell<Option<&'static Page>>,
@@ -178,6 +214,10 @@ pub(crate) struct Segment {
     pub(crate) next: Cell<Option<&'static Segment>>,
     pub(crate) prev: Cell<Option<&'static Segment>>,
     pages: [Page; MAX_PAGES],
+    /// Free bits of small pages (owner only): per page a bit for every 16
+    /// bytes of its area, set where a free block starts that is not on the
+    /// page's linked list.
+    free_bits: [[Cell<u64>; FREE_WORDS]; MAX_PAGES],
 }
 
 // SAFETY: the `Cell` fields of pages, segments and heaps are only accessed
@@ -265,7 +305,9 @@ impl Page {
     /// Whether the page has a block to hand out (free or not yet carved).
     #[inline]
     pub(crate) fn has_free(&self) -> bool {
-        !self.free.get().is_null() || self.capacity.get() < self.reserved.get()
+        !self.free.get().is_null()
+            || self.free_words.get() != 0
+            || self.capacity.get() < self.reserved.get()
     }
 
     /// Whether other threads have freed blocks the owner has not collected.
@@ -279,8 +321,8 @@ impl Page {
         let b = NonNull::new(self.free.get())?;
         // SAFETY: the local free list only holds free blocks of this page
         // (mapped, 16-byte aligned, owned by the current thread), whose
-        // first word is the link written by `push_local`, `extend` or
-        // `collect_remote`.
+        // first word is the link written by `push_local`, `extend`,
+        // `refill` or `collect_remote`.
         let next = unsafe { b.as_ptr().cast::<*mut u8>().read() };
         if self.purged.get() {
             let (s, bs) = (b.as_ptr() as usize, self.block_size());
@@ -345,11 +387,86 @@ impl Page {
     pub(crate) unsafe fn push_local(&self, b: NonNull<u8>) {
         // SAFETY: forwarded from the caller.
         unsafe { checks::on_free(self, b) };
-        // SAFETY: the block is ours and unused, so its first word may hold
-        // the link.
-        unsafe { b.as_ptr().cast::<*mut u8>().write(self.free.get()) };
-        self.free.set(b.as_ptr());
+        if self.linked.get() {
+            // SAFETY: the block is ours and unused, so its first word may
+            // hold the link.
+            unsafe { b.as_ptr().cast::<*mut u8>().write(self.free.get()) };
+            self.free.set(b.as_ptr());
+        } else {
+            self.set_free_bit(b.as_ptr() as usize);
+        }
         self.used.store(self.used.load(Relaxed) - 1, Relaxed);
+    }
+
+    /// The free bits of this (small) page.
+    #[inline]
+    fn free_bits(&self) -> &'static [Cell<u64>; FREE_WORDS] {
+        &self.segment().free_bits[self.index.get() as usize % MAX_PAGES]
+    }
+
+    /// Marks the block at address `b` of this small page free (owner only).
+    #[inline]
+    fn set_free_bit(&self, b: usize) {
+        let off = b % (1 << SMALL_PAGE_SHIFT);
+        let w = off / WORD_BYTES;
+        let word = &self.free_bits()[w];
+        word.set(word.get() | 1 << (off / 16 % 64));
+        self.free_words.set(self.free_words.get() | 1 << w);
+    }
+
+    /// Whether this is a page of a small segment.
+    fn is_small(&self) -> bool {
+        self.segment().kind() == KIND_SMALL
+    }
+
+    /// The page stops being its class's current page: later frees go to the
+    /// free bits (small pages only).
+    pub(crate) fn retire(&self) {
+        if self.is_small() {
+            self.linked.set(false);
+        }
+    }
+
+    /// Links the next blocks of the free bits, in address order, into the
+    /// (empty) local free list and takes the first; `None` when there are
+    /// none. The page becomes the current one: frees go to the linked list
+    /// from now on.
+    #[inline(never)]
+    pub(crate) fn refill(&self) -> Option<NonNull<u8>> {
+        let mut words = self.free_words.get();
+        if words == 0 || !self.free.get().is_null() {
+            return None;
+        }
+        let bits = self.free_bits();
+        let area = self.segment() as *const Segment as usize
+            + ((self.index.get() as usize) << SMALL_PAGE_SHIFT);
+        let (mut head, mut tail, mut n) = (null_mut::<u8>(), null_mut::<u8>(), 0);
+        while words != 0 && n < REFILL_MIN {
+            let w = words.trailing_zeros() as usize;
+            words &= words - 1;
+            let mut v = bits[w].replace(0);
+            n += v.count_ones();
+            while v != 0 {
+                let b = (area + w * WORD_BYTES + v.trailing_zeros() as usize * 16) as *mut u8;
+                v &= v - 1;
+                if tail.is_null() {
+                    head = b;
+                } else {
+                    // SAFETY: `tail` is the block before (see below).
+                    unsafe { tail.cast::<*mut u8>().write(b) };
+                }
+                tail = b;
+            }
+        }
+        // SAFETY: a set bit marks the start of a free block of this page
+        // (only `set_free_bit` sets them, with blocks given up by their
+        // owners, and they were cleared above), so the block is ours, mapped
+        // and 16-byte aligned; `words` was not zero, so there is one.
+        unsafe { tail.cast::<*mut u8>().write(null_mut()) };
+        self.free_words.set(words);
+        self.free.set(head);
+        self.linked.set(true);
+        self.pop()
     }
 
     /// Pushes a block freed by a thread that does not own the page.
@@ -413,8 +530,12 @@ impl Page {
             // Acquire swap); the swap made them ours.
             unsafe {
                 let next = b.cast::<*mut u8>().read();
-                b.cast::<*mut u8>().write(self.free.get());
-                self.free.set(b);
+                if self.linked.get() {
+                    b.cast::<*mut u8>().write(self.free.get());
+                    self.free.set(b);
+                } else {
+                    self.set_free_bit(b as usize);
+                }
                 b = next;
             }
             n += 1;
@@ -482,6 +603,12 @@ impl Page {
         self.used.store(0, Relaxed);
         self.remote_pending.store(0, Relaxed);
         self.free.set(null_mut());
+        self.linked.set(true);
+        if self.free_words.replace(0) != 0 {
+            for w in self.free_bits() {
+                w.set(0);
+            }
+        }
         self.purged.set(false);
         self.next.set(None);
         self.prev.set(None);
@@ -507,13 +634,24 @@ impl Segment {
         SEG_SIZE >> self.page_shift.load(Relaxed)
     }
 
+    /// The first page that blocks are allocated from.
+    fn first_page(&self) -> usize {
+        if self.kind() == KIND_SMALL {
+            FIRST_SMALL_PAGE
+        } else {
+            0
+        }
+    }
+
     /// The pages in use (owner only).
     pub(crate) fn used_pages(&'static self) -> impl Iterator<Item = &'static Page> {
         let free = self.free_pages.get();
         let n = self.page_count();
+        let first = self.first_page();
         self.pages[..n]
             .iter()
             .enumerate()
+            .skip(first)
             .filter(move |&(i, _)| free & (1 << i) == 0)
             .map(|(_, p)| p)
     }
@@ -684,13 +822,12 @@ impl Segment {
         for (i, page) in self.pages.iter().enumerate().take(n) {
             page.index.set(i as u8);
             let start = base + (i << shift);
-            page.start
-                .store(if i == 0 { base + META_SIZE } else { start }, Relaxed);
+            page.start.store(start.max(base + META_SIZE), Relaxed);
             page.set_heap(None);
             page.in_full.store(false, Relaxed);
         }
-        self.free_pages
-            .set(if n == 64 { u64::MAX } else { (1 << n) - 1 });
+        let all = if n == 64 { u64::MAX } else { (1 << n) - 1 };
+        self.free_pages.set(all & (u64::MAX << self.first_page()));
         self.used_pages.set(0);
         self.in_avail.set(false);
         self.next.set(None);
