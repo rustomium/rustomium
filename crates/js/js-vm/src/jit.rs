@@ -711,6 +711,22 @@ pub struct JitStringLayout {
     pub entry_str: usize,
 }
 
+/// Where compiled code probes the keyed megamorphic cache (the module docs
+/// of [`crate::ic`]): a `Vec` at offset `table` of the `Vm` (empty until
+/// its first entry), `entry` bytes per entry, the entry's key
+/// (`Option<JsStr>`: the string's one pointer, null for none) at `name` and
+/// its site words at `ic`. The entry of a shape and a key string is at the
+/// index [`ic::KEYED_HASH_SHAPE`](crate::ic::KEYED_HASH_SHAPE) describes,
+/// or that index with its low bit flipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct JitKeyedLayout {
+    pub table: usize,
+    pub entry: usize,
+    pub name: usize,
+    pub ic: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct JitLayout {
@@ -998,6 +1014,44 @@ impl Vm {
                 + entries,
             entry_size,
             entry_str,
+        }
+    }
+
+    /// Where compiled code probes the keyed megamorphic cache (see
+    /// [`JitKeyedLayout`]).
+    pub fn jit_keyed_layout(&self) -> JitKeyedLayout {
+        let (entry, name, ic) = crate::ic::mega_entry_layout();
+        JitKeyedLayout {
+            table: std::mem::offset_of!(Vm, keyed_mega),
+            entry,
+            name,
+            ic,
+        }
+    }
+
+    /// `OXJS_IC_VERIFY=1`: checks what compiled code read from the keyed
+    /// megamorphic cache for `recv[key]` against a lookup: the value word `v`,
+    /// or with `has` whether `key` is an own property. Panics if it is
+    /// wrong.
+    pub fn jit_verify_keyed(&self, recv: RawValue, key: RawValue, v: u64, has: bool) {
+        let (Some(o), crate::value::Raw::String(p)) = (recv.as_object(), key.unpack()) else {
+            panic!("OXJS_IC_VERIFY: compiled code probed the keyed table for another key");
+        };
+        let s = self.shapes.prims.str(p).clone();
+        assert!(
+            s.as_array_index().is_none(),
+            "OXJS_IC_VERIFY: an array index in the keyed table"
+        );
+        let key = crate::value::PropertyKey::String(s);
+        let v = RawValue::from_word(v);
+        if has {
+            assert_eq!(
+                self.obj(o).props.attrs(&self.shapes, &key).is_some(),
+                matches!(v.unpack(), crate::value::Raw::Bool(true)),
+                "OXJS_IC_VERIFY: compiled code's hasOwnProperty is wrong"
+            );
+        } else {
+            self.ic_verify_load(o, &key, &crate::ic::LoadHit::Raw(v));
         }
     }
 

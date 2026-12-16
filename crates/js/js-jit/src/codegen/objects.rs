@@ -165,6 +165,20 @@ impl Tx<'_, '_> {
         slow: Block,
         stored: Option<V>,
     ) -> V {
+        self.own_slot(o, ra, site, kind::OWN_DATA, slow, stored)
+    }
+
+    /// [`Tx::own_data_slot`] for a site of kind `want_kind` (`OWN_DATA`, or
+    /// `OWN_ACCESSOR`: the address of the getter's word).
+    pub(crate) fn own_slot(
+        &mut self,
+        o: &ObjLayout,
+        ra: V,
+        site: V,
+        want_kind: u8,
+        slow: Block,
+        stored: Option<V>,
+    ) -> V {
         let is_obj = self.has_tag(ra, L::TAG_OBJECT);
         self.guard(is_obj, slow);
         let w = self.word(ra);
@@ -184,7 +198,7 @@ impl Tx<'_, '_> {
         let own = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::Equal, k, i64::from(kind::OWN_DATA));
+            .icmp_imm_s(IntCC::Equal, k, i64::from(want_kind));
         let slot = self.b.ins().ushr_imm_s(head, 48);
         let ok = self.b.ins().band(same, own);
         self.guard(ok, slow);
@@ -282,9 +296,16 @@ impl Tx<'_, '_> {
                 self.iconst32(pc as i64),
             ),
         };
+        // The stub pushes the getter's frame in machine code.
+        let stub = self.helpers.stubs.call_getter;
+        let (sig, addr) = if stub != 0 {
+            (self.sig_stub_prop, stub)
+        } else {
+            (self.sig_prop, self.helpers.call_getter)
+        };
         let ctx = self.ctx();
         let r = self
-            .call(self.sig_prop, self.helpers.call_getter, &[ctx, a, nm, g, p])
+            .call(sig, addr, &[ctx, a, nm, g, p])
             .expect("property helpers return a value");
         self.resume(pc, r);
     }
@@ -441,6 +462,27 @@ impl Tx<'_, '_> {
             .icmp_imm_s(IntCC::Equal, kd, i64::from(k) | ((depth as i64) << 8));
         let ok = self.b.ins().band(c1, c2);
         self.guard(ok, slow);
+        let cur = self.chain_holder(o, r, site, depth, slow);
+        let slot = self.b.ins().ushr_imm_s(head, 48);
+        let slot = if delta != 0 {
+            self.b.ins().iadd_imm_s(slot, delta)
+        } else {
+            slot
+        };
+        self.oref_slot(o, cur, slot, slow)
+    }
+
+    /// The last of the `depth` prototypes the site words at `site` guard
+    /// for a receiver `r` whose shape is the site's (`r` itself for 0):
+    /// each is live and has the shape recorded, or a jump to `slow`.
+    pub(crate) fn chain_holder(
+        &mut self,
+        o: &ObjLayout,
+        r: super::compact::ORef,
+        site: V,
+        depth: usize,
+        slow: Block,
+    ) -> super::compact::ORef {
         let mut cur = r;
         for i in 0..depth {
             // The site's object for this level (`ObjRef::to_bits`: index,
@@ -474,13 +516,7 @@ impl Tx<'_, '_> {
             self.guard(ok, slow);
             cur = po;
         }
-        let slot = self.b.ins().ushr_imm_s(head, 48);
-        let slot = if delta != 0 {
-            self.b.ins().iadd_imm_s(slot, delta)
-        } else {
-            slot
-        };
-        self.oref_slot(o, cur, slot, slow)
+        cur
     }
 
     /// Calls fast helper `addr` (`(ctx, obj ptr, ptr, layout) -> 1 / 0`)
@@ -708,6 +744,17 @@ pub(crate) fn pic_inline() -> bool {
 pub(crate) fn getter_inline() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_GETTER_INLINE").is_none_or(|v| v != "0"))
+}
+
+/// Whether the stubs push a getter's frame in machine code (default;
+/// `OXJS_GETTER_PUSH=0`: `rt::h_call_getter` does, for A/B runs; also with
+/// `OXJS_IC_VERIFY=1`, whose check is the helper's).
+pub(crate) fn getter_push() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("OXJS_GETTER_PUSH").is_none_or(|v| v != "0")
+            && std::env::var_os("OXJS_IC_VERIFY").is_none_or(|v| v == "0")
+    })
 }
 
 /// Whether loads try the megamorphic cache in a fast helper before the VM

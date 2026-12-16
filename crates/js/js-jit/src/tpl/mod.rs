@@ -218,6 +218,11 @@ impl State {
         }
     }
 
+    /// The stubs installed for the table (if any).
+    pub(crate) fn stubs(&self) -> Option<StubTable> {
+        self.stubs
+    }
+
     /// Whether the template baseline is on with the stubs in its table.
     pub(crate) fn stubs_on(&self) -> bool {
         cfg!(target_arch = "x86_64")

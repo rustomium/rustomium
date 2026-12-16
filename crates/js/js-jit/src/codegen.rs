@@ -43,6 +43,7 @@ mod calls;
 pub(crate) mod compact;
 pub(crate) mod elements;
 mod globals;
+mod keyed;
 mod objects;
 pub(crate) mod stubs;
 mod tier;

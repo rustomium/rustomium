@@ -6,7 +6,7 @@
 //! script runs in the interpreter, with the optimizing tier forced and at
 //! the default thresholds; results must agree.
 
-use super::{check_inline, eval, eval_opt, new_vm, opt_vm};
+use super::{check, check_inline, eval, eval_opt, new_vm, opt_vm};
 
 /// Runs `src` in every configuration and checks the result against
 /// `expected` (the interpreter's is checked too). `src` must get calls
@@ -322,6 +322,51 @@ fn stack_overflow_through_inlined_accessors_is_caught() {
     };
     std::thread::Builder::new()
         .stack_size(32 << 20)
+        .spawn(run)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+#[test]
+fn getters_pushed_by_compiled_code_throw() {
+    // The frame of a getter the stubs push (`rt::getter_sites`): its
+    // exceptions reach the caller's handlers with the caller's pc at the
+    // load, whether thrown by the getter, by a call in it or by the frame
+    // limit; `finally`, stack traces and calls after the exception are
+    // unaffected.
+    let src = "class T { constructor(i) { this.i = i; } get a() { if (this.i % 3 === 0) throw new RangeError('a' + this.i); return 1; }\n\
+         get b() { return this.o.x; }\n\
+         get c() { try { return this.a; } finally { T.n++; } }\n\
+         get e() { return new Error('e').stack; } } T.n = 0;\n\
+         var own = Object.defineProperty({}, 'p', { get() { throw new TypeError('own'); } });\n\
+         function at(s) { return s.split(String.fromCharCode(10)).slice(0, 2).map(function (l) { var p = l.match(/:(\\d+):\\d+\\)?$/); return p ? p[1] : ''; }).join('/'); }\n\
+         function run(n) { var r = 0, c = [0, 0, 0, 0], m = '', t, lines = {};\n\
+         for (var i = 0; i < n; i++) { t = new T(i); t.o = i % 2 ? { x: 2 } : null;\n\
+         try { r += t.a; } catch (e) { c[0]++; m = e.message; }\n\
+         try { r += 1; r += t.b;\n\
+           r += 10; } catch (e) { c[1]++; lines[at(e.stack)] = 1; }\n\
+         try { try { r += t.c; } finally { c[2]++; } } catch (e) { c[2] += 1000; }\n\
+         try { own.p; c[3] = NaN; } catch (e) { c[3]++; }\n\
+         lines[at(t.e)] = 1;\n\
+         } return [r, c, m, T.n, Object.keys(lines)].join(); }\n\
+         run(300)";
+    let (r, _) = check(src);
+    assert!(
+        r.starts_with("string 2500,100,150,100300,300,a297,300,"),
+        "{r}"
+    );
+    // Deep recursion through a getter, then shallow calls again.
+    let run = || {
+        let (r, _) = check(
+            "class R { get g() { return this.g + 1; } get h() { return 5; } } var r = new R(), n = 0; \
+             function f() { try { return r.g; } catch (e) { return e instanceof RangeError ? 1 : 1e6; } } \
+             for (var i = 0; i < 6; i++) { n += f(); n += r.h; } n",
+        );
+        assert_eq!(r, "36");
+    };
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
         .spawn(run)
         .expect("a thread")
         .join()

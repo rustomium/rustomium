@@ -303,9 +303,27 @@ pub(crate) const KEYED_MEGA_SIZE: usize = 2048;
 /// addresses share their low and high bits).
 #[inline(always)]
 fn keyed_index(shape: u32, key: &crate::value::JsStr) -> usize {
-    let h = u64::from(shape).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (key.addr() as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    (h >> (64 - KEYED_MEGA_SIZE.trailing_zeros())) as usize
+    let h = u64::from(shape).wrapping_mul(KEYED_HASH_SHAPE)
+        ^ (key.addr() as u64).wrapping_mul(KEYED_HASH_KEY);
+    (h >> KEYED_HASH_SHIFT) as usize
+}
+
+/// The multipliers and the shift of [`keyed_index`], which compiled code
+/// computes too.
+pub const KEYED_HASH_SHAPE: u64 = 0x9E37_79B9_7F4A_7C15;
+#[allow(missing_docs)]
+pub const KEYED_HASH_KEY: u64 = 0xC2B2_AE3D_27D4_EB4F;
+#[allow(missing_docs)]
+pub const KEYED_HASH_SHIFT: u32 = 64 - KEYED_MEGA_SIZE.trailing_zeros();
+
+/// Offsets within a [`MegaEntry`] for the JIT layout: its size, the key
+/// string and the resolution's words.
+pub(crate) fn mega_entry_layout() -> (usize, usize, usize) {
+    (
+        std::mem::size_of::<MegaEntry>(),
+        std::mem::offset_of!(MegaEntry, name),
+        std::mem::offset_of!(MegaEntry, ic),
+    )
 }
 
 /// Whether head `h` is an own-property resolution a keyed site keeps.
