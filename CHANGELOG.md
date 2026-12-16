@@ -5,6 +5,14 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster property reads in JavaScript:** compiled code calls getters
+  written in JavaScript directly, and looks up `obj[key]` with string keys
+  and `hasOwnProperty` in its cache without calling the engine's runtime.
+  Speedometer about 2% faster; its rich-text editor test about 9%, React
+  and Vue tests about 3 to 6%.
+
 ## [0.1.0-alpha.16] - 2026-12-16
 
 ### Changed
